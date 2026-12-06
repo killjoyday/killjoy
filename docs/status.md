@@ -15,30 +15,41 @@ Updated as work lands. Newest first.
 - Stage 3 merged so far: the Linux service (`mastd`, `mast service`), the desktop dashboard (`web/`, Preact, served on loopback from `mast-api` with a bearer token; `mast open`), the browser extension with its native host, `mast-guard` (root network-level enforcement with leases, tested in namespaces, not yet wired into `mastd`), and packaging and CI.
 - A security review (`docs/security.md`): six findings fixed (slot deletion of rules, backdated revocation, relay time trust in store/sync, grants exceeding their issuer, unbounded subscribe backlog, envelope validation) and the relay redeployed with them and with "only a root may revoke or re-grant a root". Four findings need node/engine work and are not fixed: setting the clock ahead ends delays; re-issuing a grant rewrites what past events may do; a future-stamped block; approvals from a non-device client. Their failing tests are in `docs/security/patches/`. Ten design decisions recorded under "Decisions".
 
+## Merged since (evening of 2026-12-06)
+
+- `mast-windows` and the Windows service, checked live on a Windows 11 machine.
+- Engine rewrite with an index and caches (`decide` in microseconds), `Engine::prune`, property tests against the old engine kept as `mast_engine::reference`. See `docs/engine.md`.
+- Node: browser observation and heartbeat calls, admitting apps and agents with limited grants, a revoked device that stops retrying and can rejoin, a proposals inbox. See `docs/node.md`.
+- `mast-ffi` and the Android app on `mast-node`: accounts, pairing, sync, shared limits and revocation, checked in both directions through the deployed relay.
+- TypeScript SDK in `sdk/ts` for apps and agents. See `docs/sdk.md`.
+
 ## In progress
 
-- `mastd`: the Linux service (node behind the local API, systemd unit), one set of API types, device revocation in the contract, end-to-end tests through the `mast` command.
-- Desktop dashboard (`web/`) served by the service on loopback.
-- Browser extension (`extension/`) with a native messaging host, for domains and sections on desktops.
-- Android app: UI and the real core through `mast-ffi`.
+- Linux desktops beyond Hyprland (GNOME, KDE, X11, wlroots), checked in sandboxes.
+- The node and engine findings from the security review (`docs/security.md`: 1, 4, the engine part of 5, and 7; then decisions D and F).
+- Service wiring: the dashboard's loopback server in `mastd`, daily pruning, an injectable secret store, and the node API gaps the Android lane listed.
+- SDK catch-up with the tightened grant rules.
 
 ## Next
 
-- Wire the dashboard's loopback server and the browser calls into `mastd` and the node.
-- `mast-ffi` over `mast-node`, so Android gets accounts, pairing and sync.
-- A Linux service and an Android device on one account through the deployed relay.
+- Wire `mast-guard` into the engine, node and `mast-linux` as `docs/linux-guard.md` describes, once the Linux desktops work has landed.
+- The observation model: separate foreground and active intervals, heartbeat merging, hierarchical categories with pattern mappings, an `audible` signal from the browser, and summary transforms.
+- Dashboard and Android screens for grants, proposals and admitting apps and agents.
+- Person keys (decision B) with grant names moved out of the relay's sight (H), then rules about someone else (G).
 
 ## Known gaps
 
-- The engine keeps every event and works everything out again on each call; no pruning or caching yet.
-- The relay has no rate limiting.
-- `mast-linux`: GNOME and KDE are detected but not supported; lock out, screen off and grayscale are tested only by unit test and dry run.
-- A revoked device keeps retrying its rejected appends.
+- `sdk/ts`: the `grants.json` vector test fails on `main`, because the SDK still has the grant rules from before the security review.
+- `mast-node-e2e` fails at its revocation step until `docs/security/patches/node-e2e-revocation.patch` is applied.
+- The node does not call `Engine::prune` yet, and `mastd` does not serve the dashboard yet.
+- `mast-guard` is built and tested but nothing calls it.
+- Android keeps keys in the app's private database, not the Keystore: `NodeConfig` can't take a secret store yet.
+- Opens on domain or section targets never count, and usage in a local selection is never counted (`docs/engine.md`, "Open").
+- The relay has no rate limiting (decision I).
 - Moving a standalone device onto an account keeps its identity but its earlier events stop counting.
-
 - The dashboard restates rule readings, template building and catalogue membership in TypeScript for display; tests compare them with Rust output, but the service stays the authority.
-- Device revocation in the dashboard is untested end to end: the demo backend has no revoke endpoint yet.
+- No licence is chosen, and the application id `dev.mast.app` is a placeholder.
 
 ## Not started
 
-Browser extension, Windows and macOS platform crates, iOS, router and DNS enforcement, payments, key recovery.
+macOS and iOS, router and DNS enforcement, payments, key recovery, a remote MCP endpoint for agents.
