@@ -684,8 +684,107 @@ export const rules: T.Rules = {
       "sender": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb"
     },
     {
+      "event": "000000000000000001000001Y1",
+      "in_force": true,
+      "received": 1796068000000,
+      "rule": {
+        "action": [
+          {
+            "close": false,
+            "do": "block"
+          }
+        ],
+        "id": "r_chesspassesaaaaaaaaaaaaaaa",
+        "kind": "block",
+        "min_version": 1,
+        "name": "Chess, with passes",
+        "on_silence": {
+          "after_ms": 900000,
+          "policy": "ignore"
+        },
+        "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "retire": {
+          "delay_ms": 86400000
+        },
+        "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target": {
+          "any": [
+            {
+              "service": "chess_com"
+            },
+            {
+              "service": "lichess"
+            }
+          ]
+        },
+        "time": {
+          "day_resets": 240,
+          "zone": "device"
+        },
+        "unless": {
+          "grants_ms": 600000,
+          "when": {
+            "all": [
+              {
+                "aggregate": {
+                  "cmp": "at_least",
+                  "scope": "local",
+                  "source": {
+                    "events": {
+                      "matching": {
+                        "kind": "pass",
+                        "subject": "r_chesspassesaaaaaaaaaaaaaaa"
+                      },
+                      "type": "core/attestation"
+                    }
+                  },
+                  "value": 1.0,
+                  "window": {
+                    "rolling_ms": 60000
+                  }
+                }
+              },
+              {
+                "aggregate": {
+                  "cmp": "under",
+                  "scope": "local",
+                  "source": {
+                    "events": {
+                      "matching": {
+                        "kind": "pass",
+                        "subject": "r_chesspassesaaaaaaaaaaaaaaa"
+                      },
+                      "type": "core/attestation"
+                    }
+                  },
+                  "value": 3.0,
+                  "window": "day"
+                }
+              }
+            ]
+          }
+        },
+        "when": "always"
+      },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "way_through": {
+        "used": 1,
+        "way": {
+          "cap": {
+            "count": 2,
+            "per": "day"
+          },
+          "how": {
+            "kind": "ask",
+            "wait_minutes": 0
+          },
+          "opens_minutes": 10
+        }
+      }
+    },
+    {
       "awaiting_acceptance": true,
-      "event": "000000000000000001000001Y2",
+      "event": "000000000000000001000001Y3",
       "in_force": false,
       "received": 1796489200000,
       "rule": {
@@ -908,7 +1007,7 @@ export const rules: T.Rules = {
       "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
-      "event": "000000000000000001000001Y1",
+      "event": "000000000000000001000001Y2",
       "in_force": true,
       "received": 1796395600000,
       "rule": {
@@ -1827,7 +1926,7 @@ export const retireStarted: T.RetireStarted = {
 export const proposals: T.Proposals = {
   "proposals": [
     {
-      "event": "000000000000000001000001Y5",
+      "event": "000000000000000001000001Y6",
       "reason": "You have stayed under the video budget for a week.",
       "received": 1796406401000,
       "retire": "r_videobudgetaaaaaaaaaaaaaaa",
@@ -1873,7 +1972,7 @@ export const proposals: T.Proposals = {
           }
         }
       },
-      "event": "000000000000000001000001Y6",
+      "event": "000000000000000001000001Y7",
       "reason": "You only browse Hacker News briefly on weekend mornings; this lets it through without changing your weekday blocks.",
       "received": 1796482001000,
       "sender": "c_agentaaaaaaaaaaaaaaaaaaaaa",
@@ -1882,7 +1981,7 @@ export const proposals: T.Proposals = {
       "time": 1796482000000
     },
     {
-      "event": "000000000000000001000001Y7",
+      "event": "000000000000000001000001Y8",
       "mapping": {
         "label": {
           "category": "video"

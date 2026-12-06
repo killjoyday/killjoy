@@ -1147,6 +1147,23 @@ svg.chart g:focus {
   align-items: flex-start;
 }
 
+/* A block's way through, under its state line. */
+.rule .way-through {
+  grid-column: 1;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.rule .way-through p {
+  max-width: none;
+}
+
+.rule .way-through .controls {
+  grid-column: auto;
+  grid-row: auto;
+  margin-top: 6px;
+}
+
 @media (max-width: 640px) {
   .rule {
     grid-template-columns: minmax(0, 1fr);

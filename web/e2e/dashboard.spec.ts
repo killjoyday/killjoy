@@ -102,6 +102,23 @@ test('rules read in plain words, show richer state, and retiring says how long i
   await expect(explain.locator('.explain-total')).toContainText(usedAmount);
 });
 
+test('a block with passes says how many are left and uses one', async ({ page }) => {
+  await open(page, 'rules');
+  const chess = page.locator('.rule', { hasText: 'Chess, with passes' });
+  await expect(chess).toContainText('1 of 2 passes left today. A pass opens it for 10 minutes.');
+  await chess.getByRole('button', { name: 'Use a pass…' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('2 passes a day open it for 10 minutes each.');
+  await dialog.getByRole('button', { name: 'Use a pass' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(chess).toContainText('No passes left today.');
+
+  await chess.getByRole('link', { name: 'Chess, with passes' }).click();
+  await expect(page.getByRole('heading', { name: 'A way through' })).toBeVisible();
+  await expect(page.getByText('2 passes a day open it for 10 minutes each.').first()).toBeVisible();
+  await expect(page.getByText('No passes left today.')).toBeVisible();
+});
+
 test('a nested rule built in the builder is added and listed', async ({ page }) => {
   await open(page, 'rules/new/build');
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Evening video, unless at the gym');

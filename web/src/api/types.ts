@@ -501,6 +501,50 @@ export interface RuleState {
   awaiting_acceptance?: boolean;
   /** When the subject's acceptance was received, for a rule that needed one. */
   accepted?: TimeMs;
+  /** A block's way through, if it has one, and where it stands. */
+  way_through?: WayState;
+}
+
+// ---------------------------------------------------------------------------
+// Ways through
+
+/** How a block's way through is used. */
+export type WayHow =
+  | { kind: 'ask'; wait_minutes: number }
+  | { kind: 'tag'; id: string }
+  | { kind: 'earn'; apps?: string[]; categories?: string[]; minutes: number };
+
+export interface WayCap {
+  count: number;
+  per: 'day' | 'week';
+}
+
+/** A way through a block, chosen when the rule was made. */
+export interface WayThrough {
+  how: WayHow;
+  opens_minutes: number;
+  /** Earned time is once a day and has none here. */
+  cap?: WayCap;
+}
+
+/** Where a way through stands. */
+export interface WayState {
+  way: WayThrough;
+  /** Uses counted against the cap in its current day or week. */
+  used?: number;
+  /** When a waiting ask opens the rule. */
+  opens_at?: TimeMs;
+  /** Earned time: seconds earned today on this device. Absent in the web app. */
+  earned_seconds?: number;
+  /** What waits on the relay before the rule can open. */
+  waiting_for_relay?: 'ask' | 'use';
+}
+
+export type WayUse = 'pass' | 'ask' | 'claim';
+
+export interface WayUsed {
+  event: EventId;
+  way: WayState;
 }
 
 export interface Rules {

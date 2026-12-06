@@ -278,6 +278,8 @@ export class AccountApi extends Api {
 
   // An acceptance counts only from a device of the person the rule is about.
   override acceptRule = onlyDevices;
+  // So does a use of a way through: the web app shows them and can't use one.
+  override useWay = onlyDevices;
   override createAccount = onlyDevices;
   override startPairing = onlyDevices;
   override pairing = onlyDevices;
