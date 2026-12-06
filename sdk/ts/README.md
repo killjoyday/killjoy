@@ -1,0 +1,161 @@
+# @mast/client
+
+A TypeScript client for [Mast](../../docs/spec.md). It lets an app or an agent join someone's Mast account with a limited grant, read the events that grant allows, and add its own.
+
+The core uses only standard web APIs (`fetch`, `WebSocket`, `crypto.getRandomValues`), and its tests run in Node, in Chromium and in workerd, the Cloudflare Workers runtime. It should run in Deno and Bun too, which is not tested. The examples run their TypeScript directly and need Node 22.18 or later. Everything is end-to-end encrypted: the relay stores and forwards, and never sees an event's content.
+
+The package name is a placeholder and the package is not published. The name is set in `package.json` and repeated in `PACKAGE_NAME` in `src/index.ts`.
+
+## Five-minute start
+
+You need a relay and a device to admit you. For development, run both locally:
+
+```sh
+# Terminal 1: a relay
+cd relay && pnpm install && echo 'SIGNUP_TOKEN=test' > .dev.vars
+pnpm exec wrangler dev --port 8794
+
+# Terminal 2: a stand-in device with a throwaway account
+cd sdk/ts && pnpm install
+node examples/dev-device.ts http://127.0.0.1:8794
+```
+
+Then write a client:
+
+```ts
+import { MastClient } from "@mast/client";
+import { FileStorage } from "@mast/client/file";
+
+// The client's keys live in this file. Keep it private.
+const client = await MastClient.open({ storage: new FileStorage("./my-app.mast.json") });
+
+if (client.state !== "joined") {
+  const pairing = await client.startPairing({
+    relay: "http://127.0.0.1:8794",
+    name: "My app", // shown to the person admitting you
+    kind: "app", // or "agent"
+  });
+  console.log(`Enter this code on your device: ${pairing.formatted}`);
+  await client.waitForAdmission();
+}
+
+console.log(client.access().describe());
+```
+
+Run it and type the code it prints into the device terminal. From then on the client is joined, and stays joined across restarts.
+
+Add an event of your own:
+
+```ts
+await client.publish("app.workout/finished", { minutes: 35, kind: "run" });
+```
+
+Read what you were allowed to read:
+
+```ts
+for await (const event of client.events({ streams: ["summary"], types: ["core/total"] })) {
+  // event.data is typed: { day, category?, service?, seconds }
+  console.log(event.senderName, event.data.day, event.data.category, event.data.seconds);
+}
+```
+
+Follow the account live. The connection is kept up and resumed for you:
+
+```ts
+for await (const event of client.live({ streams: ["summary"] })) {
+  console.log(event.type, event.data);
+}
+```
+
+Suggest a change. It does nothing until the person confirms it on a device:
+
+```ts
+await client.propose({
+  add: {
+    kind: "block",
+    target: { any: [{ category: "video" }] },
+    when: { schedule: { start: 22 * 60, end: 6 * 60 } },
+    action: [{ do: "block" }],
+  },
+  reason: "You asked me to keep evenings clear.",
+});
+```
+
+If the grant has rule capabilities, add a block directly:
+
+```ts
+import { NotAllowedError } from "@mast/client";
+
+try {
+  await client.addBlock({
+    target: { any: [{ category: "video" }] },
+    action: [{ do: "block" }],
+    retire: { delay_ms: 12 * 3_600_000 },
+  });
+} catch (error) {
+  if (error instanceof NotAllowedError) {
+    console.log(error.needs); // what it would have taken
+    console.log(error.has); // what the grant allows
+  } else throw error;
+}
+```
+
+## Examples
+
+Runnable, in `examples/`. Each prints a pairing code on its first run.
+
+| File | What it shows |
+|---|---|
+| `workout-logger.ts` | An app publishing `app.workout/finished`, and the "earn it" rule that counts those events. |
+| `usage-agent.ts` | An agent following usage totals, then adding a limit if its grant allows or proposing one if not. |
+| `today.ts` | A read-only script printing today's usage by category. |
+| `dev-device.ts` | A stand-in device that admits the others against a local relay. |
+
+```sh
+export MAST_RELAY=http://127.0.0.1:8794
+node examples/workout-logger.ts 35 run
+node examples/today.ts
+node examples/usage-agent.ts 60     # admit it with "<code> agent" to let it add blocks
+```
+
+## What is in the package
+
+| Import | Contents |
+|---|---|
+| `@mast/client` | `MastClient`, `RelayClient`, the storage interface with memory and IndexedDB adapters, and the protocol layer. |
+| `@mast/client/protocol` | The protocol layer alone: keys, ids, grants, sealing and opening events, request signing, pairing, the event and rule types. No network. |
+| `@mast/client/file` | `FileStorage`, the one module that needs Node APIs. |
+| `@mast/client/testing` | `TestDevice`, an account's device for tests: creates accounts, admits clients, revokes them, rotates keys. |
+
+Errors are `MastError` with a stable `code`. `RelayError` adds the relay's own code and HTTP status; `NotAllowedError` says what a grant lacks. See [docs/sdk.md](../../docs/sdk.md) for the concepts: what a grant lets a client do, how to ask for one, and how to keep the identity safe.
+
+## Dependencies
+
+Three, all by the same author, audited, with no dependencies of their own:
+
+- `@noble/curves`: Ed25519 signatures and X25519 key agreement.
+- `@noble/ciphers`: ChaCha20-Poly1305.
+- `@noble/hashes`: SHA-256, HMAC and HKDF.
+
+WebCrypto was not used for these because it is not the same everywhere: Ed25519 and X25519 arrived in browsers only recently, ChaCha20-Poly1305 is not in WebCrypto at all, and every WebCrypto call is asynchronous, which would make each protocol function asynchronous. Random bytes do come from WebCrypto (`crypto.getRandomValues`).
+
+HPKE (RFC 9180, base mode, X25519 with HKDF-SHA256 and ChaCha20-Poly1305) is about sixty lines in `src/hpke.ts` on top of those primitives, rather than a fourth dependency. The HPKE packages available bundle their own copies of the same primitives. The implementation is checked against the RFC's own test vector and reproduces the Rust core's output byte for byte.
+
+## Developing
+
+```sh
+pnpm install
+pnpm typecheck        # the core is checked without Node's types, so a Node-only API fails
+pnpm test             # unit tests in Node, including every file in testdata/vectors
+pnpm test:browser     # the same in Chromium (first: pnpm exec playwright install chromium)
+pnpm test:workerd     # unit and relay-backed tests inside workerd
+pnpm test:live        # relay-backed tests in Node and Chromium, the examples, and Rust interop
+pnpm build            # dist/
+pnpm size             # bundle size
+```
+
+The relay-backed tests use a relay at `http://127.0.0.1:8794` and start one from `relay/` if nothing answers there (set up `relay/` as in the five-minute start). `MAST_TEST_RELAY` and `MAST_TEST_SIGNUP_TOKEN` point them elsewhere.
+
+The Rust interop tests need the `mast-interop` binary: `rcargo --pull mast-interop build -p mast-interop` at the repository root.
+
+The event and rule types in `src/model.ts` are checked against the Rust model through `testdata/vectors/model.json`, which the Rust core generates with one sample of every type and every enum variant. `test/unit/model.test.ts` fails if a field or variant exists on one side only.

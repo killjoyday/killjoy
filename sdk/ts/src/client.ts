@@ -528,8 +528,6 @@ export class MastClient {
     } catch (error) {
       throw this.#refused(error);
     }
-    const now = relay.now();
-
     // Grants first, in registration order, so each issuer is known before
     // what it issued. One that fails to verify is left out, which can only
     // make this client accept less.
@@ -548,6 +546,10 @@ export class MastClient {
         problems.push(`a revocation was ignored: ${message(error)}`);
       }
     }
+    // The relay's clock has at least reached its newest registration. This
+    // client's estimate of that clock can be a few milliseconds behind, which
+    // must not make a grant registered a moment ago look like it isn't yet.
+    const now = Math.max(relay.now(), grants.latestRegistration());
     const grant = grants.grantAt(this.identity.client, now);
     if (!grant) throw new MastError("revoked", "this client holds no valid grant: it was revoked, or it expired");
 

@@ -156,6 +156,11 @@ export class TestDevice {
     return grants;
   }
 
+  /** The relay's time for judging grants: never before the newest registration. */
+  #at(grants: GrantSet): number {
+    return Math.max(this.relay.now(), grants.latestRegistration());
+  }
+
   #latest(stream: string): Epoch {
     const latest = this.#keys.get(stream)?.at(-1);
     if (!latest) throw new MastError("no_stream_key", `this device holds no key of ${stream}`);
@@ -199,7 +204,7 @@ export class TestDevice {
     for (const { stream, epoch, record } of await this.relay.listStreams(this.account)) {
       const epochs = this.#keys.get(stream) ?? [];
       if (epochs.some((known) => known.epoch === epoch)) continue;
-      const payload = grants.verifyStreamKey(record, this.relay.now());
+      const payload = grants.verifyStreamKey(record, this.#at(grants));
       let wrapped: string;
       try {
         wrapped = await this.relay.getWrappedKey(this.account, stream, epoch);
@@ -218,7 +223,7 @@ export class TestDevice {
     const readers = new Map<string, Uint8Array>();
     for (const client of grants.clients()) {
       if (client === except) continue;
-      const grant = grants.grantAt(client, this.relay.now());
+      const grant = grants.grantAt(client, this.#at(grants));
       if (grant && grantAllows(grant, stream, "read")) readers.set(client, parseEncKey(grant.enc_key));
     }
     return readers;
@@ -282,7 +287,7 @@ export class TestDevice {
     if (own) {
       // The new stream's key goes to its owner and to every device.
       this.#ext.set(own, { owner: client, name: request.name });
-      await this.#announce(own, this.#readers(grants, own));
+      await this.#announce(own, new Map([...this.#readers(grants, own), [client, encKey]]));
       await this.publishDirectory();
     }
     await this.syncKeys();
@@ -362,7 +367,7 @@ export class TestDevice {
    */
   async revoke(client: string): Promise<void> {
     const before = await this.grants();
-    const grant = before.grantAt(client, this.relay.now());
+    const grant = before.grantAt(client, this.#at(before));
     const revocation = signPayload(this.identity, REVOCATION, {
       v: 1,
       account: this.account,
