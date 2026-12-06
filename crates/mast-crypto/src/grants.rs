@@ -668,6 +668,36 @@ mod tests {
         assert!(!account.valid(&forged, 31));
     }
 
+    /// Second review, finding 4 (`docs/security.md`, 2026-12-07). An honest
+    /// relay registers every version 1 grant before the first version 2
+    /// grant, since from then on it registers version 2 only. A relay that
+    /// lists the account's first version 2 grant as registered before
+    /// version 1 grants a device already holds makes those grants invalid,
+    /// and every device then drops what their clients sent, blocks
+    /// included. Ignored until the owner decides the rule (proposed: a
+    /// version 2 grant registered before a version 1 grant doesn't move the
+    /// cut-off, since only a relay that lies can list one).
+    #[test]
+    #[ignore = "second review finding 4: changes the grant validity rule; needs the owner's decision"]
+    fn a_relay_cannot_cut_off_version_1_grants_by_backdating_a_version_2_grant() {
+        let mut account = Account::version_1();
+        let root = account.root.clone();
+        let phone = Identity::generate();
+        let payload = account.v1(&phone, &root, ClientKind::Device);
+        account.add(&root, payload, 10);
+        assert!(account.valid(&phone, 20));
+
+        // The account upgrades at 30, and the relay lists the first version
+        // 2 grant as registered at 5.
+        let laptop = Identity::generate();
+        let payload = account.payload(&laptop, &root, ClientKind::Device);
+        account.add(&root, payload, 5);
+        assert!(
+            account.valid(&phone, 40),
+            "the phone's version 1 grant, and everything it sent, stopped counting"
+        );
+    }
+
     #[test]
     fn grants_expire() {
         let mut account = Account::new();

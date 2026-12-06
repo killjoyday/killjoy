@@ -5,7 +5,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Account } from "../src/account";
-import { b64, randomBytes, signEvent, signPrune } from "./client";
+import { b64, randomBytes, signEvent, signPrune, signRevocation } from "./client";
 import { addClient, newAccount, newStream, rootOf, sleep, type TestAccount } from "./helpers";
 
 /** Sets limit overrides on the account's Durable Object. */
@@ -157,5 +157,38 @@ describe("pruning", () => {
     // None of it was listed.
     expect((await t.client.listGrants(t.account)).body.prunes).toEqual([]);
     expect((await t.client.prune(t.account, await signPrune(t.root, t.account, stream, head + 1))).status).toBe(201);
+  });
+});
+
+// Second security review (docs/security.md, 2026-12-07), finding 3: an app or
+// agent's events count towards the account's quota for good. It can't prune
+// them, no device may prune another client's events, and revoking it deletes
+// nothing, so a few limited clients can fill the account and leave every
+// device unable to send a new block, cancellation or acceptance. Skipped
+// until the owner decides how a device frees what a revoked app or agent
+// stored; the fix changes the pruning protocol.
+describe("quota held by a revoked app", () => {
+  it.skip("frees the account once the app that filled it is revoked (finding 3, needs a protocol decision)", async () => {
+    const t = await newAccount();
+    const stream = await newStream(t);
+    const app = await addClient(t, rootOf(t), { streams: { [stream]: ["append"] } });
+    const own = await signEvent(t.root, { stream, body: randomBytes(200) });
+    expect((await t.client.append(t.account, [own])).status).toBe(200);
+
+    // The app fills what is left of the account.
+    const appEvents = [];
+    for (let i = 0; i < 4; i++) appEvents.push(await signEvent(app.identity, { stream, body: randomBytes(200) }));
+    expect((await app.client.append(t.account, appEvents)).status).toBe(200);
+    const { total } = await counters(t, app.identity.client);
+    await setLimits(t, { maxAccountBytes: total + 10, pruneMinAgeMs: 1 });
+    const block = await signEvent(t.root, { stream, body: randomBytes(200) });
+    expect((await t.client.append(t.account, [block])).status).toBe(507);
+
+    // The device revokes the app. Nothing it can do frees the app's bytes:
+    // the app can't prune, and no device may prune another client's events.
+    expect((await t.client.revoke(t.account, await signRevocation(t.root, t.account, app.identity.client))).status).toBe(201);
+    const after = await counters(t, app.identity.client);
+    expect(after.usage!.bytes).toBe(0);
+    expect((await t.client.append(t.account, [block])).status).toBe(200);
   });
 });

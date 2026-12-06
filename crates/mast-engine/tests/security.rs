@@ -217,3 +217,84 @@ fn missing_rules_from_a_device_block_everything_until_caught_up() {
     w.facts.rules_missing.clear();
     assert!(!w.blocked(t().plus(HOUR), &youtube()));
 }
+
+/// A block with a way through of the kind `mast-ffi` builds
+/// (`draft.rs`, `exit_from_draft`): it opens for 20 minutes once an
+/// attestation of `kind` naming the rule has been received in the last
+/// minute, at most once a day. `detail` is what an `earned` claim must say.
+fn way_through(kind: &str, detail: Option<&str>) -> Rule {
+    let mut matching = std::collections::BTreeMap::from([
+        ("kind".to_owned(), kind.to_owned()),
+        ("subject".to_owned(), rid("through").to_string()),
+    ]);
+    if let Some(detail) = detail {
+        matching.insert("detail".into(), detail.into());
+    }
+    let uses = Source::Events {
+        kind: "core/attestation".into(),
+        from: None,
+        field: None,
+        matching,
+    };
+    let mut rule = block("through", me(), video(), Condition::Always, DAY);
+    rule.unless = Some(Exit {
+        when: Condition::All(vec![
+            Condition::Aggregate(Aggregate {
+                source: uses.clone(),
+                window: Window::RollingMs(MIN as u64),
+                scope: Scope::Local,
+                cmp: Cmp::AtLeast,
+                value: 1.0,
+            }),
+            Condition::Aggregate(Aggregate {
+                source: uses,
+                window: Window::Day,
+                scope: Scope::Local,
+                cmp: Cmp::Under,
+                value: 2.0,
+            }),
+        ]),
+        grants_ms: Some(20 * MIN as u64),
+    });
+    rule
+}
+
+/// Second review, finding 1 (`docs/security.md`, 2026-12-07): a way through
+/// that is earned by time in other apps is judged only by `Device::ask_exit`,
+/// which checks the earning and then records an `earned` attestation. The
+/// rule counts the attestation from any client of its person, so an app or
+/// agent of the person (here one with no rule rights at all, writing in its
+/// own `ext` stream) opens the block without anything being earned, and so
+/// can a pass. Ignored until the owner decides what may count: the proposed
+/// fix is to count `core/attestation` events in an `events` source only
+/// from devices of the person in the `state` stream, as approvals are
+/// (finding 7 of the first review).
+#[test]
+#[ignore = "second review finding 2: needs the owner's decision on which clients' attestations an events source counts"]
+fn an_app_cannot_open_a_way_through() {
+    let detail = r#"{"minutes":30,"apps":["org.example.notes"],"categories":[]}"#;
+    for (kind, detail) in [("earned", Some(detail)), ("pass", None)] {
+        let mut w = World::new();
+        let rule = way_through(kind, detail);
+        w.rule(&phone(), Some(t()), &rule);
+        assert!(w.blocked(t().plus(MIN), &youtube()));
+
+        let claim = t().plus(2 * MIN);
+        w.send(
+            &focus_app(),
+            &ext(&focus_app()),
+            Some(claim),
+            CoreEvent::Attestation(Attestation {
+                kind: kind.into(),
+                subject: Some(rule.id.to_string()),
+                value: None,
+                detail: detail.map(str::to_owned),
+            }),
+        );
+        let exits = w.eval(claim.plus(1_000)).exits_used;
+        assert!(
+            exits.is_empty(),
+            "an app's {kind} attestation opened the block"
+        );
+    }
+}
