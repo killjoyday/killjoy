@@ -34,6 +34,48 @@ fn adding_a_member_is_instant() {
     assert!(w.blocked(t().plus(MIN), &tiktok()));
 }
 
+/// Decision F of `docs/security.md`: a mapping from a client with a capped
+/// `add_block` counts only against blocks whose retirement terms are within
+/// its cap. The agent may add blocks retirable within a day, so it can't put
+/// the dialer under a week-long block, or one with an end date or an
+/// approver, though it can under a one-day block.
+#[test]
+fn a_capped_mapping_counts_only_against_blocks_within_its_cap() {
+    let mut w = World::new();
+    let dialer_app = Matcher::App(dialer().app.unwrap());
+    let calls = || Target::Any(vec![Matcher::Category("calls".into())]);
+    let week = block("week", me(), calls(), Condition::Always, 7 * DAY);
+    let mut dated = block("dated", me(), calls(), Condition::Always, HOUR);
+    dated.retire.not_before = Some(t().plus(2 * DAY));
+    let mut approved = block("approved", me(), calls(), Condition::Always, HOUR);
+    approved.retire.approver = Some(partner());
+    let day = block("day", me(), calls(), Condition::Always, DAY);
+    for rule in [&week, &dated, &approved, &day] {
+        w.rule(&phone(), Some(t()), rule);
+    }
+    w.mapping(
+        &agent(),
+        Some(t().plus(MIN)),
+        MappingOp::Add,
+        dialer_app.clone(),
+        Label::Category("calls".into()),
+    );
+    assert_eq!(
+        w.restricted_by(t().plus(MIN), &dialer()),
+        vec![day.id.clone()]
+    );
+
+    // The same mapping from a device counts against all of them.
+    w.mapping(
+        &laptop(),
+        Some(t().plus(2 * MIN)),
+        MappingOp::Add,
+        dialer_app,
+        Label::Category("calls".into()),
+    );
+    assert_eq!(w.restricted_by(t().plus(2 * MIN), &dialer()).len(), 4);
+}
+
 #[test]
 fn mappings_reach_through_services() {
     let mut w = World::new();

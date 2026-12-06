@@ -58,7 +58,9 @@ pub(crate) struct MappingRec {
     pub label: Label,
     /// `None` for a mapping this device hasn't sent yet.
     pub received: Option<TimeMs>,
-    pub add_block: bool,
+    /// The sender's `add_block` right, if it has one: a stricter change
+    /// counts only against rules whose retirement terms are within its cap.
+    pub add_block: Option<mast_model::AddBlockCap>,
     pub add_allow: bool,
 }
 
@@ -415,7 +417,7 @@ impl Index {
                 member: mapping.member.clone(),
                 label: mapping.label.clone(),
                 received: e.received,
-                add_block: caps.is_some_and(|c| c.add_block.is_some()),
+                add_block: caps.and_then(|c| c.add_block.clone()),
                 add_allow: caps.is_some_and(|c| c.add_allow),
             }),
             // An approval is the approver's own act: only a device of theirs,

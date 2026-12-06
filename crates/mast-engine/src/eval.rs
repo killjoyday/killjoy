@@ -48,6 +48,19 @@ impl RuleEntry {
     pub fn received_at(&self, now: TimeMs) -> TimeMs {
         self.received.unwrap_or(now)
     }
+
+    /// Whether a client capped at `cap` could have added this rule: its
+    /// retirement terms are readable, its delay is within the cap, and it
+    /// has no end date or approver. Any rule is within no cap.
+    pub fn within(&self, cap: &mast_model::AddBlockCap) -> bool {
+        let terms = &self.rule.retire;
+        cap.max_retire_ms.is_none_or(|max| {
+            self.retirable
+                && terms.delay_ms <= max
+                && terms.not_before.is_none()
+                && terms.approver.is_none()
+        })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -607,7 +620,13 @@ impl<'a> Env<'a> {
             w.note(received.plus(1));
         }
         let at = if m.op == view.stricter {
-            if !m.add_block {
+            // Decision F: a capped client's stricter change counts only
+            // against rules it could have added itself.
+            if !m
+                .add_block
+                .as_ref()
+                .is_some_and(|cap| view.against.within(cap))
+            {
                 return None;
             }
             if m.received.is_none() {

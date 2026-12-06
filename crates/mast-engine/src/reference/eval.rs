@@ -692,7 +692,11 @@ impl<'a> Ctx<'a> {
         view: View,
     ) -> Option<(TimeMs, &'a mast_model::EventId)> {
         let at = if m.op == view.stricter {
-            if !m.add_block {
+            if !m
+                .add_block
+                .as_ref()
+                .is_some_and(|cap| view.against.within(cap))
+            {
                 return None;
             }
             m.received.unwrap_or(self.now)

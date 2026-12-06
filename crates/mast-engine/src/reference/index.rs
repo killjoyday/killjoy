@@ -128,6 +128,19 @@ pub(crate) struct RuleEntry {
     pub zone: Tz,
 }
 
+impl RuleEntry {
+    /// Whether a client capped at `cap` could have added this rule.
+    pub fn within(&self, cap: &mast_model::AddBlockCap) -> bool {
+        let terms = &self.rule.retire;
+        cap.max_retire_ms.is_none_or(|max| {
+            self.retirable
+                && terms.delay_ms <= max
+                && terms.not_before.is_none()
+                && terms.approver.is_none()
+        })
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct RetireEntry<'a> {
     pub event: &'a EventId,
@@ -161,7 +174,9 @@ pub(crate) struct MappingEntry<'a> {
     pub label: &'a Label,
     /// `None` for a mapping this device hasn't sent yet.
     pub received: Option<TimeMs>,
-    pub add_block: bool,
+    /// The sender's `add_block` right, if it has one: a stricter change
+    /// counts only against rules whose retirement terms are within its cap.
+    pub add_block: Option<mast_model::AddBlockCap>,
     pub add_allow: bool,
 }
 
@@ -311,7 +326,7 @@ impl<'a> Index<'a> {
                 member: &mapping.member,
                 label: &mapping.label,
                 received: e.received,
-                add_block: caps.is_some_and(|c| c.add_block.is_some()),
+                add_block: caps.and_then(|c| c.add_block.clone()),
                 add_allow: caps.is_some_and(|c| c.add_allow),
             }),
             CoreEvent::Attestation(attestation) if in_state && attestation.kind == "approval" => {
