@@ -28,7 +28,7 @@ describe("ActivityDebouncer", () => {
     vi.useRealTimers();
   });
 
-  // Third review, finding 6: a page that changes its title more often than
+  // Third review, finding 2: a page that changes its title more often than
   // the delay restarted the timer for good, so the site was never reported
   // and its time counted towards the site in front before it.
   it("emits a changed site even while its title keeps changing", () => {

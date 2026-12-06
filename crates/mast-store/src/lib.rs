@@ -69,7 +69,7 @@ fn set_meta_i64(conn: &Connection, key: &str, value: i64) -> Result<(), StoreErr
 /// lie between those of the events this device holds just before and just
 /// after it in `seq` order, since the relay's `received` never decreases
 /// with `seq`. Otherwise a relay could hold back an allow or a retirement and
-/// hand it over later stamped as long past (third review, finding 2).
+/// hand it over later stamped as long past (third review, finding 3).
 pub(crate) fn check_received_floor(
     conn: &Connection,
     seq: i64,
@@ -711,7 +711,7 @@ mod tests {
         store.put_event(&event("000A", 2, 100), None).unwrap();
     }
 
-    /// Third review, finding 2: an event the relay held back sits below
+    /// Third review, finding 3: an event the relay held back sits below
     /// the sync cursor once it arrives, through the node's catch-up read of
     /// the `rules` stream. Its `received` must still lie between the stamps
     /// of the events around it, or a relay could hand over a withheld
