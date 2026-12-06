@@ -149,6 +149,13 @@ pub enum Command {
         #[command(subcommand)]
         command: BrowserCommand,
     },
+    /// Open proposals from agents or other people waiting for confirmation.
+    Proposals,
+    /// Accept or decline a proposal.
+    Proposal {
+        #[command(subcommand)]
+        command: ProposalCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -203,8 +210,45 @@ pub enum PairCommand {
         #[arg(long)]
         device_name: String,
     },
-    /// On a device already on the account: admit the device showing this code.
-    Accept { code: String },
+    /// On a device already on the account: admit the device, app or agent showing this code.
+    Accept(PairAcceptArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PairAcceptArgs {
+    pub code: String,
+    /// Client kind to admit: device (default), app or agent.
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// Stream classes the app or agent may read (comma-separated: summary,rules,state,detail,ext).
+    #[arg(long, value_delimiter = ',')]
+    pub read: Vec<String>,
+    /// Stream classes the app or agent may write (comma-separated: ext,rules).
+    #[arg(long, value_delimiter = ',')]
+    pub write: Vec<String>,
+    /// Rule capabilities for an app or agent (repeatable or comma-separated:
+    /// add-block:24h, add-block, add-allow, retire).
+    #[arg(long = "rule-cap", value_delimiter = ',')]
+    pub rule_cap: Vec<String>,
+    /// Grant lifetime from now, such as 30d or 24h (apps and agents only).
+    #[arg(long, value_name = "DURATION")]
+    pub expires: Option<String>,
+    /// Skip the confirmation prompt.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProposalCommand {
+    /// Perform the proposed rule add and/or retirement with this device's rights.
+    Accept { event: String },
+    /// Decline the proposal and record the decision.
+    Decline {
+        event: String,
+        /// Optional reason recorded with the decline.
+        #[arg(long)]
+        reason: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

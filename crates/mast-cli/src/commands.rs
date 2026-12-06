@@ -1,6 +1,6 @@
 //! What each command does and prints.
 
-use std::io::Read;
+use std::io::{BufRead, Read, Write};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -9,13 +9,13 @@ use futures_util::StreamExt;
 use mast_api::client::Client;
 use mast_api::*;
 use mast_model::{
-    Action, Attestation, ClientId, EventId, Label, Mapping, MappingOp, RetireTerms, RuleId,
-    RuleKind, RuleTime, Source, StreamClass, Target, TimeMs, Zone,
+    Action, AddBlockCap, Attestation, ClientId, ClientKind, EventId, Label, Mapping, MappingOp,
+    RetireTerms, RuleCaps, RuleId, RuleKind, RuleTime, Source, StreamClass, Target, TimeMs, Zone,
 };
 use serde::Serialize;
 
 use crate::{format, parse, AccountCommand, Cli, Command, DeviceCommand, EventCommand};
-use crate::{EventsArgs, UsageCommand};
+use crate::{EventsArgs, PairAcceptArgs, ProposalCommand, UsageCommand};
 use crate::{MapArgs, MapCommand};
 use crate::{PairCommand, Range, RetirementCommand, RuleCommand, TargetArgs, TermsArgs};
 
@@ -59,13 +59,8 @@ pub async fn run(cli: Cli) -> Result<()> {
             command: PairCommand::Start { relay, device_name },
         } => pair_start(&client, out, relay, device_name).await,
         Command::Pair {
-            command: PairCommand::Accept { code },
-        } => {
-            let accepted = client.accept_pairing(&AcceptPairing { code }).await?;
-            out.emit(&accepted, |a| {
-                println!("Admitted {} ({}).", a.name, a.device)
-            })
-        }
+            command: PairCommand::Accept(args),
+        } => pair_accept(&client, out, args).await,
         Command::Devices => devices(&client, out).await,
         Command::Device {
             command: DeviceCommand::Revoke { id },
@@ -267,6 +262,13 @@ pub async fn run(cli: Cli) -> Result<()> {
             crate::mcp::serve(client, max_retire_ms).await
         }
         Command::NativeHost { browser, .. } => crate::native_host::serve(client, browser).await,
+        Command::Proposals => proposals(&client, out).await,
+        Command::Proposal {
+            command: ProposalCommand::Accept { event },
+        } => proposal_accept(&client, out, event).await,
+        Command::Proposal {
+            command: ProposalCommand::Decline { event, reason },
+        } => proposal_decline(&client, out, event, reason).await,
         Command::Browser { .. } => unreachable!("handled above"),
         Command::Service { .. } => unreachable!("handled above"),
     }
@@ -413,12 +415,23 @@ async fn status(client: &Client, out: Out) -> Result<()> {
                 .last_heard
                 .map(|t| format!(", last heard {}", format::time(t)))
                 .unwrap_or_default();
-            let state = if a.connected {
+            let state = if a.revoked {
+                "revoked — this device was removed from the account"
+            } else if a.connected {
                 "connected"
             } else {
                 "disconnected"
             };
             t.row(vec!["Relay".into(), format!("{state}{heard}")]);
+            if a.revoked {
+                t.row(vec![
+                    "Rejoin".into(),
+                    format!(
+                        "mast pair start --relay {} --device-name {}",
+                        a.relay, s.device_name
+                    ),
+                ]);
+            }
         }
         t.row(vec![
             "Clock".into(),
@@ -549,7 +562,7 @@ async fn devices(client: &Client, out: Out) -> Result<()> {
                 device.name.clone(),
                 format!("{:?}", device.kind).to_lowercase(),
                 device.id.to_string(),
-                if device.valid { "valid" } else { "revoked" }.into(),
+                format_device_grant(device),
                 device
                     .last_heartbeat
                     .map(format::time)
@@ -863,4 +876,357 @@ fn print_decision(d: &Decision) {
     for r in &d.restrictions {
         println!("  {}  {}", r.rule, format::actions(&r.action));
     }
+}
+
+fn parse_client_kind(raw: &str) -> Result<ClientKind> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "device" => Ok(ClientKind::Device),
+        "app" => Ok(ClientKind::App),
+        "agent" => Ok(ClientKind::Agent),
+        other => bail!("unknown --kind {other:?}: use device, app or agent"),
+    }
+}
+
+fn parse_stream_class(raw: &str) -> Result<StreamClass> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "summary" => Ok(StreamClass::Summary),
+        "rules" => Ok(StreamClass::Rules),
+        "state" => Ok(StreamClass::State),
+        "detail" => Ok(StreamClass::Detail),
+        "ext" => Ok(StreamClass::Ext),
+        other => bail!("unknown stream class {other:?}: use summary, rules, state, detail or ext"),
+    }
+}
+
+fn stream_class_name(class: StreamClass) -> &'static str {
+    match class {
+        StreamClass::Summary => "summary",
+        StreamClass::Rules => "rules",
+        StreamClass::State => "state",
+        StreamClass::Detail => "detail",
+        StreamClass::Ext => "ext",
+    }
+}
+
+fn parse_rule_caps(specs: &[String]) -> Result<Option<RuleCaps>> {
+    if specs.is_empty() {
+        return Ok(None);
+    }
+    let mut caps = RuleCaps::default();
+    for raw in specs {
+        let item = raw.trim().to_ascii_lowercase();
+        if item.is_empty() {
+            continue;
+        }
+        if item == "add-block" {
+            caps.add_block = Some(AddBlockCap {
+                max_retire_ms: None,
+            });
+        } else if let Some(dur) = item.strip_prefix("add-block:") {
+            let ms = parse::duration_ms(dur)?;
+            caps.add_block = Some(AddBlockCap {
+                max_retire_ms: Some(ms),
+            });
+        } else if item == "add-allow" {
+            caps.add_allow = true;
+        } else if item == "retire" {
+            caps.retire = true;
+        } else {
+            bail!(
+                "unknown --rule-cap {raw:?}: use add-block:<duration> (e.g. add-block:24h), add-block, add-allow or retire"
+            );
+        }
+    }
+    Ok(Some(caps))
+}
+
+async fn pair_accept(client: &Client, out: Out, args: PairAcceptArgs) -> Result<()> {
+    let has_grant_flags = !args.read.is_empty()
+        || !args.write.is_empty()
+        || !args.rule_cap.is_empty()
+        || args.expires.is_some();
+    let explicit_kind = args.kind.as_deref().map(parse_client_kind).transpose()?;
+    if explicit_kind == Some(ClientKind::Device) && has_grant_flags {
+        bail!("device grants always have full access; omit --read/--write/--rule-cap/--expires for devices");
+    }
+    if explicit_kind.is_none() && has_grant_flags {
+        bail!("specify --kind app or --kind agent when setting --read, --write, --rule-cap or --expires");
+    }
+
+    // Inspect the waiting pairing request so we can show the client's claimed
+    // kind and name before admitting it.
+    let preview = client
+        .inspect_pairing(&InspectPairing {
+            code: args.code.clone(),
+        })
+        .await?;
+
+    let kind = explicit_kind.unwrap_or(ClientKind::Device);
+    if kind != preview.kind {
+        bail!(
+            "pairing request claims kind {:?} ({:?}), not {:?}; pass --kind {} if you intend to admit it",
+            preview.kind,
+            preview.name,
+            kind,
+            format!("{:?}", preview.kind).to_lowercase()
+        );
+    }
+
+    let grant = if kind == ClientKind::Device {
+        None
+    } else {
+        let read: Vec<StreamClass> = args
+            .read
+            .iter()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| parse_stream_class(s))
+            .collect::<Result<_>>()?;
+        let write: Vec<StreamClass> = args
+            .write
+            .iter()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| parse_stream_class(s))
+            .collect::<Result<_>>()?;
+        let rules = parse_rule_caps(&args.rule_cap)?;
+        let expires_at = match &args.expires {
+            Some(dur) => {
+                let ms = i64::try_from(parse::duration_ms(dur)?).context("duration too long")?;
+                let now = client.status().await?.now;
+                Some(now.plus(ms))
+            }
+            None => None,
+        };
+        Some(GrantSpec {
+            read,
+            write,
+            rules,
+            expires_at,
+        })
+    };
+
+    if !out.json || !args.yes {
+        let mut stderr = std::io::stderr();
+        let kind_str = format!("{:?}", preview.kind).to_lowercase();
+        writeln!(
+            stderr,
+            "Pairing request from {kind_str} {:?} ({}):",
+            preview.name, preview.client
+        )?;
+        match &grant {
+            None => {
+                writeln!(
+                    stderr,
+                    "  Grant: full device access (read & write all streams, add/retire rules, issue grants, never expires)"
+                )?;
+            }
+            Some(spec) => {
+                let read_str = if spec.read.is_empty() {
+                    "none".to_owned()
+                } else {
+                    spec.read
+                        .iter()
+                        .map(|c| stream_class_name(*c))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let mut write_classes = spec.write.clone();
+                if !write_classes.contains(&StreamClass::Ext) {
+                    write_classes.push(StreamClass::Ext);
+                }
+                if spec
+                    .rules
+                    .as_ref()
+                    .is_some_and(|r| r.add_block.is_some() || r.add_allow || r.retire)
+                    && !write_classes.contains(&StreamClass::Rules)
+                {
+                    write_classes.push(StreamClass::Rules);
+                }
+                let write_str = write_classes
+                    .iter()
+                    .map(|c| match c {
+                        StreamClass::Ext => "ext (own)",
+                        other => stream_class_name(*other),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let rules_str = format_rule_caps(spec.rules.as_ref());
+                let exp_str = spec
+                    .expires_at
+                    .map(format::time)
+                    .unwrap_or_else(|| "never".into());
+                writeln!(stderr, "  Kind:    {kind_str}")?;
+                writeln!(stderr, "  Read:    {read_str}")?;
+                writeln!(stderr, "  Write:   {write_str}")?;
+                writeln!(stderr, "  Rules:   {rules_str}")?;
+                writeln!(stderr, "  Expires: {exp_str}")?;
+            }
+        }
+        if !args.yes {
+            write!(stderr, "Admit this {kind_str}? [y/N] ")?;
+            stderr.flush()?;
+            let mut line = String::new();
+            std::io::stdin().lock().read_line(&mut line)?;
+            let answer = line.trim().to_ascii_lowercase();
+            if answer != "y" && answer != "yes" {
+                bail!("cancelled");
+            }
+        }
+    }
+
+    let accepted = client
+        .accept_pairing(&AcceptPairing {
+            code: args.code,
+            kind: Some(kind),
+            grant,
+        })
+        .await?;
+    out.emit(&accepted, |a| {
+        println!("Admitted {} ({}).", a.name, a.device);
+    })
+}
+
+fn format_rule_caps(caps: Option<&RuleCaps>) -> String {
+    let Some(caps) = caps else {
+        return "none".into();
+    };
+    let mut parts = Vec::new();
+    if let Some(block) = &caps.add_block {
+        match block.max_retire_ms {
+            Some(ms) => parts.push(format!("add-block<={}", format::duration_ms(ms))),
+            None => parts.push("add-block".into()),
+        }
+    }
+    if caps.add_allow {
+        parts.push("add-allow".into());
+    }
+    if caps.retire {
+        parts.push("retire".into());
+    }
+    if parts.is_empty() {
+        "none".into()
+    } else {
+        parts.join(", ")
+    }
+}
+
+fn format_device_grant(device: &DeviceInfo) -> String {
+    if !device.valid {
+        return "revoked".into();
+    }
+    let Some(grant) = &device.grant else {
+        return "valid".into();
+    };
+    if device.kind == ClientKind::Device && grant.issue {
+        return "valid (full)".into();
+    }
+    let mut parts = Vec::new();
+    if !grant.read.is_empty() {
+        let r = grant
+            .read
+            .iter()
+            .map(|c| stream_class_name(*c))
+            .collect::<Vec<_>>()
+            .join(",");
+        parts.push(format!("read:{r}"));
+    }
+    if !grant.write.is_empty() {
+        let w = grant
+            .write
+            .iter()
+            .map(|c| stream_class_name(*c))
+            .collect::<Vec<_>>()
+            .join(",");
+        parts.push(format!("write:{w}"));
+    }
+    if grant.rules.is_some() {
+        parts.push(format_rule_caps(grant.rules.as_ref()));
+    }
+    if let Some(exp) = grant.expires_at {
+        parts.push(format!("exp {}", format::time(exp)));
+    }
+    if parts.is_empty() {
+        "valid".into()
+    } else {
+        format!("valid ({})", parts.join("; "))
+    }
+}
+
+async fn proposals(client: &Client, out: Out) -> Result<()> {
+    let list = client.proposals().await?;
+    out.emit(&list, |p| {
+        if p.proposals.is_empty() {
+            println!("No open proposals.");
+            return;
+        }
+        let mut t = format::Table::new(&["EVENT", "FROM", "PROPOSAL", "REASON", "TIME"]);
+        for item in &p.proposals {
+            let from = match (&item.sender_name, item.sender_kind) {
+                (Some(name), Some(kind)) => {
+                    format!("{name} ({})", format!("{kind:?}").to_lowercase())
+                }
+                (Some(name), None) => name.clone(),
+                _ => item.sender.to_string(),
+            };
+            let mut summary = Vec::new();
+            if let Some(rule) = &item.proposal.add {
+                let kind = match rule.kind {
+                    RuleKind::Block => "block",
+                    RuleKind::Allow => "allow",
+                };
+                summary.push(format!("add {kind} {}", format::target(&rule.target)));
+            }
+            if let Some(retire) = &item.proposal.retire {
+                summary.push(format!("retire {retire}"));
+            }
+            t.row(vec![
+                item.event.to_string(),
+                from,
+                summary.join("; "),
+                if item.proposal.reason.is_empty() {
+                    "-".into()
+                } else {
+                    item.proposal.reason.clone()
+                },
+                format::time(item.received.unwrap_or(item.time)),
+            ]);
+        }
+        t.print();
+    })
+}
+
+async fn proposal_accept(client: &Client, out: Out, event: String) -> Result<()> {
+    let event = EventId::parse(event)?;
+    let accepted = client.accept_proposal(&event).await?;
+    out.emit(&accepted, |a| {
+        println!("Accepted proposal {}.", a.proposal);
+        if let Some(added) = &a.added {
+            print_added(added);
+        }
+        if let Some(retired) = &a.retired {
+            match (retired.at, retired.needs_approval) {
+                (Some(at), false) => {
+                    println!("Retirement starts; stops applying at {}.", format::time(at))
+                }
+                (Some(at), true) => println!(
+                    "Retirement starts; stops applying at {} at the earliest, once approved.",
+                    format::time(at)
+                ),
+                (None, _) => println!("Retirement starts; stops applying once approved."),
+            }
+            println!("To cancel: mast retirement cancel {}", retired.event);
+        }
+    })
+}
+
+async fn proposal_decline(
+    client: &Client,
+    out: Out,
+    event: String,
+    reason: Option<String>,
+) -> Result<()> {
+    let event = EventId::parse(event)?;
+    let recorded = client
+        .decline_proposal(&event, &DeclineProposal { reason })
+        .await?;
+    out.emit(&recorded, |_| println!("Declined proposal {event}."))
 }
