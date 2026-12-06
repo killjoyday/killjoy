@@ -1,0 +1,804 @@
+//! What each command does and prints.
+
+use std::io::Read;
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::Local;
+use futures_util::StreamExt;
+use mast_api::client::Client;
+use mast_api::*;
+use mast_model::{
+    Action, Attestation, ClientId, EventId, Label, Mapping, MappingOp, RetireTerms, RuleId,
+    RuleKind, RuleTime, Source, StreamClass, Target, TimeMs, Zone,
+};
+use serde::Serialize;
+
+use crate::{format, parse, AccountCommand, Cli, Command, EventCommand, MapArgs, MapCommand};
+use crate::{EventsArgs, UsageCommand};
+use crate::{PairCommand, Range, RetirementCommand, RuleCommand, TargetArgs, TermsArgs};
+
+pub async fn run(cli: Cli) -> Result<()> {
+    let client = match cli.socket {
+        Some(path) => Client::new(path),
+        None => Client::from_env()?,
+    };
+    let out = Out { json: cli.json };
+    match cli.command {
+        Command::Status => status(&client, out).await,
+        Command::Account {
+            command:
+                AccountCommand::Create {
+                    relay,
+                    signup_token,
+                    device_name,
+                },
+        } => {
+            let created = client
+                .create_account(&CreateAccount {
+                    relay: relay.clone(),
+                    signup_token,
+                    device_name,
+                })
+                .await?;
+            out.emit(&created, |c| {
+                println!("Created account {} on {relay}.", c.account);
+                println!("This device is {}, belonging to {}.", c.device, c.person);
+            })
+        }
+        Command::Pair {
+            command: PairCommand::Start { relay, device_name },
+        } => pair_start(&client, out, relay, device_name).await,
+        Command::Pair {
+            command: PairCommand::Accept { code },
+        } => {
+            let accepted = client.accept_pairing(&AcceptPairing { code }).await?;
+            out.emit(&accepted, |a| {
+                println!("Admitted {} ({}).", a.name, a.device)
+            })
+        }
+        Command::Devices => devices(&client, out).await,
+        Command::Usage {
+            command: None,
+            range,
+            by,
+        } => usage_summary(&client, out, range, &by).await,
+        Command::Usage {
+            command:
+                Some(UsageCommand::Detail {
+                    range,
+                    device,
+                    app,
+                    service,
+                    category,
+                    limit,
+                }),
+            ..
+        } => {
+            let (from, to) = range_ms(&range)?;
+            let query = UsageDetailQuery {
+                from,
+                to,
+                device: device.map(ClientId::parse).transpose()?,
+                app,
+                service,
+                category,
+                limit,
+            };
+            usage_detail(&client, out, query).await
+        }
+        Command::Events(args) => events(&client, out, args).await,
+        Command::Event {
+            command: EventCommand::Add { kind, data, time },
+        } => {
+            let data: serde_json::Value =
+                serde_json::from_str(&data).context("--data is not valid JSON")?;
+            let time = time.map(|t| parse::time(&t, Local::now())).transpose()?;
+            let recorded = client.add_event(&NewEvent { kind, time, data }).await?;
+            out.emit(&recorded, |r| println!("Added event {}.", r.event))
+        }
+        Command::Watch { kind } => watch(&client, out, kind).await,
+        Command::Rules => rules(&client, out).await,
+        Command::Rule {
+            command: RuleCommand::Add { file },
+        } => {
+            let text = if file == "-" {
+                let mut text = String::new();
+                std::io::stdin().read_to_string(&mut text)?;
+                text
+            } else {
+                std::fs::read_to_string(&file).with_context(|| format!("reading {file}"))?
+            };
+            let value: serde_json::Value =
+                serde_json::from_str(&text).context("the rule is not valid JSON")?;
+            let added = client.add_rule(&NewRule::from_value(value)?).await?;
+            out.emit(&added, print_added)
+        }
+        Command::Rule {
+            command: RuleCommand::Retire { id },
+        } => {
+            let id = RuleId::parse(id)?;
+            let started = client.retire_rule(&id).await?;
+            out.emit(&started, |s| {
+                match (s.at, s.needs_approval) {
+                    (Some(at), false) => println!("Rule {id} stops applying at {}.", format::time(at)),
+                    (Some(at), true) => println!(
+                        "Rule {id} stops applying at {} at the earliest, once its approver approves.",
+                        format::time(at)
+                    ),
+                    (None, _) => println!("Rule {id} stops applying once its approver approves."),
+                }
+                println!("To cancel: mast retirement cancel {}", s.event);
+            })
+        }
+        Command::Retirement {
+            command: RetirementCommand::Cancel { event },
+        } => {
+            let event = EventId::parse(event)?;
+            let recorded = client.cancel_retirement(&event).await?;
+            out.emit(&recorded, |_| println!("Cancelled retirement {event}."))
+        }
+        Command::Limit(args) => {
+            let template = Template::DailyLimit(DailyLimit {
+                target: target(&args.target)?,
+                limit_seconds: parse::duration_seconds(&args.per_day)?,
+                action: actions(&args.action)?,
+                terms: terms(&args.terms)?,
+            });
+            add_template(&client, out, template).await
+        }
+        Command::Bedtime(args) => {
+            let template = Template::Bedtime(Bedtime {
+                days: args
+                    .days
+                    .as_deref()
+                    .map(parse::days)
+                    .transpose()?
+                    .unwrap_or_default(),
+                start: parse::minute_of_day(&args.start)?,
+                end: parse::minute_of_day(&args.end)?,
+                allow: matchers(&args.allow)?,
+                terms: terms(&args.terms)?,
+            });
+            add_template(&client, out, template).await
+        }
+        Command::Focus(args) => {
+            let template = Template::FocusSession(FocusSession {
+                target: target(&args.target)?,
+                from: args
+                    .from
+                    .map(|t| parse::time(&t, Local::now()))
+                    .transpose()?,
+                duration_ms: parse::duration_ms(&args.duration)?,
+                terms: terms(&args.terms)?,
+            });
+            add_template(&client, out, template).await
+        }
+        Command::Loop(args) => {
+            let template = Template::BreakTheLoop(BreakTheLoop {
+                target: target(&args.target)?,
+                opens: args.opens,
+                within_ms: parse::duration_ms(&args.within)?,
+                action: actions(&args.action)?,
+                terms: terms(&args.terms)?,
+            });
+            add_template(&client, out, template).await
+        }
+        Command::Earn(args) => {
+            let template = Template::EarnIt(EarnIt {
+                target: target(&args.target)?,
+                limit_seconds: parse::duration_seconds(&args.per_day)?,
+                earned: Source::Events {
+                    kind: args.earned_type,
+                    from: args.earned_from.map(ClientId::parse).transpose()?,
+                    field: args.earned_field,
+                    matching: Default::default(),
+                },
+                at_least: args.at_least,
+                grants_ms: parse::duration_ms(&args.grants)?,
+                terms: terms(&args.terms)?,
+            });
+            add_template(&client, out, template).await
+        }
+        Command::Lock(args) => {
+            let template = Template::LockNow(LockNow {
+                duration_ms: parse::duration_ms(&args.duration)?,
+                allow: matchers(&args.allow)?,
+                terms: terms(&args.terms)?,
+            });
+            add_template(&client, out, template).await
+        }
+        Command::Map { command } => {
+            let (op, args) = match command {
+                MapCommand::Add(args) => (MappingOp::Add, args),
+                MapCommand::Remove(args) => (MappingOp::Remove, args),
+            };
+            map(&client, out, op, args).await
+        }
+        Command::Decide { app, domain } => {
+            if app.is_none() && domain.is_none() {
+                bail!("give --app or --domain");
+            }
+            let decision = client.decide(&DecideQuery { app, domain }).await?;
+            out.emit(&decision, print_decision)
+        }
+        Command::Attest {
+            kind,
+            subject,
+            value,
+            detail,
+        } => {
+            let recorded = client
+                .attest(&Attestation {
+                    kind,
+                    subject,
+                    value,
+                    detail,
+                })
+                .await?;
+            out.emit(&recorded, |r| println!("Recorded attestation {}.", r.event))
+        }
+        Command::Mcp { max_retire_hours } => {
+            let max_retire_ms = max_retire_hours
+                .checked_mul(3_600_000)
+                .ok_or_else(|| anyhow!("--max-retire-hours is too large"))?;
+            crate::mcp::serve(client, max_retire_ms).await
+        }
+    }
+}
+
+/// Text or JSON output.
+#[derive(Clone, Copy)]
+struct Out {
+    json: bool,
+}
+
+impl Out {
+    fn emit<T: Serialize>(self, value: &T, human: impl FnOnce(&T)) -> Result<()> {
+        if self.json {
+            println!("{}", serde_json::to_string_pretty(value)?);
+        } else {
+            human(value);
+        }
+        Ok(())
+    }
+}
+
+fn range_ms(range: &Range) -> Result<(TimeMs, TimeMs)> {
+    let now = Local::now();
+    let from = match &range.from {
+        Some(text) => parse::time(text, now)?,
+        None => parse::start_of_day(now)?,
+    };
+    let to = match &range.to {
+        Some(text) => parse::time(text, now)?,
+        None => TimeMs(now.timestamp_millis()),
+    };
+    if to < from {
+        bail!("--to is before --from");
+    }
+    Ok((from, to))
+}
+
+fn target(args: &TargetArgs) -> Result<Target> {
+    if args.everything {
+        return Ok(Target::AllExcept(Vec::new()));
+    }
+    if !args.all_except.is_empty() {
+        return Ok(Target::AllExcept(matchers(&args.all_except)?));
+    }
+    if args.any.is_empty() {
+        bail!("say what the rule applies to with --target (or --all-except, or --everything)");
+    }
+    Ok(Target::Any(matchers(&args.any)?))
+}
+
+fn matchers(texts: &[String]) -> Result<Vec<mast_model::Matcher>> {
+    texts.iter().map(|t| parse::matcher(t)).collect()
+}
+
+fn actions(texts: &[String]) -> Result<Vec<Action>> {
+    if texts.is_empty() {
+        return Ok(vec![Action::Block { close: false }]);
+    }
+    texts.iter().map(|t| parse::action(t)).collect()
+}
+
+fn terms(args: &TermsArgs) -> Result<Terms> {
+    let mut time = RuleTime::default();
+    if let Some(zone) = &args.zone {
+        time.zone = Zone::from(zone.clone());
+    }
+    if let Some(resets) = &args.day_resets {
+        time.day_resets = parse::minute_of_day(resets)?;
+    }
+    let retire = RetireTerms {
+        delay_ms: args
+            .retire_delay
+            .as_deref()
+            .map(parse::duration_ms)
+            .transpose()?
+            .unwrap_or(0),
+        ..RetireTerms::default()
+    };
+    Ok(Terms { time, retire })
+}
+
+async fn add_template(client: &Client, out: Out, template: Template) -> Result<()> {
+    let added = client.add_from_template(&template).await?;
+    out.emit(&added, print_added)
+}
+
+fn print_added(added: &RuleAdded) {
+    let rule = &added.rule;
+    let name = if rule.name.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", rule.name)
+    };
+    match rule.kind {
+        RuleKind::Block => {
+            println!("Added block {}{name}. It applies at once.", rule.id);
+            println!("  target   {}", format::target(&rule.target));
+            println!("  action   {}", format::actions(&rule.action));
+            println!("  retiring {}", format::retire_terms(&rule.retire));
+        }
+        RuleKind::Allow => {
+            println!("Added allow {}{name}.", rule.id);
+            println!("  target   {}", format::target(&rule.target));
+            println!(
+                "  It wins against each existing block once it has stood for that block's retirement terms."
+            );
+        }
+    }
+}
+
+async fn status(client: &Client, out: Out) -> Result<()> {
+    let status = client.status().await?;
+    out.emit(&status, |s| {
+        let mut t = format::Table::new(&["", ""]);
+        t.row(vec![
+            "Device".into(),
+            format!("{} ({})", s.device_name, s.device),
+        ]);
+        t.row(vec!["Person".into(), s.person.to_string()]);
+        t.row(vec!["Platform".into(), s.capabilities.platform.clone()]);
+        t.row(vec![
+            "Observes".into(),
+            list_or_none(&s.capabilities.observe),
+        ]);
+        t.row(vec![
+            "Enforces".into(),
+            list_or_none(&s.capabilities.enforce),
+        ]);
+        t.row(vec![
+            "Account".into(),
+            match &s.account {
+                None => "none (standalone)".into(),
+                Some(a) => format!("{} on {}", a.account, a.relay),
+            },
+        ]);
+        if let Some(a) = &s.account {
+            let heard = a
+                .last_heard
+                .map(|t| format!(", last heard {}", format::time(t)))
+                .unwrap_or_default();
+            let state = if a.connected {
+                "connected"
+            } else {
+                "disconnected"
+            };
+            t.row(vec!["Relay".into(), format!("{state}{heard}")]);
+        }
+        t.row(vec![
+            "Clock".into(),
+            format!("{} ms from the relay's", signed(s.clock_offset_ms)),
+        ]);
+        if let Some(zone) = &s.zone {
+            t.row(vec!["Zone".into(), zone.clone()]);
+        }
+        t.row(vec![
+            "Outbox".into(),
+            format!("{} event{} to send", s.outbox, plural(s.outbox)),
+        ]);
+        t.row(vec![
+            "Version".into(),
+            format!("{} (rule model {})", s.version, s.model_version),
+        ]);
+        // The header row is blank for this table.
+        t.print_body();
+    })
+}
+
+fn signed(n: i64) -> String {
+    if n >= 0 {
+        format!("+{n}")
+    } else {
+        n.to_string()
+    }
+}
+
+fn plural(n: u64) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+fn list_or_none(items: &[String]) -> String {
+    if items.is_empty() {
+        "nothing".into()
+    } else {
+        items.join(", ")
+    }
+}
+
+async fn pair_start(client: &Client, out: Out, relay: String, device_name: String) -> Result<()> {
+    let started = client
+        .start_pairing(&StartPairing { relay, device_name })
+        .await?;
+    if out.json {
+        println!("{}", serde_json::to_string_pretty(&started)?);
+    } else {
+        println!("Pairing code: {}", started.code);
+        println!(
+            "On a device already on the account, run: mast pair accept {}",
+            started.code
+        );
+        println!(
+            "Waiting (the code expires at {})…",
+            format::time(started.expires_at)
+        );
+    }
+    // Give up a little after the code expires, in case the node never says.
+    let give_up = started.expires_at.plus(30 * TimeMs::SECOND);
+    loop {
+        let state = client.pairing().await?;
+        match &state {
+            PairingState::Waiting { .. } => {
+                if Local::now().timestamp_millis() > give_up.0 {
+                    bail!("the pairing code expired before another device accepted it");
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            PairingState::Done { account, .. } => {
+                let account = account.clone();
+                return out.emit(&state, |_| {
+                    println!("Paired: this device is now on account {account}.")
+                });
+            }
+            PairingState::Failed { reason } => {
+                if out.json {
+                    println!("{}", serde_json::to_string_pretty(&state)?);
+                }
+                bail!("pairing failed: {reason}");
+            }
+        }
+    }
+}
+
+async fn devices(client: &Client, out: Out) -> Result<()> {
+    let devices = client.devices().await?;
+    out.emit(&devices, |d| {
+        let mut t = format::Table::new(&["", "NAME", "KIND", "ID", "LAST HEARTBEAT", "ENFORCES"]);
+        for device in &d.devices {
+            t.row(vec![
+                if device.this_device { "*" } else { "" }.into(),
+                device.name.clone(),
+                format!("{:?}", device.kind).to_lowercase(),
+                device.id.to_string(),
+                device
+                    .last_heartbeat
+                    .map(format::time)
+                    .unwrap_or_else(|| "never".into()),
+                device
+                    .capabilities
+                    .as_ref()
+                    .map(|c| list_or_none(&c.enforce))
+                    .unwrap_or_else(|| "unknown".into()),
+            ]);
+        }
+        t.print();
+    })
+}
+
+async fn usage_summary(client: &Client, out: Out, range: Range, by: &str) -> Result<()> {
+    let (from, to) = range_ms(&range)?;
+    let group_by: GroupBy = serde_json::from_value(serde_json::Value::String(by.into()))
+        .map_err(|_| anyhow!("--by is category, service, app or device"))?;
+    let summary = client
+        .usage_summary(&UsageSummaryQuery { from, to, group_by })
+        .await?;
+    out.emit(&summary, |s| {
+        println!(
+            "Usage by {} from {} to {}",
+            s.group_by.as_str(),
+            format::time(s.from),
+            format::time(s.to)
+        );
+        if s.groups.is_empty() {
+            println!("No usage recorded.");
+            return;
+        }
+        let mut t = format::Table::new(&[&s.group_by.as_str().to_uppercase(), "TIME", "SHARE"]);
+        for g in &s.groups {
+            let key = match (&g.name, &g.key) {
+                (Some(name), Some(key)) => format!("{name} ({key})"),
+                (None, Some(key)) => key.clone(),
+                (_, None) => "(unlabelled)".into(),
+            };
+            let share = (g.seconds * 100).checked_div(s.total_seconds).unwrap_or(0);
+            t.row(vec![
+                key,
+                format::duration_secs(g.seconds),
+                format!("{share}%"),
+            ]);
+        }
+        t.row(vec![
+            "Total".into(),
+            format::duration_secs(s.total_seconds),
+            String::new(),
+        ]);
+        t.print();
+    })
+}
+
+async fn usage_detail(client: &Client, out: Out, query: UsageDetailQuery) -> Result<()> {
+    let detail = client.usage_detail(&query).await?;
+    out.emit(&detail, |d| {
+        if d.intervals.is_empty() {
+            println!("No usage recorded.");
+            return;
+        }
+        let mut t = format::Table::new(&[
+            "START",
+            "TIME",
+            "DEVICE",
+            "APP OR DOMAIN",
+            "SERVICE",
+            "CATEGORY",
+        ]);
+        let dash = || "-".to_owned();
+        for i in &d.intervals {
+            t.row(vec![
+                format::time(i.start),
+                format::duration_secs(u64::from(i.usage.seconds)),
+                i.device.to_string(),
+                i.usage
+                    .app
+                    .clone()
+                    .or_else(|| i.usage.domain.clone())
+                    .unwrap_or_else(dash),
+                i.usage.service.clone().unwrap_or_else(dash),
+                i.usage.category.clone().unwrap_or_else(dash),
+            ]);
+        }
+        t.print();
+    })
+}
+
+async fn events(client: &Client, out: Out, args: EventsArgs) -> Result<()> {
+    let now = Local::now();
+    let query = EventsQuery {
+        kind: args.kind,
+        stream_class: args
+            .stream_class
+            .map(|c| {
+                serde_json::from_value::<StreamClass>(serde_json::Value::String(c))
+                    .map_err(|_| anyhow!("--class is summary, rules, state, detail or ext"))
+            })
+            .transpose()?,
+        sender: args.sender.map(ClientId::parse).transpose()?,
+        from: args.from.map(|t| parse::time(&t, now)).transpose()?,
+        to: args.to.map(|t| parse::time(&t, now)).transpose()?,
+        limit: args.limit,
+        order: args.latest.then_some(Order::Desc),
+    };
+    let events = client.events(&query).await?;
+    out.emit(&events, |e| {
+        if e.events.is_empty() {
+            println!("No events.");
+            return;
+        }
+        let mut t = format::Table::new(&["TIME", "TYPE", "SENDER", "", "DATA"]);
+        for event in &e.events {
+            t.row(vec![
+                format::time(event.body.time),
+                event.body.kind.clone(),
+                event.sender.to_string(),
+                if event.trusted { "" } else { "untrusted" }.into(),
+                event.body.data.to_string(),
+            ]);
+        }
+        t.print();
+    })
+}
+
+async fn watch(client: &Client, out: Out, kind: Option<String>) -> Result<()> {
+    let mut messages = client.watch(&WatchQuery { kind }).await?;
+    if !out.json {
+        eprintln!("Watching. Press Ctrl-C to stop.");
+    }
+    loop {
+        let message = tokio::select! {
+            message = messages.next() => message,
+            _ = tokio::signal::ctrl_c() => return Ok(()),
+        };
+        let Some(message) = message else {
+            bail!("the service closed the stream");
+        };
+        let message = message?;
+        if out.json {
+            println!("{}", serde_json::to_string(&message)?);
+            continue;
+        }
+        match &message {
+            WatchMessage::Event { event } => println!(
+                "{}  {}  from {}{}  {}",
+                format::clock(event.received.unwrap_or(event.body.time)),
+                event.body.kind,
+                event.sender,
+                if event.trusted { "" } else { " (untrusted)" },
+                event.body.data
+            ),
+            WatchMessage::Decision { activity, decision } => {
+                let what = activity
+                    .app
+                    .clone()
+                    .or_else(|| activity.domain.clone())
+                    .unwrap_or_else(|| "activity".into());
+                if decision.allowed {
+                    println!("decision  {what} is allowed");
+                } else {
+                    let rules: Vec<String> = decision
+                        .restrictions
+                        .iter()
+                        .map(|r| r.rule.to_string())
+                        .collect();
+                    println!("decision  {what} is restricted by {}", rules.join(", "));
+                }
+            }
+            WatchMessage::Rules => println!("rules     changed; run mast rules"),
+        }
+    }
+}
+
+async fn rules(client: &Client, out: Out) -> Result<()> {
+    let rules = client.rules().await?;
+    out.emit(&rules, |r| {
+        if r.rules.is_empty() {
+            println!("No rules.");
+            return;
+        }
+        let mut t = format::Table::new(&["ID", "KIND", "NAME", "STATE", "TARGET", "RETIRING"]);
+        for state in &r.rules {
+            let rule = &state.rule;
+            t.row(vec![
+                rule.id.to_string(),
+                match rule.kind {
+                    RuleKind::Block => "block",
+                    RuleKind::Allow => "allow",
+                }
+                .into(),
+                if rule.name.is_empty() {
+                    "-".into()
+                } else {
+                    rule.name.clone()
+                },
+                rule_state(state),
+                format::target(&rule.target),
+                format::retire_terms(&rule.retire),
+            ]);
+        }
+        t.print();
+        for state in &r.rules {
+            for p in &state.retiring {
+                let when = match (p.at, p.needs_approval) {
+                    (Some(at), false) => format!("at {}", format::time(at)),
+                    (Some(at), true) => {
+                        format!("at {} at the earliest, once approved", format::time(at))
+                    }
+                    (None, true) => "once approved".into(),
+                    (None, false) => "once the relay accepts the request".into(),
+                };
+                println!(
+                    "{} retires {when} (cancel with: mast retirement cancel {})",
+                    state.rule.id, p.event
+                );
+            }
+        }
+    })
+}
+
+fn rule_state(state: &RuleState) -> String {
+    let mut text = if let Some(at) = state.retired {
+        format!("retired {}", format::time(at))
+    } else if state.rule.kind == RuleKind::Allow {
+        if state.wins_against.is_empty() {
+            "standing".into()
+        } else {
+            let ids: Vec<String> = state.wins_against.iter().map(ToString::to_string).collect();
+            format!("wins against {}", ids.join(", "))
+        }
+    } else if state.lifted {
+        match state.lifted_until {
+            Some(until) => format!("lifted until {}", format::time(until)),
+            None => "lifted".into(),
+        }
+    } else if state.in_force {
+        "in force".into()
+    } else {
+        "not in force".into()
+    };
+    if state.unreadable {
+        text.push_str(" (unreadable: applied as a plain block)");
+    }
+    if state.received.is_none() {
+        text.push_str(" (not yet sent)");
+    }
+    text
+}
+
+async fn map(client: &Client, out: Out, op: MappingOp, args: MapArgs) -> Result<()> {
+    let member = parse::matcher(&args.member)?;
+    if !matches!(
+        member,
+        mast_model::Matcher::App(_)
+            | mast_model::Matcher::Domain(_)
+            | mast_model::Matcher::Service(_)
+    ) {
+        bail!("a mapping's member is app:…, domain:… or service:…");
+    }
+    let label = match (args.category, args.service) {
+        (Some(category), _) => Label::Category(category),
+        (None, Some(service)) => Label::Service(service),
+        (None, None) => bail!("give --category or --service"),
+    };
+    let text = format!(
+        "{} {} {}",
+        match op {
+            MappingOp::Add => "Put",
+            MappingOp::Remove => "Took",
+        },
+        format::matcher(&member),
+        match (&op, &label) {
+            (MappingOp::Add, Label::Category(c)) => format!("under category {c}"),
+            (MappingOp::Add, Label::Service(s)) => format!("under service {s}"),
+            (MappingOp::Remove, Label::Category(c)) => format!("out of category {c}"),
+            (MappingOp::Remove, Label::Service(s)) => format!("out of service {s}"),
+        }
+    );
+    let recorded = client
+        .change_mapping(&Mapping { op, member, label })
+        .await?;
+    out.emit(&recorded, |r| println!("{text} (event {}).", r.event))
+}
+
+fn print_decision(d: &Decision) {
+    let a = &d.activity;
+    let mut what = a
+        .app
+        .clone()
+        .or_else(|| a.domain.clone())
+        .unwrap_or_else(|| "this".into());
+    let labels: Vec<String> = [
+        a.service.as_ref().map(|s| format!("service {s}")),
+        a.category.as_ref().map(|c| format!("category {c}")),
+        a.section.as_ref().map(|s| format!("section {s}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !labels.is_empty() {
+        what = format!("{what} ({})", labels.join(", "));
+    }
+    if d.allowed {
+        println!("{what} is allowed.");
+        return;
+    }
+    println!("{what} is restricted:");
+    for r in &d.restrictions {
+        println!("  {}  {}", r.rule, format::actions(&r.action));
+    }
+}

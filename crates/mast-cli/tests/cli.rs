@@ -1,0 +1,606 @@
+//! Runs the `mast` binary against the real server over the fake backend.
+
+mod common;
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use common::Server;
+use mast_api::testing::{self, DEVICE, OTHER_DEVICE, PAIRING_CODE};
+use mast_model::{TimeMs, Usage};
+use serde_json::Value;
+
+fn stdout(assert: &assert_cmd::assert::Assert) -> String {
+    String::from_utf8_lossy(&assert.get_output().stdout).into_owned()
+}
+
+fn stderr(assert: &assert_cmd::assert::Assert) -> String {
+    String::from_utf8_lossy(&assert.get_output().stderr).into_owned()
+}
+
+fn json(assert: &assert_cmd::assert::Assert) -> Value {
+    serde_json::from_slice(&assert.get_output().stdout).expect("stdout is JSON")
+}
+
+fn usage(app: &str, service: &str, category: &str, seconds: u32) -> Usage {
+    Usage {
+        seconds,
+        app: Some(app.into()),
+        service: Some(service.into()),
+        category: Some(category.into()),
+        ..Usage::default()
+    }
+}
+
+#[test]
+fn reports_a_service_that_isnt_running() {
+    let assert = assert_cmd::Command::new(env!("CARGO_BIN_EXE_mast"))
+        .args(["--socket", "/nonexistent/mast.sock", "status"])
+        .assert()
+        .failure();
+    let err = stderr(&assert);
+    assert!(err.contains("isn't running"), "{err}");
+    assert!(err.contains("/nonexistent/mast.sock"), "{err}");
+}
+
+#[test]
+fn status_in_both_modes() {
+    let server = Server::start();
+    let assert = server.mast().arg("status").assert().success();
+    let out = stdout(&assert);
+    assert!(
+        out.contains("Device    laptop (c_aaaaaaaaaaaaaaaaaaaaaaaaaa)"),
+        "{out}"
+    );
+    assert!(out.contains("none (standalone)"), "{out}");
+    assert!(out.contains("+12 ms"), "{out}");
+
+    let assert = server.mast().args(["status", "--json"]).assert().success();
+    let status = json(&assert);
+    assert_eq!(status["device"], DEVICE);
+    assert_eq!(status["capabilities"]["platform"], "linux");
+}
+
+#[test]
+fn account_pairing_and_devices() {
+    let server = Server::start();
+    // Pairing a fresh device: shows the code, then waits until done.
+    let assert = server
+        .mast()
+        .args([
+            "pair",
+            "start",
+            "--relay",
+            "https://r.example",
+            "--device-name",
+            "laptop",
+        ])
+        .timeout(Duration::from_secs(20))
+        .assert()
+        .success();
+    let out = stdout(&assert);
+    assert!(
+        out.contains(&format!("Pairing code: {PAIRING_CODE}")),
+        "{out}"
+    );
+    assert!(
+        out.contains("Paired: this device is now on account a_"),
+        "{out}"
+    );
+
+    // Now on an account, a second create is refused with the service's message.
+    let assert = server
+        .mast()
+        .args([
+            "account",
+            "create",
+            "--relay",
+            "https://r.example",
+            "--signup-token",
+            "t",
+            "--device-name",
+            "laptop",
+        ])
+        .assert()
+        .failure();
+    assert!(stderr(&assert).contains("already has an account"));
+
+    let assert = server
+        .mast()
+        .args(["pair", "accept", PAIRING_CODE])
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains(&format!("Admitted phone ({OTHER_DEVICE})")));
+
+    let assert = server.mast().arg("devices").assert().success();
+    let out = stdout(&assert);
+    assert!(out.contains("NAME"), "{out}");
+    assert!(out.contains("laptop") && out.contains("phone"), "{out}");
+    assert!(out.contains("never"), "{out}");
+
+    let assert = server.mast().args(["--json", "devices"]).assert().success();
+    assert_eq!(json(&assert)["devices"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn account_create_in_json() {
+    let server = Server::start();
+    let assert = server
+        .mast()
+        .args([
+            "--json",
+            "account",
+            "create",
+            "--relay",
+            "https://r.example",
+            "--signup-token",
+            "t",
+            "--device-name",
+            "laptop",
+        ])
+        .assert()
+        .success();
+    assert_eq!(json(&assert)["account"], testing::ACCOUNT);
+    let assert = server.mast().arg("status").assert().success();
+    assert!(stdout(&assert).contains("connected"));
+}
+
+#[test]
+fn usage_summary_and_detail() {
+    let server = Server::start();
+    let now = testing::now();
+    server.backend.add_usage(
+        DEVICE,
+        now.minus(60_000),
+        usage("firefox", "youtube", "video", 4800),
+    );
+    server.backend.add_usage(
+        DEVICE,
+        now.minus(30_000),
+        usage("code", "vscode", "work", 1800),
+    );
+    server.backend.add_usage(
+        OTHER_DEVICE,
+        now.minus(20_000),
+        usage("yt", "youtube", "video", 600),
+    );
+    // Long ago: outside today.
+    server
+        .backend
+        .add_usage(DEVICE, TimeMs(1_000_000), usage("x", "x", "social", 999));
+
+    let assert = server
+        .mast()
+        .args(["usage", "--from", "-1h"])
+        .assert()
+        .success();
+    let out = stdout(&assert);
+    assert!(out.contains("Usage by category"), "{out}");
+    assert!(out.contains("video     1h 30m  75%"), "{out}");
+    assert!(out.contains("work      30m     25%"), "{out}");
+    assert!(out.contains("Total     2h"), "{out}");
+    assert!(!out.contains("social"), "{out}");
+
+    let assert = server
+        .mast()
+        .args(["usage", "--from", "-1h", "--by", "service", "--json"])
+        .assert()
+        .success();
+    let summary = json(&assert);
+    assert_eq!(summary["group_by"], "service");
+    assert_eq!(summary["groups"][0]["key"], "youtube");
+    assert_eq!(summary["total_seconds"], 7200);
+
+    server
+        .mast()
+        .args(["usage", "--by", "planet"])
+        .assert()
+        .failure();
+
+    let assert = server
+        .mast()
+        .args(["usage", "detail", "--from", "-1h", "--service", "youtube"])
+        .assert()
+        .success();
+    let out = stdout(&assert);
+    assert!(out.contains("1h 20m"), "{out}");
+    assert!(out.contains("10m"), "{out}");
+    assert!(!out.contains("vscode"), "{out}");
+
+    let assert = server
+        .mast()
+        .args([
+            "--json",
+            "usage",
+            "detail",
+            "--from",
+            "-1h",
+            "--device",
+            OTHER_DEVICE,
+        ])
+        .assert()
+        .success();
+    let detail = json(&assert);
+    assert_eq!(detail["intervals"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["intervals"][0]["app"], "yt");
+}
+
+#[test]
+fn events_and_event_add() {
+    let server = Server::start();
+    let assert = server
+        .mast()
+        .args([
+            "event",
+            "add",
+            "app.focus/session",
+            "--data",
+            r#"{"minutes":25}"#,
+        ])
+        .assert()
+        .success();
+    assert!(stdout(&assert).starts_with("Added event "));
+
+    let assert = server
+        .mast()
+        .args(["event", "add", "core/rule", "--data", "{}"])
+        .assert()
+        .failure();
+    assert!(stderr(&assert).contains("not an app.<name>/<event> type"));
+
+    server
+        .mast()
+        .args(["event", "add", "app.focus/session", "--data", "{oops"])
+        .assert()
+        .failure();
+
+    let assert = server
+        .mast()
+        .args(["events", "--type", "app.focus/*"])
+        .assert()
+        .success();
+    let out = stdout(&assert);
+    assert!(out.contains("app.focus/session"), "{out}");
+    assert!(out.contains("untrusted"), "{out}");
+    assert!(out.contains(r#"{"minutes":25}"#), "{out}");
+
+    let assert = server
+        .mast()
+        .args(["events", "--class", "ext", "--json"])
+        .assert()
+        .success();
+    let events = json(&assert);
+    assert_eq!(events["events"][0]["type"], "app.focus/session");
+    assert_eq!(events["events"][0]["trusted"], false);
+
+    let assert = server
+        .mast()
+        .args(["events", "--class", "rules"])
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains("No events."));
+}
+
+#[test]
+fn templates_rules_and_retirement() {
+    let server = Server::start();
+    let assert = server.mast().arg("rules").assert().success();
+    assert!(stdout(&assert).contains("No rules."));
+
+    let assert = server
+        .mast()
+        .args([
+            "limit",
+            "--target",
+            "category:video",
+            "--per-day",
+            "45m",
+            "--action",
+            "slow:150",
+            "--action",
+            "block",
+            "--retire-delay",
+            "24h",
+        ])
+        .assert()
+        .success();
+    let out = stdout(&assert);
+    assert!(out.contains("Added block r_"), "{out}");
+    assert!(out.contains("(Daily limit)"), "{out}");
+    assert!(
+        out.contains("slow network to 150 kbps, then block"),
+        "{out}"
+    );
+    assert!(out.contains("1d delay"), "{out}");
+
+    let assert = server
+        .mast()
+        .args([
+            "--json",
+            "bedtime",
+            "--start",
+            "22:30",
+            "--end",
+            "06:00",
+            "--days",
+            "weekdays",
+            "--allow",
+            "app:dialer",
+        ])
+        .assert()
+        .success();
+    let bedtime = json(&assert);
+    assert_eq!(bedtime["rule"]["when"]["schedule"]["start"], 22 * 60 + 30);
+    assert_eq!(
+        bedtime["rule"]["when"]["schedule"]["days"],
+        serde_json::json!([1, 2, 3, 4, 5])
+    );
+
+    server
+        .mast()
+        .args(["focus", "--target", "domain:youtube.com", "--for", "90m"])
+        .assert()
+        .success();
+    let assert = server
+        .mast()
+        .args([
+            "--json",
+            "loop",
+            "--target",
+            "service:instagram",
+            "--opens",
+            "3",
+            "--within",
+            "10m",
+            "--action",
+            "wait:30s",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        json(&assert)["rule"]["when"]["aggregate"]["window"]["rolling_ms"],
+        600_000
+    );
+    let assert = server
+        .mast()
+        .args([
+            "--json",
+            "earn",
+            "--target",
+            "category:games",
+            "--per-day",
+            "30m",
+            "--earned-type",
+            "app.focus/session",
+            "--earned-field",
+            "minutes",
+            "--at-least",
+            "30",
+            "--grants",
+            "1h",
+        ])
+        .assert()
+        .success();
+    assert_eq!(json(&assert)["rule"]["unless"]["grants_ms"], 3_600_000);
+    let assert = server
+        .mast()
+        .args(["lock", "--for", "2h", "--allow", "app:maps"])
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains("lock out except app:maps"));
+
+    // A template needs a target.
+    let assert = server
+        .mast()
+        .args(["limit", "--per-day", "45m"])
+        .assert()
+        .failure();
+    assert!(stderr(&assert).contains("--target"));
+
+    // A raw rule from stdin.
+    let assert = server
+        .mast()
+        .args(["--json", "rule", "add", "-"])
+        .write_stdin(r#"{"kind":"allow","target":{"any":[{"app":"dialer"}]}}"#)
+        .assert()
+        .success();
+    let allow_id = json(&assert)["rule"]["id"].as_str().unwrap().to_owned();
+    server
+        .mast()
+        .args(["rule", "add", "-"])
+        .write_stdin(r#"{"kind":"block","target":{"any":[]}}"#)
+        .assert()
+        .failure();
+
+    let assert = server.mast().args(["--json", "rules"]).assert().success();
+    let rules = json(&assert);
+    assert_eq!(rules["rules"].as_array().unwrap().len(), 7);
+    let limit_id = rules["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["rule"]["name"] == "Daily limit")
+        .unwrap()["rule"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let assert = server.mast().arg("rules").assert().success();
+    let out = stdout(&assert);
+    for name in [
+        "Daily limit",
+        "Bedtime",
+        "Focus session",
+        "Break the loop",
+        "Earn it",
+        "Lock now",
+    ] {
+        assert!(out.contains(name), "{name} missing from\n{out}");
+    }
+    assert!(out.contains("in force"), "{out}");
+    assert!(out.contains("everything"), "{out}");
+
+    let assert = server
+        .mast()
+        .args(["rule", "retire", &limit_id])
+        .assert()
+        .success();
+    let out = stdout(&assert);
+    assert!(
+        out.contains(&format!("Rule {limit_id} stops applying at ")),
+        "{out}"
+    );
+    let cancel_line = out
+        .lines()
+        .find(|l| l.starts_with("To cancel: mast retirement cancel "))
+        .unwrap();
+    let retire_event = cancel_line.rsplit(' ').next().unwrap().to_owned();
+
+    let assert = server.mast().arg("rules").assert().success();
+    assert!(stdout(&assert).contains(&format!("{limit_id} retires at ")));
+
+    let assert = server
+        .mast()
+        .args(["retirement", "cancel", &retire_event])
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains("Cancelled retirement"));
+    let assert = server
+        .mast()
+        .args(["retirement", "cancel", &retire_event])
+        .assert()
+        .failure();
+    assert!(stderr(&assert).contains("no pending retirement"));
+
+    // Retiring an allow is instant.
+    let assert = server
+        .mast()
+        .args(["--json", "rule", "retire", &allow_id])
+        .assert()
+        .success();
+    assert_eq!(json(&assert)["needs_approval"], false);
+    let assert = server.mast().arg("rules").assert().success();
+    assert!(stdout(&assert).contains("retired "));
+
+    server
+        .mast()
+        .args(["rule", "retire", "not-an-id"])
+        .assert()
+        .failure();
+}
+
+#[test]
+fn mappings_decisions_and_attestations() {
+    let server = Server::start();
+    let assert = server
+        .mast()
+        .args(["map", "add", "domain:nebula.tv", "--category", "video"])
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains("Put domain:nebula.tv under category video"));
+    let assert = server
+        .mast()
+        .args(["--json", "map", "remove", "app:chess", "--service", "games"])
+        .assert()
+        .success();
+    assert!(json(&assert)["event"].is_string());
+    server
+        .mast()
+        .args(["map", "add", "category:x", "--category", "video"])
+        .assert()
+        .failure();
+
+    let assert = server
+        .mast()
+        .args(["decide", "--domain", "youtube.com"])
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains("youtube.com is allowed."));
+    server
+        .mast()
+        .args(["focus", "--target", "domain:youtube.com", "--for", "1h"])
+        .assert()
+        .success();
+    let assert = server
+        .mast()
+        .args(["decide", "--domain", "www.youtube.com"])
+        .assert()
+        .success();
+    let out = stdout(&assert);
+    assert!(out.contains("www.youtube.com is restricted:"), "{out}");
+    assert!(out.contains("block and close"), "{out}");
+    let assert = server
+        .mast()
+        .args(["--json", "decide", "--app", "firefox"])
+        .assert()
+        .success();
+    assert_eq!(json(&assert)["allowed"], true);
+    server.mast().arg("decide").assert().failure();
+
+    let assert = server
+        .mast()
+        .args(["attest", "scan", "--subject", "desk-tag"])
+        .assert()
+        .success();
+    assert!(stdout(&assert).starts_with("Recorded attestation "));
+    let assert = server
+        .mast()
+        .args(["--json", "events", "--type", "core/attestation"])
+        .assert()
+        .success();
+    assert_eq!(json(&assert)["events"][0]["data"]["subject"], "desk-tag");
+}
+
+#[test]
+fn watch_prints_messages_as_they_arrive() {
+    let server = Server::start();
+    for json_mode in [true, false] {
+        let mut command = server.mast_process();
+        if json_mode {
+            command.arg("--json");
+        }
+        let mut child = command
+            .args(["watch", "--type", "app.focus/*"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+
+        // Keep adding until the watcher has subscribed and printed one.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(lines.next());
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let line = loop {
+            server
+                .mast()
+                .args(["event", "add", "app.other/x"])
+                .assert()
+                .success();
+            server
+                .mast()
+                .args(["event", "add", "app.focus/session", "--data", r#"{"m":1}"#])
+                .assert()
+                .success();
+            if let Ok(line) = receiver.recv_timeout(Duration::from_millis(300)) {
+                break line.unwrap().unwrap();
+            }
+            assert!(Instant::now() < deadline, "watch printed nothing");
+        };
+        child.kill().unwrap();
+        let _ = child.wait();
+        if json_mode {
+            let message: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(message["kind"], "event");
+            assert_eq!(message["event"]["type"], "app.focus/session");
+        } else {
+            assert!(line.contains("app.focus/session"), "{line}");
+            assert!(line.contains("(untrusted)"), "{line}");
+            assert!(!line.contains("app.other"), "{line}");
+        }
+    }
+    let _ = std::io::stdout().flush();
+}
