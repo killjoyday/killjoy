@@ -15,10 +15,89 @@
     "Account": { "type": "durable-object", "storage": "sqlite" },
     "Pairing": { "type": "durable-object", "storage": "sqlite" }
   },
+  // Per-address edge rate limits (Cloudflare Workers Rate Limiting binding).
+  // Keep RL_*_PERIOD_S in vars in step with each binding's simple.period so
+  // Retry-After matches the configured window.
+  "ratelimits": [
+    {
+      "name": "RL_PAIRING",
+      "namespace_id": "1001",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RL_SIGNUP",
+      "namespace_id": "1002",
+      "simple": { "limit": 10, "period": 60 }
+    },
+    {
+      "name": "RL_AUTH_FAIL",
+      "namespace_id": "1003",
+      "simple": { "limit": 20, "period": 60 }
+    }
+  ],
+  "vars": {
+    "RL_PAIRING_PERIOD_S": "60",
+    "RL_SIGNUP_PERIOD_S": "60",
+    "RL_AUTH_FAIL_PERIOD_S": "60",
+    // Per-client append ceiling inside Account DO: 1000 events per 60 s.
+    "APPEND_RATE_EVENTS": "1000",
+    "APPEND_RATE_WINDOW_MS": "60000",
+    // Stored event envelope byte quotas inside Account DO: 64 MiB / client, 256 MiB / account.
+    "MAX_CLIENT_BYTES": "67108864",
+    "MAX_ACCOUNT_BYTES": "268435456"
+  },
   // SIGNUP_TOKEN gates POST /v1/accounts. When it is unset, anyone may sign up.
   "secrets": { "required": ["SIGNUP_TOKEN"] },
+  // Never log request URLs or query strings: WebSocket auth signatures travel in the query (decision J).
   "observability": {
     "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    },
     "traces": { "enabled": true }
+  },
+  // High limits for local integration test suites that create many accounts and pairings from localhost.
+  "env": {
+    "test": {
+      "durable_objects": {
+        "bindings": [
+          { "name": "ACCOUNT", "class_name": "Account" },
+          { "name": "PAIRING", "class_name": "Pairing" }
+        ]
+      },
+      "exports": {
+        "Account": { "type": "durable-object", "storage": "sqlite" },
+        "Pairing": { "type": "durable-object", "storage": "sqlite" }
+      },
+      "ratelimits": [
+        {
+          "name": "RL_PAIRING",
+          "namespace_id": "1001",
+          "simple": { "limit": 100000, "period": 60 }
+        },
+        {
+          "name": "RL_SIGNUP",
+          "namespace_id": "1002",
+          "simple": { "limit": 100000, "period": 60 }
+        },
+        {
+          "name": "RL_AUTH_FAIL",
+          "namespace_id": "1003",
+          "simple": { "limit": 100000, "period": 60 }
+        }
+      ],
+      "vars": {
+        "RL_PAIRING_PERIOD_S": "60",
+        "RL_SIGNUP_PERIOD_S": "60",
+        "RL_AUTH_FAIL_PERIOD_S": "60",
+        "APPEND_RATE_EVENTS": "100000",
+        "APPEND_RATE_WINDOW_MS": "60000",
+        "MAX_CLIENT_BYTES": "67108864",
+        "MAX_ACCOUNT_BYTES": "268435456"
+      },
+      "secrets": { "required": ["SIGNUP_TOKEN"] }
+    }
   }
 }

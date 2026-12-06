@@ -7,7 +7,8 @@ export type ErrorCode =
   | "not_found"
   | "conflict"
   | "too_large"
-  | "rate_limited";
+  | "rate_limited"
+  | "quota_exceeded";
 
 const STATUS: Record<ErrorCode, number> = {
   bad_request: 400,
@@ -17,20 +18,36 @@ const STATUS: Record<ErrorCode, number> = {
   conflict: 409,
   too_large: 413,
   rate_limited: 429,
+  quota_exceeded: 507,
 };
 
 /** Thrown anywhere in request handling; turned into the protocol's error shape. */
 export class HttpError extends Error {
   readonly code: ErrorCode;
+  readonly retryAfterSeconds: number | undefined;
 
-  constructor(code: ErrorCode, message: string) {
+  constructor(code: ErrorCode, message: string, retryAfterSeconds?: number) {
     super(message);
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
-export function errorResponse(code: ErrorCode, message: string): Response {
-  return Response.json({ error: { code, message } }, { status: STATUS[code] });
+export function errorResponse(code: ErrorCode, message: string, retryAfterSeconds?: number): Response {
+  const headers: Record<string, string> = {};
+  if (retryAfterSeconds !== undefined) {
+    headers["retry-after"] = String(Math.max(1, Math.ceil(retryAfterSeconds)));
+  }
+  return Response.json({ error: { code, message } }, { status: STATUS[code], headers });
+}
+
+/**
+ * Formats an unexpected error for logging without leaking URL query strings
+ * (WebSocket request signatures travel in the query; see decision J).
+ */
+export function redactErrorForLog(err: unknown): string {
+  const text = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  return text.replace(/\?[^\s"'<>)]+/g, "?[redacted]");
 }
 
 /** Runs a handler and converts an HttpError into its response. */
@@ -38,8 +55,8 @@ export async function handleErrors(fn: () => Promise<Response>): Promise<Respons
   try {
     return await fn();
   } catch (err) {
-    if (err instanceof HttpError) return errorResponse(err.code, err.message);
-    console.error(JSON.stringify({ msg: "unhandled error", error: String(err) }));
+    if (err instanceof HttpError) return errorResponse(err.code, err.message, err.retryAfterSeconds);
+    console.error(JSON.stringify({ msg: "unhandled error", error: redactErrorForLog(err) }));
     throw err;
   }
 }
@@ -92,5 +109,6 @@ export const CORS_HEADERS: Record<string, string> = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
   "access-control-allow-headers": "content-type, mast-client, mast-time, mast-signature",
+  "access-control-expose-headers": "retry-after",
   "access-control-max-age": "86400",
 };

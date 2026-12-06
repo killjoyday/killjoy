@@ -4,6 +4,7 @@
 
 import { b64decode } from "./encoding";
 import { CORS_HEADERS, HttpError, handleErrors, parseJsonObject, readBody } from "./http";
+import { clientAddress, edgeLimitPeriods, enforceRateLimit } from "./limits";
 import { MAX_BOX_BYTES, MIN_BOX_BYTES, type Side } from "./pairing";
 import { ACCOUNT_ID, PAIRING_ID } from "./protocol";
 
@@ -12,6 +13,39 @@ export { Pairing } from "./pairing";
 
 const MAX_SIGNUP_BODY = 64 * 1024;
 const MAX_PAIRING_BODY = 8 * 1024;
+
+function hasAuthCredentials(request: Request, url: URL): boolean {
+  if (
+    request.headers.has("mast-client") &&
+    request.headers.has("mast-time") &&
+    request.headers.has("mast-signature")
+  ) {
+    return true;
+  }
+  if (
+    request.headers.get("upgrade")?.toLowerCase() === "websocket" &&
+    url.searchParams.has("mast_client") &&
+    url.searchParams.has("mast_time") &&
+    url.searchParams.has("mast_sig")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Counts an authentication failure against the per-address failure limiter.
+ * Returns the original 401 response while under the limit, or converts it
+ * into a 429 with Retry-After once exceeded. Authenticated responses never
+ * pass through here.
+ */
+async function countAuthFailure(response: Response, env: Env, ip: string, periodSeconds: number): Promise<Response> {
+  if (response.status !== 401 || !env.RL_AUTH_FAIL) return response;
+  const { success } = await env.RL_AUTH_FAIL.limit({ key: ip });
+  if (success) return response;
+  await response.body?.cancel();
+  throw new HttpError("rate_limited", "too many authentication failures", periodSeconds);
+}
 
 async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
@@ -22,29 +56,43 @@ async function route(request: Request, env: Env): Promise<Response> {
     return Response.json({ now: Date.now() });
   }
 
-  if (parts[1] === "pairings" && parts.length === 4) {
-    const [, , id, side] = parts as [string, string, string, string];
-    if (!PAIRING_ID.test(id) || (side !== "request" && side !== "response")) {
-      throw new HttpError("not_found", "no such route");
+  const ip = clientAddress(request);
+  const periods = edgeLimitPeriods(env as unknown as Record<string, unknown>);
+
+  if (parts[1] === "pairings") {
+    await enforceRateLimit(env.RL_PAIRING, ip, periods.pairingPeriodSeconds, "too many pairing requests");
+    if (parts.length === 4) {
+      const [, , id, side] = parts as [string, string, string, string];
+      if (!PAIRING_ID.test(id) || (side !== "request" && side !== "response")) {
+        throw new HttpError("not_found", "no such route");
+      }
+      return pairing(request, env, id, side);
     }
-    return pairing(request, env, id, side);
+    throw new HttpError("not_found", "no such route");
   }
 
   if (parts[1] === "accounts") {
     // Account creation names the account in the body; everything else in the path.
     if (parts.length === 2 && request.method === "POST") {
+      await enforceRateLimit(env.RL_SIGNUP, ip, periods.signupPeriodSeconds, "too many account creation requests");
       const body = await readBody(request, MAX_SIGNUP_BODY);
       const account = parseJsonObject(body).account;
       if (typeof account !== "string" || !ACCOUNT_ID.test(account)) {
         throw new HttpError("bad_request", "bad account id");
       }
-      return env.ACCOUNT.getByName(account).fetch(
+      const response = await env.ACCOUNT.getByName(account).fetch(
         new Request(request.url, { method: "POST", headers: request.headers, body }),
       );
+      return countAuthFailure(response, env, ip, periods.authFailPeriodSeconds);
     }
     const account = parts[2];
     if (account !== undefined && ACCOUNT_ID.test(account)) {
-      return env.ACCOUNT.getByName(account).fetch(request);
+      if (!hasAuthCredentials(request, url)) {
+        await enforceRateLimit(env.RL_AUTH_FAIL, ip, periods.authFailPeriodSeconds, "too many authentication failures");
+        throw new HttpError("unauthenticated", "missing Mast-Client, Mast-Time or Mast-Signature");
+      }
+      const response = await env.ACCOUNT.getByName(account).fetch(request);
+      return countAuthFailure(response, env, ip, periods.authFailPeriodSeconds);
     }
   }
 
