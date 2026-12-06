@@ -1,0 +1,16 @@
+// Hosting the web app on Cloudflare Workers as static files, with no Worker
+// code. Workers static assets applies build-app/_headers (the CSP and the
+// rest). Build first with scripts/web-build-app.sh, then, from relay/ (which
+// has wrangler installed):
+//
+//   pnpm exec wrangler deploy --config ../web/wrangler.app.jsonc
+//
+// Any other static host works too; see docs/web-app.md, "Hosting it".
+{
+  "$schema": "../relay/node_modules/wrangler/config-schema.json",
+  "name": "mast-web-app",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./build-app"
+  }
+}

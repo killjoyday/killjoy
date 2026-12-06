@@ -16,7 +16,8 @@ import {
   STREAM_CLASS_ORDER,
   validateGrantDraft,
 } from '../lib/grants';
-import { api, connection, devices, devicesError, now, refreshDevices, refreshStatus, status, zone } from '../state/store';
+import { api, connection, devices, devicesError, now, refreshDevices, refreshStatus, status, webApp, zone } from '../state/store';
+import { href } from '../lib/route';
 import { Confirm, DurationInput, Empty, Field, Loading, Segmented } from '../ui/common';
 
 const KIND_NAMES: Record<ClientKind, string> = { device: 'Device', app: 'App', agent: 'Agent' };
@@ -55,16 +56,30 @@ function message(e: unknown): string {
 
 export function Devices() {
   const s = status.value;
+  // The web app is not a device: it can't add or remove anything here.
+  const web = webApp.value;
   return (
     <div class="page">
       <header class="page-head">
         <div>
           <h1>Devices</h1>
-          <p>This device, your account, and everything that sends to it.</p>
+          <p>
+            {web ? (
+              <>
+                Everything that sends to your account, and what each may do. Devices, apps and agents are admitted and
+                removed on a device: only a device’s grant lets it admit others, and this browser’s is an app’s. What this
+                browser may do is under <a href={href('browser')}>This browser</a>.
+              </>
+            ) : (
+              'This device, your account, and everything that sends to it.'
+            )}
+          </p>
         </div>
       </header>
       {!s ? (
         <Loading what="Loading this device" />
+      ) : web ? (
+        <DeviceList />
       ) : (
         <>
           <ThisDevice />
@@ -840,7 +855,7 @@ function ClientRow({ d, readOnly = false, onRevoke }: { d: DeviceInfo; readOnly?
       <div class="title">
         <h4>{d.name}</h4>
         <span class="tag">{KIND_NAMES[d.kind].toLowerCase()}</span>
-        {d.this_device && <span class="faint small">this device</span>}
+        {d.this_device && <span class="faint small">{webApp.value ? 'this browser' : 'this device'}</span>}
         {inactive && <span class="state-word quiet">{inactive === 'expired' ? 'Expired' : 'Removed'}</span>}
         {quiet && <span class="state-word warning">Quiet</span>}
       </div>
@@ -875,7 +890,7 @@ function ClientRow({ d, readOnly = false, onRevoke }: { d: DeviceInfo; readOnly?
           )}
         </p>
       )}
-      {!readOnly && !d.this_device && d.valid && (
+      {!readOnly && !webApp.value && !d.this_device && d.valid && (
         <div class="controls">
           <button
             type="button"

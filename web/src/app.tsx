@@ -1,3 +1,4 @@
+import type { ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { forgetToken } from './api/client';
 import { count, relative } from './lib/format';
@@ -22,9 +23,25 @@ const SCREENS: [string, string][] = [
   ['devices', 'Devices'],
 ];
 
-function Screen() {
+/**
+ * What the web app adds to the dashboard: its own screens, and words for a
+ * page that reads the account through the relay rather than from a device.
+ */
+export interface Shell {
+  screens: [string, string][];
+  screen: (name: string) => ComponentChildren | null;
+  /** Under the screens: who this is, and whether the relay answers. */
+  foot: () => ComponentChildren;
+  offline: { title: string; body: ComponentChildren; banner: ComponentChildren };
+  /** Shown above every screen. */
+  notice?: () => ComponentChildren;
+}
+
+function Screen({ shell }: { shell: Shell | undefined }) {
   const { parts } = route.value;
   const [first = 'today', second, third] = parts;
+  const own = shell?.screen(first);
+  if (own) return <>{own}</>;
   switch (first) {
     case 'history':
       return <History />;
@@ -111,19 +128,20 @@ function NoToken({ refused }: { refused: boolean }) {
   );
 }
 
-export function App() {
+export function App({ shell }: { shell?: Shell } = {}) {
   const c = connection.value;
   const parts = route.value.parts;
   const active = parts[0] ?? 'today';
+  const screens = shell ? [...SCREENS, ...shell.screens] : SCREENS;
 
   useEffect(() => {
-    const name = SCREENS.find(([k]) => k === active)?.[1] ?? 'Today';
+    const name = screens.find(([k]) => k === active)?.[1] ?? 'Today';
     document.title = `${name} · Mast`;
     // On narrow screens the nav scrolls sideways; keep the current screen in view.
     document.querySelector('.nav a[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [active]);
 
-  if (c === 'no-token' || c === 'unauthorized') {
+  if (!shell && (c === 'no-token' || c === 'unauthorized')) {
     if (c === 'unauthorized') forgetToken();
     return <NoToken refused={c === 'unauthorized'} />;
   }
@@ -138,7 +156,7 @@ export function App() {
           Mast<small>Screen time, by your rules</small>
         </div>
         <ul>
-          {SCREENS.map(([key, name]) => {
+          {screens.map(([key, name]) => {
             const count = key === 'proposals' ? (proposals.value?.length ?? 0) : 0;
             return (
               <li key={key}>
@@ -154,33 +172,46 @@ export function App() {
             );
           })}
         </ul>
-        <Foot />
+        {shell ? shell.foot() : <Foot />}
       </nav>
       <main id="main" tabIndex={-1}>
         {c === 'offline' && !status.value ? (
-          <div class="state">
-            <h1>The Mast service isn’t running</h1>
-            <p>
-              This page talks to the Mast service on this computer, and it isn’t answering. Start it again (the
-              program is <code>mastd</code>) and this page connects by itself; there’s no need to reload.
-            </p>
-          </div>
+          shell ? (
+            <div class="state">
+              <h1>{shell.offline.title}</h1>
+              <p>{shell.offline.body}</p>
+            </div>
+          ) : (
+            <div class="state">
+              <h1>The Mast service isn’t running</h1>
+              <p>
+                This page talks to the Mast service on this computer, and it isn’t answering. Start it again (the
+                program is <code>mastd</code>) and this page connects by itself; there’s no need to reload.
+              </p>
+            </div>
+          )
         ) : (
           <>
-            {c === 'offline' && (
-              <div class="banner" role="alert">
-                <strong>The Mast service isn’t running.</strong> What you see may be out of date, and changes can’t be
-                made. This page reconnects by itself when <code>mastd</code> starts again.
-              </div>
-            )}
-            {status.value?.account?.revoked && (
+            {c === 'offline' &&
+              (shell ? (
+                <div class="banner" role="alert">
+                  {shell.offline.banner}
+                </div>
+              ) : (
+                <div class="banner" role="alert">
+                  <strong>The Mast service isn’t running.</strong> What you see may be out of date, and changes can’t be
+                  made. This page reconnects by itself when <code>mastd</code> starts again.
+                </div>
+              ))}
+            {!shell && status.value?.account?.revoked && (
               <div class="banner" role="alert">
                 <strong>This device was removed from the account.</strong> Existing rules still apply here, and nothing
                 is syncing with your other devices. To rejoin, start a new pairing on{' '}
                 <a href={href('devices')}>Devices</a> or run <code>mast pair start</code>.
               </div>
             )}
-            {c === 'starting' && !status.value ? <p class="loading">Connecting to the Mast service…</p> : <Screen />}
+            {shell?.notice?.()}
+            {c === 'starting' && !status.value ? <p class="loading">Connecting to the Mast service…</p> : <Screen shell={shell} />}
           </>
         )}
       </main>

@@ -16,9 +16,11 @@ import {
   refreshProposals,
   refreshRules,
   rules,
+  webApp,
   zone,
 } from '../state/store';
 import { Confirm, Empty, Field, Loading } from '../ui/common';
+import { ProposalsNote } from '../ui/rights';
 
 interface Outcome {
   heading: string;
@@ -109,6 +111,7 @@ export function Proposals() {
         </div>
       </header>
 
+      <ProposalsNote />
       {outcome && (
         <div class="statement measure" role="status" style={{ marginBottom: '24px' }}>
           <div class="spread">
@@ -145,8 +148,9 @@ export function Proposals() {
       ) : list_.length === 0 ? (
         <Empty title="No open proposals">
           <p>
-            When an app or agent suggests adding a rule or removing an existing one, it appears here for you to confirm
-            or decline.
+            {webApp.value
+              ? 'When an app or agent suggests adding a rule or removing an existing one, it appears here, and you confirm or decline it on a device.'
+              : 'When an app or agent suggests adding a rule or removing an existing one, it appears here for you to confirm or decline.'}
           </p>
         </Empty>
       ) : (
@@ -297,14 +301,16 @@ function ProposalRow({
         )}
       </div>
 
-      <div class="controls">
-        <button type="button" class="button small" disabled={offline} onClick={onAccept}>
-          Accept…
-        </button>
-        <button type="button" class="button quiet small" disabled={offline} onClick={onDecline}>
-          Decline…
-        </button>
-      </div>
+      {!webApp.value && (
+        <div class="controls">
+          <button type="button" class="button small" disabled={offline} onClick={onAccept}>
+            Accept…
+          </button>
+          <button type="button" class="button quiet small" disabled={offline} onClick={onDecline}>
+            Decline…
+          </button>
+        </div>
+      )}
     </li>
   );
 }

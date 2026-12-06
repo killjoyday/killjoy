@@ -138,6 +138,13 @@ impl<T: PartialEq + Clone> Beats<T> {
 /// this means it wasn't running or the device slept, and isn't counted.
 pub const PULSE_MS: i64 = 60_000;
 
+/// No recorded interval is longer than this (`docs/protocol.md`,
+/// "Observation intervals"): a device finishes one and begins the next once
+/// it is this long. It bounds how far back a reader must look for an
+/// interval reaching into a window, how much an unclean stop can lose, and
+/// how long time can go unrecorded on the relay.
+pub const LONGEST_INTERVAL_MS: i64 = TimeMs::HOUR;
+
 // ---- usage, derived ----
 
 /// Why a stretch of a foreground interval counted as use.

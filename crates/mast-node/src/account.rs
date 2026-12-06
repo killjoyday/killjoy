@@ -5,21 +5,20 @@
 //! makes them but never sent anywhere. That way the rest of the node works the
 //! same with or without a relay.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use mast_api::{GrantSpec, GrantSummary};
 use mast_crypto::{
     new_account_id, new_ext_stream_id, new_person_id, sign_payload, unwrap_stream_key,
-    wrap_stream_key, AccountSecret, EncKeyPair, EncPublicKey, GrantSet, Identity, SignPublicKey,
-    Signed,
+    wrap_stream_key, AccountSecret, EncKeyPair, EncPublicKey, Identity, Signed,
 };
-use mast_engine::{ClientFacts, Facts, RulesFrom, StreamFacts};
+use mast_engine::Facts;
 use mast_model::{
-    AccountId, AddBlockCap, ClientId, ClientKind, DirectoryEntry, GrantPayload, PersonId,
-    RevocationPayload, RuleCaps, StreamClass, StreamId, StreamKeyPayload, StreamOp, TimeMs,
-    ALL_STREAMS,
+    AccountId, AddBlockCap, ClientId, ClientKind, DirectoryEntry, GrantPayload, PersonId, RuleCaps,
+    StreamClass, StreamId, StreamKeyPayload, StreamOp, TimeMs, ALL_STREAMS,
 };
 use mast_store::{AccountInfo, Store, StoredGrant, StoredRevocation, StoredStreamKey};
+use mast_view::Roster;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{NodeError, Result};
@@ -61,25 +60,17 @@ pub(crate) struct Account {
     pub identity: Identity,
     pub id: AccountId,
     pub person: PersonId,
-    pub secret: AccountSecret,
     /// base64url Ed25519 root keys.
     pub roots: Vec<String>,
     /// This device's own grant.
     pub grant: String,
     pub settings: Settings,
-    pub grants: GrantSet,
-    /// Every grant that verified, parsed, with its `registered_at`.
-    pub grant_list: Vec<(GrantPayload, TimeMs)>,
-    /// Every revocation that verified, parsed.
-    pub revocations: Vec<(RevocationPayload, TimeMs)>,
+    /// The account's clients: grants, revocations and listed `ext` streams.
+    pub roster: Roster,
     /// Private keys by stream and epoch.
     pub private: BTreeMap<(StreamId, u32), EncKeyPair>,
     /// The key to seal to for each stream: the latest epoch whose record verifies.
     pub public: BTreeMap<StreamId, (u32, EncPublicKey)>,
-    /// `ext` streams other devices listed in their directories, with their owner.
-    pub ext_streams: BTreeMap<StreamId, ClientId>,
-    grant_texts: BTreeSet<String>,
-    revocation_texts: BTreeSet<String>,
 }
 
 impl Account {
@@ -167,26 +158,23 @@ impl Account {
         grant: String,
         settings: Settings,
     ) -> Result<Self> {
-        let root_keys = roots
-            .iter()
-            .map(|root| SignPublicKey::from_b64(root))
-            .collect::<Result<Vec<_>, _>>()?;
+        let roster = Roster::new(
+            id.clone(),
+            &roots,
+            identity.client_id().clone(),
+            secret,
+            Some(settings.ext_stream.clone()),
+        )?;
         Ok(Self {
-            grants: GrantSet::new(id.clone(), root_keys),
+            roster,
             identity,
             id,
             person,
-            secret,
             roots,
             grant,
             settings,
-            grant_list: Vec::new(),
-            revocations: Vec::new(),
             private: BTreeMap::new(),
             public: BTreeMap::new(),
-            ext_streams: BTreeMap::new(),
-            grant_texts: BTreeSet::new(),
-            revocation_texts: BTreeSet::new(),
         })
     }
 
@@ -265,7 +253,7 @@ impl Account {
     /// saved as they arrive.
     pub fn save(&self, store: &Store) -> Result<()> {
         store.set_identity_key(self.identity.to_bytes().as_ref())?;
-        store.set_account_secret(self.secret.as_bytes())?;
+        store.set_account_secret(self.roster.secret.as_bytes())?;
         store.set_account_info(&AccountInfo {
             account: self.id.clone(),
             person: self.person.clone(),
@@ -279,7 +267,7 @@ impl Account {
 
     /// The id of a core stream.
     pub fn stream(&self, class: StreamClass, owner: Option<&ClientId>) -> StreamId {
-        self.secret.stream_id(class, owner)
+        self.roster.stream(class, owner)
     }
 
     pub fn detail_stream(&self) -> StreamId {
@@ -334,90 +322,25 @@ impl Account {
         Ok(())
     }
 
-    /// Adds grants in registration order. A grant whose issuer is unknown is
-    /// retried after the others, and skipped if it still can't be placed.
-    /// A grant that gives a client another kind or person than its earlier
-    /// grants is refused: the engine knows one kind and person per client,
-    /// and judges each event by the rule rights in force when it was
-    /// received, so a re-issued grant can't recast what the client did.
-    /// Returns whether anything was added.
+    /// Adds grants in registration order; see [`Roster::add_grants`].
     pub fn add_grants(&mut self, grants: &[StoredGrant]) -> Result<bool> {
-        let mut pending: Vec<&StoredGrant> = grants
-            .iter()
-            .filter(|g| !self.grant_texts.contains(&g.grant))
-            .collect();
-        pending.sort_by_key(|g| g.registered_at);
-        let mut added = false;
-        loop {
-            let before = pending.len();
-            pending.retain(|g| {
-                if self.recasts(g) {
-                    self.grant_texts.insert(g.grant.clone());
-                    return false;
-                }
-                match self.grants.add_grant(&g.grant, g.registered_at) {
-                    Ok(()) => {
-                        if let Ok(signed) = Signed::<GrantPayload>::parse(&g.grant, &self.id) {
-                            self.grant_list.push((signed.payload, g.registered_at));
-                        }
-                        self.grant_texts.insert(g.grant.clone());
-                        added = true;
-                        false
-                    }
-                    Err(_) => true,
-                }
-            });
-            if pending.is_empty() || pending.len() == before {
-                return Ok(added);
-            }
-        }
-    }
-
-    /// Whether `grant` gives its client another kind or person than a grant
-    /// already held for it.
-    fn recasts(&self, grant: &StoredGrant) -> bool {
-        Signed::<GrantPayload>::parse(&grant.grant, &self.id).is_ok_and(|signed| {
-            let new = &signed.payload;
-            self.grant_list.iter().any(|(old, _)| {
-                old.client == new.client && (old.kind != new.kind || old.person != new.person)
-            })
-        })
+        Ok(self
+            .roster
+            .add_grants(grants.iter().map(|g| (g.grant.as_str(), g.registered_at))))
     }
 
     /// Adds revocations whose issuer is known and whose signature verifies.
     /// Returns the clients newly revoked.
     pub fn add_revocations(&mut self, revocations: &[StoredRevocation]) -> Result<Vec<ClientId>> {
-        let mut pending: Vec<&StoredRevocation> = revocations
-            .iter()
-            .filter(|r| !self.revocation_texts.contains(&r.revocation))
-            .collect();
-        pending.sort_by_key(|r| r.registered_at);
-        let mut revoked = Vec::new();
-        for r in pending {
-            if self
-                .grants
-                .add_revocation(&r.revocation, r.registered_at)
-                .is_ok()
-            {
-                if let Ok(signed) = Signed::<RevocationPayload>::parse(&r.revocation, &self.id) {
-                    revoked.push(signed.payload.client.clone());
-                    self.revocations.push((signed.payload, r.registered_at));
-                }
-                self.revocation_texts.insert(r.revocation.clone());
-            }
-        }
-        Ok(revoked)
+        Ok(self.roster.add_revocations(
+            revocations
+                .iter()
+                .map(|r| (r.revocation.as_str(), r.registered_at)),
+        ))
     }
 
-    /// The time at which to check stream key records: now, but no earlier
-    /// than the latest registration, so a slightly slow clock estimate doesn't
-    /// reject a record whose issuer was registered a moment ago.
     fn check_time(&self, now: TimeMs) -> TimeMs {
-        self.grant_list
-            .iter()
-            .map(|(_, at)| *at)
-            .max()
-            .map_or(now, |latest| latest.max(now))
+        self.roster.check_time(now)
     }
 
     /// Picks, for each stream, the latest epoch whose record verifies.
@@ -431,7 +354,7 @@ impl Account {
             {
                 continue;
             }
-            let Ok(payload) = self.grants.verify_stream_key(&key.record, at) else {
+            let Ok(payload) = self.roster.grants.verify_stream_key(&key.record, at) else {
                 continue;
             };
             if payload.stream != key.stream || payload.epoch != key.epoch {
@@ -458,6 +381,7 @@ impl Account {
     ) -> Result<EncKeyPair> {
         let (stream, epoch) = (&record.stream, record.epoch);
         let announced = self
+            .roster
             .grants
             .verify_stream_key(&record.record, self.check_time(now))?;
         if announced.stream != *stream || announced.epoch != epoch {
@@ -562,7 +486,7 @@ impl Account {
                 StreamClass::Ext => {
                     add_op(ext_stream.clone(), StreamOp::Read);
                     add_op(self.settings.ext_stream.clone(), StreamOp::Read);
-                    for stream in self.ext_streams.keys() {
+                    for stream in self.roster.ext_streams.keys() {
                         add_op(stream.clone(), StreamOp::Read);
                     }
                 }
@@ -572,211 +496,20 @@ impl Account {
         Ok(streams)
     }
 
-    /// Summarizes a [`GrantPayload`] into stream classes, rule caps, issuing
-    /// right and expiry for `GET /devices` and `POST /pairing/accept`.
     pub fn grant_summary(&self, grant: &GrantPayload, now: TimeMs) -> GrantSummary {
-        let all_classes = [
-            StreamClass::Summary,
-            StreamClass::Rules,
-            StreamClass::State,
-            StreamClass::Detail,
-            StreamClass::Ext,
-        ];
-        let mut read = Vec::new();
-        let mut write = Vec::new();
-        if let Some(ops) = grant.streams.get(ALL_STREAMS) {
-            if ops.contains(&StreamOp::Read) {
-                read.extend(all_classes);
-            }
-            if ops.contains(&StreamOp::Append) {
-                write.extend(all_classes);
-            }
-        } else {
-            let facts = self.facts(now);
-            let push_unique = |list: &mut Vec<StreamClass>, class: StreamClass| {
-                if !list.contains(&class) {
-                    list.push(class);
-                }
-            };
-            for (stream_str, ops) in &grant.streams {
-                let class = StreamId::parse(stream_str)
-                    .ok()
-                    .and_then(|id| facts.streams.get(&id).map(|s| s.class))
-                    .unwrap_or(StreamClass::Ext);
-                if ops.contains(&StreamOp::Read) {
-                    push_unique(&mut read, class);
-                }
-                if ops.contains(&StreamOp::Append) {
-                    push_unique(&mut write, class);
-                }
-            }
-            // Keep canonical class order.
-            let order = |c: &StreamClass| {
-                all_classes
-                    .iter()
-                    .position(|x| x == c)
-                    .unwrap_or(usize::MAX)
-            };
-            read.sort_by_key(order);
-            write.sort_by_key(order);
-        }
-        GrantSummary {
-            read,
-            write,
-            rules: grant.rules.clone(),
-            issue: grant.issue,
-            expires_at: grant.expires_at,
-        }
+        self.roster.grant_summary(grant, now)
     }
 
-    /// The payload of the newest grant of each client, valid now if it has a
-    /// valid one, otherwise the newest registered.
     pub fn clients(&self, now: TimeMs) -> BTreeMap<ClientId, (GrantPayload, bool)> {
-        let mut out = BTreeMap::new();
-        // `grant_list` is in registration order, so the last grant seen for a
-        // client is its newest.
-        for (payload, _) in &self.grant_list {
-            out.insert(payload.client.clone(), (payload.clone(), false));
-        }
-        let at = self.check_time(now);
-        for (client, entry) in out.iter_mut() {
-            if let Some(grant) = self.grants.grant_at(client, at) {
-                *entry = (grant.clone(), true);
-            }
-        }
-        out
+        self.roster.clients(now)
     }
 
-    /// The rule rights `client` held over time, for the engine to judge each
-    /// of its events by the grant in force when the relay received it. The
-    /// grant in force can change only when one of its grants is registered
-    /// or expires, or when it is revoked, so those are the moments listed.
-    ///
-    /// The first grant reaches back to the start of time. The relay accepts
-    /// nothing from a client before its first grant is registered, so this
-    /// decides nothing for what the relay sends. It lets this device's own
-    /// earlier events count: those of a standalone install migrated into a
-    /// new account, which keep their original stamps.
-    fn rules_history(&self, client: &ClientId) -> Vec<RulesFrom> {
-        let mut moments: Vec<TimeMs> = self
-            .grant_list
-            .iter()
-            .filter(|(grant, _)| &grant.client == client)
-            .flat_map(|(grant, registered_at)| [Some(*registered_at), grant.expires_at])
-            .chain(
-                self.revocations
-                    .iter()
-                    .filter(|(revocation, _)| &revocation.client == client)
-                    .map(|(_, registered_at)| Some(*registered_at)),
-            )
-            .flatten()
-            .collect();
-        moments.sort_unstable();
-        moments.dedup();
-        let mut history: Vec<RulesFrom> = Vec::new();
-        for from in moments {
-            let rules = self
-                .grants
-                .grant_at(client, from)
-                .and_then(|grant| grant.rules.clone());
-            if history.last().is_none_or(|last| last.rules != rules) {
-                history.push(RulesFrom { from, rules });
-            }
-        }
-        if let Some(first) = history.first_mut() {
-            first.from = TimeMs(i64::MIN);
-        }
-        history
-    }
-
-    /// What the engine needs to know about clients and streams.
     pub fn facts(&self, now: TimeMs) -> Facts {
-        let mut facts = Facts::new(self.me().clone());
-        for class in [StreamClass::Summary, StreamClass::Rules, StreamClass::State] {
-            facts
-                .streams
-                .insert(self.stream(class, None), StreamFacts { class, owner: None });
-        }
-        let clients = self.clients(now);
-        for (client, (grant, _)) in &clients {
-            if grant.kind == ClientKind::Device {
-                facts.streams.insert(
-                    self.stream(StreamClass::Detail, Some(client)),
-                    StreamFacts {
-                        class: StreamClass::Detail,
-                        owner: Some(client.clone()),
-                    },
-                );
-            }
-            facts.clients.insert(
-                client.clone(),
-                ClientFacts {
-                    kind: grant.kind,
-                    person: grant.person.clone(),
-                    rules: self.rules_history(client),
-                },
-            );
-        }
-        let own_ext = (self.settings.ext_stream.clone(), self.me().clone());
-        for (stream, owner) in self.ext_streams.iter().chain([(&own_ext.0, &own_ext.1)]) {
-            facts.streams.entry(stream.clone()).or_insert(StreamFacts {
-                class: StreamClass::Ext,
-                owner: Some(owner.clone()),
-            });
-        }
-        // Any non-core stream an app or agent's grant lets it append to is its
-        // `ext` stream, so devices can classify and accept its events even
-        // before a `core/directory` arrives.
-        for (client, (grant, _)) in &clients {
-            if grant.kind == ClientKind::Device {
-                continue;
-            }
-            for (stream_str, ops) in &grant.streams {
-                if stream_str == ALL_STREAMS || !ops.contains(&StreamOp::Append) {
-                    continue;
-                }
-                if let Ok(stream_id) = StreamId::parse(stream_str) {
-                    facts.streams.entry(stream_id).or_insert(StreamFacts {
-                        class: StreamClass::Ext,
-                        owner: Some(client.clone()),
-                    });
-                }
-            }
-        }
-        facts
+        self.roster.facts(now)
     }
 
-    /// The `ext` streams a device lists in its `core/directory`. Accepts a
-    /// device naming itself as owner, or an issuing device naming an admitted
-    /// `app` or `agent` whose grant allows appending to that stream.
     pub fn note_directory(&mut self, sender: &ClientId, entries: &[DirectoryEntry]) -> bool {
-        let sender_can_issue = self
-            .grant_list
-            .iter()
-            .any(|(g, _)| &g.client == sender && g.kind == ClientKind::Device && g.issue);
-        let mut changed = false;
-        for entry in entries {
-            if entry.class != StreamClass::Ext {
-                continue;
-            }
-            let Some(owner) = &entry.owner else {
-                continue;
-            };
-            let allowed = owner == sender
-                || (sender_can_issue
-                    && self.grant_list.iter().any(|(g, _)| {
-                        &g.client == owner
-                            && g.kind != ClientKind::Device
-                            && g.allows(&entry.stream, StreamOp::Append)
-                    }));
-            if allowed {
-                changed |= self
-                    .ext_streams
-                    .insert(entry.stream.clone(), owner.clone())
-                    .is_none();
-            }
-        }
-        changed
+        self.roster.note_directory(sender, entries)
     }
 
     /// The directory this device publishes: its own `ext` stream plus any

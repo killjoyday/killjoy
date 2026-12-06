@@ -20,7 +20,7 @@
 //! `mast_model::observe::usage_pieces`.
 
 use mast_catalog::Catalog;
-use mast_model::observe::{Beats, Interval, PULSE_MS};
+use mast_model::observe::{Beats, Interval, LONGEST_INTERVAL_MS, PULSE_MS};
 use mast_model::{
     CoreEvent, Foreground as ForegroundEvent, Notification, Presence, PresenceState, Session,
     SessionCause, SessionKind, TimeMs,
@@ -28,12 +28,6 @@ use mast_model::{
 
 /// An app opened this soon after one of its notifications was opened by it.
 const NOTIFICATION_CAUSE_MS: i64 = 10_000;
-
-/// An interval is finished, and the next begins, once it is this long. It
-/// bounds how far back a reader must look for an interval reaching into a
-/// window, how much an unclean stop can lose, and how long time can go
-/// unrecorded on the relay.
-pub const LONGEST_INTERVAL_MS: i64 = TimeMs::HOUR;
 
 /// When importing past observations, which are changes with nothing in
 /// between, time is fed to the tracker in steps of this much so the state

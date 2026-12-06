@@ -72,6 +72,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 mast-catalog = { path = "crates/mast-catalog" }
+mast-view = { path = "crates/mast-view" }
 uniffi = "0.33"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 tracing = "0.1"

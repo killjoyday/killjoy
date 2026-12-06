@@ -29,18 +29,22 @@
 | `mast-linux` | Linux implementation of `mast-platform`. | `mast-platform` |
 | `mast-api` | The local API: its request and response types, the `Backend` trait, the Unix-socket server (named pipe on Windows), the loopback server and the client. | `mast-model`, `mast-engine` |
 | `mast-windows` | Windows implementation of `mast-platform`, plus the named-pipe local API and a foreground service binary. See `docs/windows.md`. | `mast-platform` |
-| `mast-node` | The device node: wires store, engine, crypto, sync and a platform together, and implements the local API's `Backend`. | all of the above, `mast-api` |
+| `mast-view` | What a client makes of its events: the roster of clients and the engine's facts, the checks before an event counts, labels, and usage derived from devices' observed intervals, and the local API's read views (rules with their state, progress and explanation, usage, devices, events, proposals). No I/O; events come through a `History` trait. | `mast-model`, `mast-crypto`, `mast-engine`, `mast-api`, `mast-catalog` |
+| `mast-web` | The web app's account in the browser, compiled to WebAssembly: events the SDK verified and decrypted, held in memory and read through `mast-view`. See `docs/web-app.md`. | `mast-view` |
+| `mast-node` | The device node: wires store, engine, crypto, sync and a platform together, and implements the local API's `Backend`, serving its reads through `mast-view`. | all of the above except `mast-web` |
 | `mast-ffi` | UniFFI bindings over `mast-node` for Kotlin and, later, Swift. | `mast-node` |
 | `mastd` | The Linux service: the node on `mast-linux`, serving the local API on a Unix socket. Also `mastd-e2e`, the end-to-end harness. See `docs/linux.md`. | `mast-node`, `mast-api`, `mast-linux` |
 | `mast-cli` | The `mast` command, a client of the local API, the MCP server (`mast mcp`) and `mast service` for the systemd unit. | `mast-api`, `mast-model` |
 
-`mast-model`, `mast-crypto` and `mast-engine` must build for `wasm32-unknown-unknown`, so the browser extension and the relay can load them later.
+`mast-model`, `mast-crypto`, `mast-engine`, `mast-view` and `mast-web` must build for `wasm32-unknown-unknown`: the web app runs `mast-web` in the browser (`docs/web-app.md`), and the browser extension and the relay can load the others later.
 
 ## Other directories
 
 | Path | What |
 |---|---|
 | `relay/` | The Cloudflare Worker and Durable Object, in TypeScript. |
+| `web/` | The dashboard a device serves, and the same screens built as the web app (`build:app`), which reads the account through the relay with `mast-web` and the SDK. See [web-app.md](web-app.md). |
+| `sdk/ts/` | The TypeScript SDK for apps and agents. See [sdk.md](sdk.md). |
 | `packaging/` | Files for packagers, such as the systemd user unit for `mastd`. |
 | `android/` | The Android app, in Kotlin. It observes and enforces; everything else is the core through `mast-ffi`. |
 | `testdata/vectors/` | Test vectors for signatures, sealing and grants, shared by Rust and the relay. |

@@ -246,6 +246,10 @@ describe("writing", () => {
       ["app.workout/status", { streak: 4 }],
     ]);
     expect(mine[1]!.time).toBe(1_800_000_000_000);
+    // The keyed hash of "status", which is all the relay sees.
+    expect(mine[1]!.slot).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(mine[1]!.slot).not.toBe("status");
+    expect(mine[0]!.slot).toBeUndefined();
     expect(mine[0]).toMatchObject({ id: published.id, seq: published.seq, streamClass: "ext", senderKind: "app" });
 
     // What a device sees: the same events, signed by the app, in its stream.
@@ -376,6 +380,57 @@ describe("writing", () => {
     const unwired = await join(device, "agent", { rules: { add_allow: true, retire: true } });
     expect(((await failure(unwired.addAllow(allow))) as NotAllowedError).needs).toContain("append on rules stream");
     expect(((await failure(unwired.retire(rule.id))) as NotAllowedError).needs).toContain("append on rules stream");
+  });
+});
+
+describe("cancelling and mapping", () => {
+  test("cancelling a retirement needs retire; adding to a category needs add_block, taking out add_allow", async () => {
+    const device = await newDevice();
+    const helper = await join(device, "app", {
+      read: ["rules"],
+      append: ["rules"],
+      rules: { add_allow: true, retire: true },
+    });
+    const { rule } = await (await join(device, "agent", { read: ["rules"], append: ["rules"], rules: { add_block: { max_retire_ms: null } } })).addBlock(block(HOUR));
+    const retired = await helper.retire(rule.id);
+    const cancelled = await helper.cancelRetirement(retired.id);
+    expect(cancelled.stream).toBe(device.streamId("rules"));
+    expect((await failure(helper.cancelRetirement("not an id"))).code).toBe("invalid_argument");
+
+    const mapping = { op: "add" as const, member: { domain: "example.com" }, label: { category: "video" } };
+    const refused = await failure(helper.changeMapping(mapping));
+    expect(refused).toBeInstanceOf(NotAllowedError);
+    expect((refused as NotAllowedError).needs).toContain("add_block");
+    // Taking out needs add_allow, which the helper has.
+    await helper.changeMapping({ ...mapping, op: "remove" });
+
+    // A capped add_block is enough to add.
+    const mapper = await join(device, "app", {
+      read: ["rules"],
+      append: ["rules"],
+      rules: { add_block: { max_retire_ms: HOUR } },
+    });
+    await mapper.changeMapping(mapping);
+    const out = await failure(mapper.changeMapping({ ...mapping, op: "remove" }));
+    expect((out as NotAllowedError).needs).toContain("add_allow");
+    expect((await failure(mapper.changeMapping({ ...mapping, op: "move" } as never))).code).toBe("invalid_argument");
+    // Without retire, no cancelling.
+    expect(((await failure(mapper.cancelRetirement(retired.id))) as NotAllowedError).needs).toBe("the rule capability retire");
+
+    const read = (await device.events()).filter((e) => e.sender === helper.clientId || e.sender === mapper.clientId);
+    expect(read.map((e) => [e.body.type, e.body.data])).toEqual([
+      ["core/retire", { rule: rule.id }],
+      ["core/cancel", { retire: retired.id }],
+      ["core/mapping", { ...mapping, op: "remove" }],
+      ["core/mapping", mapping],
+    ]);
+
+    // What the web app needs to set up its own view of the account.
+    const records = mapper.accountRecords();
+    expect(records).toMatchObject({ relay: RELAY, account: device.account, person: device.person, ownStream: mapper.access().ownStream });
+    expect(records.roots.length).toBeGreaterThan(0);
+    expect(records.grants.grants.length).toBeGreaterThanOrEqual(4);
+    expect(Math.abs(mapper.relayNow() - Date.now())).toBeLessThan(60_000);
   });
 });
 

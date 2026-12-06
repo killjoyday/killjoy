@@ -142,7 +142,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Check wasm32-unknown-unknown crates
-        run: cargo check --target wasm32-unknown-unknown -p mast-model -p mast-crypto -p mast-engine
+        run: cargo check --target wasm32-unknown-unknown -p mast-model -p mast-crypto -p mast-engine -p mast-view -p mast-web
 
   windows:
     name: Rust (Windows, experimental)

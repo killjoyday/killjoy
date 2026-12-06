@@ -12,8 +12,6 @@ use mast_crypto::{
     PairingSecret, SignPublicKey,
 };
 use mast_engine::{ActiveBlock, Engine, Facts, Restriction};
-use mast_model::observe::Interval as ObservedInterval;
-use mast_model::summary;
 use mast_model::{
     AccountId, Attestation, Body, Cancel, ClientId, ClientKind, CoreEvent, Decoded, EventId,
     GrantPayload, Mapping, PairingRequest, PairingResponse, Receipt, ReceiptKind, Report, Retire,
@@ -21,8 +19,8 @@ use mast_model::{
 };
 use mast_platform::{Observation, ObservationKind, ObservationStream, Outcome, Platform};
 use mast_store::{
-    DeliveredEvent, EventQuery, Order as StoreOrder, RejectedEvent, SecretStore, Store,
-    StoredGrant, StoredRevocation, StoredStreamKey,
+    DeliveredEvent, EventQuery, RejectedEvent, SecretStore, Store, StoredGrant, StoredRevocation,
+    StoredStreamKey,
 };
 use mast_sync::{
     FetchEventsParams, RelayClient, RelayErrorCode, SubscribeConfig, SubscribeMessage, SyncError,
@@ -34,13 +32,13 @@ use crate::browser;
 use crate::clock::{Clock, Jump, SavedTime, SystemClock, TimeKeeper, JUMP_LIMIT_MS};
 use crate::enforce::{self, Enforcement};
 use crate::error::{NodeError, Result};
-use crate::labels::Labeler;
 use crate::state::{
-    one_off_end, Accept, PruneReport, Published, State, To, CLOCK_KEY, PRUNED_AT_KEY, REVOKED_KEY,
+    Accept, PruneReport, Published, State, StoreHistory, To, CLOCK_KEY, PRUNED_AT_KEY, REVOKED_KEY,
     REVOKED_MESSAGE,
 };
 use crate::tracker::{self, Signal, Tracker};
-use crate::usage::{self, Used};
+use mast_view::Labeler;
+use mast_view::Reader;
 
 /// How often the run loop ticks when nothing else wakes it.
 const TICK: Duration = Duration::from_secs(15);
@@ -1413,8 +1411,13 @@ impl Node {
                 st.purge(&revoked)?;
             }
             let check_at = st.now().max(latest(&grants));
-            let self_invalid =
-                !st.account.standalone() && st.account.grants.grant_at(st.me(), check_at).is_none();
+            let self_invalid = !st.account.standalone()
+                && st
+                    .account
+                    .roster
+                    .grants
+                    .grant_at(st.me(), check_at)
+                    .is_none();
             if self_invalid {
                 st.mark_revoked()?;
             }
@@ -1860,6 +1863,7 @@ impl Node {
         account.add_revocations(&revocations)?;
         let now = client.get_time().await?.now;
         if account
+            .roster
             .grants
             .grant_at(account.me(), now.max(latest(&grants)))
             .is_none()
@@ -2075,7 +2079,7 @@ impl Node {
                 person: st.account.person.clone(),
                 grant: grant.clone(),
                 roots: st.account.roots.clone(),
-                account_secret: st.account.secret.to_b64().to_string(),
+                account_secret: st.account.roster.secret.to_b64().to_string(),
                 ext_stream: new_ext_key.as_ref().map(|key| key.stream.clone()),
             };
             (
@@ -2246,170 +2250,32 @@ impl Node {
     /// `GET /devices`: every client of the account.
     pub async fn devices(&self) -> Result<Devices> {
         let st = self.state()?;
-        let now = st.now();
-        let state_stream = st.account.stream(StreamClass::State, None);
-        let latest = |kind: &str| -> Result<BTreeMap<ClientId, mast_model::Decoded>> {
-            let mut out = BTreeMap::new();
-            for event in st.store.query_events(
-                &EventQuery::new()
-                    .kind(kind)
-                    .stream(state_stream.clone())
-                    .oldest_first(),
-            )? {
-                out.insert(event.sender.clone(), event);
-            }
-            Ok(out)
-        };
-        let heartbeats = latest("core/heartbeat")?;
-        let capabilities = latest("core/capabilities")?;
-        let devices = st
-            .account
-            .clients(now)
-            .into_iter()
-            .map(|(client, (grant, valid))| {
-                let summary = st.account.grant_summary(&grant, now);
-                DeviceInfo {
-                    this_device: &client == st.me(),
-                    valid,
-                    last_heartbeat: heartbeats.get(&client).and_then(|e| e.received),
-                    capabilities: capabilities.get(&client).and_then(
-                        |e| match CoreEvent::from_body(&e.body) {
-                            Ok(Some(CoreEvent::Capabilities(c))) => Some(c),
-                            _ => None,
-                        },
-                    ),
-                    id: client,
-                    kind: grant.kind,
-                    name: grant.name,
-                    person: grant.person,
-                    grant: Some(summary),
-                }
-            })
-            .collect();
-        Ok(Devices { devices })
+        let history = StoreHistory(&st.store);
+        Ok(st.reader(&history).devices(st.now())?)
     }
 
     /// `GET /usage/summary`: seconds of use grouped by category, service, app
     /// or device, across every device this one has data for.
     pub async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<UsageSummary> {
-        if query.to < query.from {
-            return Err(NodeError::bad("to is before from"));
-        }
         let st = self.state()?;
-        let names: BTreeMap<String, String> = st
-            .account
-            .clients(st.now())
-            .into_iter()
-            .map(|(client, (grant, _))| (client.to_string(), grant.name))
-            .collect();
-        // Merged by key in milliseconds, so pieces shorter than a second
-        // count, then the longest first.
-        let used = usage::used_in(&st, query.from, query.to, query.active)?;
-        let mut totals = summary::merge_by_key(used.into_iter().map(|used| ObservedInterval {
-            start: used.start,
-            end: used.end,
-            data: query.group_by.key(&used.usage, &used.device),
-        }));
-        summary::sort_by_duration(&mut totals);
-        let groups: Vec<UsageGroup> = totals
-            .into_iter()
-            .map(|total| UsageGroup {
-                name: match query.group_by {
-                    GroupBy::Device => total.key.as_ref().and_then(|k| names.get(k).cloned()),
-                    _ => None,
-                },
-                key: total.key,
-                seconds: u64::try_from(total.ms / TimeMs::SECOND).unwrap_or(0),
-            })
-            .collect();
-        Ok(UsageSummary {
-            from: query.from,
-            to: query.to,
-            group_by: query.group_by,
-            total_seconds: groups.iter().map(|g| g.seconds).sum(),
-            groups,
-        })
+        let history = StoreHistory(&st.store);
+        Ok(st.reader(&history).usage_summary(query, st.now())?)
     }
 
     /// `GET /usage/detail`: the stretches of use, oldest first: pieces of
     /// foreground intervals that counted, with why.
     /// With a limit, the latest ones are kept.
     pub async fn usage_detail(&self, query: UsageDetailQuery) -> Result<UsageDetail> {
-        if query.to < query.from {
-            return Err(NodeError::bad("to is before from"));
-        }
         let st = self.state()?;
-        let limit = query.limit.map_or(1000, |l| l as usize);
-        let mut used = usage::used_in(&st, query.from, query.to, query.active)?;
-        if query.flood {
-            used = usage::flood(used);
-        }
-        let mut intervals: Vec<Interval> = used
-            .into_iter()
-            .filter(|Used { device, usage, .. }| {
-                query.device.as_ref().is_none_or(|d| d == device)
-                    && query
-                        .app
-                        .as_ref()
-                        .is_none_or(|a| usage.app.as_ref() == Some(a))
-                    && query
-                        .service
-                        .as_ref()
-                        .is_none_or(|s| usage.service.as_ref() == Some(s))
-                    && query
-                        .category
-                        .as_ref()
-                        .is_none_or(|c| usage.category.as_ref() == Some(c))
-            })
-            .map(|used| Interval {
-                event: used.event,
-                device: used.device,
-                start: used.start,
-                end: used.end,
-                basis: used.basis,
-                usage: used.usage,
-            })
-            .collect();
-        let excess = intervals.len().saturating_sub(limit);
-        intervals.drain(..excess);
-        Ok(UsageDetail { intervals })
+        let history = StoreHistory(&st.store);
+        Ok(st.reader(&history).usage_detail(query)?)
     }
 
-    /// `GET /events`: stored events, decoded. Events in streams this device
-    /// can't place (such as those it made standalone before joining an
-    /// account) no longer count and aren't listed.
+    /// `GET /events`: stored events, decoded.
     pub async fn query_events(&self, query: EventsQuery) -> Result<Events> {
         let st = self.state()?;
-        let mut store_query = EventQuery::new().order(match query.order.unwrap_or_default() {
-            Order::Asc => StoreOrder::OldestFirst,
-            Order::Desc => StoreOrder::NewestFirst,
-        });
-        if let Some(kind) = query.kind.as_ref().filter(|k| !k.ends_with('*')) {
-            store_query = store_query.kind(kind.clone());
-        }
-        if let Some(sender) = &query.sender {
-            store_query = store_query.sender(sender.clone());
-        }
-        if let Some(from) = query.from {
-            store_query = store_query.from(from);
-        }
-        if let Some(to) = query.to {
-            store_query = store_query.to(to);
-        }
-        if let Some(class @ (StreamClass::Summary | StreamClass::Rules | StreamClass::State)) =
-            query.stream_class
-        {
-            store_query = store_query.stream(st.account.stream(class, None));
-        }
-        let events = st
-            .store
-            .query_events(&store_query)?
-            .iter()
-            .filter_map(|event| st.view(event))
-            .filter(|event| query.matches(event))
-            .take(query.effective_limit())
-            .collect();
-        Ok(Events { events })
+        let history = StoreHistory(&st.store);
+        Ok(st.reader(&history).events(query)?)
     }
 
     /// `GET /watch`: every stored event as it arrives, plus decision and rule
@@ -2423,85 +2289,10 @@ impl Node {
     pub async fn explain_rule(&self, rule: RuleId) -> Result<RuleExplanation> {
         let st = self.state()?;
         let now = st.engine_now();
-        let explanation = st
-            .engine
-            .explain(&st.facts, &now, &rule)
-            .ok_or_else(|| NodeError::NotFound(format!("no rule {rule}")))?;
-        let me = st.me().clone();
-        let names: BTreeMap<ClientId, String> = st
-            .account
-            .clients(st.now())
-            .into_iter()
-            .map(|(client, (grant, _))| (client, grant.name))
-            .collect();
-        let mut aggregates = Vec::new();
-        for a in explanation.aggregates {
-            let end = a.window_end.unwrap_or(now.time);
-            // The summaries' pieces come from the same intervals by the same
-            // rule, so they carry the labels and basis of the engine's.
-            let used: BTreeMap<(EventId, TimeMs), Used> =
-                usage::used_in(&st, a.window_start, end, false)?
-                    .into_iter()
-                    .filter(|u| u.device == me)
-                    .map(|u| ((u.event.clone(), u.start), u))
-                    .collect();
-            let mut counted = Vec::new();
-            for c in a.counted {
-                let mut piece = CountedPiece {
-                    event: c.event.clone(),
-                    start: c.start,
-                    end: c.end,
-                    items: c.items,
-                    basis: None,
-                    app: None,
-                    domain: None,
-                    service: None,
-                    category: None,
-                    section: None,
-                };
-                if let Some(u) = used.get(&(c.event.clone(), c.start)) {
-                    piece.basis = u.basis;
-                    piece.app = u.usage.app.clone();
-                    piece.domain = u.usage.domain.clone();
-                    piece.service = u.usage.service.clone();
-                    piece.category = u.usage.category.clone();
-                    piece.section = u.usage.section.clone();
-                } else if let Some(event) = st.store.get_event(&c.event)? {
-                    if let Ok(Some(CoreEvent::Session(s))) = CoreEvent::from_body(&event.body) {
-                        piece.app = s.app;
-                        piece.service = s.service;
-                        piece.category = s.category;
-                    }
-                }
-                counted.push(piece);
-            }
-            let contributions: Vec<DeviceContribution> = a
-                .contributions
-                .into_iter()
-                .map(|(device, value)| DeviceContribution {
-                    name: names.get(&device).cloned(),
-                    this_device: false,
-                    device,
-                    value,
-                })
-                .collect();
-            aggregates.push(AggregateExplanation {
-                index: a.index,
-                source: a.source,
-                limit: a.limit,
-                window_start: a.window_start,
-                window_end: a.window_end,
-                value: a.own + contributions.iter().map(|c| c.value).sum::<f64>(),
-                own: a.own,
-                contributions,
-                counted,
-            });
-        }
-        Ok(RuleExplanation {
-            rule,
-            at: now.time,
-            aggregates,
-        })
+        let history = StoreHistory(&st.store);
+        st.reader(&history)
+            .explain_rule(&st.engine, &now, rule.clone())?
+            .ok_or_else(|| NodeError::NotFound(format!("no rule {rule}")))
     }
 
     /// `GET /decide`: what the engine would do about this activity now.
@@ -2525,246 +2316,20 @@ impl Node {
     /// this device made that the relay hasn't received yet is listed with no
     /// `received` time; an allow isn't in force until it has one.
     pub async fn rules(&self) -> Result<Rules> {
-        let mut st = self.state()?;
-        let now = st.engine_now();
-        let rules_stream = st.account.stream(StreamClass::Rules, None);
-        let of_kind = |kind: &str| {
-            st.store.query_events(
-                &EventQuery::new()
-                    .kind(kind)
-                    .stream(rules_stream.clone())
-                    .oldest_first(),
-            )
+        let mut guard = self.state()?;
+        let now = guard.engine_now();
+        let st = &mut *guard;
+        let history = StoreHistory(&st.store);
+        let reader = Reader {
+            history: &history,
+            roster: &st.account.roster,
+            facts: &st.facts,
+            labeler: &st.labeler,
+            zone: &st.zone,
+            name: &st.account.settings.device_name,
+            open: st.open_events(),
         };
-        let rule_events = of_kind("core/rule")?;
-        let sender_by_event: BTreeMap<EventId, ClientId> = rule_events
-            .iter()
-            .map(|e| (e.id.clone(), e.sender.clone()))
-            .collect();
-        let retires = of_kind("core/retire")?;
-        let cancelled: BTreeSet<EventId> = of_kind("core/cancel")?
-            .iter()
-            .filter_map(|e| match CoreEvent::from_body(&e.body) {
-                Ok(Some(CoreEvent::Cancel(c))) => Some(c.retire),
-                _ => None,
-            })
-            .collect();
-        // As the engine counts them: from a device, in the `state` stream.
-        let state_stream = st.account.stream(StreamClass::State, None);
-        let approvals: Vec<(String, mast_model::PersonId, TimeMs)> = st
-            .store
-            .query_events(
-                &EventQuery::new()
-                    .kind("core/attestation")
-                    .stream(state_stream.clone())
-                    .oldest_first(),
-            )?
-            .into_iter()
-            .filter_map(|e| {
-                let Ok(Some(CoreEvent::Attestation(a))) = CoreEvent::from_body(&e.body) else {
-                    return None;
-                };
-                let client = st.facts.clients.get(&e.sender)?;
-                if client.kind != ClientKind::Device {
-                    return None;
-                }
-                let person = client.person.clone();
-                (a.kind == "approval")
-                    .then(|| Some((a.subject?, person, e.received?)))
-                    .flatten()
-            })
-            .collect();
-
-        // Contributions for progress reporting: own values directly from the
-        // engine, plus other valid devices' latest contributions from `state`.
-        let facts = st.facts.clone();
-        let evaluation = st.engine.evaluate(&facts, &now);
-        let own_contributions: BTreeMap<(RuleId, u32), (TimeMs, f64)> = evaluation
-            .contributions
-            .into_iter()
-            .map(|c| ((c.rule, c.aggregate), (c.window_start, c.value.max(0.0))))
-            .collect();
-        let mut other_contributions: BTreeMap<(ClientId, RuleId), (TimeMs, f64)> = BTreeMap::new();
-        for ev in st.store.query_events(
-            &EventQuery::new()
-                .kind("core/contribution")
-                .stream(state_stream)
-                .oldest_first(),
-        )? {
-            if let Ok(Some(CoreEvent::Contribution(c))) = CoreEvent::from_body(&ev.body) {
-                if c.aggregate == 0 && c.value.is_finite() {
-                    other_contributions
-                        .insert((ev.sender, c.rule), (c.window_start, c.value.max(0.0)));
-                }
-            }
-        }
-        let clients: BTreeMap<ClientId, (String, bool)> = st
-            .account
-            .clients(now.time)
-            .into_iter()
-            .map(|(id, (grant, valid))| (id, (grant.name, valid)))
-            .collect();
-
-        // When each retirement takes effect: `None` while it waits for the
-        // relay's time or an approval.
-        let effective = |rule: &Rule, event: &mast_model::Decoded| -> (Option<TimeMs>, bool) {
-            let Some(requested) = event.received else {
-                return (None, false);
-            };
-            if rule.kind == RuleKind::Allow {
-                return (Some(requested), false);
-            }
-            let terms = &rule.retire;
-            let mut at = requested.plus(i64::try_from(terms.delay_ms).unwrap_or(i64::MAX));
-            if let Some(not_before) = terms.not_before {
-                at = at.max(not_before);
-            }
-            if let Some(approver) = &terms.approver {
-                let approved = approvals
-                    .iter()
-                    .filter(|(subject, person, _)| {
-                        subject == event.id.as_str() && person == approver
-                    })
-                    .map(|(_, _, received)| *received)
-                    .min();
-                match approved {
-                    Some(approved) => at = at.max(approved),
-                    None => return (None, true),
-                }
-            }
-            (Some(at), false)
-        };
-
-        let mut by_id: BTreeMap<RuleId, RuleState> = BTreeMap::new();
-        for r in st.engine.rules(&facts, &now) {
-            let mut pending = Vec::new();
-            let mut retired = None;
-            for event in &retires {
-                let counts = matches!(CoreEvent::from_body(&event.body),
-                    Ok(Some(CoreEvent::Retire(x))) if x.rule == r.rule.id)
-                    && facts.clients.get(&event.sender).is_some_and(|c| {
-                        c.person == r.rule.owner
-                            && c.rules_at(event.received).is_some_and(|rc| rc.retire)
-                    })
-                    && !cancelled.contains(&event.id);
-                if !counts {
-                    continue;
-                }
-                match effective(&r.rule, event) {
-                    (Some(at), _) if at <= now.time => {
-                        retired = Some(retired.map_or(at, |t: TimeMs| t.min(at)));
-                    }
-                    (at, needs_approval) => pending.push(Retirement {
-                        event: event.id.clone(),
-                        requested: event.received,
-                        at,
-                        needs_approval,
-                    }),
-                }
-            }
-            pending.sort_by_key(|p| (p.at.is_none(), p.at));
-            let retired = if r.retired {
-                Some(retired.unwrap_or(now.time))
-            } else {
-                None
-            };
-            if retired.is_some() {
-                pending.clear();
-            }
-            let in_force = r.in_force && retired.is_none();
-            let in_force_until = if in_force && r.rule.kind == RuleKind::Block {
-                let mut until = st.block_ends(&r.rule.id, &facts, &now);
-                if let Some(end) = one_off_end(&r.rule.when).filter(|t| *t > now.time) {
-                    until = Some(until.map_or(end, |u| u.min(end)));
-                }
-                if let Some(retire_at) =
-                    pending.first().and_then(|p| p.at).filter(|t| *t > now.time)
-                {
-                    until = Some(until.map_or(retire_at, |u| u.min(retire_at)));
-                }
-                until
-            } else {
-                None
-            };
-            let next_start = if !in_force && retired.is_none() && r.rule.kind == RuleKind::Block {
-                st.block_next_start(&r.rule, &facts, &now)
-            } else {
-                None
-            };
-            let progress = if retired.is_none() {
-                st.rule_progress(
-                    &r.rule,
-                    now.time,
-                    &own_contributions,
-                    &other_contributions,
-                    &clients,
-                )?
-            } else {
-                None
-            };
-            let sender = sender_by_event.get(&r.event).cloned();
-            by_id.insert(
-                r.rule.id.clone(),
-                RuleState {
-                    in_force,
-                    in_force_until,
-                    next_start,
-                    progress,
-                    lifted: r.lifted,
-                    lifted_until: r.lifted_until,
-                    retiring: pending,
-                    retired,
-                    wins_against: r.wins_against,
-                    unreadable: r.unreadable,
-                    event: r.event,
-                    sender,
-                    received: Some(r.received),
-                    rule: r.rule,
-                },
-            );
-        }
-        // The engine places an allow only once the relay has given it a
-        // `received` time, and an unsent block it treats as received now.
-        for event in rule_events {
-            if event.received.is_some() {
-                continue;
-            }
-            let Ok(Some(CoreEvent::Rule(rule))) = CoreEvent::from_body(&event.body) else {
-                continue;
-            };
-            match by_id.get_mut(&rule.id) {
-                Some(state) => {
-                    state.received = None;
-                    if state.sender.is_none() {
-                        state.sender = Some(event.sender);
-                    }
-                }
-                None => {
-                    by_id.insert(
-                        rule.id.clone(),
-                        RuleState {
-                            rule,
-                            event: event.id,
-                            sender: Some(event.sender),
-                            received: None,
-                            in_force: false,
-                            in_force_until: None,
-                            next_start: None,
-                            progress: None,
-                            lifted: false,
-                            lifted_until: None,
-                            retiring: Vec::new(),
-                            retired: None,
-                            wins_against: Vec::new(),
-                            unreadable: false,
-                        },
-                    );
-                }
-            }
-        }
-        Ok(Rules {
-            rules: by_id.into_values().collect(),
-        })
+        Ok(reader.rules(&mut st.engine, &now)?)
     }
 
     // ---- writing ----------------------------------------------------------
@@ -2956,35 +2521,8 @@ impl Node {
     /// been accepted or declined by a device of this account.
     pub async fn proposals(&self) -> Result<Proposals> {
         let st = self.state()?;
-        let now = st.now();
-        let answered = answered_proposals(&st)?;
-        let clients = st.account.clients(now);
-        let mut items = Vec::new();
-        for event in st
-            .store
-            .query_events(&EventQuery::new().kind("core/proposal").oldest_first())?
-        {
-            if st.view(&event).is_none() || answered.contains(&event.id) {
-                continue;
-            }
-            let Ok(Some(CoreEvent::Proposal(proposal))) = CoreEvent::from_body(&event.body) else {
-                continue;
-            };
-            if proposal.add.is_none() && proposal.retire.is_none() {
-                continue;
-            }
-            let sender_info = clients.get(&event.sender);
-            items.push(ProposalItem {
-                event: event.id,
-                sender: event.sender,
-                sender_name: sender_info.map(|(g, _)| g.name.clone()),
-                sender_kind: sender_info.map(|(g, _)| g.kind),
-                time: event.body.time,
-                received: event.received,
-                proposal,
-            });
-        }
-        Ok(Proposals { proposals: items })
+        let history = StoreHistory(&st.store);
+        Ok(st.reader(&history).proposals(st.now())?)
     }
 
     /// `POST /proposals/{event}/accept`: performs the proposed rule add and/or
@@ -3269,33 +2807,8 @@ fn kind_label(kind: ClientKind) -> &'static str {
 /// Proposal event ids that a device of this account has already accepted or
 /// declined via a `core/attestation` in the `state` stream.
 pub(crate) fn answered_proposals(st: &State) -> Result<BTreeSet<EventId>> {
-    let state_stream = st.account.stream(StreamClass::State, None);
-    let mut answered = BTreeSet::new();
-    for event in st.store.query_events(
-        &EventQuery::new()
-            .kind("core/attestation")
-            .stream(state_stream)
-            .oldest_first(),
-    )? {
-        if st
-            .facts
-            .clients
-            .get(&event.sender)
-            .is_none_or(|c| c.kind != ClientKind::Device)
-        {
-            continue;
-        }
-        let Ok(Some(CoreEvent::Attestation(a))) = CoreEvent::from_body(&event.body) else {
-            continue;
-        };
-        if !matches!(a.kind.as_str(), "proposal_accepted" | "proposal_declined") {
-            continue;
-        }
-        if let Some(subject) = a.subject.and_then(|s| EventId::parse(s).ok()) {
-            answered.insert(subject);
-        }
-    }
-    Ok(answered)
+    let history = StoreHistory(&st.store);
+    Ok(st.reader(&history).answered_proposals()?)
 }
 
 fn load_open_proposal(st: &State, event_id: &EventId) -> Result<mast_model::Proposal> {

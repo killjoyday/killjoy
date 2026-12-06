@@ -9,6 +9,7 @@ import { api, clientName, now, zone } from '../state/store';
 import { Columns, Strip } from '../ui/charts';
 import { Empty, ErrorState, Loading, Segmented } from '../ui/common';
 import { IntervalTable } from './Today';
+import { DetailNote } from '../ui/rights';
 
 const RANGES: [string, string][] = [
   ['1', 'Today'],
@@ -86,6 +87,7 @@ export function History() {
           </p>
         </div>
       </header>
+      <DetailNote />
 
       <div class="row" style={{ gap: '16px 24px', marginBottom: '28px' }}>
         <Segmented label="Range" value={range} options={RANGES} onChange={(v) => setQuery({ range: v, group: undefined })} />

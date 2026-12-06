@@ -22,6 +22,34 @@ pnpm demo           # prints the signed-in URL; defaults to port 47311
 
 With `pnpm dev` running as well, open `http://localhost:5173/?token=demo-token-not-secret-demo-token-not-secret-0000` to work against it with hot reload.
 
+## The web app
+
+The same screens also build as the web app: static files that join the account as an app client and read it through the relay (see `docs/web-app.md` for what it is and why). It needs the Rust core in WebAssembly first:
+
+```sh
+pnpm build:core                                   # scripts/web-build-core.sh: wasm32 target and wasm-bindgen-cli 0.2.130
+MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app  # writes build-app/; MAST_RELAYS defaults to the deployed relay
+pnpm preview:app                                  # serves build-app/ on :5175
+pnpm dev:app                                      # Vite on :5174, with hot reload (no CSP in development)
+pnpm typecheck:app                                # the web app's own code; needs the core and pnpm install in ../sdk/ts
+```
+
+`pnpm typecheck` leaves out `src/account/` and `src/web-app/`, so it works without the core or the SDK's dependencies; `pnpm typecheck:app` checks them.
+
+`scripts/web-build-app.sh` at the repository root does both builds and writes `build-app/build.txt` with the toolchain versions and every file's hash. `pnpm build` and the device's dashboard are unaffected by any of this: the web app's code is in `src/account/`, `src/web-app/` and `app/`, and the screens reach it only through `state/store.ts` (`useBackend`) and `state/rights.ts`, which is empty on a device.
+
+Its end-to-end tests run the built page against a local relay and a real `mastd` on its scripted test platform:
+
+```sh
+# once: pnpm install in ../relay and SIGNUP_TOKEN=test in ../relay/.dev.vars
+rcargo --pull mastd --pull mast build -p mastd -p mast-cli   # from the repository root
+MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app
+pnpm e2e:app                                     # starts wrangler dev on :8789 if nothing answers there
+SCREENSHOTS=1 pnpm e2e:app screenshots           # into test-results/app-screens/
+```
+
+`docs/web-app-*.png` are a few of those screenshots.
+
 ## How the Rust build gets these files
 
 `crates/mast-api/build.rs` embeds every file in `web/build` (or `$MAST_WEB_BUILD`) when `mast-api` is built with its `server` feature, so run `pnpm build` before building `mastd` or the demo. The output directory is `build`, not `dist`, because the remote build machine's sync skips `dist`. A clean clone without a web build still compiles; the dashboard's paths then answer with a page saying how to build it.
@@ -53,3 +81,5 @@ Both need the demo binary built as above and a Playwright Chromium (`npx playwri
 - `src/lib/`: formatting, time zones, the catalogue, rules in plain words (`describe.ts`), client access readings and admit presets (`grants.ts`), proposal outcomes (`proposals.ts`), the builder's draft model (`builder.ts`) and template previews.
 - `src/ui/`: shared controls and the inline-SVG charts.
 - `src/screens/`: one file per screen.
+- `src/account/`, `src/web-app/`, `app/`: the web app only (the session, `AccountApi`, the join and "This browser" screens, the HTML entry, manifest and icons).
+- `e2e/`, `e2e-app/`: end-to-end tests of the dashboard and of the web app.

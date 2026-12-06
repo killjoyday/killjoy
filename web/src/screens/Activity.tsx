@@ -7,6 +7,7 @@ import { dayStart } from '../lib/time';
 import { useLoad, useWatch } from '../state/hooks';
 import { api, clientName, ctx, devices, now, zone } from '../state/store';
 import { Empty, ErrorState, Field, Loading, useId } from '../ui/common';
+import { DetailNote } from '../ui/rights';
 
 const PAGE = 200;
 
@@ -106,6 +107,7 @@ export function Activity() {
           )}
         </div>
       </header>
+      <DetailNote />
 
       <form class="filters" role="search" aria-label="Filter events" onSubmit={(e) => e.preventDefault()}>
         <Field label="Type">

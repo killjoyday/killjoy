@@ -336,6 +336,8 @@ main {
 @media (max-width: 760px) {
   .shell {
     grid-template-columns: minmax(0, 1fr);
+    /* Rows at the top: a short page would otherwise share out the spare height. */
+    align-content: start;
   }
   .nav {
     position: sticky;
@@ -1855,4 +1857,37 @@ td.num {
     grid-template-columns: 7.5em minmax(0, 1fr) 4.5em;
     gap: 8px;
   }
+}
+
+/* ---------------------------------------------------------------- web app */
+
+/* What the web app can't see or do here. Plain, like .banner, but not a warning. */
+.notice {
+  max-width: 1120px;
+  margin-bottom: 20px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: var(--fill);
+  color: var(--text-2);
+}
+
+.notice p + p {
+  margin-top: 6px;
+}
+
+/* A command to copy that may be longer than the screen is wide. */
+pre.command.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A short list in running text. */
+.bullets {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  color: var(--text-2);
+}
+
+.bullets li + li {
+  margin-top: 4px;
 }

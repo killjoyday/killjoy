@@ -27,6 +27,7 @@ import { href, route } from '../lib/route';
 import { useLoad, useWatch } from '../state/hooks';
 import { api, connection, ctx, now, rules } from '../state/store';
 import { Confirm, ErrorState, Field, Loading, Segmented, useId } from '../ui/common';
+import { mapProblem } from '../state/rights';
 
 function parseLabel(text: string | null): Label {
   if (text?.startsWith('service:')) return { service: text.slice(8) };
@@ -55,6 +56,11 @@ export function Categories() {
           <p>Which apps and websites count as what. Rules that name a category or service use these.</p>
         </div>
       </header>
+      {mapProblem() && (
+        <p class="notice" role="note">
+          {mapProblem()} Change categories on a device.
+        </p>
+      )}
       <Lookup />
       {events.error ? (
         <ErrorState error={events.error} retry={events.reload} what="the mapping changes" />
@@ -168,7 +174,7 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
                       type="button"
                       class="button quiet small"
                       aria-label={`Remove ${memberText(m)} from ${name}`}
-                      disabled={connection.value === 'offline'}
+                      disabled={connection.value === 'offline' || mapProblem('remove') !== null}
                       onClick={() => {
                         setError(null);
                         setRemoving(m);
@@ -244,7 +250,7 @@ function AddBack({ label, member }: { label: Label; member: Member }) {
     <button
       type="button"
       class="button quiet small"
-      disabled={busy || connection.value === 'offline'}
+      disabled={busy || connection.value === 'offline' || mapProblem('add') !== null}
       onClick={() => {
         setBusy(true);
         api.changeMapping({ op: 'add', member: memberMatcher(member), label }).finally(() => setBusy(false));
@@ -317,7 +323,7 @@ function AddMember({ label, kinds }: { label: Label; kinds: MemberKind[] }) {
             <option key={o} value={o} />
           ))}
         </datalist>
-        <button type="submit" class="button" disabled={!clean || busy || connection.value === 'offline'}>
+        <button type="submit" class="button" disabled={!clean || busy || connection.value === 'offline' || mapProblem('add') !== null}>
           Add
         </button>
       </div>
