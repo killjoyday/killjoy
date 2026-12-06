@@ -62,7 +62,8 @@ fun TodayScreen(nav: Nav) {
         TodayData(
             day = device.dayForDevice(selectedDevice, at ?: now),
             week = week,
-            rules = device.rules(now),
+            // Today is this person's day: rules about someone else don't apply to it.
+            rules = device.rules(now).filter { it.subjectId == null },
             status = device.status(),
             devices = device.devices(),
             isToday = at == null,
@@ -289,7 +290,9 @@ private fun TodayRules(nav: Nav, rules: List<RuleView>, words: RuleWords, now: L
 }
 
 /** Where a rule stands, in a few words, and whether those words deserve the holding colour. */
-fun ruleStatus(rule: RuleView, now: Long): Pair<String, Boolean> {
+fun ruleStatus(rule: RuleView, now: Long, names: Names = Names.nobody): Pair<String, Boolean> {
+    // Until it is accepted nothing else about it is true yet: it doesn't count.
+    if (rule.awaitingAcceptance) return Acceptance.waiting(rule, names) to false
     val retiring = rule.retiringAt
     if (rule.draft.allow) {
         val text = when {
@@ -338,9 +341,10 @@ fun ruleStatus(rule: RuleView, now: Long): Pair<String, Boolean> {
 }
 
 @Composable
-fun RuleRow(rule: RuleView, words: RuleWords, now: Long, showSentence: Boolean = false, onClick: () -> Unit) {
-    val (status, holding) = ruleStatus(rule, now)
-    val origin = if (!rule.fromThisDevice && !rule.senderName.isNullOrBlank()) "From ${rule.senderName}" else null
+fun RuleRow(rule: RuleView, words: RuleWords, now: Long, showSentence: Boolean = false, names: Names = Names.nobody, onClick: () -> Unit) {
+    val (status, holding) = ruleStatus(rule, now, names)
+    val origin = Acceptance.origin(rule, names)
+        ?: if (!rule.fromThisDevice && !rule.senderName.isNullOrBlank()) "From ${rule.senderName}" else null
     Column(
         Modifier
             .fillMaxWidth()

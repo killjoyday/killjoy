@@ -582,9 +582,12 @@ fn read_exit(exit: &Exit, rule: &RuleId) -> Option<DraftExit> {
 
 /// Reads a rule as a draft. The flag is true when the rule holds something
 /// a draft can't express, so the draft is only an approximation of it.
+///
+/// Whose rule it is and whom it is about aren't part of a draft: `RuleView`
+/// says them apart (`owner_id`, `subject_id`), so a rule someone else made
+/// about this person still reads in a draft's words.
 pub fn draft_from_rule(rule: &Rule) -> (RuleDraft, bool) {
-    let mut custom = rule.owner != rule.subject
-        || rule.retire.approver.is_some()
+    let mut custom = rule.retire.approver.is_some()
         || rule.time.zone != Zone::default()
         || rule.on_silence != Silence::default();
 

@@ -1,5 +1,6 @@
 package dev.mast.app.ui
 
+import dev.mast.app.core.Mast
 import uniffi.mast_ffi.DeviceInfoView
 
 /** One person's devices on the account, with the heading they are listed under. */
@@ -29,7 +30,35 @@ object People {
         }
     }
 
+    /**
+     * A person as a sentence names them: "you" for this phone's person (and
+     * for null, which is how a rule says its owner or subject is you),
+     * otherwise as [groups] names them, "another person" when the account
+     * doesn't list them.
+     */
+    fun called(me: String, person: String?, devices: List<DeviceInfoView>): String {
+        if (person == null || person == me) return "you"
+        val name = names(me, devices)[person] ?: return "another person"
+        return if (name == "Another person") "another person" else name
+    }
+
     /** "Yours", or whose a client is, named as [groups] names them. */
     fun owner(me: String, client: DeviceInfoView, devices: List<DeviceInfoView>): String =
         if (client.personId == me) "Yours" else "${names(me, devices)[client.personId] ?: "Another person"}'s"
+}
+
+/** The people on the account as a screen names them, read with the rules it shows. */
+class Names(private val me: String, private val devices: List<DeviceInfoView>) {
+    /** "you", "another person", "Person 2". */
+    fun of(person: String?): String = People.called(me, person, devices)
+
+    /** The same, to start a sentence with. */
+    fun start(person: String?): String = of(person).replaceFirstChar(Char::uppercase)
+
+    companion object {
+        val nobody = Names("", emptyList())
+
+        /** Reads the account's devices; a phone on its own, or one that can't read them, names nobody. */
+        fun read(): Names = runCatching { Names(Mast.device.status().personId, Mast.device.devices()) }.getOrDefault(nobody)
+    }
 }

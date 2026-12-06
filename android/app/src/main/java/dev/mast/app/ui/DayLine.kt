@@ -57,7 +57,8 @@ fun bands(rules: List<RuleView>, dayStart: Long, dayEnd: Long): List<Band> {
     }
     for (rule in rules) {
         val draft = rule.draft
-        if (draft.allow || rule.retiringAt?.let { it <= dayStart } == true) continue
+        // A rule waiting to be accepted doesn't count, so it has no hours to show.
+        if (draft.allow || rule.awaitingAcceptance || rule.retiringAt?.let { it <= dayStart } == true) continue
         val until = draft.until
         if (until != null) {
             val length = (dayEnd - dayStart).toFloat()

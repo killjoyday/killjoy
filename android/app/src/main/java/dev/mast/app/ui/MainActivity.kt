@@ -73,7 +73,7 @@ private val tabs = listOf(Route.Today to "Today", Route.Rules to "Rules", Route.
  * What every screen needs to know: whether this phone is on an account and
  * still a member of it, whether it was removed, and how many proposals wait.
  */
-private data class Frame(val linked: Boolean, val removed: Boolean, val proposals: Int)
+private data class Frame(val linked: Boolean, val removed: Boolean, val waiting: Int)
 
 /** Where the person is: a stack of screens, the last on top. */
 class Nav(start: Route) {
@@ -150,7 +150,8 @@ private fun Screens(nav: Nav) {
             val status = Mast.device.status()
             // A removed phone can no longer act for the account, so it has no inbox.
             val member = status.account != null && !status.removed
-            Frame(member, status.removed, if (member) Mast.device.proposals().size else 0)
+            // The inbox counts proposals and rules about this person waiting for them to accept.
+            Frame(member, status.removed, if (member) Mast.device.proposals().size + rulesAwaitingYou(System.currentTimeMillis()).size else 0)
         }.getOrNull()
     }
     Column(
@@ -207,9 +208,9 @@ private fun TabBar(nav: Nav, frame: Frame?) {
         // Scrolls sideways rather than clipping when the font is large.
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Gutter - 12.dp)) {
             for ((route, label) in tabs) {
-                // The inbox is for an account's apps and agents; a phone on its own has none.
+                // The inbox is for what other people, apps and agents ask of you; a phone on its own has none.
                 if (route == Route.Proposals && frame?.linked != true && nav.top != Route.Proposals) continue
-                val waiting = if (route == Route.Proposals) frame?.proposals ?: 0 else 0
+                val waiting = if (route == Route.Proposals) frame?.waiting ?: 0 else 0
                 val name = if (waiting > 0) "$label $waiting" else label
                 val selected = nav.top == route
                 Column(
@@ -224,7 +225,7 @@ private fun TabBar(nav: Nav, frame: Frame?) {
                         style = MastType.strong,
                         color = if (selected) colors.ink else colors.fog,
                         modifier = if (route == Route.Proposals) {
-                            Modifier.semantics { contentDescription = if (waiting == 1) "Proposals, 1 waiting" else "Proposals, $waiting waiting" }
+                            Modifier.semantics { contentDescription = if (waiting == 0) label else "$label, $waiting waiting" }
                         } else {
                             Modifier
                         },

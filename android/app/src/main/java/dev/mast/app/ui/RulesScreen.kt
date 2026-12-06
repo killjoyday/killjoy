@@ -43,7 +43,9 @@ import uniffi.mast_ffi.RuleDraft
 fun RulesScreen(nav: Nav) {
     val context = LocalContext.current
     val revision by Mast.revision.collectAsState()
-    val list = rememberPolled(5_000, revision) { now -> Mast.device.rules(now) }
+    val read = rememberPolled(5_000, revision) { now -> Mast.device.rules(now) to Names.read() }
+    val list = read?.first
+    val names = read?.second ?: Names.nobody
     val now = rememberNow(30_000)
     val words = remember { RuleWords { Apps.label(context, it) } }
     Page(
@@ -59,9 +61,13 @@ fun RulesScreen(nav: Nav) {
             )
             return@Page
         }
-        val leaving = list.filter { it.retiringAt != null || it.retiringPendingSync || it.retiringNeedsApproval }
-        val staying = list.filter { it.retiringAt == null && !it.retiringPendingSync && !it.retiringNeedsApproval }
+        // A rule waiting to be accepted doesn't count yet, wherever else it would go; yours to accept come first.
+        val accepting = list.filter { it.awaitingAcceptance }.sortedByDescending { it.awaitingYou }
+        val counted = list.filter { !it.awaitingAcceptance }
+        val leaving = counted.filter { it.retiringAt != null || it.retiringPendingSync || it.retiringNeedsApproval }
+        val staying = counted.filter { it.retiringAt == null && !it.retiringPendingSync && !it.retiringNeedsApproval }
         val groups = listOf(
+            "Waiting to be accepted" to accepting,
             "Holding now" to staying.filter { !it.draft.allow && it.inForce },
             "Not holding now" to staying.filter { !it.draft.allow && !it.inForce },
             "Always open" to staying.filter { it.draft.allow },
@@ -72,7 +78,7 @@ fun RulesScreen(nav: Nav) {
             if (group.isEmpty()) continue
             if (first) Text(name, style = MastType.title, color = colors.ink, modifier = Modifier.padding(bottom = 10.dp)) else Heading(name)
             first = false
-            for (rule in group) RuleRow(rule, words, now, showSentence = true) { nav.go(Route.Rule(rule.id)) }
+            for (rule in group) RuleRow(rule, words, now, showSentence = true, names = names) { nav.go(Route.Rule(rule.id)) }
         }
     }
 }
