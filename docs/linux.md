@@ -2,14 +2,15 @@
 
 On a Linux desktop Mast is two programs:
 
-- **`mastd`**, the service: the device node (`docs/node.md`) on the Linux platform (`crates/mast-linux`), serving the local API (`docs/local-api.md`) on a Unix socket.
+- **`mastd`**, the service: the device node (`docs/node.md`) on the Linux platform (`crates/mast-linux`), serving the local API (`docs/local-api.md`) on a Unix socket and the web dashboard on `127.0.0.1:47310`.
 - **`mast`**, the command: a client of that socket, the MCP server for agents (`mast mcp`), and `mast service` for running `mastd` under systemd.
 
 ## Install
 
-Nothing is packaged yet. Build both and put them on your `PATH`:
+Nothing is packaged yet. Build the web dashboard first (so `mastd` embeds it), then build both binaries and put them on your `PATH`:
 
 ```sh
+(cd web && pnpm install --frozen-lockfile && pnpm build)
 cargo build --release -p mastd -p mast-cli
 install -m 755 target/release/mastd target/release/mast ~/.local/bin/
 ```
@@ -42,6 +43,8 @@ Each setting comes from the first of: a command-line flag, an environment variab
 | `--device-name NAME` | `MAST_DEVICE_NAME` | `device_name` | the host name |
 | `--zone ZONE` | `MAST_ZONE` | `zone` | the system zone (`TZ`, then `/etc/localtime`) |
 | `--dry-run` | `MAST_DRY_RUN` | `dry_run` | off |
+| `--dashboard-port PORT` | `MAST_DASHBOARD_PORT` | `dashboard_port` | `47310` (`0` picks a free port) |
+| `--no-dashboard` | `MAST_NO_DASHBOARD` | `dashboard = false` | dashboard enabled |
 
 The config file is optional; a file named with `--config` must exist. Unknown keys are an error. For example:
 
@@ -53,6 +56,8 @@ dry_run = true
 ```
 
 `mast` finds the socket the same way: `--socket`, then `MAST_SOCKET`, then `$XDG_RUNTIME_DIR/mast/mast.sock`. If you move the service's socket, set `MAST_SOCKET` for `mast` too.
+
+The loopback web dashboard is secondary: if its port is already in use on `127.0.0.1`, `mastd` logs a warning, clears any stale `loopback-address` file, and keeps running and enforcing over the Unix socket. Use `mast open` to open the dashboard signed in with its bearer token.
 
 The zone matters for rules that follow the device's zone, such as a daily limit resetting at 04:00. If it can't be found, or isn't a zone `mastd` knows, those rules are applied as plain blocks, which is stricter.
 

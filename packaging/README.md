@@ -13,6 +13,7 @@ This directory holds Linux packaging definitions and service files for Mast.
 ### Arch Linux notes
 
 - **Runtime dependencies are minimal:** `mast` and `mastd` link only `glibc` and `gcc-libs`. SQLite is bundled by `rusqlite`, TLS uses `rustls`, and Wayland/X11/D-Bus use pure-Rust protocol clients (`wayland-client`, `x11rb`, `zbus`).
+- **Build-time web dashboard embed:** `crates/mast-api/build.rs` embeds `web/build` into `mastd` at compile time so the daemon serves the web dashboard with no separate static files on disk. Both `PKGBUILD`s therefore require `nodejs` and `pnpm` in `makedepends` and run `pnpm --dir web install --frozen-lockfile` in `prepare()` and `pnpm --dir web build` before `cargo build` in `build()`.
 - **`options=('!lto')` is intentional:** Arch's default C/C++ `-flto=auto` breaks `cc`-compiled C crates (`libsqlite3-sys`, `ring`) when linked by `rustc`. Rust LTO is configured in `[profile.release]` in the root `Cargo.toml`.
 - **Placeholders before AUR upload:** `url`, `source`, `sha256sums`, and `license` (`LicenseRef-undecided`, because Mast has not chosen a licence yet) must be filled in before submitting to the AUR.
 - **Validating locally on Arch:**
@@ -38,8 +39,8 @@ Note that `mast completions` runs the built binary at package time, which works 
 ## What a Debian package (`.deb`) would need
 
 - **Packaging layout:** a `debian/` directory (or `cargo-deb` metadata in `Cargo.toml` for self-contained GitHub release `.deb`s):
-  - `debian/control` with `Build-Depends: debhelper-compat (= 13), cargo, rustc (>= 1.89)` and `Depends: ${shlibs:Depends}, ${misc:Depends}`.
-  - `debian/rules` invoking `cargo build --release --frozen --bin mast --bin mastd` (using a vendored crate tarball via `cargo vendor`, since Debian buildds have no network access during builds).
+  - `debian/control` with `Build-Depends: debhelper-compat (= 13), cargo, rustc (>= 1.89), nodejs, pnpm` (or prebuilt `web/build` assets) and `Depends: ${shlibs:Depends}, ${misc:Depends}`.
+  - `debian/rules` building `web/` (`pnpm --dir web build`) before invoking `cargo build --release --frozen --bin mast --bin mastd` (using a vendored crate tarball via `cargo vendor`, since Debian buildds have no network access during builds).
   - `debian/mast.install` installing `usr/bin/mast`, `usr/bin/mastd`, `usr/lib/systemd/user/mastd.service`, shell completions (`/usr/share/bash-completion/completions/mast`, `/usr/share/zsh/vendor-completions/_mast`, `/usr/share/fish/vendor_completions.d/mast.fish`), and man pages.
   - `debian/copyright` in DEP-5 format (blocked on Mast choosing a licence).
   - `debian/changelog` maintained alongside `CHANGELOG.md`.

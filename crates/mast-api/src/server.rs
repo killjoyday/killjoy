@@ -118,6 +118,19 @@ pub async fn serve_unix(
 ) -> io::Result<()> {
     let path = path.as_ref();
     let listener = bind_unix(path).await?;
+    serve_unix_listener(listener, path, backend, shutdown).await
+}
+
+/// Serves the API on an already-bound Unix socket listener until `shutdown`
+/// completes, then removes `path`.
+#[cfg(unix)]
+pub async fn serve_unix_listener(
+    listener: tokio::net::UnixListener,
+    path: impl AsRef<Path>,
+    backend: Arc<dyn Backend>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    let path = path.as_ref();
     let (sender, receiver) = watch::channel(false);
     let sender = Arc::new(sender);
     let app = router_with_shutdown(backend, sender.clone(), receiver);

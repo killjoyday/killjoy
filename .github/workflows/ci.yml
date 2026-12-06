@@ -113,6 +113,25 @@ jobs:
         with:
           prefix-key: linux
 
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v4
+        if: needs.changes.outputs.has_web == 'true'
+        with:
+          version: 11
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: needs.changes.outputs.has_web == 'true'
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build web dashboard for embedding
+        if: needs.changes.outputs.has_web == 'true'
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
       - name: Format check
         run: cargo fmt --all -- --check
 

@@ -43,7 +43,7 @@ tokio::try_join!(
 )?;
 ```
 
-`backend` is the `Arc<dyn Backend>`; `shutdown_signal()` stands for whatever future the node already passes to `serve_unix`. If the port is taken, `serve_tcp` returns the bind error; the node may log it and keep serving the socket, since only the dashboard needs TCP.
+`backend` is the `Arc<dyn Backend>`; `shutdown_signal()` stands for whatever future the node already passes to `serve_unix`. `mastd` starts both by default (binding the Unix socket first, then binding `127.0.0.1:47310` via `tcp::LoopbackServer::bind`). If the loopback port is already taken, `mastd` logs a warning, removes any stale `loopback-address` file, and keeps running and enforcing over the Unix socket, since the dashboard is secondary. Pass `--dashboard-port <PORT>` (`MAST_DASHBOARD_PORT`, or `dashboard_port` in `config.toml`; `0` picks any free port) to move it, or `--no-dashboard` (`MAST_NO_DASHBOARD`, or `dashboard = false` in `config.toml`) to disable it.
 
 **The dashboard's files.** `crates/mast-api/build.rs` embeds whatever is in `web/build` (or `$MAST_WEB_BUILD`) when the `server` feature is on. Build it first with `pnpm install && pnpm build` in `web/`. Without it, a clean clone still compiles: the API works, and the dashboard's paths answer `503` with a page saying how to build it.
 

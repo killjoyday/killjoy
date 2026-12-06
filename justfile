@@ -95,10 +95,29 @@ android-app *args:
     fi
     bash scripts/android-build-app.sh {{args}}
 
+# --- Web dashboard ---
+
+# Install web dashboard JavaScript dependencies from the lockfile.
+web-install:
+    cd web && pnpm install --frozen-lockfile
+
+# Build the web dashboard into `web/build` so `mast-api` embeds it in `mastd`.
+web-build:
+    @if [[ ! -d web/node_modules ]]; then (cd web && pnpm install --frozen-lockfile); fi
+    cd web && pnpm build
+
+# Typecheck the web dashboard.
+web-typecheck:
+    cd web && pnpm typecheck
+
+# Run the web dashboard unit tests.
+web-test *args:
+    cd web && pnpm test {{args}}
+
 # --- Local service ---
 
-# Build and run `mastd` locally against a temporary data directory under target/ (forwards extra args to `mastd`).
-service *args:
+# Build the web dashboard and run `mastd` locally against a temporary data directory under target/ (forwards extra args to `mastd`).
+service *args: web-build
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ ! -d crates/mastd ]]; then
@@ -231,5 +250,5 @@ _run-e2e suite:
 
 # --- Combined pre-push check ---
 
-# Run the main Rust and relay checks before pushing.
-ci: fmt-check lint test wasm-check deny relay-typecheck relay-test
+# Run the main Rust, web dashboard and relay checks before pushing.
+ci: fmt-check web-typecheck web-test web-build lint test wasm-check deny relay-typecheck relay-test
