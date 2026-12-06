@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mast</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="status-bar">
+      <span id="status-dot" class="dot dot-connecting"></span>
+      <div class="status-text">
+        <div id="status-label" class="status-label">Connecting…</div>
+        <div id="status-detail" class="status-detail">Talking to Mast service</div>
+      </div>
+    </header>
+
+    <div id="incognito-warning" class="warning" hidden>
+      Not allowed in private windows. Enable private window access in browser extension settings so Mast stays in sync.
+    </div>
+
+    <section class="site-section">
+      <div class="site-row">
+        <div>
+          <div id="site-name" class="site-name">—</div>
+          <div id="site-meta" class="site-meta"></div>
+        </div>
+        <div class="time-box">
+          <div class="time-label">Today</div>
+          <div id="today-time" class="time-value">—</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="rules-section">
+      <h2>Rules for this site</h2>
+      <ul id="rules-list" class="rules-list">
+        <li class="empty">Loading…</li>
+      </ul>
+    </section>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
