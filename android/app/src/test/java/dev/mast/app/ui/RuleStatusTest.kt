@@ -1,0 +1,103 @@
+package dev.mast.app.ui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import uniffi.mast_ffi.DeviceUsage
+import uniffi.mast_ffi.DraftAction
+import uniffi.mast_ffi.Limit
+import uniffi.mast_ffi.Per
+import uniffi.mast_ffi.Progress
+import uniffi.mast_ffi.RuleDraft
+import uniffi.mast_ffi.RuleView
+
+class RuleStatusTest {
+    private val now = 1_796_644_800_000L
+
+    private fun draft(limit: Limit? = null, allow: Boolean = false) = RuleDraft(
+        name = "YouTube limit",
+        allow = allow,
+        apps = listOf("com.google.android.youtube"),
+        categories = emptyList(),
+        everythingExcept = false,
+        limit = limit,
+        schedule = null,
+        until = null,
+        action = DraftAction.Block(close = false),
+        retireDelayMs = 86_400_000uL,
+    )
+
+    private fun view(
+        draft: RuleDraft,
+        inForce: Boolean = false,
+        progress: Progress? = null,
+        shared: Boolean = false,
+        contributions: List<DeviceUsage> = emptyList(),
+        retiringAt: Long? = null,
+        pendingSync: Boolean = false,
+        retiringPendingSync: Boolean = false,
+    ) = RuleView(
+        id = "r_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        draft = draft,
+        custom = false,
+        json = "{}",
+        addedAt = now - 60_000L,
+        inForce = inForce,
+        inForceUntil = null,
+        nextStart = null,
+        progress = progress,
+        retiringAt = retiringAt,
+        senderId = "c_other",
+        senderName = "laptop",
+        fromThisDevice = false,
+        shared = shared,
+        contributions = contributions,
+        pendingSync = pendingSync,
+        retiringPendingSync = retiringPendingSync,
+        retiringNeedsApproval = false,
+        lifted = false,
+        liftedUntil = null,
+        unreadable = false,
+    )
+
+    @Test
+    fun sharedDailyLimitMentionsAcrossDevicesWhenMultipleDevicesContributed() {
+        val rule = view(
+            draft = draft(Limit.Time(30u, Per.Day)),
+            inForce = true,
+            progress = Progress(1920.0, 1800.0),
+            shared = true,
+            contributions = listOf(
+                DeviceUsage("c_1", "phone", true, 600u),
+                DeviceUsage("c_2", "laptop", false, 1320u),
+            ),
+        )
+        val (text, holding) = ruleStatus(rule, now)
+        assertTrue(holding)
+        assertTrue(text.contains("across devices"))
+        assertTrue(text.contains("32 min of 30 min"))
+    }
+
+    @Test
+    fun pendingSyncAndPendingRetirementSyncAreReportedHonestly() {
+        val unsent = view(draft = draft(), inForce = true, pendingSync = true)
+        val (unsentText, holding) = ruleStatus(unsent, now)
+        assertTrue(holding)
+        assertTrue(unsentText.contains("waiting to sync"))
+
+        val retiringUnsent = view(draft = draft(), inForce = true, retiringPendingSync = true)
+        val (retiringText, _) = ruleStatus(retiringUnsent, now)
+        assertTrue(retiringText.contains("removal waiting to sync", ignoreCase = true))
+    }
+
+    @Test
+    fun ruleWordsReadsSentenceCleanly() {
+        val words = RuleWords { if (it == "com.google.android.youtube") "YouTube" else it }
+        assertEquals(
+            "After 30 minutes a day, YouTube is blocked.",
+            words.sentence(draft(Limit.Time(30u, Per.Day)), now),
+        )
+        assertFalse(ruleStatus(view(draft(allow = true)), now).second)
+    }
+}

@@ -35,14 +35,17 @@ drift apart.
 All code is in `app/src/main/java/dev/mast/app/`:
 
 - `core/Mast.kt` opens the core: one `Device` from the generated bindings,
-  kept in the app's files directory. The device tracks usage, holds the rules
-  and evaluates them with the real engine. For now it runs standalone (no
-  relay, no other devices); when it wraps the device node instead, that is a
-  change inside `crates/mast-ffi`, not here.
-- `platform/` is the Android side: the accessibility service, usage stats,
+  kept in the app's files directory. `crates/mast-ffi` wraps `mast-node`, so
+  the phone runs the same device node (SQLite store, device and stream keys,
+  relay sync, pairing, revocation, and rule engine) as Linux. Standalone
+  installs upgrade automatically from the earlier `device.json`/`events.jsonl`
+  format on first launch.
+- `platform/` is the Android side: `AndroidPlatform` bridges the node's
+  `Observer` and `Enforcer` traits to the accessibility service, usage stats,
   notification listener, screen receiver, device admin, foreground service,
-  boot receiver and tamper monitor. `Enforcer` carries out what the core
-  decides: it sends a blocked app home and shows the block screen, and keeps
+  boot receiver and tamper monitor. `MastService` owns the node's run loop;
+  `Enforcer` carries out directives from the node (sending blocked apps home,
+  showing the block screen, holding lock-out across app switches) and keeps
   the passes for rules that only ask for a pause or a reason.
 - `ui/` is Compose, with no navigation or DI library:
   - `Theme.kt` has the colours and the type scale (one typeface, Bricolage
@@ -53,9 +56,12 @@ All code is in `app/src/main/java/dev/mast/app/`:
   - `Components.kt` and `DayLine.kt` are the shared pieces: the page layout,
     the hold-to-commit button, chips, and the day line (usage through the
     04:00 to 04:00 day, with rule hours under it).
-  - `MainActivity.kt` holds the stack of screens. The screens are Today,
-    Rules, the new-rule templates, the rule editor and app picker, a rule's
-    page, an app's page, Settings and the first-run walk-through.
+  - `MainActivity.kt` holds the stack of screens. The screens are Today
+    (including the multi-device total, device filter, and per-device
+    breakdown when linked), Rules, the new-rule templates, the rule editor and
+    app picker, a rule's page, an app's page, Settings, the account and device
+    screens (`AccountScreens.kt`, `AccountFormat.kt`), and the first-run
+    walk-through.
   - `BlockActivity.kt` is what appears in place of a held app.
 
 The app never works out whether a rule applies. It shows what the core says
@@ -97,10 +103,17 @@ The application id is set once, in `app/build.gradle.kts`.
 
 From the `medium_phone` emulator (Android 16):
 
-- [Today](docs/today.png)
+- [Today](docs/today.png), [Today (multi-device, light)](docs/today-multi-light.png), and [Today (multi-device, dark)](docs/today-multi-dark.png)
 - [Rules](docs/rules.png)
 - [New rule](docs/new-rule.png) and [the rule editor](docs/rule-editor.png)
 - [A rule being removed](docs/removing.png)
-- [Block screen](docs/block-screen.png)
+- [Block screen](docs/block-screen.png) and [shared multi-device limit block](docs/block-shared.png)
 - [Pause before an app opens](docs/pause-screen.png)
 - [Lock screen](docs/lock-screen.png)
+- [Settings with linked account (light)](docs/settings-account-light.png) and [(dark)](docs/settings-account-dark.png)
+- [Devices list (light)](docs/devices-light.png) and [(dark)](docs/devices-dark.png)
+- [Device detail and revocation (light)](docs/device-detail-light.png) and [(dark)](docs/device-detail-dark.png)
+- [Create account (light)](docs/create-account-light.png) and [(dark)](docs/create-account-dark.png)
+- [Join account pairing code (light)](docs/join-code-light.png) and [(dark)](docs/join-code-dark.png)
+- [Link another device (light)](docs/admit-device-light.png) and [(dark)](docs/admit-device-dark.png)
+- [Removed device notice (light)](docs/removed-device-light.png) and [(dark)](docs/removed-device-dark.png)

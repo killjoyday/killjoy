@@ -92,13 +92,12 @@ class BlockActivity : ComponentActivity() {
         private const val EXTRA_APP = "app"
 
         /** The screen works out for itself what is stopping [app], so it is never out of date. */
-        @Suppress("UNUSED_PARAMETER")
-        fun intent(context: Context, app: String, stop: Stop): Intent =
+        fun intent(context: Context, app: String): Intent =
             Intent(context, BlockActivity::class.java).putExtra(EXTRA_APP, app)
     }
 }
 
-private class Held(val stop: Stop?, val rule: RuleView?)
+private class Held(val stop: Stop?, val rule: RuleView?, val multiDevice: Boolean)
 
 @Composable
 private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Unit, onRule: (String) -> Unit) {
@@ -111,7 +110,9 @@ private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Uni
         while (true) {
             val at = System.currentTimeMillis()
             val stop = MastApp.enforcer.stopFor(app, at)
-            value = Held(stop, stop?.let { found -> Mast.device.rules(at).firstOrNull { it.id == found.restriction.ruleId } })
+            val rule = stop?.let { found -> Mast.device.rules(at).firstOrNull { it.id == found.restriction.ruleId } }
+            val multiDevice = Mast.device.devices().count { it.valid && it.kind == "device" } > 1
+            value = Held(stop, rule, multiDevice)
             delay(3_000)
         }
     }
@@ -168,10 +169,18 @@ private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Uni
                     Gap(20.dp)
                     Text("$name is blocked", style = MastType.headline, color = colors.ink)
                     Gap(12.dp)
-                    Text(blockReason(stop, rule, now), style = MastType.strong, color = colors.brass)
+                    Text(blockReason(stop, rule, current.multiDevice, now), style = MastType.strong, color = colors.brass)
+                    if (rule != null && rule.shared && rule.contributions.size > 1) {
+                        Gap(8.dp)
+                        Text(AccountWords.deviceBreakdown(rule.contributions) + ".", style = MastType.small, color = colors.fog)
+                    }
                     if (sentence != null) {
                         Gap(12.dp)
                         Text(sentence, style = MastType.body, color = colors.fog)
+                    }
+                    if (rule != null && !rule.fromThisDevice && !rule.senderName.isNullOrBlank()) {
+                        Gap(8.dp)
+                        Quiet("Set on ${rule.senderName}.")
                     }
                 }
 
@@ -197,14 +206,15 @@ private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Uni
 }
 
 /** Why a block is holding, with its numbers: the limit used, and when it lifts. */
-private fun blockReason(stop: Stop.Block, rule: RuleView?, now: Long): String {
+private fun blockReason(stop: Stop.Block, rule: RuleView?, multiDevice: Boolean, now: Long): String {
     val until = stop.restriction.until
     val lifts = until?.let { "Opens again ${atTime(it, now)}." }
     val progress = rule?.progress
+    val across = if (rule?.shared == true && (multiDevice || rule.contributions.size > 1)) " across your devices" else ""
     val used = when (val limit = rule?.draft?.limit) {
         null -> null
-        is Limit.Time -> progress?.let { "You've used ${duration(it.value.toLong())} of ${duration(it.limit.toLong())}." }
-        is Limit.Opens -> "You've opened it ${limit.count} times."
+        is Limit.Time -> progress?.let { "You've used ${duration(it.value.toLong())} of ${duration(it.limit.toLong())}$across." }
+        is Limit.Opens -> "You've opened it ${limit.count} times$across."
     }
     return listOfNotNull(used, lifts).joinToString(" ").ifEmpty { "A rule you set is holding it." }
 }

@@ -30,11 +30,20 @@ import dev.mast.app.platform.Apps
 import dev.mast.app.platform.Requirement
 import uniffi.mast_ffi.DayStats
 import uniffi.mast_ffi.DayTotal
+import uniffi.mast_ffi.DeviceInfoView
+import uniffi.mast_ffi.DeviceStatus
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.RuleView
 
 /** Everything the Today screen shows, read from the core in one go. */
-private class TodayData(val day: DayStats, val week: List<DayTotal>, val rules: List<RuleView>, val isToday: Boolean)
+private class TodayData(
+    val day: DayStats,
+    val week: List<DayTotal>,
+    val rules: List<RuleView>,
+    val status: DeviceStatus,
+    val devices: List<DeviceInfoView>,
+    val isToday: Boolean,
+)
 
 @Composable
 fun TodayScreen(nav: Nav) {
@@ -42,11 +51,20 @@ fun TodayScreen(nav: Nav) {
     val revision by Mast.revision.collectAsState()
     // A past day someone picked from the week, as a time inside it; null is today.
     var picked by rememberSaveable { mutableStateOf<Long?>(null) }
-    val data = rememberPolled(5_000, revision, picked) { now ->
+    // A single device filter when linked to more than one device; null means all devices.
+    var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
+    val data = rememberPolled(5_000, revision, picked, selectedDevice) { now ->
         val device = Mast.device
-        val week = device.dailyTotals(null, 7u, now)
+        val week = device.dailyTotalsForDevice(null, selectedDevice, 7u, now)
         val at = picked?.takeIf { it < (week.lastOrNull()?.start ?: 0) }
-        TodayData(device.day(at ?: now), week, device.rules(now), at == null)
+        TodayData(
+            day = device.dayForDevice(selectedDevice, at ?: now),
+            week = week,
+            rules = device.rules(now),
+            status = device.status(),
+            devices = device.devices(),
+            isToday = at == null,
+        )
     }
     val now = rememberNow(30_000)
     val words = remember { RuleWords { Apps.label(context, it) } }
@@ -54,10 +72,29 @@ fun TodayScreen(nav: Nav) {
     Page {
         if (data == null) return@Page
         val day = data.day
+        val activeDevices = data.devices.filter { it.valid && it.kind == "device" }
+        val multiDevice = activeDevices.size > 1 || day.devices.size > 1
+        val activeFilter = selectedDevice?.takeIf { id -> activeDevices.any { it.id == id } }
+        val filteredInfo = activeFilter?.let { id -> activeDevices.firstOrNull { it.id == id } }
+
         Gap(20.dp)
-        Quiet(if (data.isToday) longDate(dateOf(day.start)) else longDate(dateOf(day.start)))
+        Quiet(longDate(dateOf(day.start)))
         TotalFigure(day.totalSeconds.toLong())
-        Text(daySentence(day, data.isToday), style = MastType.body, color = colors.ink)
+        Text(
+            daySentence(day, data.isToday, multiDevice, activeDevices.size, filteredInfo),
+            style = MastType.body,
+            color = colors.ink,
+        )
+        if (multiDevice && activeDevices.size > 1) {
+            Gap(14.dp)
+            ChipRow {
+                Chip("All devices", activeFilter == null) { selectedDevice = null }
+                for (dev in activeDevices) {
+                    val label = if (dev.thisDevice) "This phone" else dev.name.ifBlank { dev.id }
+                    Chip(label, activeFilter == dev.id) { selectedDevice = dev.id }
+                }
+            }
+        }
         Gap(24.dp)
         DayLine(day, if (data.isToday) bands(data.rules, day.start, day.end) else emptyList(), now.takeIf { data.isToday })
         Gap(20.dp)
@@ -69,6 +106,17 @@ fun TodayScreen(nav: Nav) {
         }
 
         if (data.isToday) {
+            val account = data.status.account
+            if (data.status.removed) {
+                RemovedDeviceNotice { nav.go(Route.Devices) }
+            } else if (account != null && !account.connected && data.status.relayError != null) {
+                Notice(
+                    "Not syncing right now",
+                    AccountWords.friendlyError(data.status.relayError),
+                    "See devices",
+                    color = colors.brass,
+                ) { nav.go(Route.Devices) }
+            }
             val missing = remember(now) { Requirement.missing(context) }
             if (Requirement.Accessibility in missing) {
                 Notice(
@@ -80,15 +128,47 @@ fun TodayScreen(nav: Nav) {
             TodayRules(nav, data.rules, words, now)
         }
 
+        if (multiDevice && activeFilter == null && day.devices.size > 1) {
+            Heading("By device")
+            val mostDev = day.devices.first().seconds.toFloat().coerceAtLeast(1f)
+            for (dev in day.devices) {
+                val label = if (dev.thisDevice) "${dev.deviceName} (this phone)" else dev.deviceName
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button) { selectedDevice = dev.deviceId }
+                        .padding(vertical = 8.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(label, style = MastType.body, color = colors.ink)
+                        Text(duration(dev.seconds.toLong()), style = MastType.number, color = colors.ink)
+                    }
+                    Gap(6.dp)
+                    ShareBar(dev.seconds.toFloat() / mostDev)
+                }
+            }
+        }
+
         if (day.apps.isNotEmpty()) {
             Heading(if (data.isToday) "Most used today" else "Most used")
-            var all by rememberSaveable(day.start) { mutableStateOf(false) }
+            var all by rememberSaveable(day.start, activeFilter) { mutableStateOf(false) }
             val most = day.apps.first().seconds.toFloat().coerceAtLeast(1f)
             for (stats in if (all) day.apps else day.apps.take(5)) {
+                val where = if (multiDevice && activeFilter == null && stats.byDevice.isNotEmpty()) {
+                    when {
+                        stats.byDevice.size > 1 -> AccountWords.deviceBreakdown(stats.byDevice)
+                        !stats.byDevice[0].thisDevice -> "On ${stats.byDevice[0].deviceName}"
+                        else -> null
+                    }
+                } else {
+                    null
+                }
                 val detail = listOfNotNull(
                     stats.opens.takeIf { it > 0u }?.let { if (it == 1u) "1 open" else "$it opens" },
                     stats.notifications.takeIf { it > 0u }?.let { if (it == 1u) "1 notification" else "$it notifications" },
-                ).joinToString(", ").ifEmpty { null }
+                    where,
+                ).joinToString(" · ").ifEmpty { null }
                 Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { nav.go(Route.App(stats.app)) }) {
                     AppRow(stats.app, detail = detail) {
                         Text(duration(stats.seconds.toLong()), style = MastType.number, color = colors.ink)
@@ -100,7 +180,9 @@ fun TodayScreen(nav: Nav) {
         } else if (data.isToday) {
             Heading("Nothing counted yet")
             Text(
-                if (Requirement.UsageAccess.isGranted(context)) {
+                if (filteredInfo != null && !filteredInfo.thisDevice) {
+                    "No usage recorded from ${filteredInfo.name} yet today."
+                } else if (Requirement.UsageAccess.isGranted(context)) {
                     "Usage shows here as you use the phone. Earlier days are filled in from Android's own records within a minute."
                 } else {
                     "Usage shows here as you use the phone."
@@ -135,7 +217,16 @@ private fun TotalFigure(seconds: Long) {
     }
 }
 
-private fun daySentence(day: DayStats, today: Boolean): String {
+private fun daySentence(
+    day: DayStats,
+    today: Boolean,
+    multiDevice: Boolean,
+    deviceCount: Int,
+    filtered: DeviceInfoView?,
+): String {
+    if (filtered != null && !filtered.thisDevice) {
+        return "On ${filtered.name}${if (today) " today" else ""}."
+    }
     val unlocks = day.unlocks.toInt()
     val notifications = day.notifications.toInt()
     val picked = when (unlocks) {
@@ -148,10 +239,22 @@ private fun daySentence(day: DayStats, today: Boolean): String {
         1 -> "1 notification"
         else -> "$notifications notifications"
     }
-    return when {
+    val phonePart = when {
         picked != null && notified != null -> "$picked, $notified."
         picked != null -> "$picked."
         notified != null -> "${notified.replaceFirstChar(Char::uppercase)}."
+        else -> null
+    }
+    if (multiDevice && filtered == null) {
+        val count = maxOf(deviceCount, day.devices.size)
+        val across = if (day.thisDeviceSeconds < day.totalSeconds && day.thisDeviceSeconds > 0u) {
+            "Across $count devices · ${duration(day.thisDeviceSeconds.toLong())} on this phone."
+        } else {
+            "Across $count devices${if (today) " today" else ""}."
+        }
+        return if (phonePart != null) "$across $phonePart" else across
+    }
+    return phonePart ?: when {
         day.totalSeconds == 0u && today -> "On the phone today, so far."
         else -> "On the phone${if (today) " today, so far" else ""}."
     }
@@ -187,20 +290,31 @@ private fun TodayRules(nav: Nav, rules: List<RuleView>, words: RuleWords, now: L
 /** Where a rule stands, in a few words, and whether those words deserve the holding colour. */
 fun ruleStatus(rule: RuleView, now: Long): Pair<String, Boolean> {
     val retiring = rule.retiringAt
-    if (rule.draft.allow) return (retiring?.let { "Removed ${atTime(it, now)}" } ?: "") to false
+    if (rule.draft.allow) {
+        val text = when {
+            rule.pendingSync -> "Waiting to sync"
+            retiring != null -> "Removed ${atTime(retiring, now)}"
+            else -> ""
+        }
+        return text to false
+    }
     val progress = rule.progress
+    val across = if (rule.shared && rule.contributions.size > 1) " across devices" else ""
     val used = when (val limit = rule.draft.limit) {
         null -> null
-        is Limit.Time -> progress?.let { "${duration(it.value.toLong())} of ${duration(it.limit.toLong())}" }
-        is Limit.Opens -> progress?.let { "${it.value.toInt()} of ${it.limit.toInt()} opens" }
+        is Limit.Time -> progress?.let { "${duration(it.value.toLong())} of ${duration(it.limit.toLong())}$across" }
+        is Limit.Opens -> progress?.let { "${it.value.toInt()} of ${it.limit.toInt()} opens$across" }
     }
     val until = rule.inForceUntil
     val next = rule.nextStart
     val ends = rule.draft.until
     val state = when {
         rule.inForce && ends != null -> "${timeLeft(ends - now)} left"
+        rule.retiringNeedsApproval -> "waiting for approval to remove"
+        rule.retiringPendingSync -> "removal waiting to sync"
         retiring != null && rule.inForce -> "holding until it's removed ${atTime(retiring, now)}"
         retiring != null -> "removed ${atTime(retiring, now)}"
+        rule.lifted -> "lifted"
         rule.inForce && until != null -> "until ${dayAndClock(until, now)}"
         rule.inForce && used != null -> "limit reached"
         rule.inForce -> "holding"
@@ -208,12 +322,14 @@ fun ruleStatus(rule: RuleView, now: Long): Pair<String, Boolean> {
         next != null -> "starts ${dayAndClock(next, now)}"
         else -> "not holding now"
     }
-    return listOfNotNull(used, state).joinToString(", ").replaceFirstChar(Char::uppercase) to rule.inForce
+    val syncNote = if (rule.pendingSync) "waiting to sync" else null
+    return listOfNotNull(used, state, syncNote).joinToString(", ").replaceFirstChar(Char::uppercase) to rule.inForce
 }
 
 @Composable
 fun RuleRow(rule: RuleView, words: RuleWords, now: Long, showSentence: Boolean = false, onClick: () -> Unit) {
     val (status, holding) = ruleStatus(rule, now)
+    val origin = if (!rule.fromThisDevice && !rule.senderName.isNullOrBlank()) "From ${rule.senderName}" else null
     Column(
         Modifier
             .fillMaxWidth()
@@ -224,7 +340,10 @@ fun RuleRow(rule: RuleView, words: RuleWords, now: Long, showSentence: Boolean =
     ) {
         Text(words.title(rule.draft, now), style = MastType.strong, color = colors.ink)
         if (showSentence) Quiet(words.sentence(rule.draft, now))
-        if (status.isNotEmpty()) Text(status, style = MastType.small, color = if (holding) colors.brass else colors.fog)
+        val line = listOfNotNull(status.takeIf { it.isNotEmpty() }, origin).joinToString(" · ")
+        if (line.isNotEmpty()) {
+            Text(line, style = MastType.small, color = if (holding) colors.brass else colors.fog)
+        }
         rule.progress?.let { progress ->
             Meter(
                 (progress.value / progress.limit).toFloat(),
