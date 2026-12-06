@@ -16,7 +16,7 @@ use mast_api::{
     DecideQuery, Decision, DeviceContribution, EventsQuery, NewRule, RuleProgress, Rules, Template,
     UsageDetailQuery, UsageSummaryQuery,
 };
-use mast_crypto::{new_rule_id, AccountSecret};
+use mast_crypto::{new_rule_id, AccountSecret, CutOffDispute};
 use mast_engine::{Activity, Engine, Facts, Now};
 use mast_model::{
     AccountId, Aggregate, Body, ClientId, ClientKind, CoreEvent, Decoded, EventId, PersonId,
@@ -45,6 +45,13 @@ struct Setup {
     name: String,
     /// The zone days and weeks are reckoned in: the browser's.
     zone: String,
+    /// The cut-off for version 1 grants (`GrantSet::first_v2`) as this
+    /// browser learned it on an earlier visit and saved with its stored
+    /// account. Pinned before any grant is taken in, so the relay can't move
+    /// it by listing the grants in another order (`docs/protocol.md`, "Grant
+    /// version 1").
+    #[serde(default)]
+    first_v2: Option<TimeMs>,
 }
 
 /// The relay's list of grants and revocations, as `GET /accounts/{a}/grants`
@@ -93,6 +100,51 @@ struct Ingested {
     dropped: Vec<Dropped>,
     /// Whether the rules or what is in force may have changed.
     rules_changed: bool,
+}
+
+/// A listing of the relay's that contradicted the registration order this
+/// browser already held, which it recorded and didn't follow
+/// (`mast_crypto::CutOffDispute`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Dispute {
+    /// A version 2 grant listed before the cut-off, which stays where it was.
+    EarlierVersion2 {
+        client: ClientId,
+        listed_at: TimeMs,
+        cut_off: TimeMs,
+    },
+    /// A version 1 grant listed at or after the cut-off. It doesn't count.
+    LateVersion1 {
+        client: ClientId,
+        listed_at: TimeMs,
+        cut_off: TimeMs,
+    },
+}
+
+impl From<CutOffDispute> for Dispute {
+    fn from(dispute: CutOffDispute) -> Self {
+        match dispute {
+            CutOffDispute::EarlierVersion2 {
+                client,
+                listed_at,
+                cut_off,
+            } => Dispute::EarlierVersion2 {
+                client,
+                listed_at,
+                cut_off,
+            },
+            CutOffDispute::LateVersion1 {
+                client,
+                listed_at,
+                cut_off,
+            } => Dispute::LateVersion1 {
+                client,
+                listed_at,
+                cut_off,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -152,6 +204,9 @@ pub struct Core {
     engine: Engine,
     labeler: Labeler,
     refused: Vec<RefusedRule>,
+    /// Every listing this visit that contradicted the grant order held, in
+    /// the order seen, without repeats.
+    disputes: Vec<Dispute>,
     /// The highest `seq` held, to resume reading after.
     cursor: u64,
 }
@@ -162,7 +217,7 @@ impl Core {
     pub fn new(setup: &str) -> Result<Core, Fail> {
         let setup: Setup = parse(setup)?;
         let secret = AccountSecret::from_b64(&setup.secret).map_err(js)?;
-        let roster = Roster::new(
+        let mut roster = Roster::new(
             setup.account,
             &setup.roots,
             setup.me.clone(),
@@ -170,6 +225,9 @@ impl Core {
             setup.own_ext,
         )
         .map_err(js)?;
+        if let Some(first_v2) = setup.first_v2 {
+            roster.grants.pin_first_v2(first_v2);
+        }
         Ok(Core {
             person: setup.person,
             name: setup.name,
@@ -180,8 +238,22 @@ impl Core {
             engine: Engine::new(),
             labeler: Labeler::new(mast_catalog::Catalog::builtin()),
             refused: Vec::new(),
+            disputes: Vec::new(),
             cursor: 0,
         })
+    }
+
+    /// The cut-off for version 1 grants, once known: what to save with the
+    /// stored account and pass back in `Setup::first_v2` on the next visit.
+    pub fn first_v2(&self) -> Option<f64> {
+        self.roster.grants.first_v2().map(|at| at.0 as f64)
+    }
+
+    /// Every listing of the relay's this visit that contradicted the grant
+    /// order this browser held (JSON array of `Dispute`). Each was not
+    /// followed.
+    pub fn disputes(&self) -> Result<String, Fail> {
+        json(&self.disputes)
     }
 
     /// The highest `seq` held: read on from here.
@@ -212,6 +284,12 @@ impl Core {
                 .iter()
                 .map(|g| (g.grant.as_str(), g.registered_at)),
         );
+        for dispute in self.roster.grants.take_disputes() {
+            let dispute = Dispute::from(dispute);
+            if !self.disputes.contains(&dispute) {
+                self.disputes.push(dispute);
+            }
+        }
         let revoked = self.roster.add_revocations(
             listed
                 .revocations

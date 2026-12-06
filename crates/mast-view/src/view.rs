@@ -448,7 +448,8 @@ impl Reader<'_> {
         Ok(answered)
     }
 
-    /// `GET /proposals`: proposals no device has answered yet, oldest first,
+    /// `GET /proposals`: proposals no device has answered yet from clients
+    /// that still hold a valid grant, oldest first,
     /// with what each proposed mapping would do to `engine`'s rules.
     pub fn proposals(&self, engine: &Engine, now: &Now) -> Result<Proposals, ViewError> {
         let answered = self.answered_proposals()?;
@@ -465,6 +466,14 @@ impl Reader<'_> {
                 continue;
             };
             if proposal.is_empty() {
+                continue;
+            }
+            // A proposal goes with its sender: once a device removes the
+            // app or agent (or its grant runs out), what it asked for and
+            // nobody answered is no longer offered. Devices that joined
+            // after its stream was cleared never see it, so every device
+            // agrees.
+            if !clients.get(&event.sender).is_some_and(|(_, valid)| *valid) {
                 continue;
             }
             let sender_info = clients.get(&event.sender);

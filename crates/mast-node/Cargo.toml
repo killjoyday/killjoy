@@ -25,6 +25,10 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+# For the relay proxy in `mast-node-e2e` only. `mast-sync` already depends on
+# both, so they add nothing to what a device builds.
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
 
 # The boot-time clock, which counts suspend, for the node's estimate of the
 # relay's time (`clock.rs`).

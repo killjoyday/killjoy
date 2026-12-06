@@ -63,7 +63,7 @@ The relay keeps an account's apps and agents within a share of its storage, sepa
 
 **Cancel a retirement or change a category**, with `cancelRetirement(retireEventId)` (needs `rules.retire`) and `changeMapping(mapping)` (adding to a category or service needs `rules.add_block`, and taking something out needs `rules.add_allow`, as for rules, since taking something out of a category loosens every block on it). A capped `add_block` is enough to add, but devices count the addition only against blocks the client could have added itself: retirable within the cap, with no `not_before` or approver.
 
-**Judge the account itself.** `accountRecords()` returns the roots, the account secret and the relay's list of grants and revocations, for a second implementation to check again. The web app hands them to the Rust core in WebAssembly. Each event carries its `slot`, the keyed hash the relay sees, so a reader that holds events can replace them as the relay does. `relayNow()` is the relay's clock as the client estimates it.
+**Judge the account itself.** `accountRecords()` returns the roots, the account secret, the relay's list of grants and revocations, and the cut-off for version 1 grants this client saved (`firstV2`, to pin before taking in the list), for a second implementation to check again. The web app hands them to the Rust core in WebAssembly. Each event carries its `slot`, the keyed hash the relay sees, so a reader that holds events can replace them as the relay does. `relayNow()` is the relay's clock as the client estimates it.
 
 **Know what it can't do.** Operations outside the grant fail with `NotAllowedError`, whose `needs` and `has` can be shown to the person or used to decide what to ask for.
 

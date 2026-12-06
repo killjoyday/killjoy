@@ -8,7 +8,7 @@ import { type Rights, rights } from '../state/rights';
 import { devices, now } from '../state/store';
 import { Confirm } from '../ui/common';
 import { commit, relays, version } from 'virtual:mast-build';
-import { lastHeard, online, phase, type Session } from '../account/session';
+import { grantOrderDisputes, lastHeard, online, phase, type Session } from '../account/session';
 
 /** What we suggest a device grants this browser; see docs/web-app.md. */
 export const RECOMMENDED = '--kind app --read summary,rules,state,detail --rule-cap add-block:24h,retire --expires 30d';
@@ -350,8 +350,42 @@ function Foot() {
   );
 }
 
+/**
+ * Shown when the relay lists the account's grants in an order that
+ * contradicts what this browser saw on an earlier visit (docs/web-app.md,
+ * "Security"). The core kept what it saw first.
+ */
+function GrantOrderNotice() {
+  const disputes = grantOrderDisputes.value;
+  if (disputes.length === 0) return null;
+  const names = Object.fromEntries((devices.value ?? []).map((d) => [d.id, d.name]));
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return (
+    <div class="banner" role="alert" data-testid="grant-order-notice">
+      <strong>The relay’s record of your account doesn’t match what this browser saw before.</strong> It now says some
+      devices or apps were let in at different times from when it said so on an earlier visit. An honest relay never
+      changes this. This browser kept what it saw first and ignored the change, so what you see here is counted as before.
+      The relay may be faulty, or someone may be tampering with it; your devices check the same thing and record it.
+      <details style={{ marginTop: '6px' }}>
+        <summary class="small">What changed</summary>
+        <ul class="bullets small">
+          {disputes.map((d) => (
+            <li key={`${d.kind}:${d.client}:${d.listed_at}`}>
+              {names[d.client] ?? <span class="mono">{d.client}</span>}:{' '}
+              {d.kind === 'earlier_version2'
+                ? `listed as let in ${when(d.listed_at, zone, now.value)}, but this browser saw nothing let in this way before ${when(d.cut_off, zone, now.value)}`
+                : `listed under the older kind of access after ${when(d.cut_off, zone, now.value)}, which doesn’t happen; it isn’t counted`}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
 function shell(session: Session): Shell {
   return {
+    notice: () => <GrantOrderNotice />,
     screens: [['browser', 'This browser']],
     screen: (name) => (name === 'browser' ? <ThisBrowser session={session} /> : null),
     foot: () => <Foot />,
