@@ -392,15 +392,14 @@ async fn app_events_and_attestations_are_stored() {
         .node
         .query_events(EventsQuery {
             stream_class: Some(mast_model::StreamClass::Ext),
-            order: Some(Order::Desc),
-            limit: Some(1),
+            kind: Some("core/proposal".into()),
             ..Default::default()
         })
         .await
         .unwrap()
         .events;
+    // Proposals go to the ext stream too.
     assert_eq!(ext.len(), 1);
-    assert_eq!(ext[0].body.kind, "core/proposal");
     let state = f
         .node
         .query_events(EventsQuery {
