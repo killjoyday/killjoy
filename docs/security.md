@@ -245,3 +245,91 @@ A retirement started in the browser takes the rule's full delay, counted from th
 - **Leaving standalone mode.** A device refuses to join an account while it has blocks that are not retired, so joining can't be used to drop them.
 - **Rules with an `events` source.** A rule's `events` source that names no sender used to count matching events from any client of the account, so one person's app could open another person's exit. Both engines now count it only from clients of the rule's owner or subject (`mast-engine` `security` `another_persons_app_cannot_open_an_unnamed_exit`). The person's own apps can still satisfy it, which is what the source is for.
 - **Event signatures and accounts.** An event's signature doesn't name the account, only the stream id. Stream ids are derived from the account secret or random, so an event can't be moved between accounts.
+
+# Second review (2026-12-07)
+
+A review of what landed after the first one, made on 2026-12-07 at commit `b82fdf1`, against the same threat model. It covers grant version 2 and person keys, rules about someone else (decision G), the ways through a block in `mast-ffi`, mappings from capped clients and in proposals, relay pruning, rate limits and quotas, time on a standalone device, shared limits, cancelling a pairing, the web app, the local API's new endpoints, and sound as a reason idle time counts. The first review's nine findings were checked again.
+
+None of the findings below has a small fix that leaves the protocol, a grant rule or a recorded decision alone, so none is fixed here. Each has a test that fails today, committed `#[ignore]`d (or `it.skip` in the relay) with its reason, so whoever makes the fix removes the marker and has the check.
+
+## Findings
+
+### 1. An earned way through opens without anything being earned (medium, shown, open)
+
+A rule made in the Android app can have a way through earned by time in other apps (`ExitHow::Earn` in `crates/mast-ffi/src/draft.rs`). The rule model can only count use of a rule's own target, so the earning is checked by `Device::ask_exit`, which looks at this device's use and then records a `core/attestation` of kind `earned` naming the rule. The rule itself only counts that attestation: one received in the last minute opens the block for the rule's time, at most once a day.
+
+**What the person does.** On any device of theirs with the local API (Linux or Windows, or a dashboard), read the rule's id and its claim (`mast rules --json`; the claim's `detail` is the rule's own `matching.detail`), then `mast attest earned --subject r_… --detail '…'`, or `POST /attestations` with the same body. The node records it in `state` with no check.
+
+**What they gain.** The block opens on every device for its full time, once a day, with nothing earned. A person whose only device is an Android phone can't do this without root: the app exposes no attestation call.
+
+**Shown by** `mast-node` `an_earned_way_through_cannot_be_claimed_without_earning_it` (ignored).
+
+**Fix: needs a decision.** Three ways, from strongest:
+- Make earning something the rule states and the engine counts: a condition over the claiming device's own use of another target in the window. Every device can check it against that device's `detail` stream, or the claimer's contribution. This is a model change (`docs/protocol.md`, `mast-model`, both engines).
+- Keep the claim, but stop the general endpoint writing the kinds `pass`, `scan` and `earned`, so only the paths that check them do. This closes the API and the CLI but not someone who signs an event with the device's key from `node.db`, which a Linux user can read.
+- Say plainly that earned time is on the honour of whoever holds a device, as a tag is (design question C).
+
+### 2. Any app or agent of the person can use a way through (medium, shown, open)
+
+Every way through the app builds (a pass, a pass after a wait, earned time) counts `core/attestation` events through an `events` source that names no sender, and an unnamed `events` source counts events from any client of the rule's owner or subject, in any stream (`crates/mast-engine/src/eval.rs`, `events_value`). Only a tag's scans name the device.
+
+**What an app or agent does.** Any client of the person, including one with no rule rights at all, appends `core/attestation {kind: "pass", subject: r_…}` (or an `earned` claim with the rule's `detail`) to its own `ext` stream.
+
+**What it gains.** It opens the block, within the rule's cap, with no wait and nothing earned. That is a limited client loosening a rule, which the threat model rules out ("Loosen anything"), and which `docs/web-app.md` says the web app can't do. Under the recommended browser grant, a stolen browser key or a page from a dishonest host can do it. The other way round, it can also spend the person's passes for the day or keep a waiting ask from ever opening, by asking again during the wait; that only makes things stricter.
+
+**Shown by** `mast-engine` `security` `an_app_cannot_open_a_way_through` (ignored): an app with no rule rights opens an earned way through from its own stream.
+
+**Fix: needs a decision.** Count `core/attestation` events in an `events` source only from `device` clients in the `state` stream, as approvals are counted since finding 7 of the first review. That changes the engine's rule for `events` sources ("any client counts, including an app writing in its own `ext` stream"), in both engines and `docs/engine.md`, and needs no change to `mast-ffi`'s rules. Sources over `app.*` events keep counting apps, which is what they are for.
+
+### 3. A few limited clients can fill an account's storage for good (medium, shown, open)
+
+The relay counts every client's stored events against the account's 256 MiB, and an app or agent against its own 64 MiB. Only a device that may issue can prune, only its own events, and only those 90 days old (`relay/src/account.ts`, `registerPrune`). Revoking a client deletes nothing.
+
+**What an attacker does.** With four app or agent grants (the bound person can admit as many as they like; a compromised integration or a stolen browser key is one each), append junk to their `ext` streams until the account is full. On an account whose devices already hold their 90 days, two may be enough.
+
+**What they gain.** From then on the relay refuses, with `507` and atomically per batch, every append that adds bytes. The node sends its outbox in batches of up to 256 events in order, so a batch with any new event fails whole, heartbeats and contributions included. Nothing new reaches the other devices: not a new block, not a retirement's cancellation, not an acceptance or a mapping. Each device keeps enforcing what it holds, so this is mostly a denial of service, but it is one no device can end: revoking the clients frees nothing, and only the relay's operator can. In particular, a cancellation made on one device doesn't reach the others, which then let the retirement take effect.
+
+**Shown by** relay `prune.test.ts` "frees the account once the app that filled it is revoked" (`it.skip`).
+
+**Fix: needs a decision.** Let a device that may issue prune a revoked app or agent's events, or have the relay drop them when it registers the revocation, and give apps and agents a much smaller quota than devices (say 4 MiB). Both are protocol changes; an app's events can matter to rules with an `events` source, so dropping them needs the same care as pruning.
+
+### 4. A relay can make an upgraded account's version 1 grants invalid (medium-low, shown, open)
+
+A version 1 grant is valid only if it was registered before the account's first version 2 grant (`GrantSet::first_v2`, the earliest `registered_at` of any version 2 grant that parses). The relay sets `registered_at`.
+
+**What a relay does** (including one the bound person runs). When an account made before grant version 2 registers its first version 2 grant, list it with a `registered_at` earlier than the version 1 grants of the devices it wants to drop.
+
+**What it gains.** Every device takes the earlier time as the cut-off, finds those version 1 grants invalid, and drops what their clients sent: blocks, retirements' cancellations and all. That is a relay loosening rules a device already held, which the first review's finding 5 was meant to stop. Accounts made with version 2 are not affected.
+
+**Shown by** `mast-crypto` `grants` `a_relay_cannot_cut_off_version_1_grants_by_backdating_a_version_2_grant` (ignored).
+
+**Fix: needs a decision,** since it changes the grant rules. An honest relay registers every version 1 grant before any version 2 grant, so a version 2 grant listed as registered before a version 1 grant can only come from a relay that lies. Proposed: such a grant doesn't move the cut-off (or isn't taken in at all), in `GrantSet`, the relay's `grantChainValid` and the SDK, with a vector in `testdata/vectors/grants.json`.
+
+## Design questions for the owner
+
+**A. One device can block every person in the account for good.** A device that sends a heartbeat counting more `rules` events than it sent, or a prune record naming any stream but its own `detail` stream, puts its client in `Facts::rules_missing` on every device. Each then enforces a block on everything, owned by that device's person and covering whoever holds the device, that no allow lifts and nobody can retire (`mast-engine` `security` `missing_rules_from_a_device_block_everything_until_caught_up` shows the partner's phone binding this device). Revoking the device doesn't lift it: its last heartbeat stays the latest, and a misused prune is kept "for good". So any person's device, or its thief before revocation, can bind every other person in the account with no acceptance and no way out. Decision D chose this as the price of catching a relay that withholds rules, and pruning's design calls the prune case "the same as" the heartbeat one; neither says it binds other people forever. Options: let a root, or every person, accept the loss for a revoked device; or cover only the sender's own person when the missing events can only have been the sender's own rules (they can't be today, since a mapping from any person applies to every rule).
+
+**B. Muted video while idle isn't counted.** Idle time counts only while what is in front plays sound (`docs/engine.md`, "Usage from observation"). A video muted in the page, or a muted autoplay player, makes no sound: the browser reports the tab as not audible and opens no stream, so neither the extension nor the platform sees it. Watching muted with captions, without touching anything, stops counting once the platform reports idle. The extension could report a playing `<video>` or an active media session as audible; that is a choice about what counts as use, so it is left here.
+
+**C. A tag is only as good as its secrecy.** A tag's way through counts a `scan` attestation naming the tag's id from the device that made the rule. The id is the NFC tag's identifier, which the rule itself carries (`mast rules --json` shows it), and writable "magic" tags can be given any identifier. A tag is a speed bump, not a lock; the app could say so when one is chosen.
+
+**D. Earned time** (finding 1): whether the earning should be checked by the rule, or is an honour system.
+
+**E. Who binds a child**, still open from decision G.
+
+## Checked and found sound
+
+- **The first review's nine findings** are still fixed after the merges: every test the first review names exists, none is ignored, and all pass in `rcargo test --workspace` at this commit (finding 1's clock tests, the store's slot refusal, revocation from registration, rules judged by the grant at `received`, the stamp checks in `mast-sync` and the store, the issue and person rules, approvals only from a device in `state`, the relay's backlog cap, and envelope field checks). The browser refuses slotted rules too, in the SDK (`mayHaveSlot`).
+- **Grant version 2.** A root can't make a client for another person without that person's signature, which binds the whole payload; the person key is used once and erased. A root can't re-issue an existing person's device with other rights, since that needs a new person signature. `admit_person` refuses anything but a full device grant with `issue`, no expiry and a person key, and the root's own person. A person key kept by its own person (a modified client) gives them nothing they couldn't already do for themselves. Grants are only ever added to a device's roster, sorted by `registered_at`, so a relay that stops listing a grant takes nothing back.
+- **Acceptance (decision G).** It counts only from a `device` of the subject, in the `rules` stream, judged by its grant at `received`, and names the `core/rule` event, so a later event reusing the rule id needs its own. It is in the rules log. The leftovers G lists (a relay withholding the first version 2 grant) still stand; finding 4 is the opposite direction.
+- **Ways through, apart from findings 1 and 2.** Uses are placed by the relay's `received`, so changing the device's clock neither backdates a use nor moves it out of the cap's day, and every device sees the same uses, so a cap holds across devices. An unsent use counts as now on the device that made it but doesn't lift anything until its receipt is received. A use can't be replayed: an event id is used once, and an exit re-arms only after the device sees its condition false. A pass recorded while the rule isn't in force is spent without opening anything (stricter). `draft_from_rule` reads back only exits that rebuild exactly, so a rule from another build isn't shown as something looser; the engine evaluates the rule, not the draft.
+- **Mappings.** Capped clients' adds count only against blocks within the cap, loosening mappings and a lock-out's `allow` list go through `Engine::lock_out_lets_through`, and an accepted proposed mapping is the accepting device's own, waiting out each block's terms as an allow would (decision F's tests).
+- **Pruning.** Only a device that may issue, only its own events, only those the relay stamped 90 days before registration, with `issued_at` within 5 minutes; replaying a record deletes nothing. A record naming another stream is caught by every device, and the relay keeping only the newest record per client and stream doesn't hide it, since every record naming that stream is misuse. Deleting the client's own old `replaced` rows lets only that client send an old replaced event again, which it could sign anew anyway.
+- **Rate limits.** Per client and per address, never per account, so one client can't stop another sending by rate alone; `429` never revokes or drops the outbox.
+- **Time.** The first measurement on a device with no account is taken whole only when it has no unretired block (`State::has_unretired_blocks`), which includes blocks on a schedule that isn't in force and blocks being retired, so a person can't jump past a retirement by pointing it at a relay of their own between bedtimes. Same-boot crediting uses only the boot clock and the kernel's boot id. On Linux an unprivileged user can offset `CLOCK_BOOTTIME` for a process in a time namespace (`unshare -Ur --time --boottime …`) and so make a restart within the same boot count time that didn't pass; that gives nothing beyond what editing the user's own `node.db` already gives on Linux, which the threat model leaves to the guard, but it would matter if the store were ever protected from the user. A time relay the person chooses gains them only the uncounted time, as decision A says.
+- **Shared limits.** Contributions count only from devices of the subject in `state`, for the current window; a replaced unsent contribution is only this device's own report, and the engine counts this device from its own usage, not its contributions.
+- **Cancelling a pairing.** A device answering reads the side first and revokes the grant it registered if the side was written meanwhile, with a key rotation as for any revocation; the waiting device joins only under the setup lock.
+- **The web app.** Keys and the event cache are sealed under a non-extractable key; the CSP allows scripts only from the page's origin, connections only to its relays, no framing and Trusted Types; nothing is logged. What a dishonest host can do is what the grant allows, as documented, plus finding 2.
+- **The local API.** Loopback checks `Host`, `Origin`, `Sec-Fetch-Site` and a bearer token compared in constant time, never takes a token in the query, and sends no CORS headers; the token file is mode 600 in a mode 700 directory and replaced if readable by others. Every endpoint that loosens (`/rules/{id}/retire`, allows through `/rules`, removal mappings) goes through the engine's terms; `/rules/{id}/accept` only tightens; `/clock/relay` gains only what a relay of the person's own already can; `/pairing/cancel` changes nothing about the device. The exception is `/attestations`, finding 1.
+- **Sound.** A paused stream doesn't count, a muted running one does, a stream that isn't the window in front's is ignored, and the hold counts at most 30 seconds after sound stops, so sound can't be used to make time count less than presence would, apart from question B.
+- **Secrets in the repository.** None found: the only token-like strings are test values (`justfile`'s local e2e token, the dashboard e2e's demo token).
