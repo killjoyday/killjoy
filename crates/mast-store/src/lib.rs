@@ -27,6 +27,59 @@ pub use schema::SCHEMA_VERSION;
 pub use secret::{SecretStore, SqliteSecretStore};
 
 const META_SYNC_CURSOR: &str = "sync_cursor";
+/// The newest `received` among the events at or below the sync cursor.
+const META_RECEIVED_FLOOR: &str = "received_floor";
+/// Events with a rowid at or below this were stored before the cursor was
+/// last reset (they belong to an earlier account or to standalone use) and
+/// say nothing about the current relay's clock.
+const META_FLOOR_BASE: &str = "received_floor_base";
+
+fn meta_i64(conn: &Connection, key: &str) -> Result<Option<i64>, StoreError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    raw.map(|text| {
+        text.parse::<i64>()
+            .map_err(|_| StoreError::InvalidInput(format!("corrupt {key} value: {text:?}")))
+    })
+    .transpose()
+}
+
+fn set_meta_i64(conn: &Connection, key: &str, value: i64) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Refuses a relay stamp that goes back in time. The relay numbers events
+/// in the order it accepts them and its `received` never decreases, so an
+/// event after the sync cursor can't have been received before the events
+/// this device has already processed. Without this check a relay could stamp
+/// an allow or a retirement as long past, and its delay would count as served.
+pub(crate) fn check_received_floor(
+    conn: &Connection,
+    seq: i64,
+    received: i64,
+) -> Result<(), StoreError> {
+    let cursor = meta_i64(conn, META_SYNC_CURSOR)?.unwrap_or(0);
+    if seq <= cursor {
+        return Ok(());
+    }
+    match meta_i64(conn, META_RECEIVED_FLOOR)? {
+        Some(floor) if received < floor => Err(StoreError::InvalidInput(format!(
+            "event {seq} is stamped as received at {received}, before events already \
+             processed (received up to {floor})"
+        ))),
+        _ => Ok(()),
+    }
+}
 
 /// The device's local SQLite store.
 ///
@@ -92,29 +145,46 @@ impl Store {
     /// Returns the highest relay `seq` fully processed, or `0` if none yet.
     pub fn get_sync_cursor(&self) -> Result<u64, StoreError> {
         let conn = self.lock_conn()?;
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                params![META_SYNC_CURSOR],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match raw {
-            Some(text) => text.parse::<u64>().map_err(|_| {
-                StoreError::InvalidInput(format!("corrupt sync cursor value: {text:?}"))
-            }),
-            None => Ok(0),
-        }
+        let cursor = meta_i64(&conn, META_SYNC_CURSOR)?.unwrap_or(0);
+        events::i64_to_u64(cursor, "sync cursor")
     }
 
     /// Sets the highest relay `seq` fully processed.
+    ///
+    /// Moving the cursor forward also raises the floor that later events'
+    /// `received` times are held to (see [`check_received_floor`]) to the
+    /// newest `received` among the events the cursor now covers. Setting it to
+    /// 0, or back, starts again: the device has moved to another account, and
+    /// the events stored so far say nothing about the new relay's clock.
     pub fn set_sync_cursor(&self, seq: u64) -> Result<(), StoreError> {
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT INTO meta (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![META_SYNC_CURSOR, seq.to_string()],
-        )?;
+        let seq = events::u64_to_i64(seq, "sync cursor")?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let old = meta_i64(&tx, META_SYNC_CURSOR)?.unwrap_or(0);
+        if seq == 0 || seq < old {
+            let base: i64 =
+                tx.query_row("SELECT COALESCE(MAX(rowid), 0) FROM events", [], |row| {
+                    row.get(0)
+                })?;
+            set_meta_i64(&tx, META_FLOOR_BASE, base)?;
+            tx.execute(
+                "DELETE FROM meta WHERE key = ?1",
+                params![META_RECEIVED_FLOOR],
+            )?;
+        } else {
+            let base = meta_i64(&tx, META_FLOOR_BASE)?.unwrap_or(0);
+            let newest: Option<i64> = tx.query_row(
+                "SELECT MAX(received) FROM events WHERE seq > ?1 AND seq <= ?2 AND rowid > ?3",
+                params![old, seq, base],
+                |row| row.get(0),
+            )?;
+            let floor = meta_i64(&tx, META_RECEIVED_FLOOR)?;
+            if let Some(floor) = newest.max(floor) {
+                set_meta_i64(&tx, META_RECEIVED_FLOOR, floor)?;
+            }
+        }
+        set_meta_i64(&tx, META_SYNC_CURSOR, seq)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -506,6 +576,126 @@ mod tests {
         let fetched = store.get_event(&local_newer.id).unwrap().unwrap();
         assert_eq!(fetched.seq, Some(10));
         assert_eq!(fetched.received, Some(TimeMs(3010)));
+    }
+
+    #[test]
+    fn a_relay_stamp_cannot_go_back_in_time() {
+        let store = Store::open_in_memory().unwrap();
+        let (s, c) = (stream_id('a'), client_id('a'));
+        let event = |suffix: &str, seq: u64, received: i64| {
+            sample_decoded(
+                event_id(suffix),
+                s.clone(),
+                c.clone(),
+                "core/rule",
+                received,
+                Some(seq),
+                Some(received),
+            )
+        };
+        // The device has processed events up to seq 2, received at 5000.
+        store.put_event(&event("0001", 1, 4000), None).unwrap();
+        store.put_event(&event("0002", 2, 5000), None).unwrap();
+        store.set_sync_cursor(2).unwrap();
+
+        // A later event (say an allow) stamped as received a day earlier,
+        // so that its delay would already have passed, is refused.
+        let backdated = event("0003", 3, 1000);
+        assert!(matches!(
+            store.put_event(&backdated, None),
+            Err(StoreError::InvalidInput(_))
+        ));
+        assert!(store.get_event(&backdated.id).unwrap().is_none());
+
+        // So is a backdated stamp for an event this device sent itself,
+        // whether it comes with the event or in the answer to the append.
+        let mut own = event("0004", 4, 1000);
+        (own.seq, own.received) = (None, None);
+        store
+            .record_local_event(&own, &sample_envelope(&own, None))
+            .unwrap();
+        assert!(store.put_event(&event("0004", 4, 1000), None).is_err());
+        assert!(store
+            .mark_outbox_delivered(&own.id, 4, TimeMs(1000))
+            .is_err());
+        assert_eq!(store.get_event(&own.id).unwrap().unwrap().received, None);
+        assert_eq!(store.pending_outbox_count().unwrap(), 1);
+        store
+            .mark_outbox_delivered(&own.id, 4, TimeMs(5000))
+            .unwrap();
+
+        // An honest stamp is at or after the floor. Events at or below the
+        // cursor (a redelivery) aren't judged.
+        store.put_event(&event("0005", 5, 5000), None).unwrap();
+        store.put_event(&event("0006", 2, 1000), None).unwrap();
+
+        // The floor follows the cursor.
+        store.put_event(&event("0007", 7, 9000), None).unwrap();
+        store.set_sync_cursor(7).unwrap();
+        assert!(store.put_event(&event("0008", 8, 8999), None).is_err());
+        store.put_event(&event("0008", 8, 9000), None).unwrap();
+
+        // Moving to another account starts again: what is stored so far says
+        // nothing about the new relay's clock.
+        store.set_sync_cursor(0).unwrap();
+        store.put_event(&event("0009", 1, 100), None).unwrap();
+        store.set_sync_cursor(1).unwrap();
+        assert!(store.put_event(&event("000A", 2, 99), None).is_err());
+        store.put_event(&event("000A", 2, 100), None).unwrap();
+    }
+
+    #[test]
+    fn a_rule_cannot_be_taken_back_through_a_slot() {
+        let store = Store::open_in_memory().unwrap();
+        let (s, c) = (stream_id('a'), client_id('a'));
+        // A block sent with a slot, then a second event in the same slot:
+        // slot replacement would delete the block on every device.
+        for kind in ["core/rule", "core/retire", "core/cancel", "core/mapping"] {
+            let standing = sample_decoded(
+                event_id("0001"),
+                s.clone(),
+                c.clone(),
+                kind,
+                1,
+                Some(1),
+                Some(1),
+            );
+            assert!(
+                matches!(
+                    store.put_event(&standing, Some("slot")),
+                    Err(StoreError::InvalidInput(_))
+                ),
+                "{kind}"
+            );
+            assert!(store.get_event(&standing.id).unwrap().is_none());
+            assert!(store
+                .record_local_event(&standing, &sample_envelope(&standing, Some("slot")))
+                .is_err());
+            assert_eq!(store.pending_outbox_count().unwrap(), 0);
+        }
+        // Without a slot the same event is stored, and a later slotted event
+        // from the same sender leaves it alone.
+        let rule = sample_decoded(
+            event_id("0001"),
+            s.clone(),
+            c.clone(),
+            "core/rule",
+            1,
+            Some(1),
+            Some(1),
+        );
+        store.put_event(&rule, None).unwrap();
+        let beat = sample_decoded(
+            event_id("0002"),
+            s,
+            c,
+            "core/heartbeat",
+            2,
+            Some(2),
+            Some(2),
+        );
+        store.put_event(&beat, Some("slot")).unwrap();
+        assert!(store.get_event(&rule.id).unwrap().is_some());
     }
 
     #[test]

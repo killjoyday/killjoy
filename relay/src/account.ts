@@ -22,6 +22,7 @@ import {
   grantAllows,
   grantChainValid,
   issuingGrantAt,
+  mayIssueFor,
   parseEnvelope,
   parseGrant,
   parseRevocation,
@@ -40,6 +41,15 @@ const MAX_WRAPPED_BYTES = 1024;
 const MAX_READ_BYTES = 4 * 1024 * 1024;
 /** Events sent over a WebSocket are split into messages of about this size. */
 const MAX_MESSAGE_BYTES = 512 * 1024;
+/**
+ * A subscription's backlog stops after about this many bytes, and the relay
+ * closes the socket with `CLOSE_RESUME` so the client comes back for the rest.
+ * Everything sent is held in this object's memory until it is flushed, so an
+ * unbounded backlog would let a large account take its own object down.
+ */
+const MAX_BACKLOG_BYTES = 8 * 1024 * 1024;
+/** Close code: more backlog remains; subscribe again after the last event received. */
+const CLOSE_RESUME = 4008;
 
 const SCHEMA = `
 CREATE TABLE meta (
@@ -170,6 +180,8 @@ function sendEvents(ws: WebSocket, envelopes: string[]): void {
 export class Account extends DurableObject<Env> {
   private sql = this.ctx.storage.sql;
   private meta: Meta | null;
+  /** `MAX_BACKLOG_BYTES`, as a field so a test can make it small. */
+  maxBacklogBytes = MAX_BACKLOG_BYTES;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -282,13 +294,13 @@ export class Account extends DurableObject<Env> {
         knownBefore === undefined
           ? this.sql
               .exec<{ cutoff: number | null }>(
-                "SELECT MIN(min(revoked_at, registered_at)) AS cutoff FROM revocations WHERE client = ?",
+                "SELECT MIN(registered_at) AS cutoff FROM revocations WHERE client = ?",
                 client,
               )
               .one()
           : this.sql
               .exec<{ cutoff: number | null }>(
-                "SELECT MIN(min(revoked_at, registered_at)) AS cutoff FROM revocations WHERE client = ? AND registered_at < ?",
+                "SELECT MIN(registered_at) AS cutoff FROM revocations WHERE client = ? AND registered_at < ?",
                 client,
                 knownBefore,
               )
@@ -305,10 +317,19 @@ export class Account extends DurableObject<Env> {
     return this.sql.exec("SELECT 1 FROM roots WHERE sign_key = ?", signKey).toArray().length > 0;
   }
 
+  /** Whether `client` is one of the account's roots. A root has only its root grant. */
+  private isRootClient(client: string): boolean {
+    return (
+      this.sql
+        .exec("SELECT 1 FROM grants g JOIN roots r ON r.sign_key = json_extract(g.payload, '$.sign_key') WHERE g.client = ? LIMIT 1", client)
+        .toArray().length > 0
+    );
+  }
+
   /**
    * Whether `client` counts as revoked at time `t`. A revocation takes effect
-   * at its `revoked_at`, or when the relay registered it if that is earlier,
-   * so a revoked device can't backdate one.
+   * when the relay registered it, whatever its `revoked_at` says: if it could
+   * reach back, revoking the device that added a block would unmake the block.
    */
   private isRevoked(client: string, t: number): boolean {
     const cutoff = this.grantStore.revokedAt(client);
@@ -350,9 +371,13 @@ export class Account extends DurableObject<Env> {
     if (existing !== null) return Response.json({ registered_at: existing });
 
     const now = Date.now();
-    const signKey = p.issuer === p.client ? p.sign_key : this.issuingGrant(p.issuer, now, 2)?.sign_key;
-    if (signKey === undefined) throw new HttpError("forbidden", "issuer has no valid grant that may issue");
-    if (!(await grant.verify(signKey))) throw new HttpError("forbidden", "grant signature does not verify");
+    const issuer = p.issuer === p.client ? p : this.issuingGrant(p.issuer, now, 2);
+    if (!issuer) throw new HttpError("forbidden", "issuer has no valid grant that may issue");
+    if (!(await grant.verify(issuer.sign_key))) throw new HttpError("forbidden", "grant signature does not verify");
+    if (p.issuer !== p.client && this.isRoot(p.sign_key)) {
+      throw new HttpError("forbidden", "a root holds its root grant and no other");
+    }
+    if (!mayIssueFor(issuer, p)) throw new HttpError("forbidden", "only the root may issue a grant for another person");
     if (this.isRevoked(p.client, now) || !grantChainValid(this.grantStore, p, now, now, 1)) {
       throw new HttpError("forbidden", "grant is expired, revoked, not a root, or its chain is too long");
     }
@@ -377,6 +402,9 @@ export class Account extends DurableObject<Env> {
     const issuer = this.issuingGrant(p.issuer, now);
     if (!issuer) throw new HttpError("forbidden", "revocations must be issued by a device with a valid issuing grant");
     if (!(await revocation.verify(issuer.sign_key))) throw new HttpError("forbidden", "revocation signature does not verify");
+    if (this.isRootClient(p.client) && !this.isRoot(issuer.sign_key)) {
+      throw new HttpError("forbidden", "only a root may revoke a root");
+    }
     this.sql.exec(
       "INSERT INTO revocations (value, client, revoked_at, registered_at) VALUES (?, ?, ?, ?)",
       revocation.value,
@@ -718,7 +746,14 @@ export class Account extends DurableObject<Env> {
     if (streams === "*" || streams.length > 0) {
       const backlog = this.eventsAfter(after, streams, Number.MAX_SAFE_INTEGER);
       let batch: string[] = [];
+      let size = 0;
+      let more = false;
       for (const row of backlog) {
+        if (size > 0 && size + row.envelope.length > this.maxBacklogBytes) {
+          more = true;
+          break;
+        }
+        size += row.envelope.length;
         batch.push(row.envelope);
         if (batch.length === 1000) {
           sendEvents(server, batch);
@@ -726,6 +761,7 @@ export class Account extends DurableObject<Env> {
         }
       }
       sendEvents(server, batch);
+      if (more) server.close(CLOSE_RESUME, "more backlog: subscribe again after the last event");
     }
     return new Response(null, { status: 101, webSocket: client });
   }

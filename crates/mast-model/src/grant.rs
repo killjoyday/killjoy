@@ -70,6 +70,26 @@ impl GrantPayload {
     pub fn is_root(&self) -> bool {
         self.issuer == self.client
     }
+
+    /// Whether this is a device grant with every right: both operations on
+    /// every stream and every rule capability without a cap. Only such a
+    /// grant may carry `issue`, so a grant can never be wider than the grant
+    /// of the device that issued it.
+    pub fn has_every_right(&self) -> bool {
+        self.kind == ClientKind::Device
+            && self
+                .streams
+                .get(ALL_STREAMS)
+                .is_some_and(|ops| ops.contains(&StreamOp::Append) && ops.contains(&StreamOp::Read))
+            && self.rules.as_ref().is_some_and(|rules| {
+                rules.add_allow
+                    && rules.retire
+                    && rules
+                        .add_block
+                        .as_ref()
+                        .is_some_and(|cap| cap.max_retire_ms.is_none())
+            })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +119,8 @@ pub struct RevocationPayload {
     pub account: AccountId,
     /// The client being revoked.
     pub client: ClientId,
+    /// When the issuer made the revocation, for people to read. It decides
+    /// nothing: a revocation takes effect when the relay registers it.
     pub revoked_at: TimeMs,
     pub issuer: ClientId,
 }

@@ -126,6 +126,10 @@ pub(crate) fn insert_event_tx(
         .optional()?
         .is_some();
 
+    if let (Some(seq), Some(received)) = (seq_i64, received_i64) {
+        crate::check_received_floor(tx, seq, received)?;
+    }
+
     if exists {
         tx.execute(
             "UPDATE events
@@ -135,6 +139,15 @@ pub(crate) fn insert_event_tx(
             params![seq_i64, received_i64, event.id.as_str()],
         )?;
         return Ok(());
+    }
+
+    // An event that must stand can't sit in a slot: a later event in the same
+    // slot would delete it, and a rule could be taken back with no delay.
+    if slot.is_some() && !mast_model::may_have_slot(&event.body.kind) {
+        return Err(StoreError::InvalidInput(format!(
+            "a {} event can't carry a slot",
+            event.body.kind
+        )));
     }
 
     if let Some(slot_val) = slot {

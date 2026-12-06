@@ -30,7 +30,8 @@ export async function addClient(
     account: t.account,
     person: t.person,
     kind: "app",
-    streams: {},
+    // A grant that may issue has to cover every stream.
+    streams: fields.issue ? { "*": ["append", "read"] } : {},
     ...fields,
   });
   const reply = await issuer.client.registerGrant(t.account, grant);

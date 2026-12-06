@@ -17,7 +17,7 @@ use url::Url;
 use crate::{
     auth::{build_signed_ws_url, local_now_ms},
     error::{code_from_status, error_from_http},
-    types::{SubscribeConfig, SubscribeMessage},
+    types::{check_stamps, SubscribeConfig, SubscribeMessage},
     RelayClient, SyncError,
 };
 
@@ -88,6 +88,8 @@ pub(crate) async fn connect_subscription(
 
     tokio::spawn(async move {
         let (mut sink, mut stream) = ws_stream.split();
+        // The last `seq` and `received` delivered on this connection.
+        let mut stamps = (after, None);
         let mut ticker = tokio::time::interval(ping_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // Skip the immediate first tick so we wait one full interval before pinging.
@@ -115,6 +117,13 @@ pub(crate) async fn connect_subscription(
                                     }
                                 }
                                 Ok(WireServerMessage::Events { events }) => {
+                                    match check_stamps(&events, stamps.0, stamps.1, local_now_ms()) {
+                                        Ok(last) => stamps = last,
+                                        Err(err) => {
+                                            let _ = tx.send(Err(err)).await;
+                                            break;
+                                        }
+                                    }
                                     if tx.send(Ok(SubscribeMessage::Events(events))).await.is_err() {
                                         break;
                                     }

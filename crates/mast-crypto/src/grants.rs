@@ -39,12 +39,15 @@ struct Revocation {
 /// - Any other grant is valid if its issuer held a valid grant with
 ///   `issue: true` on a device when the grant was registered, so grants a
 ///   device issued stay valid after that device is revoked or expires.
+/// - Only a root grant may issue a grant for another person. Any other
+///   device issues for its own person only.
 /// - A grant is not valid at or after its `expires_at`, nor once its client
 ///   has been revoked.
-/// - A revocation takes effect at its `revoked_at` or its `registered_at`,
-///   whichever is earlier. It counts if its issuer held a valid grant with
-///   `issue: true` on a device when it was registered, judged with only the
-///   revocations registered before it.
+/// - A revocation takes effect when the relay registered it and never
+///   earlier, whatever its `revoked_at` says: what a client sent while its
+///   grant was valid stays valid. It counts if its issuer held a valid grant
+///   with `issue: true` on a device when it was registered, judged with only
+///   the revocations registered before it.
 /// - A chain is at most [`MAX_CHAIN`] grants long.
 #[derive(Debug, Clone)]
 pub struct GrantSet {
@@ -189,6 +192,11 @@ impl GrantSet {
             .filter(|grant| {
                 if grant.payload.is_root() {
                     self.roots.contains(&grant.key)
+                } else if self.roots.contains(&grant.key) {
+                    // A root holds its root grant and no other. Otherwise any
+                    // device could register a narrower grant for the root,
+                    // and as the newest it would apply.
+                    false
                 } else {
                     self.valid_at(
                         &grant.payload.issuer,
@@ -196,10 +204,19 @@ impl GrantSet {
                         known_before,
                         depth + 1,
                     )
-                    .is_some_and(|issuer| can_issue(&issuer.payload))
+                    .is_some_and(|issuer| {
+                        can_issue(&issuer.payload)
+                            && (issuer.payload.is_root()
+                                || issuer.payload.person == grant.payload.person)
+                    })
                 }
             })
             .max_by_key(|grant| grant.registered_at)
+    }
+
+    fn is_root_client(&self, client: &ClientId) -> bool {
+        self.sign_key(client)
+            .is_some_and(|key| self.roots.contains(&key))
     }
 
     /// When `client` was revoked, if a valid revocation registered before
@@ -221,16 +238,24 @@ impl GrantSet {
                     Some(revocation.registered_at),
                     1,
                 )
-                .is_some_and(|issuer| can_issue(&issuer.payload))
+                .is_some_and(|issuer| {
+                    // Only a root may revoke a root, so a stolen device
+                    // can't take the account from its owner.
+                    can_issue(&issuer.payload)
+                        && (!self.is_root_client(client) || self.roots.contains(&issuer.key))
+                })
             })
-            .map(|revocation| revocation.payload.revoked_at.min(revocation.registered_at))
+            // `revoked_at` is the issuer's claim and decides nothing. If it
+            // could move the cut-off back, revoking the device that made a
+            // block would unmake the block.
+            .map(|revocation| revocation.registered_at)
             .min()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use mast_model::{Body, PersonId, StreamClass, ALL_STREAMS};
+    use mast_model::{AddBlockCap, Body, PersonId, RuleCaps, StreamClass, ALL_STREAMS};
 
     use super::*;
     use crate::event::seal_event;
@@ -275,7 +300,11 @@ mod tests {
                     vec![StreamOp::Append, StreamOp::Read],
                 )]
                 .into(),
-                rules: None,
+                rules: (kind == ClientKind::Device).then(|| RuleCaps {
+                    add_block: Some(AddBlockCap::default()),
+                    add_allow: true,
+                    retire: true,
+                }),
                 issue: kind == ClientKind::Device,
                 issued_at: TimeMs(0),
                 expires_at: None,
@@ -355,13 +384,48 @@ mod tests {
         assert!(account.valid(&device, 4));
         assert!(!account.valid(&from_device, 4));
 
-        // An app grant that claims `issue` still can't issue.
+        // An agent grant that claims `issue` isn't a grant at all.
         let agent = Identity::generate();
         let mut payload = account.payload(&agent, &root, ClientKind::Agent);
         payload.issue = true;
-        account.add(&root, payload, 5);
-        let from_agent = account.grant(&agent, ClientKind::App, 6);
-        assert!(!account.valid(&from_agent, 6));
+        assert!(matches!(
+            account
+                .set
+                .add_grant(&sign_payload(&root, &payload), TimeMs(5)),
+            Err(CryptoError::Malformed { what: "grant", .. })
+        ));
+    }
+
+    #[test]
+    fn only_the_root_may_issue_for_another_person() {
+        let mut account = Account::new();
+        let root = account.root.clone();
+        let device = account.grant(&root, ClientKind::Device, 1);
+        let partner = new_person_id();
+
+        // A device makes itself a client that claims to be the partner, to
+        // sign the partner's approvals or retire the partner's rules.
+        let forged = Identity::generate();
+        let mut payload = account.payload(&forged, &device, ClientKind::Device);
+        payload.person = partner.clone();
+        account.add(&device, payload, 2);
+        assert!(!account.valid(&forged, 2));
+
+        // The root grant is where people are added to the account.
+        let partner_phone = Identity::generate();
+        let mut payload = account.payload(&partner_phone, &root, ClientKind::Device);
+        payload.person = partner.clone();
+        account.add(&root, payload, 3);
+        assert!(account.valid(&partner_phone, 3));
+
+        // The partner's phone issues for the partner, and for nobody else.
+        let partner_app = Identity::generate();
+        let mut payload = account.payload(&partner_app, &partner_phone, ClientKind::App);
+        payload.person = partner;
+        account.add(&partner_phone, payload, 4);
+        assert!(account.valid(&partner_app, 4));
+        let forged = account.grant(&partner_phone, ClientKind::App, 5);
+        assert!(!account.valid(&forged, 5));
     }
 
     #[test]
@@ -410,23 +474,88 @@ mod tests {
         let root = account.root.clone();
         let device = account.grant(&root, ClientKind::Device, 10);
         let before = account.grant(&device, ClientKind::App, 20);
-        account.revoke(&root, &device, 30, 40);
+        account.revoke(&root, &device, 40, 40);
         let after = account.grant(&device, ClientKind::App, 50);
 
-        assert!(account.valid(&device, 29));
-        assert!(!account.valid(&device, 30));
+        assert!(account.valid(&device, 39));
+        assert!(!account.valid(&device, 40));
         assert!(account.valid(&before, 100));
         assert!(!account.valid(&after, 100));
     }
 
     #[test]
-    fn a_revocation_takes_effect_by_its_registration_at_the_latest() {
+    fn a_revocation_takes_effect_when_it_is_registered() {
         let mut account = Account::new();
         let root = account.root.clone();
+        // A later `revoked_at` doesn't put it off.
         let device = account.grant(&root, ClientKind::Device, 10);
         account.revoke(&root, &device, 1_000, 40);
         assert!(account.valid(&device, 39));
         assert!(!account.valid(&device, 40));
+    }
+
+    #[test]
+    fn only_a_root_may_revoke_or_regrant_a_root() {
+        let mut account = Account::new();
+        let root = account.root.clone();
+        let device = account.grant(&root, ClientKind::Device, 1);
+
+        // A device that may issue can't revoke the root.
+        account.revoke(&device, &root, 2, 2);
+        assert!(account.valid(&root, 3));
+
+        // Nor can it replace the root's grant with a narrower one.
+        let mut narrower = account.payload(&root, &device, ClientKind::Device);
+        narrower.issue = false;
+        account.add(&device, narrower, 4);
+        assert!(account
+            .set
+            .grant_at(root.client_id(), TimeMs(5))
+            .is_some_and(|grant| grant.issue));
+
+        // The root can still revoke the device.
+        account.revoke(&root, &device, 6, 6);
+        assert!(!account.valid(&device, 6));
+    }
+
+    #[test]
+    fn a_backdated_revocation_does_not_reach_into_the_past() {
+        let mut account = Account::new();
+        let root = account.root.clone();
+        let secret = AccountSecret::generate();
+        let rules = secret.stream_id(StreamClass::Rules, None);
+        let phone = account.grant(&root, ClientKind::Device, 10);
+        let key = EncKeyPair::generate();
+        // The phone adds a block, received at 20.
+        let block = seal_event(
+            &phone,
+            &rules,
+            1,
+            key.public_key(),
+            new_event_id(TimeMs(20)),
+            None,
+            &Body {
+                kind: "core/rule".into(),
+                time: TimeMs(20),
+                data: serde_json::Value::Null,
+            },
+        )
+        .unwrap();
+        assert!(account.set.verify_event(&block, TimeMs(20)).is_ok());
+
+        // Its owner revokes the phone from another device and dates the
+        // revocation before the block, hoping the block stops counting.
+        account.revoke(&root, &phone, 0, 40);
+        assert!(account.set.verify_event(&block, TimeMs(20)).is_ok());
+        assert!(account.valid(&phone, 39));
+        assert!(!account.valid(&phone, 40));
+        // Grants the phone issued before the registration stay valid too.
+        let mut account = Account::new();
+        let root = account.root.clone();
+        let phone = account.grant(&root, ClientKind::Device, 10);
+        let app = account.grant(&phone, ClientKind::App, 30);
+        account.revoke(&root, &phone, 0, 40);
+        assert!(account.valid(&app, 50));
     }
 
     #[test]

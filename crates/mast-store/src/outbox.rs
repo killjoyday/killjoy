@@ -28,6 +28,7 @@ pub struct RejectedOutboxEntry {
 
 fn mark_delivered_tx(tx: &Transaction<'_>, item: &DeliveredEvent) -> Result<(), StoreError> {
     let seq_i64 = u64_to_i64(item.seq, "seq")?;
+    crate::check_received_floor(tx, seq_i64, item.received.0)?;
     tx.execute(
         "DELETE FROM outbox WHERE id = ?1",
         params![item.id.as_str()],

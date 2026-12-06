@@ -150,9 +150,10 @@ export interface GrantStore {
   /** Grants for `client` registered at or before `at`, newest registration first. */
   grantsFor(client: string, at: number): StoredGrant[];
   /**
-   * Earliest effective revocation time `min(revoked_at, registered_at)` for
-   * `client` from valid revocations (optionally restricted to revocations
-   * registered strictly before `knownBefore`), or null if not revoked.
+   * When `client` was revoked: the earliest `registered_at` of a revocation
+   * naming it (optionally only those registered strictly before
+   * `knownBefore`), or null if not revoked. A revocation's own `revoked_at`
+   * is the issuer's claim and decides nothing.
    */
   revokedAt(client: string, knownBefore?: number): number | null;
 }
@@ -173,7 +174,17 @@ export function grantChainValid(
   if (depth > MAX_CHAIN) return false;
   if (grant.expires_at !== null && grant.expires_at <= t) return false;
   if (grant.issuer === grant.client) return store.isRoot(grant.sign_key);
-  return issuingGrantAt(store, grant.issuer, registeredAt, depth + 1, knownBefore) !== null;
+  const issuer = issuingGrantAt(store, grant.issuer, registeredAt, depth + 1, knownBefore);
+  return issuer !== null && mayIssueFor(issuer, grant);
+}
+
+/**
+ * Only a root grant may issue a grant for another person; any other device
+ * issues for its own person. Otherwise a device could make itself a client
+ * that speaks for someone else on the account.
+ */
+export function mayIssueFor(issuer: GrantPayload, grant: GrantPayload): boolean {
+  return issuer.issuer === issuer.client || issuer.person === grant.person;
 }
 
 /**
@@ -292,8 +303,26 @@ function version(o: Obj, what: string): 1 {
 }
 
 /**
+ * Whether a grant's `rules` hold every rule capability without a cap. The
+ * relay reads `rules` for this one check and otherwise leaves it to devices.
+ */
+function hasEveryRuleCap(rules: unknown): boolean {
+  if (typeof rules !== "object" || rules === null) return false;
+  const r = rules as Obj;
+  const block = r.add_block;
+  return (
+    r.add_allow === true &&
+    r.retire === true &&
+    typeof block === "object" &&
+    block !== null &&
+    ((block as Obj).max_retire_ms ?? null) === null
+  );
+}
+
+/**
  * Parses a grant and checks its form, including that `client` is derived
- * from `sign_key`. Does not check the signature or the chain.
+ * from `sign_key` and that only a device grant with every right carries
+ * `issue`. Does not check the signature or the chain.
  */
 export async function parseGrant(value: unknown): Promise<Signed<GrantPayload>> {
   const what = "grant";
@@ -330,6 +359,15 @@ export async function parseGrant(value: unknown): Promise<Signed<GrantPayload>> 
   };
   if ((await clientIdFor(b64decode(payload.sign_key)!)) !== payload.client) {
     throw new HttpError("bad_request", "grant: client is not derived from sign_key");
+  }
+  // A grant that may issue must hold every right itself, so no grant can be
+  // wider than the grant of the device that issued it.
+  const all = streams["*"] ?? [];
+  if (
+    payload.issue &&
+    !(kind === "device" && all.includes("append") && all.includes("read") && hasEveryRuleCap(o.rules))
+  ) {
+    throw new HttpError("bad_request", "grant: only a device grant with every right may have issue");
   }
   return signed(value as string, "mast/grant/v1", payloadB64, sig, payload);
 }
@@ -387,7 +425,8 @@ export function parseEnvelope(value: unknown): Envelope {
   if (b64decode(envelope.sig)?.length !== 64) bad(what, "sig");
   if (o.slot !== undefined && o.slot !== null) {
     const slot = str(o, "slot", what);
-    if (slot.length > 64 || b64decode(slot) === null) bad(what, "slot");
+    // An empty slot is refused: it would sign the same as no slot at all.
+    if (slot.length === 0 || slot.length > 64 || b64decode(slot) === null) bad(what, "slot");
     envelope.slot = slot;
   }
   return envelope;

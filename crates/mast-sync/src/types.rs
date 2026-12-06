@@ -1,7 +1,73 @@
 use std::time::Duration;
 
+use mast_crypto::MAX_REQUEST_SKEW_MS;
 use mast_model::{AccountId, Envelope, EventId, StreamId, TimeMs};
 use serde::{Deserialize, Serialize};
+
+use crate::SyncError;
+
+/// Checks the `seq` and `received` the relay put on a run of events, which no
+/// signature covers. Every delay in the rule model is counted from `received`,
+/// so a relay that could stamp freely could put off a block by dating it in
+/// the future, or cut a delay short by dating an allow in the past.
+///
+/// An honest relay numbers events in the order it accepts them and its clock
+/// never goes back, so in the order delivered `seq` strictly rises from
+/// `after` and `received` never falls. It also refuses requests whose time is
+/// more than five minutes from its own, so a `received` more than that far
+/// ahead of this device's clock can't be honest either.
+///
+/// Returns the last `seq` and `received`, for checking the next run. A relay
+/// that fails this is treated as a relay that is down: the caller gets an
+/// error and the events are not passed on.
+pub(crate) fn check_stamps(
+    events: &[Envelope],
+    after: u64,
+    newest: Option<TimeMs>,
+    local_now: TimeMs,
+) -> Result<(u64, Option<TimeMs>), SyncError> {
+    let (mut after, mut newest) = (after, newest);
+    for event in events {
+        let (Some(seq), Some(received)) = (event.seq, event.received) else {
+            return Err(SyncError::InvalidResponse(format!(
+                "event {} has no seq or received",
+                event.id
+            )));
+        };
+        if seq <= after {
+            return Err(SyncError::InvalidResponse(format!(
+                "event {} has seq {seq}, not after {after}",
+                event.id
+            )));
+        }
+        if newest.is_some_and(|newest| received < newest) {
+            return Err(SyncError::InvalidResponse(format!(
+                "event {} (seq {seq}) is stamped earlier than the event before it",
+                event.id
+            )));
+        }
+        check_not_future(&event.id, received, local_now)?;
+        after = seq;
+        newest = Some(received);
+    }
+    Ok((after, newest))
+}
+
+/// Refuses a `received` further ahead of this device's clock than the relay
+/// lets a request's time be from its own.
+pub(crate) fn check_not_future(
+    id: &EventId,
+    received: TimeMs,
+    local_now: TimeMs,
+) -> Result<(), SyncError> {
+    if received.since(local_now) > MAX_REQUEST_SKEW_MS {
+        return Err(SyncError::InvalidResponse(format!(
+            "event {id} is stamped {} s in the future",
+            received.since(local_now) / 1000
+        )));
+    }
+    Ok(())
+}
 
 /// Response from `GET /v1/time`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

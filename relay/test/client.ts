@@ -123,7 +123,12 @@ export function signGrant(issuer: Identity, subject: Identity, fields: GrantFiel
     person: fields.person,
     name: fields.name ?? "",
     streams: fields.streams,
-    ...(fields.rules === undefined ? {} : { rules: fields.rules }),
+    // A grant that may issue has to hold every rule capability.
+    ...(fields.rules !== undefined
+      ? { rules: fields.rules }
+      : fields.issue
+        ? { rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true } }
+        : {}),
     issue: fields.issue ?? false,
     issued_at: fields.issued_at ?? Date.now(),
     expires_at: fields.expires_at ?? null,

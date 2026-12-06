@@ -44,7 +44,7 @@ A grant chain on one account, with the expected result of chain checks.
   - `device`: issued by the root, with `issue: true`.
   - `app`: issued by the device, append-only on one `ext` stream, expiring after a year.
   - `late_app`: issued by the device. Its `issued_at` is before the device's revocation, but it was registered after it, so it is not valid.
-- `revocations`: signed values plus `label` and `registered_at`. The root revokes the device with `revoked_at` 10 s after `T0`.
+- `revocations`: signed values plus `label` and `registered_at`. The root revokes the device with `revoked_at` 10 s after `T0`, and the relay registers it half a second later. The registration time is the one that counts: the device is still valid at 10.499 s and not at 10.5 s.
 - `checks`: `{ label, client, at, valid }`: whether the client holds a valid grant at time `at`. The app stays valid after the device that issued it is revoked.
 
 ### `request.json`
