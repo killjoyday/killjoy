@@ -23,12 +23,13 @@ Updated as work lands. Newest first.
 - `mast-ffi` and the Android app on `mast-node`: accounts, pairing, sync, shared limits and revocation, checked in both directions through the deployed relay.
 - TypeScript SDK in `sdk/ts` for apps and agents. See `docs/sdk.md`.
 - The rest of the security review in the node and engine: findings 1, 4, 5 and 7 are fixed and decisions A, C, D and F are done. Relay time is now a saved anchor plus the device's boot clock, events are judged by the grant in force when they were received, a block applies as soon as a device holds it, and approvals count only from the approver's devices. Heartbeats carry a rules log, and a device missing another device's rules events blocks everything until it catches up.
+- Service wiring: `mastd` serves the dashboard on loopback (`mast open`), the node prunes daily and keeps 90 days of history, the secret store is injectable and Android keeps keys behind the Keystore, and the node API gaps the Android app worked around are closed (`set_zone`, restartable `run`, capability refresh, richer rule state).
 - The SDK follows the tightened grant rules and agrees with Rust on every shared vector, has `addAllow` and `retire`, and is tested against a real `mastd` admitting an SDK agent and app. The pairing answer names the client's own `ext` stream.
 - Linux desktops beyond Hyprland: X11, KDE Plasma (a KWin script loaded at run time) and GNOME (a Shell extension in `packaging/gnome-shell/`), each checked live in a sandbox; recovery when the compositor restarts; app identity for Flatpak, Snap, Electron and terminal programs. See `docs/linux.md` for what each desktop can observe and enforce.
 
 ## In progress
 
-- Service wiring: the dashboard's loopback server in `mastd`, daily pruning, an injectable secret store, and the node API gaps the Android lane listed.
+- The observation model and the guard wiring (see Next).
 
 ## Next
 
@@ -39,12 +40,11 @@ Updated as work lands. Newest first.
 
 ## Known gaps
 
-- The node does not call `Engine::prune` yet, and `mastd` does not serve the dashboard yet.
 - `mast-guard` is built and tested but nothing calls it.
+- The Android Keystore store is covered by unit tests; its upgrade from an older install has not been run on a device.
 - Decision F changes nothing on devices yet: the node still drops every mapping from a capped client, which is stricter.
 - The node's catch-up read after a missing rules event is not tested against a relay that withholds an event and later delivers it.
 - Linux: lock out on KDE and GNOME under Wayland, screen off on real X11 hardware, and the systemd user unit across a real login are covered by unit tests and dry runs only.
-- Android keeps keys in the app's private database, not the Keystore: `NodeConfig` can't take a secret store yet.
 - Opens on domain or section targets never count, and usage in a local selection is never counted (`docs/engine.md`, "Open").
 - The relay has no rate limiting (decision I).
 - Moving a standalone device onto an account keeps its identity but its earlier events stop counting.
