@@ -79,19 +79,12 @@ enum CallbackJob {
 /// `mast_platform::Platform` implementation driven by a [`PlatformCallback`].
 pub(crate) struct CallbackPlatform {
     callback: Arc<dyn PlatformCallback>,
-    capabilities: Capabilities,
     tx: Mutex<Option<mpsc::Sender<Observation>>>,
     jobs: Mutex<Option<std_mpsc::Sender<CallbackJob>>>,
 }
 
 impl CallbackPlatform {
     pub fn new(callback: Arc<dyn PlatformCallback>) -> Arc<Self> {
-        let caps = callback.capabilities();
-        let capabilities = Capabilities {
-            platform: caps.platform,
-            observe: caps.observe,
-            enforce: caps.enforce,
-        };
         let (job_tx, job_rx) = std_mpsc::channel::<CallbackJob>();
         let cb = Arc::clone(&callback);
         let _ = thread::Builder::new()
@@ -111,7 +104,6 @@ impl CallbackPlatform {
             });
         Arc::new(Self {
             callback,
-            capabilities,
             tx: Mutex::new(None),
             jobs: Mutex::new(Some(job_tx)),
         })
@@ -187,8 +179,12 @@ impl Enforcer for CallbackPlatform {
 
 impl Platform for CallbackPlatform {
     fn capabilities(&self) -> Capabilities {
-        let _ = &self.callback;
-        self.capabilities.clone()
+        let caps = self.callback.capabilities();
+        Capabilities {
+            platform: caps.platform,
+            observe: caps.observe,
+            enforce: caps.enforce,
+        }
     }
 }
 

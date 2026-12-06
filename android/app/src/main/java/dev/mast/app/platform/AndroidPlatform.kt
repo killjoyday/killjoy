@@ -13,11 +13,22 @@ import uniffi.mast_ffi.PlatformDirective
  * the main thread or a Tokio worker.
  */
 class AndroidPlatform : PlatformCallback {
-    override fun capabilities(): PlatformCapabilities = PlatformCapabilities(
-        platform = "android",
-        observe = listOf("foreground", "session", "notification"),
-        enforce = listOf("block", "wait", "intent", "lock_out"),
-    )
+    override fun capabilities(): PlatformCapabilities {
+        val accessibility = ServiceState.accessibilityConnected
+        return PlatformCapabilities(
+            platform = "android",
+            observe = if (accessibility) {
+                listOf("foreground", "session", "notification")
+            } else {
+                listOf("session", "notification")
+            },
+            enforce = if (accessibility) {
+                listOf("block", "wait", "intent", "lock_out")
+            } else {
+                emptyList()
+            },
+        )
+    }
 
     override fun startObserving() {
         ServiceState.nodeRunning = true

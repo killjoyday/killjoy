@@ -13,9 +13,10 @@ use mast_crypto::{
 };
 use mast_engine::{ActiveBlock, Engine, Facts, Restriction};
 use mast_model::{
-    AccountId, Attestation, Body, Cancel, ClientId, ClientKind, CoreEvent, EventId, GrantPayload,
-    Mapping, PairingRequest, PairingResponse, Receipt, ReceiptKind, Retire, RevocationPayload,
-    Rule, RuleId, RuleKind, SilencePolicy, StreamClass, TimeMs, Usage, MODEL_VERSION,
+    AccountId, Attestation, Body, Cancel, ClientId, ClientKind, CoreEvent, Decoded, EventId,
+    GrantPayload, Mapping, PairingRequest, PairingResponse, Receipt, ReceiptKind, Report, Retire,
+    RevocationPayload, Rule, RuleId, RuleKind, SilencePolicy, StreamClass, TimeMs, Usage,
+    MODEL_VERSION,
 };
 use mast_platform::{Observation, ObservationKind, ObservationStream, Platform};
 use mast_store::{
@@ -32,8 +33,8 @@ use crate::enforce::{self, Enforcement};
 use crate::error::{NodeError, Result};
 use crate::labels::Labeler;
 use crate::state::{
-    Accept, PruneReport, Published, State, To, HIGH_WATER_KEY, OFFSET_KEY, PRUNED_AT_KEY,
-    REVOKED_KEY, REVOKED_MESSAGE,
+    one_off_end, Accept, PruneReport, Published, State, To, HIGH_WATER_KEY, OFFSET_KEY,
+    PRUNED_AT_KEY, REVOKED_KEY, REVOKED_MESSAGE,
 };
 use crate::tracker::{self, Signal, Tracker};
 
@@ -124,6 +125,7 @@ struct Inner {
     /// The pairing this device started, if any.
     pairing: Mutex<Option<PairingState>>,
     next_change: Mutex<Option<TimeMs>>,
+    run_lock: tokio::sync::Mutex<()>,
     send_lock: tokio::sync::Mutex<()>,
     refresh_lock: tokio::sync::Mutex<()>,
     setup_lock: tokio::sync::Mutex<()>,
@@ -149,6 +151,10 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
 
 fn not_found(error: &SyncError) -> bool {
     error.relay_code() == Some(RelayErrorCode::NotFound)
+}
+
+async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
+    let _ = rx.wait_for(|&stopped| stopped).await;
 }
 
 impl Node {
@@ -248,6 +254,7 @@ impl Node {
                 shutdown: watch::channel(false).0,
                 pairing: Mutex::new(None),
                 next_change: Mutex::new(None),
+                run_lock: tokio::sync::Mutex::new(()),
                 send_lock: tokio::sync::Mutex::new(()),
                 refresh_lock: tokio::sync::Mutex::new(()),
                 setup_lock: tokio::sync::Mutex::new(()),
@@ -277,7 +284,20 @@ impl Node {
     /// evaluates and enforces, sends the outbox, holds the relay
     /// subscription and publishes state. On shutdown the tracker is flushed
     /// and the outbox sent once more.
+    ///
+    /// Safe to call again on the same [`Node`] after a previous run stopped.
     pub async fn run(&self) -> Result<()> {
+        let _run_guard = self.inner.run_lock.lock().await;
+        // Reset `shutdown` whenever this run finishes so the same `Node` can
+        // be started again later without reopening.
+        struct ResetShutdown<'a>(&'a watch::Sender<bool>);
+        impl Drop for ResetShutdown<'_> {
+            fn drop(&mut self) {
+                self.0.send_replace(false);
+            }
+        }
+        let _reset = ResetShutdown(&self.inner.shutdown);
+
         let mut shutdown = self.inner.shutdown.subscribe();
         if *shutdown.borrow() {
             return Ok(());
@@ -285,6 +305,7 @@ impl Node {
         let mut observations: Option<ObservationStream> = Some(self.inner.platform.start().await?);
         {
             let mut st = self.state()?;
+            st.capabilities = self.inner.platform.capabilities();
             st.publish_capabilities()?;
             st.publish_heartbeat()?;
             st.publish_totals()?;
@@ -302,7 +323,7 @@ impl Node {
         loop {
             let pause = self.pause()?;
             tokio::select! {
-                _ = shutdown.changed() => break,
+                _ = wait_shutdown(&mut shutdown) => break,
                 observation = async {
                     match observations.as_mut() {
                         Some(stream) => stream.next().await,
@@ -335,9 +356,160 @@ impl Node {
         Ok(())
     }
 
-    /// Asks [`Node::run`] to stop.
+    /// Asks [`Node::run`] to stop. Once `run` returns, calling `run` again
+    /// starts a fresh run on the same node.
     pub fn shutdown(&self) {
         let _ = self.inner.shutdown.send(true);
+    }
+
+    /// Updates this device's IANA time zone without restarting the node,
+    /// re-evaluating rules immediately in the new zone.
+    pub async fn set_zone(&self, zone: impl Into<String>) -> Result<()> {
+        let zone = zone.into();
+        let changed = {
+            let mut st = self.state()?;
+            if st.zone == zone {
+                false
+            } else {
+                st.zone = zone;
+                true
+            }
+        };
+        if changed {
+            self.evaluate().await?;
+            let _ = self.inner.events.send(WatchMessage::Rules);
+        }
+        Ok(())
+    }
+
+    /// Re-reads the platform's capabilities. If they changed (for example,
+    /// Accessibility was turned on or off on Android), updates the node,
+    /// publishes a fresh `core/capabilities` event, re-evaluates rules and
+    /// flushes the outbox. Returns whether capabilities changed.
+    pub async fn refresh_capabilities(&self) -> Result<bool> {
+        let current = self.inner.platform.capabilities();
+        let changed = {
+            let mut st = self.state()?;
+            if st.capabilities == current {
+                false
+            } else {
+                st.capabilities = current;
+                st.publish_capabilities()?;
+                true
+            }
+        };
+        if changed {
+            self.evaluate().await?;
+            self.send_now().await;
+        }
+        Ok(changed)
+    }
+
+    /// Records a platform-supplied `core/receipt` (such as a tamper or
+    /// friction receipt) in this device's `detail` stream.
+    pub async fn record_receipt(&self, receipt: Receipt, at: Option<TimeMs>) -> Result<Recorded> {
+        let event = {
+            let mut st = self.state()?;
+            let time = at.unwrap_or_else(|| st.now());
+            st.record_core(To::Detail, CoreEvent::Receipt(receipt), time, None)?
+        };
+        self.evaluate().await?;
+        Ok(Recorded { event: event.id })
+    }
+
+    /// Records a `core/report` (such as a stated intent or "worth it?" rating)
+    /// in this device's `detail` stream.
+    pub async fn record_report(&self, report: Report, at: Option<TimeMs>) -> Result<Recorded> {
+        let event = {
+            let mut st = self.state()?;
+            let time = at.unwrap_or_else(|| st.now());
+            st.record_core(To::Detail, CoreEvent::Report(report), time, None)?
+        };
+        Ok(Recorded { event: event.id })
+    }
+
+    /// Imports historical platform observations strictly earlier than `before`
+    /// (for example pre-install Android UsageStats), turning them into
+    /// labelled `core/usage` / `core/session` / `core/notification` events in
+    /// this device's `detail` stream without queuing them to the relay outbox.
+    /// Returns how many events were imported.
+    pub async fn import_observations(
+        &self,
+        observations: Vec<Observation>,
+        before: TimeMs,
+    ) -> Result<usize> {
+        let mut tracker = Tracker::new(State::catalog());
+        let mut tracked = Vec::new();
+        let mut last = None;
+        for obs in observations.into_iter().filter(|o| o.at < before) {
+            let signal = match obs.kind {
+                ObservationKind::Foreground(fg) => {
+                    Signal::Foreground(fg.map(|fg| tracker::Foreground {
+                        app: (!fg.app.is_empty()).then_some(fg.app),
+                        domain: fg.domain,
+                        section: None,
+                        title: fg.title,
+                    }))
+                }
+                ObservationKind::Idle => Signal::Idle,
+                ObservationKind::Active => Signal::Active,
+                ObservationKind::Locked => Signal::Locked,
+                ObservationKind::Unlocked => Signal::Unlocked,
+                ObservationKind::Notification { app } => Signal::Notification { app },
+            };
+            tracked.extend(tracker.on(obs.at, signal));
+            last = Some(obs.at);
+        }
+        if let Some(last) = last {
+            tracked.extend(tracker.stop(last));
+        }
+
+        let imported = {
+            let mut st = self.state()?;
+            let detail = st.account.detail_stream();
+            let me = st.me().clone();
+            let mut count = 0usize;
+            for (time, event) in tracked {
+                let event = match event {
+                    CoreEvent::Usage(mut usage) => {
+                        let labels = st
+                            .labeler
+                            .labels(usage.app.as_deref(), usage.domain.as_deref());
+                        usage.service = labels.service;
+                        usage.category = labels.category;
+                        CoreEvent::Usage(usage)
+                    }
+                    CoreEvent::Session(mut session) => {
+                        let labels = st.labeler.labels(session.app.as_deref(), None);
+                        session.service = labels.service;
+                        session.category = labels.category;
+                        CoreEvent::Session(session)
+                    }
+                    CoreEvent::Notification(mut notification) => {
+                        notification.service =
+                            st.labeler.labels(Some(&notification.app), None).service;
+                        CoreEvent::Notification(notification)
+                    }
+                    other => other,
+                };
+                let decoded = Decoded {
+                    id: mast_crypto::new_event_id(time),
+                    stream: detail.clone(),
+                    sender: me.clone(),
+                    seq: None,
+                    received: Some(time),
+                    body: event.to_body(time),
+                };
+                st.store.put_event(&decoded, None)?;
+                st.engine.apply(&decoded);
+                count += 1;
+            }
+            count
+        };
+        if imported > 0 {
+            self.evaluate().await?;
+        }
+        Ok(imported)
     }
 
     /// How long the run loop may sleep: until the next tick or the engine's
@@ -473,6 +645,11 @@ impl Node {
             }
 
             let now = st.now();
+            let current_caps = self.inner.platform.capabilities();
+            if st.capabilities != current_caps {
+                st.capabilities = current_caps;
+                st.publish_capabilities()?;
+            }
             if st
                 .published
                 .heartbeat
@@ -765,7 +942,7 @@ impl Node {
         loop {
             if self.state().is_ok_and(|st| st.revoked) {
                 tokio::select! {
-                    _ = shutdown.changed() => return,
+                    _ = wait_shutdown(&mut shutdown) => return,
                     _ = account_changed.changed() => continue,
                 }
             }
@@ -787,7 +964,7 @@ impl Node {
                 }
             };
             tokio::select! {
-                _ = shutdown.changed() => return,
+                _ = wait_shutdown(&mut shutdown) => return,
                 _ = account_changed.changed() => {}
                 _ = self.inner.outbox.notified() => {}
                 _ = tokio::time::sleep(wait) => {}
@@ -912,14 +1089,14 @@ impl Node {
         loop {
             if self.state().is_ok_and(|st| st.revoked) {
                 tokio::select! {
-                    _ = shutdown.changed() => return,
+                    _ = wait_shutdown(&mut shutdown) => return,
                     _ = account_changed.changed() => continue,
                 }
             }
             let relay = self.relay().ok().flatten();
             let Some((client, account)) = relay else {
                 tokio::select! {
-                    _ = shutdown.changed() => return,
+                    _ = wait_shutdown(&mut shutdown) => return,
                     _ = account_changed.changed() => continue,
                 }
             };
@@ -946,7 +1123,7 @@ impl Node {
             refresh.tick().await;
             loop {
                 tokio::select! {
-                    _ = shutdown.changed() => return,
+                    _ = wait_shutdown(&mut shutdown) => return,
                     _ = account_changed.changed() => break,
                     _ = refresh.tick() => {
                         if let Err(error) = self.refresh_account().await {
@@ -993,7 +1170,7 @@ impl Node {
                             }
                             self.note_error(&NodeError::Sync(error));
                             tokio::select! {
-                                _ = shutdown.changed() => return,
+                                _ = wait_shutdown(&mut shutdown) => return,
                                 _ = account_changed.changed() => break,
                                 _ = tokio::time::sleep(Duration::from_secs(60)) => break,
                             }
@@ -1434,7 +1611,7 @@ impl Node {
                 ));
             }
             tokio::select! {
-                _ = shutdown.changed() => return Err(NodeError::Internal("shutting down".into())),
+                _ = wait_shutdown(&mut shutdown) => return Err(NodeError::Internal("shutting down".into())),
                 _ = tokio::time::sleep(PAIRING_POLL) => {}
             }
         };
@@ -2095,9 +2272,10 @@ impl Node {
     /// this device made that the relay hasn't received yet is listed with no
     /// `received` time; an allow isn't in force until it has one.
     pub async fn rules(&self) -> Result<Rules> {
-        let st = self.state()?;
+        let mut st = self.state()?;
         let now = st.engine_now();
         let rules_stream = st.account.stream(StreamClass::Rules, None);
+        let state_stream = st.account.stream(StreamClass::State, None);
         let of_kind = |kind: &str| {
             st.store.query_events(
                 &EventQuery::new()
@@ -2106,6 +2284,11 @@ impl Node {
                     .oldest_first(),
             )
         };
+        let rule_events = of_kind("core/rule")?;
+        let sender_by_event: BTreeMap<EventId, ClientId> = rule_events
+            .iter()
+            .map(|e| (e.id.clone(), e.sender.clone()))
+            .collect();
         let retires = of_kind("core/retire")?;
         let cancelled: BTreeSet<EventId> = of_kind("core/cancel")?
             .iter()
@@ -2127,6 +2310,36 @@ impl Node {
                     .then(|| Some((a.subject?, person, e.received?)))
                     .flatten()
             })
+            .collect();
+
+        // Contributions for progress reporting: own values directly from the
+        // engine, plus other valid devices' latest contributions from `state`.
+        let facts = st.facts.clone();
+        let evaluation = st.engine.evaluate(&facts, &now);
+        let own_contributions: BTreeMap<(RuleId, u32), (TimeMs, f64)> = evaluation
+            .contributions
+            .into_iter()
+            .map(|c| ((c.rule, c.aggregate), (c.window_start, c.value.max(0.0))))
+            .collect();
+        let mut other_contributions: BTreeMap<(ClientId, RuleId), (TimeMs, f64)> = BTreeMap::new();
+        for ev in st.store.query_events(
+            &EventQuery::new()
+                .kind("core/contribution")
+                .stream(state_stream)
+                .oldest_first(),
+        )? {
+            if let Ok(Some(CoreEvent::Contribution(c))) = CoreEvent::from_body(&ev.body) {
+                if c.aggregate == 0 && c.value.is_finite() {
+                    other_contributions
+                        .insert((ev.sender, c.rule), (c.window_start, c.value.max(0.0)));
+                }
+            }
+        }
+        let clients: BTreeMap<ClientId, (String, bool)> = st
+            .account
+            .clients(now.time)
+            .into_iter()
+            .map(|(id, (grant, valid))| (id, (grant.name, valid)))
             .collect();
 
         // When each retirement takes effect: `None` while it waits for the
@@ -2160,13 +2373,13 @@ impl Node {
         };
 
         let mut by_id: BTreeMap<RuleId, RuleState> = BTreeMap::new();
-        for r in st.engine.rules(&st.facts, &now) {
+        for r in st.engine.rules(&facts, &now) {
             let mut pending = Vec::new();
             let mut retired = None;
             for event in &retires {
                 let counts = matches!(CoreEvent::from_body(&event.body),
                     Ok(Some(CoreEvent::Retire(x))) if x.rule == r.rule.id)
-                    && st.facts.clients.get(&event.sender).is_some_and(|c| {
+                    && facts.clients.get(&event.sender).is_some_and(|c| {
                         c.person == r.rule.owner && c.rules.as_ref().is_some_and(|rc| rc.retire)
                     })
                     && !cancelled.contains(&event.id);
@@ -2194,10 +2407,45 @@ impl Node {
             if retired.is_some() {
                 pending.clear();
             }
+            let in_force = r.in_force && retired.is_none();
+            let in_force_until = if in_force && r.rule.kind == RuleKind::Block {
+                let mut until = st.block_ends(&r.rule.id, &facts, &now);
+                if let Some(end) = one_off_end(&r.rule.when).filter(|t| *t > now.time) {
+                    until = Some(until.map_or(end, |u| u.min(end)));
+                }
+                if let Some(retire_at) =
+                    pending.first().and_then(|p| p.at).filter(|t| *t > now.time)
+                {
+                    until = Some(until.map_or(retire_at, |u| u.min(retire_at)));
+                }
+                until
+            } else {
+                None
+            };
+            let next_start = if !in_force && retired.is_none() && r.rule.kind == RuleKind::Block {
+                st.block_next_start(&r.rule, &facts, &now)
+            } else {
+                None
+            };
+            let progress = if retired.is_none() {
+                st.rule_progress(
+                    &r.rule,
+                    now.time,
+                    &own_contributions,
+                    &other_contributions,
+                    &clients,
+                )?
+            } else {
+                None
+            };
+            let sender = sender_by_event.get(&r.event).cloned();
             by_id.insert(
                 r.rule.id.clone(),
                 RuleState {
-                    in_force: r.in_force && retired.is_none(),
+                    in_force,
+                    in_force_until,
+                    next_start,
+                    progress,
                     lifted: r.lifted,
                     lifted_until: r.lifted_until,
                     retiring: pending,
@@ -2205,6 +2453,7 @@ impl Node {
                     wins_against: r.wins_against,
                     unreadable: r.unreadable,
                     event: r.event,
+                    sender,
                     received: Some(r.received),
                     rule: r.rule,
                 },
@@ -2212,7 +2461,7 @@ impl Node {
         }
         // The engine places an allow only once the relay has given it a
         // `received` time, and an unsent block it treats as received now.
-        for event in of_kind("core/rule")? {
+        for event in rule_events {
             if event.received.is_some() {
                 continue;
             }
@@ -2220,15 +2469,24 @@ impl Node {
                 continue;
             };
             match by_id.get_mut(&rule.id) {
-                Some(state) => state.received = None,
+                Some(state) => {
+                    state.received = None;
+                    if state.sender.is_none() {
+                        state.sender = Some(event.sender);
+                    }
+                }
                 None => {
                     by_id.insert(
                         rule.id.clone(),
                         RuleState {
                             rule,
                             event: event.id,
+                            sender: Some(event.sender),
                             received: None,
                             in_force: false,
+                            in_force_until: None,
+                            next_start: None,
+                            progress: None,
                             lifted: false,
                             lifted_until: None,
                             retiring: Vec::new(),

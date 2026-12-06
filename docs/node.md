@@ -72,8 +72,10 @@ NodeConfig::new(data_dir, device_name, zone, platform: Arc<dyn Platform>) -> Nod
 NodeConfig::with_clock(self, clock: Arc<dyn Clock>) -> NodeConfig
 NodeConfig::with_secrets(self, secrets: Arc<dyn SecretStore>) -> NodeConfig
 Node::open(config: NodeConfig) -> Result<Node>
-Node::run(&self) -> Result<()>            // until shutdown; flushes the tracker and the outbox on the way out
+Node::run(&self) -> Result<()>            // until shutdown; flushes the tracker and the outbox; reusable after shutdown
 Node::shutdown(&self)
+Node::set_zone(&self, zone) -> Result<()>
+Node::refresh_capabilities(&self) -> Result<bool>
 
 // Status and setup
 Node::status(&self) -> Result<Status>                                     // GET /status
@@ -113,6 +115,9 @@ Node::browser_heartbeat(&self, BrowserHeartbeat) -> Result<BrowserHeartbeatAck> 
 
 // For drivers, tests and diagnostics
 Node::observe(&self, Observation) -> Result<()>   // what run does with each observation
+Node::record_receipt(&self, Receipt, Option<TimeMs>) -> Result<Recorded>
+Node::record_report(&self, Report, Option<TimeMs>) -> Result<Recorded>
+Node::import_observations(&self, Vec<Observation>, TimeMs) -> Result<usize>
 Node::tick(&self) -> Result<()>                   // what run does every 15 s
 Node::evaluate(&self) -> Result<()>
 Node::flush_outbox(&self) -> Result<usize>

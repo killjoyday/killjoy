@@ -257,8 +257,19 @@ Every rule the node knows that counts (see "Which events count" in `docs/engine.
 { "rules": [ {
   "rule": { … },                 // a mast_model::Rule
   "event": "01J…",              // the core/rule event
+  "sender": "c_…",              // client that added this rule, if known
   "received": ms,                // absent while unsent
   "in_force": true,              // block: its `when` holds, it isn't lifted or retired. allow: it isn't retired
+  "in_force_until": ms,          // when an active block stops applying if nothing changes; absent if not in force or until further notice
+  "next_start": ms,              // when an inactive scheduled/one-off block next starts; absent otherwise
+  "progress": {                  // current progress toward the rule's first aggregate condition (absent when none)
+    "value": 1200.0,
+    "limit": 2700.0,
+    "shared": true,              // absent when false
+    "by_device": [               // shared aggregates only, largest first (absent when empty)
+      { "device": "c_…", "name": "laptop", "this_device": true, "value": 900.0 }
+    ]
+  },
   "lifted": true,                // the exit holds now (absent when false)
   "lifted_until": ms,            // when a granted exit's lift ends; absent if it lasts while the exit condition holds
   "retiring": [ {                // pending retirements, earliest effective first (absent when none)

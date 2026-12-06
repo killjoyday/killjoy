@@ -23,6 +23,7 @@ class MastAccessibilityService : AccessibilityService() {
         keyboards = getSystemService(InputMethodManager::class.java)
             .enabledInputMethodList.map { it.packageName }.toSet()
         MastService.start(this)
+        Thread { Mast.refreshCapabilities() }.start()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -47,6 +48,7 @@ class MastAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         instance = null
         ServiceState.accessibilityConnected = false
+        Thread { Mast.refreshCapabilities() }.start()
         super.onDestroy()
     }
 

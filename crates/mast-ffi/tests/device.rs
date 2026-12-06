@@ -483,12 +483,26 @@ fn node_status_devices_events_and_run_lifecycle_work() {
 
     let tampers = device
         .query_events(EventsFilter {
-            kind: Some("core/attestation".into()),
+            kind: Some("core/receipt".into()),
             ..EventsFilter::default()
         })
         .unwrap();
-    assert_eq!(tampers.len(), 1);
-    assert!(tampers[0].trusted);
+    assert!(tampers
+        .iter()
+        .any(|e| e.data_json.contains("\"kind\":\"tamper\"")
+            && e.data_json.contains("accessibility off")));
+    assert!(tampers.iter().all(|e| e.trusted));
+
+    let reports = device
+        .query_events(EventsFilter {
+            kind: Some("core/report".into()),
+            ..EventsFilter::default()
+        })
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].trusted);
+    assert!(reports[0].data_json.contains("\"kind\":\"intent\""));
+    assert!(reports[0].data_json.contains("checking a tutorial"));
 }
 
 #[test]

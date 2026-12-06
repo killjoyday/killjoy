@@ -1694,3 +1694,216 @@ async fn injectable_secret_store_migrates_existing_sqlite_secrets_and_reopens() 
     assert_eq!(reopened.device().unwrap(), original_device);
     assert_eq!(reopened.rules().await.unwrap().rules.len(), 1);
 }
+
+#[tokio::test]
+async fn expired_one_off_block_does_not_prevent_account_setup() {
+    let f = fixture();
+    f.node
+        .add_rule_from_template(Template::LockNow(LockNow {
+            duration_ms: 5 * MINUTE as u64,
+            allow: Vec::new(),
+            terms: Terms::default(),
+        }))
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+
+    // While active, has_unretired_blocks is true and create_account refuses with Conflict.
+    assert!(f.node.state().unwrap().has_unretired_blocks());
+    let active_err = f
+        .node
+        .create_account(CreateAccount {
+            relay: "http://127.0.0.1:1".into(),
+            signup_token: "t".into(),
+            device_name: "laptop".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(active_err, NodeError::Conflict(_)));
+
+    // Once the one-off window has ended, has_unretired_blocks is false and setup proceeds past the check.
+    f.pass(6 * MINUTE).await;
+    assert!(!f.node.state().unwrap().has_unretired_blocks());
+    let expired_err = f
+        .node
+        .create_account(CreateAccount {
+            relay: "http://127.0.0.1:1".into(),
+            signup_token: "t".into(),
+            device_name: "laptop".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        !matches!(expired_err, NodeError::Conflict(_)),
+        "expired one-off should not return Conflict, got {expired_err:?}"
+    );
+}
+
+#[tokio::test]
+async fn set_zone_updates_schedule_evaluation_without_restart() {
+    let f = fixture();
+    // START is 10:00 UTC. Add a bedtime 20:00..22:00 in the device's zone.
+    f.node
+        .add_rule_from_template(Template::Bedtime(Bedtime {
+            start: 20 * 60,
+            end: 22 * 60,
+            days: Vec::new(),
+            allow: Vec::new(),
+            terms: Terms::default(),
+        }))
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+
+    // At 10:00 UTC in Etc/UTC, bedtime is not in force and starts in 10 hours.
+    let before = &f.node.rules().await.unwrap().rules[0];
+    assert!(!before.in_force);
+    assert_eq!(before.next_start, Some(START.plus(10 * TimeMs::HOUR)));
+    assert_eq!(before.in_force_until, None);
+
+    // Move the device to Australia/Melbourne (UTC+11 in December -> 21:00 local).
+    f.node.set_zone("Australia/Melbourne").await.unwrap();
+    assert_eq!(
+        f.node.status().await.unwrap().zone.as_deref(),
+        Some("Australia/Melbourne")
+    );
+    let after = &f.node.rules().await.unwrap().rules[0];
+    assert!(after.in_force);
+    assert_eq!(after.in_force_until, Some(START.plus(TimeMs::HOUR)));
+    assert_eq!(after.next_start, None);
+}
+
+#[tokio::test]
+async fn run_and_shutdown_can_be_reused_on_the_same_node() {
+    let f = fixture();
+    for _ in 0..2 {
+        let node = f.node.clone();
+        let handle = tokio::spawn(async move { node.run().await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        f.node.shutdown();
+        let res = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("run stopped promptly")
+            .expect("run task joined");
+        res.expect("run succeeded");
+    }
+}
+
+#[tokio::test]
+async fn refresh_capabilities_updates_status_and_advertises_change() {
+    let f = fixture();
+    assert!(f
+        .node
+        .status()
+        .await
+        .unwrap()
+        .capabilities
+        .enforce
+        .contains(&"block".to_owned()));
+    assert!(!f.node.refresh_capabilities().await.unwrap());
+
+    f.platform.set_capabilities(mast_model::Capabilities {
+        platform: "fake".into(),
+        observe: vec!["session".into()],
+        enforce: Vec::new(),
+    });
+    assert!(f.node.refresh_capabilities().await.unwrap());
+    let status = f.node.status().await.unwrap();
+    assert!(status.capabilities.enforce.is_empty());
+    let devices = f.node.devices().await.unwrap();
+    assert!(devices.devices[0]
+        .capabilities
+        .as_ref()
+        .unwrap()
+        .enforce
+        .is_empty());
+}
+
+#[tokio::test]
+async fn record_receipt_report_import_and_enriched_rule_state() {
+    let f = fixture();
+    let me = f.node.device().unwrap();
+    let added = f.youtube_limit(120).await;
+
+    // Import 60s of pre-install YouTube usage.
+    let imported = f
+        .node
+        .import_observations(
+            vec![
+                FakePlatform::foreground(START.minus(10 * MINUTE), YOUTUBE),
+                Observation::new(START.minus(9 * MINUTE), ObservationKind::Foreground(None)),
+            ],
+            START,
+        )
+        .await
+        .unwrap();
+    assert!(imported >= 1);
+
+    // RuleState reports sender, shared progress (60 / 120s), and per-device contribution.
+    let rule = &f.node.rules().await.unwrap().rules[0];
+    assert_eq!(rule.rule.id, added.rule.id);
+    assert_eq!(rule.sender, Some(me.clone()));
+    assert!(!rule.in_force);
+    let progress = rule.progress.as_ref().expect("progress populated");
+    assert_eq!(progress.value, 60.0);
+    assert_eq!(progress.limit, 120.0);
+    assert!(progress.shared);
+    assert_eq!(progress.by_device.len(), 1);
+    assert_eq!(progress.by_device[0].device, me);
+    assert!(progress.by_device[0].this_device);
+    assert_eq!(progress.by_device[0].value, 60.0);
+
+    // Platform receipt and report record proper core events in detail stream.
+    f.node
+        .record_receipt(
+            Receipt {
+                kind: ReceiptKind::Tamper,
+                rule: None,
+                action: None,
+                app: None,
+                detail: Some("accessibility disabled".into()),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    f.node
+        .record_report(
+            Report {
+                kind: "intent".into(),
+                text: Some("watching a lecture".into()),
+                value: None,
+                app: Some(YOUTUBE.into()),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let receipts = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/receipt".into()),
+            ..EventsQuery::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    assert!(receipts
+        .iter()
+        .any(|e| e.body.data["kind"] == "tamper"
+            && e.body.data["detail"] == "accessibility disabled"));
+
+    let reports = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/report".into()),
+            ..EventsQuery::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].body.data["kind"], "intent");
+    assert_eq!(reports[0].body.data["text"], "watching a lecture");
+}

@@ -4,14 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use mast_api::{StoredEvent, WatchMessage};
+use mast_api::{DeviceContribution, RuleProgress, StoredEvent, WatchMessage};
 use mast_catalog::Catalog;
 use mast_crypto::{new_event_id, open_event, seal_event, CryptoError};
 use mast_engine::{Activity, Engine, Facts, Now, Retention};
 use mast_model::{
-    Body, Capabilities, ClientId, ClientKind, Contribution, CoreEvent, Decoded, Envelope, EventId,
-    GrantPayload, Heartbeat, RuleKind, RuleTime, SilencePolicy, StreamClass, StreamId, TimeMs,
-    Total, Zone, MODEL_VERSION,
+    Aggregate, Body, Capabilities, ClientId, ClientKind, Condition, Contribution, CoreEvent,
+    Decoded, Envelope, EventId, GrantPayload, Heartbeat, Matcher, Rule, RuleId, RuleKind, RuleTime,
+    Scope, SessionKind, SilencePolicy, Source, StreamClass, StreamId, Target, TimeMs, Total, Usage,
+    Window, Zone, MODEL_VERSION,
 };
 use mast_store::{DeliveredEvent, EventMeta, EventQuery, RejectedEvent, Store};
 use tokio::sync::{broadcast, Notify};
@@ -949,15 +950,368 @@ impl State {
         None
     }
 
-    /// Whether this device has blocks, live or waiting to retire. A
-    /// standalone device with any can't be moved onto an account, because its
-    /// rules would be left behind.
-    pub fn has_unretired_blocks(&self) -> bool {
-        self.engine
-            .rules(&self.facts, &self.engine_now())
-            .iter()
-            .any(|r| r.rule.kind == mast_model::RuleKind::Block && !r.retired)
+    /// When a block that is not currently in force is expected to next start
+    /// applying if no new events arrive (for schedules and future one-offs):
+    /// steps a copy of the engine through its `next_change` times up to eight
+    /// days ahead.
+    pub fn block_next_start(&self, rule: &Rule, facts: &Facts, now: &Now) -> Option<TimeMs> {
+        if !has_timed_start(&rule.when) {
+            return None;
+        }
+        const STEPS: usize = 200;
+        let horizon = now.time.plus(8 * TimeMs::DAY);
+        let mut engine = self.engine.clone();
+        let mut at = now.clone();
+        for _ in 0..STEPS {
+            let evaluation = engine.evaluate(facts, &at);
+            if evaluation.blocks.iter().any(|b| b.rule == rule.id) {
+                return (at.time > now.time).then_some(at.time);
+            }
+            match evaluation.next_change {
+                Some(next) if next > at.time && next <= horizon => at.time = next,
+                _ => return None,
+            }
+        }
+        None
     }
+
+    /// Computes progress toward `rule`'s first aggregate condition (if any) in
+    /// its current window. Shared aggregates use `own_contributions` from the
+    /// engine plus other valid devices' latest contributions in the store;
+    /// local / rolling / session aggregates query this device's events.
+    pub fn rule_progress(
+        &self,
+        rule: &Rule,
+        now: TimeMs,
+        own_contributions: &BTreeMap<(RuleId, u32), (TimeMs, f64)>,
+        other_contributions: &BTreeMap<(ClientId, RuleId), (TimeMs, f64)>,
+        clients: &BTreeMap<ClientId, (String, bool)>,
+    ) -> Result<Option<RuleProgress>> {
+        let Some(limit) = first_aggregate(&rule.when) else {
+            return Ok(None);
+        };
+        let shared = is_shared_aggregate(limit);
+        if shared {
+            let Some((win_start, own_value)) =
+                own_contributions.get(&(rule.id.clone(), 0)).copied()
+            else {
+                return Ok(None);
+            };
+            let me = self.me();
+            let mut total = own_value;
+            let mut by_device = Vec::new();
+            if own_value > 0.0 {
+                by_device.push(DeviceContribution {
+                    device: me.clone(),
+                    name: clients
+                        .get(me)
+                        .map(|(name, _)| name.clone())
+                        .or_else(|| Some(self.account.settings.device_name.clone())),
+                    this_device: true,
+                    value: own_value,
+                });
+            }
+            for ((sender, rule_id), (ws, value)) in other_contributions {
+                if rule_id != &rule.id || *ws != win_start || sender == me {
+                    continue;
+                }
+                let Some((name, valid)) = clients.get(sender) else {
+                    continue;
+                };
+                if !*valid {
+                    continue;
+                }
+                total += *value;
+                if *value > 0.0 {
+                    by_device.push(DeviceContribution {
+                        device: sender.clone(),
+                        name: Some(name.clone()),
+                        this_device: false,
+                        value: *value,
+                    });
+                }
+            }
+            by_device.sort_by(|a, b| {
+                b.value
+                    .total_cmp(&a.value)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.device.cmp(&b.device))
+            });
+            return Ok(Some(RuleProgress {
+                value: total,
+                limit: limit.value,
+                shared: true,
+                by_device,
+            }));
+        }
+
+        let Some((win_start, win_end)) = self.aggregate_window(&rule.time, limit.window, now)?
+        else {
+            return Ok(None);
+        };
+        let value = self.own_aggregate_value(rule, limit, win_start, win_end)?;
+        Ok(Some(RuleProgress {
+            value,
+            limit: limit.value,
+            shared: false,
+            by_device: Vec::new(),
+        }))
+    }
+
+    fn aggregate_window(
+        &self,
+        time: &RuleTime,
+        window: Window,
+        now: TimeMs,
+    ) -> Result<Option<(TimeMs, TimeMs)>> {
+        Ok(match window {
+            Window::Day => {
+                let Ok(start) = mast_engine::day_start(time, &self.zone, now) else {
+                    return Ok(None);
+                };
+                let end = mast_engine::day_start(time, &self.zone, start.plus(25 * TimeMs::HOUR))
+                    .unwrap_or_else(|_| start.plus(TimeMs::DAY));
+                Some((start, end))
+            }
+            Window::Week => {
+                let Ok(start) = mast_engine::week_start(time, &self.zone, now) else {
+                    return Ok(None);
+                };
+                let end = mast_engine::week_start(time, &self.zone, start.plus(8 * TimeMs::DAY))
+                    .unwrap_or_else(|_| start.plus(7 * TimeMs::DAY));
+                Some((start, end))
+            }
+            Window::Hour => {
+                let start = TimeMs(now.0 - now.0.rem_euclid(TimeMs::HOUR));
+                Some((start, start.plus(TimeMs::HOUR)))
+            }
+            Window::RollingMs(ms) => {
+                let len = i64::try_from(ms).unwrap_or(i64::MAX);
+                Some((now.minus(len), now))
+            }
+            Window::Session => {
+                let unlocks = self.store.query_events(
+                    &EventQuery::new()
+                        .kind("core/session")
+                        .sender(self.me().clone())
+                        .stream(self.account.detail_stream())
+                        .to(now.plus(1))
+                        .newest_first(),
+                )?;
+                let start = unlocks
+                    .into_iter()
+                    .find_map(|e| match CoreEvent::from_body(&e.body) {
+                        Ok(Some(CoreEvent::Session(s))) if s.kind == SessionKind::Unlock => {
+                            Some(e.body.time)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(TimeMs(0));
+                Some((start, now.plus(1)))
+            }
+        })
+    }
+
+    fn own_aggregate_value(
+        &self,
+        rule: &Rule,
+        limit: &Aggregate,
+        win_start: TimeMs,
+        win_end: TimeMs,
+    ) -> Result<f64> {
+        let me = self.me();
+        let detail = self.account.detail_stream();
+        match &limit.source {
+            Source::TargetSeconds | Source::TargetItems => {
+                let events = self.store.query_events(
+                    &EventQuery::new()
+                        .kind("core/usage")
+                        .sender(me.clone())
+                        .stream(detail)
+                        .from(win_start.minus(TimeMs::HOUR))
+                        .to(win_end)
+                        .oldest_first(),
+                )?;
+                let mut total = 0.0;
+                for event in events {
+                    let Ok(Some(CoreEvent::Usage(usage))) = CoreEvent::from_body(&event.body)
+                    else {
+                        continue;
+                    };
+                    if !self.target_matches_usage(&rule.target, &usage, me) {
+                        continue;
+                    }
+                    match limit.source {
+                        Source::TargetSeconds => {
+                            let start = event.body.time;
+                            let end = start.plus(i64::from(usage.seconds) * TimeMs::SECOND);
+                            let overlap = end.min(win_end).since(start.max(win_start)).max(0);
+                            total += overlap as f64 / 1000.0;
+                        }
+                        Source::TargetItems => {
+                            if event.body.time >= win_start && event.body.time < win_end {
+                                total += f64::from(usage.items.unwrap_or(0));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(total)
+            }
+            Source::TargetOpens => {
+                let events = self.store.query_events(
+                    &EventQuery::new()
+                        .kind("core/session")
+                        .sender(me.clone())
+                        .stream(detail)
+                        .from(win_start)
+                        .to(win_end)
+                        .oldest_first(),
+                )?;
+                let mut opens = 0u64;
+                for event in events {
+                    let Ok(Some(CoreEvent::Session(session))) = CoreEvent::from_body(&event.body)
+                    else {
+                        continue;
+                    };
+                    if session.kind != SessionKind::Open {
+                        continue;
+                    }
+                    let synthetic = Usage {
+                        app: session.app,
+                        service: session.service,
+                        category: session.category,
+                        ..Usage::default()
+                    };
+                    if self.target_matches_usage(&rule.target, &synthetic, me) {
+                        opens += 1;
+                    }
+                }
+                Ok(opens as f64)
+            }
+            Source::Events {
+                kind,
+                from,
+                field,
+                matching,
+            } => {
+                let mut query = EventQuery::new().kind(kind.clone()).oldest_first();
+                if let Some(sender) = from {
+                    query = query.sender(sender.clone());
+                }
+                let mut total = 0.0;
+                for event in self.store.query_events(&query)? {
+                    let Some(received) = event.received else {
+                        continue;
+                    };
+                    if received < win_start || received >= win_end {
+                        continue;
+                    }
+                    if !self.facts.clients.contains_key(&event.sender) {
+                        continue;
+                    }
+                    if !matching.is_empty() {
+                        let matches = event.body.data.as_object().is_some_and(|obj| {
+                            matching.iter().all(|(k, v)| {
+                                obj.get(k).and_then(serde_json::Value::as_str) == Some(v.as_str())
+                            })
+                        });
+                        if !matches {
+                            continue;
+                        }
+                    }
+                    match field {
+                        None => total += 1.0,
+                        Some(name) => {
+                            if let Some(v) = event
+                                .body
+                                .data
+                                .get(name)
+                                .and_then(serde_json::Value::as_f64)
+                                .filter(|v| v.is_finite())
+                            {
+                                total += v;
+                            }
+                        }
+                    }
+                }
+                Ok(total)
+            }
+        }
+    }
+
+    fn target_matches_usage(&self, target: &Target, usage: &Usage, device: &ClientId) -> bool {
+        let labels = self
+            .labeler
+            .labels(usage.app.as_deref(), usage.domain.as_deref());
+        let service = labels.service.as_deref().or(usage.service.as_deref());
+        let category = labels.category.as_deref().or(usage.category.as_deref());
+        let matched = |m: &Matcher| match m {
+            Matcher::App(a) => usage.app.as_deref() == Some(a.as_str()),
+            Matcher::Domain(d) => usage.domain.as_deref().is_some_and(|u| {
+                u == d || u.strip_suffix(d.as_str()).is_some_and(|r| r.ends_with('.'))
+            }),
+            Matcher::Service(s) => service == Some(s.as_str()),
+            Matcher::Category(c) => category == Some(c.as_str()),
+            Matcher::Section {
+                service: want_service,
+                section,
+            } => {
+                service == Some(want_service.as_str())
+                    && usage.section.as_deref() == Some(section.as_str())
+            }
+            Matcher::Device(d) => d == device,
+            Matcher::Local { .. } => false,
+        };
+        match target {
+            Target::Any(matchers) => matchers.iter().any(matched),
+            Target::AllExcept(matchers) => !matchers.iter().any(matched),
+        }
+    }
+
+    /// Whether this device has blocks that can still apply (live, scheduled,
+    /// or waiting to retire). Already-expired one-off blocks (`Between` with
+    /// `to <= now`) can never take effect again and do not block moving onto
+    /// an account.
+    pub fn has_unretired_blocks(&self) -> bool {
+        let now = self.engine_now();
+        self.engine.rules(&self.facts, &now).iter().any(|r| {
+            r.rule.kind == mast_model::RuleKind::Block
+                && !r.retired
+                && (r.unreadable || one_off_end(&r.rule.when).is_none_or(|to| to > now.time))
+        })
+    }
+}
+
+pub(crate) fn one_off_end(when: &Condition) -> Option<TimeMs> {
+    match when {
+        Condition::Between { to, .. } => Some(*to),
+        Condition::All(parts) => parts.iter().filter_map(one_off_end).min(),
+        _ => None,
+    }
+}
+
+fn has_timed_start(when: &Condition) -> bool {
+    match when {
+        Condition::Schedule(_) | Condition::Between { .. } => true,
+        Condition::All(parts) | Condition::Any(parts) => parts.iter().any(has_timed_start),
+        _ => false,
+    }
+}
+
+fn first_aggregate(when: &Condition) -> Option<&Aggregate> {
+    match when {
+        Condition::Aggregate(agg) => Some(agg),
+        Condition::All(parts) | Condition::Any(parts) => parts.iter().find_map(first_aggregate),
+        Condition::Not(inner) => first_aggregate(inner),
+        _ => None,
+    }
+}
+
+fn is_shared_aggregate(aggregate: &Aggregate) -> bool {
+    aggregate.scope == Scope::Shared
+        && matches!(aggregate.window, Window::Day | Window::Week | Window::Hour)
+        && !matches!(aggregate.source, Source::Events { .. })
 }
 
 /// Checks whether `grant` allows the sender to write `body` to the `rules`
