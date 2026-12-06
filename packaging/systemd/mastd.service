@@ -23,7 +23,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 ExecStart=/usr/bin/mastd
-Restart=on-failure
+Restart=always
 RestartSec=10
 TimeoutStopSec=20
 
