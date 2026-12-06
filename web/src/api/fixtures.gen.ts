@@ -481,6 +481,7 @@ export const rules: T.Rules = {
     {
       "event": "000000000000000001000001XR",
       "in_force": false,
+      "next_start": 1796558400000,
       "received": 1795438000000,
       "rule": {
         "action": [
@@ -528,11 +529,16 @@ export const rules: T.Rules = {
           }
         }
       },
-      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+      "sender": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb"
     },
     {
       "event": "000000000000000001000001XT",
       "in_force": false,
+      "progress": {
+        "limit": 1800.0,
+        "shared": true,
+        "value": 0.0
+      },
       "received": 1795708000000,
       "rule": {
         "action": [
@@ -599,8 +605,58 @@ export const rules: T.Rules = {
       "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
+      "event": "000000000000000001000001XY",
+      "in_force": false,
+      "next_start": 1796551200000,
+      "received": 1796316400000,
+      "rule": {
+        "action": [
+          {
+            "do": "wait",
+            "seconds": 30
+          },
+          {
+            "close": false,
+            "do": "block"
+          }
+        ],
+        "id": "r_eveningredditaaaaaaaaaaaaa",
+        "kind": "block",
+        "min_version": 1,
+        "name": "Evening Reddit pause",
+        "on_silence": {
+          "after_ms": 900000,
+          "policy": "ignore"
+        },
+        "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "retire": {
+          "delay_ms": 43200000
+        },
+        "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target": {
+          "any": [
+            {
+              "service": "reddit"
+            }
+          ]
+        },
+        "time": {
+          "day_resets": 240,
+          "zone": "device"
+        },
+        "when": {
+          "schedule": {
+            "end": 1380,
+            "start": 1260
+          }
+        }
+      },
+      "sender": "c_agentaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
       "event": "000000000000000001000001XX",
       "in_force": true,
+      "in_force_until": 1796501800000,
       "received": 1796498800000,
       "rule": {
         "action": [
@@ -650,7 +706,7 @@ export const rules: T.Rules = {
       "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
-      "event": "000000000000000001000001Y0",
+      "event": "000000000000000001000001Y1",
       "in_force": true,
       "received": 1796395600000,
       "rule": {
@@ -690,7 +746,7 @@ export const rules: T.Rules = {
       "unreadable": true
     },
     {
-      "event": "000000000000000001000001XZ",
+      "event": "000000000000000001000001Y0",
       "in_force": false,
       "received": 1795290400000,
       "retired": 1796233600000,
@@ -779,7 +835,7 @@ export const rules: T.Rules = {
       "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
-      "event": "000000000000000001000001XY",
+      "event": "000000000000000001000001XZ",
       "in_force": false,
       "received": 1796057200000,
       "retired": 1796064400000,
@@ -875,6 +931,10 @@ export const rules: T.Rules = {
     {
       "event": "000000000000000001000001XS",
       "in_force": false,
+      "progress": {
+        "limit": 4.0,
+        "value": 2.0
+      },
       "received": 1795808800000,
       "retiring": [
         {
@@ -942,11 +1002,16 @@ export const rules: T.Rules = {
           }
         }
       },
-      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+      "sender": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb"
     },
     {
       "event": "000000000000000001000001XQ",
       "in_force": false,
+      "progress": {
+        "limit": 2700.0,
+        "shared": true,
+        "value": 0.0
+      },
       "received": 1795542400000,
       "rule": {
         "action": [
@@ -998,6 +1063,7 @@ export const rules: T.Rules = {
     {
       "event": "000000000000000001000001XV",
       "in_force": false,
+      "next_start": 1796594400000,
       "received": 1795614400000,
       "rule": {
         "action": [
@@ -1552,7 +1618,7 @@ export const retireStarted: T.RetireStarted = {
 export const proposals: T.Proposals = {
   "proposals": [
     {
-      "event": "000000000000000001000001Y3",
+      "event": "000000000000000001000001Y4",
       "reason": "You have stayed under the video budget for a week.",
       "received": 1796406401000,
       "retire": "r_videobudgetaaaaaaaaaaaaaaa",
@@ -1598,7 +1664,7 @@ export const proposals: T.Proposals = {
           }
         }
       },
-      "event": "000000000000000001000001Y4",
+      "event": "000000000000000001000001Y5",
       "reason": "You only browse Hacker News briefly on weekend mornings; this lets it through without changing your weekday blocks.",
       "received": 1796482001000,
       "sender": "c_agentaaaaaaaaaaaaaaaaaaaaa",

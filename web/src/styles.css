@@ -1176,6 +1176,27 @@ svg.chart g:focus {
   margin-bottom: 4px;
 }
 
+.progress-box {
+  padding-top: 4px;
+}
+
+.progress-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--fill-2);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--bar);
+  border-radius: 3px;
+}
+
+.progress-fill.over {
+  background: var(--accent);
+}
+
 /* builder */
 
 .builder {

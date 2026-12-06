@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as fx from '../api/fixtures.gen';
 import { days, duration, durationWords, list, relative, signedDuration } from './format';
-import { scheduleEdges, upcoming } from './next';
+import { upcoming } from './next';
 import { addDays, dayStart, fromLocal, isoDate, localParts, parseIsoDate, weekStart } from './time';
 
 const MEL = 'Australia/Melbourne';
@@ -68,30 +68,24 @@ describe('zones', () => {
 });
 
 describe('what changes next', () => {
-  it('finds schedule edges, including overnight', () => {
-    const now = fromLocal(2026, 12, 6, 22, 0, MEL);
-    const edges = scheduleEdges({ start: 23 * 60, end: 6 * 60 + 30 }, now, MEL);
-    expect(edges.inside).toBe(false);
-    expect(edges.start).toBe(fromLocal(2026, 12, 6, 23, 0, MEL));
-    expect(edges.end).toBe(fromLocal(2026, 12, 7, 6, 30, MEL));
-    const late = scheduleEdges({ start: 23 * 60, end: 6 * 60 + 30 }, fromLocal(2026, 12, 7, 1, 0, MEL), MEL);
-    expect(late.inside).toBe(true);
-  });
-
-  it('skips days not in the schedule', () => {
-    const saturday = fromLocal(2026, 12, 5, 10, 0, MEL);
-    const edges = scheduleEdges({ days: [1, 2, 3, 4, 5], start: 9 * 60, end: 17 * 60 }, saturday, MEL);
-    expect(isoDate(edges.start!, MEL)).toBe('2026-12-07');
-  });
-
-  it('lists upcoming changes from the demo rules', () => {
-    const changes = upcoming(fx.rules.rules, 1_796_500_000_000, MEL);
+  it('lists upcoming changes directly from RuleState fields', () => {
+    const changes = upcoming(fx.rules.rules, 1_796_500_000_000);
     const words = changes.map((c) => `${c.rule.rule.name}: ${c.what}`);
     expect(words).toContain('Focus session: ends');
     expect(words).toContain('Break the Reels loop: retires');
+    expect(words).toContain('Evening Reddit pause: starts');
     expect(words).toContain('Bedtime: starts');
-    expect(words.some((w) => w.startsWith('Video budget'))).toBe(true);
     expect(words.some((w) => w.startsWith('Lock now'))).toBe(false);
     for (let i = 1; i < changes.length; i += 1) expect(changes[i]!.at).toBeGreaterThanOrEqual(changes[i - 1]!.at);
+  });
+
+  it('does not duplicate a block ending when it matches a pending retirement', () => {
+    const base = fx.rules.rules.find((r) => r.rule.name === 'Focus session')!;
+    const at = 1_796_500_000_000 + 30 * 60_000;
+    const changes = upcoming(
+      [{ ...base, in_force: true, in_force_until: at, retiring: [{ event: '01J', at }] }],
+      1_796_500_000_000,
+    );
+    expect(changes.map((c) => c.what)).toEqual(['retires']);
   });
 });

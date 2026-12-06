@@ -2,22 +2,20 @@ import { useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
 import type { RuleState } from '../api/types';
 import {
-  limitOf,
+  progressText,
   retireConsequence,
   retireShort,
   retireText,
   ruleParagraph,
   ruleSentence,
+  senderName,
   stateText,
   type Tone,
 } from '../lib/describe';
-import { duration, durationWords, list, relative, when } from '../lib/format';
+import { durationWords, list, relative, when } from '../lib/format';
 import { href } from '../lib/route';
-import { dayStart } from '../lib/time';
-import { useDebounced, useLoad, useWatch } from '../state/hooks';
-import { api, connection, ctx, now, refreshRules, rules, rulesError, zone } from '../state/store';
+import { api, connection, ctx, now, refreshRules, rules, rulesError } from '../state/store';
 import { Confirm, Empty, Loading } from '../ui/common';
-import { categoryName, serviceName } from '../lib/catalog';
 
 type Bucket = 'now' | 'standing' | 'retired';
 
@@ -149,6 +147,8 @@ function RuleRow({ state }: { state: RuleState }) {
   const c = ctx.value;
   const s = stateText(state, c);
   const retired = state.retired !== undefined && state.retired <= c.now;
+  const prog = state.progress ? progressText(state.rule, state.progress, c) : null;
+  const by = senderName(state.sender, c);
   return (
     <li class="rule">
       <div class="title">
@@ -161,7 +161,8 @@ function RuleRow({ state }: { state: RuleState }) {
       <p class="sentence">{ruleSentence(state.rule, c)}</p>
       <p class="state">
         {retired ? s.detail[0] : retireShort(state.rule, c)}
-        <Progress state={state} />
+        {by && ` · added by ${by}`}
+        {prog && ` · ${prog.inline}`}
       </p>
       {!retired && (
         <div class="controls">
@@ -169,38 +170,6 @@ function RuleRow({ state }: { state: RuleState }) {
         </div>
       )}
     </li>
-  );
-}
-
-/** For a limit on time today: how much is used, from the usage summary. */
-function Progress({ state }: { state: RuleState }) {
-  const limit = limitOf(state.rule);
-  const target = state.rule.target;
-  const single = 'any' in target && target.any.length === 1 ? target.any[0]! : null;
-  const by = single && 'category' in single ? 'category' : single && 'service' in single ? 'service' : null;
-  const key = single ? ('category' in single ? single.category : 'service' in single ? single.service : null) : null;
-  const tz = zone.value;
-  const reset = state.rule.time?.day_resets ?? 240;
-  const ruleZone = state.rule.time?.zone && state.rule.time.zone !== 'device' ? state.rule.time.zone : tz;
-  const from = dayStart(now.value, ruleZone, reset);
-  const enabled = !!limit && limit.window === 'day' && !!by && !!key && state.retired === undefined;
-  const used = useLoad(async () => {
-    if (!enabled) return null;
-    const summary = await api.usageSummary(from, now.value + 1, by!);
-    return summary.groups.find((g) => g.key === key)?.seconds ?? 0;
-  }, [enabled, from, by, key]);
-  const reload = useDebounced(used.reload, 2000);
-  useWatch((m) => {
-    if (enabled && m.kind === 'event' && m.event.type === 'core/usage') reload();
-  });
-  if (!enabled || used.data === null || used.data === undefined) return null;
-  const name = by === 'category' ? categoryName(key!).toLowerCase() : serviceName(key!);
-  const left = limit!.seconds - used.data;
-  return (
-    <>
-      {' · '}
-      {duration(used.data)} of {duration(limit!.seconds)} {name} used today{left > 0 ? `, ${duration(left)} left` : ''}
-    </>
   );
 }
 
@@ -315,6 +284,12 @@ export function RuleDetail({ id }: { id: string }) {
   const s = stateText(state, c);
   const retired = state.retired !== undefined && state.retired <= c.now;
   const rule = state.rule;
+  const by = senderName(state.sender, c);
+  const prog = state.progress ? progressText(rule, state.progress, c) : null;
+  const pct =
+    state.progress && state.progress.limit > 0
+      ? Math.min(100, Math.max(0, (state.progress.value / state.progress.limit) * 100))
+      : 0;
   return (
     <div class="page">
       <p class="small" style={{ marginBottom: '8px' }}>
@@ -324,7 +299,8 @@ export function RuleDetail({ id }: { id: string }) {
         <div>
           <h1>{rule.name || 'Unnamed rule'}</h1>
           <p>
-            A {rule.kind}, added {state.received ? when(state.received, c.zone, c.now) : 'here and not yet sent'}.
+            A {rule.kind}, added{by ? ` by ${by}` : ''}{' '}
+            {state.received ? when(state.received, c.zone, c.now) : 'here and not yet sent'}.
           </p>
         </div>
         <div class="row">
@@ -360,6 +336,33 @@ export function RuleDetail({ id }: { id: string }) {
             {s.detail.map((d, i) => (
               <p key={i}>{d}</p>
             ))}
+            {prog && state.progress && (
+              <div class="progress-box stack">
+                <div class="spread">
+                  <span class="num">{prog.summary}</span>
+                  {prog.remaining && <span class="muted small num">{prog.remaining}</span>}
+                </div>
+                <div class="progress-track" aria-hidden="true">
+                  <div
+                    class={`progress-fill${state.progress.value >= state.progress.limit ? ' over' : ''}`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                {state.progress.shared && prog.devices.length > 0 && (
+                  <ul class="list tight">
+                    {prog.devices.map((d) => (
+                      <li key={d.id} class="spread small">
+                        <span>
+                          {d.name}
+                          {d.thisDevice && <span class="faint"> · this device</span>}
+                        </span>
+                        <span class="num muted">{d.text}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             {state.wins_against && state.wins_against.length > 0 && (
               <p class="muted">
                 Overrides:{' '}

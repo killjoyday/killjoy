@@ -4,10 +4,12 @@ import type { Rule, RuleState } from '../api/types';
 import {
   actionsText,
   conditionText,
+  progressText,
   retireConsequence,
   retireText,
   ruleParagraph,
   ruleSentence,
+  senderName,
   stateText,
   targetText,
 } from './describe';
@@ -17,7 +19,12 @@ const ctx = {
   zone: 'Australia/Melbourne',
   now: NOW,
   person: 'p_aaaaaaaaaaaaaaaaaaaaaaaaaa',
-  clients: { c_focustimeraaaaaaaaaaaaaaaa: 'Focus timer' },
+  clients: {
+    c_focustimeraaaaaaaaaaaaaaaa: 'Focus timer',
+    c_agentaaaaaaaaaaaaaaaaaaaaa: 'Claude (coach)',
+    c_aaaaaaaaaaaaaaaaaaaaaaaaaa: 'laptop (this device)',
+    c_bbbbbbbbbbbbbbbbbbbbbbbbbb: 'Pixel 8',
+  },
   rules: Object.fromEntries(fx.rules.rules.map((r) => [r.rule.id, r.rule.name ?? ''])),
 };
 
@@ -108,8 +115,32 @@ describe('state', () => {
     expect(allow.label).toBe('Standing');
     expect(allow.detail[0]).toBe('Wins against Bedtime and Focus session now.');
     const focus = stateText(demo('Focus session'), ctx);
-    expect(focus.label).toBe('In force');
+    expect(focus.label).toMatch(/^In force until today at /);
+    expect(focus.detail[0]).toContain('in 30 minutes');
     expect(focus.tone).toBe('active');
+    const bedtime = stateText(demo('Bedtime'), ctx);
+    expect(bedtime.label).toMatch(/^Starts today at /);
+    expect(bedtime.detail[0]).toContain('Next starts');
+  });
+
+  it('reads progress, per-device contributions and sender from RuleState', () => {
+    const everything = demo('Everything');
+    expect(everything.progress).toBeDefined();
+    const shared = progressText(everything.rule, everything.progress!, ctx);
+    expect(shared.summary).toBe('20m of 45m used');
+    expect(shared.remaining).toBe('25m left');
+    expect(shared.devices).toHaveLength(2);
+    expect(shared.inline).toBe('20m of 45m used, 25m left (laptop 15m, phone 5m)');
+
+    const video = demo('Video budget');
+    expect(video.progress).toBeDefined();
+    expect(progressText(video.rule, video.progress!, ctx).summary).toContain('of 45m used');
+
+    const loop = demo('Break the Reels loop');
+    expect(progressText(loop.rule, loop.progress!, ctx).inline).toBe('2 of 4 opens');
+
+    const agentRule = demo('Evening Reddit pause');
+    expect(senderName(agentRule.sender, ctx)).toBe('Claude (coach)');
   });
 
   it('describes a lift', () => {
