@@ -31,7 +31,10 @@ pnpm build:core                                   # scripts/web-build-core.sh: w
 MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app  # writes build-app/; MAST_RELAYS defaults to the deployed relay
 pnpm preview:app                                  # serves build-app/ on :5175
 pnpm dev:app                                      # Vite on :5174, with hot reload (no CSP in development)
+pnpm typecheck:app                                # the web app's own code; needs the core and pnpm install in ../sdk/ts
 ```
+
+`pnpm typecheck` leaves out `src/account/` and `src/web-app/`, so it works without the core or the SDK's dependencies; `pnpm typecheck:app` checks them.
 
 `scripts/web-build-app.sh` at the repository root does both builds and writes `build-app/build.txt` with the toolchain versions and every file's hash. `pnpm build` and the device's dashboard are unaffected by any of this: the web app's code is in `src/account/`, `src/web-app/` and `app/`, and the screens reach it only through `state/store.ts` (`useBackend`) and `state/rights.ts`, which is empty on a device.
 

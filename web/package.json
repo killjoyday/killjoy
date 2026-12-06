@@ -11,6 +11,7 @@
     "preview:app": "vite preview --mode app --port 5175 --strictPort",
     "test": "vitest run",
     "typecheck": "tsc -p . --noEmit",
+    "typecheck:app": "tsc -p tsconfig.app.json --noEmit",
     "e2e": "playwright test",
     "e2e:app": "playwright test --config playwright.app.config.ts",
     "demo": "../target/debug/examples/dashboard-demo"

@@ -1,0 +1,7 @@
+{
+  // The web app, including what tsconfig.json leaves out. Needs the core
+  // built (pnpm build:core) and the SDK's dependencies installed.
+  "extends": "./tsconfig.json",
+  "include": ["src", "e2e-app", "playwright.app.config.ts"],
+  "exclude": []
+}
