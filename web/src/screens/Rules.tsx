@@ -517,6 +517,12 @@ function WhatCounted({ state }: { state: RuleState }) {
                             + {formatExplainValue(dev.unaccounted, grouped.unit)} reported by {dev.name}, not yet synced here.
                           </p>
                         )}
+                        {dev.activities.length > 0 && dev.unaccounted < 0 && (
+                          <p class="small muted explain-unaccounted">
+                            {formatExplainValue(dev.piecesTotal, grouped.unit)} in synced intervals; {dev.name} last reported{' '}
+                            {formatExplainValue(dev.total, grouped.unit)}.
+                          </p>
+                        )}
                       </div>
                     ))}
                   </div>

@@ -113,6 +113,13 @@ export class SealedIndexedDbStorage implements Storage {
     await request(db.transaction(VALUES, "readwrite").objectStore(VALUES).delete(key));
   }
 
+  /** Every stored key, optionally filtered to those starting with `prefix`. */
+  async keys(prefix = ""): Promise<string[]> {
+    const db = await this.#open();
+    const all = await request(db.transaction(VALUES, "readonly").objectStore(VALUES).getAllKeys());
+    return all.filter((k): k is string => typeof k === "string" && k.startsWith(prefix)).sort();
+  }
+
   /**
    * Removes every value and the wrapping key, then the database itself.
    * Nothing stored can be opened in this browser afterwards.

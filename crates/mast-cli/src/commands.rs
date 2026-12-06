@@ -907,8 +907,9 @@ async fn map(client: &Client, out: Out, op: MappingOp, args: MapArgs) -> Result<
         mast_model::Matcher::App(_)
             | mast_model::Matcher::Domain(_)
             | mast_model::Matcher::Service(_)
+            | mast_model::Matcher::Section { .. }
     ) {
-        bail!("a mapping's member is app:…, domain:… or service:…");
+        bail!("a mapping's member is app:…, domain:…, service:… or section:…");
     }
     let label = match (args.category, args.service) {
         (Some(category), _) => Label::Category(category),

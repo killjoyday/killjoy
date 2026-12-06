@@ -3,11 +3,11 @@
 //
 // The SDK (`@mast/client`) holds the identity, pairs, fetches events and
 // checks each one's signature against its sender's grant before decrypting
-// it. The decrypted events go straight into the core and nowhere else: they
-// are never logged, stored or sent. The identity and the account secret are
-// kept in IndexedDB sealed under a non-extractable WebCrypto key (see
-// SealedIndexedDbStorage and docs/web-app.md for what that does and doesn't
-// protect against).
+// it. Verified events are fed to the WebAssembly core and cached in the same
+// SealedIndexedDbStorage (under the same non-extractable WebCrypto key) so
+// later visits fetch only what is new. The cache is dropped on revocation and
+// on "forget this browser", and any corrupt or stale cache falls back to a
+// full fetch. See docs/web-app.md for what is stored at rest.
 
 import { signal } from '@preact/signals';
 import {
@@ -22,6 +22,7 @@ import {
 import type { StoredEvent, WatchMessage } from '../api/types';
 import { type Rights, rights } from '../state/rights';
 import { browserZone } from '../lib/time';
+import { EventCache } from './cache';
 import { Account, loadCore } from './core';
 
 export type Phase =
@@ -59,12 +60,16 @@ export class Session {
   #pending: MastEvent[] = [];
   #flushing = false;
   #grantsSeen = '';
+  #cachedStreams = '';
+  #liveSkippedAt: number | null = null;
   #timers: ReturnType<typeof setInterval>[] = [];
   #storage: SealedIndexedDbStorage;
+  #cache: EventCache;
 
   private constructor(client: MastClient, storage: SealedIndexedDbStorage) {
     this.client = client;
     this.#storage = storage;
+    this.#cache = new EventCache(storage);
   }
 
   static async open(): Promise<Session> {
@@ -124,6 +129,7 @@ export class Session {
     this.#core?.free();
     this.#core = null;
     rights.value = null;
+    await this.#cache.clear();
     await this.client.forget();
     await this.#storage.destroy();
     phase.value = { kind: 'new' };
@@ -165,28 +171,62 @@ export class Session {
         }),
       );
       this.#noteGrants();
-      // The backlog, in batches, then everything after it as it arrives.
+      const streams = this.#readableStreams();
+      this.#cachedStreams = streams.join(',');
+      this.#liveSkippedAt = null;
+      const scope = { account: records.account, client: this.client.clientId, streams };
+      const cached = await this.#cache.load(scope);
+      let after = 0;
+      if (cached) {
+        for (let i = 0; i < cached.events.length; i += BATCH) {
+          this.#ingest(cached.events.slice(i, i + BATCH), false);
+        }
+        after = cached.cursor;
+      } else {
+        await this.#cache.reset(scope);
+      }
+
+      // Fetch only events after the cached cursor (or from 0 on a cold/invalid cache).
+      let skippedAt = Infinity;
+      let maxSeq = after;
       let batch: MastEvent[] = [];
-      for await (const event of this.client.events()) {
+      for await (const event of this.client.events({
+        after,
+        onSkip: (skipped) => {
+          if ((skipped.reason === 'no_key' || skipped.reason === 'not_authorized') && skipped.seq !== undefined) {
+            skippedAt = Math.min(skippedAt, skipped.seq);
+          }
+        },
+      })) {
+        maxSeq = Math.max(maxSeq, event.seq);
         batch.push(event);
         if (batch.length >= BATCH) {
           this.#ingest(batch, false);
+          await this.#persist(batch, maxSeq, skippedAt);
           batch = [];
         }
       }
-      this.#ingest(batch, false);
-      this.#follow();
+      if (batch.length > 0) {
+        this.#ingest(batch, false);
+        await this.#persist(batch, maxSeq, skippedAt);
+      }
+      this.#follow(Math.max(this.core.cursor(), after));
       phase.value = { kind: 'joined', ready: true };
       this.#emit({ kind: 'rules' });
     } catch (error) {
-      this.#ended(error);
+      await this.#ended(error);
     }
   }
 
-  #follow(): void {
+  #follow(after: number): void {
     this.#subscription = this.client.subscribe({
-      after: this.core.cursor(),
+      after,
       refreshMs: 60_000,
+      onSkip: (skipped) => {
+        if ((skipped.reason === 'no_key' || skipped.reason === 'not_authorized') && skipped.seq !== undefined) {
+          this.#liveSkippedAt = Math.min(this.#liveSkippedAt ?? Infinity, skipped.seq);
+        }
+      },
       onEvent: (event) => {
         online.value = true;
         lastHeard.value = Date.now();
@@ -199,6 +239,10 @@ export class Session {
             const batch = this.#pending;
             this.#pending = [];
             this.#ingest(batch, true);
+            if (batch.length > 0) {
+              const maxSeq = batch.reduce((m, e) => Math.max(m, e.seq), 0);
+              void this.#persist(batch, maxSeq, this.#liveSkippedAt ?? Infinity);
+            }
           }, 50);
         }
       },
@@ -206,7 +250,7 @@ export class Session {
         online.value = false;
       },
       onEnd: (error) => {
-        if (error) this.#ended(error);
+        if (error) void this.#ended(error);
       },
     });
     // Grants change when a device admits or removes a client, and what is in
@@ -220,13 +264,33 @@ export class Session {
             if (this.#noteGrants()) this.#emit({ kind: 'rules' });
           },
           (error: unknown) => {
-            if (error instanceof MastError && error.code === 'revoked') this.#ended(error);
+            if (error instanceof MastError && error.code === 'revoked') void this.#ended(error);
             else online.value = false;
           },
         );
       }, 30_000),
       setInterval(() => this.#emit({ kind: 'rules' }), 30_000),
     );
+  }
+
+  #readableStreams(): string[] {
+    return this.client
+      .access()
+      .streams.filter((s) => s.read)
+      .map((s) => s.stream)
+      .sort();
+  }
+
+  async #persist(events: readonly MastEvent[], maxSeq: number, skippedAt: number): Promise<void> {
+    if (skippedAt < Infinity) {
+      const safe = events.filter((e) => e.seq < skippedAt);
+      const safeCursor = Math.min(maxSeq, Math.max(0, skippedAt - 1));
+      if (safe.length > 0 || safeCursor > 0) {
+        await this.#cache.append(safe, safeCursor);
+      }
+      return;
+    }
+    await this.#cache.append(events, maxSeq);
   }
 
   #stop(): void {
@@ -237,10 +301,14 @@ export class Session {
     this.#timers = [];
   }
 
-  #ended(error: unknown): void {
+  async #ended(error: unknown): Promise<void> {
     this.#stop();
     if (error instanceof MastError && error.code === 'revoked') {
+      this.#core?.free();
+      this.#core = null;
       rights.value = null;
+      this.#cachedStreams = '';
+      await this.#cache.clear();
       phase.value = {
         kind: 'revoked',
         message: 'A device removed this browser from the account, or its access ran out. It can no longer read or change anything.',
@@ -255,6 +323,13 @@ export class Session {
     const records = this.client.accountRecords();
     const text = JSON.stringify(records.grants);
     rights.value = toRights(this.client.access());
+    const streamsNow = this.#readableStreams().join(',');
+    if (this.#cachedStreams !== '' && streamsNow !== this.#cachedStreams) {
+      // Grant's readable streams changed: drop the cached history so the next
+      // visit fetches the current readable set cleanly.
+      this.#cachedStreams = '';
+      void this.#cache.clear();
+    }
     if (text === this.#grantsSeen) return false;
     this.#grantsSeen = text;
     return this.core.set_grants(text, this.client.relayNow());
