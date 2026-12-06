@@ -1,0 +1,986 @@
+//! Local SQLite store for a Mast device node.
+//!
+//! Each device holds one SQLite database containing decrypted events, the
+//! local outbox, the sync cursor, account material, and a small key-value
+//! table. Access is synchronous behind a `Mutex<Connection>`; async callers
+//! invoke it from blocking tasks.
+
+mod account;
+mod error;
+mod events;
+mod outbox;
+mod schema;
+mod secret;
+
+use std::fs::{self, OpenOptions};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{de::DeserializeOwned, Serialize};
+
+pub use account::{AccountInfo, StoredGrant, StoredRevocation, StoredStreamKey};
+pub use error::StoreError;
+pub use events::{EventCursor, EventPage, EventQuery, Order};
+pub use outbox::{DeliveredEvent, RejectedEvent, RejectedOutboxEntry};
+pub use schema::SCHEMA_VERSION;
+pub use secret::{SecretStore, SqliteSecretStore};
+
+const META_SYNC_CURSOR: &str = "sync_cursor";
+
+/// The device's local SQLite store.
+///
+/// Cloning a `Store` returns another handle to the same database connection and
+/// secret store.
+#[derive(Clone)]
+pub struct Store {
+    conn: Arc<Mutex<Connection>>,
+    secrets: Arc<dyn SecretStore>,
+}
+
+impl Store {
+    /// Opens or creates a SQLite database at `path` (mode `0600` on Unix),
+    /// runs schema migrations, and stores secret material in the same database.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let conn = open_file_connection(path.as_ref())?;
+        let conn = Arc::new(Mutex::new(conn));
+        let secrets = Arc::new(SqliteSecretStore::new(Arc::clone(&conn)));
+        Ok(Self { conn, secrets })
+    }
+
+    /// Opens or creates a SQLite database at `path` (mode `0600` on Unix) using
+    /// a caller-provided [`SecretStore`] (for example an OS keystore).
+    pub fn open_with_secrets(
+        path: impl AsRef<Path>,
+        secrets: Arc<dyn SecretStore>,
+    ) -> Result<Self, StoreError> {
+        let conn = open_file_connection(path.as_ref())?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            secrets,
+        })
+    }
+
+    /// Opens an in-memory SQLite database for tests, storing secrets in memory
+    /// in the same database.
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        let mut conn = Connection::open_in_memory()?;
+        schema::configure(&conn)?;
+        schema::migrate(&mut conn)?;
+        let conn = Arc::new(Mutex::new(conn));
+        let secrets = Arc::new(SqliteSecretStore::new(Arc::clone(&conn)));
+        Ok(Self { conn, secrets })
+    }
+
+    /// Opens an in-memory SQLite database using a caller-provided [`SecretStore`].
+    pub fn open_in_memory_with_secrets(secrets: Arc<dyn SecretStore>) -> Result<Self, StoreError> {
+        let mut conn = Connection::open_in_memory()?;
+        schema::configure(&conn)?;
+        schema::migrate(&mut conn)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            secrets,
+        })
+    }
+
+    pub(crate) fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
+        self.conn.lock().map_err(|_| StoreError::Poisoned)
+    }
+
+    // --- Sync cursor ---
+
+    /// Returns the highest relay `seq` fully processed, or `0` if none yet.
+    pub fn get_sync_cursor(&self) -> Result<u64, StoreError> {
+        let conn = self.lock_conn()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                params![META_SYNC_CURSOR],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(text) => text.parse::<u64>().map_err(|_| {
+                StoreError::InvalidInput(format!("corrupt sync cursor value: {text:?}"))
+            }),
+            None => Ok(0),
+        }
+    }
+
+    /// Sets the highest relay `seq` fully processed.
+    pub fn set_sync_cursor(&self, seq: u64) -> Result<(), StoreError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![META_SYNC_CURSOR, seq.to_string()],
+        )?;
+        Ok(())
+    }
+
+    // --- Key-value table ---
+
+    pub fn kv_get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let conn = self.lock_conn()?;
+        let value = conn
+            .query_row("SELECT value FROM kv WHERE key = ?1", params![key], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })
+            .optional()?;
+        Ok(value)
+    }
+
+    pub fn kv_set(&self, key: &str, value: &[u8]) -> Result<(), StoreError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO kv (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn kv_delete(&self, key: &str) -> Result<(), StoreError> {
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM kv WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
+    pub fn kv_get_json<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, StoreError> {
+        match self.kv_get(key)? {
+            Some(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn kv_set_json<T: Serialize>(&self, key: &str, value: &T) -> Result<(), StoreError> {
+        let bytes = serde_json::to_vec(value)?;
+        self.kv_set(key, &bytes)
+    }
+}
+
+fn open_file_connection(path: &Path) -> Result<Connection, StoreError> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    ensure_mode_600(path)?;
+
+    let mut conn = Connection::open(path)?;
+    schema::configure(&conn)?;
+    schema::migrate(&mut conn)?;
+    Ok(conn)
+}
+
+#[cfg(unix)]
+fn ensure_mode_600(path: &Path) -> Result<(), StoreError> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_mode_600(path: &Path) -> Result<(), StoreError> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    use mast_model::{
+        AccountId, Body, ClientId, Decoded, Envelope, EventId, PersonId, StreamId, TimeMs,
+    };
+
+    fn test_tmp_dir() -> tempfile::TempDir {
+        let base =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/mast-store-test-tmp");
+        fs::create_dir_all(&base).unwrap();
+        tempfile::tempdir_in(base).unwrap()
+    }
+
+    fn event_id(suffix: &str) -> EventId {
+        assert_eq!(suffix.len(), 4);
+        EventId::parse(format!("01JEF3K8Q2000000000000{suffix}")).unwrap()
+    }
+
+    fn stream_id(ch: char) -> StreamId {
+        let tail: String = std::iter::repeat_n(ch, 26).collect();
+        StreamId::parse(format!("s_{tail}")).unwrap()
+    }
+
+    fn client_id(ch: char) -> ClientId {
+        let tail: String = std::iter::repeat_n(ch, 26).collect();
+        ClientId::parse(format!("c_{tail}")).unwrap()
+    }
+
+    fn sample_decoded(
+        id: EventId,
+        stream: StreamId,
+        sender: ClientId,
+        kind: &str,
+        time: i64,
+        seq: Option<u64>,
+        received: Option<i64>,
+    ) -> Decoded {
+        Decoded {
+            id,
+            stream,
+            sender,
+            seq,
+            received: received.map(TimeMs),
+            body: Body {
+                kind: kind.to_owned(),
+                time: TimeMs(time),
+                data: serde_json::json!({ "seconds": 60 }),
+            },
+        }
+    }
+
+    fn sample_envelope(decoded: &Decoded, slot: Option<&str>) -> Envelope {
+        Envelope {
+            id: decoded.id.clone(),
+            stream: decoded.stream.clone(),
+            sender: decoded.sender.clone(),
+            epoch: 1,
+            slot: slot.map(str::to_owned),
+            body: "ciphertext_b64".into(),
+            sig: "sig_b64".into(),
+            seq: decoded.seq,
+            received: decoded.received,
+        }
+    }
+
+    #[test]
+    fn open_creates_mode_600_and_runs_migrations() {
+        let dir = test_tmp_dir();
+        let db_path = dir.path().join("nested/device.sqlite");
+
+        let store = Store::open(&db_path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&db_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let version: i32 = store
+            .lock_conn()
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+
+        // Reopen succeeds cleanly.
+        drop(store);
+        let reopened = Store::open(&db_path).unwrap();
+        assert_eq!(reopened.get_sync_cursor().unwrap(), 0);
+    }
+
+    #[test]
+    fn future_schema_version_fails_closed() {
+        let dir = test_tmp_dir();
+        let db_path = dir.path().join("future.sqlite");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                .unwrap();
+        }
+        let err = Store::open(&db_path).err().unwrap();
+        assert!(matches!(
+            err,
+            StoreError::UnsupportedSchemaVersion {
+                found,
+                supported
+            } if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+        ));
+    }
+
+    #[test]
+    fn put_event_is_idempotent_and_fills_missing_seq_and_received() {
+        let store = Store::open_in_memory().unwrap();
+        let id = event_id("0001");
+        let s = stream_id('a');
+        let c = client_id('a');
+
+        let local = sample_decoded(
+            id.clone(),
+            s.clone(),
+            c.clone(),
+            "core/usage",
+            1000,
+            None,
+            None,
+        );
+        store.put_event(&local, None).unwrap();
+
+        let fetched = store.get_event(&id).unwrap().unwrap();
+        assert_eq!(fetched.seq, None);
+        assert_eq!(fetched.received, None);
+
+        // Re-inserting with seq and received fills them in without altering body.
+        let mut synced = sample_decoded(
+            id.clone(),
+            s.clone(),
+            c.clone(),
+            "core/usage",
+            9999,
+            Some(12),
+            Some(1500),
+        );
+        synced.body.data = serde_json::json!({ "seconds": 999 });
+        store.put_event(&synced, None).unwrap();
+
+        let fetched = store.get_event(&id).unwrap().unwrap();
+        assert_eq!(fetched.seq, Some(12));
+        assert_eq!(fetched.received, Some(TimeMs(1500)));
+        assert_eq!(fetched.body.time, TimeMs(1000));
+        assert_eq!(fetched.body.data, serde_json::json!({ "seconds": 60 }));
+
+        // Re-inserting again with different seq/received changes nothing.
+        let again = sample_decoded(id.clone(), s, c, "core/usage", 1000, Some(99), Some(9999));
+        store.put_event(&again, None).unwrap();
+        let fetched = store.get_event(&id).unwrap().unwrap();
+        assert_eq!(fetched.seq, Some(12));
+        assert_eq!(fetched.received, Some(TimeMs(1500)));
+    }
+
+    #[test]
+    fn slot_replacement_deletes_older_and_preserves_newer_and_other_scopes() {
+        let store = Store::open_in_memory().unwrap();
+        let s1 = stream_id('a');
+        let s2 = stream_id('b');
+        let c1 = client_id('a');
+        let c2 = client_id('b');
+
+        let e1 = sample_decoded(
+            event_id("0001"),
+            s1.clone(),
+            c1.clone(),
+            "core/heartbeat",
+            1000,
+            Some(1),
+            Some(1010),
+        );
+        let e2 = sample_decoded(
+            event_id("0002"),
+            s1.clone(),
+            c1.clone(),
+            "core/heartbeat",
+            2000,
+            Some(2),
+            Some(2010),
+        );
+        let other_sender = sample_decoded(
+            event_id("0003"),
+            s1.clone(),
+            c2.clone(),
+            "core/heartbeat",
+            1500,
+            Some(3),
+            Some(1510),
+        );
+        let other_stream = sample_decoded(
+            event_id("0004"),
+            s2.clone(),
+            c1.clone(),
+            "core/heartbeat",
+            1500,
+            Some(4),
+            Some(1510),
+        );
+        let other_slot = sample_decoded(
+            event_id("0005"),
+            s1.clone(),
+            c1.clone(),
+            "core/heartbeat",
+            1500,
+            Some(5),
+            Some(1510),
+        );
+
+        store.put_event(&e1, Some("slot_hb")).unwrap();
+        store.put_event(&other_sender, Some("slot_hb")).unwrap();
+        store.put_event(&other_stream, Some("slot_hb")).unwrap();
+        store.put_event(&other_slot, Some("slot_other")).unwrap();
+
+        // Newer event with same (stream, sender, slot) deletes e1.
+        store.put_event(&e2, Some("slot_hb")).unwrap();
+        assert!(store.get_event(&e1.id).unwrap().is_none());
+        assert!(store.get_event(&e2.id).unwrap().is_some());
+        assert!(store.get_event(&other_sender.id).unwrap().is_some());
+        assert!(store.get_event(&other_stream.id).unwrap().is_some());
+        assert!(store.get_event(&other_slot.id).unwrap().is_some());
+
+        // An older seq arriving late for the same slot does not overwrite e2.
+        let stale = sample_decoded(
+            event_id("0000"),
+            s1.clone(),
+            c1.clone(),
+            "core/heartbeat",
+            500,
+            Some(1),
+            Some(510),
+        );
+        store.put_event(&stale, Some("slot_hb")).unwrap();
+        assert!(store.get_event(&stale.id).unwrap().is_none());
+        assert!(store.get_event(&e2.id).unwrap().is_some());
+
+        // A newer local event (seq=None) replaces e2.
+        let local_newer = sample_decoded(
+            event_id("0009"),
+            s1.clone(),
+            c1.clone(),
+            "core/heartbeat",
+            3000,
+            None,
+            None,
+        );
+        store.put_event(&local_newer, Some("slot_hb")).unwrap();
+        assert!(store.get_event(&e2.id).unwrap().is_none());
+        assert!(store.get_event(&local_newer.id).unwrap().is_some());
+
+        // Re-inserting that same slotted event with seq/received updates it in place.
+        let local_confirmed = sample_decoded(
+            event_id("0009"),
+            s1,
+            c1,
+            "core/heartbeat",
+            3000,
+            Some(10),
+            Some(3010),
+        );
+        store.put_event(&local_confirmed, Some("slot_hb")).unwrap();
+        let fetched = store.get_event(&local_newer.id).unwrap().unwrap();
+        assert_eq!(fetched.seq, Some(10));
+        assert_eq!(fetched.received, Some(TimeMs(3010)));
+    }
+
+    #[test]
+    fn query_filters_ordering_limit_and_keyset_paging() {
+        let store = Store::open_in_memory().unwrap();
+        let s1 = stream_id('a');
+        let s2 = stream_id('b');
+        let c1 = client_id('a');
+        let c2 = client_id('b');
+
+        let events = vec![
+            sample_decoded(
+                event_id("0001"),
+                s1.clone(),
+                c1.clone(),
+                "core/usage",
+                1000,
+                Some(1),
+                Some(1001),
+            ),
+            sample_decoded(
+                event_id("0002"),
+                s1.clone(),
+                c1.clone(),
+                "core/session",
+                2000,
+                Some(2),
+                Some(2001),
+            ),
+            sample_decoded(
+                event_id("0003"),
+                s1.clone(),
+                c2.clone(),
+                "core/usage",
+                2000,
+                Some(3),
+                Some(2002),
+            ),
+            sample_decoded(
+                event_id("0004"),
+                s2.clone(),
+                c1.clone(),
+                "core/rule",
+                3000,
+                Some(4),
+                Some(3001),
+            ),
+            sample_decoded(
+                event_id("0005"),
+                s1.clone(),
+                c1.clone(),
+                "core/usage",
+                4000,
+                Some(5),
+                Some(4001),
+            ),
+        ];
+        for e in &events {
+            store.put_event(e, None).unwrap();
+        }
+
+        // Filter by kinds + time range [2000, 4000)
+        let res = store
+            .query_events(
+                &EventQuery::new()
+                    .kinds(["core/usage", "core/session"])
+                    .from(TimeMs(2000))
+                    .to(TimeMs(4000)),
+            )
+            .unwrap();
+        let ids: Vec<_> = res.iter().map(|e| e.id.clone()).collect();
+        assert_eq!(ids, vec![event_id("0002"), event_id("0003")]);
+
+        // Filter by sender + stream + newest first + limit
+        let res = store
+            .query_events(
+                &EventQuery::new()
+                    .stream(s1.clone())
+                    .sender(c1.clone())
+                    .newest_first()
+                    .limit(2),
+            )
+            .unwrap();
+        let ids: Vec<_> = res.iter().map(|e| e.id.clone()).collect();
+        assert_eq!(ids, vec![event_id("0005"), event_id("0002")]);
+
+        // Keyset pagination oldest-first across ties on time=2000
+        let mut cursor = None;
+        let mut paged_ids = Vec::new();
+        let mut pages = 0;
+        loop {
+            let page = store
+                .query_events_page(&EventQuery::new().oldest_first(), cursor.as_ref(), 2)
+                .unwrap();
+            pages += 1;
+            paged_ids.extend(page.events.into_iter().map(|e| e.id));
+            cursor = page.next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(pages, 3);
+        assert_eq!(
+            paged_ids,
+            vec![
+                event_id("0001"),
+                event_id("0002"),
+                event_id("0003"),
+                event_id("0004"),
+                event_id("0005"),
+            ]
+        );
+
+        // Keyset pagination newest-first
+        let mut cursor = None;
+        let mut desc_ids = Vec::new();
+        loop {
+            let page = store
+                .query_events_page(&EventQuery::new().newest_first(), cursor.as_ref(), 2)
+                .unwrap();
+            desc_ids.extend(page.events.into_iter().map(|e| e.id));
+            cursor = page.next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            desc_ids,
+            vec![
+                event_id("0005"),
+                event_id("0004"),
+                event_id("0003"),
+                event_id("0002"),
+                event_id("0001"),
+            ]
+        );
+    }
+
+    #[test]
+    fn replay_events_streams_synced_in_seq_order_then_unsent_local() {
+        let store = Store::open_in_memory().unwrap();
+        let s = stream_id('a');
+        let c = client_id('a');
+
+        // Insert out of seq order, plus unsent local events.
+        store
+            .put_event(
+                &sample_decoded(
+                    event_id("0003"),
+                    s.clone(),
+                    c.clone(),
+                    "core/usage",
+                    5000,
+                    Some(30),
+                    Some(5001),
+                ),
+                None,
+            )
+            .unwrap();
+        store
+            .put_event(
+                &sample_decoded(
+                    event_id("0001"),
+                    s.clone(),
+                    c.clone(),
+                    "core/usage",
+                    9000,
+                    Some(10),
+                    Some(1001),
+                ),
+                None,
+            )
+            .unwrap();
+        store
+            .put_event(
+                &sample_decoded(
+                    event_id("0002"),
+                    s.clone(),
+                    c.clone(),
+                    "core/usage",
+                    1000,
+                    Some(20),
+                    Some(2001),
+                ),
+                None,
+            )
+            .unwrap();
+        store
+            .put_event(
+                &sample_decoded(
+                    event_id("0005"),
+                    s.clone(),
+                    c.clone(),
+                    "core/usage",
+                    7000,
+                    None,
+                    None,
+                ),
+                None,
+            )
+            .unwrap();
+        store
+            .put_event(
+                &sample_decoded(event_id("0004"), s, c, "core/usage", 6000, None, None),
+                None,
+            )
+            .unwrap();
+
+        let mut all = Vec::new();
+        store.replay_events(None, 2, |e| all.push(e.id)).unwrap();
+        assert_eq!(
+            all,
+            vec![
+                event_id("0001"), // seq 10
+                event_id("0002"), // seq 20
+                event_id("0003"), // seq 30
+                event_id("0004"), // local t=6000
+                event_id("0005"), // local t=7000
+            ]
+        );
+
+        let mut after_15 = Vec::new();
+        store
+            .replay_events(Some(15), 2, |e| after_15.push(e.id))
+            .unwrap();
+        assert_eq!(
+            after_15,
+            vec![
+                event_id("0002"), // seq 20
+                event_id("0003"), // seq 30
+                event_id("0004"), // local
+                event_id("0005"), // local
+            ]
+        );
+    }
+
+    #[test]
+    fn outbox_atomic_record_survives_restart_and_marks_delivered_or_rejected() {
+        let dir = test_tmp_dir();
+        let db_path = dir.path().join("outbox.sqlite");
+        let s = stream_id('a');
+        let c = client_id('a');
+
+        let d1 = sample_decoded(
+            event_id("0001"),
+            s.clone(),
+            c.clone(),
+            "core/usage",
+            1000,
+            None,
+            None,
+        );
+        let env1 = sample_envelope(&d1, None);
+        let d2 = sample_decoded(
+            event_id("0002"),
+            s.clone(),
+            c.clone(),
+            "core/usage",
+            2000,
+            None,
+            None,
+        );
+        let env2 = sample_envelope(&d2, None);
+        let d3 = sample_decoded(
+            event_id("0003"),
+            s.clone(),
+            c.clone(),
+            "core/usage",
+            3000,
+            None,
+            None,
+        );
+        let env3 = sample_envelope(&d3, None);
+
+        {
+            let store = Store::open(&db_path).unwrap();
+            store.record_local_event(&d1, &env1).unwrap();
+            store.record_local_event(&d2, &env2).unwrap();
+            store.record_local_event(&d3, &env3).unwrap();
+
+            // Mismatched envelope fails without inserting anything.
+            let bad_d = sample_decoded(event_id("0099"), s, c, "core/usage", 4000, None, None);
+            assert!(store.record_local_event(&bad_d, &env1).is_err());
+            assert!(store.get_event(&bad_d.id).unwrap().is_none());
+            assert_eq!(store.pending_outbox_count().unwrap(), 3);
+        }
+
+        // Simulate restart: reopen the database file.
+        let store = Store::open(&db_path).unwrap();
+        assert_eq!(store.pending_outbox_count().unwrap(), 3);
+
+        let batch = store.take_outbox_batch(2).unwrap();
+        assert_eq!(batch, vec![env1.clone(), env2.clone()]);
+
+        // Mark first delivered, second rejected.
+        store
+            .mark_outbox_results(
+                &[DeliveredEvent {
+                    id: d1.id.clone(),
+                    seq: 42,
+                    received: TimeMs(1234),
+                }],
+                &[RejectedEvent {
+                    id: d2.id.clone(),
+                    code: "forbidden".into(),
+                }],
+            )
+            .unwrap();
+
+        // Delivered event now has seq & received filled in on stored event.
+        let stored_d1 = store.get_event(&d1.id).unwrap().unwrap();
+        assert_eq!(stored_d1.seq, Some(42));
+        assert_eq!(stored_d1.received, Some(TimeMs(1234)));
+
+        // Only d3 remains pending.
+        assert_eq!(store.pending_outbox_count().unwrap(), 1);
+        assert_eq!(store.take_outbox_batch(10).unwrap(), vec![env3]);
+
+        // Rejected entry is recorded with its code.
+        let rejected = store.list_rejected_outbox().unwrap();
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].id, d2.id);
+        assert_eq!(rejected[0].code, "forbidden");
+    }
+
+    #[test]
+    fn account_material_cursor_and_kv_round_trip() {
+        let store = Store::open_in_memory().unwrap();
+        let account = AccountId::parse("a_abcdefghijklmnopqrstuvwxyz").unwrap();
+        let person = PersonId::parse("p_abcdefghijklmnopqrstuvwxyz").unwrap();
+        let s1 = stream_id('a');
+        let s2 = stream_id('b');
+
+        assert_eq!(store.get_sync_cursor().unwrap(), 0);
+        store.set_sync_cursor(1042).unwrap();
+        assert_eq!(store.get_sync_cursor().unwrap(), 1042);
+
+        let info = AccountInfo {
+            account,
+            person,
+            relay_url: "https://relay.example.com".into(),
+            grant: "payload.sig".into(),
+            roots: vec!["root_pk_b64".into()],
+        };
+        assert_eq!(store.get_account_info().unwrap(), None);
+        store.set_account_info(&info).unwrap();
+        assert_eq!(store.get_account_info().unwrap(), Some(info));
+
+        store.set_identity_key(&[1, 2, 3, 4]).unwrap();
+        assert_eq!(store.get_identity_key().unwrap(), Some(vec![1, 2, 3, 4]));
+
+        store.set_account_secret(&[9; 32]).unwrap();
+        assert_eq!(store.get_account_secret().unwrap(), Some(vec![9; 32]));
+
+        store.put_grant("g2.sig", TimeMs(200)).unwrap();
+        store.put_grant("g1.sig", TimeMs(100)).unwrap();
+        assert_eq!(
+            store.list_grants().unwrap(),
+            vec![
+                StoredGrant {
+                    grant: "g1.sig".into(),
+                    registered_at: TimeMs(100)
+                },
+                StoredGrant {
+                    grant: "g2.sig".into(),
+                    registered_at: TimeMs(200)
+                },
+            ]
+        );
+
+        store.put_revocation("r1.sig", TimeMs(300)).unwrap();
+        store
+            .put_grants_and_revocations(
+                &[StoredGrant {
+                    grant: "g3.sig".into(),
+                    registered_at: TimeMs(250),
+                }],
+                &[StoredRevocation {
+                    revocation: "r2.sig".into(),
+                    registered_at: TimeMs(350),
+                }],
+            )
+            .unwrap();
+        assert_eq!(store.list_grants().unwrap().len(), 3);
+        assert_eq!(
+            store.list_revocations().unwrap(),
+            vec![
+                StoredRevocation {
+                    revocation: "r1.sig".into(),
+                    registered_at: TimeMs(300)
+                },
+                StoredRevocation {
+                    revocation: "r2.sig".into(),
+                    registered_at: TimeMs(350)
+                },
+            ]
+        );
+
+        store.put_stream_key(&s1, 1, "rec1.sig").unwrap();
+        store
+            .put_stream_keys(&[
+                StoredStreamKey {
+                    stream: s1.clone(),
+                    epoch: 2,
+                    record: "rec2.sig".into(),
+                },
+                StoredStreamKey {
+                    stream: s2.clone(),
+                    epoch: 1,
+                    record: "rec3.sig".into(),
+                },
+            ])
+            .unwrap();
+        assert_eq!(
+            store.get_stream_key(&s1, 1).unwrap(),
+            Some("rec1.sig".into())
+        );
+        assert_eq!(
+            store.latest_stream_key(&s1).unwrap(),
+            Some(StoredStreamKey {
+                stream: s1.clone(),
+                epoch: 2,
+                record: "rec2.sig".into(),
+            })
+        );
+        assert_eq!(store.list_stream_keys(Some(&s1)).unwrap().len(), 2);
+        assert_eq!(store.list_stream_keys(None).unwrap().len(), 3);
+
+        store.set_stream_private_key(&s1, 1, &[7; 32]).unwrap();
+        store.set_stream_private_key(&s1, 2, &[8; 32]).unwrap();
+        assert_eq!(
+            store.get_stream_private_key(&s1, 1).unwrap(),
+            Some(vec![7; 32])
+        );
+        assert_eq!(
+            store.get_stream_private_key(&s1, 2).unwrap(),
+            Some(vec![8; 32])
+        );
+        store.delete_stream_private_key(&s1, 1).unwrap();
+        assert_eq!(store.get_stream_private_key(&s1, 1).unwrap(), None);
+
+        // KV table
+        assert_eq!(store.kv_get("snapshot").unwrap(), None);
+        store
+            .kv_set_json("snapshot", &serde_json::json!({ "upto": 1042 }))
+            .unwrap();
+        let snap: serde_json::Value = store.kv_get_json("snapshot").unwrap().unwrap();
+        assert_eq!(snap["upto"], 1042);
+        store.kv_delete("snapshot").unwrap();
+        assert_eq!(store.kv_get("snapshot").unwrap(), None);
+    }
+
+    struct MemorySecretStore {
+        map: Mutex<HashMap<String, Vec<u8>>>,
+    }
+
+    impl SecretStore for MemorySecretStore {
+        fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+            Ok(self.map.lock().unwrap().get(key).cloned())
+        }
+
+        fn set(&self, key: &str, value: &[u8]) -> Result<(), StoreError> {
+            self.map
+                .lock()
+                .unwrap()
+                .insert(key.to_owned(), value.to_vec());
+            Ok(())
+        }
+
+        fn delete(&self, key: &str) -> Result<(), StoreError> {
+            self.map.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn custom_secret_store_keeps_secrets_out_of_sqlite() {
+        let custom = Arc::new(MemorySecretStore {
+            map: Mutex::new(HashMap::new()),
+        });
+        let store = Store::open_in_memory_with_secrets(custom.clone()).unwrap();
+        let s = stream_id('c');
+
+        store.set_identity_key(b"secret-id-key").unwrap();
+        store.set_account_secret(b"secret-account").unwrap();
+        store
+            .set_stream_private_key(&s, 3, b"secret-stream")
+            .unwrap();
+
+        assert_eq!(
+            store.get_identity_key().unwrap(),
+            Some(b"secret-id-key".to_vec())
+        );
+        assert_eq!(
+            store.get_account_secret().unwrap(),
+            Some(b"secret-account".to_vec())
+        );
+        assert_eq!(
+            store.get_stream_private_key(&s, 3).unwrap(),
+            Some(b"secret-stream".to_vec())
+        );
+
+        // SQLite secrets table remains empty.
+        let count: i64 = store
+            .lock_conn()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM secrets", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(custom.map.lock().unwrap().len(), 3);
+    }
+}

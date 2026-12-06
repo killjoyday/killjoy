@@ -1,0 +1,44 @@
+//! Async transport client for the Mast relay.
+//!
+//! Signs requests with a [`mast_model::Signer`] and exposes typed methods for
+//! every endpoint in `docs/protocol.md`, including WebSocket subscriptions and
+//! the pairing mailbox. This crate does not encrypt, decrypt, or verify events.
+
+mod auth;
+mod client;
+mod error;
+mod subscribe;
+mod types;
+
+pub use auth::{HEADER_CLIENT, HEADER_SIGNATURE, HEADER_TIME};
+pub use client::{compute_clock_offset, RelayClient};
+pub use error::{RelayErrorCode, SyncError};
+pub use subscribe::{ResumingSubscription, Subscription};
+pub use types::{
+    AcceptedEvent, AccountResponse, AppendResponse, ClockOffset, FetchEventsParams,
+    FetchEventsResponse, GrantsResponse, PairingBoxResponse, RegisteredGrant, RegisteredRevocation,
+    RejectedEvent, StreamKeyRecord, StreamsResponse, SubscribeConfig, SubscribeMessage,
+    TimeResponse, WrappedKeyResponse,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mast_model::TimeMs;
+
+    #[test]
+    fn compute_clock_offset_accounts_for_half_rtt() {
+        // Local before = 10_000, RTT = 200ms -> midpoint = 10_100.
+        // Relay says 10_600 -> relay is 500ms ahead.
+        let est = compute_clock_offset(TimeMs(10_000), 200, TimeMs(10_600));
+        assert_eq!(est.local_midpoint, TimeMs(10_100));
+        assert_eq!(est.offset_ms, 500);
+        assert_eq!(est.rtt_ms, 200);
+        assert_eq!(est.relay_now, TimeMs(10_600));
+
+        // Relay behind local clock by 350ms.
+        let est = compute_clock_offset(TimeMs(10_000), 100, TimeMs(9_700));
+        assert_eq!(est.local_midpoint, TimeMs(10_050));
+        assert_eq!(est.offset_ms, -350);
+    }
+}
