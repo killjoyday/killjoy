@@ -25,8 +25,10 @@ object ProposalNotifier {
     @Synchronized
     fun check(context: Context) {
         val open = try {
-            if (Mast.device.status().account == null) return
-            Mast.device.proposals()
+            val status = Mast.device.status()
+            if (status.account == null) return
+            // A removed phone can't act on proposals any more: clear what it announced.
+            if (status.removed) emptyList() else Mast.device.proposals()
         } catch (error: Exception) {
             Log.w(MastApp.TAG, "reading proposals failed", error)
             return

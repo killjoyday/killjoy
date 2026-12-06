@@ -67,7 +67,10 @@ sealed interface Route {
 
 private val tabs = listOf(Route.Today to "Today", Route.Rules to "Rules", Route.Proposals to "Inbox", Route.Settings to "Settings")
 
-/** What every screen needs to know: whether this phone is off its account, and how many proposals wait. */
+/**
+ * What every screen needs to know: whether this phone is on an account and
+ * still a member of it, whether it was removed, and how many proposals wait.
+ */
 private data class Frame(val linked: Boolean, val removed: Boolean, val proposals: Int)
 
 /** Where the person is: a stack of screens, the last on top. */
@@ -143,8 +146,9 @@ private fun Screens(nav: Nav) {
     val frame = rememberPolled(5_000, revision) {
         runCatching {
             val status = Mast.device.status()
-            val linked = status.account != null
-            Frame(linked, status.removed, if (linked) Mast.device.proposals().size else 0)
+            // A removed phone can no longer act for the account, so it has no inbox.
+            val member = status.account != null && !status.removed
+            Frame(member, status.removed, if (member) Mast.device.proposals().size else 0)
         }.getOrNull()
     }
     Column(

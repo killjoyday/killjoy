@@ -128,10 +128,12 @@ fun JoinAccountScreen(nav: Nav) {
     var deviceName by rememberSaveable { mutableStateOf(Mast.defaultDeviceName(context)) }
     var relay by rememberSaveable { mutableStateOf(Mast.DEFAULT_RELAY) }
     var pairing by remember { mutableStateOf<PairingStateView>(PairingStateView.None) }
-    // A removed phone rejoins through the relay its account is on.
+    // A removed phone rejoins through the relay its account is on, under the name it had.
     LaunchedEffect(Unit) {
-        val known = withContext(Dispatchers.IO) { runCatching { Mast.device.status().account?.relay }.getOrNull() }
-        if (known != null && relay == Mast.DEFAULT_RELAY) relay = known
+        val status = withContext(Dispatchers.IO) { runCatching { Mast.device.status() }.getOrNull() }
+        val known = status?.account ?: return@LaunchedEffect
+        if (relay == Mast.DEFAULT_RELAY) relay = known.relay
+        if (deviceName == Mast.defaultDeviceName(context)) deviceName = status.deviceName
     }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
