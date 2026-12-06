@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 default = []
 # The axum server over a `Backend`, and `serve_unix`.
-server = ["dep:axum", "dep:tokio", "tokio/net", "tokio/fs", "tokio/rt"]
+server = ["dep:axum", "dep:tokio", "dep:getrandom", "tokio/net", "tokio/fs", "tokio/rt"]
 # The client over the Unix socket.
 client = [
     "dep:hyper",
@@ -38,11 +38,18 @@ hyper-util = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 serde_urlencoded = { workspace = true, optional = true }
 mast-catalog = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Turns the features on for this crate's own tests.
 mast-api = { path = ".", features = ["server", "client", "testing"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "fs", "io-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "fs", "io-util", "signal"] }
+
+[[example]]
+# Serves the dashboard over the loopback server with a fortnight of demo data:
+# `cargo run -p mast-api --example dashboard-demo --features server,testing`.
+name = "dashboard-demo"
+required-features = ["server", "testing"]
 
 [lints]
 workspace = true

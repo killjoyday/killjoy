@@ -1,0 +1,224 @@
+// Calls to the local API over the loopback server, with the bearer token.
+//
+// The token arrives once as `?token=` on the page's URL (from `mast open`).
+// It is kept in session storage, so it lasts for this tab only, and removed
+// from the address bar so it doesn't linger in history or get copied along.
+
+import type {
+  AcceptPairing,
+  AccountCreated,
+  CreateAccount,
+  Decision,
+  Devices,
+  ErrorBody,
+  ErrorCode,
+  Events,
+  Mapping,
+  NewRule,
+  PairingAccepted,
+  PairingStarted,
+  PairingState,
+  Recorded,
+  RetireStarted,
+  RuleAdded,
+  Rules,
+  StartPairing,
+  Status,
+  StreamClass,
+  Template,
+  TimeMs,
+  UsageDetail,
+  UsageSummary,
+  GroupBy,
+  ClientId,
+  StoredEvent,
+  Interval,
+} from './types';
+
+const TOKEN_KEY = 'mast.token';
+
+/** Takes the token from the URL, if there, and returns the one to use. */
+export function takeToken(location: Location = window.location, history: History = window.history): string | null {
+  const params = new URLSearchParams(location.search);
+  const fromUrl = params.get('token');
+  if (fromUrl) {
+    try {
+      sessionStorage.setItem(TOKEN_KEY, fromUrl);
+    } catch {
+      // Storage can be unavailable; the token still works for this page.
+    }
+    params.delete('token');
+    const query = params.toString();
+    history.replaceState(history.state, '', `${location.pathname}${query ? `?${query}` : ''}${location.hash}`);
+    return fromUrl;
+  }
+  try {
+    return sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function forgetToken(): void {
+  try {
+    sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Nothing stored.
+  }
+}
+
+/** Why a call failed. `offline` means the service didn't answer at all. */
+export type FailureKind = ErrorCode | 'unauthorized' | 'offline';
+
+export class ApiError extends Error {
+  constructor(
+    readonly kind: FailureKind,
+    message: string,
+    readonly status = 0,
+  ) {
+    super(message);
+  }
+}
+
+type Listener = (state: 'ok' | 'offline' | 'unauthorized') => void;
+
+export class Api {
+  private listeners = new Set<Listener>();
+
+  constructor(
+    private token: string | null,
+    private base = '',
+  ) {}
+
+  hasToken(): boolean {
+    return !!this.token;
+  }
+
+  authHeader(): Record<string, string> {
+    return this.token ? { Authorization: `Bearer ${this.token}` } : {};
+  }
+
+  /** Hears whether calls are reaching the service. */
+  onReachability(listener: Listener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  report(state: 'ok' | 'offline' | 'unauthorized'): void {
+    for (const l of this.listeners) l(state);
+  }
+
+  async request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.base}/v1${path}`, {
+        method,
+        headers: {
+          ...this.authHeader(),
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : method === 'POST' ? '{}' : undefined,
+        cache: 'no-store',
+        credentials: 'omit',
+      });
+    } catch {
+      this.report('offline');
+      throw new ApiError('offline', 'The Mast service isn’t answering.');
+    }
+    if (response.status === 401) {
+      this.report('unauthorized');
+      throw new ApiError('unauthorized', 'This page’s token was refused.', 401);
+    }
+    const text = await response.text();
+    if (!response.ok) {
+      // A proxy or a stopped service can answer without the API's body.
+      if (response.status === 502 || response.status === 504) {
+        this.report('offline');
+        throw new ApiError('offline', 'The Mast service isn’t answering.', response.status);
+      }
+      this.report('ok');
+      let parsed: ErrorBody | null = null;
+      try {
+        parsed = JSON.parse(text) as ErrorBody;
+      } catch {
+        // Not JSON.
+      }
+      throw new ApiError(parsed?.error.code ?? 'internal', parsed?.error.message ?? `HTTP ${response.status}`, response.status);
+    }
+    this.report('ok');
+    return (text ? JSON.parse(text) : {}) as T;
+  }
+
+  get<T>(path: string, query?: Record<string, string | number | undefined | null>): Promise<T> {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
+    const q = params.toString();
+    return this.request<T>('GET', q ? `${path}?${q}` : path);
+  }
+
+  post<T>(path: string, body?: unknown): Promise<T> {
+    return this.request<T>('POST', path, body);
+  }
+
+  // Endpoints, as docs/local-api.md lists them.
+
+  status = () => this.get<Status>('/status');
+  createAccount = (body: CreateAccount) => this.post<AccountCreated>('/account', body);
+  startPairing = (body: StartPairing) => this.post<PairingStarted>('/pairing/start', body);
+  pairing = () => this.get<PairingState>('/pairing');
+  acceptPairing = (body: AcceptPairing) => this.post<PairingAccepted>('/pairing/accept', body);
+  devices = () => this.get<Devices>('/devices');
+  /** `POST /devices/{id}/revoke`, being added to the service separately. */
+  revokeDevice = (id: ClientId) => this.post<Recorded>(`/devices/${encodeURIComponent(id)}/revoke`);
+  usageSummary = (from: TimeMs, to: TimeMs, group_by: GroupBy = 'category') =>
+    this.get<UsageSummary>('/usage/summary', { from, to, group_by });
+  usageDetail = (q: { from: TimeMs; to: TimeMs; device?: string; app?: string; service?: string; category?: string; limit?: number }) =>
+    this.get<UsageDetail>('/usage/detail', q);
+  events = (q: { type?: string; stream_class?: StreamClass; sender?: string; from?: TimeMs; to?: TimeMs; limit?: number; order?: 'asc' | 'desc' }) =>
+    this.get<Events>('/events', q);
+  rules = () => this.get<Rules>('/rules');
+  addRule = (rule: NewRule) => this.post<RuleAdded>('/rules', rule);
+  addFromTemplate = (template: Template) => this.post<RuleAdded>('/rules/from-template', template);
+  retireRule = (id: string) => this.post<RetireStarted>(`/rules/${encodeURIComponent(id)}/retire`);
+  cancelRetirement = (event: string) => this.post<Recorded>(`/retirements/${encodeURIComponent(event)}/cancel`);
+  changeMapping = (mapping: Mapping) => this.post<Recorded>('/mappings', mapping);
+  decide = (q: { app?: string; domain?: string }) => this.get<Decision>('/decide', q);
+
+  /**
+   * Every usage interval in `[from, to)`, however many. The API returns at
+   * most `limit` of the latest, so this walks back from `to`.
+   */
+  async allIntervals(q: { from: TimeMs; to: TimeMs; device?: string; app?: string; service?: string; category?: string }): Promise<Interval[]> {
+    const limit = 1000;
+    const out: Interval[] = [];
+    const seen = new Set<string>();
+    let to = q.to;
+    for (let page = 0; page < 50; page += 1) {
+      const { intervals } = await this.usageDetail({ ...q, to, limit });
+      const fresh = intervals.filter((i) => !seen.has(i.event));
+      for (const i of fresh) seen.add(i.event);
+      out.unshift(...fresh);
+      if (intervals.length < limit || fresh.length === 0) break;
+      // Intervals starting at the same instant as the oldest are fetched again and skipped.
+      to = intervals[0]!.start + 1;
+    }
+    return out;
+  }
+
+  /** Every event matching `q` with body time in `[from, to)`, oldest first. */
+  async allEvents(q: { type?: string; stream_class?: StreamClass; sender?: string; from: TimeMs; to: TimeMs }): Promise<StoredEvent[]> {
+    const limit = 1000;
+    const out: StoredEvent[] = [];
+    const seen = new Set<string>();
+    let from = q.from;
+    for (let page = 0; page < 50; page += 1) {
+      const { events } = await this.events({ ...q, from, limit, order: 'asc' });
+      const fresh = events.filter((e) => !seen.has(e.id));
+      for (const e of fresh) seen.add(e.id);
+      out.push(...fresh);
+      if (events.length < limit || fresh.length === 0) break;
+      from = events[events.length - 1]!.time;
+    }
+    return out;
+  }
+}

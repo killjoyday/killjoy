@@ -6,6 +6,7 @@ mod commands;
 mod format;
 mod mcp;
 mod native_host;
+mod open;
 mod parse;
 mod service;
 
@@ -128,6 +129,11 @@ pub enum Command {
     Service {
         #[command(subcommand)]
         command: ServiceCommand,
+    /// Open the dashboard in the browser, signed in with the loopback token.
+    Open {
+        /// Only print the URL.
+        #[arg(long)]
+        print: bool,
     },
     /// Run the MCP server on stdin and stdout.
     Mcp {

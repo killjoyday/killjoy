@@ -1,0 +1,203 @@
+import { expect, test } from '@playwright/test';
+import { open, settled } from './screens';
+
+// The main path of each screen, against the demo server. Tests share one
+// server, so each one adds things under names no other test uses.
+
+test('without a token the page says how to open it', async ({ page }) => {
+  await page.goto('/#/today');
+  await expect(page.getByRole('heading', { name: 'Open the dashboard from your terminal' })).toBeVisible();
+  await expect(page.getByText('mast open')).toBeVisible();
+});
+
+test('the token is taken from the address and removed from it', async ({ page }) => {
+  await open(page, 'today');
+  expect(page.url()).not.toContain('token=');
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
+});
+
+test('today shows time, what is in force and what comes next', async ({ page }) => {
+  await open(page, 'today');
+  await expect(page.getByText('Screen time across devices')).toBeVisible();
+  const now = page.getByRole('region', { name: 'Right now' });
+  await expect(now.getByRole('link', { name: 'Focus session' }).first()).toBeVisible();
+  await expect(now.getByText('Coming up')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'The day' })).toBeVisible();
+
+  // Grouping by service, then one device.
+  await page.getByRole('radio', { name: 'Service' }).check();
+  await expect(page.getByText('YouTube').first()).toBeVisible();
+  await page.getByRole('radio', { name: 'Pixel 8' }).check();
+  await expect(page.getByText(/Screen time on Pixel 8/)).toBeVisible();
+});
+
+test('history goes from a range down to single intervals', async ({ page }) => {
+  await open(page, 'history');
+  await page.getByRole('radio', { name: '14 days' }).check();
+  await expect(page.getByRole('heading', { name: 'Each day' })).toBeVisible();
+  await page.getByRole('radio', { name: 'Service' }).check();
+  await settled(page);
+  await page.getByRole('button', { name: 'YouTube' }).first().click();
+  await expect(page.getByRole('columnheader', { name: 'Length' }).first()).toBeVisible();
+  await expect(page.getByRole('cell', { name: /youtube/i }).first()).toBeVisible();
+});
+
+test('rules read in plain words, and retiring says how long it takes', async ({ page }) => {
+  await open(page, 'rules');
+  await expect(page.getByText('Block video after more than 45 minutes of use today across your devices.')).toBeVisible();
+  const bedtime = page.locator('.rule', { hasText: 'Bedtime' });
+  await bedtime.getByRole('button', { name: /Retire/ }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('1 day');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+
+  // A pending retirement can be cancelled.
+  const loop = page.locator('.rule', { hasText: 'Break the Reels loop' });
+  await expect(loop).toContainText('retiring in');
+  await loop.getByRole('button', { name: 'Cancel retirement' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel the retirement' }).click();
+  await expect(loop).not.toContainText('retiring in');
+});
+
+test('a nested rule built in the builder is added and listed', async ({ page }) => {
+  await open(page, 'rules/new/build');
+  await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Evening video, unless at the gym');
+
+  const target = page.locator('#step-target');
+  await target.getByRole('combobox', { name: 'Category', exact: true }).selectOption('video');
+  await target.getByRole('button', { name: 'Add', exact: true }).click();
+  await target.getByRole('combobox', { name: 'Kind', exact: true }).selectOption('domain');
+  await target.getByRole('combobox', { name: 'Domain', exact: true }).fill('nebula.tv');
+  await target.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(target.getByText('nebula.tv')).toBeVisible();
+
+  // all of: a schedule, and any of (an amount, a context)
+  const when = page.locator('#step-when');
+  await when.getByLabel('Add a condition: kind').selectOption('schedule');
+  await when.getByRole('button', { name: 'Add a condition' }).click();
+  await when.getByLabel('Add another condition: kind').selectOption('any');
+  await when.getByRole('button', { name: 'Add another condition' }).click();
+  const any = when.getByRole('group', { name: 'Any of these' });
+  await any.getByLabel('Add to this group: kind').selectOption('aggregate');
+  await any.getByRole('button', { name: 'Add to this group' }).click();
+  await any.getByLabel('Add to this group: kind').selectOption('context');
+  await any.getByRole('button', { name: 'Add to this group' }).click();
+  await any.getByRole('textbox', { name: 'Is' }).fill('home');
+
+  // Grayscale first, then block.
+  const actions = page.locator('#step-actions');
+  await actions.getByLabel('Action to add').selectOption('grayscale');
+  await actions.getByRole('button', { name: 'Add action' }).click();
+  await actions.getByRole('button', { name: 'Move Greyscale up' }).click();
+
+  const reading = page.getByRole('complementary', { name: 'Reading of the rule' });
+  await expect(reading).toContainText('nebula.tv');
+  await expect(reading).toContainText('either');
+
+  await reading.getByRole('button', { name: 'Review and add' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add this block?' });
+  await expect(dialog).toContainText('keeps applying for 1 day');
+  await dialog.getByRole('button', { name: 'Add the block' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Evening video, unless at the gym', level: 1 })).toBeVisible();
+  await page.getByRole('link', { name: 'Rules', exact: true }).first().click();
+  await expect(page.locator('.rule', { hasText: 'Evening video, unless at the gym' })).toContainText('nebula.tv');
+});
+
+test('the builder shows problems where they are, before saving', async ({ page }) => {
+  await open(page, 'rules/new/build');
+  await page.getByRole('button', { name: 'Review and add' }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page.locator('#step-target')).toHaveClass(/has-error/);
+});
+
+test('a template adds a daily limit', async ({ page }) => {
+  await open(page, 'rules/new');
+  await page.getByRole('link', { name: /Daily limit/ }).click();
+  await page.getByRole('combobox', { name: 'Category', exact: true }).selectOption('shopping');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await page.getByLabel('Daily limit, number of hours').fill('2');
+  const reading = page.getByRole('complementary', { name: 'Reading of the rule' });
+  await expect(reading).toContainText('Block shopping after more than 2 hours of use today');
+  await reading.getByRole('button', { name: 'Review and add' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Add the block' }).click();
+  await expect(page.getByText(/Block shopping after more than 2 hours/).first()).toBeVisible();
+});
+
+test('activity lists events, filters them and shows new ones live', async ({ page, request }) => {
+  await open(page, 'activity');
+  await expect(page.locator('.log').getByText('Heartbeats').first()).toBeVisible();
+  await page.getByLabel('Stream').selectOption('rules');
+  await expect(page.getByText('Added a block: Video budget')).toBeVisible();
+  await expect(page.locator('.log').getByText('Heartbeats')).toHaveCount(0);
+
+  // A mapping recorded through the API appears without reloading.
+  const token = 'demo-token-not-secret-demo-token-not-secret-0000';
+  await request.post('/v1/mappings', {
+    headers: { authorization: `Bearer ${token}` },
+    data: { op: 'add', member: { domain: 'live.example' }, label: { category: 'news' } },
+  });
+  await expect(page.getByText('Added live.example to News')).toBeVisible();
+});
+
+test('categories show members, take additions and resolve lookups', async ({ page }) => {
+  await open(page, 'categories');
+  await expect(page.getByRole('heading', { name: 'Video', level: 2 })).toBeVisible();
+  await expect(page.getByText(/Used by .*Video budget/)).toBeVisible();
+  await expect(page.getByText('nebula.tv')).toBeVisible();
+
+  await page.getByRole('combobox', { name: 'Domain', exact: true }).fill('https://www.curiositystream.com/watch');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('curiositystream.com now counts as Video');
+  // `www.` is dropped: a website includes its subdomains.
+  await expect(page.locator('.members').getByText('curiositystream.com', { exact: true })).toBeVisible();
+
+  await page.getByRole('searchbox', { name: 'Website' }).fill('youtube.com');
+  await page.getByRole('button', { name: 'Look up' }).click();
+  // The demo backend doesn't resolve services from the catalogue, so this
+  // only checks that the service's answer is reported.
+  await expect(page.getByRole('status').filter({ hasText: 'youtube.com' })).toContainText(/youtube\.com (is|isn’t)/);
+
+  // Removing from a category a block uses says the delay first.
+  await page.getByRole('button', { name: 'Remove nebula.tv from Video' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Video budget: keeps covering it for 1 day');
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+});
+
+test('devices list the account and can remove an app', async ({ page }) => {
+  await open(page, 'devices');
+  await expect(page.getByText('Synced through')).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Pixel 8', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Remove Focus timer' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('can no longer send to your account');
+  // The demo backend has no revocation yet (another branch adds it), so
+  // this checks the request the dashboard makes and that the dialog closes.
+  const revoked = page.waitForRequest((r) => r.method() === 'POST' && /\/v1\/devices\/c_focustimer\w+\/revoke$/.test(r.url()));
+  await dialog.getByRole('button', { name: 'Remove it' }).click();
+  await revoked;
+  await expect(dialog).toBeHidden();
+});
+
+test('every screen is reachable from the keyboard', async ({ page }) => {
+  await open(page, 'today');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
+  for (const name of ['Today', 'History', 'Rules', 'Activity', 'Categories', 'Devices']) {
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('navigation', { name: 'Screens' }).getByRole('link', { name })).toBeFocused();
+  }
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Devices', level: 1 })).toBeVisible();
+});
+
+test('when the service is down the page says so, then recovers', async ({ page }) => {
+  let down = true;
+  await page.route('**/v1/**', (route) => (down ? route.abort('connectionrefused') : route.continue()));
+  await page.goto(`/?token=demo-token-not-secret-demo-token-not-secret-0000#/today`);
+  await expect(page.getByRole('heading', { name: 'The Mast service isn’t running' })).toBeVisible();
+  down = false;
+  await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible({ timeout: 15_000 });
+});

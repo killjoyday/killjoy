@@ -1,0 +1,99 @@
+// The six templates, and a preview of the rule each builds so a form can
+// read it back before saving. The service builds the real rule with
+// mast_engine::templates; `templates.test.ts` checks this preview against
+// rules Rust built from the same params (in fixtures.gen.ts).
+
+import type { Action, Condition, Matcher, Rule, Template, TemplateName, Terms, TimeMs } from '../api/types';
+
+export const TEMPLATES: { name: TemplateName; title: string; blurb: string }[] = [
+  { name: 'daily_limit', title: 'Daily limit', blurb: 'No more than so much of something a day, across your devices.' },
+  { name: 'bedtime', title: 'Bedtime', blurb: 'Lock everything but a few essentials overnight.' },
+  { name: 'focus_session', title: 'Focus session', blurb: 'Block distractions from now for a while. It can’t be undone early.' },
+  { name: 'break_the_loop', title: 'Break the loop', blurb: 'Step in after too many opens in a short time.' },
+  { name: 'earn_it', title: 'Earn it', blurb: 'A daily limit that lifts for a while once you’ve earned it.' },
+  { name: 'lock_now', title: 'Lock now', blurb: 'Lock the device apart from essentials, starting now.' },
+];
+
+export const TEMPLATE_RULE_NAMES: Record<TemplateName, string> = {
+  daily_limit: 'Daily limit',
+  bedtime: 'Bedtime',
+  focus_session: 'Focus session',
+  break_the_loop: 'Break the loop',
+  earn_it: 'Earn it',
+  lock_now: 'Lock now',
+};
+
+const MODEL_VERSION = 1;
+
+function lockOut(allow: Matcher[]): Action[] {
+  return [{ do: 'lock_out', allow, screen_off: false }, { do: 'block', close: true }];
+}
+
+function secondsTodayOver(limit: number): Condition {
+  return { aggregate: { source: 'target_seconds', window: 'day', scope: 'shared', cmp: 'over', value: limit } };
+}
+
+/** What `POST /rules/from-template` would record for `template`, given `now`. */
+export function previewRule(template: Template, id: string, person: string, now: TimeMs): Rule {
+  const p = template.params as Terms;
+  const base = (name: string, target: Rule['target'], when: Condition, action: Action[]): Rule => ({
+    id,
+    kind: 'block',
+    owner: person,
+    subject: person,
+    name,
+    target,
+    when,
+    action,
+    time: { zone: p.time?.zone ?? 'device', day_resets: p.time?.day_resets ?? 240 },
+    on_silence: { policy: 'ignore', after_ms: 900_000 },
+    min_version: MODEL_VERSION,
+    retire: { delay_ms: p.retire?.delay_ms ?? 0, ...(p.retire?.not_before !== undefined ? { not_before: p.retire.not_before } : {}), ...(p.retire?.approver ? { approver: p.retire.approver } : {}) },
+  });
+  const notBefore = (rule: Rule, end: TimeMs): Rule => ({
+    ...rule,
+    retire: { ...rule.retire, not_before: Math.max(rule.retire?.not_before ?? end, end) },
+  });
+  const name = TEMPLATE_RULE_NAMES[template.template];
+  switch (template.template) {
+    case 'daily_limit': {
+      const t = template.params;
+      return base(name, t.target, secondsTodayOver(t.limit_seconds), t.action ?? [{ do: 'block', close: false }]);
+    }
+    case 'bedtime': {
+      const t = template.params;
+      const schedule = t.days?.length ? { days: t.days, start: t.start, end: t.end } : { start: t.start, end: t.end };
+      return base(name, { all_except: [] }, { schedule }, lockOut(t.allow ?? []));
+    }
+    case 'focus_session': {
+      const t = template.params;
+      const from = t.from ?? now;
+      const to = from + t.duration_ms;
+      return notBefore(base(name, t.target, { between: { from, to } }, [{ do: 'block', close: true }]), to);
+    }
+    case 'break_the_loop': {
+      const t = template.params;
+      return base(
+        name,
+        t.target,
+        { aggregate: { source: 'target_opens', window: { rolling_ms: t.within_ms }, scope: 'local', cmp: 'at_least', value: t.opens } },
+        t.action ?? [{ do: 'block', close: false }],
+      );
+    }
+    case 'earn_it': {
+      const t = template.params;
+      return {
+        ...base(name, t.target, secondsTodayOver(t.limit_seconds), [{ do: 'block', close: false }]),
+        unless: {
+          when: { aggregate: { source: t.earned, window: 'day', scope: 'shared', cmp: 'at_least', value: t.at_least } },
+          grants_ms: t.grants_ms,
+        },
+      };
+    }
+    case 'lock_now': {
+      const t = template.params;
+      const to = now + t.duration_ms;
+      return notBefore(base(name, { all_except: [] }, { between: { from: now, to } }, lockOut(t.allow ?? [])), to);
+    }
+  }
+}

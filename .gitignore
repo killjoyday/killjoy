@@ -15,3 +15,5 @@ local.properties
 android/app/src/main/jniLibs/
 extension/src/generated/
 .e2e/
+web/test-results/
+web/playwright-report/

@@ -1,0 +1,430 @@
+import type { ComponentChildren } from 'preact';
+import { useState } from 'preact/hooks';
+import { ApiError } from '../api/client';
+import type { Action, Matcher, RetireTerms, Source, Target, Template, TemplateName } from '../api/types';
+import { item, type Item } from '../lib/builder';
+import { retireText, ruleParagraph, ruleSentence } from '../lib/describe';
+import { durationWords } from '../lib/format';
+import { go, href, route } from '../lib/route';
+import { TEMPLATES, previewRule } from '../lib/templates';
+import { isoDateTime, parseIsoDateTime } from '../lib/time';
+import { api, connection, ctx, devices, refreshRules, status, zone } from '../state/store';
+import { Confirm, Days, DurationInput, Field, Segmented, TimeOfDay } from '../ui/common';
+import { MatcherAdder, MatcherChips } from '../ui/matchers';
+import { ActionList, Builder } from './Builder';
+
+export function NewRule({ template }: { template: string | null }) {
+  if (template === 'build') {
+    const from = route.value.query.get('from');
+    return (
+      <div class="page">
+        <p class="small" style={{ marginBottom: '8px' }}>
+          <a href={href('rules')}>Rules</a> / <a href={href('rules/new')}>New rule</a>
+        </p>
+        <header class="page-head">
+          <div>
+            <h1>{from ? 'Change a rule' : 'Build a rule'}</h1>
+            <p>{from ? 'Rules never change once added. This makes a new rule from the old one; you choose whether to retire the old one.' : 'The whole rule model: targets, nested conditions, exits, actions in fallback order, and retirement terms.'}</p>
+          </div>
+        </header>
+        <Builder key={from ?? 'new'} fromId={from} />
+      </div>
+    );
+  }
+  const known = TEMPLATES.find((t) => t.name === template);
+  if (known) {
+    return (
+      <div class="page">
+        <p class="small" style={{ marginBottom: '8px' }}>
+          <a href={href('rules')}>Rules</a> / <a href={href('rules/new')}>New rule</a>
+        </p>
+        <header class="page-head">
+          <div>
+            <h1>{known.title}</h1>
+            <p>{known.blurb}</p>
+          </div>
+        </header>
+        <TemplateForm name={known.name} key={known.name} />
+      </div>
+    );
+  }
+  return (
+    <div class="page">
+      <p class="small" style={{ marginBottom: '8px' }}>
+        <a href={href('rules')}>Rules</a>
+      </p>
+      <header class="page-head">
+        <div>
+          <h1>New rule</h1>
+          <p>Start from a template, or build any rule the model allows.</p>
+        </div>
+      </header>
+      <div class="templates">
+        {TEMPLATES.map((t) => (
+          <a key={t.name} href={href(`rules/new/${t.name}`)}>
+            <strong>{t.title}</strong>
+            <span>{t.blurb}</span>
+          </a>
+        ))}
+        <a href={href('rules/new/build')}>
+          <strong>Build your own</strong>
+          <span>Blocks and allows with any target, conditions, exits and terms.</span>
+        </a>
+      </div>
+    </div>
+  );
+}
+
+// --------------------------------------------------------------- pieces
+
+function TargetPicker({ mode, setMode, matchers, setMatchers, allowEverything = true }: {
+  mode: 'any' | 'all_except';
+  setMode: (m: 'any' | 'all_except') => void;
+  matchers: Item<Matcher>[];
+  setMatchers: (m: Item<Matcher>[]) => void;
+  allowEverything?: boolean;
+}) {
+  return (
+    <div class="stack">
+      {allowEverything && (
+        <Segmented
+          label="Target"
+          value={mode}
+          options={[
+            ['any', 'These'],
+            ['all_except', 'Everything except these'],
+          ]}
+          onChange={setMode}
+        />
+      )}
+      <MatcherChips items={matchers} empty={mode === 'any' ? 'Nothing chosen yet.' : 'No exceptions: everything.'} onRemove={(id) => setMatchers(matchers.filter((m) => m.id !== id))} />
+      <MatcherAdder onAdd={(m) => setMatchers([...matchers, item(m)])} />
+    </div>
+  );
+}
+
+function targetOf(mode: 'any' | 'all_except', matchers: Item<Matcher>[]): Target {
+  return mode === 'any' ? { any: matchers.map((m) => m.value) } : { all_except: matchers.map((m) => m.value) };
+}
+
+interface TermsState {
+  delayMs: number;
+  zone: string;
+  dayResets: number;
+}
+
+function TermsFields({ terms, setTerms, fixedEnd, usesDay }: { terms: TermsState; setTerms: (t: TermsState) => void; fixedEnd?: string; usesDay: boolean }) {
+  return (
+    <section class="step" id="step-retire">
+      <h2>How it can be removed</h2>
+      <p class="help">
+        {fixedEnd
+          ? `It can’t be retired before it ends (${fixedEnd}). You can also add a delay counted from when you ask.`
+          : 'Once added, a block comes off only this long after you ask to retire it. Choose a wait that outlasts a passing urge.'}
+      </p>
+      <div class="fields">
+        <Field label="Delay after asking to retire it">
+          <DurationInput label="Retirement delay" value={terms.delayMs} onChange={(delayMs) => setTerms({ ...terms, delayMs })} />
+        </Field>
+      </div>
+      {usesDay && (
+        <details style={{ marginTop: '14px' }}>
+          <summary>Time zone and when the day starts</summary>
+          <div class="fields">
+            <Field label="Time zone">
+              <select value={terms.zone} onChange={(e) => setTerms({ ...terms, zone: e.currentTarget.value })}>
+                <option value="device">Each device’s own zone</option>
+                {status.value?.zone && <option value={status.value.zone}>{status.value.zone.replace(/_/g, ' ')} (fixed)</option>}
+              </select>
+            </Field>
+            <Field label="Day starts at">
+              <TimeOfDay label="Day starts at" value={terms.dayResets} onChange={(dayResets) => setTerms({ ...terms, dayResets })} />
+            </Field>
+          </div>
+        </details>
+      )}
+    </section>
+  );
+}
+
+function Step({ title, help, children }: { title: string; help?: string; children: ComponentChildren }) {
+  return (
+    <section class="step">
+      <h2>{title}</h2>
+      {help && <p class="help">{help}</p>}
+      {children}
+    </section>
+  );
+}
+
+const ESSENTIALS: Matcher[] = [{ service: 'phone' }, { service: 'maps' }, { service: 'clock' }];
+
+// ---------------------------------------------------------------- forms
+
+export function TemplateForm({ name }: { name: TemplateName }) {
+  const c = ctx.value;
+  const [mode, setMode] = useState<'any' | 'all_except'>('any');
+  const [matchers, setMatchers] = useState<Item<Matcher>[]>(name === 'focus_session' ? [item({ category: 'social' }), item({ category: 'video' })] : []);
+  const [allow, setAllow] = useState<Item<Matcher>[]>(ESSENTIALS.map(item));
+  const [limitMs, setLimitMs] = useState(name === 'earn_it' ? 30 * 60_000 : 60 * 60_000);
+  const [actions, setActions] = useState<Item<Action>[]>([item<Action>({ do: 'block' })]);
+  const [start, setStart] = useState(23 * 60);
+  const [end, setEnd] = useState(6 * 60 + 30);
+  const [days, setDays] = useState<number[]>([]);
+  const [durationMs, setDurationMs] = useState(name === 'lock_now' ? 2 * 3600_000 : 50 * 60_000);
+  const [startsNow, setStartsNow] = useState(true);
+  const [from, setFrom] = useState(() => Date.now() + 3600_000);
+  const [opens, setOpens] = useState(4);
+  const [withinMs, setWithinMs] = useState(10 * 60_000);
+  const [earnType, setEarnType] = useState('app.focus/session');
+  const [earnField, setEarnField] = useState('minutes');
+  const [earnFrom, setEarnFrom] = useState('');
+  const [atLeast, setAtLeast] = useState(50);
+  const [grantsMs, setGrantsMs] = useState(30 * 60_000);
+  const [terms, setTerms] = useState<TermsState>({ delayMs: name === 'focus_session' || name === 'lock_now' ? 0 : 24 * 3600_000, zone: 'device', dayResets: 240 });
+  const [review, setReview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [tried, setTried] = useState(false);
+
+  const target = targetOf(mode, matchers);
+  const retire: RetireTerms = { delay_ms: terms.delayMs };
+  const time = { zone: terms.zone, day_resets: terms.dayResets };
+  const earned: Source = { events: { type: earnType.trim(), ...(earnField.trim() ? { field: earnField.trim() } : {}), ...(earnFrom ? { from: earnFrom } : {}) } };
+
+  const template: Template = (() => {
+    switch (name) {
+      case 'daily_limit':
+        return { template: name, params: { target, limit_seconds: Math.round(limitMs / 1000), action: actions.map((a) => a.value), time, retire } };
+      case 'bedtime':
+        return { template: name, params: { start, end, days, allow: allow.map((a) => a.value), time, retire } };
+      case 'focus_session':
+        return { template: name, params: { target, duration_ms: durationMs, ...(startsNow ? {} : { from }), time, retire } };
+      case 'break_the_loop':
+        return { template: name, params: { target, opens, within_ms: withinMs, action: actions.map((a) => a.value), time, retire } };
+      case 'earn_it':
+        return { template: name, params: { target, limit_seconds: Math.round(limitMs / 1000), earned, at_least: atLeast, grants_ms: grantsMs, time, retire } };
+      case 'lock_now':
+        return { template: name, params: { duration_ms: durationMs, allow: allow.map((a) => a.value), time, retire } };
+    }
+  })();
+
+  const preview = previewRule(template, 'r_preview', c.person ?? 'p_you', Date.now());
+  const problems: string[] = [];
+  const needsTarget = name !== 'bedtime' && name !== 'lock_now';
+  if (needsTarget && mode === 'any' && matchers.length === 0) problems.push('Choose what this rule covers.');
+  if ((name === 'focus_session' || name === 'lock_now') && durationMs <= 0) problems.push('The duration must be more than zero.');
+  if (name === 'break_the_loop' && (opens < 1 || withinMs <= 0)) problems.push('Give a number of opens and a window longer than zero.');
+  if ((name === 'daily_limit' || name === 'break_the_loop') && actions.length === 0) problems.push('Add at least one action.');
+  if (name === 'earn_it' && !earnType.trim()) problems.push('Name the event that earns the exit.');
+  const offline = connection.value === 'offline';
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const added = await api.addFromTemplate(template);
+      await refreshRules();
+      setReview(false);
+      go(`rules/${added.rule.id}`);
+    } catch (e) {
+      setError(e instanceof ApiError ? `The service refused this rule: ${e.message}` : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const fixedEnd = name === 'focus_session' || name === 'lock_now';
+  const clients = (devices.value ?? []).filter((d) => !d.this_device);
+
+  return (
+    <div class="builder">
+      <div>
+        {needsTarget && (
+          <Step title={name === 'focus_session' ? 'What to block' : 'What it covers'}>
+            <TargetPicker mode={mode} setMode={setMode} matchers={matchers} setMatchers={setMatchers} />
+          </Step>
+        )}
+
+        {(name === 'daily_limit' || name === 'earn_it') && (
+          <Step title="The limit" help="Counted across all your devices, each day.">
+            <Field label="Up to">
+              <DurationInput label="Daily limit" value={limitMs} units={['minutes', 'hours']} onChange={setLimitMs} />
+            </Field>
+          </Step>
+        )}
+
+        {name === 'bedtime' && (
+          <Step title="When" help="An end earlier than the start runs past midnight.">
+            <div class="fields">
+              <Field label="From">
+                <TimeOfDay label="From" value={start} onChange={setStart} />
+              </Field>
+              <Field label="Until">
+                <TimeOfDay label="Until" value={end} onChange={setEnd} />
+              </Field>
+              <Days label="Nights starting on" value={days} onChange={setDays} />
+            </div>
+          </Step>
+        )}
+
+        {(name === 'focus_session' || name === 'lock_now') && (
+          <Step title="How long">
+            <div class="fields">
+              <Field label="For">
+                <DurationInput label="Duration" value={durationMs} onChange={setDurationMs} />
+              </Field>
+              {name === 'focus_session' && (
+                <fieldset>
+                  <legend class="field-label">Starting</legend>
+                  <div class="row">
+                    <label class="check">
+                      <input type="radio" name="starts" checked={startsNow} onChange={() => setStartsNow(true)} />
+                      Now
+                    </label>
+                    <label class="check">
+                      <input type="radio" name="starts" checked={!startsNow} onChange={() => setStartsNow(false)} />
+                      At
+                    </label>
+                    {!startsNow && (
+                      <input
+                        type="datetime-local"
+                        aria-label="Starting at"
+                        value={isoDateTime(from, zone.value)}
+                        onChange={(e) => setFrom(parseIsoDateTime(e.currentTarget.value, zone.value) ?? from)}
+                      />
+                    )}
+                  </div>
+                </fieldset>
+              )}
+            </div>
+          </Step>
+        )}
+
+        {(name === 'bedtime' || name === 'lock_now') && (
+          <Step title="Still usable" help="Everything else is locked. Keep what you’d need in an emergency.">
+            <div class="stack">
+              <MatcherChips items={allow} empty="Nothing: the whole device locks." onRemove={(id) => setAllow(allow.filter((a) => a.id !== id))} />
+              <MatcherAdder kinds={['service', 'app', 'category', 'domain']} label="Keep usable" onAdd={(m) => setAllow([...allow, item(m)])} />
+            </div>
+          </Step>
+        )}
+
+        {name === 'break_the_loop' && (
+          <Step title="The loop" help="Counted on each device on its own.">
+            <div class="fields">
+              <Field label="Opened at least">
+                <span class="row" style={{ flexWrap: 'nowrap' }}>
+                  <input type="number" min={1} value={opens} onInput={(e) => setOpens(Math.round(Number(e.currentTarget.value)))} />
+                  <span class="muted">times</span>
+                </span>
+              </Field>
+              <Field label="Within">
+                <DurationInput label="Within" value={withinMs} units={['minutes', 'hours']} onChange={setWithinMs} />
+              </Field>
+            </div>
+          </Step>
+        )}
+
+        {name === 'earn_it' && (
+          <Step title="How it’s earned" help="Each day, once enough has been earned, the limit lifts for a while. It lifts once; earning more later doesn’t lift it again until the condition has been false.">
+            <div class="fields">
+              <Field label="Event type">
+                <input type="text" value={earnType} spellcheck={false} onInput={(e) => setEarnType(e.currentTarget.value)} />
+              </Field>
+              <Field label="Adding up the field" help="Empty counts events.">
+                <input type="text" value={earnField} spellcheck={false} onInput={(e) => setEarnField(e.currentTarget.value)} />
+              </Field>
+              <Field label="From">
+                <select value={earnFrom} onChange={(e) => setEarnFrom(e.currentTarget.value)}>
+                  <option value="">any app or device</option>
+                  {clients.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="At least">
+                <input type="number" min={0} step="any" value={atLeast} onInput={(e) => setAtLeast(Number(e.currentTarget.value))} />
+              </Field>
+              <Field label="Then lift it for">
+                <DurationInput label="Lift for" value={grantsMs} onChange={setGrantsMs} />
+              </Field>
+            </div>
+          </Step>
+        )}
+
+        {(name === 'daily_limit' || name === 'break_the_loop') && (
+          <Step title="What happens" help="In order of preference; each device uses the first it can.">
+            <ActionList actions={actions} onChange={setActions} />
+          </Step>
+        )}
+
+        <TermsFields
+          terms={terms}
+          setTerms={setTerms}
+          usesDay={name === 'daily_limit' || name === 'earn_it' || name === 'bedtime'}
+          fixedEnd={fixedEnd ? `${durationWords(durationMs)} after it starts` : undefined}
+        />
+      </div>
+
+      <aside class="aside" aria-label="Reading of the rule">
+        <div class="section-head">
+          <h2>As you’ve set it</h2>
+        </div>
+        <div class="reading" aria-live="polite">
+          {ruleParagraph(preview, c).map((p, i) => (
+            <p key={i} class={i ? 'secondary' : ''}>
+              {p}
+            </p>
+          ))}
+        </div>
+        <div class="statement" style={{ marginTop: '20px' }}>
+          <h3>Removing it later</h3>
+          <p>{retireText(preview, c)}</p>
+        </div>
+        {tried && problems.length > 0 && (
+          <ul class="issues" role="alert">
+            {problems.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+        )}
+        {error && (
+          <p class="error-text" role="alert" style={{ marginTop: '12px' }}>
+            {error}
+          </p>
+        )}
+        <div class="row" style={{ marginTop: '20px' }}>
+          <button
+            type="button"
+            class="button primary"
+            disabled={offline}
+            onClick={() => {
+              setTried(true);
+              if (problems.length === 0) setReview(true);
+            }}
+          >
+            Review and add
+          </button>
+          <a class="button quiet" href={href('rules/new')}>
+            Back
+          </a>
+        </div>
+      </aside>
+
+      <Confirm open={review} title="Add this block?" confirm="Add the block" busy={busy} error={error} onConfirm={save} onClose={() => setReview(false)}>
+        <p>
+          <strong style={{ fontWeight: 600 }}>{ruleSentence(preview, c)}</strong>
+        </p>
+        <p>
+          {name === 'focus_session' && !startsNow
+            ? 'It is added now and applies from the time you chose, on every device on your account.'
+            : 'It applies as soon as you add it, on every device on your account.'}
+        </p>
+        <p>{retireText(preview, c)}</p>
+      </Confirm>
+    </div>
+  );
+}

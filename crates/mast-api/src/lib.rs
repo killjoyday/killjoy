@@ -5,7 +5,8 @@
 //!   Android can use them without any I/O.
 //! - [`Backend`] is what serves the API. The node implements it.
 //! - The `server` feature adds an axum router over a backend and
-//!   [`server::serve_unix`].
+//!   [`server::serve_unix`], and [`tcp::serve_tcp`], the same API on
+//!   `127.0.0.1` behind a bearer token, with the dashboard's files.
 //! - The `client` feature adds [`client::Client`], a typed client over the
 //!   Unix socket.
 //! - The `testing` feature adds [`testing::FakeBackend`], an in-memory backend
@@ -19,8 +20,14 @@ mod types;
 
 #[cfg(feature = "client")]
 pub mod client;
+#[cfg(all(feature = "testing", feature = "server"))]
+pub mod demo;
+#[cfg(any(feature = "client", feature = "server"))]
+pub mod loopback;
 #[cfg(feature = "server")]
 pub mod server;
+#[cfg(feature = "server")]
+pub mod tcp;
 #[cfg(feature = "testing")]
 pub mod testing;
 

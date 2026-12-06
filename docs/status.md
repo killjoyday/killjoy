@@ -33,6 +33,9 @@ Updated as work lands. Newest first.
 - A revoked device keeps retrying its rejected appends.
 - Moving a standalone device onto an account keeps its identity but its earlier events stop counting.
 
+- The dashboard restates rule readings, template building and catalogue membership in TypeScript for display; tests compare them with Rust output, but the service stays the authority.
+- Device revocation in the dashboard is untested end to end: the demo backend has no revoke endpoint yet.
+
 ## Not started
 
 Browser extension, Windows and macOS platform crates, iOS, router and DNS enforcement, payments, key recovery.
