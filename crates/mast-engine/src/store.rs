@@ -50,7 +50,7 @@ pub(crate) struct ActOwned {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Parsed {
     /// A `core/rule`, read as far as this build can. `None` if unusable.
-    Rule(Option<ReadRule>),
+    Rule(Option<Box<ReadRule>>),
     Retire(Retire),
     Cancel(Cancel),
     Mapping(Mapping),
@@ -84,7 +84,7 @@ impl Parsed {
         }
         let data = &body.data;
         let parsed = match body.kind.as_str() {
-            "core/rule" => Some(Self::Rule(read_rule(data))),
+            "core/rule" => Some(Self::Rule(read_rule(data).map(Box::new))),
             "core/retire" => read(data).map(Self::Retire),
             "core/cancel" => read(data).map(Self::Cancel),
             "core/mapping" => read(data).map(Self::Mapping),

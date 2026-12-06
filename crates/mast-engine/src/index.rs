@@ -93,7 +93,7 @@ pub(crate) struct Delta {
 /// What an event is to the index, once the facts have been checked.
 #[derive(Debug, Clone, PartialEq)]
 enum Entry {
-    Rule(Cand, RuleId),
+    Rule(Box<Cand>, RuleId),
     Retire(RuleId, RetireRec),
     Cancel(EventId, CancelRec),
     Mapping(MappingRec),
@@ -383,11 +383,11 @@ impl Index {
                     RuleKind::Allow => {}
                 }
                 Entry::Rule(
-                    Cand {
+                    Box::new(Cand {
                         event: event(),
                         received: e.received,
-                        read: read.clone(),
-                    },
+                        read: (**read).clone(),
+                    }),
                     rule.id.clone(),
                 )
             }
@@ -479,7 +479,7 @@ impl Index {
     fn add(&mut self, id: &EventId, entry: Entry) {
         match entry {
             Entry::Rule(cand, rule) => {
-                self.cands.entry(rule).or_default().push(cand);
+                self.cands.entry(rule).or_default().push(*cand);
                 self.dirty.all = true;
             }
             Entry::Retire(rule, rec) => {

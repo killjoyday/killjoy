@@ -145,7 +145,6 @@ impl<F: FnMut(Decoded)> History<F> {
         sender: &ClientId,
         stream: &StreamId,
         received: TimeMs,
-        time: TimeMs,
         body: Body,
     ) -> EventId {
         self.next += 1;
@@ -170,7 +169,7 @@ impl<F: FnMut(Decoded)> History<F> {
         time: TimeMs,
         event: CoreEvent,
     ) -> EventId {
-        self.send(sender, stream, received, time, event.to_body(time))
+        self.send(sender, stream, received, event.to_body(time))
     }
 
     fn rule(&mut self, sender: &ClientId, received: TimeMs, rule: &Rule) {
@@ -578,7 +577,7 @@ fn rules<F: FnMut(Decoded)>(h: &mut History<F>) {
         ),
     );
 
-    let mut retire = |h: &mut History<F>, name: &str, at: TimeMs| {
+    let retire = |h: &mut History<F>, name: &str, at: TimeMs| {
         h.core(
             &phone(),
             &rules_stream(),
@@ -668,6 +667,9 @@ fn mappings<F: FnMut(Decoded)>(h: &mut History<F>) {
     );
 }
 
+/// Something to send later, once the day's events are in order.
+type Send<F> = Box<dyn FnOnce(&mut History<F>)>;
+
 /// One day of the three devices, up to `until`.
 fn day<F: FnMut(Decoded)>(h: &mut History<F>, dice: &mut Dice, day: i64, until: TimeMs) {
     let acts = activities();
@@ -689,7 +691,7 @@ fn day<F: FnMut(Decoded)>(h: &mut History<F>, dice: &mut Dice, day: i64, until: 
         (laptop(), 40, 5, true),
         (tablet(), 25, 4, false),
     ];
-    let mut events: Vec<(TimeMs, Box<dyn FnOnce(&mut History<F>)>)> = Vec::new();
+    let mut events: Vec<(TimeMs, Send<F>)> = Vec::new();
     let mut shared = [[0.0f64; SHARED.len()]; 3];
     for (d, (device, sittings, minutes, opens)) in plan.into_iter().enumerate() {
         let gap = 16 * HOUR / sittings;
@@ -809,7 +811,6 @@ fn day<F: FnMut(Decoded)>(h: &mut History<F>, dice: &mut Dice, day: i64, until: 
                     &focus_app(),
                     &ext(&focus_app()),
                     at,
-                    at,
                     Body {
                         kind: "app.focus/session".into(),
                         time: at,
@@ -859,7 +860,6 @@ fn fresh_minute(n: u64, time: TimeMs, activity: &Activity) -> Decoded {
 }
 
 trait Eng: Clone {
-    const NAME: &'static str;
     fn new() -> Self;
     fn apply(&mut self, event: &Decoded) -> bool;
     fn evaluate(&mut self, facts: &Facts, now: &Now) -> Evaluation;
@@ -867,13 +867,11 @@ trait Eng: Clone {
     fn rules(&self, facts: &Facts, now: &Now) -> Vec<RuleState>;
     fn snapshot(&self) -> serde_json::Value;
     fn restore(snapshot: &serde_json::Value) -> Self;
-    fn len(&self) -> usize;
 }
 
 macro_rules! eng {
-    ($ty:ty, $name:literal) => {
+    ($ty:ty) => {
         impl Eng for $ty {
-            const NAME: &'static str = $name;
             fn new() -> Self {
                 <$ty>::new()
             }
@@ -895,21 +893,17 @@ macro_rules! eng {
             fn restore(snapshot: &serde_json::Value) -> Self {
                 <$ty>::restore(snapshot).expect("a snapshot that restores")
             }
-            fn len(&self) -> usize {
-                <$ty>::len(self)
-            }
         }
     };
 }
-eng!(Engine, "engine");
-eng!(Reference, "reference");
+eng!(Engine);
+eng!(Reference);
 
 /// The median and the slowest of the middle 90% of some timings.
 #[derive(Clone, Copy)]
 struct Timing {
     median: Duration,
     p95: Duration,
-    runs: usize,
 }
 
 /// Times `run` up to `most` times or for about `budget`, whichever ends
@@ -928,7 +922,6 @@ fn sample(most: usize, budget: Duration, mut run: impl FnMut(usize) -> Duration)
     Timing {
         median: times[times.len() / 2],
         p95: times[(times.len() * 95 / 100).min(times.len() - 1)],
-        runs: times.len(),
     }
 }
 
@@ -1055,7 +1048,6 @@ fn measure<E: Eng>(table: &mut Table, column: usize, engine: &E, facts: &Facts) 
         let timing = Timing {
             median: times[times.len() / 2],
             p95: times[(times.len() * 95 / 100).min(times.len() - 1)],
-            runs: times.len(),
         };
         table.put(column, name, timing);
     }
@@ -1093,7 +1085,7 @@ fn measure<E: Eng>(table: &mut Table, column: usize, engine: &E, facts: &Facts) 
     table.put(column, "restore, evaluate and decide", t);
 }
 
-/// Everything the two engines can be asked at `time`.
+/// Everything an engine can be asked at `time`.
 fn answers<E: Eng>(
     engine: &mut E,
     facts: &Facts,
@@ -1106,6 +1098,41 @@ fn answers<E: Eng>(
         .map(|a| engine.decide(facts, &now, a))
         .collect();
     (evaluation, decisions, engine.rules(facts, &now))
+}
+
+/// Panics unless `engine` answers as `reference` does from `end()` on.
+///
+/// The times asked about are the ones `engine` itself names as its next
+/// change, and the millisecond before each, for two days or sixty times,
+/// whichever comes first (the reference is slow). `next_change` is
+/// not compared directly: for a rolling window of usage the reference wakes
+/// at every interval that leaves the window, while the engine names the
+/// instant the sum crosses the limit.
+fn assert_agreement(reference: &Reference, engine: &Engine, facts: &Facts, what: &str) -> usize {
+    let (mut a, mut b) = (reference.clone(), engine.clone());
+    let mut both = |time: TimeMs| {
+        let mut expected = answers(&mut a, facts, time);
+        let mut got = answers(&mut b, facts, time);
+        let next = got.0.next_change.take();
+        expected.0.next_change = None;
+        assert_eq!(got, expected, "{what} at {time:?}");
+        next
+    };
+    let mut time = end();
+    let mut asked = 0;
+    while time <= end().plus(2 * DAY) && asked < 60 {
+        asked += 1;
+        let Some(next) = both(time) else {
+            break;
+        };
+        assert!(next > time, "{what}: a next change that isn't later");
+        if next.minus(1) > time {
+            asked += 1;
+            both(next.minus(1));
+        }
+        time = next;
+    }
+    asked
 }
 
 fn build<E: Eng>() -> (E, Duration, usize) {
@@ -1126,66 +1153,68 @@ fn resident_kb() -> Option<u64> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
-fn snapshot_path() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("mast-engine-bench-pruned.json")
+fn kept_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("mast-engine-bench-kept.txt")
 }
 
 /// Run in a child process, so that nothing else has touched the heap: builds
-/// one engine the way `mode` says, asks it once, and prints the resident
-/// memory.
+/// one engine the way `mode` says and prints the resident memory it added,
+/// first holding the events alone and then after an evaluation, which builds
+/// the index and the caches.
 fn child(mode: &str) {
-    let facts = facts();
-    let moment = now(end());
+    fn report<E: Eng>(before: u64, keep: impl Fn(&Decoded) -> bool) {
+        let mut engine = E::new();
+        history(|event| {
+            if keep(&event) {
+                engine.apply(&event);
+            }
+        });
+        let events = resident_kb().unwrap_or(0).saturating_sub(before);
+        black_box(engine.evaluate(&facts(), &now(end())));
+        let all = resident_kb().unwrap_or(0).saturating_sub(before);
+        println!("{events} {all}");
+        black_box(&engine);
+    }
     let before = resident_kb().unwrap_or(0);
     match mode {
         "nothing" => {
             black_box(history(|event| {
                 black_box(event);
             }));
+            let added = resident_kb().unwrap_or(0).saturating_sub(before);
+            println!("{added} {added}");
         }
-        "reference" => {
-            let (mut engine, _, _) = build::<Reference>();
-            black_box(engine.evaluate(&facts, &moment));
-            println!("{}", resident_kb().unwrap_or(0) - before);
-            black_box(&engine);
-            return;
-        }
-        "engine" => {
-            let (mut engine, _, _) = build::<Engine>();
-            black_box(engine.evaluate(&facts, &moment));
-            println!("{}", resident_kb().unwrap_or(0) - before);
-            black_box(&engine);
-            return;
-        }
+        "reference" => report::<Reference>(before, |_| true),
+        "engine" => report::<Engine>(before, |_| true),
+        // Only the events a prune kept, as after a restart of a node that
+        // deleted the rest.
         "pruned" => {
-            let mut engine = {
-                let text = std::fs::read_to_string(snapshot_path()).expect("the pruned snapshot");
-                let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
-                <Engine as Eng>::restore(&value)
-            };
-            black_box(engine.evaluate(&facts, &moment));
-            println!("{}", resident_kb().unwrap_or(0) - before);
-            black_box(&engine);
-            return;
+            let kept: std::collections::BTreeSet<String> = std::fs::read_to_string(kept_path())
+                .expect("the list of kept events")
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            let before = resident_kb().unwrap_or(0);
+            report::<Engine>(before, |event| kept.contains(event.id.as_str()));
         }
         other => panic!("unknown mode {other}"),
     }
-    println!("{}", resident_kb().unwrap_or(0) - before);
 }
 
-fn resident_in_child(mode: &str) -> Option<u64> {
+/// The memory a child process in `mode` reports: events alone, then all.
+fn resident_in_child(mode: &str) -> Option<(u64, u64)> {
     let exe = std::env::current_exe().ok()?;
     let output = Command::new(exe)
         .env("MAST_BENCH_CHILD", mode)
         .output()
         .ok()?;
-    String::from_utf8(output.stdout).ok()?.trim().parse().ok()
+    let text = String::from_utf8(output.stdout).ok()?;
+    let mut numbers = text.split_whitespace().map(|n| n.parse().ok());
+    Some((numbers.next()??, numbers.next()??))
 }
 
-fn mb(kb: Option<u64>) -> String {
-    kb.map_or("unknown".into(), |kb| {
-        format!("{:.1} MB", kb as f64 / 1024.0)
-    })
+fn mb(kb: u64) -> String {
+    format!("{:.1} MB", kb as f64 / 1024.0)
 }
 
 fn main() {
@@ -1199,17 +1228,9 @@ fn main() {
     println!("{count} events over {DAYS} days; 25 rules, 24 mappings");
 
     // The numbers only mean something if both engines say the same.
-    let mut a = reference.clone();
-    let mut b = engine.clone();
-    for later in [0, MIN, HOUR, 9 * HOUR, DAY] {
-        let time = end().plus(later);
-        assert_eq!(
-            answers(&mut a, &facts, time),
-            answers(&mut b, &facts, time),
-            "the engines disagree at {time:?}"
-        );
-    }
-    let first = answers(&mut b, &facts, end());
+    let asked = assert_agreement(&reference, &engine, &facts, "the engines disagree");
+    println!("the engines agree at {asked} times from the end on");
+    let first = answers(&mut engine.clone(), &facts, end());
     println!(
         "at the end: {} blocks in force, {} contributions, {} of {} activities restricted",
         first.0.blocks.len(),
@@ -1219,20 +1240,17 @@ fn main() {
     );
 
     let mut pruned = engine.clone();
-    let prune_time = timed(|| pruned.prune(&facts, &now(end()), &Retention::default()));
-    let report = engine
-        .clone()
-        .prune(&facts, &now(end()), &Retention::default());
+    let began = Instant::now();
+    let report = pruned.prune(&facts, &now(end()), &Retention::default());
+    let prune_time = began.elapsed();
     assert_eq!(report.kept, pruned.len());
-    let mut c = pruned.clone();
-    for later in [0, MIN, HOUR, 9 * HOUR, DAY] {
-        let time = end().plus(later);
-        assert_eq!(
-            answers(&mut a, &facts, time),
-            answers(&mut c, &facts, time),
-            "pruning changed an answer at {time:?}"
-        );
-    }
+    assert_agreement(&reference, &pruned, &facts, "pruning changed an answer");
+    // What a daily prune costs once the backlog is gone.
+    let mut next_day = pruned.clone();
+    next_day.evaluate(&facts, &now(end().plus(DAY)));
+    let began = Instant::now();
+    let again = next_day.prune(&facts, &now(end().plus(DAY)), &Retention::default());
+    let prune_again = began.elapsed();
 
     let mut table = Table {
         columns: vec![
@@ -1245,7 +1263,6 @@ fn main() {
     let per_event = |total: Duration| Timing {
         median: total / count as u32,
         p95: total / count as u32,
-        runs: count,
     };
     table.put(
         0,
@@ -1272,6 +1289,12 @@ fn main() {
         report.dropped.len(),
         report.kept
     );
+    println!(
+        "prune again a day later, with nothing new: {}; dropped {}, kept {}",
+        show(prune_again),
+        again.dropped.len(),
+        again.kept
+    );
 
     let full = serde_json::to_string(&engine.snapshot()).expect("a snapshot");
     let small = serde_json::to_string(&pruned.snapshot()).expect("a snapshot");
@@ -1280,37 +1303,45 @@ fn main() {
         full.len() as f64 / 1e6,
         small.len() as f64 / 1e6
     );
-    let t = sample(10, BUDGET, |_| {
-        let began = Instant::now();
-        let value: serde_json::Value = serde_json::from_str(&small).expect("JSON");
-        let mut restored = <Engine as Eng>::restore(&value);
-        black_box(restored.evaluate(&facts, &now(end())));
-        began.elapsed()
-    });
-    println!(
-        "pruned snapshot from JSON text to a first evaluation: {} ({} runs)",
-        show(t.median),
-        t.runs
-    );
-
-    println!("\nResident memory added by building one engine and evaluating once:");
-    if std::fs::write(snapshot_path(), &small).is_ok() {
-        let nothing = resident_in_child("nothing");
-        println!("  generating the history alone   {}", mb(nothing));
+    for (name, text) in [("whole", &full), ("pruned", &small)] {
+        let t = sample(10, BUDGET, |_| {
+            let began = Instant::now();
+            let value: serde_json::Value = serde_json::from_str(text).expect("JSON");
+            let mut restored = <Engine as Eng>::restore(&value);
+            black_box(restored.evaluate(&facts, &now(end())));
+            black_box(restored.decide(&facts, &now(end()), &activities()[0]));
+            began.elapsed()
+        });
         println!(
-            "  reference, whole history       {}",
-            mb(resident_in_child("reference"))
+            "{name} snapshot, from JSON text to a first evaluation and decision: {}",
+            show(t.median)
         );
-        println!(
-            "  engine, whole history          {}",
-            mb(resident_in_child("engine"))
-        );
-        println!(
-            "  engine, from a pruned snapshot {}",
-            mb(resident_in_child("pruned"))
-        );
-        let _ = std::fs::remove_file(snapshot_path());
-    } else {
-        println!("  could not write the snapshot for the child processes");
     }
+
+    println!("\nResident memory added by one engine: holding the events, then after evaluating:");
+    let dropped: std::collections::BTreeSet<&str> =
+        report.dropped.iter().map(|id| id.as_str()).collect();
+    let mut kept = String::new();
+    history(|event| {
+        if !dropped.contains(event.id.as_str()) {
+            kept.push_str(event.id.as_str());
+            kept.push('\n');
+        }
+    });
+    if std::fs::write(kept_path(), kept).is_err() {
+        println!("  could not write the list of kept events for the child process");
+        return;
+    }
+    for (name, mode) in [
+        ("generating the history alone", "nothing"),
+        ("reference, whole history", "reference"),
+        ("engine, whole history", "engine"),
+        ("engine, only what a prune kept", "pruned"),
+    ] {
+        match resident_in_child(mode) {
+            Some((events, all)) => println!("  {name:<32} {:>9} {:>9}", mb(events), mb(all)),
+            None => println!("  {name:<32} unknown"),
+        }
+    }
+    let _ = std::fs::remove_file(kept_path());
 }
