@@ -4,31 +4,112 @@
 
 ## Shape
 
-One `Node` value, created with a data directory and a platform. It runs these loops on a tokio runtime:
+One `Node` value, opened with a data directory, a device name, a time zone and a platform. `Node::run` drives these loops on a tokio runtime until `Node::shutdown`:
 
-1. **Observe.** Platform observations go to the tracker, which turns them into `core/usage`, `core/session`, `core/notification` and `core/context` events with labels from the catalogue and the account's mappings.
+1. **Observe.** Platform observations go to the tracker, which turns them into `core/usage`, `core/session`, `core/notification` and `core/context` events, labelled from the catalogue and the account's mappings (the latest mapping for a label wins over the catalogue).
 2. **Record.** Every event the node makes goes through one function: seal it to its stream, store it with its outbox entry in one transaction, and apply it to the engine.
-3. **Decide and enforce.** On each foreground change, and whenever the engine says an answer could have changed, ask the engine about the current activity and the blocks in force, pick the first action the platform can enforce, send the directive, and record a receipt.
-4. **Send.** Drain the outbox to the relay in batches. Mark each event delivered with the `seq` and `received` the relay assigned, and apply those to the engine.
-5. **Receive.** Hold a subscription. For each envelope: find the sender's valid grant, check the signature, decrypt with the stream key, store, apply to the engine, advance the cursor.
-6. **Publish state.** Heartbeat every five minutes; contributions and daily totals when they change; capabilities at start. All replaced through slots.
+3. **Decide and enforce.** On each observation, every 15 seconds, and whenever the engine's `next_change` passes, evaluate the rules. For each block in force, pick the first action the platform can enforce. Actions on an app (`inform`, `wait`, `block`, …) go to the app in front, and only when `decide` says that block restricts it, so allows are honoured; each is sent once per spell of that app in front. Device-wide actions (`lock_out`, `grayscale`, `hold_notifications`, `slow_network`) are held while any block needs them and lifted when none does: a block on everything except some things needs them throughout, a block on particular things only while one of them is in front. Several blocks wanting one device-wide state are merged into the stricter. A lock-out's allowlist gets the block's exceptions and, if an allow frees the app in front, that app. Every directive that holds or acts is recorded as a `core/receipt` per rule, made from the platform's outcome (`Directive::to_receipt`); lifts record nothing. A block with no action the platform supports gets one `unenforced` receipt per spell. When evaluation reports an exit opening, the node records an `exit_used` receipt and applies it at once.
+4. **Send.** Drain the outbox to the relay in batches of 256. Mark each event delivered with the `seq` and `received` the relay assigned and apply those to the engine; events the relay refuses are marked rejected and counted in `status`. A failed request is retried with backoff from 1 to 60 seconds.
+5. **Receive.** Hold a resuming subscription from the stored cursor. For each envelope: find the sender's valid grant at the event's `received` time, check the signature, decrypt with the stream key, store, apply to the engine, and advance the cursor. An envelope from an unknown sender, stream or key epoch makes the node fetch grants, revocations, stream key records and wrapped keys once and try it again; what still fails is dropped and counted. The node also refreshes all of these on every (re)connect and every 15 minutes.
+6. **Publish state.** A heartbeat every five minutes, this device's daily totals by category and service at the same cadence, contributions to shared aggregates whenever they change, and capabilities and the stream directory at start and after account setup. Each goes in its own slot, so only the latest of each is kept.
+
+The engine is rebuilt from the store on open and once a day, which also drops events their slots replaced.
 
 ## Standalone mode
 
-A node with no account works the same way with a loopback in place of the relay: "sending" stamps `seq` and `received` from the local clock. Nothing else in the node knows the difference. Moving a standalone device onto an account later is not designed yet.
+A node with no account works the same way with a loopback in place of the relay: "sending" stamps `seq` from a local counter and `received` from the node's clock. Nothing else in the node knows the difference. A standalone node still has a full set of account material (identity, account id, person, secret and stream keys, made exactly as for a new account but never registered), so its events are sealed and stored like any other.
+
+A standalone device can later create or join an account. It keeps its identity; everything else comes from the new account. Events made standalone stay in the store but belong to streams the new account doesn't have, so they no longer count. Because of that, setup is refused while the device has any block that hasn't retired: moving onto an account would silently drop it, which would loosen things.
 
 ## Time
 
-The node estimates the relay's clock from `GET /v1/time` at start and on every reconnect, and evaluates rules at `local clock + offset`. A change in offset of more than two minutes between estimates is recorded as a tamper receipt.
+With an account, the node estimates the relay's clock from `GET /v1/time` at start, on every reconnect and when the local clock jumps, and evaluates rules at `local clock + offset`. A change in offset of more than two minutes between estimates is recorded as a `tamper` receipt.
+
+Standalone, there is no relay to compare against. The node keeps time from a monotonic clock anchored at the wall clock on open (and never earlier than the latest time it has stored), so moving the system clock doesn't move rule time. A wall clock that moves back more than two minutes against the monotonic clock is recorded as a `tamper` receipt; a jump forward, such as waking from sleep, is accepted.
 
 ## Trust
 
 - An incoming event counts only if its sender has a valid grant at the event's `received` time and the signature verifies. Anything else is dropped and counted.
+- When the node learns of a revocation, it deletes stored events whose sender wasn't valid at their `received` time under the new revocation, and rebuilds the engine. A revocation that takes effect in the past therefore also removes what the client sent since.
 - Rule capabilities come from the sender's grant and are passed to the engine; the node never decides what a rule event is allowed to do.
+- Events in `ext` streams are served with `"trusted": false` and never change a rule.
 - The node never sends plaintext, the account secret or a private key anywhere but the local store.
 
 ## Account setup
 
-- **Create:** make an identity, account id, person id and account secret; self-issue the root grant; create the account on the relay; derive the core stream ids; make, announce and self-wrap a key for `summary`, `rules`, `state` and this device's `detail`.
-- **Join:** make an identity; put the pairing request in the mailbox; wait for the response; store what it holds; fetch grants, stream key records and wrapped keys; make this device's `detail` stream.
-- **Admit:** read the request for a code; issue and register a device grant; wrap every stream key the admitting device holds to the new device; answer the mailbox.
+- **Create:** make an account id, person id and account secret (keeping the device identity); self-issue the root grant; create the account on the relay; derive the core stream ids; make, announce and self-wrap a key for `summary`, `rules`, `state` and this device's `detail` and `ext` streams.
+- **Join:** put a pairing request (`kind: device`) in the mailbox; poll every two seconds for up to ten minutes for the response; check that the grant it carries is registered and valid; fetch grants, stream key records and the keys wrapped to this device; make this device's `detail` and `ext` streams and wrap their keys to every client that may read them.
+- **Admit:** read the request for a code (devices only); issue and register a device grant with `issue: true` and every stream; wrap every key this device holds for the account's streams to the new device; answer the mailbox.
+- **Revoke:** register a revocation, apply it locally (see Trust), then rotate every stream key this device announced to a new epoch wrapped to the remaining readers, and publish a heartbeat in the new epoch. Other devices see the unknown epoch, refresh, and learn of the revocation.
+
+Setup is serialised, and a node keeps its identity, account, keys, cursor and rules across restarts: the engine is rebuilt by replaying the store, and which exits this device has seen open (the engine's memory of them, which would otherwise be lost and make things stricter) is saved at shutdown and restored.
+
+## API
+
+`Node` is a cheap-to-clone `Send + Sync` handle. Every operation of [the local API](local-api.md) is one async method; requests and responses are the plain serde types in `mast_node::api`. Errors are `NodeError`, whose `code()` is the local API error code (`bad_request`, `not_found`, `conflict`, `unavailable`, `relay`, `internal`).
+
+```rust
+// Lifecycle
+NodeConfig::new(data_dir, device_name, zone, platform: Arc<dyn Platform>) -> NodeConfig
+NodeConfig::with_clock(self, clock: Arc<dyn Clock>) -> NodeConfig
+Node::open(config: NodeConfig) -> Result<Node>
+Node::run(&self) -> Result<()>            // until shutdown; flushes the tracker and the outbox on the way out
+Node::shutdown(&self)
+
+// Status and setup
+Node::status(&self) -> Result<Status>                                   // GET /status
+Node::create_account(&self, CreateAccount) -> Result<AccountStatus>     // POST /account
+Node::start_pairing(&self, StartPairing) -> Result<PairingStarted>      // POST /pairing/start
+Node::pairing_state(&self) -> Result<PairingStatus>                     // GET /pairing
+Node::accept_pairing(&self, AcceptPairing) -> Result<Admitted>          // POST /pairing/accept
+Node::devices(&self) -> Result<Vec<DeviceInfo>>                         // GET /devices
+Node::revoke_device(&self, RevokeDevice) -> Result<()>                  // not in local-api.md yet
+
+// Usage and events
+Node::usage_summary(&self, UsageSummaryQuery) -> Result<Vec<UsageGroup>>      // GET /usage/summary
+Node::usage_detail(&self, UsageDetailQuery) -> Result<Vec<UsageInterval>>     // GET /usage/detail
+Node::query_events(&self, EventsQuery) -> Result<Vec<EventView>>              // GET /events
+Node::add_event(&self, AddEvent) -> Result<EventView>                         // POST /events
+Node::watch(&self) -> broadcast::Receiver<WatchEvent>                         // GET /watch
+
+// Rules
+Node::rules(&self) -> Result<Vec<RuleView>>                                   // GET /rules
+Node::add_rule(&self, NewRule) -> Result<RuleView>                            // POST /rules
+Node::add_rule_from_template(&self, TemplateRequest) -> Result<RuleView>      // POST /rules/from-template
+Node::retire_rule(&self, RuleId) -> Result<Retirement>                        // POST /rules/{id}/retire
+Node::cancel_retirement(&self, EventId) -> Result<EventView>                  // POST /retirements/{event}/cancel
+Node::change_mapping(&self, MappingChange) -> Result<EventView>               // POST /mappings
+Node::decide(&self, DecideQuery) -> Result<DecisionView>                      // GET /decide
+Node::add_attestation(&self, AddAttestation) -> Result<EventView>             // POST /attestations
+
+// For drivers, tests and diagnostics
+Node::observe(&self, Observation) -> Result<()>   // what run does with each observation
+Node::tick(&self) -> Result<()>                   // what run does every 15 s
+Node::evaluate(&self) -> Result<()>
+Node::flush_outbox(&self) -> Result<usize>
+Node::refresh_account(&self) -> Result<()>
+Node::device(&self) -> Result<ClientId>
+Node::facts(&self) -> Result<Facts>
+```
+
+Details the local API leaves open:
+
+- **Rules.** `add_rule` fills a missing `id`, `owner` or `subject` (this device's person) and refuses an owner other than this device's person, since nothing would honour it. The rule is sent at once, so an allow's delay starts counting. `rules` lists a rule this device made that the relay hasn't received yet with `received: null`; an allow isn't in force until it has been received.
+- **Templates.** `params` takes the template's own fields plus optional `name`, `time` and `retire`. `daily_limit`, `bedtime`, `break_the_loop` and `earn_it` default to a 24-hour retirement delay; `focus_session` and `lock_now` can't retire before they end. `daily_limit` and `break_the_loop` default to `block` with `close`.
+- **Retirement.** `retire_rule` returns `takes_effect_at` counted from now, `null` when an approval is also needed.
+- **Usage.** Totals and intervals come from each device's own `detail` stream and are clipped to `[from, to)`.
+- **App events** must have a type `app.<name>/<type>`. They go to this device's `ext` stream, which is listed in its `core/directory`.
+- **Attestations** go to the `state` stream.
+- **Watch** sends `{ "kind": "event", "event" }` for each stored event, `{ "kind": "decision", "decision" }` when the decision about the app in front changes, and `{ "kind": "rules", "at" }` when rules or the blocks in force change.
+
+## Testing
+
+`mast_node::testing::FakePlatform` records directives instead of carrying them out, and `FakeClock` lets tests move time by hand. Unit tests in `crates/mast-node/src/node_tests.rs` drive a standalone node through `observe`, `tick` and `flush_outbox`.
+
+`mast-node-e2e <relay-url> <signup-token> [data-dir]` runs three nodes with fake platforms against a real relay: create and pair, a rule from one device enforced on another, a shared daily limit, an allow waiting out a block's delay, revocation dropping a device's events, and a restart. To run it locally:
+
+```sh
+rcargo --pull mast-node-e2e build -p mast-node --bin mast-node-e2e
+cd relay && pnpm install && echo SIGNUP_TOKEN=test > .dev.vars && pnpm exec wrangler dev --port 8791 &
+./target/debug/mast-node-e2e http://127.0.0.1:8791 test
+```
