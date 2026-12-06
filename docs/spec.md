@@ -82,7 +82,7 @@ Mast never logs content: no keystrokes, screenshots, message text or contacts. U
 | `core/cancel` | Cancels a pending retirement | Appended |
 | `core/mapping` | Adds an app or domain to a category or section, or removes it | Appended |
 | `core/contribution` | One device's contribution to one shared rule's aggregate for the current window | Replaced |
-| `core/heartbeat` | "This device's service is running", with client version and clock reading | Replaced |
+| `core/heartbeat` | "This device's service is running", with client version, clock reading and a count and hash of its `rules` events | Replaced |
 | `core/capabilities` | What this device can observe and enforce | Replaced |
 | `core/attestation` | A signed statement that something happened: a tag was scanned, a task was done, a person approved something | Appended |
 | `core/proposal` | A change an agent suggests, waiting for you to confirm | Appended |

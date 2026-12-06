@@ -349,10 +349,12 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         block.rule.id
     ));
 
-    step("pair C, then revoke it from before its last events");
+    step("pair C, then revoke it: what it sent before stands, nothing after is taken");
     let c_id = pair(relay, &a, &c).await?.device;
+    // A time from before C's event. The revocation claims it, and the claim
+    // must decide nothing: a revocation that reached back could take a
+    // device's blocks with it.
     let before = c.now().await?;
-    // Let the revocation time fall clearly before what C sends next.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let sent = c
         .node
@@ -384,16 +386,16 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     })
     .await?;
     a.node.revoke_device(c_id.clone(), Some(before)).await?;
-    ok("A revoked C from before the attestation");
-    wait_for("A and B dropped C's attestation", SYNC, || async {
-        Ok(!has_c_event(&a).await? && !has_c_event(&b).await?)
-    })
-    .await?;
+    ok("A revoked C, claiming a time before the attestation");
     wait_for("A and B list C as no longer valid", SYNC, || async {
         let invalid = |devices: Devices| devices.devices.iter().any(|d| d.id == c_id && !d.valid);
         Ok(invalid(a.node.devices().await?) && invalid(b.node.devices().await?))
     })
     .await?;
+    if !(has_c_event(&a).await? && has_c_event(&b).await?) {
+        bail!("the revocation reached back and dropped what C sent before it");
+    }
+    ok("A and B kept what C sent before the revocation was registered");
     let late = c
         .node
         .add_attestation(Attestation {

@@ -1630,6 +1630,7 @@ dependencies = [
  "mast-platform",
  "mast-store",
  "mast-sync",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

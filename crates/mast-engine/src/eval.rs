@@ -48,6 +48,19 @@ impl RuleEntry {
     pub fn received_at(&self, now: TimeMs) -> TimeMs {
         self.received.unwrap_or(now)
     }
+
+    /// Whether a client capped at `cap` could have added this rule: its
+    /// retirement terms are readable, its delay is within the cap, and it
+    /// has no end date or approver. Any rule is within no cap.
+    pub fn within(&self, cap: &mast_model::AddBlockCap) -> bool {
+        let terms = &self.rule.retire;
+        cap.max_retire_ms.is_none_or(|max| {
+            self.retirable
+                && terms.delay_ms <= max
+                && terms.not_before.is_none()
+                && terms.approver.is_none()
+        })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -607,7 +620,13 @@ impl<'a> Env<'a> {
             w.note(received.plus(1));
         }
         let at = if m.op == view.stricter {
-            if !m.add_block {
+            // Decision F: a capped client's stricter change counts only
+            // against rules it could have added itself.
+            if !m
+                .add_block
+                .as_ref()
+                .is_some_and(|cap| view.against.within(cap))
+            {
                 return None;
             }
             if m.received.is_none() {
@@ -682,8 +701,15 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         let now = env.now;
         let retired_at = env.retired_at(r, &self.w);
         let received = r.received_at(now);
-        self.w.note(received);
-        let live = received <= now && retired_at.is_none_or(|at| now < at);
+        // A block applies from the moment this device holds it, whatever its
+        // stamp: a relay that stamped it ahead must not put it off. Its
+        // `received` only orders it against loosening changes. An allow
+        // starts at its stamp.
+        let started = r.rule.kind == RuleKind::Block || {
+            self.w.note(received);
+            received <= now
+        };
+        let live = started && retired_at.is_none_or(|at| now < at);
         let mut frame = Frame {
             at: now,
             wake: None,
@@ -1152,7 +1178,15 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         let mut values: Vec<(&EventId, f64)> = stamped
             .chain(unsent)
             .filter_map(|(id, time)| Some((env.events.get(id)?, time)))
-            .filter(|(e, _)| from.as_ref().is_none_or(|f| f == &e.sender))
+            .filter(|(e, _)| match from {
+                Some(from) => from == &e.sender,
+                // Unnamed: any client of the rule's owner or subject, so a
+                // third person's app can't satisfy or count towards it.
+                None => env
+                    .facts
+                    .person(&e.sender)
+                    .is_some_and(|p| *p == self.r.rule.owner || *p == self.r.rule.subject),
+            })
             .filter(|(e, _)| {
                 matching.iter().all(|(key, value)| {
                     e.body.data.get(key).and_then(|v| v.as_str()) == Some(value)

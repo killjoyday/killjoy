@@ -11,15 +11,16 @@ fn t() -> TimeMs {
 }
 
 #[test]
-fn a_block_applies_from_its_received_time() {
+fn a_block_applies_as_soon_as_it_is_held() {
     let mut w = World::new();
     let b = block("b", me(), video(), Condition::Always, HOUR);
     w.rule(&laptop(), Some(t()), &b);
     assert!(w.blocked(t(), &youtube()));
     assert!(!w.blocked(t(), &dialer()));
-    // Evaluated just before it arrives (by a clock slightly behind the relay's).
-    assert!(w.active(t().minus(MIN)).is_empty());
-    assert_eq!(w.eval(t().minus(MIN)).next_change, Some(t()));
+    // Evaluated before its stamp (by a clock slightly behind the relay's),
+    // it applies all the same: a stamp can't put a block off. See
+    // `security.rs`.
+    assert_eq!(w.active(t().minus(MIN)), vec![b.id.clone()]);
 }
 
 #[test]

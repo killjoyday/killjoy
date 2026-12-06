@@ -652,11 +652,7 @@ async fn read(relay_url: &str, path: &str, out: &str) -> Result<()> {
         }
         facts.clients.insert(
             client,
-            ClientFacts {
-                kind: grant.kind,
-                person: grant.person,
-                rules: grant.rules,
-            },
+            ClientFacts::new(grant.kind, grant.person, grant.rules),
         );
     }
     for class in [StreamClass::Summary, StreamClass::Rules, StreamClass::State] {

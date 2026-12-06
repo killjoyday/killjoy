@@ -58,7 +58,9 @@ pub(crate) struct MappingRec {
     pub label: Label,
     /// `None` for a mapping this device hasn't sent yet.
     pub received: Option<TimeMs>,
-    pub add_block: bool,
+    /// The sender's `add_block` right, if it has one: a stricter change
+    /// counts only against rules whose retirement terms are within its cap.
+    pub add_block: Option<mast_model::AddBlockCap>,
     pub add_allow: bool,
 }
 
@@ -262,6 +264,17 @@ impl Index {
         for event in events {
             index.update(None, Some(event));
         }
+        for (event, rule) in facts.missing_rules() {
+            index.cands.entry(rule.id.clone()).or_default().push(Cand {
+                event,
+                received: Some(crate::facts::MISSING_RECEIVED),
+                read: ReadRule {
+                    rule,
+                    unreadable: true,
+                    retirable: false,
+                },
+            });
+        }
         index.log.clear();
         index.dirty = Dirty {
             all: true,
@@ -353,7 +366,8 @@ impl Index {
             && client.kind == ClientKind::Device;
         let in_rules = class == Some(StreamClass::Rules);
         let in_state = class == Some(StreamClass::State) && client.kind == ClientKind::Device;
-        let caps = client.rules.as_ref();
+        // What the sender's grant allowed when the relay received the event.
+        let caps = client.rules_at(e.received);
         let event = || e.id.clone();
         let person = || client.person.clone();
 
@@ -414,10 +428,12 @@ impl Index {
                 member: mapping.member.clone(),
                 label: mapping.label.clone(),
                 received: e.received,
-                add_block: caps.is_some_and(|c| c.add_block.is_some()),
+                add_block: caps.and_then(|c| c.add_block.clone()),
                 add_allow: caps.is_some_and(|c| c.add_allow),
             }),
-            Parsed::Approval { subject } => Entry::Approval(
+            // An approval is the approver's own act: only a device of theirs,
+            // in the shared `state` stream, can give it.
+            Parsed::Approval { subject } if in_state => Entry::Approval(
                 subject.clone()?,
                 ApprovalRec {
                     event: event(),

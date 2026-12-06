@@ -48,11 +48,7 @@ fn facts() -> Facts {
     let mut facts = World::new().facts;
     facts.clients.insert(
         tablet(),
-        ClientFacts {
-            kind: ClientKind::Device,
-            person: me(),
-            rules: device_caps(),
-        },
+        ClientFacts::new(ClientKind::Device, me(), device_caps()),
     );
     facts.streams.insert(
         detail(&tablet()),
@@ -777,6 +773,7 @@ fn day<F: FnMut(Decoded)>(h: &mut History<F>, dice: &mut Dice, day: i64, until: 
                             version: MODEL_VERSION,
                             clock: at,
                             platform: "bench".into(),
+                            rules: None,
                         }),
                     );
                 }),

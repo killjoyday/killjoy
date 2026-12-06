@@ -128,6 +128,19 @@ pub(crate) struct RuleEntry {
     pub zone: Tz,
 }
 
+impl RuleEntry {
+    /// Whether a client capped at `cap` could have added this rule.
+    pub fn within(&self, cap: &mast_model::AddBlockCap) -> bool {
+        let terms = &self.rule.retire;
+        cap.max_retire_ms.is_none_or(|max| {
+            self.retirable
+                && terms.delay_ms <= max
+                && terms.not_before.is_none()
+                && terms.approver.is_none()
+        })
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct RetireEntry<'a> {
     pub event: &'a EventId,
@@ -161,7 +174,9 @@ pub(crate) struct MappingEntry<'a> {
     pub label: &'a Label,
     /// `None` for a mapping this device hasn't sent yet.
     pub received: Option<TimeMs>,
-    pub add_block: bool,
+    /// The sender's `add_block` right, if it has one: a stricter change
+    /// counts only against rules whose retirement terms are within its cap.
+    pub add_block: Option<mast_model::AddBlockCap>,
     pub add_allow: bool,
 }
 
@@ -249,6 +264,29 @@ impl<'a> Index<'a> {
         for event in events {
             index.add(event, facts, now, device_zone);
         }
+        // What this device is missing from a device stands for a block on
+        // everything that nothing can lift (decision D), received before
+        // anything else, so it wins its rule id.
+        for (event, rule) in facts.missing_rules() {
+            let received = crate::facts::MISSING_RECEIVED;
+            index
+                .claims
+                .entry(rule.id.clone())
+                .or_default()
+                .1
+                .push(received);
+            index.rules.insert(
+                rule.id.clone(),
+                RuleEntry {
+                    rule,
+                    event,
+                    received,
+                    unreadable: true,
+                    retirable: false,
+                    zone: Tz::UTC,
+                },
+            );
+        }
         index
     }
 
@@ -285,7 +323,8 @@ impl<'a> Index<'a> {
             Parsed::Core(event) => event,
             _ => return,
         };
-        let caps = client.rules.as_ref();
+        // What the sender's grant allowed when the relay received the event.
+        let caps = client.rules_at(e.received);
         match event {
             CoreEvent::Retire(retire) if in_rules => {
                 if let Some(received) = e.received {
@@ -310,10 +349,10 @@ impl<'a> Index<'a> {
                 member: &mapping.member,
                 label: &mapping.label,
                 received: e.received,
-                add_block: caps.is_some_and(|c| c.add_block.is_some()),
+                add_block: caps.and_then(|c| c.add_block.clone()),
                 add_allow: caps.is_some_and(|c| c.add_allow),
             }),
-            CoreEvent::Attestation(attestation) if attestation.kind == "approval" => {
+            CoreEvent::Attestation(attestation) if in_state && attestation.kind == "approval" => {
                 if let (Some(subject), Some(received)) = (&attestation.subject, e.received) {
                     self.approvals.push(Approval {
                         subject,
@@ -408,7 +447,7 @@ impl<'a> Index<'a> {
         if rule.owner != client.person {
             return;
         }
-        let Some(caps) = &client.rules else {
+        let Some(caps) = client.rules_at(e.received) else {
             return;
         };
         match rule.kind {

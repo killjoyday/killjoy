@@ -22,18 +22,18 @@ use mast_store::{
     DeliveredEvent, EventQuery, Order as StoreOrder, RejectedEvent, Store, StoredGrant,
     StoredRevocation, StoredStreamKey,
 };
-use mast_sync::{RelayClient, RelayErrorCode, SubscribeConfig, SubscribeMessage, SyncError};
+use mast_sync::{
+    FetchEventsParams, RelayClient, RelayErrorCode, SubscribeConfig, SubscribeMessage, SyncError,
+};
 use tokio::sync::{broadcast, watch, Notify};
 
 use crate::account::{device_rule_caps, device_streams, Account};
 use crate::browser;
-use crate::clock::{Clock, Jump, SystemClock, TimeKeeper};
+use crate::clock::{Clock, Jump, SavedTime, SystemClock, TimeKeeper, JUMP_LIMIT_MS};
 use crate::enforce::{self, Enforcement};
 use crate::error::{NodeError, Result};
 use crate::labels::Labeler;
-use crate::state::{
-    Accept, Published, State, To, HIGH_WATER_KEY, OFFSET_KEY, REVOKED_KEY, REVOKED_MESSAGE,
-};
+use crate::state::{Accept, Published, State, To, CLOCK_KEY, REVOKED_KEY, REVOKED_MESSAGE};
 use crate::tracker::{self, Signal, Tracker};
 
 /// How often the run loop ticks when nothing else wakes it.
@@ -142,17 +142,15 @@ impl Node {
         std::fs::create_dir_all(&config.data_dir)?;
         let store = Store::open(config.data_dir.join("node.db"))?;
         let clock = config.clock.clone();
-        let high: Option<TimeMs> = store.kv_get_json(HIGH_WATER_KEY)?;
-        let offset: Option<i64> = store.kv_get_json(OFFSET_KEY)?;
-        let wall = clock.now();
-        let account = match Account::load(&store, wall)? {
+        let saved: Option<SavedTime> = store.kv_get_json(CLOCK_KEY)?;
+        let now = TimeKeeper::new(clock.as_ref(), true, saved).now(clock.as_ref());
+        let account = match Account::load(&store, now)? {
             Some(account) => account,
             None => {
                 let identity = match store.get_identity_key()? {
                     Some(bytes) => Identity::from_bytes(&bytes)?,
                     None => Identity::generate(),
                 };
-                let now = high.map_or(wall, |h| h.max(wall));
                 let (account, keys) =
                     Account::generate(identity, config.device_name.clone(), None, now)?;
                 for key in &keys {
@@ -163,7 +161,7 @@ impl Node {
                 account
             }
         };
-        let time = TimeKeeper::new(clock.as_ref(), account.standalone(), offset, high);
+        let time = TimeKeeper::new(clock.as_ref(), account.standalone(), saved);
         let (events, _) = broadcast::channel(1024);
         let outbox = Arc::new(Notify::new());
         let capabilities = config.platform.capabilities();
@@ -441,13 +439,7 @@ impl Node {
                     None,
                 )?;
             }
-            if standalone {
-                let now = st.now();
-                let high: Option<TimeMs> = st.store.kv_get_json(HIGH_WATER_KEY)?;
-                if high.is_none_or(|h| h < now) {
-                    st.store.kv_set_json(HIGH_WATER_KEY, &now)?;
-                }
-            }
+            st.save_time()?;
 
             let now = st.now();
             if st
@@ -1081,62 +1073,114 @@ impl Node {
         let (missing, me) = {
             let st = self.state()?;
             st.store.put_stream_keys(&records)?;
-            let missing: Vec<_> = records
+            let missing: Vec<StoredStreamKey> = records
                 .iter()
                 .filter(|r| {
                     !st.account
                         .private
                         .contains_key(&(r.stream.clone(), r.epoch))
                 })
-                .map(|r| (r.stream.clone(), r.epoch))
+                .cloned()
                 .collect();
             (missing, st.me().clone())
         };
-        for (stream, epoch) in missing {
-            match client.get_wrapped_key(&account, &stream, epoch, &me).await {
+        for record in missing {
+            let (stream, epoch) = (&record.stream, record.epoch);
+            match client.get_wrapped_key(&account, stream, epoch, &me).await {
                 Ok(wrapped) => {
                     let mut st = self.state()?;
-                    if let Ok(pair) = st.account.unwrap_key(&stream, epoch, &wrapped.wrapped) {
-                        st.store.set_stream_private_key(
-                            &stream,
-                            epoch,
-                            pair.to_bytes().as_ref(),
-                        )?;
+                    let now = st.now();
+                    if let Ok(pair) = st.account.unwrap_key(&record, &wrapped.wrapped, now) {
+                        st.store
+                            .set_stream_private_key(stream, epoch, pair.to_bytes().as_ref())?;
                     }
                 }
                 Err(error) if not_found(&error) => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        let mut st = self.state()?;
-        let now = st.now();
-        st.account.refresh_public(&records, now);
-        st.refresh_facts();
+        let behind = {
+            let mut st = self.state()?;
+            let now = st.now();
+            st.account.refresh_public(&records, now);
+            st.refresh_facts();
+            !st.facts.rules_missing.is_empty()
+        };
+        if behind {
+            self.catch_up_rules(&client, &account).await?;
+        }
         Ok(())
     }
 
-    /// Measures the relay's clock. An offset that moved more than two minutes
-    /// since the last measurement is recorded as a tamper receipt.
+    /// Reads the `rules` stream again from the start and takes in what this
+    /// device doesn't hold. A device missing another's rules events
+    /// (decision D) may be missing them because the relay held them back, or
+    /// because their key arrived late; this is how it catches up. A relay
+    /// that hands over a backdated copy gains nothing: the sender's rules log
+    /// covers `received`, so the device stays behind.
+    async fn catch_up_rules(&self, client: &RelayClient, account: &AccountId) -> Result<()> {
+        let rules = self.state()?.account.stream(StreamClass::Rules, None);
+        let mut after = 0;
+        loop {
+            let page = client
+                .fetch_events(
+                    account,
+                    &FetchEventsParams {
+                        after,
+                        limit: Some(1000),
+                        streams: vec![rules.clone()],
+                    },
+                )
+                .await?;
+            {
+                let mut st = self.state()?;
+                for envelope in &page.events {
+                    if !st.holds(&envelope.id)? {
+                        if let Accept::Dropped(_) = st.accept(envelope, true) {
+                            st.dropped += 1;
+                        }
+                    }
+                }
+            }
+            if !page.more || page.next <= after {
+                return Ok(());
+            }
+            after = page.next;
+        }
+    }
+
+    /// Measures the relay's clock. The estimate follows it back, and forward
+    /// only as far as the running clock and the time this device couldn't
+    /// count allow (see `clock.rs`). A relay more than two minutes behind
+    /// the estimate, or ahead of it by more than can be followed, is recorded
+    /// as a tamper receipt.
     async fn estimate_clock(&self, client: &RelayClient) -> Result<()> {
-        let before = self.inner.clock.now();
         let started = Instant::now();
         let relay = client.get_time().await?.now;
         let rtt = i64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-        let offset = relay.since(before.plus(rtt / 2));
         let mut st = self.state()?;
-        st.last_heard = Some(relay);
-        if let Some(moved) = st.time.set_offset(offset) {
-            st.record_core(
-                To::Detail,
-                CoreEvent::Receipt(tamper(format!(
-                    "the clock offset from the relay moved by {} s",
-                    moved / 1000
-                ))),
-                relay,
-                None,
-            )?;
+        let measured = st
+            .time
+            .measure(self.inner.clock.as_ref(), relay.plus(rtt / 2));
+        let now = st.now();
+        st.last_heard = Some(now);
+        let note = if measured.refused > JUMP_LIMIT_MS {
+            Some(format!(
+                "the relay's clock is {} s ahead of what this device can count; not followed",
+                measured.refused / 1000
+            ))
+        } else if measured.gap < -JUMP_LIMIT_MS {
+            Some(format!(
+                "the relay's clock is {} s behind this device's estimate",
+                -measured.gap / 1000
+            ))
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            st.record_core(To::Detail, CoreEvent::Receipt(tamper(note)), now, None)?;
         }
-        st.store.kv_set_json(OFFSET_KEY, &offset)?;
+        st.save_time()?;
         Ok(())
     }
 
@@ -1288,7 +1332,7 @@ impl Node {
             account.save(&st.store)?;
             st.store.set_sync_cursor(0)?;
             st.account = account;
-            st.time.use_relay(None);
+            st.time.use_relay();
             st.published = Published::default();
             st.revoked = false;
             st.relay_error = None;
@@ -1474,7 +1518,7 @@ impl Node {
                 .await
             {
                 Ok(wrapped) => {
-                    let _ = account.unwrap_key(&record.stream, record.epoch, &wrapped.wrapped);
+                    let _ = account.unwrap_key(record, &wrapped.wrapped, now);
                 }
                 Err(error) if not_found(&error) => {}
                 Err(error) => return Err(error.into()),
@@ -1810,7 +1854,7 @@ impl Node {
             capabilities: st.capabilities.clone(),
             zone: Some(st.zone.clone()),
             now,
-            clock_offset_ms: st.time.offset().unwrap_or(0),
+            clock_offset_ms: now.since(st.clock.now()),
             account: st
                 .account
                 .settings
@@ -2078,15 +2122,26 @@ impl Node {
                 _ => None,
             })
             .collect();
+        // As the engine counts them: from a device, in the `state` stream.
+        let state_stream = st.account.stream(StreamClass::State, None);
         let approvals: Vec<(String, mast_model::PersonId, TimeMs)> = st
             .store
-            .query_events(&EventQuery::new().kind("core/attestation").oldest_first())?
+            .query_events(
+                &EventQuery::new()
+                    .kind("core/attestation")
+                    .stream(state_stream)
+                    .oldest_first(),
+            )?
             .into_iter()
             .filter_map(|e| {
                 let Ok(Some(CoreEvent::Attestation(a))) = CoreEvent::from_body(&e.body) else {
                     return None;
                 };
-                let person = st.facts.clients.get(&e.sender)?.person.clone();
+                let client = st.facts.clients.get(&e.sender)?;
+                if client.kind != ClientKind::Device {
+                    return None;
+                }
+                let person = client.person.clone();
                 (a.kind == "approval")
                     .then(|| Some((a.subject?, person, e.received?)))
                     .flatten()
@@ -2131,7 +2186,8 @@ impl Node {
                 let counts = matches!(CoreEvent::from_body(&event.body),
                     Ok(Some(CoreEvent::Retire(x))) if x.rule == r.rule.id)
                     && st.facts.clients.get(&event.sender).is_some_and(|c| {
-                        c.person == r.rule.owner && c.rules.as_ref().is_some_and(|rc| rc.retire)
+                        c.person == r.rule.owner
+                            && c.rules_at(event.received).is_some_and(|rc| rc.retire)
                     })
                     && !cancelled.contains(&event.id);
                 if !counts {

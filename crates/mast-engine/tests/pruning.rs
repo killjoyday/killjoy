@@ -238,3 +238,37 @@ fn unsent_events_and_the_current_session_survive() {
     assert!(w.blocked(t(), &youtube()));
     assert_eq!(answers(&mut pruned, &w, t()), answers(&mut whole, &w, t()));
 }
+
+/// Finding 4 of `docs/security.md` made grants part of how old events are
+/// judged. A grant registered after a prune can only change what the client
+/// sends from then on, so the pruned engine still answers as the whole one.
+/// (Rules, and every other event a grant could matter to, are kept forever.)
+#[test]
+fn a_grant_registered_after_a_prune_answers_as_without_it() {
+    let mut w = two_months(&limit());
+    w.rule(
+        &agent(),
+        Some(t().minus(30 * DAY)),
+        &block(
+            "agent",
+            me(),
+            Target::Any(vec![Matcher::App("com.tiktok".into())]),
+            Condition::Always,
+            HOUR,
+        ),
+    );
+    let mut whole = w.engine.clone();
+    let mut pruned = w.engine.clone();
+    pruned.prune(&w.facts, &w.now(t()), &Retention::default());
+    w.facts
+        .clients
+        .get_mut(&agent())
+        .unwrap()
+        .rules
+        .push(mast_engine::RulesFrom {
+            from: t().plus(MIN),
+            rules: None,
+        });
+    assert_eq!(answers(&mut pruned, &w, t()), answers(&mut whole, &w, t()));
+    assert!(w.blocked(t().plus(DAY), &app("com.tiktok")));
+}

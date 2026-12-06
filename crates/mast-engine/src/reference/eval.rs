@@ -8,8 +8,8 @@ use std::cell::Cell;
 
 use chrono_tz::Tz;
 use mast_model::{
-    Aggregate, ClientKind, Cmp, Condition, Label, MappingOp, Matcher, PersonId, Rule, RuleKind,
-    Scope, SilencePolicy, Source, Target, TimeMs, Window,
+    Aggregate, ClientId, ClientKind, Cmp, Condition, Label, MappingOp, Matcher, PersonId, Rule,
+    RuleKind, Scope, SilencePolicy, Source, Target, TimeMs, Window,
 };
 
 use super::index::{Act, Index, MappingEntry, RuleEntry};
@@ -215,10 +215,14 @@ impl<'a> Ctx<'a> {
         at
     }
 
-    /// Started and not retired.
+    /// Started and not retired. A block starts when this device holds it,
+    /// whatever its stamp; an allow at its stamp.
     pub fn live(&self, r: &RuleEntry) -> bool {
-        self.wake(r.received);
-        r.received <= self.now && self.retired_at(r).is_none_or(|at| self.now < at)
+        let started = r.rule.kind == RuleKind::Block || {
+            self.wake(r.received);
+            r.received <= self.now
+        };
+        started && self.retired_at(r).is_none_or(|at| self.now < at)
     }
 
     pub fn when_holds(&self, r: &RuleEntry) -> bool {
@@ -414,7 +418,7 @@ impl<'a> Ctx<'a> {
             _ => None,
         };
         if let Source::Events { .. } = a.source {
-            let value = self.events_value(&a.source, start, end, rolling);
+            let value = self.events_value(r, &a.source, start, end, rolling);
             return (value, value, Vec::new());
         }
         let mut value = self.own_value(r, &a.source, start, end, rolling);
@@ -495,6 +499,20 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Whether an event from `sender` feeds an `events` source of rule `r`:
+    /// the named sender if there is one, otherwise any client of the rule's
+    /// owner or subject. A third person's app can't satisfy, or count
+    /// towards, a rule about someone else.
+    fn may_count(&self, r: &RuleEntry, from: Option<&ClientId>, sender: &ClientId) -> bool {
+        match from {
+            Some(from) => from == sender,
+            None => self
+                .facts
+                .person(sender)
+                .is_some_and(|p| *p == r.rule.owner || *p == r.rule.subject),
+        }
+    }
+
     /// The sum of other devices' contributions for the window starting at `start`.
     fn contributed(&self, r: &RuleEntry, index: u32, start: TimeMs) -> f64 {
         self.ix
@@ -518,6 +536,7 @@ impl<'a> Ctx<'a> {
 
     fn events_value(
         &self,
+        r: &RuleEntry,
         source: &Source,
         start: TimeMs,
         end: Option<TimeMs>,
@@ -535,7 +554,7 @@ impl<'a> Ctx<'a> {
         self.ix
             .countable
             .iter()
-            .filter(|e| e.kind == kind && from.as_ref().is_none_or(|f| f == e.sender))
+            .filter(|e| e.kind == kind && self.may_count(r, from.as_ref(), e.sender))
             .filter(|e| start <= e.time && end.is_none_or(|end| e.time < end))
             .filter(|e| {
                 matching
@@ -688,7 +707,11 @@ impl<'a> Ctx<'a> {
         view: View,
     ) -> Option<(TimeMs, &'a mast_model::EventId)> {
         let at = if m.op == view.stricter {
-            if !m.add_block {
+            if !m
+                .add_block
+                .as_ref()
+                .is_some_and(|cap| view.against.within(cap))
+            {
                 return None;
             }
             m.received.unwrap_or(self.now)

@@ -6,14 +6,17 @@ use std::sync::Arc;
 
 use mast_api::{StoredEvent, WatchMessage};
 use mast_catalog::Catalog;
-use mast_crypto::{new_event_id, open_event, seal_event, CryptoError};
+use mast_crypto::{
+    holds_rules_log, new_event_id, open_event, rules_log, seal_event, CryptoError, Logged,
+};
 use mast_engine::{Activity, Engine, Facts, Now};
 use mast_model::{
-    Body, Capabilities, ClientId, ClientKind, Contribution, CoreEvent, Decoded, Envelope,
+    Body, Capabilities, ClientId, ClientKind, Contribution, CoreEvent, Decoded, Envelope, EventId,
     GrantPayload, Heartbeat, RuleKind, RuleTime, SilencePolicy, StreamClass, StreamId, TimeMs,
-    Total, Zone, MODEL_VERSION,
+    Total, Zone, MODEL_VERSION, RULES_LOG_TYPES,
 };
 use mast_store::{DeliveredEvent, EventQuery, RejectedEvent, Store};
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, Notify};
 
 use crate::account::Account;
@@ -27,10 +30,26 @@ use crate::labels::Labeler;
 use crate::tracker::{Foreground, Tracker};
 
 const EXIT_MEMORY_KEY: &str = "node/exit_memory";
-pub(crate) const OFFSET_KEY: &str = "node/clock_offset";
+/// The node's time, saved every tick so a restart resumes from it.
+pub(crate) const CLOCK_KEY: &str = "node/clock";
 pub(crate) const HIGH_WATER_KEY: &str = "node/clock_high_water";
 const LOOPBACK_SEQ_KEY: &str = "node/loopback_seq";
 pub(crate) const REVOKED_KEY: &str = "node/revoked";
+/// Events in the `rules` stream this device read and refused (see
+/// [`RefusedRule`]).
+const RULES_REFUSED_KEY: &str = "node/rules_refused";
+
+/// A `rules` event this device verified and decrypted but refused, because
+/// its sender had no right to it or it was malformed. It is not missing, so
+/// it still counts towards its sender's rules log: otherwise one bad event
+/// from a device would block everything on every device for good.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RefusedRule {
+    sender: ClientId,
+    seq: u64,
+    id: EventId,
+    received: TimeMs,
+}
 pub(crate) const REVOKED_MESSAGE: &str = "this device was removed from the account";
 
 /// Which of this device's streams an event goes to.
@@ -106,6 +125,13 @@ impl State {
     /// The relay's time now, as well as this device can tell.
     pub fn now(&self) -> TimeMs {
         self.time.now(self.clock.as_ref())
+    }
+
+    /// Saves the node's time, so a restart resumes from it.
+    pub fn save_time(&mut self) -> Result<()> {
+        let saved = self.time.save(self.clock.as_ref());
+        self.store.kv_set_json(CLOCK_KEY, &saved)?;
+        Ok(())
     }
 
     pub fn engine_now(&self) -> Now {
@@ -228,6 +254,14 @@ impl State {
             // A rule from a newer version: the engine reads it leniently.
             rules_changed = true;
         }
+        // A heartbeat, or an event its rules log counts, can change whether
+        // this device is missing the sender's rules.
+        let kind = event.body.kind.as_str();
+        let logged = (class == Some(StreamClass::Rules) && RULES_LOG_TYPES.contains(&kind))
+            || (class == Some(StreamClass::State) && kind == "core/heartbeat");
+        if logged && event.received.is_some() {
+            rules_changed |= self.refresh_rules_missing_of(&event.sender.clone());
+        }
         if notify {
             if let Some(event) = self.view(event) {
                 let _ = self.events.send(WatchMessage::Event { event });
@@ -240,6 +274,141 @@ impl State {
 
     pub fn refresh_facts(&mut self) {
         self.facts = self.account.facts(self.now());
+        self.refresh_rules_missing();
+    }
+
+    /// Works out again which devices this device is missing `rules` events
+    /// from (`docs/security.md`, decision D): those whose latest heartbeat
+    /// counts events this device doesn't hold, or holds other copies of. A
+    /// store error counts every device that sent a log as missing.
+    pub fn refresh_rules_missing(&mut self) {
+        let devices: Vec<ClientId> = self
+            .facts
+            .clients
+            .iter()
+            .filter(|(client, c)| c.kind == ClientKind::Device && *client != self.me())
+            .map(|(client, _)| client.clone())
+            .collect();
+        self.facts.rules_missing = devices
+            .into_iter()
+            .filter(|device| self.is_missing_rules(device))
+            .collect();
+    }
+
+    /// Updates [`Facts::rules_missing`] for one device. Returns whether it
+    /// changed.
+    fn refresh_rules_missing_of(&mut self, device: &ClientId) -> bool {
+        let is_device = self
+            .facts
+            .clients
+            .get(device)
+            .is_some_and(|c| c.kind == ClientKind::Device);
+        if !is_device || device == self.me() {
+            return false;
+        }
+        let missing = self.is_missing_rules(device);
+        let set = &mut self.facts.rules_missing;
+        if missing {
+            set.insert(device.clone())
+        } else {
+            set.remove(device)
+        }
+    }
+
+    fn is_missing_rules(&self, device: &ClientId) -> bool {
+        match self.latest_rules_log(device) {
+            Ok(None) => false,
+            Ok(Some(log)) => !self
+                .rules_sent_by(device)
+                .is_ok_and(|held| holds_rules_log(&held, &log)),
+            Err(_) => true,
+        }
+    }
+
+    /// The rules log in `device`'s latest heartbeat, if it carries one.
+    fn latest_rules_log(&self, device: &ClientId) -> Result<Option<mast_model::RulesLog>> {
+        let beats = self.store.query_events(
+            &EventQuery::new()
+                .kind("core/heartbeat")
+                .sender(device.clone())
+                .stream(self.account.stream(StreamClass::State, None)),
+        )?;
+        let latest = beats
+            .into_iter()
+            .filter(|e| e.received.is_some())
+            .max_by_key(|e| (e.received, e.seq));
+        Ok(latest.and_then(|e| match CoreEvent::from_body(&e.body) {
+            Ok(Some(CoreEvent::Heartbeat(beat))) => beat.rules,
+            _ => None,
+        }))
+    }
+
+    /// The events `sender` sent to the `rules` stream that a rules log
+    /// counts, as this device holds them, in the order of their `seq`:
+    /// those stored and those read and refused.
+    pub fn rules_sent_by(&self, sender: &ClientId) -> Result<Vec<Logged>> {
+        let stored = self.store.query_events(
+            &EventQuery::new()
+                .kinds(RULES_LOG_TYPES)
+                .sender(sender.clone())
+                .stream(self.account.stream(StreamClass::Rules, None)),
+        )?;
+        let refused: Vec<RefusedRule> = self
+            .store
+            .kv_get_json(RULES_REFUSED_KEY)?
+            .unwrap_or_default();
+        let mut held: Vec<(u64, Logged)> = stored
+            .into_iter()
+            .filter_map(|e| Some((e.seq?, (e.id, e.received?))))
+            .chain(
+                refused
+                    .into_iter()
+                    .filter(|r| &r.sender == sender)
+                    .map(|r| (r.seq, (r.id, r.received))),
+            )
+            .collect();
+        held.sort_by_key(|(seq, _)| *seq);
+        held.dedup_by_key(|(seq, _)| *seq);
+        Ok(held.into_iter().map(|(_, logged)| logged).collect())
+    }
+
+    /// Whether this device holds `id`, stored or read and refused.
+    pub fn holds(&self, id: &EventId) -> Result<bool> {
+        if self.store.get_event(id)?.is_some() {
+            return Ok(true);
+        }
+        let refused: Vec<RefusedRule> = self
+            .store
+            .kv_get_json(RULES_REFUSED_KEY)?
+            .unwrap_or_default();
+        Ok(refused.iter().any(|r| &r.id == id))
+    }
+
+    /// Notes a `rules` event read and refused, if a rules log counts it.
+    fn note_refused(&mut self, envelope: &Envelope, kind: &str, received: TimeMs) {
+        let Some(seq) = envelope.seq else {
+            return;
+        };
+        if !RULES_LOG_TYPES.contains(&kind) {
+            return;
+        }
+        let mut refused: Vec<RefusedRule> = self
+            .store
+            .kv_get_json(RULES_REFUSED_KEY)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if refused.iter().any(|r| r.id == envelope.id) {
+            return;
+        }
+        refused.push(RefusedRule {
+            sender: envelope.sender.clone(),
+            seq,
+            id: envelope.id.clone(),
+            received,
+        });
+        // If this fails, the event counts as missing, which is stricter.
+        let _ = self.store.kv_set_json(RULES_REFUSED_KEY, &refused);
     }
 
     /// The event as the local API shows it. `None` for an event in a stream
@@ -262,6 +431,12 @@ impl State {
         let Some(received) = envelope.received else {
             return Accept::Dropped("no received time".into());
         };
+        // A stamp further ahead than this device can account for is not
+        // believed (`docs/security.md`, decision C). Dropping a `rules`
+        // event this way makes its sender's rules unreadable (decision D).
+        if received > self.time.latest_stamp(self.clock.as_ref()) {
+            return Accept::Dropped("stamped further ahead than this device can count".into());
+        }
         if self.account.grants.sign_key(&envelope.sender).is_none() {
             return retry_or_drop("unknown sender");
         }
@@ -288,6 +463,9 @@ impl State {
                 return Accept::Dropped("sender has no valid grant".into());
             };
             if let Err(reason) = check_rules_stream_capability(grant, &body) {
+                let kind = body.kind.clone();
+                self.note_refused(envelope, &kind, received);
+                self.refresh_rules_missing_of(&envelope.sender);
                 return Accept::Dropped(reason.to_owned());
             }
         }
@@ -635,6 +813,7 @@ impl State {
                 version: MODEL_VERSION,
                 clock: self.clock.now(),
                 platform: self.capabilities.platform.clone(),
+                rules: Some(rules_log(&self.rules_sent_by(&self.me().clone())?)),
             }),
             now,
             Some("heartbeat".into()),
@@ -648,7 +827,7 @@ impl State {
             return false;
         };
         client.kind == ClientKind::Device
-            || client.rules.as_ref().is_some_and(|c| {
+            || client.rules_at(None).is_some_and(|c| {
                 c.add_allow
                     && c.add_block
                         .as_ref()

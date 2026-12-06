@@ -998,6 +998,7 @@ fn model() -> Value {
             version: 1,
             clock: TimeMs(T0 - 2_000),
             platform: "linux".into(),
+            rules: None,
         }),
         CoreEvent::Capabilities(Capabilities {
             platform: "linux".into(),

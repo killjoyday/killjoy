@@ -527,6 +527,7 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
                 version: 1,
                 clock: now.minus(ago),
                 platform: platform.into(),
+                rules: None,
             })
             .to_body(now.minus(ago)),
             Some(now.minus(ago)),
