@@ -3,6 +3,7 @@ package dev.mast.app.core
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import java.io.File
 import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,7 +37,8 @@ object Mast {
 
     fun open(context: Context, platform: PlatformCallback) {
         val dir = File(context.filesDir, "mast")
-        device = Device.open(dir.path, defaultDeviceName(context), zone(), platform)
+        val secrets = KeystoreSecretStore(context.applicationContext)
+        device = Device.open(dir.path, defaultDeviceName(context), zone(), platform, secrets)
     }
 
     fun rulesChanged() {
@@ -44,6 +46,16 @@ object Mast {
     }
 
     fun zoneChanged() = device.setZone(zone())
+
+    fun refreshCapabilities() {
+        if (::device.isInitialized) {
+            try {
+                device.refreshCapabilities()
+            } catch (e: Exception) {
+                Log.w("Mast", "Failed to refresh capabilities", e)
+            }
+        }
+    }
 
     fun defaultDeviceName(context: Context): String {
         val global = try {

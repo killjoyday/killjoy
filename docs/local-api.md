@@ -43,7 +43,7 @@ tokio::try_join!(
 )?;
 ```
 
-`backend` is the `Arc<dyn Backend>`; `shutdown_signal()` stands for whatever future the node already passes to `serve_unix`. If the port is taken, `serve_tcp` returns the bind error; the node may log it and keep serving the socket, since only the dashboard needs TCP.
+`backend` is the `Arc<dyn Backend>`; `shutdown_signal()` stands for whatever future the node already passes to `serve_unix`. `mastd` starts both by default (binding the Unix socket first, then binding `127.0.0.1:47310` via `tcp::LoopbackServer::bind`). If the loopback port is already taken, `mastd` logs a warning, removes any stale `loopback-address` file, and keeps running and enforcing over the Unix socket, since the dashboard is secondary. Pass `--dashboard-port <PORT>` (`MAST_DASHBOARD_PORT`, or `dashboard_port` in `config.toml`; `0` picks any free port) to move it, or `--no-dashboard` (`MAST_NO_DASHBOARD`, or `dashboard = false` in `config.toml`) to disable it.
 
 **The dashboard's files.** `crates/mast-api/build.rs` embeds whatever is in `web/build` (or `$MAST_WEB_BUILD`) when the `server` feature is on. Build it first with `pnpm install && pnpm build` in `web/`. Without it, a clean clone still compiles: the API works, and the dashboard's paths answer `503` with a page saying how to build it.
 
@@ -257,8 +257,19 @@ Every rule the node knows that counts (see "Which events count" in `docs/engine.
 { "rules": [ {
   "rule": { … },                 // a mast_model::Rule
   "event": "01J…",              // the core/rule event
+  "sender": "c_…",              // client that added this rule, if known
   "received": ms,                // absent while unsent
   "in_force": true,              // block: its `when` holds, it isn't lifted or retired. allow: it isn't retired
+  "in_force_until": ms,          // when an active block stops applying if nothing changes; absent if not in force or until further notice
+  "next_start": ms,              // when an inactive scheduled/one-off block next starts; absent otherwise
+  "progress": {                  // current progress toward the rule's first aggregate condition (absent when none)
+    "value": 1200.0,
+    "limit": 2700.0,
+    "shared": true,              // absent when false
+    "by_device": [               // shared aggregates only, largest first (absent when empty)
+      { "device": "c_…", "name": "laptop", "this_device": true, "value": 900.0 }
+    ]
+  },
   "lifted": true,                // the exit holds now (absent when false)
   "lifted_until": ms,            // when a granted exit's lift ends; absent if it lasts while the exit condition holds
   "retiring": [ {                // pending retirements, earliest effective first (absent when none)

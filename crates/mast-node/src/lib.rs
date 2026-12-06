@@ -19,7 +19,9 @@ pub mod testing;
 pub mod tracker;
 
 pub use mast_api as api;
+pub use mast_store::{SecretStore, StoreError};
 
 pub use clock::{Clock, FakeClock, SystemClock};
 pub use error::{NodeError, Result};
 pub use node::{Node, NodeConfig};
+pub use state::PruneReport;

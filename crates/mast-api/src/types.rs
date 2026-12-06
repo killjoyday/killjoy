@@ -550,12 +550,27 @@ pub struct RuleState {
     pub rule: Rule,
     /// The `core/rule` event that carries it.
     pub event: EventId,
+    /// The client that added this rule, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<ClientId>,
     /// When the relay accepted it. `None` while unsent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received: Option<TimeMs>,
     /// A block: it applies now (its `when` holds, it isn't lifted and it isn't
     /// retired). An allow: it stands (it isn't retired), whatever it wins against.
     pub in_force: bool,
+    /// When a block currently in force is expected to stop applying if nothing
+    /// else changes (end of schedule, window reset, one-off end, or pending
+    /// retirement). Absent when not in force or until further notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_force_until: Option<TimeMs>,
+    /// When a block that is not currently in force next starts applying (for
+    /// example the next window of a schedule or a future one-off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_start: Option<TimeMs>,
+    /// Current progress toward the rule's first aggregate condition, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<RuleProgress>,
     /// The exit holds now, so the block doesn't apply.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lifted: bool,
@@ -576,6 +591,31 @@ pub struct RuleState {
     /// plain block of its target.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unreadable: bool,
+}
+
+/// Current progress toward a rule's first aggregate condition in its current window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleProgress {
+    /// Current total in the aggregate's unit (seconds, opens, items, or event value).
+    pub value: f64,
+    /// The aggregate's threshold (`Aggregate::value`).
+    pub limit: f64,
+    /// True when the aggregate combines contributions across devices.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+    /// Per-device breakdown for shared aggregates, largest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_device: Vec<DeviceContribution>,
+}
+
+/// One device's contribution to a shared aggregate in its current window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceContribution {
+    pub device: ClientId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub this_device: bool,
+    pub value: f64,
 }
 
 /// A pending `core/retire`.

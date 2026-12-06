@@ -369,11 +369,29 @@ export interface Retirement {
   needs_approval?: boolean;
 }
 
+export interface DeviceContribution {
+  device: ClientId;
+  name?: string;
+  this_device: boolean;
+  value: number;
+}
+
+export interface RuleProgress {
+  value: number;
+  limit: number;
+  shared?: boolean;
+  by_device?: DeviceContribution[];
+}
+
 export interface RuleState {
   rule: Rule;
   event: EventId;
+  sender?: ClientId;
   received?: TimeMs;
   in_force: boolean;
+  in_force_until?: TimeMs;
+  next_start?: TimeMs;
+  progress?: RuleProgress;
   lifted?: boolean;
   lifted_until?: TimeMs;
   retiring?: Retirement[];

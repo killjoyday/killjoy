@@ -1593,3 +1593,469 @@ async fn a_heartbeat_counting_rules_events_this_device_lacks_blocks_everything()
     }
     assert!(youtube_allowed().await);
 }
+
+#[tokio::test]
+async fn daily_pruning_keeps_90d_history_bounds_store_and_restarts_with_same_answers() {
+    let f = fixture();
+    {
+        let mut st = f.node.state().unwrap();
+        st.publish_capabilities().unwrap();
+    }
+    let added = f.youtube_limit(10 * 60).await;
+
+    // Simulate 120 days (4 months) of usage: 5 minutes of YouTube each day
+    // (under the 10-minute limit), advancing day by day so automatic daily
+    // pruning runs along the way.
+    const DAYS: i64 = 120;
+    for day in 0..DAYS {
+        let day_start = START.plus(day * TimeMs::DAY);
+        let jump = day_start.since(f.clock.now());
+        if jump > 0 {
+            f.clock.advance(jump);
+        }
+        f.front(YOUTUBE).await;
+        for _ in 0..5 {
+            f.pass(MINUTE).await;
+        }
+        f.front("org.example.notes").await;
+        f.pass(MINUTE).await;
+    }
+
+    // On the final day, push YouTube over the 10-minute limit (6 more minutes
+    // -> 11 minutes total today) so the block is in force.
+    f.front(YOUTUBE).await;
+    for _ in 0..6 {
+        f.pass(MINUTE).await;
+    }
+    f.front("org.example.notes").await;
+    f.pass(MINUTE).await;
+    let report = f.node.prune().await.unwrap();
+    assert!(
+        report.kept_in_engine < 400,
+        "engine should keep only recent window + rules, kept {}",
+        report.kept_in_engine
+    );
+
+    let decision_before = f
+        .node
+        .decide(DecideQuery {
+            app: Some(YOUTUBE.into()),
+            domain: None,
+        })
+        .await
+        .unwrap();
+    assert!(!decision_before.allowed);
+    assert_eq!(decision_before.restrictions.len(), 1);
+    assert_eq!(decision_before.restrictions[0].rule, added.rule.id);
+
+    let rules_before = f.node.rules().await.unwrap();
+    assert_eq!(rules_before.rules.len(), 1);
+    assert!(rules_before.rules[0].in_force);
+
+    // 1. Recent history (10 days ago, pruned from engine) and 60 days ago
+    //    (within 90-day history window) are preserved for local queries.
+    let day_110 = START.plus(110 * TimeMs::DAY);
+    let summary_10d = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: day_110.minus(TimeMs::HOUR),
+            to: day_110.plus(TimeMs::HOUR),
+            group_by: GroupBy::Service,
+        })
+        .await
+        .unwrap();
+    assert_eq!(summary_10d.total_seconds, 360); // 5m youtube + 1m notes
+
+    let day_60 = START.plus(60 * TimeMs::DAY);
+    let summary_60d = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: day_60.minus(TimeMs::HOUR),
+            to: day_60.plus(TimeMs::HOUR),
+            group_by: GroupBy::Service,
+        })
+        .await
+        .unwrap();
+    assert_eq!(summary_60d.total_seconds, 360);
+
+    // 2. Events older than 90 days (e.g. day 5, 115 days ago) were deleted
+    //    from SQLite so the database stops growing.
+    let day_5 = START.plus(5 * TimeMs::DAY);
+    let summary_115d = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: day_5.minus(TimeMs::HOUR),
+            to: day_5.plus(TimeMs::HOUR),
+            group_by: GroupBy::Service,
+        })
+        .await
+        .unwrap();
+    assert_eq!(summary_115d.total_seconds, 0);
+
+    // 3. Startup replay skips engine-pruned events, keeping restart fast.
+    let replayed_count = {
+        let st = f.node.state().unwrap();
+        let mut count = 0usize;
+        st.store.replay_events(None, 500, |_| count += 1).unwrap();
+        count
+    };
+    assert!(
+        replayed_count < 400,
+        "startup replay should be bounded to recent window, got {replayed_count}"
+    );
+
+    // 4. Restarting produces identical rule and decision answers and keeps
+    //    device capabilities and 90-day history intact.
+    let restart_start = std::time::Instant::now();
+    let reopened = open_in(f.dir.path(), &f.clock, &f.platform);
+    let restart_elapsed = restart_start.elapsed();
+    assert!(
+        restart_elapsed < std::time::Duration::from_secs(5),
+        "restart took unexpectedly long: {restart_elapsed:?}"
+    );
+
+    let decision_after = reopened
+        .decide(DecideQuery {
+            app: Some(YOUTUBE.into()),
+            domain: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(decision_after, decision_before);
+
+    let rules_after = reopened.rules().await.unwrap();
+    assert_eq!(rules_after, rules_before);
+
+    let summary_60d_after = reopened
+        .usage_summary(UsageSummaryQuery {
+            from: day_60.minus(TimeMs::HOUR),
+            to: day_60.plus(TimeMs::HOUR),
+            group_by: GroupBy::Service,
+        })
+        .await
+        .unwrap();
+    assert_eq!(summary_60d_after, summary_60d);
+
+    let devices = reopened.devices().await.unwrap();
+    assert!(devices.devices[0].capabilities.is_some());
+}
+
+#[tokio::test]
+async fn pruning_runs_shortly_after_start_and_engine_time_never_regresses() {
+    let f = fixture();
+    assert_eq!(f.node.state().unwrap().pruned_at, None);
+
+    // 15 seconds is before the initial prune delay.
+    f.pass(15_000).await;
+    assert_eq!(f.node.state().unwrap().pruned_at, None);
+
+    // Once 30 seconds have passed since open, the initial prune runs.
+    f.pass(15_000).await;
+    let first_pruned = f.node.state().unwrap().pruned_at;
+    assert_eq!(first_pruned, Some(START.plus(30_000)));
+
+    // Simulate a restart after which a relay measurement pulls `now()` back
+    // before `pruned_at` (a relay may always move the estimate back):
+    // `engine_now()` stays >= `pruned_at`.
+    let earlier_clock = FakeClock::new(START);
+    let reopened = open_in(f.dir.path(), &earlier_clock, &f.platform);
+    {
+        let mut st = reopened.state().unwrap();
+        st.time.use_relay();
+        st.time.measure(&earlier_clock, START.minus(TimeMs::HOUR));
+        assert!(st.now() < first_pruned.unwrap());
+        assert_eq!(st.engine_now().time, first_pruned.unwrap());
+    }
+}
+
+struct MemorySecrets {
+    map: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+}
+
+impl MemorySecrets {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            map: std::sync::Mutex::new(std::collections::HashMap::new()),
+        })
+    }
+}
+
+impl mast_store::SecretStore for MemorySecrets {
+    fn get(&self, key: &str) -> std::result::Result<Option<Vec<u8>>, mast_store::StoreError> {
+        Ok(self.map.lock().unwrap().get(key).cloned())
+    }
+
+    fn set(&self, key: &str, value: &[u8]) -> std::result::Result<(), mast_store::StoreError> {
+        self.map
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), value.to_vec());
+        Ok(())
+    }
+
+    fn delete(&self, key: &str) -> std::result::Result<(), mast_store::StoreError> {
+        self.map.lock().unwrap().remove(key);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn injectable_secret_store_migrates_existing_sqlite_secrets_and_reopens() {
+    let f = fixture();
+    let original_device = f.node.device().unwrap();
+    let rule = f.youtube_limit(60).await;
+    drop(f.node);
+
+    // Upgrade the same data directory to an injected SecretStore.
+    let secrets = MemorySecrets::new();
+    let config = NodeConfig::new(f.dir.path(), "test device", "Etc/UTC", f.platform.clone())
+        .with_clock(Arc::new(f.clock.clone()))
+        .with_secrets(secrets.clone());
+    let upgraded = Node::open(config).unwrap();
+
+    assert_eq!(upgraded.device().unwrap(), original_device);
+    let rules = upgraded.rules().await.unwrap().rules;
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].rule.id, rule.rule.id);
+
+    // Secrets moved out of SQLite into the injected store.
+    let stored_keys: Vec<String> = secrets.map.lock().unwrap().keys().cloned().collect();
+    assert!(stored_keys.iter().any(|k| k == "identity_key"));
+    assert!(stored_keys.iter().any(|k| k == "account_secret"));
+    assert!(
+        stored_keys
+            .iter()
+            .any(|k| k.starts_with("stream_private_key/")),
+        "expected stream private keys, got {stored_keys:?}"
+    );
+    drop(upgraded);
+
+    // SQLite's secrets table is empty now.
+    let sqlite = Store::open(f.dir.path().join("node.db")).unwrap();
+    assert!(sqlite.get_identity_key().unwrap().is_none());
+    assert!(sqlite.get_account_secret().unwrap().is_none());
+    drop(sqlite);
+
+    // Reopening again with the same injected SecretStore keeps working.
+    let reopened = Node::open(
+        NodeConfig::new(f.dir.path(), "test device", "Etc/UTC", f.platform.clone())
+            .with_clock(Arc::new(f.clock.clone()))
+            .with_secrets(secrets),
+    )
+    .unwrap();
+    assert_eq!(reopened.device().unwrap(), original_device);
+    assert_eq!(reopened.rules().await.unwrap().rules.len(), 1);
+}
+
+#[tokio::test]
+async fn expired_one_off_block_does_not_prevent_account_setup() {
+    let f = fixture();
+    f.node
+        .add_rule_from_template(Template::LockNow(LockNow {
+            duration_ms: 5 * MINUTE as u64,
+            allow: Vec::new(),
+            terms: Terms::default(),
+        }))
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+
+    // While active, has_unretired_blocks is true and create_account refuses with Conflict.
+    assert!(f.node.state().unwrap().has_unretired_blocks());
+    let active_err = f
+        .node
+        .create_account(CreateAccount {
+            relay: "http://127.0.0.1:1".into(),
+            signup_token: "t".into(),
+            device_name: "laptop".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(active_err, NodeError::Conflict(_)));
+
+    // Once the one-off window has ended, has_unretired_blocks is false and setup proceeds past the check.
+    f.pass(6 * MINUTE).await;
+    assert!(!f.node.state().unwrap().has_unretired_blocks());
+    let expired_err = f
+        .node
+        .create_account(CreateAccount {
+            relay: "http://127.0.0.1:1".into(),
+            signup_token: "t".into(),
+            device_name: "laptop".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        !matches!(expired_err, NodeError::Conflict(_)),
+        "expired one-off should not return Conflict, got {expired_err:?}"
+    );
+}
+
+#[tokio::test]
+async fn set_zone_updates_schedule_evaluation_without_restart() {
+    let f = fixture();
+    // START is 10:00 UTC. Add a bedtime 20:00..22:00 in the device's zone.
+    f.node
+        .add_rule_from_template(Template::Bedtime(Bedtime {
+            start: 20 * 60,
+            end: 22 * 60,
+            days: Vec::new(),
+            allow: Vec::new(),
+            terms: Terms::default(),
+        }))
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+
+    // At 10:00 UTC in Etc/UTC, bedtime is not in force and starts in 10 hours.
+    let before = &f.node.rules().await.unwrap().rules[0];
+    assert!(!before.in_force);
+    assert_eq!(before.next_start, Some(START.plus(10 * TimeMs::HOUR)));
+    assert_eq!(before.in_force_until, None);
+
+    // Move the device to Australia/Melbourne (UTC+11 in December -> 21:00 local).
+    f.node.set_zone("Australia/Melbourne").await.unwrap();
+    assert_eq!(
+        f.node.status().await.unwrap().zone.as_deref(),
+        Some("Australia/Melbourne")
+    );
+    let after = &f.node.rules().await.unwrap().rules[0];
+    assert!(after.in_force);
+    assert_eq!(after.in_force_until, Some(START.plus(TimeMs::HOUR)));
+    assert_eq!(after.next_start, None);
+}
+
+#[tokio::test]
+async fn run_and_shutdown_can_be_reused_on_the_same_node() {
+    let f = fixture();
+    for _ in 0..2 {
+        let node = f.node.clone();
+        let handle = tokio::spawn(async move { node.run().await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        f.node.shutdown();
+        let res = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("run stopped promptly")
+            .expect("run task joined");
+        res.expect("run succeeded");
+    }
+}
+
+#[tokio::test]
+async fn refresh_capabilities_updates_status_and_advertises_change() {
+    let f = fixture();
+    assert!(f
+        .node
+        .status()
+        .await
+        .unwrap()
+        .capabilities
+        .enforce
+        .contains(&"block".to_owned()));
+    assert!(!f.node.refresh_capabilities().await.unwrap());
+
+    f.platform.set_capabilities(mast_model::Capabilities {
+        platform: "fake".into(),
+        observe: vec!["session".into()],
+        enforce: Vec::new(),
+    });
+    assert!(f.node.refresh_capabilities().await.unwrap());
+    let status = f.node.status().await.unwrap();
+    assert!(status.capabilities.enforce.is_empty());
+    let devices = f.node.devices().await.unwrap();
+    assert!(devices.devices[0]
+        .capabilities
+        .as_ref()
+        .unwrap()
+        .enforce
+        .is_empty());
+}
+
+#[tokio::test]
+async fn record_receipt_report_import_and_enriched_rule_state() {
+    let f = fixture();
+    let me = f.node.device().unwrap();
+    let added = f.youtube_limit(120).await;
+
+    // Import 60s of pre-install YouTube usage.
+    let imported = f
+        .node
+        .import_observations(
+            vec![
+                FakePlatform::foreground(START.minus(10 * MINUTE), YOUTUBE),
+                Observation::new(START.minus(9 * MINUTE), ObservationKind::Foreground(None)),
+            ],
+            START,
+        )
+        .await
+        .unwrap();
+    assert!(imported >= 1);
+
+    // RuleState reports sender, shared progress (60 / 120s), and per-device contribution.
+    let rule = &f.node.rules().await.unwrap().rules[0];
+    assert_eq!(rule.rule.id, added.rule.id);
+    assert_eq!(rule.sender, Some(me.clone()));
+    assert!(!rule.in_force);
+    let progress = rule.progress.as_ref().expect("progress populated");
+    assert_eq!(progress.value, 60.0);
+    assert_eq!(progress.limit, 120.0);
+    assert!(progress.shared);
+    assert_eq!(progress.by_device.len(), 1);
+    assert_eq!(progress.by_device[0].device, me);
+    assert!(progress.by_device[0].this_device);
+    assert_eq!(progress.by_device[0].value, 60.0);
+
+    // Platform receipt and report record proper core events in detail stream.
+    f.node
+        .record_receipt(
+            Receipt {
+                kind: ReceiptKind::Tamper,
+                rule: None,
+                action: None,
+                app: None,
+                detail: Some("accessibility disabled".into()),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    f.node
+        .record_report(
+            Report {
+                kind: "intent".into(),
+                text: Some("watching a lecture".into()),
+                value: None,
+                app: Some(YOUTUBE.into()),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let receipts = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/receipt".into()),
+            ..EventsQuery::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    assert!(receipts
+        .iter()
+        .any(|e| e.body.data["kind"] == "tamper"
+            && e.body.data["detail"] == "accessibility disabled"));
+
+    let reports = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/report".into()),
+            ..EventsQuery::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].body.data["kind"], "intent");
+    assert_eq!(reports[0].body.data["text"], "watching a lecture");
+}

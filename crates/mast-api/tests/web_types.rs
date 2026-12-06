@@ -100,8 +100,17 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
 
     let mut rules = serde_json::to_value(&demo_rules).unwrap();
     rules["rules"].as_array_mut().unwrap().push(json!({
-        "rule": everything_rule(), "event": "01JDEMAAAAAAAAAAAAAAAAAAAB", "received": NOW.0,
-        "in_force": true, "lifted": true, "lifted_until": NOW.0 + 60_000,
+        "rule": everything_rule(), "event": "01JDEMAAAAAAAAAAAAAAAAAAAB", "sender": testing::DEVICE,
+        "received": NOW.0, "in_force": true, "in_force_until": NOW.0 + 3_600_000,
+        "next_start": NOW.0 + 7_200_000,
+        "progress": {
+            "value": 1200.0, "limit": 2700.0, "shared": true,
+            "by_device": [
+                { "device": testing::DEVICE, "name": "laptop", "this_device": true, "value": 900.0 },
+                { "device": testing::OTHER_DEVICE, "name": "phone", "this_device": false, "value": 300.0 }
+            ]
+        },
+        "lifted": true, "lifted_until": NOW.0 + 60_000,
         "retiring": [{ "event": "01JDEMAAAAAAAAAAAAAAAAAAAC", "requested": NOW.0, "at": NOW.0 + 86_400_000, "needs_approval": true }],
         "retired": NOW.0 + 90_000_000, "wins_against": ["r_otheraaaaaaaaaaaaaaaaaaaaa"], "unreadable": true
     }));

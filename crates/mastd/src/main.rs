@@ -3,6 +3,7 @@
 //! until SIGTERM or SIGINT. See `docs/linux.md`.
 
 mod config;
+mod dashboard;
 mod platform;
 
 use std::fs::File;
@@ -106,8 +107,9 @@ async fn run(args: Args) -> Result<()> {
     // The server binds the socket at once, and refuses if another server
     // answers there; that ends the service below.
     let (stop_tx, stop) = watch::channel(false);
-    let server = tokio::spawn(mast_api::server::serve_unix(
+    let server = tokio::spawn(dashboard::serve(
         config.socket.clone(),
+        config.dashboard_port,
         Arc::new(node.clone()),
         wait_for(stop.clone()),
     ));

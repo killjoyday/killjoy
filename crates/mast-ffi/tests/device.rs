@@ -1,6 +1,7 @@
 //! The node-backed FFI device, driven through a fake callback platform the way
 //! the Android app drives it.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,7 +10,8 @@ use std::time::Duration;
 use mast_ffi::{
     ApplyOutcome, Device, DeviceError, DraftAction, DraftSchedule, EventsFilter, Limit,
     Observation, ObservationKind, PairingStateView, Per, PlatformCallback, PlatformCapabilities,
-    PlatformDirective, PlatformDirectiveKind, ReceiptOutcome, RuleDraft,
+    PlatformDirective, PlatformDirectiveKind, ReceiptOutcome, RuleDraft, SecretStoreCallback,
+    SecretStoreError,
 };
 use mast_model::TimeMs;
 use mast_node::clock::FakeClock;
@@ -481,12 +483,26 @@ fn node_status_devices_events_and_run_lifecycle_work() {
 
     let tampers = device
         .query_events(EventsFilter {
-            kind: Some("core/attestation".into()),
+            kind: Some("core/receipt".into()),
             ..EventsFilter::default()
         })
         .unwrap();
-    assert_eq!(tampers.len(), 1);
-    assert!(tampers[0].trusted);
+    assert!(tampers
+        .iter()
+        .any(|e| e.data_json.contains("\"kind\":\"tamper\"")
+            && e.data_json.contains("accessibility off")));
+    assert!(tampers.iter().all(|e| e.trusted));
+
+    let reports = device
+        .query_events(EventsFilter {
+            kind: Some("core/report".into()),
+            ..EventsFilter::default()
+        })
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].trusted);
+    assert!(reports[0].data_json.contains("\"kind\":\"intent\""));
+    assert!(reports[0].data_json.contains("checking a tutorial"));
 }
 
 #[test]
@@ -659,4 +675,94 @@ fn expired_standalone_one_off_does_not_block_account_setup() {
         "expired one-off should not block setup, got {expired_err:?}"
     );
     assert!(device.rules(NOON + 6 * MINUTE).is_empty());
+}
+
+#[derive(Default)]
+struct FakeSecretStore {
+    entries: Mutex<HashMap<String, Vec<u8>>>,
+}
+
+impl SecretStoreCallback for FakeSecretStore {
+    fn get(&self, key: String) -> Result<Option<Vec<u8>>, SecretStoreError> {
+        Ok(self.entries.lock().unwrap().get(&key).cloned())
+    }
+
+    fn set(&self, key: String, value: Vec<u8>) -> Result<(), SecretStoreError> {
+        self.entries.lock().unwrap().insert(key, value);
+        Ok(())
+    }
+
+    fn delete(&self, key: String) -> Result<(), SecretStoreError> {
+        self.entries.lock().unwrap().remove(&key);
+        Ok(())
+    }
+}
+
+#[test]
+fn secret_store_callback_migrates_existing_sqlite_secrets() {
+    let path = dir("secret-migration");
+    let clock = FakeClock::new(TimeMs(NOON));
+
+    // Old install with no injected SecretStore keeps keys in SQLite.
+    let old = Device::open_with_clock(
+        path.clone(),
+        "phone".into(),
+        "Etc/UTC".into(),
+        FakePlatform::new(),
+        Arc::new(clock.clone()),
+    )
+    .unwrap();
+    let old_id = old.status().unwrap().device_id;
+    old.add_rule(block(&[VIDEO]), NOON).unwrap();
+    drop(old);
+
+    // Upgraded install injects a SecretStoreCallback via the UniFFI constructor.
+    let callback = Arc::new(FakeSecretStore::default());
+    struct SharedCallback(Arc<FakeSecretStore>);
+    impl SecretStoreCallback for SharedCallback {
+        fn get(&self, key: String) -> Result<Option<Vec<u8>>, SecretStoreError> {
+            self.0.get(key)
+        }
+        fn set(&self, key: String, value: Vec<u8>) -> Result<(), SecretStoreError> {
+            self.0.set(key, value)
+        }
+        fn delete(&self, key: String) -> Result<(), SecretStoreError> {
+            self.0.delete(key)
+        }
+    }
+
+    let upgraded = Device::open(
+        path.clone(),
+        "phone".into(),
+        "Etc/UTC".into(),
+        Box::new(FakePlatform::default()),
+        Some(Box::new(SharedCallback(Arc::clone(&callback)))),
+    )
+    .unwrap();
+    assert_eq!(upgraded.status().unwrap().device_id, old_id);
+    assert_eq!(upgraded.decide(VIDEO.into(), NOON).len(), 1);
+    drop(upgraded);
+
+    // All secrets moved into the callback store and out of SQLite.
+    let keys: Vec<String> = callback.entries.lock().unwrap().keys().cloned().collect();
+    assert!(keys.iter().any(|k| k == "identity_key"));
+    assert!(keys.iter().any(|k| k == "account_secret"));
+    assert!(keys.iter().any(|k| k.starts_with("stream_private_key/")));
+
+    let sqlite = mast_store::Store::open(PathBuf::from(&path).join("node.db")).unwrap();
+    assert!(sqlite.get_identity_key().unwrap().is_none());
+    assert!(sqlite.get_account_secret().unwrap().is_none());
+    drop(sqlite);
+
+    // Reopening again with the same callback store preserves identity and rules.
+    let reopened = Device::open(
+        path,
+        "phone".into(),
+        "Etc/UTC".into(),
+        Box::new(FakePlatform::default()),
+        Some(Box::new(SharedCallback(callback))),
+    )
+    .unwrap();
+    assert_eq!(reopened.status().unwrap().device_id, old_id);
+    assert_eq!(reopened.decide(VIDEO.into(), NOON).len(), 1);
 }

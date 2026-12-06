@@ -6,34 +6,33 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use chrono::{Datelike, NaiveDate, TimeZone, Timelike};
 use chrono_tz::Tz;
 use mast_catalog::Catalog;
-use mast_crypto::{new_event_id, new_rule_id};
+use mast_crypto::new_rule_id;
 use mast_model::{
-    Action, Aggregate, Attestation, ClientId, ClientKind, Condition, CoreEvent, Decoded, Matcher,
-    Rule, RuleId, RuleKind, RuleTime, Schedule, Scope, Source, StreamClass, Target, TimeMs, Window,
+    Action, ClientId, ClientKind, Condition, CoreEvent, Receipt, ReceiptKind, Report, RuleId,
+    RuleKind, RuleTime, StreamClass, TimeMs,
 };
 use mast_node::api::{
     AcceptPairing, CreateAccount, DecideQuery, DeviceInfo, EventsQuery, NewEvent, NewRule, Order,
-    PairingState, RuleState, StartPairing, Status, UsageDetailQuery, WatchMessage,
+    PairingState, RuleState, StartPairing, UsageDetailQuery, WatchMessage,
 };
 use mast_node::clock::{Clock, SystemClock};
-use mast_node::tracker::{Foreground as TrackerForeground, Signal, Tracker};
 use mast_node::{Node, NodeConfig};
 use mast_platform::{
     Foreground as PlatformForeground, Observation as PlatformObservation,
     ObservationKind as PlatformObservationKind,
 };
-use mast_store::Store;
+use mast_store::SecretStore;
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
-use crate::draft::{draft_from_rule, first_limit, rule_from_draft, RuleDraft};
+use crate::draft::{draft_from_rule, rule_from_draft, RuleDraft};
 use crate::migrate::{
     load_or_init_meta, migrate_legacy_into_store, needs_legacy_migration, save_meta, FfiMeta,
 };
 use crate::platform::{view_action, CallbackPlatform, PlatformCallback};
+use crate::secrets::{CallbackSecretStore, SecretStoreCallback};
 use crate::types::{
     AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
     DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
@@ -58,18 +57,15 @@ struct LiveState {
 struct RunnerState {
     run_handle: Option<JoinHandle<()>>,
     watch_handle: Option<JoinHandle<()>>,
-    needs_reopen: bool,
 }
 
 #[derive(uniffi::Object)]
 pub struct Device {
     dir: PathBuf,
-    device_name: String,
     zone: RwLock<String>,
-    clock: Arc<dyn Clock>,
     platform: Arc<CallbackPlatform>,
     runtime: Runtime,
-    node: RwLock<Arc<Node>>,
+    node: Arc<Node>,
     runner: Mutex<RunnerState>,
     live: Mutex<LiveState>,
     meta: Mutex<FfiMeta>,
@@ -85,19 +81,25 @@ impl Drop for Device {
 impl Device {
     /// Opens the device node in `dir`, creating a standalone identity on first
     /// use or migrating an earlier `device.json` + `events.jsonl` install.
+    /// When `secrets` is supplied, sensitive keys live there instead of SQLite
+    /// and any existing SQLite secrets are migrated over on open.
     #[uniffi::constructor]
     pub fn open(
         dir: String,
         device_name: String,
         zone: String,
         platform: Box<dyn PlatformCallback>,
+        secrets: Option<Box<dyn SecretStoreCallback>>,
     ) -> Result<Arc<Self>, DeviceError> {
-        Self::open_with_clock(
+        let secret_store: Option<Arc<dyn SecretStore>> =
+            secrets.map(|cb| CallbackSecretStore::new(Arc::from(cb)) as Arc<dyn SecretStore>);
+        Self::open_with_clock_and_secrets(
             dir,
             device_name,
             zone,
             Arc::from(platform),
             Arc::new(SystemClock::new()),
+            secret_store,
         )
     }
 
@@ -112,18 +114,12 @@ impl Device {
         {
             return Ok(());
         }
-        if runner.needs_reopen {
-            let fresh = Node::open(self.node_config())?;
-            *self.node.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(fresh);
-            runner.needs_reopen = false;
-        }
-        let node = self.node();
-        let run_node = Arc::clone(&node);
+        let run_node = Arc::clone(&self.node);
         let run_handle = self.runtime.spawn(async move {
             let _ = run_node.run().await;
         });
 
-        let mut rx = node.watch();
+        let mut rx = self.node.watch();
         let platform = Arc::clone(&self.platform);
         let watch_handle = self.runtime.spawn(async move {
             loop {
@@ -160,18 +156,13 @@ impl Device {
     pub fn stop(&self) {
         let (run_handle, watch_handle) = {
             let mut runner = self.runner.lock().unwrap_or_else(|e| e.into_inner());
-            let run = runner.run_handle.take();
-            let watch = runner.watch_handle.take();
-            if run.is_some() {
-                runner.needs_reopen = true;
-            }
-            (run, watch)
+            (runner.run_handle.take(), runner.watch_handle.take())
         };
         if let Some(watch) = watch_handle {
             watch.abort();
         }
         if let Some(handle) = run_handle {
-            self.node().shutdown();
+            self.node.shutdown();
             let _ = self.runtime.block_on(async move {
                 tokio::time::timeout(Duration::from_secs(6), handle).await
             });
@@ -188,7 +179,14 @@ impl Device {
     }
 
     pub fn set_zone(&self, zone: String) {
-        *self.zone.write().unwrap_or_else(|e| e.into_inner()) = zone;
+        *self.zone.write().unwrap_or_else(|e| e.into_inner()) = zone.clone();
+        let _ = self.runtime.block_on(self.node.set_zone(zone));
+    }
+
+    /// Re-reads the platform's capabilities and publishes an update if they
+    /// changed (for example when the Accessibility service connects).
+    pub fn refresh_capabilities(&self) {
+        let _ = self.runtime.block_on(self.node.refresh_capabilities());
     }
 
     // ---- Observations from Android ----------------------------------------
@@ -259,8 +257,7 @@ impl Device {
         });
     }
 
-    /// Records platform tamper or friction receipts not produced directly from
-    /// a `Platform::apply` directive outcome.
+    /// Records platform tamper or friction receipts as `core/receipt` events.
     pub fn receipt(
         &self,
         outcome: ReceiptOutcome,
@@ -270,58 +267,42 @@ impl Device {
         detail: Option<String>,
         at: i64,
     ) {
-        let node = self.node();
-        match outcome {
-            ReceiptOutcome::Tamper => {
-                let attestation = Attestation {
-                    kind: "tamper".into(),
-                    subject: rule_id.or(app),
-                    value: None,
-                    detail,
-                };
-                let _ = self.runtime.block_on(node.add_attestation(attestation));
-            }
-            _ => {
-                let kind_name = match outcome {
-                    ReceiptOutcome::Enforced => "enforced",
-                    ReceiptOutcome::Attempt => "attempt",
-                    ReceiptOutcome::Unenforced => "unenforced",
-                    ReceiptOutcome::Tamper => "tamper",
-                };
-                let event = NewEvent {
-                    kind: "app.mast-android/receipt".into(),
-                    time: Some(TimeMs(at)),
-                    data: serde_json::json!({
-                        "outcome": kind_name,
-                        "rule": rule_id,
-                        "action": action,
-                        "app": app,
-                        "detail": detail,
-                    }),
-                };
-                let _ = self.runtime.block_on(node.add_event(event));
-            }
-        }
+        let kind = match outcome {
+            ReceiptOutcome::Enforced => ReceiptKind::Enforced,
+            ReceiptOutcome::Attempt => ReceiptKind::Attempt,
+            ReceiptOutcome::Unenforced => ReceiptKind::Unenforced,
+            ReceiptOutcome::Tamper => ReceiptKind::Tamper,
+        };
+        let rule = rule_id.and_then(|id| RuleId::parse(id).ok());
+        let receipt = Receipt {
+            kind,
+            rule,
+            action,
+            app,
+            detail,
+        };
+        let _ = self
+            .runtime
+            .block_on(self.node.record_receipt(receipt, Some(TimeMs(at))));
     }
 
-    /// Records why the person said they were opening `app`.
+    /// Records why the person said they were opening `app` as a `core/report`.
     pub fn stated_intent(&self, app: String, text: String, at: i64) {
-        let node = self.node();
-        let event = NewEvent {
-            kind: "app.mast-android/intent".into(),
-            time: Some(TimeMs(at)),
-            data: serde_json::json!({
-                "app": app,
-                "text": text,
-            }),
+        let report = Report {
+            kind: "intent".into(),
+            text: Some(text),
+            value: None,
+            app: Some(app),
         };
-        let _ = self.runtime.block_on(node.add_event(event));
+        let _ = self
+            .runtime
+            .block_on(self.node.record_report(report, Some(TimeMs(at))));
     }
 
     // ---- Decisions --------------------------------------------------------
 
     /// The blocks that restrict `app` now. Empty means it may be used.
-    pub fn decide(&self, app: String, at: i64) -> Vec<Restriction> {
+    pub fn decide(&self, app: String, _at: i64) -> Vec<Restriction> {
         let node = self.node();
         self.runtime.block_on(async {
             let Ok(decision) = node
@@ -337,8 +318,6 @@ impl Device {
                 return Vec::new();
             }
             let rules = node.rules().await.map(|r| r.rules).unwrap_or_default();
-            let now = node.status().await.map(|s| s.now.0).unwrap_or(at);
-            let tz = self.tz();
             decision
                 .restrictions
                 .into_iter()
@@ -348,7 +327,7 @@ impl Device {
                         rule_id: restriction.rule.to_string(),
                         rule_name: state.rule.name.clone(),
                         actions: restriction.action.iter().map(view_action).collect(),
-                        until: in_force_until(&state.rule, retiring_at_of(state), tz, now),
+                        until: state.in_force_until.map(|t| t.0),
                     })
                 })
                 .collect()
@@ -357,12 +336,10 @@ impl Device {
 
     /// The lock-out in force now, if any: a block whose first action locks
     /// the whole device.
-    pub fn lock_out(&self, at: i64) -> Option<Restriction> {
+    pub fn lock_out(&self, _at: i64) -> Option<Restriction> {
         let node = self.node();
         self.runtime.block_on(async {
             let rules = node.rules().await.ok()?.rules;
-            let now = node.status().await.map(|s| s.now.0).unwrap_or(at);
-            let tz = self.tz();
             rules
                 .iter()
                 .filter(|state| {
@@ -375,7 +352,7 @@ impl Device {
                     rule_id: state.rule.id.to_string(),
                     rule_name: state.rule.name.clone(),
                     actions: state.rule.action.iter().map(view_action).collect(),
-                    until: in_force_until(&state.rule, retiring_at_of(state), tz, now),
+                    until: state.in_force_until.map(|t| t.0),
                 })
                 .next()
         })
@@ -541,50 +518,26 @@ impl Device {
             meta.created_at
         };
 
-        let mut tracker = Tracker::new(Catalog::builtin());
-        let mut events = Vec::new();
-        let mut last = None;
-        for observation in observations.into_iter().filter(|o| o.at < before) {
-            let signal = match observation.kind {
-                ObservationKind::Foreground { app } => {
-                    Signal::Foreground(app.map(|app| TrackerForeground {
-                        app: Some(app),
-                        ..TrackerForeground::default()
-                    }))
-                }
-                ObservationKind::Locked => Signal::Locked,
-                ObservationKind::Unlocked => Signal::Unlocked,
-            };
-            events.extend(tracker.on(TimeMs(observation.at), signal));
-            last = Some(observation.at);
-        }
-        if let Some(last) = last {
-            events.extend(tracker.stop(TimeMs(last)));
-        }
+        let platform_obs: Vec<PlatformObservation> = observations
+            .into_iter()
+            .map(|o| {
+                let kind = match o.kind {
+                    ObservationKind::Foreground { app } => {
+                        PlatformObservationKind::Foreground(app.map(|app| PlatformForeground {
+                            app,
+                            title: None,
+                            domain: None,
+                        }))
+                    }
+                    ObservationKind::Locked => PlatformObservationKind::Locked,
+                    ObservationKind::Unlocked => PlatformObservationKind::Unlocked,
+                };
+                PlatformObservation::new(TimeMs(o.at), kind)
+            })
+            .collect();
 
-        let node = self.node();
-        let me = node.device()?;
-        let facts = node.facts()?;
-        let detail_stream = facts
-            .streams
-            .iter()
-            .find(|(_, info)| info.class == StreamClass::Detail && info.owner.as_ref() == Some(&me))
-            .map(|(id, _)| id.clone())
-            .ok_or_else(|| DeviceError::Storage("missing device detail stream".into()))?;
-
-        let store = Store::open(self.dir.join("node.db"))?;
-        for (time, event) in events {
-            let decoded = Decoded {
-                id: new_event_id(time),
-                stream: detail_stream.clone(),
-                sender: me.clone(),
-                seq: None,
-                received: Some(time),
-                body: event.to_body(time),
-            };
-            store.put_event(&decoded, None)?;
-        }
-        drop(store);
+        self.runtime
+            .block_on(self.node.import_observations(platform_obs, TimeMs(before)))?;
 
         let updated = {
             let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
@@ -601,15 +554,14 @@ impl Device {
         let node = self.node();
         self.runtime.block_on(async {
             let status = node.status().await?;
-            let devices = node.devices().await.ok().map(|d| d.devices);
-            let removed = is_device_removed(&status, devices.as_deref());
+            let removed = status.account.as_ref().is_some_and(|a| a.revoked);
             Ok(DeviceStatus {
                 version: status.version,
                 model_version: status.model_version,
                 device_id: status.device.to_string(),
                 device_name: status.device_name,
                 person_id: status.person.to_string(),
-                zone: Some(self.zone_string()),
+                zone: status.zone.or_else(|| Some(self.zone_string())),
                 now: status.now.0,
                 clock_offset_ms: status.clock_offset_ms,
                 account: status.account.map(|a| AccountStatusView {
@@ -633,16 +585,13 @@ impl Device {
         signup_token: String,
         device_name: String,
     ) -> Result<AccountCreatedView, DeviceError> {
-        let node = self.node();
-        let created = self.runtime.block_on(async {
-            self.retire_expired_one_offs(&node).await;
-            node.create_account(CreateAccount {
+        let created = self
+            .runtime
+            .block_on(self.node.create_account(CreateAccount {
                 relay,
                 signup_token,
                 device_name,
-            })
-            .await
-        })?;
+            }))?;
         Ok(AccountCreatedView {
             account_id: created.account.to_string(),
             person_id: created.person.to_string(),
@@ -655,12 +604,9 @@ impl Device {
         relay: String,
         device_name: String,
     ) -> Result<PairingStartedView, DeviceError> {
-        let node = self.node();
-        let started = self.runtime.block_on(async {
-            self.retire_expired_one_offs(&node).await;
-            node.start_pairing(StartPairing { relay, device_name })
-                .await
-        })?;
+        let started = self
+            .runtime
+            .block_on(self.node.start_pairing(StartPairing { relay, device_name }))?;
         Ok(PairingStartedView {
             code: started.code,
             expires_at: started.expires_at.0,
@@ -828,6 +774,18 @@ impl Device {
         platform: Arc<dyn PlatformCallback>,
         clock: Arc<dyn Clock>,
     ) -> Result<Arc<Self>, DeviceError> {
+        Self::open_with_clock_and_secrets(dir, device_name, zone, platform, clock, None)
+    }
+
+    /// Opens a [`Device`] with caller-supplied [`Clock`] and [`SecretStore`].
+    pub fn open_with_clock_and_secrets(
+        dir: String,
+        device_name: String,
+        zone: String,
+        platform: Arc<dyn PlatformCallback>,
+        clock: Arc<dyn Clock>,
+        secrets: Option<Arc<dyn SecretStore>>,
+    ) -> Result<Arc<Self>, DeviceError> {
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir)?;
         let callback_platform = CallbackPlatform::new(platform);
@@ -838,8 +796,11 @@ impl Device {
             .build()
             .map_err(|error| DeviceError::Storage(format!("runtime: {error}")))?;
 
-        let config = NodeConfig::new(&dir, &device_name, &zone, callback_platform.clone())
+        let mut config = NodeConfig::new(&dir, &device_name, &zone, callback_platform.clone())
             .with_clock(clock.clone());
+        if let Some(store) = &secrets {
+            config = config.with_secrets(Arc::clone(store));
+        }
 
         let (node, meta) = if needs_legacy_migration(&dir) {
             let init_node = Node::open(config.clone())?;
@@ -857,12 +818,10 @@ impl Device {
 
         Ok(Arc::new(Self {
             dir,
-            device_name,
             zone: RwLock::new(zone),
-            clock,
             platform: callback_platform,
             runtime,
-            node: RwLock::new(Arc::new(node)),
+            node: Arc::new(node),
             runner: Mutex::new(RunnerState::default()),
             live: Mutex::new(LiveState::default()),
             meta: Mutex::new(meta),
@@ -870,36 +829,7 @@ impl Device {
     }
 
     fn node(&self) -> Arc<Node> {
-        Arc::clone(&self.node.read().unwrap_or_else(|e| e.into_inner()))
-    }
-
-    /// Retires standalone one-off blocks whose `between` window has already
-    /// ended and whose retirement takes effect immediately. `mast-node`'s
-    /// `has_unretired_blocks` otherwise blocks account setup on expired
-    /// focus sessions and timed locks that never received a `core/retire`.
-    async fn retire_expired_one_offs(&self, node: &Node) {
-        let Ok(status) = node.status().await else {
-            return;
-        };
-        if status.account.is_some() {
-            return;
-        }
-        let now = status.now.0;
-        let Ok(rules) = node.rules().await else {
-            return;
-        };
-        for state in rules.rules {
-            if state.retired.is_some() || state.rule.kind != RuleKind::Block {
-                continue;
-            }
-            let expired = one_off_end(&state.rule.when).is_some_and(|to| to <= now);
-            let instant = state.rule.retire.delay_ms == 0
-                && state.rule.retire.approver.is_none()
-                && state.rule.retire.not_before.is_none_or(|nb| nb.0 <= now);
-            if expired && instant {
-                let _ = node.retire_rule(state.rule.id).await;
-            }
-        }
+        Arc::clone(&self.node)
     }
 
     fn zone_string(&self) -> String {
@@ -908,16 +838,6 @@ impl Device {
 
     fn tz(&self) -> Tz {
         self.zone_string().parse().unwrap_or(Tz::UTC)
-    }
-
-    fn node_config(&self) -> NodeConfig {
-        NodeConfig::new(
-            &self.dir,
-            &self.device_name,
-            self.zone_string(),
-            self.platform.clone(),
-        )
-        .with_clock(self.clock.clone())
     }
 
     fn send_observation(&self, observation: PlatformObservation) {
@@ -946,50 +866,9 @@ impl Device {
         let now = status.as_ref().map(|s| s.now.0).unwrap_or(at);
         let me = status.as_ref().map(|s| s.device.clone());
         let devices: Vec<DeviceInfo> = node.devices().await.map(|d| d.devices).unwrap_or_default();
-        let device_names: HashMap<ClientId, (String, bool, bool)> = devices
-            .iter()
-            .map(|d| (d.id.clone(), (d.name.clone(), d.this_device, d.valid)))
-            .collect();
+        let device_names: HashMap<ClientId, String> =
+            devices.into_iter().map(|d| (d.id, d.name)).collect();
 
-        // Map each rule's event id to its sender and body time.
-        let rule_events = node
-            .query_events(EventsQuery {
-                kind: Some("core/rule".into()),
-                stream_class: Some(StreamClass::Rules),
-                limit: Some(1000),
-                ..EventsQuery::default()
-            })
-            .await
-            .map(|e| e.events)
-            .unwrap_or_default();
-        let sender_by_event: HashMap<String, (ClientId, i64)> = rule_events
-            .into_iter()
-            .map(|e| (e.id.to_string(), (e.sender, e.body.time.0)))
-            .collect();
-
-        // Latest contribution per (sender, rule_id, aggregate=0) for shared limits.
-        let contrib_events = node
-            .query_events(EventsQuery {
-                kind: Some("core/contribution".into()),
-                stream_class: Some(StreamClass::State),
-                limit: Some(1000),
-                ..EventsQuery::default()
-            })
-            .await
-            .map(|e| e.events)
-            .unwrap_or_default();
-        let mut contributions_map: HashMap<(ClientId, RuleId), (TimeMs, f64)> = HashMap::new();
-        for ev in contrib_events {
-            if let Ok(Some(CoreEvent::Contribution(c))) = CoreEvent::from_body(&ev.body) {
-                if c.aggregate == 0 && c.value.is_finite() {
-                    contributions_map
-                        .insert((ev.sender, c.rule), (c.window_start, c.value.max(0.0)));
-                }
-            }
-        }
-
-        let tz = self.tz();
-        let zone_name = tz.name().to_owned();
         let mut views = Vec::new();
         for state in rules.rules {
             if state.retired.is_some() {
@@ -1006,30 +885,36 @@ impl Device {
                 .iter()
                 .any(|r| r.requested.is_none() && !r.needs_approval);
             let retiring_needs_approval = state.retiring.iter().any(|r| r.needs_approval);
-            let (sender_id, sender_name, from_this_device, fallback_time) =
-                match sender_by_event.get(state.event.as_str()) {
-                    Some((sender, body_time)) => {
-                        let is_me = me.as_ref() == Some(sender);
-                        let name = device_names.get(sender).map(|(n, _, _)| n.clone());
-                        (Some(sender.to_string()), name, is_me, *body_time)
-                    }
-                    None => (None, None, true, now),
-                };
-            let added_at = state.received.map(|t| t.0).unwrap_or(fallback_time);
+            let (sender_id, sender_name, from_this_device) = match &state.sender {
+                Some(sender) => (
+                    Some(sender.to_string()),
+                    device_names.get(sender).cloned(),
+                    me.as_ref() == Some(sender),
+                ),
+                None => (None, None, true),
+            };
+            let added_at = state.received.map(|t| t.0).unwrap_or(now);
 
-            let (progress, shared, contributions) = match first_limit(rule) {
-                Some(limit) => {
-                    self.rule_progress(
-                        node,
-                        rule,
-                        limit,
-                        now,
-                        &zone_name,
-                        me.as_ref(),
-                        &device_names,
-                        &contributions_map,
+            let (progress, shared, contributions) = match state.progress {
+                Some(p) => {
+                    let contribs = p
+                        .by_device
+                        .into_iter()
+                        .map(|c| DeviceUsage {
+                            device_id: c.device.to_string(),
+                            device_name: c.name.unwrap_or_else(|| c.device.to_string()),
+                            this_device: c.this_device,
+                            seconds: c.value.round().max(0.0) as u32,
+                        })
+                        .collect();
+                    (
+                        Some(Progress {
+                            value: p.value,
+                            limit: p.limit,
+                        }),
+                        p.shared,
+                        contribs,
                     )
-                    .await
                 }
                 None => (None, false, Vec::new()),
             };
@@ -1041,14 +926,8 @@ impl Device {
                 json: serde_json::to_string_pretty(rule).unwrap_or_default(),
                 added_at,
                 in_force: state.in_force,
-                in_force_until: state
-                    .in_force
-                    .then(|| in_force_until(rule, retiring_at, tz, now))
-                    .flatten(),
-                next_start: (!state.in_force)
-                    .then(|| schedule_of(&rule.when))
-                    .flatten()
-                    .and_then(|schedule| next_start(schedule, tz, now)),
+                in_force_until: state.in_force_until.map(|t| t.0),
+                next_start: state.next_start.map(|t| t.0),
                 progress,
                 retiring_at,
                 sender_id,
@@ -1066,186 +945,6 @@ impl Device {
         }
         views.sort_by_key(|view| std::cmp::Reverse(view.added_at));
         views
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn rule_progress(
-        &self,
-        node: &Node,
-        rule: &Rule,
-        limit: &Aggregate,
-        now: i64,
-        zone: &str,
-        me: Option<&ClientId>,
-        device_names: &HashMap<ClientId, (String, bool, bool)>,
-        contributions_map: &HashMap<(ClientId, RuleId), (TimeMs, f64)>,
-    ) -> (Option<Progress>, bool, Vec<DeviceUsage>) {
-        let shared = is_shared_aggregate(limit);
-        let Some((win_start, win_end)) = aggregate_window(&rule.time, limit.window, zone, now)
-        else {
-            return (None, shared, Vec::new());
-        };
-
-        let mut total = 0.0f64;
-        let mut per_device = Vec::new();
-
-        // Compute this device's own contribution directly so progress is exact
-        // even before a periodic contribution flush.
-        let own_value = self
-            .own_aggregate_value(node, rule, limit, win_start, win_end, now, me)
-            .await;
-
-        if shared {
-            if let Some(me_id) = me {
-                let stored_own = contributions_map
-                    .get(&(me_id.clone(), rule.id.clone()))
-                    .filter(|(ws, _)| ws.0 == win_start)
-                    .map(|(_, v)| *v)
-                    .unwrap_or(0.0);
-                let my_val = own_value.max(stored_own);
-                total += my_val;
-                if my_val > 0.0 && limit.source == Source::TargetSeconds {
-                    let name = device_names
-                        .get(me_id)
-                        .map(|(n, _, _)| n.clone())
-                        .unwrap_or_else(|| self.device_name.clone());
-                    per_device.push(DeviceUsage {
-                        device_id: me_id.to_string(),
-                        device_name: name,
-                        this_device: true,
-                        seconds: my_val.round() as u32,
-                    });
-                }
-            } else {
-                total += own_value;
-            }
-            for ((sender, r_id), (ws, val)) in contributions_map {
-                if r_id != &rule.id || ws.0 != win_start || me == Some(sender) {
-                    continue;
-                }
-                let Some((name, is_me, valid)) = device_names.get(sender) else {
-                    continue;
-                };
-                if !*valid {
-                    continue;
-                }
-                total += *val;
-                if *val > 0.0 && limit.source == Source::TargetSeconds {
-                    per_device.push(DeviceUsage {
-                        device_id: sender.to_string(),
-                        device_name: name.clone(),
-                        this_device: *is_me,
-                        seconds: val.round() as u32,
-                    });
-                }
-            }
-            per_device.sort_by(|a, b| {
-                b.seconds
-                    .cmp(&a.seconds)
-                    .then_with(|| a.device_name.cmp(&b.device_name))
-            });
-        } else {
-            total = own_value;
-        }
-
-        (
-            Some(Progress {
-                value: total,
-                limit: limit.value,
-            }),
-            shared,
-            per_device,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn own_aggregate_value(
-        &self,
-        node: &Node,
-        rule: &Rule,
-        limit: &Aggregate,
-        win_start: i64,
-        win_end: i64,
-        now: i64,
-        me: Option<&ClientId>,
-    ) -> f64 {
-        let Some(me) = me else {
-            return 0.0;
-        };
-        let catalog = Catalog::builtin();
-        match limit.source {
-            Source::TargetSeconds => {
-                let intervals = node
-                    .usage_detail(UsageDetailQuery {
-                        from: TimeMs(win_start),
-                        to: TimeMs(win_end),
-                        device: Some(me.clone()),
-                        limit: Some(100_000),
-                        ..UsageDetailQuery::default()
-                    })
-                    .await
-                    .map(|d| d.intervals)
-                    .unwrap_or_default();
-                let mut total_ms: i64 = 0;
-                let mut latest_end: i64 = i64::MIN;
-                for iv in &intervals {
-                    let end = iv.start.0 + i64::from(iv.usage.seconds) * 1000;
-                    latest_end = latest_end.max(end);
-                    if target_matches_usage(&rule.target, &iv.usage, me) {
-                        total_ms += i64::from(iv.usage.seconds) * 1000;
-                    }
-                }
-                if let Some((from, to, app)) = self.live_interval(now, latest_end) {
-                    let clipped_from = from.max(win_start);
-                    let clipped_to = to.min(win_end);
-                    if clipped_to > clipped_from {
-                        let labels = catalog.labels(Some(&app), None);
-                        let synthetic = mast_model::Usage {
-                            app: Some(app),
-                            service: labels.service,
-                            category: labels.category,
-                            ..mast_model::Usage::default()
-                        };
-                        if target_matches_usage(&rule.target, &synthetic, me) {
-                            total_ms += clipped_to - clipped_from;
-                        }
-                    }
-                }
-                total_ms as f64 / 1000.0
-            }
-            Source::TargetOpens => {
-                let events = node
-                    .query_events(EventsQuery {
-                        kind: Some("core/session".into()),
-                        sender: Some(me.clone()),
-                        from: Some(TimeMs(win_start)),
-                        to: Some(TimeMs(win_end)),
-                        limit: Some(1000),
-                        ..EventsQuery::default()
-                    })
-                    .await
-                    .map(|e| e.events)
-                    .unwrap_or_default();
-                let mut opens = 0u64;
-                for ev in events {
-                    if let Ok(Some(CoreEvent::Session(session))) = CoreEvent::from_body(&ev.body) {
-                        if let Some(app) = session.app {
-                            let synthetic = mast_model::Usage {
-                                app: Some(app),
-                                service: session.service,
-                                category: session.category,
-                                ..mast_model::Usage::default()
-                            };
-                            if target_matches_usage(&rule.target, &synthetic, me) {
-                                opens += 1;
-                            }
-                        }
-                    }
-                }
-                opens as f64
-            }
-            _ => 0.0,
-        }
     }
 
     async fn build_day(&self, node: &Node, filter_device: Option<&str>, at: i64) -> DayStats {
@@ -1721,22 +1420,6 @@ impl Device {
 
 // ---- Pure helpers ---------------------------------------------------------
 
-fn is_device_removed(status: &Status, devices: Option<&[DeviceInfo]>) -> bool {
-    if status.account.is_none() {
-        return false;
-    }
-    if let Some(list) = devices {
-        if list.iter().any(|d| d.this_device && !d.valid) {
-            return true;
-        }
-    }
-    status.relay_error.as_deref().is_some_and(|err| {
-        err.contains("Unauthenticated")
-            || err.contains("no valid grant")
-            || err.contains("HTTP 401")
-    })
-}
-
 fn retiring_at_of(state: &RuleState) -> Option<i64> {
     state.retiring.first().and_then(|r| r.at.map(|t| t.0))
 }
@@ -1759,38 +1442,6 @@ fn stream_class_name(class: StreamClass) -> &'static str {
     }
 }
 
-fn is_shared_aggregate(aggregate: &Aggregate) -> bool {
-    aggregate.scope == Scope::Shared
-        && matches!(aggregate.window, Window::Day | Window::Week | Window::Hour)
-        && !matches!(aggregate.source, Source::Events { .. })
-}
-
-fn aggregate_window(time: &RuleTime, window: Window, zone: &str, now: i64) -> Option<(i64, i64)> {
-    match window {
-        Window::Day => {
-            let start = mast_engine::day_start(time, zone, TimeMs(now)).ok()?.0;
-            let end = mast_engine::day_start(time, zone, TimeMs(start + 25 * TimeMs::HOUR))
-                .map_or(start + TimeMs::DAY, |t| t.0);
-            Some((start, end))
-        }
-        Window::Week => {
-            let start = mast_engine::week_start(time, zone, TimeMs(now)).ok()?.0;
-            let end = mast_engine::week_start(time, zone, TimeMs(start + 8 * TimeMs::DAY))
-                .map_or(start + 7 * TimeMs::DAY, |t| t.0);
-            Some((start, end))
-        }
-        Window::Hour => {
-            let start = now - now.rem_euclid(TimeMs::HOUR);
-            Some((start, start + TimeMs::HOUR))
-        }
-        Window::RollingMs(ms) => {
-            let len = i64::try_from(ms).unwrap_or(i64::MAX);
-            Some((now.saturating_sub(len), now))
-        }
-        Window::Session => None,
-    }
-}
-
 fn matches_app_or_service(
     app: Option<&str>,
     app_service: Option<&str>,
@@ -1808,27 +1459,6 @@ fn matches_app_or_service(
         }
     }
     false
-}
-
-fn target_matches_usage(target: &Target, usage: &mast_model::Usage, device: &ClientId) -> bool {
-    let matched = |m: &Matcher| match m {
-        Matcher::App(a) => usage.app.as_deref() == Some(a.as_str()),
-        Matcher::Domain(d) => usage.domain.as_deref().is_some_and(|u| {
-            u == d || u.strip_suffix(d.as_str()).is_some_and(|r| r.ends_with('.'))
-        }),
-        Matcher::Service(s) => usage.service.as_deref() == Some(s.as_str()),
-        Matcher::Category(c) => usage.category.as_deref() == Some(c.as_str()),
-        Matcher::Section { service, section } => {
-            usage.service.as_deref() == Some(service.as_str())
-                && usage.section.as_deref() == Some(section.as_str())
-        }
-        Matcher::Device(d) => d == device,
-        Matcher::Local { .. } => false,
-    };
-    match target {
-        Target::Any(matchers) => matchers.iter().any(matched),
-        Target::AllExcept(matchers) => !matchers.iter().any(matched),
-    }
 }
 
 fn add_to_hours(hours: &mut [u32], day_start: i64, from: i64, to: i64) {
@@ -1858,83 +1488,4 @@ fn one_off_end(when: &Condition) -> Option<i64> {
         Condition::All(parts) => parts.iter().filter_map(one_off_end).min(),
         _ => None,
     }
-}
-
-fn schedule_of(when: &Condition) -> Option<&Schedule> {
-    match when {
-        Condition::Schedule(schedule) => Some(schedule),
-        Condition::All(parts) => parts.iter().find_map(schedule_of),
-        _ => None,
-    }
-}
-
-fn in_force_until(rule: &Rule, retiring_at: Option<i64>, tz: Tz, at: i64) -> Option<i64> {
-    let mut ends = Vec::new();
-    collect_ends(&rule.when, tz, at, &mut ends);
-    ends.extend(retiring_at);
-    ends.into_iter().filter(|end| *end > at).min()
-}
-
-fn collect_ends(when: &Condition, tz: Tz, at: i64, ends: &mut Vec<i64>) {
-    match when {
-        Condition::All(parts) => {
-            for part in parts {
-                collect_ends(part, tz, at, ends);
-            }
-        }
-        Condition::Between { to, .. } => ends.push(to.0),
-        Condition::Schedule(schedule) => ends.extend(window_end(schedule, tz, at)),
-        Condition::Aggregate(aggregate) => match aggregate.window {
-            Window::Day => ends.push(day_window(tz, at).1),
-            Window::Week => {
-                let zone = tz.name();
-                let start = mast_engine::week_start(&RuleTime::default(), zone, TimeMs(at));
-                ends.extend(
-                    start
-                        .ok()
-                        .map(|start| day_window(tz, start.0 + 8 * TimeMs::DAY - TimeMs::HOUR).0),
-                );
-            }
-            Window::Hour => ends.push(at - at.rem_euclid(TimeMs::HOUR) + TimeMs::HOUR),
-            Window::Session | Window::RollingMs(_) => {}
-        },
-        _ => {}
-    }
-}
-
-fn local_minute(tz: Tz, at: i64) -> Option<(NaiveDate, u16)> {
-    let local = tz.timestamp_millis_opt(at).single()?;
-    let minute = u16::try_from(local.hour() * 60 + local.minute()).ok()?;
-    Some((local.date_naive(), minute))
-}
-
-fn at_local(tz: Tz, date: NaiveDate, minute: u16) -> Option<i64> {
-    let naive = date.and_hms_opt(u32::from(minute / 60), u32::from(minute % 60), 0)?;
-    tz.from_local_datetime(&naive)
-        .earliest()
-        .map(|time| time.timestamp_millis())
-}
-
-fn window_end(schedule: &Schedule, tz: Tz, at: i64) -> Option<i64> {
-    let (today, minute) = local_minute(tz, at)?;
-    let crosses_midnight = schedule.end <= schedule.start;
-    let date = if crosses_midnight && minute >= schedule.start {
-        today.succ_opt()?
-    } else {
-        today
-    };
-    at_local(tz, date, schedule.end)
-}
-
-fn next_start(schedule: &Schedule, tz: Tz, at: i64) -> Option<i64> {
-    let (today, _) = local_minute(tz, at)?;
-    today
-        .iter_days()
-        .take(8)
-        .filter(|date| {
-            let weekday = u8::try_from(date.weekday().number_from_monday()).unwrap_or(0);
-            schedule.days.is_empty() || schedule.days.contains(&weekday)
-        })
-        .filter_map(|date| at_local(tz, date, schedule.start))
-        .find(|start| *start > at)
 }

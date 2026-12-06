@@ -13,7 +13,18 @@ One `Node` value, opened with a data directory, a device name, a time zone and a
 5. **Receive.** Hold a resuming subscription from the stored cursor. For each envelope: find the sender's valid grant at the event's `received` time, check the signature, decrypt with the stream key, store, apply to the engine, and advance the cursor. An envelope from an unknown sender, stream or key epoch makes the node fetch grants, revocations, stream key records and wrapped keys once and try it again; what still fails is dropped and counted. The node also refreshes all of these on every (re)connect and every 15 minutes. If the subscription ends with an authentication failure confirmed as revocation, the loop parks cleanly instead of reconnecting.
 6. **Publish state.** A heartbeat every five minutes, this device's daily totals by category and service at the same cadence, contributions to shared aggregates whenever they change, and capabilities and the stream directory at start and after account setup. Each goes in its own slot, so only the latest of each is kept.
 
-The engine is rebuilt from the store on open and once a day, which also drops events their slots replaced.
+The engine is rebuilt from the store on open, and pruned (`Engine::prune`) once shortly after start (30 seconds) and once a day thereafter. See [Pruning and retention](#pruning-and-retention).
+
+## Pruning and retention
+
+The node runs `Engine::prune(&facts, &now, &Retention::default())` (9-day default retention window, plus any longer active rule windows) 30 seconds after start and once every 24 hours, persisting the prune timestamp (`node/pruned_at`) and exit memory. After a prune at time `T`, `State::engine_now()` clamps the time passed to the engine to at least `T` (across restarts too), upholding `Engine::prune`'s monotonicity assumption.
+
+Where the line sits between what the engine keeps and what SQLite keeps for local history views:
+
+- **Replayed into the engine on start-up (`engine_pruned = 0`):** everything `Engine::prune` keeps (rules, retirements, cancellations, mappings, approval attestations, unsent events, latest per-sender coordination state, the last 9 days of history, and any longer window an active rule reads), plus `core/directory` (which `rebuild_engine` reads to restore `ext` stream ownership).
+- **Kept in SQLite for local history views, skipped on engine replay (`engine_pruned = 1`):** detailed history (`core/usage`, `core/session`, `core/notification`, `core/receipt`, `core/report`, answered `core/proposal`, `app.*`, etc.) for **90 days** (`HISTORY_RETENTION_MS`), matching the dashboard's 90-day History screen and `GET /usage/*` / `GET /events` queries.
+- **Kept permanently in SQLite (skipped on engine replay):** `core/capabilities` (slotted, one per device, for `GET /devices`), `core/total` (slotted daily category/service totals for long-term summaries), open (unanswered) `core/proposal` events, and the `proposal_accepted`/`proposal_declined` attestations for any proposal still in the store.
+- **Deleted from SQLite:** ephemeral coordination events (`core/heartbeat`, `core/contribution`, `core/snapshot`, `core/context`) as soon as `Engine::prune` drops them, and detailed history events once they are older than 90 days. This keeps both start-up replay time and database size bounded.
 
 ## Standalone mode
 
@@ -39,6 +50,13 @@ Rules are evaluated at the node's estimate of the relay's clock (`crates/mast-no
 - Events in `ext` streams are served with `"trusted": false` and never change a rule. `core/proposal` events in `ext` streams surface in the proposals inbox and only take effect when accepted on a device.
 - The node never sends plaintext, the account secret or a private key anywhere but the local store.
 
+## Key storage
+
+Device private keys (signing and encryption), the account secret and stream private keys go through `mast_store::SecretStore`. Hosts can inject a platform-backed store with `NodeConfig::with_secrets`; if a database already has plaintext rows in SQLite's `secrets` table, `Node::open` migrates them into the injected store and deletes the SQLite rows before continuing.
+
+- **Android** (`android/` via `mast-ffi`'s `SecretStoreCallback`): secrets are wrapped with an AES-256-GCM key held in the Android Keystore (`KeystoreSecretStore`), with each key name bound as AAD, and stored as ciphertext in app-private preferences.
+- **Linux** (`mastd`): leaves the default `SqliteSecretStore`, keeping secrets in the `secrets` table of `$XDG_DATA_HOME/mast/node.db`. Today those keys are protected by Unix filesystem permissions (`node.db` is created mode `0600`, `mastd.service` sets `UMask=0077`), OS user isolation, and full-disk encryption where configured. Any process running as the same user can read `node.db`, just as it can already talk to the mode-`0600` local API socket. OS keyring or TPM backing can be plugged in later via `NodeConfig::with_secrets`.
+
 ## Account setup
 
 - **Create:** make an account id, person id and account secret (keeping the device identity); self-issue the root grant; create the account on the relay; derive the core stream ids; make, announce and self-wrap a key for `summary`, `rules`, `state` and this device's `detail` and `ext` streams.
@@ -56,9 +74,12 @@ Setup is serialised, and a node keeps its identity, account, keys, cursor and ru
 // Lifecycle
 NodeConfig::new(data_dir, device_name, zone, platform: Arc<dyn Platform>) -> NodeConfig
 NodeConfig::with_clock(self, clock: Arc<dyn Clock>) -> NodeConfig
+NodeConfig::with_secrets(self, secrets: Arc<dyn SecretStore>) -> NodeConfig
 Node::open(config: NodeConfig) -> Result<Node>
-Node::run(&self) -> Result<()>            // until shutdown; flushes the tracker and the outbox on the way out
+Node::run(&self) -> Result<()>            // until shutdown; flushes the tracker and the outbox; reusable after shutdown
 Node::shutdown(&self)
+Node::set_zone(&self, zone) -> Result<()>
+Node::refresh_capabilities(&self) -> Result<bool>
 
 // Status and setup
 Node::status(&self) -> Result<Status>                                     // GET /status
@@ -98,10 +119,14 @@ Node::browser_heartbeat(&self, BrowserHeartbeat) -> Result<BrowserHeartbeatAck> 
 
 // For drivers, tests and diagnostics
 Node::observe(&self, Observation) -> Result<()>   // what run does with each observation
+Node::record_receipt(&self, Receipt, Option<TimeMs>) -> Result<Recorded>
+Node::record_report(&self, Report, Option<TimeMs>) -> Result<Recorded>
+Node::import_observations(&self, Vec<Observation>, TimeMs) -> Result<usize>
 Node::tick(&self) -> Result<()>                   // what run does every 15 s
 Node::evaluate(&self) -> Result<()>
 Node::flush_outbox(&self) -> Result<usize>
 Node::refresh_account(&self) -> Result<()>
+Node::prune(&self) -> Result<PruneReport>
 Node::device(&self) -> Result<ClientId>
 Node::facts(&self) -> Result<Facts>
 ```

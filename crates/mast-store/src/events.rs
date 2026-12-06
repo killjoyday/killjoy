@@ -101,6 +101,16 @@ pub struct EventCursor {
     pub id: EventId,
 }
 
+/// Lightweight metadata for an event row, used when classifying pruned events
+/// without loading their JSON bodies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventMeta {
+    pub id: EventId,
+    pub kind: String,
+    pub time: TimeMs,
+    pub received: Option<TimeMs>,
+}
+
 /// One page of events returned by [`Store::query_events_page`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventPage {
@@ -315,17 +325,107 @@ impl Store {
 
     /// Deletes events by id, with any outbox entries they have. Returns how
     /// many events were deleted. Used when a revocation the device learns of
-    /// late shows that events it accepted didn't count.
+    /// late shows that events it accepted didn't count, and when pruning old
+    /// history.
     pub fn delete_events(&self, ids: &[EventId]) -> Result<usize, StoreError> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         let mut deleted = 0;
-        for id in ids {
-            deleted += tx.execute("DELETE FROM events WHERE id = ?1", params![id.as_str()])?;
-            tx.execute("DELETE FROM outbox WHERE id = ?1", params![id.as_str()])?;
+        {
+            let mut del_event = tx.prepare_cached("DELETE FROM events WHERE id = ?1")?;
+            let mut del_outbox = tx.prepare_cached("DELETE FROM outbox WHERE id = ?1")?;
+            for id in ids {
+                deleted += del_event.execute(params![id.as_str()])?;
+                del_outbox.execute(params![id.as_str()])?;
+            }
         }
         tx.commit()?;
         Ok(deleted)
+    }
+
+    /// Marks events as pruned from the rule engine so [`Store::replay_events`]
+    /// skips them on startup while keeping them queryable for local history
+    /// views. Returns how many rows changed.
+    pub fn mark_events_pruned(&self, ids: &[EventId]) -> Result<usize, StoreError> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let mut marked = 0;
+        {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE events SET engine_pruned = 1 WHERE id = ?1 AND engine_pruned = 0",
+            )?;
+            for id in ids {
+                marked += stmt.execute(params![id.as_str()])?;
+            }
+        }
+        tx.commit()?;
+        Ok(marked)
+    }
+
+    /// Returns lightweight metadata for the given event ids that exist in the
+    /// store.
+    pub fn event_meta_for_ids(&self, ids: &[EventId]) -> Result<Vec<EventMeta>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_conn()?;
+        let mut stmt =
+            conn.prepare_cached("SELECT id, kind, time, received FROM events WHERE id = ?1")?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(meta) = stmt
+                .query_row(params![id.as_str()], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                    ))
+                })
+                .optional()?
+            {
+                out.push(EventMeta {
+                    id: EventId::parse(meta.0)?,
+                    kind: meta.1,
+                    time: TimeMs(meta.2),
+                    received: meta.3.map(TimeMs),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Returns metadata for events already marked pruned from the engine whose
+    /// body `time` is strictly before `cutoff`, oldest first.
+    pub fn pruned_events_before(&self, cutoff: TimeMs) -> Result<Vec<EventMeta>, StoreError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, time, received
+             FROM events
+             WHERE engine_pruned = 1 AND time < ?1
+             ORDER BY time ASC, id ASC",
+        )?;
+        let mut rows = stmt.query(params![cutoff.0])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id_str: String = row.get(0)?;
+            let kind: String = row.get(1)?;
+            let time: i64 = row.get(2)?;
+            let received: Option<i64> = row.get(3)?;
+            out.push(EventMeta {
+                id: EventId::parse(id_str)?,
+                kind,
+                time: TimeMs(time),
+                received: received.map(TimeMs),
+            });
+        }
+        Ok(out)
     }
 
     pub fn get_event(&self, id: &EventId) -> Result<Option<Decoded>, StoreError> {
@@ -432,7 +532,7 @@ impl Store {
                     let mut stmt = conn.prepare(
                         "SELECT id, stream, sender, seq, received, kind, time, data
                          FROM events
-                         WHERE seq IS NOT NULL AND seq > ?1
+                         WHERE seq IS NOT NULL AND engine_pruned = 0 AND seq > ?1
                          ORDER BY seq ASC
                          LIMIT ?2",
                     )?;
@@ -444,7 +544,7 @@ impl Store {
                     let mut stmt = conn.prepare(
                         "SELECT id, stream, sender, seq, received, kind, time, data
                          FROM events
-                         WHERE seq IS NOT NULL
+                         WHERE seq IS NOT NULL AND engine_pruned = 0
                          ORDER BY seq ASC
                          LIMIT ?1",
                     )?;
@@ -480,7 +580,7 @@ impl Store {
                     let mut stmt = conn.prepare(
                         "SELECT id, stream, sender, seq, received, kind, time, data
                          FROM events
-                         WHERE seq IS NULL AND (time > ?1 OR (time = ?1 AND id > ?2))
+                         WHERE seq IS NULL AND engine_pruned = 0 AND (time > ?1 OR (time = ?1 AND id > ?2))
                          ORDER BY time ASC, id ASC
                          LIMIT ?3",
                     )?;
@@ -492,7 +592,7 @@ impl Store {
                     let mut stmt = conn.prepare(
                         "SELECT id, stream, sender, seq, received, kind, time, data
                          FROM events
-                         WHERE seq IS NULL
+                         WHERE seq IS NULL AND engine_pruned = 0
                          ORDER BY time ASC, id ASC
                          LIMIT ?1",
                     )?;
