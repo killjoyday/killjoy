@@ -1681,6 +1681,7 @@ mod tests {
                 ..ProcessInfo::default()
             }),
         );
+        assert_eq!(custom.id, "mast-throwaway");
         // Custom X11 `-class` on xterm (`instance="xterm", class="mast-throwaway-a"`)
         // must not be clobbered back to `xterm` via instance desktop lookup.
         let custom_xterm = resolver.resolve(

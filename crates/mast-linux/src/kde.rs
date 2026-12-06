@@ -8,7 +8,7 @@
 //! - Watches `org.kde.KWin` ownership on the session D-Bus to recover automatically
 //!   if KWin starts late or restarts.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -193,7 +193,7 @@ pub async fn is_available() -> bool {
 
 async fn load_and_run_script(
     conn: &zbus::Connection,
-    script_path: &PathBuf,
+    script_path: &Path,
     plugin_name: &str,
 ) -> Result<(), PlatformError> {
     let scripting = zbus::Proxy::new(conn, KWIN_BUS, KWIN_SCRIPTING_PATH, KWIN_SCRIPTING_IFACE)

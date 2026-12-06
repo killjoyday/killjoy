@@ -51,9 +51,7 @@ pub async fn run(command: ServiceCommand, client: Result<Client>, json: bool) ->
                 .with_context(|| format!("{} doesn't exist", mastd.display()))?;
             let path = unit_dir_or_default(unit_dir)?.join(UNIT_NAME);
 
-            let (wanted_by, target_note) = if no_systemctl {
-                (GRAPHICAL_TARGET, None)
-            } else if graphical_session_target_active() {
+            let (wanted_by, target_note) = if no_systemctl || graphical_session_target_active() {
                 (GRAPHICAL_TARGET, None)
             } else {
                 (

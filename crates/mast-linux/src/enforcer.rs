@@ -143,7 +143,7 @@ pub fn can_close_windows(backend: &BackendKind, probe: &SessionProbe) -> bool {
         } => probe.kwin_scripting_available,
         BackendKind::Kde {
             session: KdeSession::X11 { .. },
-        } => probe.kwin_scripting_available || true,
+        } => true,
         BackendKind::Gnome { .. } => probe.gnome_extension == GnomeExtensionState::Active,
         BackendKind::None => false,
     }
@@ -1041,10 +1041,10 @@ async fn sweep_disallowed_windows(
             let windows = gnome::list_windows().await?;
             let mut count = 0usize;
             for win in windows {
-                if !is_allowlisted_resolved(&win.resolved, allow) {
-                    if gnome::close_window(win.id).await.unwrap_or(false) {
-                        count += 1;
-                    }
+                if !is_allowlisted_resolved(&win.resolved, allow)
+                    && gnome::close_window(win.id).await.unwrap_or(false)
+                {
+                    count += 1;
                 }
             }
             Ok(count)
