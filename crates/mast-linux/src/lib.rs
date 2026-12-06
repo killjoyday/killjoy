@@ -22,12 +22,14 @@ pub mod process;
 pub mod wlroots;
 pub mod x11;
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
-use mast_model::{Action, Capabilities};
+use mast_model::{Action, Capabilities, TimeMs};
 use mast_platform::{
-    observe_signal, BoxFuture, CapabilityGap, Directive, Enforcer, ObservationStream, Observer,
-    Outcome, Platform, PlatformError,
+    observe_signal, BoxFuture, CapabilityGap, Directive, Enforcer, HoldReport, ObservationStream,
+    Observer, Outcome, Platform, PlatformError, Standing,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -36,6 +38,7 @@ pub use detect::{
 };
 pub use enforcer::{DryRunAction, DryRunLog, LinuxEnforcer};
 use hyprland::HyprlandClient;
+pub use mast_guard::client::DEFAULT_SOCKET as DEFAULT_GUARD_SOCKET;
 
 const OBSERVATION_BUFFER: usize = 64;
 
@@ -74,10 +77,10 @@ pub fn compute_capabilities(backend: &BackendKind, probe: &SessionProbe) -> Capa
         enforce.push(Action::Inform.name().to_owned());
     }
     let can_block = enforcer::can_close_windows(backend, probe);
-    if can_block {
+    if can_block || probe.guard_available {
         enforce.push(Action::Block { close: false }.name().to_owned());
     }
-    if can_block && enforcer::can_lock_session(probe) {
+    if (can_block && enforcer::can_lock_session(probe)) || probe.guard_available {
         enforce.push(
             Action::LockOut {
                 allow: Vec::new(),
@@ -86,6 +89,9 @@ pub fn compute_capabilities(backend: &BackendKind, probe: &SessionProbe) -> Capa
             .name()
             .to_owned(),
         );
+    }
+    if probe.guard_available {
+        enforce.push(Action::SlowNetwork { kbps: 0 }.name().to_owned());
     }
     if enforcer::can_grayscale(backend, probe) {
         enforce.push(Action::Grayscale.name().to_owned());
@@ -101,20 +107,34 @@ pub fn compute_capabilities(backend: &BackendKind, probe: &SessionProbe) -> Capa
 /// Computes machine-readable capability gaps for silence policies and diagnostics.
 pub fn compute_capability_gaps(backend: &BackendKind, probe: &SessionProbe) -> Vec<CapabilityGap> {
     let mut gaps = Vec::new();
+    let guard_note = if probe.guard_available {
+        "; network-only enforcement via mast-guard is active, but foreground observation and window closing are unavailable"
+    } else {
+        ""
+    };
     match backend {
         BackendKind::Gnome { .. } => match probe.gnome_extension {
             GnomeExtensionState::Active => {}
             GnomeExtensionState::NotInstalled => gaps.push(CapabilityGap {
                 code: "gnome_extension_not_installed".into(),
-                detail: gnome::extension_gap_reason(GnomeExtensionState::NotInstalled).into(),
+                detail: format!(
+                    "{}{guard_note}",
+                    gnome::extension_gap_reason(GnomeExtensionState::NotInstalled)
+                ),
             }),
             GnomeExtensionState::Disabled => gaps.push(CapabilityGap {
                 code: "gnome_extension_disabled".into(),
-                detail: gnome::extension_gap_reason(GnomeExtensionState::Disabled).into(),
+                detail: format!(
+                    "{}{guard_note}",
+                    gnome::extension_gap_reason(GnomeExtensionState::Disabled)
+                ),
             }),
             GnomeExtensionState::Unavailable => gaps.push(CapabilityGap {
                 code: "gnome_extension_unavailable".into(),
-                detail: gnome::extension_gap_reason(GnomeExtensionState::Unavailable).into(),
+                detail: format!(
+                    "{}{guard_note}",
+                    gnome::extension_gap_reason(GnomeExtensionState::Unavailable)
+                ),
             }),
         },
         BackendKind::Kde {
@@ -122,30 +142,41 @@ pub fn compute_capability_gaps(backend: &BackendKind, probe: &SessionProbe) -> V
         } if !probe.kwin_scripting_available => {
             gaps.push(CapabilityGap {
                 code: "kwin_scripting_unavailable".into(),
-                detail: "KWin D-Bus scripting interface (org.kde.KWin /Scripting) is unavailable"
-                    .into(),
+                detail: format!(
+                    "KWin D-Bus scripting interface (org.kde.KWin /Scripting) is unavailable{guard_note}"
+                ),
             });
         }
         BackendKind::Wlroots { .. } if !probe.wayland.wlr_foreign_toplevel => {
             gaps.push(CapabilityGap {
                 code: "wayland_no_foreign_toplevel_management".into(),
                 detail: if probe.wayland.ext_foreign_toplevel_list {
-                    "compositor advertises only read-only ext_foreign_toplevel_list_v1 (no focus state or close)"
-                        .into()
+                    format!(
+                        "compositor advertises only read-only ext_foreign_toplevel_list_v1 (no focus state or close){guard_note}"
+                    )
                 } else {
-                    "compositor does not advertise zwlr_foreign_toplevel_manager_v1".into()
+                    format!(
+                        "compositor does not advertise zwlr_foreign_toplevel_manager_v1{guard_note}"
+                    )
                 },
             });
         }
         BackendKind::None => {
             gaps.push(CapabilityGap {
                 code: "no_graphical_session".into(),
-                detail: "no Wayland or X11 display detected".into(),
+                detail: format!("no Wayland or X11 display detected{guard_note}"),
             });
         }
         _ => {}
     }
     gaps
+}
+
+/// Returns `true` if `mast-guard` answers `status` on `socket`.
+pub fn probe_guard(socket: &Path) -> bool {
+    mast_guard::client::Client::connect(socket)
+        .and_then(|mut client| client.status())
+        .is_ok()
 }
 
 /// Linux implementation of [`Observer`], [`Enforcer`], and [`Platform`].
@@ -154,6 +185,8 @@ pub struct LinuxPlatform {
     probe: SessionProbe,
     hyprland_client: Option<HyprlandClient>,
     gnome_state: Arc<RwLock<GnomeExtensionState>>,
+    guard_socket: Option<PathBuf>,
+    guard_available: Arc<AtomicBool>,
     enforcer: LinuxEnforcer,
     idle_timeout_ms: u32,
 }
@@ -162,12 +195,27 @@ impl LinuxPlatform {
     /// Detects the active Linux desktop backend and probes Wayland, X11, KWin,
     /// GNOME Shell, logind, screensaver, and notifications.
     pub async fn detect() -> Self {
+        Self::detect_with_guard(None).await
+    }
+
+    /// Detects the active Linux desktop backend and, when `guard_socket` is
+    /// configured, probes `mast-guard` over that socket.
+    pub async fn detect_with_guard(guard_socket: Option<PathBuf>) -> Self {
         let env = EnvSnapshot::from_env_or_systemd();
-        Self::detect_from_env(env).await
+        Self::detect_from_env_with_guard(env, guard_socket).await
     }
 
     /// Detects and probes using an explicit [`EnvSnapshot`].
     pub async fn detect_from_env(env: EnvSnapshot) -> Self {
+        Self::detect_from_env_with_guard(env, None).await
+    }
+
+    /// Detects and probes using an explicit [`EnvSnapshot`] and optional
+    /// `mast-guard` socket path.
+    pub async fn detect_from_env_with_guard(
+        env: EnvSnapshot,
+        guard_socket: Option<PathBuf>,
+    ) -> Self {
         let backend = detect::detect_backend(&env);
 
         let wayland = if env.wayland_display.is_some() {
@@ -231,6 +279,15 @@ impl LinuxPlatform {
             },
         );
 
+        let guard_socket_probe = guard_socket.clone();
+        let guard_available_probe = if let Some(path) = guard_socket_probe {
+            tokio::task::spawn_blocking(move || probe_guard(&path))
+                .await
+                .unwrap_or(false)
+        } else {
+            false
+        };
+
         let probe = SessionProbe {
             wayland,
             x11_screensaver,
@@ -241,6 +298,7 @@ impl LinuxPlatform {
             screensaver_lock_available,
             logind_available,
             notifications_available,
+            guard_available: guard_available_probe,
         };
 
         let hyprland_client = match &backend {
@@ -254,11 +312,14 @@ impl LinuxPlatform {
             _ => None,
         };
         let gnome_state = Arc::new(RwLock::new(probe.gnome_extension));
+        let guard_available = Arc::new(AtomicBool::new(probe.guard_available));
         let enforcer = LinuxEnforcer::with_shared(
             backend.clone(),
             probe,
             hyprland_client.clone(),
             gnome_state.clone(),
+            guard_socket.clone(),
+            guard_available.clone(),
             None,
         );
         Self {
@@ -266,6 +327,8 @@ impl LinuxPlatform {
             probe,
             hyprland_client,
             gnome_state,
+            guard_socket,
+            guard_available,
             enforcer,
             idle_timeout_ms: idle_lock::DEFAULT_IDLE_TIMEOUT_MS,
         }
@@ -273,6 +336,14 @@ impl LinuxPlatform {
 
     /// Creates a dry-run [`LinuxPlatform`] that records enforcement actions instead of executing them.
     pub fn new_dry_run(backend: BackendKind, probe: SessionProbe) -> (Self, DryRunLog) {
+        Self::new_dry_run_with_guard(backend, probe, None)
+    }
+
+    fn new_dry_run_with_guard(
+        backend: BackendKind,
+        probe: SessionProbe,
+        guard_socket: Option<PathBuf>,
+    ) -> (Self, DryRunLog) {
         let log = DryRunLog::new();
         let hyprland_client = match &backend {
             BackendKind::Hyprland {
@@ -285,11 +356,14 @@ impl LinuxPlatform {
             _ => None,
         };
         let gnome_state = Arc::new(RwLock::new(probe.gnome_extension));
+        let guard_available = Arc::new(AtomicBool::new(probe.guard_available));
         let enforcer = LinuxEnforcer::with_shared(
             backend.clone(),
             probe,
             hyprland_client.clone(),
             gnome_state.clone(),
+            guard_socket.clone(),
+            guard_available.clone(),
             Some(log.clone()),
         );
         (
@@ -298,6 +372,8 @@ impl LinuxPlatform {
                 probe,
                 hyprland_client,
                 gnome_state,
+                guard_socket,
+                guard_available,
                 enforcer,
                 idle_timeout_ms: idle_lock::DEFAULT_IDLE_TIMEOUT_MS,
             },
@@ -308,7 +384,7 @@ impl LinuxPlatform {
     /// Converts this detected platform into a dry-run instance sharing the same backend and probes.
     pub fn into_dry_run(self) -> (Self, DryRunLog) {
         let probe = self.session_probe();
-        Self::new_dry_run(self.backend, probe)
+        Self::new_dry_run_with_guard(self.backend, probe, self.guard_socket)
     }
 
     /// Sets the inactivity timeout (in milliseconds) used for idle observers.
@@ -326,6 +402,7 @@ impl LinuxPlatform {
         if let Ok(state) = self.gnome_state.read() {
             probe.gnome_extension = *state;
         }
+        probe.guard_available = self.guard_available.load(Ordering::Relaxed);
         probe
     }
 
@@ -548,6 +625,14 @@ impl Enforcer for LinuxPlatform {
     fn apply<'a>(&'a self, directive: &'a Directive) -> BoxFuture<'a, Outcome> {
         Box::pin(async move { self.enforcer.apply_directive(directive).await })
     }
+
+    fn hold<'a>(&'a self, now: TimeMs, standing: &'a [Standing]) -> BoxFuture<'a, HoldReport> {
+        Box::pin(async move { self.enforcer.hold_standing(now, standing).await })
+    }
+
+    fn tamper_recorded(&self, through: u64) -> BoxFuture<'_, ()> {
+        Box::pin(async move { self.enforcer.ack_tamper(through).await })
+    }
 }
 
 impl Platform for LinuxPlatform {
@@ -717,5 +802,53 @@ mod tests {
         assert!(caps.enforce.contains(&"block".to_owned()));
         assert!(caps.enforce.contains(&"lock_out".to_owned()));
         assert!(!caps.enforce.contains(&"grayscale".to_owned()));
+    }
+
+    #[test]
+    fn guard_adds_slow_network_and_network_half_on_desktops_without_window_closing() {
+        // GNOME without extension + guard: advertises block, lock_out, slow_network,
+        // omits foreground, and still emits the honest capability gap noting network-only enforcement.
+        let gnome = BackendKind::Gnome {
+            wayland_display: "wayland-0".into(),
+        };
+        let probe = SessionProbe {
+            gnome_extension: GnomeExtensionState::NotInstalled,
+            mutter_idle_available: true,
+            logind_available: true,
+            notifications_available: true,
+            guard_available: true,
+            ..SessionProbe::default()
+        };
+        let caps = compute_capabilities(&gnome, &probe);
+        assert!(!caps.observe.contains(&"foreground".to_owned()));
+        assert!(caps.enforce.contains(&"inform".to_owned()));
+        assert!(caps.enforce.contains(&"block".to_owned()));
+        assert!(caps.enforce.contains(&"lock_out".to_owned()));
+        assert!(caps.enforce.contains(&"slow_network".to_owned()));
+        assert!(!caps.enforce.contains(&"grayscale".to_owned()));
+
+        let gaps = compute_capability_gaps(&gnome, &probe);
+        assert_eq!(gaps.len(), 1);
+        assert_eq!(gaps[0].code, "gnome_extension_not_installed");
+        assert!(gaps[0].detail.contains("network-only enforcement"));
+
+        // Hyprland + guard adds slow_network alongside full desktop enforcement.
+        let hypr = BackendKind::Hyprland {
+            instance_signature: "sig".into(),
+            runtime_dir: PathBuf::from("/run/user/1000"),
+        };
+        let hypr_caps = compute_capabilities(
+            &hypr,
+            &SessionProbe {
+                guard_available: true,
+                logind_available: true,
+                notifications_available: true,
+                ..SessionProbe::default()
+            },
+        );
+        assert!(hypr_caps.enforce.contains(&"slow_network".to_owned()));
+        assert!(hypr_caps.enforce.contains(&"block".to_owned()));
+        assert!(hypr_caps.enforce.contains(&"lock_out".to_owned()));
+        assert!(hypr_caps.enforce.contains(&"grayscale".to_owned()));
     }
 }
