@@ -454,3 +454,50 @@ fn a_weekly_limit_runs_monday_to_monday() {
     assert!(w.blocked(at("2026-12-07T03:00:00Z"), &youtube()));
     assert!(!w.blocked(at("2026-12-07T04:00:00Z"), &youtube()));
 }
+
+/// Third review, finding 1: an open counts when it moves the front into the
+/// target from outside it, so adding the place opens came from to the
+/// target makes them stop counting. That is the looser side of a mapping
+/// here, and it must wait out the block's terms as an allow does, not
+/// count at once as an add to the target itself does.
+#[test]
+fn mapping_where_opens_came_from_into_the_target_waits_like_an_allow() {
+    let mut w = World::new();
+    let youtube = site(Some("youtube.com"), Some("youtube"), None);
+    let elsewhere = site(Some("example.org"), None, None);
+    let rule = block(
+        "yt",
+        me(),
+        Target::Any(vec![Matcher::Service("youtube".into())]),
+        Condition::Aggregate(Aggregate {
+            source: Source::TargetOpens,
+            window: Window::Day,
+            scope: Scope::Local,
+            cmp: Cmp::AtLeast,
+            value: 3.0,
+        }),
+        DAY,
+    );
+    w.rule(&phone(), Some(t().minus(DAY)), &rule);
+    for minute in [0, 10, 20] {
+        w.open_from(&phone(), t().plus(minute * MIN), &youtube, Some(&elsewhere));
+        w.open_from(
+            &phone(),
+            t().plus(minute * MIN + 30_000),
+            &elsewhere,
+            Some(&youtube),
+        );
+    }
+    assert!(w.blocked(t().plus(21 * MIN), &youtube));
+    w.mapping(
+        &phone(),
+        Some(t().plus(22 * MIN)),
+        MappingOp::Add,
+        Matcher::Domain("example.org".into()),
+        Label::Service("youtube".into()),
+    );
+    assert!(
+        w.blocked(t().plus(23 * MIN), &youtube),
+        "the opens already counted stay counted until the block's delay has passed"
+    );
+}

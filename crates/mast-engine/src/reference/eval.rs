@@ -685,26 +685,27 @@ impl<'a> Ctx<'a> {
                     f64::from(u.items)
                 })
                 .sum(),
-            Source::TargetOpens => self
-                .ix
-                .opens
-                .iter()
-                .filter(|o| o.sender == me && inside(o.time))
-                // An open counts when it moves the front into the target:
-                // what it opened matches, and what was in front before
-                // doesn't.
-                .filter(|o| {
-                    self.matches(&r.rule.target, &o.act, view)
-                        && !o
-                            .from
-                            .as_ref()
-                            .is_some_and(|from| self.matches(&r.rule.target, from, view))
-                })
-                .map(|o| {
-                    leaves(o.time);
-                    1.0
-                })
-                .sum(),
+            Source::TargetOpens => {
+                self.ix
+                    .opens
+                    .iter()
+                    .filter(|o| o.sender == me && inside(o.time))
+                    // An open counts when it moves the front into the target:
+                    // what it opened matches, and what was in front before
+                    // doesn't. Matching what was before makes the open count
+                    // less, so there mappings are judged as for an allow.
+                    .filter(|o| {
+                        self.matches(&r.rule.target, &o.act, view)
+                            && !o.from.as_ref().is_some_and(|from| {
+                                self.matches(&r.rule.target, from, view.flipped())
+                            })
+                    })
+                    .map(|o| {
+                        leaves(o.time);
+                        1.0
+                    })
+                    .sum()
+            }
             Source::Events { .. } => 0.0,
         }
     }
