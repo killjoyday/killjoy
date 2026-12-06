@@ -14,13 +14,21 @@ use mast_model::{
 };
 use serde_json::json;
 
-use crate::testing::{FakeBackend, DEVICE, OTHER_DEVICE, PERSON};
+use crate::testing::{
+    FakeBackend, AGENT_PAIRING_CODE, APP_PAIRING_CODE, DEVICE, OTHER_DEVICE, PAIRING_CODE, PERSON,
+};
 use crate::{AccountStatus, Activity, Decision, GrantSpec, GrantSummary, Retirement, WatchMessage};
 
 /// The demo's focus timer app, which posts `app.focus/session` events.
-pub const FOCUS_APP: &str = "c_focustimeraaaaaaaaaaaaaaa";
+pub const FOCUS_APP: &str = "c_focustimeraaaaaaaaaaaaaaaa";
 /// An agent on the account with a capped grant.
-pub const AGENT: &str = "c_agentaaaaaaaaaaaaaaaaaaaa";
+pub const AGENT: &str = "c_agentaaaaaaaaaaaaaaaaaaaaa";
+/// A waiting device ready to be admitted with [`PAIRING_CODE`].
+pub const WAITING_DEVICE: &str = "c_tabletaaaaaaaaaaaaaaaaaaaa";
+/// A waiting app ready to be admitted with [`APP_PAIRING_CODE`].
+pub const WAITING_APP: &str = "c_stravasyncaaaaaaaaaaaaaaaa";
+/// A waiting agent ready to be admitted with [`AGENT_PAIRING_CODE`].
+pub const WAITING_AGENT: &str = "c_focuscoachaaaaaaaaaaaaaaaa";
 /// The zone the fake reports in `GET /status`.
 pub const ZONE: &str = "Australia/Melbourne";
 
@@ -386,6 +394,20 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
             expires_at: Some(now.plus(28 * DAY)),
         }));
     });
+
+    backend.set_waiting_pairing(PAIRING_CODE, WAITING_DEVICE, "Tablet", ClientKind::Device);
+    backend.set_waiting_pairing(
+        APP_PAIRING_CODE,
+        WAITING_APP,
+        "Strava sync",
+        ClientKind::App,
+    );
+    backend.set_waiting_pairing(
+        AGENT_PAIRING_CODE,
+        WAITING_AGENT,
+        "Focus coach",
+        ClientKind::Agent,
+    );
 
     let mut random = Random(0x6d61_7374);
     let today = local_midnight(now);

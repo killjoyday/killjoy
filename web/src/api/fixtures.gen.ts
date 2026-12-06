@@ -74,13 +74,89 @@ export const pairingFailed: T.PairingState = {
   "state": "failed"
 };
 
+export const inspectPairing: T.InspectPairing = {
+  "code": "AGNT-5678"
+};
+
+export const pairingPreview: T.PairingPreview = {
+  "client": "c_cccccccccccccccccccccccccc",
+  "kind": "agent",
+  "name": "coach"
+};
+
+export const grantSpec: T.GrantSpec = {
+  "expires_at": 1799092000000,
+  "read": [
+    "summary",
+    "rules"
+  ],
+  "rules": {
+    "add_allow": false,
+    "add_block": {
+      "max_retire_ms": 86400000
+    },
+    "retire": false
+  },
+  "write": [
+    "ext",
+    "rules"
+  ]
+};
+
 export const acceptPairing: T.AcceptPairing = {
   "code": "WXYZ-2345"
+};
+
+export const acceptPairingAgent: T.AcceptPairing = {
+  "code": "AGNT-5678",
+  "grant": {
+    "expires_at": 1799092000000,
+    "read": [
+      "summary",
+      "rules"
+    ],
+    "rules": {
+      "add_allow": false,
+      "add_block": {
+        "max_retire_ms": 86400000
+      },
+      "retire": false
+    },
+    "write": [
+      "ext",
+      "rules"
+    ]
+  },
+  "kind": "agent"
 };
 
 export const pairingAccepted: T.PairingAccepted = {
   "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
   "name": "phone"
+};
+
+export const pairingAcceptedAgent: T.PairingAccepted = {
+  "device": "c_cccccccccccccccccccccccccc",
+  "grant": {
+    "expires_at": 1799092000000,
+    "read": [
+      "summary",
+      "rules"
+    ],
+    "rules": {
+      "add_allow": false,
+      "add_block": {
+        "max_retire_ms": 86400000
+      },
+      "retire": false
+    },
+    "write": [
+      "rules",
+      "ext"
+    ]
+  },
+  "kind": "agent",
+  "name": "coach"
 };
 
 export const devices: T.Devices = {
@@ -186,7 +262,7 @@ export const devices: T.Devices = {
           "ext"
         ]
       },
-      "id": "c_focustimeraaaaaaaaaaaaaaa",
+      "id": "c_focustimeraaaaaaaaaaaaaaaa",
       "kind": "app",
       "name": "Focus timer",
       "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -212,7 +288,7 @@ export const devices: T.Devices = {
           "ext"
         ]
       },
-      "id": "c_agentaaaaaaaaaaaaaaaaaaaa",
+      "id": "c_agentaaaaaaaaaaaaaaaaaaaaa",
       "kind": "agent",
       "name": "Claude (coach)",
       "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -469,7 +545,7 @@ export const rules: T.Rules = {
               "source": {
                 "events": {
                   "field": "minutes",
-                  "from": "c_focustimeraaaaaaaaaaaaaaa",
+                  "from": "c_focustimeraaaaaaaaaaaaaaaa",
                   "type": "app.focus/session"
                 }
               },

@@ -1,13 +1,43 @@
 import { useEffect, useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
-import type { Capabilities, ClientKind, DeviceInfo, PairingState } from '../api/types';
+import type { Capabilities, ClientKind, DeviceInfo, PairingPreview, PairingState, StreamClass } from '../api/types';
 import { clock, date, durationWords, list, relative } from '../lib/format';
-import { describeGrant, inactiveReason } from '../lib/grants';
+import {
+  defaultDraft,
+  describeGrant,
+  draftToSpec,
+  type ExpiryPreset,
+  type GrantDraft,
+  hasRuleRights,
+  inactiveReason,
+  matchingPreset,
+  normalizeGrantSpec,
+  presetsFor,
+  STREAM_CLASS_ORDER,
+  validateGrantDraft,
+} from '../lib/grants';
 import { api, connection, devices, devicesError, now, refreshDevices, refreshStatus, status, zone } from '../state/store';
-import { Confirm, Empty, Field, Loading } from '../ui/common';
+import { Confirm, DurationInput, Empty, Field, Loading, Segmented } from '../ui/common';
 
 const KIND_NAMES: Record<ClientKind, string> = { device: 'Device', app: 'App', agent: 'Agent' };
 const KIND_GROUPS: Record<ClientKind, string> = { device: 'Devices', app: 'Apps', agent: 'Agents' };
+
+const READ_CLASS_OPTIONS: [StreamClass, string, string][] = [
+  ['summary', 'Daily totals', 'Totals per category and service'],
+  ['rules', 'Rules and mappings', 'Active rules, limits and categories'],
+  ['detail', 'Detailed usage', 'Individual apps, websites, opens and notifications'],
+  ['state', 'Device status', 'Heartbeats, device capabilities and approvals'],
+  ['ext', 'App and agent events', 'Events and proposals sent by connected apps and agents'],
+];
+
+const EXPIRY_OPTIONS: [ExpiryPreset, string][] = [
+  ['never', 'Never'],
+  ['24h', '24 hours'],
+  ['7d', '7 days'],
+  ['30d', '30 days'],
+  ['90d', '90 days'],
+  ['custom', 'Custom'],
+];
 
 /** A heartbeat older than this reads as "quiet". Devices send one every few minutes. */
 const QUIET_MS = 15 * 60_000;
@@ -40,7 +70,7 @@ export function Devices() {
           <ThisDevice />
           {s.account ? (
             <>
-              <AddDevice />
+              <AdmitClient />
               <DeviceList />
             </>
           ) : (
@@ -280,79 +310,353 @@ function Join() {
   );
 }
 
-// ----------------------------------------------------- accept a new device
+// ----------------------------------------------------- admit a new client
 
-function AddDevice() {
+function AdmitClient() {
   const [code, setCode] = useState('');
-  const [confirm, setConfirm] = useState(false);
+  const [inspectedCode, setInspectedCode] = useState('');
+  const [preview, setPreview] = useState<PairingPreview | null>(null);
+  const [draft, setDraft] = useState<GrantDraft>(() => defaultDraft('agent'));
+  const [showDetails, setShowDetails] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<string | null>(null);
   const clean = code.trim().toUpperCase();
+  const offline = connection.value === 'offline';
 
-  const accept = async () => {
+  const inspect = async () => {
+    if (!clean) return;
     setBusy(true);
     setError(null);
+    setAdded(null);
     try {
-      const done = await api.acceptPairing({ code: clean });
-      setAdded(done.name);
-      setCode('');
-      setConfirm(false);
-      await refreshDevices();
+      const found = await api.inspectPairing({ code: clean });
+      setPreview(found);
+      setInspectedCode(clean);
+      if (found.kind !== 'device') {
+        setDraft(defaultDraft(found.kind));
+        setShowDetails(false);
+      }
     } catch (e) {
-      setError(e instanceof ApiError && e.kind === 'not_found' ? 'No device is waiting with that code. Check it, or get a new one on the other device.' : message(e));
+      setError(
+        e instanceof ApiError && e.kind === 'not_found'
+          ? 'No device, app or agent is waiting with that code. Check it, or ask for a new one.'
+          : message(e),
+      );
     } finally {
       setBusy(false);
     }
   };
 
+  const reset = () => {
+    setPreview(null);
+    setInspectedCode('');
+    setError(null);
+  };
+
+  const t = status.value?.now ?? now.value;
+  const tz = zone.value;
+  const limitedKind = preview && preview.kind !== 'device' ? preview.kind : null;
+  const draftError = limitedKind ? validateGrantDraft(draft) : null;
+  const spec = limitedKind ? draftToSpec(draft, t) : undefined;
+  const previewStatement =
+    preview &&
+    (preview.kind === 'device'
+      ? 'Full device access. It gets the account’s keys, so it can read and add to everything, add and remove rules, and admit other clients. Does not expire.'
+      : describeGrant(preview.kind, normalizeGrantSpec(spec!), tz, t, true));
+
+  const admit = async () => {
+    if (!preview || draftError) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const nowMs = status.value?.now ?? Date.now();
+      const body =
+        preview.kind === 'device'
+          ? { code: inspectedCode, kind: 'device' as const }
+          : { code: inspectedCode, kind: preview.kind, grant: draftToSpec(draft, nowMs) };
+      const done = await api.acceptPairing(body);
+      const kind = done.kind ?? preview.kind;
+      const summary = done.grant ? ` ${describeGrant(kind, done.grant, tz, nowMs)}` : '';
+      setAdded(`Admitted ${done.name} (${KIND_NAMES[kind].toLowerCase()}).${summary}`);
+      setCode('');
+      setPreview(null);
+      setInspectedCode('');
+      await refreshDevices();
+    } catch (e) {
+      setError(
+        e instanceof ApiError && e.kind === 'not_found'
+          ? 'That pairing code is no longer waiting. Ask for a new one and try again.'
+          : message(e),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleRead = (cls: StreamClass) => {
+    const has = draft.read.includes(cls);
+    const next = has ? draft.read.filter((c) => c !== cls) : [...draft.read, cls];
+    setDraft({ ...draft, read: STREAM_CLASS_ORDER.filter((c) => next.includes(c)) });
+  };
+
+  const activePreset = limitedKind ? matchingPreset(limitedKind, draft) : null;
+  const rulesEnabled = hasRuleRights(draft);
+
   return (
-    <section class="section" aria-labelledby="add-device">
+    <section class="section" aria-labelledby="add-client">
       <div class="section-head">
-        <h2 id="add-device">Add a device</h2>
+        <h2 id="add-client">Connect a device, app or agent</h2>
       </div>
-      <p class="muted measure">
-        Install Mast on the new device and choose to join an account. It shows a code; enter it here.
-      </p>
-      <form
-        class="row"
-        style={{ marginTop: '12px', alignItems: 'flex-end' }}
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (clean) {
-            setError(null);
-            setConfirm(true);
-          }
-        }}
-      >
-        <Field label="Pairing code">
-          <input
-            type="text"
-            class="mono"
-            autocomplete="off"
-            autocapitalize="characters"
-            spellcheck={false}
-            placeholder="WXYZ-2345"
-            value={code}
-            onInput={(e) => setCode(e.currentTarget.value)}
-          />
-        </Field>
-        <button type="submit" class="button" disabled={!clean || connection.value === 'offline'}>
-          Add…
-        </button>
-      </form>
+      {!preview ? (
+        <>
+          <p class="muted measure">
+            Start pairing on the new device, app or agent to get a code, then enter it here to see who is asking and
+            choose what it can access.
+          </p>
+          <form
+            class="row"
+            style={{ marginTop: '12px', alignItems: 'flex-end' }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void inspect();
+            }}
+          >
+            <Field label="Pairing code">
+              <input
+                type="text"
+                class="mono"
+                autocomplete="off"
+                autocapitalize="characters"
+                spellcheck={false}
+                placeholder="WXYZ-2345"
+                value={code}
+                onInput={(e) => setCode(e.currentTarget.value)}
+              />
+            </Field>
+            <button type="submit" class="button" disabled={!clean || busy || offline}>
+              {busy ? 'Checking…' : 'Check code'}
+            </button>
+          </form>
+          {error && (
+            <p class="error-text" role="alert" style={{ marginTop: '8px' }}>
+              {error}
+            </p>
+          )}
+        </>
+      ) : (
+        <div class="admit-panel stack" aria-live="polite">
+          <div class="spread">
+            <div class="row" style={{ gap: '8px' }}>
+              <h3>{preview.name}</h3>
+              <span class="tag active">{KIND_NAMES[preview.kind].toLowerCase()}</span>
+              <span class="faint mono small">{preview.client}</span>
+            </div>
+            <button type="button" class="button quiet small" onClick={reset} disabled={busy}>
+              Use another code
+            </button>
+          </div>
+          <p class="muted small measure">
+            Code <code>{inspectedCode}</code>. Only go ahead if you can see this code on the{' '}
+            {KIND_NAMES[preview.kind].toLowerCase()} you’re connecting right now.
+          </p>
+
+          {limitedKind && (
+            <>
+              <fieldset class="stack">
+                <legend class="field-label">Choose access</legend>
+                <div class="preset-list">
+                  {presetsFor(limitedKind).map((p) => {
+                    const checked = activePreset === p.id;
+                    return (
+                      <label key={p.id} class={`preset${checked ? ' chosen' : ''}`}>
+                        <input
+                          type="radio"
+                          name="grant-preset"
+                          checked={checked}
+                          onChange={() => setDraft({ ...p.draft, read: [...p.draft.read] })}
+                        />
+                        <span>
+                          <strong>{p.label}</strong>
+                          <span class="muted small">{p.summary}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                  <label class={`preset${activePreset === 'custom' ? ' chosen' : ''}`}>
+                    <input
+                      type="radio"
+                      name="grant-preset"
+                      checked={activePreset === 'custom'}
+                      onChange={() => setShowDetails(true)}
+                    />
+                    <span>
+                      <strong>Custom</strong>
+                      <span class="muted small">Pick individual data, rule rights and expiry below.</span>
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <div>
+                <button
+                  type="button"
+                  class="link-button small"
+                  aria-expanded={showDetails}
+                  onClick={() => setShowDetails(!showDetails)}
+                >
+                  {showDetails ? 'Hide access details' : 'Adjust access details…'}
+                </button>
+              </div>
+
+              {showDetails && (
+                <div class="admit-details stack">
+                  <fieldset class="stack">
+                    <legend class="field-label">Can read</legend>
+                    {READ_CLASS_OPTIONS.map(([cls, label, help]) => (
+                      <label key={cls} class="check check-block">
+                        <input type="checkbox" checked={draft.read.includes(cls)} onChange={() => toggleRead(cls)} />
+                        <span>
+                          {label} <span class="faint small">— {help}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </fieldset>
+
+                  <fieldset class="stack">
+                    <legend class="field-label">Can add</legend>
+                    <label class="check check-block">
+                      <input type="checkbox" checked disabled />
+                      <span>
+                        Its own events and proposals <span class="faint small">— always included for apps and agents</span>
+                      </span>
+                    </label>
+                    <label class="check check-block">
+                      <input
+                        type="checkbox"
+                        checked={rulesEnabled || draft.writeRules}
+                        disabled={rulesEnabled}
+                        onChange={(e) => setDraft({ ...draft, writeRules: e.currentTarget.checked })}
+                      />
+                      <span>
+                        Rules stream{' '}
+                        <span class="faint small">
+                          — {rulesEnabled ? 'included automatically while any rule right is selected' : 'needed to send rule events'}
+                        </span>
+                      </span>
+                    </label>
+                  </fieldset>
+
+                  <fieldset class="stack">
+                    <legend class="field-label">Rule rights</legend>
+                    <label class="check check-block">
+                      <input
+                        type="checkbox"
+                        checked={draft.addBlock}
+                        onChange={(e) => setDraft({ ...draft, addBlock: e.currentTarget.checked })}
+                      />
+                      <span>Add blocks</span>
+                    </label>
+                    {draft.addBlock && (
+                      <div class="indent stack">
+                        <Segmented
+                          label="Block retirement delay cap"
+                          value={draft.blockCapMode}
+                          options={[
+                            ['capped', 'Cap retirement delay'],
+                            ['uncapped', 'No cap'],
+                          ]}
+                          onChange={(v) => setDraft({ ...draft, blockCapMode: v })}
+                        />
+                        {draft.blockCapMode === 'capped' && (
+                          <Field
+                            label="Longest retirement delay"
+                            help="Blocks this client adds must be retirable within this delay (and can’t set a fixed end date or approver)."
+                          >
+                            <DurationInput
+                              label="Longest retirement delay"
+                              value={draft.blockCapMs}
+                              onChange={(ms) => setDraft({ ...draft, blockCapMs: ms })}
+                              units={['minutes', 'hours', 'days']}
+                            />
+                          </Field>
+                        )}
+                      </div>
+                    )}
+                    <label class="check check-block">
+                      <input
+                        type="checkbox"
+                        checked={draft.addAllow}
+                        onChange={(e) => setDraft({ ...draft, addAllow: e.currentTarget.checked })}
+                      />
+                      <span>
+                        Add allows <span class="faint small">— usually left off; it can propose allows instead</span>
+                      </span>
+                    </label>
+                    <label class="check check-block">
+                      <input
+                        type="checkbox"
+                        checked={draft.retire}
+                        onChange={(e) => setDraft({ ...draft, retire: e.currentTarget.checked })}
+                      />
+                      <span>
+                        Start removing rules{' '}
+                        <span class="faint small">— usually left off; normal retirement delays still apply</span>
+                      </span>
+                    </label>
+                  </fieldset>
+
+                  <div class="stack">
+                    <Segmented
+                      label="Access expires"
+                      hideLabel={false}
+                      value={draft.expiry}
+                      options={EXPIRY_OPTIONS}
+                      onChange={(v) => setDraft({ ...draft, expiry: v })}
+                    />
+                    {draft.expiry === 'custom' && (
+                      <Field label="Expires after">
+                        <DurationInput
+                          label="Expires after"
+                          value={draft.customExpiryMs}
+                          min={1}
+                          onChange={(ms) => setDraft({ ...draft, customExpiryMs: ms })}
+                          units={['hours', 'days']}
+                        />
+                      </Field>
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          <div class="statement measure">
+            <h3>What {preview.name} will be allowed to do</h3>
+            <p>{previewStatement}</p>
+          </div>
+
+          {(draftError || error) && (
+            <p class="error-text" role="alert">
+              {draftError ?? error}
+            </p>
+          )}
+
+          <div class="row">
+            <button type="button" class="button primary" disabled={busy || !!draftError || offline} onClick={() => void admit()}>
+              {busy ? 'Admitting…' : `Admit ${KIND_NAMES[preview.kind].toLowerCase()}`}
+            </button>
+            <button type="button" class="button" disabled={busy} onClick={reset}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       {added && (
-        <p role="status" style={{ marginTop: '8px' }}>
-          {added} joined the account.
+        <p role="status" style={{ marginTop: '10px' }} class="measure">
+          {added}
         </p>
       )}
-      <Confirm open={confirm} title="Let this device in?" confirm="Add the device" busy={busy} error={error} onConfirm={accept} onClose={() => setConfirm(false)}>
-        <p>
-          The device showing <code>{clean}</code> joins your account. It gets the account’s keys, so it can read your
-          usage and rules and add rules of its own.
-        </p>
-        <p>Only go ahead if you can see that code on a device you own right now.</p>
-      </Confirm>
     </section>
   );
 }

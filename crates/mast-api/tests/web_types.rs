@@ -183,14 +183,65 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             parse::<PairingState>(json!({ "state": "failed", "reason": "expired" })),
         ),
         (
+            "inspectPairing",
+            "InspectPairing",
+            parse::<InspectPairing>(json!({ "code": "AGNT-5678" })),
+        ),
+        (
+            "pairingPreview",
+            "PairingPreview",
+            parse::<PairingPreview>(
+                json!({ "client": testing::AGENT_CLIENT, "name": "coach", "kind": "agent" }),
+            ),
+        ),
+        (
+            "grantSpec",
+            "GrantSpec",
+            parse::<GrantSpec>(json!({
+                "read": ["summary", "rules"],
+                "write": ["ext", "rules"],
+                "rules": { "add_block": { "max_retire_ms": 86_400_000 }, "add_allow": false, "retire": false },
+                "expires_at": NOW.0 + 30 * TimeMs::DAY
+            })),
+        ),
+        (
             "acceptPairing",
             "AcceptPairing",
             parse::<AcceptPairing>(json!({ "code": "WXYZ-2345" })),
         ),
         (
+            "acceptPairingAgent",
+            "AcceptPairing",
+            parse::<AcceptPairing>(json!({
+                "code": "AGNT-5678",
+                "kind": "agent",
+                "grant": {
+                    "read": ["summary", "rules"],
+                    "write": ["ext", "rules"],
+                    "rules": { "add_block": { "max_retire_ms": 86_400_000 }, "add_allow": false, "retire": false },
+                    "expires_at": NOW.0 + 30 * TimeMs::DAY
+                }
+            })),
+        ),
+        (
             "pairingAccepted",
             "PairingAccepted",
             parse::<PairingAccepted>(json!({ "device": testing::OTHER_DEVICE, "name": "phone" })),
+        ),
+        (
+            "pairingAcceptedAgent",
+            "PairingAccepted",
+            parse::<PairingAccepted>(json!({
+                "device": testing::AGENT_CLIENT,
+                "name": "coach",
+                "kind": "agent",
+                "grant": {
+                    "read": ["summary", "rules"],
+                    "write": ["rules", "ext"],
+                    "rules": { "add_block": { "max_retire_ms": 86_400_000 }, "add_allow": false, "retire": false },
+                    "expires_at": NOW.0 + 30 * TimeMs::DAY
+                }
+            })),
         ),
         (
             "devices",

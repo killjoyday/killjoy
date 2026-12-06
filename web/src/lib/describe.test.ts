@@ -17,7 +17,7 @@ const ctx = {
   zone: 'Australia/Melbourne',
   now: NOW,
   person: 'p_aaaaaaaaaaaaaaaaaaaaaaaaaa',
-  clients: { c_focustimeraaaaaaaaaaaaaaa: 'Focus timer' },
+  clients: { c_focustimeraaaaaaaaaaaaaaaa: 'Focus timer' },
   rules: Object.fromEntries(fx.rules.rules.map((r) => [r.rule.id, r.rule.name ?? ''])),
 };
 

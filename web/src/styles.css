@@ -1655,6 +1655,71 @@ summary.label {
   color: var(--text-3);
 }
 
+.admit-panel {
+  max-width: 680px;
+  padding-top: 4px;
+}
+
+.preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preset {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.preset:hover {
+  background: var(--shade);
+}
+
+.preset.chosen {
+  border-color: var(--accent);
+  background: var(--fill);
+}
+
+.preset input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.preset > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.preset strong {
+  font-weight: 550;
+}
+
+.admit-details {
+  padding: 14px 0 6px 14px;
+  border-left: 2px solid var(--rule);
+}
+
+.check-block {
+  display: flex;
+  align-items: flex-start;
+}
+
+.check-block input {
+  margin-top: 4px;
+  flex-shrink: 0;
+}
+
+.indent {
+  padding-left: 22px;
+}
+
 @media (max-width: 640px) {
   .client-row {
     grid-template-columns: minmax(0, 1fr);

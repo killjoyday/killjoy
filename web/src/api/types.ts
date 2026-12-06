@@ -233,13 +233,34 @@ export type PairingState =
   | { state: 'done'; account: AccountId; person: PersonId }
   | { state: 'failed'; reason: string };
 
+export interface InspectPairing {
+  code: string;
+}
+
+export interface PairingPreview {
+  client: ClientId;
+  name: string;
+  kind: ClientKind;
+}
+
+export interface GrantSpec {
+  read?: StreamClass[];
+  write?: StreamClass[];
+  rules?: RuleCaps;
+  expires_at?: TimeMs;
+}
+
 export interface AcceptPairing {
   code: string;
+  kind?: ClientKind;
+  grant?: GrantSpec;
 }
 
 export interface PairingAccepted {
   device: ClientId;
   name: string;
+  kind?: ClientKind;
+  grant?: GrantSummary;
 }
 
 export type ClientKind = 'device' | 'app' | 'agent';

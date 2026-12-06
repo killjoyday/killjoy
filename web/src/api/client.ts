@@ -14,9 +14,11 @@ import type {
   ErrorBody,
   ErrorCode,
   Events,
+  InspectPairing,
   Mapping,
   NewRule,
   PairingAccepted,
+  PairingPreview,
   PairingStarted,
   PairingState,
   Recorded,
@@ -167,6 +169,7 @@ export class Api {
   createAccount = (body: CreateAccount) => this.post<AccountCreated>('/account', body);
   startPairing = (body: StartPairing) => this.post<PairingStarted>('/pairing/start', body);
   pairing = () => this.get<PairingState>('/pairing');
+  inspectPairing = (body: InspectPairing) => this.post<PairingPreview>('/pairing/inspect', body);
   acceptPairing = (body: AcceptPairing) => this.post<PairingAccepted>('/pairing/accept', body);
   devices = () => this.get<Devices>('/devices');
   revokeDevice = (id: ClientId) => this.post<DeviceRevoked>(`/devices/${encodeURIComponent(id)}/revoke`);

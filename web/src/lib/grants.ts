@@ -4,8 +4,9 @@
 // `crates/mast-api/src/types.rs`, verified by `grants.test.ts` against the
 // Rust-generated fixtures in `fixtures.gen.ts`.
 
-import type { ClientKind, DeviceInfo, GrantSummary, StreamClass, TimeMs } from '../api/types';
+import type { ClientKind, DeviceInfo, GrantSpec, GrantSummary, RuleCaps, StreamClass, TimeMs } from '../api/types';
 import { durationWords, list, relative, when } from './format';
+import { DAY, HOUR } from './time';
 
 export const STREAM_CLASS_ORDER: readonly StreamClass[] = ['summary', 'rules', 'detail', 'state', 'ext'];
 
@@ -116,3 +117,190 @@ export function inactiveReason(d: DeviceInfo, now: TimeMs): 'expired' | 'removed
   if (d.grant?.expires_at !== undefined && d.grant.expires_at <= now) return 'expired';
   return 'removed';
 }
+
+// ---------------------------------------------------------------------------
+// Admitting an app or agent: presets, draft state, validation and normalization
+
+export type ExpiryPreset = 'never' | '24h' | '7d' | '30d' | '90d' | 'custom';
+
+export interface GrantDraft {
+  read: StreamClass[];
+  writeRules: boolean;
+  addBlock: boolean;
+  blockCapMode: 'capped' | 'uncapped';
+  blockCapMs: number;
+  addAllow: boolean;
+  retire: boolean;
+  expiry: ExpiryPreset;
+  customExpiryMs: number;
+}
+
+export interface GrantPreset {
+  id: string;
+  label: string;
+  summary: string;
+  draft: GrantDraft;
+}
+
+const BASE_DRAFT: GrantDraft = {
+  read: [],
+  writeRules: false,
+  addBlock: false,
+  blockCapMode: 'capped',
+  blockCapMs: DAY,
+  addAllow: false,
+  retire: false,
+  expiry: 'never',
+  customExpiryMs: 7 * DAY,
+};
+
+export const APP_PRESETS: GrantPreset[] = [
+  {
+    id: 'events_only',
+    label: 'Send events only',
+    summary: 'Add its own events and propose changes; can’t read your data or change rules.',
+    draft: { ...BASE_DRAFT },
+  },
+  {
+    id: 'totals_and_events',
+    label: 'Read daily totals & send events',
+    summary: 'Read daily totals, add its own events and propose changes.',
+    draft: { ...BASE_DRAFT, read: ['summary'] },
+  },
+];
+
+export const AGENT_PRESETS: GrantPreset[] = [
+  {
+    id: 'read_propose',
+    label: 'Read & propose only',
+    summary: 'Read daily totals and rules, and propose changes for you to confirm.',
+    draft: { ...BASE_DRAFT, read: ['summary', 'rules'] },
+  },
+  {
+    id: 'coach',
+    label: 'Coach (blocks up to 1 day)',
+    summary: 'Read daily totals and rules, and add blocks that retire within 1 day. Expires in 30 days.',
+    draft: {
+      ...BASE_DRAFT,
+      read: ['summary', 'rules'],
+      writeRules: true,
+      addBlock: true,
+      blockCapMode: 'capped',
+      blockCapMs: DAY,
+      expiry: '30d',
+    },
+  },
+  {
+    id: 'coach_detail',
+    label: 'Detailed coach',
+    summary: 'Also read detailed usage (apps, sites and opens), and add blocks up to 1 day. Expires in 30 days.',
+    draft: {
+      ...BASE_DRAFT,
+      read: ['summary', 'rules', 'detail'],
+      writeRules: true,
+      addBlock: true,
+      blockCapMode: 'capped',
+      blockCapMs: DAY,
+      expiry: '30d',
+    },
+  },
+];
+
+export function presetsFor(kind: 'app' | 'agent'): GrantPreset[] {
+  return kind === 'app' ? APP_PRESETS : AGENT_PRESETS;
+}
+
+export function defaultDraft(kind: 'app' | 'agent'): GrantDraft {
+  const first = presetsFor(kind)[0]!.draft;
+  return { ...first, read: [...first.read] };
+}
+
+export function hasRuleRights(d: GrantDraft): boolean {
+  return d.addBlock || d.addAllow || d.retire;
+}
+
+export function draftExpiryMs(d: GrantDraft): number | null {
+  switch (d.expiry) {
+    case 'never':
+      return null;
+    case '24h':
+      return 24 * HOUR;
+    case '7d':
+      return 7 * DAY;
+    case '30d':
+      return 30 * DAY;
+    case '90d':
+      return 90 * DAY;
+    case 'custom':
+      return d.customExpiryMs;
+  }
+}
+
+export function matchingPreset(kind: 'app' | 'agent', d: GrantDraft): string {
+  const readKey = canonicalStreamClasses(d.read).join(',');
+  for (const p of presetsFor(kind)) {
+    const pd = p.draft;
+    const sameRead = canonicalStreamClasses(pd.read).join(',') === readKey;
+    const sameRules =
+      pd.addBlock === d.addBlock &&
+      pd.addAllow === d.addAllow &&
+      pd.retire === d.retire &&
+      (!d.addBlock || (pd.blockCapMode === d.blockCapMode && (d.blockCapMode === 'uncapped' || pd.blockCapMs === d.blockCapMs)));
+    const sameWrite = (pd.writeRules || hasRuleRights(pd)) === (d.writeRules || hasRuleRights(d));
+    const sameExpiry = pd.expiry === d.expiry && (d.expiry !== 'custom' || pd.customExpiryMs === d.customExpiryMs);
+    if (sameRead && sameRules && sameWrite && sameExpiry) return p.id;
+  }
+  return 'custom';
+}
+
+/** Matches what `mast pair accept` and `Node::accept_pairing` refuse. */
+export function validateGrantDraft(d: GrantDraft): string | null {
+  if (d.addBlock && d.blockCapMode === 'capped') {
+    if (!Number.isFinite(d.blockCapMs) || d.blockCapMs < 0) {
+      return 'The longest block retirement delay must be zero or longer.';
+    }
+  }
+  if (d.expiry === 'custom') {
+    if (!Number.isFinite(d.customExpiryMs) || d.customExpiryMs <= 0) {
+      return 'Expiry must be in the future.';
+    }
+  }
+  return null;
+}
+
+export function draftToSpec(d: GrantDraft, now: TimeMs): GrantSpec {
+  const read = canonicalStreamClasses(d.read);
+  const rulesEnabled = hasRuleRights(d);
+  const write: StreamClass[] = rulesEnabled || d.writeRules ? ['rules', 'ext'] : ['ext'];
+  const rules: RuleCaps | undefined = rulesEnabled
+    ? {
+        ...(d.addBlock ? { add_block: { max_retire_ms: d.blockCapMode === 'capped' ? Math.round(d.blockCapMs) : null } } : {}),
+        add_allow: d.addAllow,
+        retire: d.retire,
+      }
+    : undefined;
+  const expMs = draftExpiryMs(d);
+  return {
+    ...(read.length > 0 ? { read } : {}),
+    write,
+    ...(rules ? { rules } : {}),
+    ...(expMs !== null ? { expires_at: now + Math.round(expMs) } : {}),
+  };
+}
+
+/** Normalizes a `GrantSpec` to the effective `GrantSummary`, matching `GrantSummary::from_spec`. */
+export function normalizeGrantSpec(spec: GrantSpec): GrantSummary {
+  const read = canonicalStreamClasses(spec.read);
+  const writeSet = new Set<StreamClass>(spec.write ?? []);
+  writeSet.add('ext');
+  const hasRules = Boolean(spec.rules && (spec.rules.add_block !== undefined || spec.rules.add_allow || spec.rules.retire));
+  if (hasRules) writeSet.add('rules');
+  const write = canonicalStreamClasses([...writeSet]);
+  return {
+    ...(read.length > 0 ? { read } : {}),
+    ...(write.length > 0 ? { write } : {}),
+    ...(hasRules && spec.rules ? { rules: spec.rules } : {}),
+    ...(spec.expires_at !== undefined ? { expires_at: spec.expires_at } : {}),
+  };
+}
+
