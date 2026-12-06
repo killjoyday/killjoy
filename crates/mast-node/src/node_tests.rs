@@ -285,6 +285,42 @@ async fn retirement_waits_for_its_delay() {
     assert!(matches!(again, Err(NodeError::Conflict(_))));
 }
 
+/// Finding 1 and decision A of `docs/security.md`: setting the clock ahead,
+/// even across a restart, doesn't shorten a retirement's delay. After a
+/// restart the node resumes from the time it saved and counts only time it
+/// is running.
+#[tokio::test]
+async fn setting_the_clock_ahead_and_restarting_does_not_end_a_delay() {
+    let f = fixture();
+    let rule = f.youtube_limit(60).await;
+    f.node.retire_rule(rule.rule.id.clone()).await.unwrap();
+    let retired = |rules: Rules| {
+        rules
+            .rules
+            .into_iter()
+            .find(|r| r.rule.id == rule.rule.id)
+            .is_some_and(|r| r.retired.is_some())
+    };
+    f.pass(MINUTE).await;
+    let before = f.node.status().await.unwrap().now;
+
+    f.clock.set_wall(START.plus(2 * TimeMs::DAY));
+    f.pass(MINUTE).await;
+    assert!(!retired(f.node.rules().await.unwrap()));
+    drop(f.node);
+
+    f.clock.reboot();
+    let node = open_in(f.dir.path(), &f.clock, &f.platform);
+    let now = node.status().await.unwrap().now;
+    assert!(now.since(before) < 2 * MINUTE, "{before:?} -> {now:?}");
+    assert!(!retired(node.rules().await.unwrap()));
+
+    // Running a day does it.
+    f.clock.advance(TimeMs::DAY);
+    node.tick().await.unwrap();
+    assert!(retired(node.rules().await.unwrap()));
+}
+
 #[tokio::test]
 async fn a_cancelled_retirement_keeps_the_rule() {
     let f = fixture();
@@ -1004,6 +1040,8 @@ async fn proposals_inbox_lists_accepts_with_normal_timing_and_declines() {
         })
         .await
         .unwrap();
+    // Event ids made in one millisecond have no set order.
+    f.clock.advance(1);
     let p_allow = f
         .node
         .add_event(NewEvent {

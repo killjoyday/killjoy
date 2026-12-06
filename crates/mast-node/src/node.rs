@@ -27,13 +27,11 @@ use tokio::sync::{broadcast, watch, Notify};
 
 use crate::account::{device_rule_caps, device_streams, Account};
 use crate::browser;
-use crate::clock::{Clock, Jump, SystemClock, TimeKeeper};
+use crate::clock::{Clock, Jump, SavedTime, SystemClock, TimeKeeper, JUMP_LIMIT_MS};
 use crate::enforce::{self, Enforcement};
 use crate::error::{NodeError, Result};
 use crate::labels::Labeler;
-use crate::state::{
-    Accept, Published, State, To, HIGH_WATER_KEY, OFFSET_KEY, REVOKED_KEY, REVOKED_MESSAGE,
-};
+use crate::state::{Accept, Published, State, To, CLOCK_KEY, REVOKED_KEY, REVOKED_MESSAGE};
 use crate::tracker::{self, Signal, Tracker};
 
 /// How often the run loop ticks when nothing else wakes it.
@@ -142,17 +140,15 @@ impl Node {
         std::fs::create_dir_all(&config.data_dir)?;
         let store = Store::open(config.data_dir.join("node.db"))?;
         let clock = config.clock.clone();
-        let high: Option<TimeMs> = store.kv_get_json(HIGH_WATER_KEY)?;
-        let offset: Option<i64> = store.kv_get_json(OFFSET_KEY)?;
-        let wall = clock.now();
-        let account = match Account::load(&store, wall)? {
+        let saved: Option<SavedTime> = store.kv_get_json(CLOCK_KEY)?;
+        let now = TimeKeeper::new(clock.as_ref(), true, saved).now(clock.as_ref());
+        let account = match Account::load(&store, now)? {
             Some(account) => account,
             None => {
                 let identity = match store.get_identity_key()? {
                     Some(bytes) => Identity::from_bytes(&bytes)?,
                     None => Identity::generate(),
                 };
-                let now = high.map_or(wall, |h| h.max(wall));
                 let (account, keys) =
                     Account::generate(identity, config.device_name.clone(), None, now)?;
                 for key in &keys {
@@ -163,7 +159,7 @@ impl Node {
                 account
             }
         };
-        let time = TimeKeeper::new(clock.as_ref(), account.standalone(), offset, high);
+        let time = TimeKeeper::new(clock.as_ref(), account.standalone(), saved);
         let (events, _) = broadcast::channel(1024);
         let outbox = Arc::new(Notify::new());
         let capabilities = config.platform.capabilities();
@@ -441,13 +437,7 @@ impl Node {
                     None,
                 )?;
             }
-            if standalone {
-                let now = st.now();
-                let high: Option<TimeMs> = st.store.kv_get_json(HIGH_WATER_KEY)?;
-                if high.is_none_or(|h| h < now) {
-                    st.store.kv_set_json(HIGH_WATER_KEY, &now)?;
-                }
-            }
+            st.save_time()?;
 
             let now = st.now();
             if st
@@ -1115,28 +1105,38 @@ impl Node {
         Ok(())
     }
 
-    /// Measures the relay's clock. An offset that moved more than two minutes
-    /// since the last measurement is recorded as a tamper receipt.
+    /// Measures the relay's clock. The estimate follows it back, and forward
+    /// only as far as the running clock and the time this device couldn't
+    /// count allow (see `clock.rs`). A relay more than two minutes behind
+    /// the estimate, or ahead of it by more than can be followed, is recorded
+    /// as a tamper receipt.
     async fn estimate_clock(&self, client: &RelayClient) -> Result<()> {
-        let before = self.inner.clock.now();
         let started = Instant::now();
         let relay = client.get_time().await?.now;
         let rtt = i64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-        let offset = relay.since(before.plus(rtt / 2));
         let mut st = self.state()?;
-        st.last_heard = Some(relay);
-        if let Some(moved) = st.time.set_offset(offset) {
-            st.record_core(
-                To::Detail,
-                CoreEvent::Receipt(tamper(format!(
-                    "the clock offset from the relay moved by {} s",
-                    moved / 1000
-                ))),
-                relay,
-                None,
-            )?;
+        let measured = st
+            .time
+            .measure(self.inner.clock.as_ref(), relay.plus(rtt / 2));
+        let now = st.now();
+        st.last_heard = Some(now);
+        let note = if measured.refused > JUMP_LIMIT_MS {
+            Some(format!(
+                "the relay's clock is {} s ahead of what this device can count; not followed",
+                measured.refused / 1000
+            ))
+        } else if measured.gap < -JUMP_LIMIT_MS {
+            Some(format!(
+                "the relay's clock is {} s behind this device's estimate",
+                -measured.gap / 1000
+            ))
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            st.record_core(To::Detail, CoreEvent::Receipt(tamper(note)), now, None)?;
         }
-        st.store.kv_set_json(OFFSET_KEY, &offset)?;
+        st.save_time()?;
         Ok(())
     }
 
@@ -1288,7 +1288,7 @@ impl Node {
             account.save(&st.store)?;
             st.store.set_sync_cursor(0)?;
             st.account = account;
-            st.time.use_relay(None);
+            st.time.use_relay();
             st.published = Published::default();
             st.revoked = false;
             st.relay_error = None;
@@ -1810,7 +1810,7 @@ impl Node {
             capabilities: st.capabilities.clone(),
             zone: Some(st.zone.clone()),
             now,
-            clock_offset_ms: st.time.offset().unwrap_or(0),
+            clock_offset_ms: now.since(st.clock.now()),
             account: st
                 .account
                 .settings

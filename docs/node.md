@@ -23,9 +23,12 @@ A standalone device can later create or join an account. It keeps its identity; 
 
 ## Time
 
-With an account, the node estimates the relay's clock from `GET /v1/time` at start, on every reconnect and when the local clock jumps, and evaluates rules at `local clock + offset`. A change in offset of more than two minutes between estimates is recorded as a `tamper` receipt.
+Rules are evaluated at the node's estimate of the relay's clock (`crates/mast-node/src/clock.rs`). It is an anchor plus the time elapsed since on the boot-time clock (`CLOCK_BOOTTIME` on Linux and Android, which counts suspend and can't be set). The wall clock never moves it, so setting the device's clock ahead doesn't shorten a wait (`docs/security.md`, finding 1).
 
-Standalone, there is no relay to compare against. The node keeps time from a monotonic clock anchored at the wall clock on open (and never earlier than the latest time it has stored), so moving the system clock doesn't move rule time. A wall clock that moves back more than two minutes against the monotonic clock is recorded as a `tamper` receipt; a jump forward, such as waking from sleep, is accepted.
+- **Restarts.** The estimate is saved every tick and after each measurement. After a restart the node resumes from the saved time and counts only time it is running (decision A). Standalone, nothing else moves it, so a device that is often off takes longer to wait out a delay. The loopback stamps from this estimate and never earlier than its previous stamp.
+- **Measurements.** With an account, the node measures the relay's clock from `GET /v1/time` at start, on every reconnect and when the wall clock jumps (decision C). The estimate follows a relay that is behind it, which is stricter. It follows one that is ahead only by 2% of the running time since the previous measurement, for clocks that run at slightly different rates, plus the time the device couldn't count: how long it was off by the wall clock across a restart (never counting time the wall clock was set back), and, on platforms whose monotonic clock doesn't count suspend, the wall clock running ahead while it slept. The first measurement after creating or joining an account is taken whole. A relay further ahead than that, or more than two minutes behind, is recorded as a `tamper` receipt.
+- **Stamps.** An event stamped more than five minutes ahead of what the device can account for (the estimate plus the uncounted time) is dropped.
+- A wall clock that moves back more than two minutes while standalone is recorded as a `tamper` receipt.
 
 ## Trust
 

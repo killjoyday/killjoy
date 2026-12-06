@@ -27,7 +27,8 @@ use crate::labels::Labeler;
 use crate::tracker::{Foreground, Tracker};
 
 const EXIT_MEMORY_KEY: &str = "node/exit_memory";
-pub(crate) const OFFSET_KEY: &str = "node/clock_offset";
+/// The node's time, saved every tick so a restart resumes from it.
+pub(crate) const CLOCK_KEY: &str = "node/clock";
 pub(crate) const HIGH_WATER_KEY: &str = "node/clock_high_water";
 const LOOPBACK_SEQ_KEY: &str = "node/loopback_seq";
 pub(crate) const REVOKED_KEY: &str = "node/revoked";
@@ -106,6 +107,13 @@ impl State {
     /// The relay's time now, as well as this device can tell.
     pub fn now(&self) -> TimeMs {
         self.time.now(self.clock.as_ref())
+    }
+
+    /// Saves the node's time, so a restart resumes from it.
+    pub fn save_time(&mut self) -> Result<()> {
+        let saved = self.time.save(self.clock.as_ref());
+        self.store.kv_set_json(CLOCK_KEY, &saved)?;
+        Ok(())
     }
 
     pub fn engine_now(&self) -> Now {
@@ -262,6 +270,12 @@ impl State {
         let Some(received) = envelope.received else {
             return Accept::Dropped("no received time".into());
         };
+        // A stamp further ahead than this device can account for is not
+        // believed (`docs/security.md`, decision C). Dropping a `rules`
+        // event this way makes its sender's rules unreadable (decision D).
+        if received > self.time.latest_stamp(self.clock.as_ref()) {
+            return Accept::Dropped("stamped further ahead than this device can count".into());
+        }
         if self.account.grants.sign_key(&envelope.sender).is_none() {
             return retry_or_drop("unknown sender");
         }
