@@ -34,7 +34,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
 use mast_model::{
-    Body, ClientId, Contribution, Decoded, EventId, RuleId, RuleKind, StreamId, TimeMs,
+    Body, ClientId, Contribution, Decoded, EventId, Matcher, RuleId, RuleKind, StreamId, Target,
+    TimeMs,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -491,15 +492,7 @@ impl Engine {
             now: now.time,
             last_heard: now.last_heard,
         };
-        let act = Act {
-            device: &facts.this_device,
-            app: activity.app.as_deref(),
-            domain: activity.domain.as_deref(),
-            service: activity.service.as_deref(),
-            category: activity.category.as_deref(),
-            section: activity.section.as_deref(),
-            local: activity.local.as_deref(),
-        };
+        let act = Act::of(&facts.this_device, activity);
         // The blocks and allows in force for this device's person.
         let (mut blocks, mut allows) = (Vec::new(), Vec::new());
         for i in winners {
@@ -661,6 +654,43 @@ impl Engine {
         device: &ClientId,
         activity: &Activity,
     ) -> bool {
+        self.with_rule(facts, now, rule, |env, entry, w| {
+            let act = Act::of(device, activity);
+            env.matches(&entry.rule.target, &act, eval::View::block(entry), w)
+        })
+    }
+
+    /// Whether `matchers`, read as what a lock-out by block `rule` lets
+    /// through (the `allow` of its `lock_out` action), cover `activity` on
+    /// this device at `now`. They are read as the block's exceptions are: a
+    /// mapping that adds to them loosens the block, so it counts like an
+    /// allow, at once only if received no later than the block and otherwise
+    /// after the block's retirement terms; one that removes from them counts
+    /// at once, within the sender's cap (decision F). False for a rule that
+    /// doesn't count or can't be read, which keeps everything locked out.
+    pub fn lock_out_lets_through(
+        &self,
+        facts: &Facts,
+        now: &Now,
+        rule: &RuleId,
+        matchers: &[Matcher],
+        activity: &Activity,
+    ) -> bool {
+        self.with_rule(facts, now, rule, |env, entry, w| {
+            let act = Act::of(&facts.this_device, activity);
+            let except = Target::AllExcept(matchers.to_vec());
+            !env.matches(&except, &act, eval::View::block(entry), w)
+        })
+    }
+
+    /// Runs `f` on rule `rule`'s entry, if it counts and can be read.
+    fn with_rule(
+        &self,
+        facts: &Facts,
+        now: &Now,
+        rule: &RuleId,
+        f: impl FnOnce(&Env<'_>, &RuleEntry, &Waker) -> bool,
+    ) -> bool {
         let mut kept = self.derived.lock();
         let derived = Derived::sync(&mut kept, &self.events, facts, &now.zone);
         let winners = derived.winners(now.time);
@@ -682,17 +712,9 @@ impl Engine {
         if entry.unreadable {
             return false;
         }
-        let act = eval::Act {
-            device,
-            app: activity.app.as_deref(),
-            domain: activity.domain.as_deref(),
-            service: activity.service.as_deref(),
-            category: activity.category.as_deref(),
-            section: activity.section.as_deref(),
-            local: activity.local.as_deref(),
-        };
-        let w = eval::Waker::new(now.time);
-        env.matches(&entry.rule.target, &act, eval::View::block(entry), &w)
+        // Nothing is kept from matching one activity, so its wakes go nowhere.
+        let w = Waker::new(now.time);
+        f(&env, entry, &w)
     }
 
     /// The engine's whole state, for a `core/snapshot` or local storage: the

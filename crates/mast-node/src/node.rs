@@ -997,6 +997,22 @@ impl Node {
                         .iter()
                         .any(|r| &r.rule == rule)
                 },
+                |rule, matcher, domain| {
+                    let labels = st.labeler.own(None, Some(domain));
+                    let act = mast_engine::Activity {
+                        domain: Some(domain.to_owned()),
+                        service: labels.service,
+                        category: labels.category,
+                        ..mast_engine::Activity::default()
+                    };
+                    st.engine.lock_out_lets_through(
+                        &facts,
+                        &now,
+                        rule,
+                        std::slice::from_ref(matcher),
+                        &act,
+                    )
+                },
                 |rule| {
                     let mut out = Vec::new();
                     for rs in &all_rules {

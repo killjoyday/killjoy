@@ -156,6 +156,20 @@ pub(crate) struct Act<'a> {
     pub local: Option<&'a str>,
 }
 
+impl<'a> Act<'a> {
+    pub fn of(device: &'a mast_model::ClientId, activity: &'a crate::Activity) -> Self {
+        Self {
+            device,
+            app: activity.app.as_deref(),
+            domain: activity.domain.as_deref(),
+            service: activity.service.as_deref(),
+            category: activity.category.as_deref(),
+            section: activity.section.as_deref(),
+            local: activity.local.as_deref(),
+        }
+    }
+}
+
 /// How category and service mappings are read when matching a target.
 ///
 /// A mapping change that makes things stricter counts at once. One that makes

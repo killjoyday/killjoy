@@ -412,3 +412,54 @@ fn a_section_can_be_mapped() {
     );
     assert!(w.restricted_by(t().plus(MIN), &youtube()).is_empty());
 }
+
+/// What a lock-out lets through is read as the block's exceptions: adding
+/// something to a label it lets through loosens the block, so it counts like
+/// an allow, after the block's delay, and never from a client that may not
+/// add allows, whatever its `add_block`.
+#[test]
+fn adding_to_what_a_lock_out_lets_through_waits_like_an_allow() {
+    let mut w = World::new();
+    let navigation = vec![Matcher::Category("navigation".into())];
+    let mut lock = block("lock", me(), everything(), Condition::Always, DAY);
+    lock.action = vec![Action::LockOut {
+        allow: navigation.clone(),
+        screen_off: false,
+    }];
+    w.rule(&phone(), Some(t()), &lock);
+    let lets_through = |w: &World, time: TimeMs, activity: &Activity| {
+        w.engine
+            .lock_out_lets_through(&w.facts, &w.now(time), &lock.id, &navigation, activity)
+    };
+    assert!(lets_through(&w, t(), &maps()));
+    assert!(!lets_through(&w, t(), &youtube()));
+
+    let youtube_app = Matcher::App(youtube().app.unwrap());
+    w.mapping(
+        &agent(),
+        Some(t().plus(MIN)),
+        MappingOp::Add,
+        youtube_app.clone(),
+        Label::Category("navigation".into()),
+    );
+    assert!(!lets_through(&w, t().plus(2 * DAY), &youtube()));
+
+    w.mapping(
+        &laptop(),
+        Some(t().plus(2 * MIN)),
+        MappingOp::Add,
+        youtube_app,
+        Label::Category("navigation".into()),
+    );
+    assert!(!lets_through(&w, t().plus(3 * MIN), &youtube()));
+    assert!(lets_through(&w, t().plus(2 * MIN + DAY), &youtube()));
+
+    // A rule that doesn't count lets nothing through.
+    assert!(!w.engine.lock_out_lets_through(
+        &w.facts,
+        &w.now(t()),
+        &rid("nothing"),
+        &navigation,
+        &maps()
+    ));
+}

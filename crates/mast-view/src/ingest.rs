@@ -98,7 +98,8 @@ pub fn is_missing_rules(
 
 /// Whether a mapping from `sender` changes the labels people see: an add
 /// from a client that may add blocks, a removal from one that may add
-/// allows, as for rules. Capped clients' adds are shown too; the engine
+/// allows, as [`check_rules_stream_capability`] lets them in, judged by the
+/// sender's current grant. Capped clients' adds are shown too; the engine
 /// still counts them only against rules within their cap
 /// (`docs/security.md`, decision F), since what is shown never reaches rule
 /// matching (`labels.rs`).
@@ -191,18 +192,104 @@ pub fn check_rules_stream_capability(
             Ok(())
         }
         "core/mapping" => {
-            let allowed = grant.kind == ClientKind::Device
-                || caps.is_some_and(|c| {
-                    c.add_allow
-                        && c.add_block
-                            .as_ref()
-                            .is_some_and(|b| b.max_retire_ms.is_none())
-                });
+            // An add needs `add_block`, capped or not, and a removal
+            // `add_allow`. The engine counts a capped client's add only
+            // against blocks within its cap (decision F), and an add that
+            // loosens something (an exception of a block on everything) only
+            // as an allow.
+            let Ok(Some(CoreEvent::Mapping(mapping))) = CoreEvent::from_body(body) else {
+                return Err("malformed core/mapping");
+            };
+            if grant.kind == ClientKind::Device {
+                return Ok(());
+            }
+            let allowed = caps.is_some_and(|c| match mapping.op {
+                MappingOp::Add => c.add_block.is_some(),
+                MappingOp::Remove => c.add_allow,
+            });
             if !allowed {
-                return Err("sender may not change mappings");
+                return Err(match mapping.op {
+                    MappingOp::Add => "sender may not add blocks, so may not add to a label",
+                    MappingOp::Remove => {
+                        "sender may not add allows, so may not remove from a label"
+                    }
+                });
             }
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mast_model::{
+        AccountId, AddBlockCap, Label, Mapping, Matcher, PersonId, RuleCaps, GRANT_VERSION,
+    };
+
+    fn grant(kind: ClientKind, rules: Option<RuleCaps>) -> GrantPayload {
+        let client = ClientId::new_unchecked("c_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+        GrantPayload {
+            v: GRANT_VERSION,
+            account: AccountId::new_unchecked("a_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            client: client.clone(),
+            sign_key: String::new(),
+            enc_key: String::new(),
+            kind,
+            person: PersonId::new_unchecked("p_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            person_key: None,
+            streams: Default::default(),
+            rules,
+            issue: false,
+            issued_at: TimeMs(0),
+            expires_at: None,
+            issuer: client,
+        }
+    }
+
+    fn mapping(op: MappingOp) -> Body {
+        CoreEvent::Mapping(Mapping {
+            op,
+            member: Matcher::App("dialer".into()),
+            label: Label::Category("games".into()),
+        })
+        .to_body(TimeMs(0))
+    }
+
+    fn caps(max_retire_ms: Option<u64>, add_allow: bool) -> Option<RuleCaps> {
+        Some(RuleCaps {
+            add_block: Some(AddBlockCap { max_retire_ms }),
+            add_allow,
+            retire: false,
+        })
+    }
+
+    #[test]
+    fn a_capped_client_may_add_to_a_label_and_needs_add_allow_to_remove() {
+        let capped = grant(ClientKind::Agent, caps(Some(86_400_000), false));
+        assert!(check_rules_stream_capability(&capped, &mapping(MappingOp::Add)).is_ok());
+        assert!(check_rules_stream_capability(&capped, &mapping(MappingOp::Remove)).is_err());
+
+        let loosening = grant(
+            ClientKind::App,
+            Some(RuleCaps {
+                add_block: None,
+                add_allow: true,
+                retire: false,
+            }),
+        );
+        assert!(check_rules_stream_capability(&loosening, &mapping(MappingOp::Add)).is_err());
+        assert!(check_rules_stream_capability(&loosening, &mapping(MappingOp::Remove)).is_ok());
+
+        let none = grant(ClientKind::Agent, None);
+        assert!(check_rules_stream_capability(&none, &mapping(MappingOp::Add)).is_err());
+
+        let device = grant(ClientKind::Device, None);
+        assert!(check_rules_stream_capability(&device, &mapping(MappingOp::Remove)).is_ok());
+
+        let mut malformed = mapping(MappingOp::Add);
+        malformed.data = serde_json::json!({ "op": "add" });
+        assert!(check_rules_stream_capability(&device, &malformed).is_err());
     }
 }
