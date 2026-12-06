@@ -1,0 +1,53 @@
+# The Mast guard: per-user network enforcement that outlives the user's
+# service. Installed by `mast-guard install`. See docs/linux-guard.md.
+
+[Unit]
+Description=Mast guard
+# The firewall state stands before anyone can log in.
+Before=systemd-user-sessions.service
+# `systemctl stop` is refused. Removing the guard goes through
+# `mast-guard uninstall`, which waits out a delay the guard itself keeps.
+RefuseManualStop=yes
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/mast-guard run
+Restart=always
+RestartSec=1
+# The guard exits with this status only after a completed uninstall.
+RestartPreventExitStatus=64
+
+StateDirectory=mast-guard
+StateDirectoryMode=0700
+RuntimeDirectory=mast-guard
+RuntimeDirectoryMode=0755
+UMask=0077
+
+# Root, but with only what it uses: CAP_NET_ADMIN for nftables, and
+# CAP_SETUID and CAP_SETGID to start the DNS worker as an unprivileged account.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SETUID CAP_SETGID
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

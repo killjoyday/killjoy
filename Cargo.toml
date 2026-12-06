@@ -54,6 +54,7 @@ uniffi = "0.33"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }
+mast-guard = { path = "crates/mast-guard" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
