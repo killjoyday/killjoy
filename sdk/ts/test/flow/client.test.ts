@@ -10,8 +10,17 @@ import {
   MemoryStorage,
   NotAllowedError,
   type SkippedEvent,
+  EncKeyPair,
+  GRANT,
+  Identity,
+  RelayClient,
+  STREAM_KEY,
   isEvent,
+  newEventId,
   newRuleId,
+  sealEvent,
+  signPayload,
+  wrapStreamKey,
 } from "../../src/index.ts";
 import { TestDevice } from "../../src/testing.ts";
 import { RELAY, SIGNUP_TOKEN, until } from "../support/env.ts";
@@ -417,6 +426,71 @@ describe("following", () => {
     await client.publish("app.agent/two");
     await loop;
     expect(seen).toEqual(["app.agent/one", "app.agent/two"]);
+  });
+
+  test("an epoch announced by a device revoked since stays readable, but is not encrypted to", async () => {
+    const device = await newDevice();
+    const client = await join(device, "agent", { read: ["summary"] });
+    const summary = device.streamId("summary");
+
+    // A second device joins, announces a new epoch of the summary stream
+    // (5, clear of the epochs the test device will use), wraps it to the
+    // agent and writes to it.
+    const phone = Identity.generate();
+    const grant = signPayload(device.identity, GRANT, {
+      v: 1,
+      account: device.account,
+      client: phone.client,
+      sign_key: phone.signKeyB64,
+      enc_key: phone.encKeyB64,
+      kind: "device",
+      person: device.person,
+      name: "phone",
+      streams: { "*": ["append", "read"] },
+      rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true },
+      issue: true,
+      issued_at: device.relay.now(),
+      expires_at: null,
+      issuer: device.client,
+    });
+    await device.relay.registerGrant(device.account, grant);
+    const relay = new RelayClient({ baseUrl: RELAY, identity: phone });
+    const key = EncKeyPair.generate();
+    const record = signPayload(phone, STREAM_KEY, {
+      v: 1,
+      account: device.account,
+      stream: summary,
+      epoch: 5,
+      enc_key: key.publicKeyB64,
+      issued_at: relay.now(),
+      issuer: phone.client,
+    });
+    await relay.putStreamKey(device.account, summary, 5, record);
+    await relay.putWrappedKey(device.account, summary, 5, client.clientId, wrapStreamKey(key, summary, 5, client.clientId, client.identity.encKey));
+    const now = relay.now();
+    const envelope = sealEvent({
+      sender: phone,
+      stream: summary,
+      epoch: 5,
+      streamKey: key.publicKey,
+      id: newEventId(now),
+      slotKey: "total",
+      body: { type: "core/total", time: now, data: { day: "2026-12-06", category: "video", seconds: 300 } },
+    });
+    expect((await relay.appendEvents(device.account, [envelope])).accepted).toHaveLength(1);
+
+    // The phone is revoked, and the test device rotates the summary key to
+    // epoch 2. What the phone sent before stands, so the agent still reads
+    // it, but encrypts only to the test device's epoch.
+    await device.revoke(phone.client);
+    const access = await client.refresh();
+    expect(access.streams.find((s) => s.stream === summary)).toMatchObject({ epoch: 2, readableEpochs: [1, 2, 5] });
+    expect(access.problems).toEqual([]);
+    const read = await collect(client.events({ streams: ["summary"] }));
+    expect(read.map((event) => [event.sender, event.data])).toContainEqual([
+      phone.client,
+      { day: "2026-12-06", category: "video", seconds: 300 },
+    ]);
   });
 
   test("publishing after a rotation uses the new key", async () => {

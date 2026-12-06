@@ -25,7 +25,16 @@ import {
 import { PAIRING_TTL_MS, PairingSecret } from "./pairing.ts";
 import { type FetchLike, RelayClient, type RelaySubscription, type WebSocketLike } from "./relay.ts";
 import { array, type Infer, object, optional, pattern, string } from "./schema.ts";
-import { type ClientKind, GRANT, type GrantPayload, type StreamOp, grantAllows, parseSigned } from "./signed.ts";
+import {
+  type ClientKind,
+  GRANT,
+  type GrantPayload,
+  STREAM_KEY,
+  type StreamOp,
+  grantAllows,
+  parseSigned,
+  verifySigned,
+} from "./signed.ts";
 import type { Storage } from "./storage.ts";
 import { unwrapStreamKey } from "./stream-key.ts";
 
@@ -591,8 +600,17 @@ export class MastClient {
         encKey = parseEncKey(payload.enc_key);
         entry.verified.set(epoch, encKey);
       } catch (error) {
-        problems.push(`key record of ${stream} epoch ${epoch} did not verify: ${message(error)}`);
-        continue;
+        // Not to encrypt to. An epoch announced by a device revoked since
+        // still holds what was sent to it while the device was valid, so a
+        // reader keeps using it if the record is the signed word of one of
+        // the account's clients. A wrong key could only stop it reading:
+        // every event is checked against its sender's grant anyway.
+        const signedBy = grantAllows(grant, stream, "read") ? this.#signedRecord(grants, record, stream, epoch) : undefined;
+        if (!signedBy) {
+          problems.push(`key record of ${stream} epoch ${epoch} did not verify: ${message(error)}`);
+          continue;
+        }
+        encKey = signedBy;
       }
       if (!grantAllows(grant, stream, "read")) continue;
       const known = joined.streams.get(stream)?.keys.get(epoch);
@@ -630,6 +648,19 @@ export class MastClient {
     joined.problems = problems;
     joined.loadedAt = now;
     return this.access();
+  }
+
+  /** The public key in a stream key record signed by any client of the account, or `undefined`. */
+  #signedRecord(grants: GrantSet, record: string, stream: string, epoch: number): Uint8Array | undefined {
+    try {
+      const signed = parseSigned(STREAM_KEY, record, grants.account);
+      const issuerKey = grants.signKey(signed.payload.issuer);
+      if (!issuerKey || signed.payload.stream !== stream || signed.payload.epoch !== epoch) return undefined;
+      verifySigned(STREAM_KEY, signed, issuerKey);
+      return parseEncKey(signed.payload.enc_key);
+    } catch {
+      return undefined;
+    }
   }
 
   /** Turns the relay's refusal of this client into the `revoked` error. */

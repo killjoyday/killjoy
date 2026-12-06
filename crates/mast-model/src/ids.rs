@@ -17,6 +17,10 @@ fn is_ulid(s: &str) -> bool {
         && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'H' | b'J' | b'K' | b'M' | b'N' | b'P'..=b'T' | b'V'..=b'Z'))
 }
 
+// Deserializing an id doesn't check its form. The ids whose form matters,
+// those joined into an envelope's signing input, are checked when an
+// `Envelope` is read; a signed payload's client and issuer are bound to keys
+// by `mast-crypto`. See "Identifiers" in docs/protocol.md.
 macro_rules! id_type {
     ($(#[$meta:meta])* $name:ident, $check:expr) => {
         $(#[$meta])*

@@ -72,7 +72,7 @@ beforeAll(async () => {
   socketDir = process.env.XDG_RUNTIME_DIR ? await mkdtemp(join(process.env.XDG_RUNTIME_DIR, "mast-sdk-")) : dir;
   socket = join(socketDir, "mast.sock");
   // Never the person's own configuration or service.
-  const env = { ...process.env, XDG_CONFIG_HOME: join(dir, "config") };
+  const env: NodeJS.ProcessEnv = { ...process.env, XDG_CONFIG_HOME: join(dir, "config") };
   for (const name of ["MAST_CONFIG", "MAST_LOG", "MAST_SOCKET", "MAST_DATA_DIR", "MAST_DRY_RUN"]) delete env[name];
   mastd = spawn(
     MASTD,

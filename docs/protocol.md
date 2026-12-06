@@ -24,6 +24,8 @@ This is the contract between devices, clients and the relay. `docs/spec.md` says
 
 A client id is derived from its key, so an id can't be claimed by another key.
 
+Where an id's form matters, readers check it. Every id joined into a signing input with line feeds (an envelope's `id`, `stream` and `sender`, and its `slot`) must have its exact form, or the envelope doesn't parse. In a signed grant, `client` must be derived from `sign_key`, `issuer` from the key that verifies the signature, and `account` must be the expected account. Every other id (a grant's `person` and the keys of its `streams`, the ids inside event bodies) is only compared with others and never joined into anything signed, so one in the wrong form matches nothing; the Rust model doesn't check those when it reads them. The relay checks the form of every id it stores, and the local API checks ids in its paths.
+
 ## Keys
 
 Every client (device, app or agent) has:
@@ -63,7 +65,9 @@ Each stream epoch has an X25519 key pair. A device announces the public key with
 
 carried as `payload_b64 + "." + sig_b64`, where the signature is Ed25519 over `"mast/streamkey/v1\n" + payload_b64` by the issuer, who must hold a valid device grant with `issue: true`. Clients verify this before encrypting to the key, so the relay can't substitute its own.
 
-The private key is wrapped to each reader with HPKE: `info = "mast/keywrap/v1"`, `aad = stream + "\n" + epoch + "\n" + reader client id`, plaintext = the 32-byte private key.
+A record is judged at the client's current time when the client loads it (see "When now is" under Grants), not at its registration, which the relay doesn't list: its issuer must hold a valid device grant with `issue: true` then. A client encrypts to the newest epoch whose record passed. The SDK judges every record again on each refresh, so it stops encrypting to an epoch once its issuer is revoked or expires; the node keeps an epoch it has accepted until a newer one is announced, which the device that revokes another does at once by rotating. Reading is not limited this way: a reader keeps using the private keys wrapped to it for older epochs, since a wrong key can only stop it reading and every event is checked against its sender's grant anyway. The SDK also requires the record of such an epoch to be signed by a client of the account and to match the unwrapped key.
+
+The private key is wrapped to each reader with HPKE: `info = "mast/keywrap/v1"`, `aad = stream + "\n" + epoch + "\n" + reader client id`, plaintext = the 32-byte X25519 private key in its clamped form (RFC 7748: the low three bits of the first byte cleared, the top bit of the last byte cleared and the bit below it set). Clamping doesn't change the key, but it fixes its bytes, so every implementation wraps the same plaintext; `testdata/vectors/stream_key.json` has an example.
 
 Rotating a stream key means announcing epoch N+1 and wrapping it to the remaining readers.
 
@@ -132,6 +136,8 @@ Precisely, whether a client holds a valid grant at time T is decided from the re
 - A client is revoked from the `registered_at` of a valid revocation naming it. A revocation is valid if its signature verifies and its issuer held a valid `device` grant with `issue: true` at the revocation's `registered_at`, judged with only the revocations registered before it. Only a root may revoke a root.
 - If several of a client's grants are valid at T, the most recently registered one applies.
 - A grant's `client` must equal the id derived from its `sign_key`, and its `account` must be the account it is registered to.
+
+**When now is.** An event is judged at its `received` time. Anything a client judges "now" (its own grant, which clients are valid, a stream key record before encrypting to it) is judged at its estimate of the relay's clock, but no earlier than the newest `registered_at` among the grants it has listed. The relay's clock has passed every registration, so an estimate a few milliseconds slow must not make a grant registered a moment ago look not yet valid.
 
 ## Request authentication
 
