@@ -43,15 +43,15 @@ Updated as work lands. Newest first.
 - The Android app can add a person from a root, join as a new person, cancel while waiting, and lists devices by whose they are. Built and unit-tested; not yet tried on a device.
 - An app action is sent again when its block lifts and comes back while the app stays in front (a way through running out, a schedule starting again); it used to be sent once per time the app came to the front.
 - The web app's cache no longer discards itself on every reload (it still required the sender name that grant version 2 removed).
+- Sound from native apps on Linux and Windows. The platform reports whether the app in front is playing sound, so idle time in a native player counts the way a browser tab's does. Linux reads PipeWire or PulseAudio playback streams through a pure-Rust protocol client (the `pulseaudio` crate), by subscription; Windows lists WASAPI sessions once a second. A stream belongs to the window in front when it comes from the window's process or a descendant, or by app id for wlroots windows and Flatpak streams. Paused streams don't count, muted ones do, and the browser extension stays the authority for a browser's tab. The tracker holds sound for 30 seconds after it stops, so gaps between tracks don't split intervals. Seen live on Linux against a null sink; the Windows side is cross-built only. See `docs/node.md`, `docs/linux.md` and `docs/windows.md`.
+- Time on a device with no account. A restart within the same boot loses no time (the saved time carries the boot clock's reading and the boot id), and after a reboot the uptime before the process started counts too; this helps devices with an account as well. A standalone device can keep time with a relay (`mast time-relay <url|off>`, the dashboard's Devices screen, `POST /clock/relay`): an unauthenticated `GET /v1/time` under the same bounds as an account's measurements. It is off by default (`DEFAULT_TIME_RELAY` in `crates/mast-node/src/node.rs`). `status.clock` says how far the device's clock is ahead of Mast's and whether anything is correcting it, and `mast status` and the dashboard say so in words. Decision A in `docs/security.md` is revised.
 
 ## In progress
 
 - `lane/android-accept`: merging `lane/android` (more rule options and four ways through a block, built against the node before interval observation and running on a real phone as `net.callumalpass.mast`), then a screen for accepting a rule about you, then every Android flow since the Keystore upgrade walked on a fresh emulator.
 - `lane/relay-retention`: devices telling the relay what it may delete.
 - `lane/mappings`: decision F on devices, and mappings in proposals.
-- `lane/native-sound`: sound from native apps on Linux and Windows.
 - `lane/web-deployed`: the web app's suite against the published page and the deployed relay, WebKit, and per-device rule progress in the browser.
-- `lane/standalone-time`: a device with no account losing time at every restart, so schedules drift.
 
 ## Next
 
@@ -64,7 +64,8 @@ Updated as work lands. Newest first.
 ## Known gaps
 
 - The guard was checked live with `mast-guard --dry-run` in a sandbox: leases, the silence lock-out, recovery and tamper receipts. Real nftables and DNS blocking, a changed ruleset, and the guard under systemd have not been run, since the sandbox has no network administration rights or systemd.
-- Only the browser reports sound; desktop apps, Windows and Android don't, so passive video in a native app stops counting when the person goes idle.
+- Sound from native apps: nothing has run on Windows; on Linux, Flatpak streams, wlroots app-id matching, the KDE and GNOME window pids and a real focus change while sound plays are untested, and under plain PulseAudio a Flatpak stream matches nothing. Android reports no sound (a design is in `docs/node.md`). A device that suspends without locking within 30 seconds of sound stopping has up to 30 seconds over-counted.
+- A standalone device with keeping time off still falls behind at every reboot, by the time it was off; the Android app has no screen for the setting yet (`Device::clock_status` and the setter are in `mast-ffi`). Reading the boot id on a real Android device is untested.
 - Fast page changes produce many short foreground intervals when the browser briefly reports no site.
 - A shared limit across three or more devices is covered by node tests on a fake clock, not end to end.
 - A relay that withholds an account's first version 2 grant from a device moves that device's cut-off for needing acceptance later, so older rules about someone else count there unasked. The rules log doesn't catch it and nothing tests it.
