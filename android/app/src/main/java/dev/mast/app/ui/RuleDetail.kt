@@ -30,6 +30,8 @@ fun RuleDetail(nav: Nav, id: String) {
     val revision by Mast.revision.collectAsState()
     // An empty list means the rule has gone; null means not read yet.
     val read = rememberPolled(2_000, revision, id) { now -> Mast.device.rules(now).filter { it.id == id } to Names.read() }
+    // The block on everything that stands for another device's missing rules.
+    val missing = rememberPolled(5_000, revision, id) { Mast.device.releases().missing.any { it.ruleId == id } }
     val found = read?.first
     val names = read?.second ?: Names.nobody
     val now = rememberNow(1_000)
@@ -58,6 +60,14 @@ fun RuleDetail(nav: Nav, id: String) {
             Text("This rule has ended", style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
             Text("It no longer applies to anything.", style = MastType.body, color = colors.fog)
             return@Page
+        }
+        if (missing == true) {
+            Notice(
+                "Everything is blocked",
+                "This block stands for rules another device set that haven't reached this phone.",
+                "Why, and what you can do",
+            ) { nav.go(Route.MissingRules) }
+            Gap(12.dp)
         }
         val draft = rule.draft
         val (status, holding) = ruleStatus(rule, now, names)

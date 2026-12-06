@@ -365,6 +365,51 @@ pub struct DeviceRevokedView {
     pub revoked_at: i64,
 }
 
+/// A device this one is missing `rules` events from (`GET /releases`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MissingRulesView {
+    pub device_id: String,
+    /// The id of the block on everything that stands for what is missing,
+    /// as rules list it.
+    pub rule_id: String,
+    /// Empty if nobody named it.
+    pub name: String,
+    pub revoked: bool,
+    /// It asked the relay to delete events it may not have.
+    pub pruned: bool,
+    /// Everything is blocked here because of it now.
+    pub blocking: bool,
+    /// When a release lifts the block here.
+    pub released_at: Option<i64>,
+}
+
+/// One `core/release` of a revoked device's missing rules.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ReleaseView {
+    pub event_id: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub by_name: String,
+    /// When it takes effect; absent while unsent.
+    pub at: Option<i64>,
+    pub counts_here: bool,
+    pub cancelled: bool,
+    pub can_cancel: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ReleasesView {
+    pub missing: Vec<MissingRulesView>,
+    pub releases: Vec<ReleaseView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ReleaseStartedView {
+    pub event_id: String,
+    /// When it takes effect, if the relay has received it.
+    pub at: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EventView {
     pub id: String,

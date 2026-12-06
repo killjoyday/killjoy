@@ -408,7 +408,10 @@ export type Total = Infer<typeof Total>;
 export const Retire = object("Retire", { rule: ruleId() });
 export type Retire = Infer<typeof Retire>;
 
-/** Cancels a pending retirement, named by the id of its `core/retire` event. */
+/**
+ * Cancels a pending retirement or release, named by the id of its
+ * `core/retire` or `core/release` event.
+ */
 export const Cancel = object("Cancel", { retire: eventId() });
 export type Cancel = Infer<typeof Cancel>;
 
@@ -434,12 +437,25 @@ export type Contribution = Infer<typeof Contribution>;
 
 /** "This device's service is running." Replaced through its slot. */
 /**
- * How many rule, retire, cancel and mapping events a device has sent to the
+ * How many rule, retire, cancel, mapping, attestation and release events a device has sent to the
  * `rules` stream, and a running hash of them. A device holding fewer of the
  * sender's events treats that sender's rules as unreadable until it catches up.
  */
 export const RulesLog = object("RulesLog", { count: u64(), hash: string() });
 export type RulesLog = Infer<typeof RulesLog>;
+
+/**
+ * Gives up the `rules` events of a revoked device that devices are missing:
+ * a week after the relay receives it, a device that holds the prefix of the
+ * device's rules log named in `rules` takes that prefix as all the device
+ * sent, which lifts the block on everything it stood for. Events of the
+ * device that arrive later still count.
+ */
+export const Release = object("Release", { client: clientId(), rules: RulesLog });
+export type Release = Infer<typeof Release>;
+
+/** How long after the relay receives a `core/release` it takes effect. */
+export const RELEASE_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const Heartbeat = object("Heartbeat", {
   version: u32(),
@@ -516,6 +532,7 @@ export const CORE_EVENTS = {
   "core/rule": Rule,
   "core/retire": Retire,
   "core/cancel": Cancel,
+  "core/release": Release,
   "core/mapping": Mapping,
   "core/contribution": Contribution,
   "core/heartbeat": Heartbeat,

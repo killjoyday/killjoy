@@ -6,9 +6,9 @@ use crate::{
     BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount, DecideQuery, Decision,
     DeclineProposal, DeviceRevoked, Devices, Events, EventsQuery, InspectPairing, JoinAsPerson,
     NewEvent, NewRule, PairingAccepted, PairingCancelled, PairingPreview, PairingStarted,
-    PairingState, ProposalAccepted, Proposals, Recorded, RetireStarted, RuleAccepted, RuleAdded,
-    RuleExplanation, Rules, SetTimeRelay, StartPairing, Status, Template, UsageDetail,
-    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WayUse, WayUsed,
+    PairingState, ProposalAccepted, Proposals, Recorded, ReleaseStarted, Releases, RetireStarted,
+    RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartPairing, Status, Template,
+    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WayUse, WayUsed,
 };
 
 /// Every message the node produces, from the moment of subscribing. Ends
@@ -39,6 +39,21 @@ pub trait Backend: Send + Sync + 'static {
     /// `POST /devices/{id}/revoke`: revoke another client of the account now.
     async fn revoke_device(&self, device: ClientId) -> Result<DeviceRevoked, ApiError>;
     /// `GET /usage/summary`.
+    /// `GET /releases`.
+    async fn releases(&self) -> Result<Releases, ApiError> {
+        Err(ApiError::unavailable("releases not implemented"))
+    }
+
+    /// `POST /devices/{id}/release`.
+    async fn release_device(&self, _device: ClientId) -> Result<ReleaseStarted, ApiError> {
+        Err(ApiError::unavailable("releases not implemented"))
+    }
+
+    /// `POST /releases/{event}/cancel`.
+    async fn cancel_release(&self, _event: EventId) -> Result<Recorded, ApiError> {
+        Err(ApiError::unavailable("releases not implemented"))
+    }
+
     async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<UsageSummary, ApiError>;
     /// `GET /usage/detail`.
     async fn usage_detail(&self, query: UsageDetailQuery) -> Result<UsageDetail, ApiError>;

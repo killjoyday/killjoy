@@ -469,6 +469,82 @@ pub struct DeviceRevoked {
     pub revoked_at: TimeMs,
 }
 
+/// `GET /releases`: the devices whose `rules` events this device knows it
+/// is missing, which block everything here, and every release of a revoked
+/// device's missing rules (`docs/protocol.md`, "Giving up a revoked device's
+/// missing rules").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Releases {
+    pub missing: Vec<MissingRules>,
+    pub releases: Vec<ReleaseInfo>,
+}
+
+/// A device whose `rules` events this device knows it is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingRules {
+    pub device: ClientId,
+    /// From the directories; empty if nobody named it.
+    pub name: String,
+    pub person: PersonId,
+    /// It has been revoked. Only a revoked device's missing rules can be
+    /// given up.
+    pub revoked: bool,
+    /// It asked the relay to delete events it may not have, so what it is
+    /// missing can't be read back (`docs/protocol.md`, "Pruning"). Otherwise
+    /// its latest heartbeat counts `rules` events this device doesn't hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pruned: bool,
+    /// Everything is blocked here because of it now.
+    pub blocking: bool,
+    /// When a release of it lifts the block here, if one is pending or has
+    /// done so already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released_at: Option<TimeMs>,
+}
+
+/// One `core/release`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseInfo {
+    /// The `core/release` event, for cancelling.
+    pub event: EventId,
+    /// The device whose missing rules it gives up.
+    pub device: ClientId,
+    pub device_name: String,
+    /// The client that made it, and its name.
+    pub by: ClientId,
+    pub by_name: String,
+    /// When the relay received it; absent while unsent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<TimeMs>,
+    /// When it takes effect; absent while unsent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<TimeMs>,
+    /// This device holds the rules it names and it covers this device, so
+    /// it lifts the block here unless it is cancelled.
+    pub counts_here: bool,
+    /// A cancellation that counts here was received before it took effect.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
+    /// It hasn't taken effect, and a cancellation from this device would
+    /// count on some device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_cancel: bool,
+}
+
+/// Response to `POST /devices/{id}/release`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseStarted {
+    /// The `core/release` event.
+    pub event: EventId,
+    pub device: ClientId,
+    /// When the device's revocation took effect, made now if it wasn't
+    /// revoked before.
+    pub revoked_at: TimeMs,
+    /// When it takes effect, if the relay has received it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<TimeMs>,
+}
+
 // ---------------------------------------------------------------------------
 // Usage and events
 

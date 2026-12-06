@@ -448,6 +448,9 @@ impl<'a> Env<'a> {
 
     /// When the rule stops applying, if a retirement that counts exists.
     pub fn retired_at(&self, r: &RuleEntry, w: &Waker) -> Option<TimeMs> {
+        if r.event.as_str() == crate::facts::MISSING_EVENT {
+            return self.released_at(r, w);
+        }
         let owner = &r.rule.owner;
         let at = self
             .ix
@@ -469,6 +472,43 @@ impl<'a> Env<'a> {
                         Some(_) => {}
                         // An unsent cancel counts only until the retirement
                         // would take effect: after that it arrives too late.
+                        None => cancelled |= self.now < effect,
+                    }
+                }
+                if cancelled {
+                    w.note(effect);
+                    return None;
+                }
+                Some(effect)
+            })
+            .min();
+        w.note_opt(at);
+        at
+    }
+
+    /// When a rule standing for what this device is missing from a device
+    /// stops applying: the earliest release of that device that counts here,
+    /// [`Facts::release_delay_ms`] after the relay received it, unless a
+    /// cancellation that counts here was received before then. An unsent
+    /// cancellation holds it only until that time, as for a retirement.
+    fn released_at(&self, r: &RuleEntry, w: &Waker) -> Option<TimeMs> {
+        let at = self
+            .ix
+            .releases
+            .get(&r.rule.id)
+            .into_iter()
+            .flatten()
+            .filter_map(|x| {
+                let effect = x.received.plus(self.facts.release_delay_ms);
+                let cancels = self.ix.cancels.get(&x.event).into_iter().flatten();
+                let mut cancelled = false;
+                for c in cancels.filter(|c| {
+                    self.facts
+                        .cancels_release(&c.sender, c.received, &x.signer, &x.device)
+                }) {
+                    match c.received {
+                        Some(received) if received < effect => return None,
+                        Some(_) => {}
                         None => cancelled |= self.now < effect,
                     }
                 }

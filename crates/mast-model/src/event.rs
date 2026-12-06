@@ -67,6 +67,7 @@ core_events! {
     Retire(Retire) => "core/retire",
     Cancel(Cancel) => "core/cancel",
     Mapping(Mapping) => "core/mapping",
+    Release(Release) => "core/release",
     Contribution(Contribution) => "core/contribution",
     Heartbeat(Heartbeat) => "core/heartbeat",
     Capabilities(Capabilities) => "core/capabilities",
@@ -395,12 +396,32 @@ pub struct Retire {
     pub rule: RuleId,
 }
 
-/// Cancels a pending retirement.
+/// Cancels a pending retirement, or a pending [`Release`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cancel {
-    /// The id of the `core/retire` event.
+    /// The id of the `core/retire` or `core/release` event. The field keeps
+    /// its first name so that builds from before releases read a release's
+    /// cancellation as one naming a retirement they don't hold, and ignore it.
     pub retire: EventId,
 }
+
+/// Gives up the `rules` events a revoked device sent that this account's
+/// devices don't hold (`docs/protocol.md`, "Giving up a revoked device's
+/// missing rules"). It takes effect [`RELEASE_DELAY_MS`] after the relay
+/// received it, on the devices it covers that hold `rules`, and from then on
+/// stands for that device's rules log there. It never makes a device drop an
+/// event it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Release {
+    /// The revoked device.
+    pub client: ClientId,
+    /// The prefix of `client`'s rules log the signer held: every event of
+    /// `client`'s that a rules log counts, in `seq` order.
+    pub rules: RulesLog,
+}
+
+/// How long after the relay received a [`Release`] it takes effect.
+pub const RELEASE_DELAY_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Puts a member under a label, or takes it out. Adding is instant. A removal
 /// counts against each block after that block's delay, like an allow.
@@ -483,8 +504,8 @@ pub struct Heartbeat {
     pub rules: Option<RulesLog>,
 }
 
-/// How many `core/rule`, `core/retire`, `core/cancel`, `core/mapping` and
-/// `core/attestation` events a device has sent to the `rules` stream and the relay accepted,
+/// How many `core/rule`, `core/retire`, `core/cancel`, `core/mapping`,
+/// `core/attestation` and `core/release` events a device has sent to the `rules` stream and the relay accepted,
 /// and a running hash of their ids and `received` times in the order of
 /// their `seq`: `h0` is 32 zero bytes,
 /// `h(n) = SHA-256("mast/rules-log/v1\n" || h(n-1) || id(n) || "\n" || received(n))`
@@ -499,13 +520,15 @@ pub struct RulesLog {
 
 /// The event types a [`RulesLog`] counts. Attestations are among them
 /// because an acceptance ([`Attestation::accept`]) is one: a relay that held
-/// it back would keep a rule from counting, which is the looser side.
-pub const RULES_LOG_TYPES: [&str; 5] = [
+/// it back would keep a rule from counting, which is the looser side. So are
+/// releases, which loosen once they take effect.
+pub const RULES_LOG_TYPES: [&str; 6] = [
     "core/rule",
     "core/retire",
     "core/cancel",
     "core/mapping",
     "core/attestation",
+    "core/release",
 ];
 
 /// What a device can observe and enforce. Replaced through its slot.
@@ -678,6 +701,7 @@ mod tests {
             "core/retire",
             "core/cancel",
             "core/mapping",
+            "core/release",
             "core/receipt",
             "core/foreground",
             "core/presence",
@@ -687,6 +711,31 @@ mod tests {
             assert!(!may_have_slot(kind), "{kind}");
         }
         assert!(may_have_slot("app.strava/run"));
+    }
+
+    #[test]
+    fn a_release_names_a_device_and_the_prefix_of_its_rules_log() {
+        let release = CoreEvent::Release(Release {
+            client: ClientId::new_unchecked("c_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            rules: RulesLog {
+                count: 3,
+                hash: "AAAA".into(),
+            },
+        });
+        let body = release.to_body(TimeMs(0));
+        assert_eq!(body.kind, "core/release");
+        assert_eq!(
+            body.data,
+            serde_json::json!({
+                "client": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "rules": { "count": 3, "hash": "AAAA" }
+            })
+        );
+        assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(release));
+        assert!(RULES_LOG_TYPES.contains(&"core/release"));
+        let mut malformed = body;
+        malformed.data = serde_json::json!({ "client": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa" });
+        assert!(CoreEvent::from_body(&malformed).is_err());
     }
 
     #[test]

@@ -12,6 +12,8 @@ import type {
   Decision,
   DeclineProposal,
   DeviceRevoked,
+  ReleaseStarted,
+  Releases,
   Devices,
   ErrorBody,
   ErrorCode,
@@ -202,6 +204,9 @@ export class Api {
   acceptPairing = (body: AcceptPairing) => this.post<PairingAccepted>('/pairing/accept', body);
   devices = () => this.get<Devices>('/devices');
   revokeDevice = (id: ClientId) => this.post<DeviceRevoked>(`/devices/${encodeURIComponent(id)}/revoke`);
+  releases = () => this.get<Releases>('/releases');
+  releaseDevice = (id: ClientId) => this.post<ReleaseStarted>(`/devices/${encodeURIComponent(id)}/release`);
+  cancelRelease = (event: string) => this.post<Recorded>(`/releases/${encodeURIComponent(event)}/cancel`);
   /** With `active`, only time the person was active (see `docs/local-api.md`). */
   usageSummary = (from: TimeMs, to: TimeMs, group_by: GroupBy = 'category', active = false) =>
     this.get<UsageSummary>('/usage/summary', { from, to, group_by, active: flag(active) });

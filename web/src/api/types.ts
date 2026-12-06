@@ -331,6 +331,51 @@ export interface DeviceRevoked {
   revoked_at: TimeMs;
 }
 
+/** A device this one is missing `rules` events from, which blocks everything. */
+export interface MissingRules {
+  device: ClientId;
+  /** Empty if nobody named it. */
+  name: string;
+  person: PersonId;
+  /** Only a revoked device's missing rules can be given up. */
+  revoked: boolean;
+  /** It asked the relay to delete events it may not have. */
+  pruned?: boolean;
+  /** Everything is blocked here because of it now. */
+  blocking: boolean;
+  /** When a release lifts the block here. */
+  released_at?: TimeMs;
+}
+
+/** One `core/release`: giving up a revoked device's missing rules. */
+export interface ReleaseInfo {
+  event: EventId;
+  device: ClientId;
+  device_name: string;
+  by: ClientId;
+  by_name: string;
+  /** When the relay received it; absent while unsent. */
+  requested?: TimeMs;
+  /** When it takes effect, a week after `requested`. */
+  at?: TimeMs;
+  /** It covers this device and this device holds the rules it names. */
+  counts_here: boolean;
+  cancelled?: boolean;
+  can_cancel?: boolean;
+}
+
+export interface Releases {
+  missing: MissingRules[];
+  releases: ReleaseInfo[];
+}
+
+export interface ReleaseStarted {
+  event: EventId;
+  device: ClientId;
+  revoked_at: TimeMs;
+  at?: TimeMs;
+}
+
 // ---------------------------------------------------------------------------
 // Usage and events
 

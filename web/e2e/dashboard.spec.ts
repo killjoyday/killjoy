@@ -449,3 +449,32 @@ test('when the service is down the page says so, then recovers', async ({ page }
   down = false;
   await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible({ timeout: 15_000 });
 });
+
+test('a device missing another device’s rules says why and can give them up after confirming', async ({ page }) => {
+  const port = Number(process.env.MAST_E2E_PORT ?? 47312) + 4;
+  const child = await startDemo(port, ['--missing-rules']);
+  try {
+    await page.goto(`http://127.0.0.1:${port}/?token=${TOKEN}#/today`);
+    const banner = page.getByRole('alert').filter({ hasText: 'Everything is blocked' });
+    await expect(banner).toContainText('missing rules from Pixel 8');
+    await expect(banner).toContainText('haven’t reached this device');
+
+    await banner.getByRole('button', { name: 'Give up its missing rules…' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('seven days');
+    await expect(dialog).toContainText('lost for good');
+    await expect(dialog).toContainText('Pixel 8 is removed from the account first.');
+    await dialog.getByRole('button', { name: 'Give up its missing rules' }).click();
+    await expect(dialog).toBeHidden();
+
+    // Still blocked, now with the date it ends, and the release can be cancelled.
+    await expect(banner).toContainText('Its missing rules are given up on');
+    const note = page.getByRole('note').filter({ hasText: 'asked to give up the missing rules of Pixel 8' });
+    await note.getByRole('button', { name: 'Cancel it…' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel it' }).click();
+    await expect(note).toBeHidden();
+    await expect(banner.getByRole('button', { name: 'Give up its missing rules…' })).toBeVisible();
+  } finally {
+    child.kill('SIGTERM');
+  }
+});

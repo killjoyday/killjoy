@@ -504,6 +504,17 @@
     },
     {
       "data": {
+        "client": "c_gghazvp7f3qxwkellwp4lgycqi",
+        "rules": {
+          "count": 2,
+          "hash": "iqrXIdvI2klU0WmdQdXoUQ7F39RiVT1FxJCf2VfQDxM"
+        }
+      },
+      "time": 1796100026000,
+      "type": "core/release"
+    },
+    {
+      "data": {
         "label": {
           "category": "video"
         },
@@ -512,7 +523,7 @@
         },
         "op": "add"
       },
-      "time": 1796100026000,
+      "time": 1796100027000,
       "type": "core/mapping"
     },
     {
@@ -525,7 +536,7 @@
         },
         "op": "remove"
       },
-      "time": 1796100027000,
+      "time": 1796100028000,
       "type": "core/mapping"
     },
     {
@@ -535,7 +546,7 @@
         "value": 1234.5,
         "window_start": 1796097600000
       },
-      "time": 1796100028000,
+      "time": 1796100029000,
       "type": "core/contribution"
     },
     {
@@ -544,7 +555,7 @@
         "platform": "linux",
         "version": 1
       },
-      "time": 1796100029000,
+      "time": 1796100030000,
       "type": "core/heartbeat"
     },
     {
@@ -557,7 +568,7 @@
         },
         "version": 1
       },
-      "time": 1796100030000,
+      "time": 1796100031000,
       "type": "core/heartbeat"
     },
     {
@@ -572,7 +583,7 @@
         ],
         "platform": "linux"
       },
-      "time": 1796100031000,
+      "time": 1796100032000,
       "type": "core/capabilities"
     },
     {
@@ -582,7 +593,7 @@
         "subject": "01M8QYE280E50J4GTHE1R259DY",
         "value": 1.0
       },
-      "time": 1796100032000,
+      "time": 1796100033000,
       "type": "core/attestation"
     },
     {
@@ -590,7 +601,7 @@
         "kind": "accept",
         "subject": "01M8QYE2808Q0PEF540589HAF3"
       },
-      "time": 1796100033000,
+      "time": 1796100034000,
       "type": "core/attestation"
     },
     {
@@ -631,7 +642,7 @@
         "reason": "Video is over three hours today.",
         "retire": "r_cuxqftj5zhxif4ke5br6a573ku"
       },
-      "time": 1796100034000,
+      "time": 1796100035000,
       "type": "core/proposal"
     },
     {
@@ -647,7 +658,7 @@
         },
         "reason": "This new app is a game."
       },
-      "time": 1796100035000,
+      "time": 1796100036000,
       "type": "core/proposal"
     },
     {
@@ -658,7 +669,7 @@
         },
         "upto": 1042
       },
-      "time": 1796100036000,
+      "time": 1796100037000,
       "type": "core/snapshot"
     },
     {
@@ -693,7 +704,7 @@
           }
         ]
       },
-      "time": 1796100037000,
+      "time": 1796100038000,
       "type": "core/directory"
     }
   ],

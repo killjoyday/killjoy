@@ -593,6 +593,19 @@ impl Core {
         json(&rule)
     }
 
+    /// `GET /releases`, for the moment in `at` (JSON `{ now, last_heard }`):
+    /// the devices this client is missing rules from and the releases of
+    /// them, to read. The browser doesn't read the relay's prune records,
+    /// so it never reports a device as pruned.
+    pub fn releases(&self, at: &str) -> Result<String, Fail> {
+        let now = self.now(at)?;
+        let releases = self
+            .reader()
+            .releases(&self.engine, &now, &BTreeSet::new())
+            .map_err(bad)?;
+        json(&releases)
+    }
+
     /// Whether this client is missing `rules` events from some device, so
     /// that the engine blocks everything until it catches up. The ids of
     /// those devices, as a JSON array.
@@ -629,8 +642,9 @@ impl Core {
     }
 
     /// Works out again which devices this client is missing `rules` events
-    /// from (`docs/security.md`, decision D), among `only` if given. Returns
-    /// whether the set changed.
+    /// from (`docs/security.md`, decision D), among `only` if given, and
+    /// which releases of a device's missing rules name a prefix this client
+    /// holds. Returns whether either changed.
     fn refresh_rules_missing(&mut self, only: Option<&BTreeSet<ClientId>>) -> bool {
         let devices: Vec<ClientId> = self
             .facts
@@ -649,6 +663,14 @@ impl Core {
             } else {
                 self.facts.rules_missing.remove(&device)
             };
+        }
+        // A store error here can't happen in memory; holding none of them is
+        // the stricter answer anyway.
+        let held =
+            ingest::releases_held(&self.history, &self.roster, &self.refused).unwrap_or_default();
+        if held != self.facts.releases_held {
+            self.facts.releases_held = held;
+            changed = true;
         }
         changed
     }

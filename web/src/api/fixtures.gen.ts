@@ -421,6 +421,56 @@ export const deviceRevoked: T.DeviceRevoked = {
   "revoked_at": 1796500000000
 };
 
+export const releases: T.Releases = {
+  "missing": [
+    {
+      "blocking": true,
+      "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "name": "Pixel 8",
+      "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "pruned": true,
+      "released_at": 1797104800000,
+      "revoked": true
+    },
+    {
+      "blocking": false,
+      "device": "c_tabletaaaaaaaaaaaaaaaaaaa",
+      "name": "",
+      "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "revoked": false
+    }
+  ],
+  "releases": [
+    {
+      "at": 1797104800000,
+      "by": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "by_name": "laptop",
+      "can_cancel": true,
+      "cancelled": true,
+      "counts_here": true,
+      "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "device_name": "Pixel 8",
+      "event": "01JDEMAAAAAAAAAAAAAAAAAAAR",
+      "requested": 1796500000000
+    },
+    {
+      "by": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "by_name": "",
+      "counts_here": false,
+      "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "device_name": "",
+      "event": "01JDEMAAAAAAAAAAAAAAAAAAAS"
+    }
+  ]
+};
+
+export const releaseStarted: T.ReleaseStarted = {
+  "at": 1797104800000,
+  "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "event": "01JDEMAAAAAAAAAAAAAAAAAAAR",
+  "revoked_at": 1796500000000
+};
+
 export const usageSummary: T.UsageSummary = {
   "from": 1796413600000,
   "group_by": "device",

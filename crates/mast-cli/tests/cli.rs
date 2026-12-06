@@ -1211,3 +1211,63 @@ fn a_blocks_way_through_is_shown_and_used() {
         .success();
     assert_eq!(json(&assert)["used"], 1);
 }
+
+#[test]
+fn giving_up_a_lost_devices_missing_rules() {
+    let server = Server::start();
+    server.backend.set_account(Some(mast_api::AccountStatus {
+        account: mast_model::AccountId::new_unchecked(testing::ACCOUNT),
+        relay: "https://relay.example".into(),
+        connected: true,
+        last_heard: None,
+        revoked: false,
+    }));
+    server.backend.add_device(OTHER_DEVICE, "old phone");
+    let assert = server.mast().arg("releases").assert().success();
+    assert!(stdout(&assert).contains("isn't missing rules from any device"));
+
+    server.backend.set_missing(OTHER_DEVICE, false);
+    let assert = server.mast().arg("releases").assert().success();
+    let out = stdout(&assert);
+    assert!(out.contains("everything is blocked because of it"), "{out}");
+    assert!(
+        out.contains(&format!("mast device release {OTHER_DEVICE}")),
+        "{out}"
+    );
+
+    // Without --yes it asks, and a no changes nothing.
+    let assert = server
+        .mast()
+        .args(["device", "release", OTHER_DEVICE])
+        .write_stdin("n\n")
+        .assert()
+        .failure();
+    let err = stderr(&assert);
+    assert!(err.contains("seven days"), "{err}");
+    assert!(err.contains("lost for good"), "{err}");
+    assert_eq!(server.backend.calls().get("release_device"), None);
+
+    let assert = server
+        .mast()
+        .args(["device", "release", OTHER_DEVICE, "--yes", "--json"])
+        .assert()
+        .success();
+    let started = json(&assert);
+    let event = started["event"].as_str().unwrap().to_owned();
+    assert!(started["at"].is_number());
+
+    let assert = server.mast().arg("releases").assert().success();
+    let out = stdout(&assert);
+    assert!(out.contains("A release lifts the block at "), "{out}");
+    assert!(out.contains(&format!("Release {event} of ")), "{out}");
+    assert!(out.contains("can be cancelled"), "{out}");
+
+    let assert = server
+        .mast()
+        .args(["release", "cancel", &event])
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains(&format!("Cancelled release {event}.")));
+    let assert = server.mast().arg("releases").assert().success();
+    assert!(stdout(&assert).contains("(cancelled"));
+}

@@ -95,4 +95,8 @@ impl Account {
     pub fn rules_missing(&self) -> Result<String, JsError> {
         self.0.rules_missing().map_err(thrown)
     }
+
+    pub fn releases(&self, at: &str) -> Result<String, JsError> {
+        self.0.releases(at).map_err(thrown)
+    }
 }

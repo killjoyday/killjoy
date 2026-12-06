@@ -186,6 +186,7 @@ impl Engine {
                 Parsed::Rule(_)
                 | Parsed::Retire(_)
                 | Parsed::Cancel(_)
+                | Parsed::Release(_)
                 | Parsed::Mapping(_)
                 | Parsed::Approval { .. }
                 | Parsed::Accept { .. } => true,

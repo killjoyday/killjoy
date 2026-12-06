@@ -64,6 +64,7 @@ sealed interface Route {
     data object InvitePerson : Route
     data object AdmitDevice : Route
     data object Proposals : Route
+    data object MissingRules : Route
     data class Proposal(val id: String) : Route
 }
 
@@ -192,6 +193,7 @@ private fun Screens(nav: Nav) {
                         Route.InvitePerson -> InvitePersonScreen(nav)
                         Route.AdmitDevice -> AdmitScreen(nav)
                         Route.Proposals -> ProposalsScreen(nav)
+                        Route.MissingRules -> MissingRulesScreen(nav)
                         is Route.Proposal -> ProposalScreen(nav, route.id)
                     }
                 }

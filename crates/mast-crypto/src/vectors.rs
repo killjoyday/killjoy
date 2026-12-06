@@ -14,11 +14,11 @@ use mast_model::{
     Directory, DirectoryEntry, Envelope, EventId, Exit, Foreground, Front, GrantPayload, Heartbeat,
     Label, Mapping, MappingOp, Matcher, Notification, PairingRequest, PairingResponse,
     PersonAdmitted, PersonAnswer, PersonId, PersonInvite, Presence, PresenceState, Proposal,
-    PrunePayload, Receipt, ReceiptKind, Report, Retire, RetireTerms, RevocationPayload, Rule,
-    RuleCaps, RuleId, RuleKind, RuleTime, Schedule, Scope, Session, SessionCause, SessionKind,
-    Silence, SilencePolicy, Snapshot, Source, StreamClass, StreamId, StreamKeyPayload, StreamOp,
-    Target, TimeMs, Total, Usage, Window, Zone, ALL_STREAMS, GRANT_CONTEXT, PERSON_CONTEXT,
-    SLOT_CONTEXT,
+    PrunePayload, Receipt, ReceiptKind, Release, Report, Retire, RetireTerms, RevocationPayload,
+    Rule, RuleCaps, RuleId, RuleKind, RuleTime, Schedule, Scope, Session, SessionCause,
+    SessionKind, Silence, SilencePolicy, Snapshot, Source, StreamClass, StreamId, StreamKeyPayload,
+    StreamOp, Target, TimeMs, Total, Usage, Window, Zone, ALL_STREAMS, GRANT_CONTEXT,
+    PERSON_CONTEXT, SLOT_CONTEXT,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -240,6 +240,7 @@ fn slot_types() -> Value {
         "core/rule",
         "core/retire",
         "core/cancel",
+        "core/release",
         "core/mapping",
         "core/attestation",
         "core/proposal",
@@ -1328,6 +1329,7 @@ fn every_variant_has_a_sample(
         | CoreEvent::Rule(_)
         | CoreEvent::Retire(_)
         | CoreEvent::Cancel(_)
+        | CoreEvent::Release(_)
         | CoreEvent::Mapping(_)
         | CoreEvent::Contribution(_)
         | CoreEvent::Heartbeat(_)
@@ -1758,6 +1760,15 @@ fn model() -> Value {
         }),
         CoreEvent::Cancel(Cancel {
             retire: event_id("retire event"),
+        }),
+        // Gives up what devices are missing of a revoked device's rules,
+        // naming the prefix of its rules log the signer holds.
+        CoreEvent::Release(Release {
+            client: device.client_id().clone(),
+            rules: mast_model::RulesLog {
+                count: 2,
+                hash: b64(&seed("released rules log")),
+            },
         }),
         CoreEvent::Mapping(Mapping {
             op: MappingOp::Add,

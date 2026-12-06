@@ -213,6 +213,41 @@ On a device already on the account: revoke another client's grant, as `docs/prot
 
 This is not offered through MCP: an agent can't remove a device.
 
+### `GET /releases`
+
+The devices this device is missing `rules` events from, which make it block everything (`docs/security.md`, decision D), and every `core/release` that gives up a revoked device's missing rules (`docs/protocol.md`, "Giving up a revoked device's missing rules"):
+
+```jsonc
+{
+  "missing": [ {
+    "device": "c_…", "name": "Old phone", "person": "p_…",
+    "revoked": true,            // only a revoked device's missing rules can be given up
+    "pruned": true,             // absent unless it asked the relay to delete what it may not
+    "blocking": true,           // everything is blocked here because of it now
+    "released_at": ms           // absent unless a release lifts the block here at that time
+  } ],
+  "releases": [ {
+    "event": "01J…",            // the core/release event, for cancelling
+    "device": "c_…", "device_name": "Old phone",
+    "by": "c_…", "by_name": "Laptop",
+    "requested": ms, "at": ms,  // when the relay received it, and a week later; absent while unsent
+    "counts_here": true,        // it covers this device and this device holds the rules it names
+    "cancelled": true,          // absent unless a cancellation counts here
+    "can_cancel": true          // absent unless a cancellation from this device would count somewhere
+  } ]
+}
+```
+
+### `POST /devices/{id}/release`
+
+Give up the `rules` events of another device of the account that devices are missing. Revokes the device first, as `POST /devices/{id}/revoke` does, if it isn't revoked yet; then records a `core/release` naming every counted `rules` event of it this device holds, and sends it at once. Takes no body. Response `{ "event": "01J…", "device": "c_…", "revoked_at": ms, "at": ms }`, where `at`, when the release takes effect, is absent if the relay hasn't received it yet. It takes effect a week after the relay receives it, on each device it covers that holds those events; until then it can be cancelled. Rules of the device that reach no device before then are lost. `bad_request` for this device or a client that isn't a device, `not_found` for a client the account doesn't have, `forbidden` if this device has been revoked, `unavailable` without an account or relay when the device still has to be revoked.
+
+This is not offered through MCP.
+
+### `POST /releases/{event}/cancel`
+
+Cancel a release during its week, named by its `core/release` event. Takes no body. Response `{ "event": "01J…" }`, the `core/cancel` event. Each device judges whether it counts: the release's signer's person can cancel it everywhere; the released device's person, and a root, everywhere but on the signer's person's own devices. `not_found` if there's no such release, `conflict` if it has already taken effect.
+
 ## Usage and events
 
 ### `GET /usage/summary?from&to&group_by&active`
@@ -582,6 +617,9 @@ Response:
 | `mast person admit <code>` | `POST /persons/admit` |
 | `mast devices` | `GET /devices` |
 | `mast device revoke <id>` | `POST /devices/{id}/revoke` |
+| `mast device release <id> [--yes]` | Says what giving up a device's missing rules does and prompts unless `--yes`, then `POST /devices/{id}/release` |
+| `mast releases` | `GET /releases` |
+| `mast release cancel <event>` | `POST /releases/{event}/cancel` |
 | `mast proposals` | `GET /proposals` |
 | `mast proposal accept <event>` | `POST /proposals/{event}/accept` |
 | `mast proposal decline <event> [--reason <text>]` | `POST /proposals/{event}/decline` |

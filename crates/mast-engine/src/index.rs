@@ -45,9 +45,22 @@ pub(crate) struct RetireRec {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CancelRec {
     pub event: EventId,
+    pub sender: ClientId,
     pub person: PersonId,
     /// `None` for a cancellation this device hasn't sent yet.
     pub received: Option<TimeMs>,
+}
+
+/// A `core/release` that counts on this device ([`Facts::release_signer`]).
+/// It retires the rule standing for what this device is missing from the
+/// device it names.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReleaseRec {
+    pub event: EventId,
+    /// The released device.
+    pub device: ClientId,
+    pub signer: PersonId,
+    pub received: TimeMs,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +188,7 @@ enum Entry {
     Rule(Box<Cand>, RuleId),
     Retire(RuleId, RetireRec),
     Cancel(EventId, CancelRec),
+    Release(RuleId, ReleaseRec),
     Mapping(MappingRec),
     Approval(String, ApprovalRec),
     Accept(String, AcceptRec),
@@ -279,8 +293,10 @@ pub(crate) struct Index {
     pub facts: Facts,
     pub cands: BTreeMap<RuleId, Vec<Cand>>,
     pub retires: BTreeMap<RuleId, Vec<RetireRec>>,
-    /// By the retirement they cancel.
+    /// By the retirement or release they cancel.
     pub cancels: BTreeMap<EventId, Vec<CancelRec>>,
+    /// By the rule standing for what they give up ([`crate::missing_rule_id`]).
+    pub releases: BTreeMap<RuleId, Vec<ReleaseRec>>,
     /// By what they approve: a retire event's id or an allow's rule id.
     pub approvals: BTreeMap<String, Vec<ApprovalRec>>,
     /// Acceptances by the `core/rule` event they name.
@@ -343,6 +359,7 @@ impl Index {
             cands: BTreeMap::new(),
             retires: BTreeMap::new(),
             cancels: BTreeMap::new(),
+            releases: BTreeMap::new(),
             approvals: BTreeMap::new(),
             accepts: BTreeMap::new(),
             mappings: Mappings::default(),
@@ -542,10 +559,23 @@ impl Index {
                 cancel.retire.clone(),
                 CancelRec {
                     event: event(),
+                    sender: e.sender.clone(),
                     person: person(),
                     received: e.received,
                 },
             ),
+            Parsed::Release(release) if in_rules => {
+                let signer = facts.release_signer(&e.id, &e.sender, e.received, release)?;
+                Entry::Release(
+                    crate::missing_rule_id(&release.client),
+                    ReleaseRec {
+                        event: event(),
+                        device: release.client.clone(),
+                        signer,
+                        received: e.received?,
+                    },
+                )
+            }
             Parsed::Mapping(mapping) if in_rules => Entry::Mapping(MappingRec {
                 event: event(),
                 op: mapping.op,
@@ -661,6 +691,10 @@ impl Index {
             }
             Entry::Cancel(retire, rec) => {
                 self.cancels.entry(retire).or_default().push(rec);
+                self.dirty.all = true;
+            }
+            Entry::Release(rule, rec) => {
+                self.releases.entry(rule).or_default().push(rec);
                 self.dirty.all = true;
             }
             Entry::Mapping(rec) => {
@@ -792,6 +826,10 @@ impl Index {
             }
             Entry::Cancel(retire, _) => {
                 drop_from(&mut self.cancels, &retire, |c| &c.event == id);
+                self.dirty.all = true;
+            }
+            Entry::Release(rule, _) => {
+                drop_from(&mut self.releases, &rule, |r| &r.event == id);
                 self.dirty.all = true;
             }
             Entry::Mapping(_) => {

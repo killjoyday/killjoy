@@ -35,6 +35,7 @@ import uniffi.mast_ffi.DeviceStatus
 import uniffi.mast_ffi.DraftAction
 import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
+import uniffi.mast_ffi.MissingRulesView
 import uniffi.mast_ffi.RuleView
 
 /** Everything the Today screen shows, read from the core in one go. */
@@ -45,6 +46,7 @@ private class TodayData(
     val status: DeviceStatus,
     val devices: List<DeviceInfoView>,
     val isToday: Boolean,
+    val missing: List<MissingRulesView>,
 )
 
 @Composable
@@ -67,6 +69,7 @@ fun TodayScreen(nav: Nav) {
             status = device.status(),
             devices = device.devices(),
             isToday = at == null,
+            missing = device.releases().missing.filter { it.blocking },
         )
     }
     val now = rememberNow(30_000)
@@ -118,6 +121,13 @@ fun TodayScreen(nav: Nav) {
                     "See devices",
                     color = colors.brass,
                 ) { nav.go(Route.Devices) }
+            }
+            for (m in data.missing) {
+                Notice(
+                    "Everything is blocked",
+                    "This phone is missing rules from ${ReleaseWords.name(m.name)}.",
+                    "Why, and what you can do",
+                ) { nav.go(Route.MissingRules) }
             }
             val missing = remember(now) { Requirement.missing(context) }
             if (Requirement.Accessibility in missing) {

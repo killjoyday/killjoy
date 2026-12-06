@@ -52,6 +52,8 @@ const GAME: &str = "org.example.dinnergame";
 const CALCULATOR: &str = "org.example.calculator";
 const CLIPS: &str = "org.example.clips";
 const FIREFOX: &str = "firefox";
+/// Blocked only by the lost device's withheld block in the release step.
+const SKETCH: &str = "org.example.sketchpad";
 
 struct Device {
     name: &'static str,
@@ -72,6 +74,24 @@ impl Device {
         if let Some(clock) = clock {
             config = config.with_clock(Arc::new(clock));
         }
+        Self::open_config(name, config, platform)
+    }
+
+    /// A device whose releases of missing rules take `ms` instead of a week.
+    /// Only a debug build can shorten it.
+    #[cfg(debug_assertions)]
+    fn open_with_release_delay(dir: &Path, name: &'static str, ms: i64) -> Result<Self> {
+        let platform = FakePlatform::new(&["block", "lock_out", "inform"]);
+        let config = NodeConfig::new(dir.join(name), name, "Etc/UTC", platform.clone())
+            .with_release_delay(ms);
+        Self::open_config(name, config, platform)
+    }
+
+    fn open_config(
+        name: &'static str,
+        config: NodeConfig,
+        platform: Arc<FakePlatform>,
+    ) -> Result<Self> {
         let node = Node::open(config)?;
         let task = tokio::spawn({
             let node = node.clone();
@@ -767,6 +787,14 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     step("a relay that withholds the root grant, the account's first version 2 grant, from a device joining, or lists it at another time than the cut-off in the pairing answer: the device joins only with the answer's cut-off");
     withheld_root_grant_scenario(relay, dir, &a).await?;
 
+    #[cfg(debug_assertions)]
+    {
+        step("a lost device's rules that a relay withholds from two devices: one releases it, cancels, releases again; both block everything until the (shortened) wait is up, and its withheld block applies once it arrives");
+        release_scenario(relay, dir, &a).await?;
+    }
+    #[cfg(not(debug_assertions))]
+    step("skipped giving up a lost device's missing rules: only a debug build can shorten the week's wait");
+
     step("a fourth device of A's fills its detail stream, prunes 100 days later, and the relay's storage goes down");
     prune_scenario(relay, dir, &a, &b).await?;
 
@@ -985,6 +1013,169 @@ async fn withhold_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
     s.stop().await?;
     w.stop().await?;
 
+    Ok(())
+}
+
+/// Giving up a lost device's missing rules (`docs/protocol.md`, "Giving up
+/// a revoked device's missing rules"), with the week shortened to
+/// `RELEASE_WAIT`. The proxy withholds L's `rules` events from R and W, so
+/// a block L sends reaches the relay and A but neither of them; L's next
+/// heartbeat counts it, and both block everything. L is then lost: R
+/// revokes it and gives up its missing rules, which names the part of L's
+/// log R holds. R cancels that during the wait, and both stay blocked
+/// after it; R releases again, and once the wait is up both lift the block
+/// on everything, with L's withheld block gone. When the proxy stops
+/// withholding, that block arrives late and applies after all. A held L's
+/// block throughout and was never blocked.
+#[cfg(debug_assertions)]
+async fn release_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
+    const RELEASE_WAIT: i64 = 20_000;
+    let proxy = Proxy::start(relay).await?;
+    let r = Device::open_with_release_delay(dir, "releaser", RELEASE_WAIT)?;
+    let w = Device::open_with_release_delay(dir, "waiter", RELEASE_WAIT)?;
+    let l = Device::open(dir, "lost")?;
+    pair(proxy.url(), a, &r).await?;
+    pair(proxy.url(), a, &w).await?;
+    pair(relay, a, &l).await?;
+    let l_id = l.node.device()?;
+    let rules_stream = a
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/rule".into()),
+            ..EventsQuery::default()
+        })
+        .await?
+        .events
+        .first()
+        .map(|e| e.stream.clone())
+        .context("A holds no rule to find the rules stream from")?;
+    wait_for("R and W hold every device's rules", SYNC, || async {
+        Ok(r.node.facts()?.rules_missing.is_empty()
+            && w.node.facts()?.rules_missing.is_empty()
+            && r.allowed(CALCULATOR).await?
+            && w.allowed(CALCULATOR).await?)
+    })
+    .await?;
+
+    proxy.hold(Hold::Events {
+        stream: rules_stream,
+        sender: l_id.clone(),
+    });
+    l.node
+        .add_rule(NewRule::from_value(serde_json::json!({
+            "kind": "block",
+            "name": "No sketching",
+            "target": { "any": [{ "app": SKETCH }] },
+            "action": [{ "do": "block", "close": true }],
+        }))?)
+        .await?;
+    wait_for("A has L's block, through the relay", SYNC, || async {
+        Ok(!a.allowed(SKETCH).await?)
+    })
+    .await?;
+    // L restarts, sends a heartbeat whose log counts the block, and is lost.
+    let l = {
+        l.stop().await?;
+        Device::open(dir, "lost")?
+    };
+    wait_for(
+        "R and W hear L's heartbeat, miss the block it counts, and block everything",
+        SYNC,
+        || async {
+            Ok(r.node.facts()?.rules_missing.contains(&l_id)
+                && w.node.facts()?.rules_missing.contains(&l_id)
+                && !r.allowed(CALCULATOR).await?
+                && !w.allowed(CALCULATOR).await?)
+        },
+    )
+    .await?;
+    l.stop().await?;
+    if proxy.withheld().is_empty() {
+        bail!("the proxy withheld nothing, so R and W blocked for another reason");
+    }
+
+    let first = r.node.release_device(l_id.clone()).await?;
+    let Some(first_at) = first.at else {
+        bail!("R's release wasn't stamped by the relay");
+    };
+    ok(format!(
+        "R revoked L and gave up its missing rules; it takes effect in {} s",
+        (first_at.0 - r.now().await?.0) / 1000
+    ));
+    wait_for(
+        "W sees the release, and when it takes effect",
+        SYNC,
+        || async {
+            Ok(w.node
+                .releases()
+                .await?
+                .missing
+                .iter()
+                .any(|m| m.device == l_id && m.released_at == Some(first_at)))
+        },
+    )
+    .await?;
+    r.node.cancel_release(first.event.clone()).await?;
+    wait_for("W sees the cancellation", SYNC, || async {
+        Ok(w.node
+            .releases()
+            .await?
+            .releases
+            .iter()
+            .any(|x| x.event == first.event && x.cancelled))
+    })
+    .await?;
+    let wait = (first_at.0 - r.now().await?.0).max(0) as u64;
+    tokio::time::sleep(Duration::from_millis(wait) + Duration::from_secs(16)).await;
+    if r.allowed(CALCULATOR).await? || w.allowed(CALCULATOR).await? {
+        bail!("a cancelled release lifted the block on everything");
+    }
+    ok("after the cancelled release's time, R and W still block everything");
+
+    let second = r.node.release_device(l_id.clone()).await?;
+    let Some(second_at) = second.at else {
+        bail!("R's second release wasn't stamped by the relay");
+    };
+    if r.allowed(CALCULATOR).await? || w.allowed(CALCULATOR).await? {
+        bail!("a release lifted the block before its wait");
+    }
+    wait_for(
+        "once the wait is up, R and W lift the block on everything, without L's withheld block",
+        Duration::from_millis(RELEASE_WAIT as u64) + Duration::from_secs(45),
+        || async {
+            Ok(r.allowed(CALCULATOR).await?
+                && w.allowed(CALCULATOR).await?
+                && r.allowed(SKETCH).await?
+                && w.allowed(SKETCH).await?)
+        },
+    )
+    .await?;
+    let late = r.now().await?.0 - second_at.0;
+    if late < 0 {
+        bail!("R lifted the block {} ms before the release's time", -late);
+    }
+    ok(format!(
+        "R lifted the block {late} ms after the release's time"
+    ));
+
+    proxy.release();
+    wait_for(
+        "the withheld block arrives late and applies on R and W; everything else stays open",
+        Duration::from_secs(45),
+        || async {
+            Ok(!r.allowed(SKETCH).await?
+                && !w.allowed(SKETCH).await?
+                && r.allowed(CALCULATOR).await?
+                && w.allowed(CALCULATOR).await?)
+        },
+    )
+    .await?;
+    if !a.allowed(CALCULATOR).await? || a.allowed(SKETCH).await? {
+        bail!("A, which held L's block throughout, changed");
+    }
+    ok("A held L's block throughout and was never blocked");
+    r.stop().await?;
+    w.stop().await?;
     Ok(())
 }
 

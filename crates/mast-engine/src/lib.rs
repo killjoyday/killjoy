@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use eval::aggregates;
+pub use facts::missing_rule_id;
 pub use facts::{
     ActiveBlock, Activity, ClientFacts, Counted, Decision, Evaluation, ExplainedAggregate,
     Explanation, Facts, Now, Restriction, RuleState, RulesFrom, StreamFacts,

@@ -155,6 +155,8 @@ pub(crate) struct State {
     pub pruned_since_open: bool,
     pub events: broadcast::Sender<WatchMessage>,
     pub outbox: Arc<Notify>,
+    /// See `NodeConfig::with_release_delay`.
+    pub release_delay_ms: i64,
 }
 
 impl State {
@@ -309,6 +311,7 @@ impl State {
                 CoreEvent::Rule(_)
                 | CoreEvent::Retire(_)
                 | CoreEvent::Cancel(_)
+                | CoreEvent::Release(_)
                 | CoreEvent::Attestation(_)
                     if class == Some(StreamClass::Rules) =>
                 {
@@ -340,6 +343,7 @@ impl State {
 
     pub fn refresh_facts(&mut self) {
         self.facts = self.account.facts(self.now());
+        self.facts.release_delay_ms = self.release_delay_ms;
         self.refresh_rules_missing();
     }
 
@@ -359,6 +363,30 @@ impl State {
             .into_iter()
             .filter(|device| self.is_missing_rules(device))
             .collect();
+        self.refresh_releases_held();
+    }
+
+    /// Works out again which releases name a prefix of the released
+    /// device's rules log that this device holds (`Facts::releases_held`).
+    /// Returns whether that changed. A store error counts none as held,
+    /// which is stricter.
+    fn refresh_releases_held(&mut self) -> bool {
+        let held = self
+            .store
+            .kv_get_json::<Vec<RefusedRule>>(RULES_REFUSED_KEY)
+            .ok()
+            .and_then(|refused| {
+                ingest::releases_held(
+                    &StoreHistory(&self.store),
+                    &self.account.roster,
+                    &refused.unwrap_or_default(),
+                )
+                .ok()
+            })
+            .unwrap_or_default();
+        let changed = held != self.facts.releases_held;
+        self.facts.releases_held = held;
+        changed
     }
 
     /// Updates [`Facts::rules_missing`] for one device. Returns whether it
@@ -369,16 +397,20 @@ impl State {
             .clients
             .get(device)
             .is_some_and(|c| c.kind == ClientKind::Device);
+        // A release, or an event of a device some release names, can
+        // change which releases this device holds the prefix of.
+        let releases = self.refresh_releases_held();
         if !is_device || device == self.me() {
-            return false;
+            return releases;
         }
         let missing = self.is_missing_rules(device);
         let set = &mut self.facts.rules_missing;
-        if missing {
+        let changed = if missing {
             set.insert(device.clone())
         } else {
             set.remove(device)
-        }
+        };
+        changed || releases
     }
 
     fn is_missing_rules(&self, device: &ClientId) -> bool {

@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mast_model::{
-    Action, ClientId, ClientKind, Condition, EventId, PersonId, RetireTerms, Rule, RuleCaps,
-    RuleId, RuleKind, RuleTime, Silence, StreamClass, StreamId, Target, TimeMs, MODEL_VERSION,
+    Action, ClientId, ClientKind, Condition, EventId, PersonId, Release, RetireTerms, Rule,
+    RuleCaps, RuleId, RuleKind, RuleTime, Silence, StreamClass, StreamId, Target, TimeMs,
+    MODEL_VERSION, RELEASE_DELAY_MS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,8 +26,10 @@ pub struct Facts {
     /// Devices whose `rules` events this device knows it is missing: their
     /// latest heartbeat says they sent events here that this device doesn't
     /// hold, or that it couldn't decrypt. Each stands for a block on
-    /// everything that nothing can lift, until this device catches up
-    /// (`docs/security.md`, decision D).
+    /// everything that lifts only when this device catches up
+    /// (`docs/security.md`, decision D) or, for a revoked device, when a
+    /// release of its missing rules takes effect (`docs/protocol.md`,
+    /// "Giving up a revoked device's missing rules").
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub rules_missing: BTreeSet<ClientId>,
     /// On the relay's clock: a rule received from this time on whose subject
@@ -37,10 +40,25 @@ pub struct Facts {
     /// default, the start of time, exempts nothing.
     #[serde(default = "start_of_time")]
     pub consent_from: TimeMs,
+    /// The `core/release` events whose prefix of the released device's rules
+    /// log this device holds (`docs/protocol.md`, "Giving up a revoked
+    /// device's missing rules"). Checking that takes the rules log's hash,
+    /// so the caller does it; the engine judges everything else about a
+    /// release from its event and these facts.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub releases_held: BTreeSet<EventId>,
+    /// How long after the relay received a release it takes effect:
+    /// [`RELEASE_DELAY_MS`] everywhere but in tests that shorten the wait.
+    #[serde(default = "release_delay")]
+    pub release_delay_ms: i64,
 }
 
 fn start_of_time() -> TimeMs {
     TimeMs(i64::MIN)
+}
+
+fn release_delay() -> i64 {
+    RELEASE_DELAY_MS
 }
 
 /// One client. Its kind and person are the same in every grant it holds;
@@ -54,6 +72,13 @@ pub struct ClientFacts {
     /// so a later grant can neither take back what the client added nor
     /// make something count that it had no right to add.
     pub rules: Vec<RulesFrom>,
+    /// On the relay's clock: when a valid revocation of the client was
+    /// registered. `None` while it isn't revoked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked: Option<TimeMs>,
+    /// Whether the client is one of the account's roots.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub root: bool,
 }
 
 /// The rule rights a client held from one moment until the next entry.
@@ -76,6 +101,8 @@ impl ClientFacts {
                 from: TimeMs(i64::MIN),
                 rules,
             }],
+            revoked: None,
+            root: false,
         }
     }
 
@@ -108,7 +135,70 @@ impl Facts {
             streams: BTreeMap::new(),
             rules_missing: BTreeSet::new(),
             consent_from: start_of_time(),
+            releases_held: BTreeSet::new(),
+            release_delay_ms: RELEASE_DELAY_MS,
         }
+    }
+
+    /// Whether a `core/release` counts on this device, and if it does, the
+    /// person who signed it. It counts if:
+    ///
+    /// - the relay has received it (a release loosens, so it never counts
+    ///   unsent) and this device holds the prefix it names
+    ///   ([`Facts::releases_held`]);
+    /// - its sender is a device that held a grant when the relay received it;
+    /// - the device it names is a device, revoked no later than that;
+    /// - it covers this device: its signer is the released device's person
+    ///   or a root, who release for every device, or this device's person,
+    ///   who releases for their own devices.
+    pub fn release_signer(
+        &self,
+        event: &EventId,
+        sender: &ClientId,
+        received: Option<TimeMs>,
+        release: &Release,
+    ) -> Option<PersonId> {
+        let received = received?;
+        if !self.releases_held.contains(event) {
+            return None;
+        }
+        let signer = self.clients.get(sender)?;
+        if signer.kind != ClientKind::Device || signer.rules_at(Some(received)).is_none() {
+            return None;
+        }
+        let device = self.clients.get(&release.client)?;
+        if device.kind != ClientKind::Device || device.revoked.is_none_or(|at| at > received) {
+            return None;
+        }
+        let here = self.person(&self.this_device) == Some(&signer.person);
+        (signer.person == device.person || signer.root || here).then(|| signer.person.clone())
+    }
+
+    /// Whether a `core/cancel` from `canceller`, received at `received`
+    /// (`None` while unsent), cancels on this device a release that `signer`
+    /// signed for `device`. The signer's person can cancel it everywhere.
+    /// The released device's person and a root can cancel it everywhere but
+    /// on the signer's person's own devices: otherwise they could keep
+    /// another person's devices blocked for good, cancelling every release
+    /// that person makes for them.
+    pub fn cancels_release(
+        &self,
+        canceller: &ClientId,
+        received: Option<TimeMs>,
+        signer: &PersonId,
+        device: &ClientId,
+    ) -> bool {
+        let Some(c) = self.clients.get(canceller) else {
+            return false;
+        };
+        if c.kind != ClientKind::Device || c.rules_at(received).is_none() {
+            return false;
+        }
+        if &c.person == signer {
+            return true;
+        }
+        let signers_device = self.person(&self.this_device) == Some(signer);
+        !signers_device && (c.root || self.person(device) == Some(&c.person))
     }
 
     /// Whether an attestation is an act of `person` that an `events` source
@@ -147,9 +237,10 @@ impl Facts {
     /// in [`Facts::rules_missing`] that it knows. What it is missing could be
     /// any rule, so each is read as an unreadable one would be when nothing
     /// of it can be read: a block on everything, applying on this device
-    /// whoever it was about, with no exit and no retirement terms. Its
-    /// `received` is the earliest time there is, so no allow or mapping
-    /// removal is older than it or can ever win against it.
+    /// whoever it was about, with no exit and no retirement terms: only a
+    /// `core/release` that counts here retires it. Its `received` is the
+    /// earliest time there is, so no allow or mapping removal is older than
+    /// it or can ever win against it.
     pub(crate) fn missing_rules(&self) -> Vec<(EventId, Rule)> {
         self.rules_missing
             .iter()
@@ -159,9 +250,8 @@ impl Facts {
                     .person(&self.this_device)
                     .cloned()
                     .unwrap_or_else(|| owner.clone());
-                let id = RuleId::new_unchecked(format!("r_{}", &sender.as_str()[2..]));
                 let rule = Rule {
-                    id,
+                    id: missing_rule_id(sender),
                     kind: RuleKind::Block,
                     owner,
                     subject,
@@ -189,6 +279,12 @@ impl Facts {
         self.person(&self.this_device)
             .is_none_or(|me| me == subject)
     }
+}
+
+/// The id of the rule that stands for what this device is missing from
+/// `device` ([`Facts::missing_rules`]). A release of `device` retires it.
+pub fn missing_rule_id(device: &ClientId) -> RuleId {
+    RuleId::new_unchecked(format!("r_{}", &device.as_str()[2..]))
 }
 
 /// The event id given to a rule from [`Facts::missing_rules`], which no
