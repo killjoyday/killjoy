@@ -167,10 +167,21 @@ pub(crate) struct RetireEntry<'a> {
 #[derive(Debug)]
 pub(crate) struct CancelEntry<'a> {
     pub retire: &'a EventId,
+    pub sender: &'a ClientId,
     pub person: &'a PersonId,
     /// Now, for a cancellation this device hasn't sent yet.
     pub received: TimeMs,
     pub unsent: bool,
+}
+
+/// A `core/release` that counts on this device.
+#[derive(Debug)]
+pub(crate) struct ReleaseEntry<'a> {
+    pub event: &'a EventId,
+    /// The released device.
+    pub device: &'a ClientId,
+    pub signer: PersonId,
+    pub received: TimeMs,
 }
 
 #[derive(Debug)]
@@ -277,6 +288,7 @@ pub(crate) struct Index<'a> {
     pub rules: BTreeMap<RuleId, RuleEntry>,
     pub retires: Vec<RetireEntry<'a>>,
     pub cancels: Vec<CancelEntry<'a>>,
+    pub releases: Vec<ReleaseEntry<'a>>,
     pub approvals: Vec<Approval<'a>>,
     pub accepts: Vec<Acceptance<'a>>,
     /// Every rule event its sender could add, before acceptance is looked
@@ -411,8 +423,21 @@ impl<'a> Index<'a> {
                     });
                 }
             }
+            CoreEvent::Release(release) if in_rules => {
+                if let Some(signer) = facts.release_signer(&e.id, &e.sender, e.received, release) {
+                    if let Some(received) = e.received {
+                        self.releases.push(ReleaseEntry {
+                            event: &e.id,
+                            device: &release.client,
+                            signer,
+                            received,
+                        });
+                    }
+                }
+            }
             CoreEvent::Cancel(cancel) if in_rules => self.cancels.push(CancelEntry {
                 retire: &cancel.retire,
+                sender: &e.sender,
                 person: &client.person,
                 received: at_now,
                 unsent: e.received.is_none(),

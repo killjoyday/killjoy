@@ -6,8 +6,8 @@ use mast_model::observe::Playing;
 use mast_model::{
     Action, Attestation, Body, Cancel, ClientId, Condition, Context, Contribution, Decoded,
     EventId, Foreground, Front, Heartbeat, Mapping, PersonId, Presence, PresenceState, Receipt,
-    ReceiptKind, Retire, RetireTerms, Rule, RuleId, RuleKind, RuleTime, Session, SessionKind,
-    Silence, StreamId, Target, TimeMs, Usage, MODEL_VERSION,
+    ReceiptKind, Release, Retire, RetireTerms, Rule, RuleId, RuleKind, RuleTime, Session,
+    SessionKind, Silence, StreamId, Target, TimeMs, Usage, MODEL_VERSION,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -67,6 +67,7 @@ pub(crate) enum Parsed {
     Retire(Retire),
     Cancel(Cancel),
     Mapping(Mapping),
+    Release(Release),
     /// A `core/attestation` of kind `approval`.
     Approval {
         subject: Option<String>,
@@ -121,6 +122,7 @@ impl Parsed {
             "core/retire" => read(data).map(Self::Retire),
             "core/cancel" => read(data).map(Self::Cancel),
             "core/mapping" => read(data).map(Self::Mapping),
+            "core/release" => read(data).map(Self::Release),
             "core/attestation" => read::<Attestation>(data).map(|a| {
                 if a.kind == "approval" {
                     Self::Approval { subject: a.subject }

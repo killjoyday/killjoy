@@ -250,6 +250,44 @@ impl World {
         )
     }
 
+    /// A `core/release` of `device`'s missing rules from `sender`. `held`
+    /// says whether this device holds the prefix it names, which the caller
+    /// works out from the rules log.
+    pub fn release(
+        &mut self,
+        sender: &ClientId,
+        received: Option<TimeMs>,
+        device: &ClientId,
+        held: bool,
+    ) -> EventId {
+        let id = self.send(
+            sender,
+            &rules_stream(),
+            received,
+            CoreEvent::Release(Release {
+                client: device.clone(),
+                rules: RulesLog {
+                    count: 0,
+                    hash: String::new(),
+                },
+            }),
+        );
+        if held {
+            self.facts.releases_held.insert(id.clone());
+        }
+        id
+    }
+
+    /// Revokes `client` as the relay registered it at `at`.
+    pub fn revoke(&mut self, client: &ClientId, at: TimeMs) {
+        let facts = self.facts.clients.get_mut(client).unwrap();
+        facts.revoked = Some(at);
+        facts.rules.push(mast_engine::RulesFrom {
+            from: at,
+            rules: None,
+        });
+    }
+
     pub fn approve(&mut self, sender: &ClientId, received: TimeMs, subject: &str) -> EventId {
         self.send(
             sender,

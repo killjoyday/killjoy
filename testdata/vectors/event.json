@@ -204,6 +204,10 @@
     },
     {
       "may_have_slot": false,
+      "type": "core/release"
+    },
+    {
+      "may_have_slot": false,
       "type": "core/mapping"
     },
     {

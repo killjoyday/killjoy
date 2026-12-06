@@ -187,6 +187,9 @@ impl<'a> Ctx<'a> {
 
     /// When the rule stops applying, if a retirement that counts exists.
     pub fn retired_at(&self, r: &RuleEntry) -> Option<TimeMs> {
+        if r.event.as_str() == crate::facts::MISSING_EVENT {
+            return self.released_at(r);
+        }
         let owner = &r.rule.owner;
         let at =
             self.ix
@@ -210,6 +213,41 @@ impl<'a> Ctx<'a> {
                     (!cancelled).then_some(effect)
                 })
                 .min();
+        if let Some(at) = at {
+            self.wake(at);
+        }
+        at
+    }
+
+    /// When a rule standing for what this device is missing from a device
+    /// stops applying: the earliest release of that device counting here,
+    /// once its delay has passed, that no cancellation counting here and
+    /// received before then stopped.
+    fn released_at(&self, r: &RuleEntry) -> Option<TimeMs> {
+        let at = self
+            .ix
+            .releases
+            .iter()
+            .filter(|x| crate::facts::missing_rule_id(x.device) == r.rule.id)
+            .filter_map(|x| {
+                let effect = x.received.plus(self.facts.release_delay_ms);
+                let mut cancels = self.ix.cancels.iter().filter(|c| {
+                    c.retire == x.event
+                        && c.received < effect
+                        && self.facts.cancels_release(
+                            c.sender,
+                            (!c.unsent).then_some(c.received),
+                            &x.signer,
+                            x.device,
+                        )
+                });
+                let cancelled = cancels.clone().next().is_some();
+                if cancelled && cancels.all(|c| c.unsent) {
+                    self.wake(effect);
+                }
+                (!cancelled).then_some(effect)
+            })
+            .min();
         if let Some(at) = at {
             self.wake(at);
         }

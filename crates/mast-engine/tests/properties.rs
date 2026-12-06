@@ -107,6 +107,34 @@ fn facts(variant: u8, start: TimeMs) -> Facts {
             });
         }
     };
+    // Releases (`docs/protocol.md`, "Giving up a revoked device's missing
+    // rules"): devices this one is missing rules from, revoked at various
+    // times, a root among them, and a wait short enough to end within a
+    // history.
+    match variant / 21 % 4 {
+        0 => {}
+        release => {
+            facts.release_delay_ms = [10 * MIN, HOUR, RELEASE_DELAY_MS][release as usize - 1];
+            facts.rules_missing.insert(laptop());
+            facts.rules_missing.insert(partner_phone());
+            let revoke = |facts: &mut Facts, client: &ClientId, at: TimeMs| {
+                if let Some(c) = facts.clients.get_mut(client) {
+                    c.revoked = Some(at);
+                    c.rules.push(RulesFrom {
+                        from: at,
+                        rules: None,
+                    });
+                }
+            };
+            revoke(&mut facts, &laptop(), start);
+            if release == 2 {
+                revoke(&mut facts, &partner_phone(), start);
+                if let Some(tablet) = facts.clients.get_mut(&tablet()) {
+                    tablet.root = true;
+                }
+            }
+        }
+    }
     match variant % 7 {
         1 => {
             // The agent's grant no longer covers rules.
@@ -268,6 +296,14 @@ enum Op {
     Cancel {
         retire: u8,
         sender: u8,
+        recv: Recv,
+    },
+    /// A release of a device's missing rules, whose prefix this device may
+    /// or may not hold.
+    Release {
+        device: u8,
+        sender: u8,
+        held: bool,
         recv: Recv,
     },
     Approve {
@@ -696,11 +732,20 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (0..RULE_IDS, s(), recv()).prop_map(|(rule, sender, recv)| Op::Retire { rule, sender, recv }),
         2 => (any::<u8>(), s(), recv())
             .prop_map(|(retire, sender, recv)| Op::Cancel { retire, sender, recv }),
+        // Mostly this device releasing the laptop just now, so that it
+        // counts; sometimes anything.
+        2 => (
+            prop_oneof![3 => Just(0u8), 1 => 0..4u8],
+            s(),
+            prop::bool::weighted(0.8),
+            prop_oneof![3 => Just(Recv::Back(0)), 1 => recv()],
+        )
+            .prop_map(|(device, sender, held, recv)| Op::Release { device, sender, held, recv }),
         2 => (any::<u8>(), s(), recv())
             .prop_map(|(what, sender, recv)| Op::Approve { what, sender, recv }),
         // Mostly the partner's phone, since most rules about someone else
         // are mine about my partner; then my own devices; then anyone.
-        6 => (
+        8 => (
             any::<u8>(),
             prop_oneof![3 => Just(3u8), 2 => 0..3u8, 1 => 0..SENDERS as u8],
             prop::bool::weighted(0.9),
@@ -757,7 +802,7 @@ fn op() -> impl Strategy<Value = Op> {
         6 => Just(Op::Decide),
         3 => Just(Op::Rules),
         1 => (0..ZONES.len() as u8).prop_map(Op::Zone),
-        1 => (0..21u8).prop_map(Op::Facts),
+        1 => (0..84u8).prop_map(Op::Facts),
         1 => (0..4u8).prop_map(Op::Heard),
         2 => (0..4u8).prop_map(Op::Prune),
         1 => Just(Op::Restore),
@@ -777,16 +822,20 @@ fn case() -> impl Strategy<Value = Case> {
         (rule_spec(), recv()).prop_map(|(spec, recv)| Op::Rule(Box::new(spec), recv)),
         0..4,
     );
+    // Some histories start with facts that releases matter to: devices
+    // this one is missing rules from, revoked.
+    let release_facts = prop::option::weighted(0.5, (21..84u8).prop_map(Op::Facts));
     (
         0..STARTS.len(),
         0..ZONES.len() as u8,
+        release_facts,
         rules,
         vec(op(), 1..70),
     )
-        .prop_map(|(start, zone, rules, ops)| Case {
+        .prop_map(|(start, zone, facts, rules, ops)| Case {
             start,
             zone,
-            ops: rules.into_iter().chain(ops).collect(),
+            ops: facts.into_iter().chain(rules).chain(ops).collect(),
         })
 }
 
@@ -930,6 +979,10 @@ struct Reached {
     accepted: u32,
     events_pruned: u32,
     events_kept_by_prune: u32,
+    /// Rules standing for missing rules that a release will retire.
+    releases_pending: u32,
+    /// Rules standing for missing rules that a release retired.
+    released: u32,
 }
 
 struct Play {
@@ -950,7 +1003,10 @@ struct Play {
     pruned: Engine,
     has_pruned: bool,
     made: Vec<Decoded>,
+    /// Retirements and releases, for cancellations to name.
     retires: Vec<EventId>,
+    /// Releases whose prefix this device holds, kept across changes of facts.
+    held: std::collections::BTreeSet<EventId>,
     /// Every `core/rule` event made, for acceptances to name.
     rule_events: Vec<EventId>,
     rules: BTreeMap<u8, Rule>,
@@ -977,6 +1033,7 @@ impl Play {
             has_pruned: false,
             made: Vec::new(),
             retires: Vec::new(),
+            held: Default::default(),
             rule_events: Vec::new(),
             rules: BTreeMap::new(),
             rolling_seconds: false,
@@ -1130,6 +1187,32 @@ impl Play {
                 };
                 let cancel = CoreEvent::Cancel(Cancel { retire });
                 self.core(&sender(*who), rules_stream(), recv, now, cancel);
+            }
+            Op::Release {
+                device,
+                sender: who,
+                held,
+                recv,
+            } => {
+                if settled {
+                    return Ok(());
+                }
+                let device =
+                    [laptop(), partner_phone(), tablet(), agent()][*device as usize % 4].clone();
+                let release = CoreEvent::Release(Release {
+                    client: device,
+                    rules: RulesLog {
+                        count: 0,
+                        hash: String::new(),
+                    },
+                });
+                self.core(&sender(*who), rules_stream(), *recv, now, release);
+                let made = self.made.last().unwrap().id.clone();
+                if *held {
+                    self.held.insert(made.clone());
+                    self.facts.releases_held = self.held.clone();
+                }
+                self.retires.push(made);
             }
             Op::Approve {
                 what,
@@ -1452,6 +1535,7 @@ impl Play {
             Op::Facts(variant) => {
                 if !settled {
                     self.facts = facts(*variant, self.start);
+                    self.facts.releases_held = self.held.clone();
                 }
             }
             Op::Heard(mode) => self.heard = *mode,
@@ -1472,7 +1556,18 @@ impl Play {
                 self.engine = Engine::restore(&self.engine.snapshot()).unwrap();
                 self.pruned = Engine::restore(&self.pruned.snapshot()).unwrap();
             }
-            Op::Evaluate { publish_exits } => self.evaluate(*publish_exits)?,
+            Op::Evaluate { publish_exits } => {
+                if !self.facts.releases_held.is_empty() {
+                    let moment = self.moment(now);
+                    for state in self.reference.rules(&self.facts, &moment) {
+                        if state.event.as_str() == "00000000000000000000000000" {
+                            self.reached.releases_pending += u32::from(state.retiring_at.is_some());
+                            self.reached.released += u32::from(state.retired);
+                        }
+                    }
+                }
+                self.evaluate(*publish_exits)?
+            }
             Op::Decide => {
                 let moment = self.moment(now);
                 self.flush();
@@ -1497,6 +1592,10 @@ impl Play {
                     self.reached.unreadable += u32::from(state.unreadable);
                     self.reached.awaiting_acceptance += u32::from(state.awaiting_acceptance);
                     self.reached.accepted += u32::from(state.accepted.is_some());
+                    if state.event.as_str() == "00000000000000000000000000" {
+                        self.reached.releases_pending += u32::from(state.retiring_at.is_some());
+                        self.reached.released += u32::from(state.retired);
+                    }
                 }
                 for (name, engine) in self.engines() {
                     let got = engine.rules(&self.facts, &moment);
@@ -1812,7 +1911,7 @@ fn generated_histories_reach_the_interesting_states() {
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
     let mut runner = TestRunner::deterministic();
-    let mut total = [0u32; 15];
+    let mut total = [0u32; 17];
     for _ in 0..400 {
         let case = case().new_tree(&mut runner).unwrap().current();
         let reached = play(&case, Check::Pruning).unwrap();
@@ -1832,6 +1931,8 @@ fn generated_histories_reach_the_interesting_states() {
             reached.accepted,
             reached.events_pruned,
             reached.events_kept_by_prune,
+            reached.releases_pending,
+            reached.released,
         ];
         for (sum, count) in total.iter_mut().zip(counts) {
             *sum += count;
@@ -1853,6 +1954,8 @@ fn generated_histories_reach_the_interesting_states() {
         "accepted rules",
         "events pruned",
         "events kept by a prune",
+        "pending releases",
+        "released devices",
     ];
     println!("{:?}", names.iter().zip(total).collect::<Vec<_>>());
     for (what, count) in names.iter().zip(total) {

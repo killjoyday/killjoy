@@ -391,7 +391,14 @@ impl GrantSet {
             .max_by_key(|grant| grant.registered_at)
     }
 
-    fn is_root_client(&self, client: &ClientId) -> bool {
+    /// When `client` was revoked: the `registered_at` of the earliest valid
+    /// revocation naming it, or `None` if it isn't revoked.
+    pub fn revoked_at(&self, client: &ClientId) -> Option<TimeMs> {
+        self.revoked_from(client, None)
+    }
+
+    /// Whether `client`'s signing key is one of the account's roots.
+    pub fn is_root_client(&self, client: &ClientId) -> bool {
         self.sign_key(client)
             .is_some_and(|key| self.roots.contains(&key))
     }
