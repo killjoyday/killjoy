@@ -389,6 +389,15 @@ impl Device {
             .block_on(async { self.build_rules(&node, at).await })
     }
 
+    /// Accepts a rule someone else made about this device's person, so that
+    /// it counts from now on. Only its owner can retire it afterwards.
+    pub fn accept_rule(&self, rule_id: String) -> Result<(), DeviceError> {
+        let parsed = RuleId::parse(&rule_id).map_err(|e| DeviceError::Invalid(e.to_string()))?;
+        let node = self.node();
+        self.runtime.block_on(node.accept_rule(parsed))?;
+        Ok(())
+    }
+
     /// Asks for a rule to be removed. A block keeps applying for its own
     /// delay; returns when it stops.
     pub fn retire_rule(&self, rule_id: String, at: i64) -> Result<i64, DeviceError> {
@@ -915,6 +924,10 @@ impl Device {
         let status = node.status().await.ok();
         let now = status.as_ref().map(|s| s.now.0).unwrap_or(at);
         let me = status.as_ref().map(|s| s.device.clone());
+        let my_person = status.as_ref().map(|s| s.person.clone());
+        let other_than_me = |person: &mast_model::PersonId| {
+            (my_person.as_ref() != Some(person)).then(|| person.to_string())
+        };
         let devices: Vec<DeviceInfo> = node.devices().await.map(|d| d.devices).unwrap_or_default();
         let device_names: HashMap<ClientId, String> =
             devices.into_iter().map(|d| (d.id, d.name)).collect();
@@ -991,6 +1004,11 @@ impl Device {
                 lifted: state.lifted,
                 lifted_until: state.lifted_until.map(|t| t.0),
                 unreadable: state.unreadable,
+                awaiting_acceptance: state.awaiting_acceptance,
+                awaiting_you: state.awaiting_acceptance
+                    && my_person.as_ref() == Some(&state.rule.subject),
+                owner_id: other_than_me(&state.rule.owner),
+                subject_id: other_than_me(&state.rule.subject),
             });
         }
         views.sort_by_key(|view| std::cmp::Reverse(view.added_at));

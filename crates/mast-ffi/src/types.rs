@@ -116,6 +116,22 @@ pub struct RuleView {
     pub lifted_until: Option<i64>,
     /// True when the rule needs a newer model or unknown time zone.
     pub unreadable: bool,
+    /// Someone else made this rule about another person, and no device of
+    /// that person has accepted it, so it doesn't count yet.
+    #[uniffi(default = false)]
+    pub awaiting_acceptance: bool,
+    /// With `awaiting_acceptance`: the rule is about this device's person,
+    /// who can accept it with `Device::accept_rule`. Otherwise it waits for
+    /// the other person.
+    #[uniffi(default = false)]
+    pub awaiting_you: bool,
+    /// The person who owns the rule and alone can retire it, when that isn't
+    /// this device's person.
+    #[uniffi(default = None)]
+    pub owner_id: Option<String>,
+    /// The person the rule is about, when that isn't this device's person.
+    #[uniffi(default = None)]
+    pub subject_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
