@@ -13,8 +13,8 @@
 #
 # The build is meant to be reproducible: the same commit and the same rustc
 # give the same bytes. Paths are remapped so the checkout's location and the
-# cargo home don't end up in the module; `pnpm build:app` in web/ prints the
-# rustc version and the hash of every file it writes.
+# cargo home don't end up in the module. scripts/web-build-app.sh builds this
+# and the page, and records the versions and the hash of every file.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
