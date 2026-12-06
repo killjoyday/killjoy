@@ -269,9 +269,11 @@ export const usageDetail: T.UsageDetail = {
   "intervals": [
     {
       "app": "com.instagram.android",
+      "basis": "audible",
       "category": "social",
       "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
       "domain": "instagram.com",
+      "end": 1796500300000,
       "event": "01JDEMAAAAAAAAAAAAAAAAAAAD",
       "items": 31,
       "media": true,
@@ -283,6 +285,58 @@ export const usageDetail: T.UsageDetail = {
       "typing": false
     }
   ]
+};
+
+export const ruleExplanation: T.RuleExplanation = {
+  "aggregates": [
+    {
+      "contributions": [
+        {
+          "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "name": "phone",
+          "this_device": false,
+          "value": 300.0
+        }
+      ],
+      "counted": [
+        {
+          "app": "org.mozilla.firefox",
+          "basis": "active",
+          "category": "video",
+          "domain": "youtube.com",
+          "end": 1796500000000,
+          "event": "01JDEMAAAAAAAAAAAAAAAAAAAD",
+          "items": 4,
+          "section": "shorts",
+          "service": "youtube",
+          "start": 1796499100000
+        },
+        {
+          "end": 1796500000000,
+          "event": "01JDEMAAAAAAAAAAAAAAAAAAAE",
+          "start": 1796500000000
+        }
+      ],
+      "index": 0,
+      "limit": 2700.0,
+      "own": 900.0,
+      "source": "target_seconds",
+      "value": 1200.0,
+      "window_end": 1796582800000,
+      "window_start": 1796496400000
+    },
+    {
+      "counted": [],
+      "index": 3,
+      "limit": 900.0,
+      "own": 0.0,
+      "source": "target_seconds",
+      "value": 0.0,
+      "window_start": 1796499400000
+    }
+  ],
+  "at": 1796500000000,
+  "rule": "r_everythingaaaaaaaaaaaaaaa"
 };
 
 export const events: T.Events = {

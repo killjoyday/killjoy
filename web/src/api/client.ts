@@ -21,6 +21,7 @@ import type {
   Recorded,
   RetireStarted,
   RuleAdded,
+  RuleExplanation,
   Rules,
   StartPairing,
   Status,
@@ -179,6 +180,7 @@ export class Api {
   rules = () => this.get<Rules>('/rules');
   addRule = (rule: NewRule) => this.post<RuleAdded>('/rules', rule);
   addFromTemplate = (template: Template) => this.post<RuleAdded>('/rules/from-template', template);
+  explainRule = (id: string) => this.get<RuleExplanation>(`/rules/${encodeURIComponent(id)}/explain`);
   retireRule = (id: string) => this.post<RetireStarted>(`/rules/${encodeURIComponent(id)}/retire`);
   cancelRetirement = (event: string) => this.post<Recorded>(`/retirements/${encodeURIComponent(event)}/cancel`);
   changeMapping = (mapping: Mapping) => this.post<Recorded>('/mappings', mapping);
@@ -195,8 +197,10 @@ export class Api {
     let to = q.to;
     for (let page = 0; page < 50; page += 1) {
       const { intervals } = await this.usageDetail({ ...q, to, limit });
-      const fresh = intervals.filter((i) => !seen.has(i.event));
-      for (const i of fresh) seen.add(i.event);
+      // Pieces of one interval share its event, so a piece is its event and start.
+      const key = (i: Interval) => `${i.event}@${i.start}`;
+      const fresh = intervals.filter((i) => !seen.has(key(i)));
+      for (const i of fresh) seen.add(key(i));
       out.unshift(...fresh);
       if (intervals.length < limit || fresh.length === 0) break;
       // Intervals starting at the same instant as the oldest are fetched again and skipped.

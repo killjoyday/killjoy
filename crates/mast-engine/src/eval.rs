@@ -17,11 +17,11 @@ use std::collections::BTreeMap;
 
 use chrono_tz::Tz;
 use mast_model::{
-    Aggregate, ClientKind, Cmp, Condition, EventId, MappingOp, Matcher, PersonId, Rule, RuleKind,
-    Schedule, Scope, SilencePolicy, Source, Target, TimeMs, Window,
+    Aggregate, ClientId, ClientKind, Cmp, Condition, EventId, MappingOp, Matcher, PersonId, Rule,
+    RuleKind, Schedule, Scope, SilencePolicy, Source, Target, TimeMs, Window,
 };
 
-use crate::facts::Facts;
+use crate::facts::{Counted, ExplainedAggregate, Facts};
 use crate::index::{first_id, Delta, Index, MappingRec};
 use crate::store::{ActOwned, Stored};
 use crate::time;
@@ -648,6 +648,13 @@ impl<'a> Env<'a> {
         (at <= self.now).then_some((at, &m.event))
     }
 
+    /// What the rule's target aggregates count now. Works on a scratch cache,
+    /// so it changes nothing kept.
+    pub fn explain(&self, r: &RuleEntry) -> Vec<ExplainedAggregate> {
+        let mut cache = RuleCache::default();
+        RuleEval::new(self, r, &mut cache).explain()
+    }
+
     // ---- frames ----
 
     /// The rule's state now, worked out again only if what is kept has gone stale.
@@ -1119,6 +1126,14 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
 
     /// The sum of other devices' contributions for the window starting at `start`.
     fn contributed(&self, index: u32, start: TimeMs) -> f64 {
+        self.contributions(index, start)
+            .into_iter()
+            .map(|(_, value)| value)
+            .sum()
+    }
+
+    /// Each other device's contribution for the window starting at `start`.
+    fn contributions(&self, index: u32, start: TimeMs) -> Vec<(&'a ClientId, f64)> {
         let env = self.env;
         let subject = &self.r.rule.subject;
         env.ix
@@ -1135,10 +1150,101 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                         .get(*sender)
                         .is_some_and(|c| c.kind == ClientKind::Device && &c.person == subject)
             })
-            .filter_map(|(_, by_time)| by_time.values().next_back())
-            .filter(|c| c.window_start == start && c.value.is_finite())
-            .map(|c| c.value.max(0.0))
-            .sum()
+            .filter_map(|(sender, by_time)| by_time.values().next_back().map(|c| (sender, c)))
+            .filter(|(_, c)| c.window_start == start && c.value.is_finite())
+            .map(|(sender, c)| (sender, c.value.max(0.0)))
+            .collect()
+    }
+
+    /// What each aggregate over the target counts now, for
+    /// [`crate::Engine::explain`]. It reads the same index and matching as
+    /// the values evaluation uses.
+    pub fn explain(mut self) -> Vec<ExplainedAggregate> {
+        let mut out = Vec::new();
+        if self.r.unreadable {
+            return out;
+        }
+        let ix = self.env.ix;
+        for (index, a) in aggregates(&self.r.rule).into_iter().enumerate() {
+            let index = u32::try_from(index).unwrap_or(u32::MAX);
+            if let Source::Events { .. } = a.source {
+                continue;
+            }
+            let (start, end) = self.window(a.window);
+            let mut counted = Vec::new();
+            // Summed as evaluation sums them, so the values agree exactly.
+            let (mut ms_total, mut whole) = (0i64, 0u64);
+            match a.source {
+                Source::TargetSeconds | Source::TargetItems => {
+                    let seconds = a.source == Source::TargetSeconds;
+                    let from = (start.minus(ix.longest_usage_ms), first_id());
+                    for ((time, id), u) in ix.usage.range(from..) {
+                        if end.is_some_and(|end| *time >= end) {
+                            break;
+                        }
+                        let begin = (*time).max(start);
+                        let until = end.map_or(u.end, |end| u.end.min(end));
+                        let counts = if seconds {
+                            until > begin
+                        } else {
+                            *time >= start && u.items > 0
+                        };
+                        if counts && self.act_matches(u.act) {
+                            if seconds {
+                                ms_total = ms_total.saturating_add(until.since(begin));
+                            } else {
+                                whole += u64::from(u.items);
+                            }
+                            counted.push(Counted {
+                                event: id.clone(),
+                                start: begin,
+                                end: until.max(begin),
+                                items: u.items,
+                            });
+                        }
+                    }
+                }
+                _ => {
+                    let until =
+                        end.map_or((self.env.now.plus(1), first_id()), |end| (end, first_id()));
+                    for ((time, id), act) in ix.opens.range((start, first_id())..until) {
+                        if self.act_matches(*act) {
+                            whole += 1;
+                            counted.push(Counted {
+                                event: id.clone(),
+                                start: *time,
+                                end: *time,
+                                items: 0,
+                            });
+                        }
+                    }
+                }
+            }
+            let contributions = if is_shared(a) {
+                self.contributions(index, start)
+                    .into_iter()
+                    .map(|(sender, value)| (sender.clone(), value))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let own = if a.source == Source::TargetSeconds {
+                ms_total as f64 / 1000.0
+            } else {
+                whole as f64
+            };
+            out.push(ExplainedAggregate {
+                index,
+                source: a.source.clone(),
+                limit: a.value,
+                window_start: start,
+                window_end: end,
+                counted,
+                own,
+                contributions,
+            });
+        }
+        out
     }
 
     fn events_value(

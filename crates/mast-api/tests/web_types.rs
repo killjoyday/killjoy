@@ -211,9 +211,31 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             "UsageDetail",
             parse::<UsageDetail>(json!({ "intervals": [{
             "event": "01JDEMAAAAAAAAAAAAAAAAAAAD", "device": testing::OTHER_DEVICE, "start": NOW.0,
-            "seconds": 300, "app": "com.instagram.android", "domain": "instagram.com", "service": "instagram",
+            "end": NOW.0 + 300_000, "basis": "audible", "seconds": 300, "app": "com.instagram.android", "domain": "instagram.com", "service": "instagram",
             "category": "social", "section": "reels", "title": "Reels", "items": 31, "typing": false, "media": true
         }] })),
+        ),
+        (
+            "ruleExplanation",
+            "RuleExplanation",
+            parse::<RuleExplanation>(json!({
+                "rule": "r_everythingaaaaaaaaaaaaaaa", "at": NOW.0,
+                "aggregates": [{
+                    "index": 0, "source": "target_seconds", "limit": 2700.0,
+                    "window_start": NOW.0 - 3_600_000, "window_end": NOW.0 + 82_800_000,
+                    "value": 1200.0, "own": 900.0,
+                    "contributions": [{ "device": testing::OTHER_DEVICE, "name": "phone", "this_device": false, "value": 300.0 }],
+                    "counted": [
+                        { "event": "01JDEMAAAAAAAAAAAAAAAAAAAD", "start": NOW.0 - 900_000, "end": NOW.0,
+                          "items": 4, "basis": "active", "app": "org.mozilla.firefox", "domain": "youtube.com",
+                          "service": "youtube", "category": "video", "section": "shorts" },
+                        { "event": "01JDEMAAAAAAAAAAAAAAAAAAAE", "start": NOW.0, "end": NOW.0 }
+                    ]
+                }, {
+                    "index": 3, "source": "target_seconds", "limit": 900.0,
+                    "window_start": NOW.0 - 600_000, "value": 0.0, "own": 0.0, "counted": []
+                }]
+            })),
         ),
         (
             "events",

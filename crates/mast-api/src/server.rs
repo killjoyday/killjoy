@@ -33,8 +33,8 @@ use crate::{
     BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
     DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing, NewEvent, NewRule,
     PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
-    Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template, UsageDetail,
-    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
+    Recorded, RetireStarted, RuleAdded, RuleExplanation, Rules, StartPairing, Status, Template,
+    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -81,6 +81,7 @@ pub(crate) fn router_with_shutdown(
         .route("/rules", get(rules).post(add_rule))
         .route("/rules/from-template", post(add_from_template))
         .route("/rules/{id}/retire", post(retire_rule))
+        .route("/rules/{id}/explain", get(explain_rule))
         .route("/retirements/{event}/cancel", post(cancel_retirement))
         .route("/mappings", post(change_mapping))
         .route("/decide", get(decide))
@@ -323,6 +324,14 @@ async fn retire_rule(
 ) -> ApiResult<RetireStarted> {
     let id = RuleId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
     s.backend.retire_rule(id).await.map(Json)
+}
+
+async fn explain_rule(
+    State(s): State<AppState>,
+    id: Result<UrlPath<String>, PathRejection>,
+) -> ApiResult<RuleExplanation> {
+    let id = RuleId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    s.backend.explain_rule(id).await.map(Json)
 }
 
 async fn cancel_retirement(

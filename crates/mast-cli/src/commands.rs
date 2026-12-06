@@ -148,6 +148,13 @@ pub async fn run(cli: Cli) -> Result<()> {
                 println!("To cancel: mast retirement cancel {}", s.event);
             })
         }
+        Command::Rule {
+            command: RuleCommand::Explain { id },
+        } => {
+            let id = RuleId::parse(id)?;
+            let explained = client.explain_rule(&id).await?;
+            out.emit(&explained, print_explanation)
+        }
         Command::Retirement {
             command: RetirementCommand::Cancel { event },
         } => {
@@ -620,6 +627,61 @@ async fn usage_summary(client: &Client, out: Out, range: Range, by: &str) -> Res
     })
 }
 
+fn print_explanation(e: &mast_api::RuleExplanation) {
+    if e.aggregates.is_empty() {
+        println!("Rule {} has no limit over its target to explain.", e.rule);
+        return;
+    }
+    let dash = || "-".to_owned();
+    for a in &e.aggregates {
+        let source = serde_json::to_value(&a.source)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "events".to_owned());
+        println!(
+            "Aggregate {} ({source}): {} of {} since {}; this device {}{}.",
+            a.index,
+            a.value,
+            a.limit,
+            format::time(a.window_start),
+            a.own,
+            if a.contributions.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ", other devices {}",
+                    a.contributions
+                        .iter()
+                        .map(|c| format!("{} {}", c.name.as_deref().unwrap_or("?"), c.value))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        );
+        let mut t = format::Table::new(&["START", "TIME", "WHY", "WHAT", "EVENT"]);
+        for c in &a.counted {
+            let what = c
+                .domain
+                .clone()
+                .or_else(|| c.app.clone())
+                .or_else(|| c.service.clone())
+                .unwrap_or_else(dash);
+            t.row(vec![
+                format::time(c.start),
+                format::duration_secs(u64::try_from(c.end.since(c.start) / 1000).unwrap_or(0)),
+                c.basis.map_or_else(dash, |b| b.name().to_owned()),
+                if c.items > 0 {
+                    format!("{what} ({} items)", c.items)
+                } else {
+                    what
+                },
+                c.event.to_string(),
+            ]);
+        }
+        t.print();
+    }
+}
+
 async fn usage_detail(client: &Client, out: Out, query: UsageDetailQuery) -> Result<()> {
     let detail = client.usage_detail(&query).await?;
     out.emit(&detail, |d| {
@@ -630,6 +692,7 @@ async fn usage_detail(client: &Client, out: Out, query: UsageDetailQuery) -> Res
         let mut t = format::Table::new(&[
             "START",
             "TIME",
+            "WHY",
             "DEVICE",
             "APP OR DOMAIN",
             "SERVICE",
@@ -640,6 +703,7 @@ async fn usage_detail(client: &Client, out: Out, query: UsageDetailQuery) -> Res
             t.row(vec![
                 format::time(i.start),
                 format::duration_secs(u64::from(i.usage.seconds)),
+                i.basis.map_or_else(dash, |b| b.name().to_owned()),
                 i.device.to_string(),
                 i.usage
                     .app

@@ -5,7 +5,7 @@ import { clock, count, date, duration, list, relative, when } from '../lib/forma
 import { upcoming } from '../lib/next';
 import { href } from '../lib/route';
 import { addDays, dayStart } from '../lib/time';
-import { groupIntervals, groupKey, groupName, intervalTitle } from '../lib/usage';
+import { basisNote, groupIntervals, groupKey, groupName, intervalSeconds, intervalTitle, USAGE_TYPES } from '../lib/usage';
 import { useDebounced, useLoad, useStoredState, useWatch } from '../state/hooks';
 import { api, clientName, ctx, current, devices, now, rules, zone } from '../state/store';
 import { Bars, DayTimeline, type TimelineLane } from '../ui/charts';
@@ -90,7 +90,9 @@ export function Today() {
   const [selected, setSelected] = useState<string | null>(null);
 
   // Reload when the day changes, not on every tick of the clock.
-  const day = useLoad(() => loadDay(today, addDays(today, 1, tz)), [today, tz]);
+  // And every minute: the interval in front grows without an event for it.
+  const minute = Math.floor(t / 60_000);
+  const day = useLoad(() => loadDay(today, addDays(today, 1, tz)), [today, tz, minute]);
   const elapsed = Math.max(60_000, t - today);
   // The comparison moves slowly; refresh it every quarter hour of the day.
   const quarter = Math.floor(elapsed / (15 * 60_000));
@@ -98,7 +100,7 @@ export function Today() {
 
   const reloadDay = useDebounced(day.reload, 1500);
   useWatch((m) => {
-    if (m.kind === 'event' && ['core/usage', 'core/session', 'core/notification'].includes(m.event.type) && m.event.time >= today) reloadDay();
+    if (m.kind === 'event' && [...USAGE_TYPES, 'core/session', 'core/notification'].includes(m.event.type) && m.event.time >= today) reloadDay();
   });
 
   const deviceList = (devices.value ?? []).filter((d) => d.kind === 'device');
@@ -109,7 +111,7 @@ export function Today() {
   const intervals = data ? forDevice(data.intervals) : [];
   const sessions = data ? forDevice(data.sessions) : [];
   const notifications = data ? forDevice(data.notifications) : [];
-  const total = intervals.reduce((a, i) => a + i.seconds, 0);
+  const total = intervals.reduce((a, i) => a + intervalSeconds(i), 0);
   const opens = sessions.filter((e) => (e.data as { kind?: string }).kind === 'open');
   const groups = useMemo(() => groupIntervals(intervals, by), [intervals, by]);
 
@@ -260,11 +262,11 @@ function Timeline({ data, by, selected, device }: { data: DayData; by: GroupBy; 
     spans: data.intervals
       .filter((i) => i.device === id)
       .map((i) => ({
-        key: i.event,
+        key: `${i.event}@${i.start}`,
         start: i.start,
-        end: i.start + i.seconds * 1000,
+        end: i.end,
         title: intervalTitle(i),
-        detail: `${clock(i.start, tz)}–${clock(i.start + i.seconds * 1000, tz)}, ${duration(i.seconds)}${i.category ? `, ${categoryName(i.category).toLowerCase()}` : ''}`,
+        detail: `${clock(i.start, tz)}–${clock(i.end, tz)}, ${duration(intervalSeconds(i))}${i.category ? `, ${categoryName(i.category).toLowerCase()}` : ''}${basisNote(i)}`,
         on: selected !== null && String(groupKey(i, by)) === selected,
       })),
     ticks: [
@@ -302,11 +304,12 @@ export function IntervalTable({ intervals, showDate = false }: { intervals: Inte
         </thead>
         <tbody>
           {shown.map((i) => (
-            <tr key={i.event}>
+            <tr key={`${i.event}@${i.start}`}>
               <td class="num">{showDate ? when(i.start, tz, now.value) : clock(i.start, tz)}</td>
-              <td class="r num">{duration(i.seconds)}</td>
+              <td class="r num">{duration(intervalSeconds(i))}</td>
               <td>
                 {intervalTitle(i)}
+                {i.basis && i.basis !== 'active' && <span class="faint small">{basisNote(i)}</span>}
                 {i.title && <div class="faint small">{i.title}</div>}
               </td>
               <td>{i.category ? categoryName(i.category) : <span class="faint">none</span>}</td>
@@ -327,7 +330,7 @@ export function IntervalTable({ intervals, showDate = false }: { intervals: Inte
 }
 
 function DeviceTable({ data }: { data: DayData }) {
-  const total = data.intervals.reduce((a, i) => a + i.seconds, 0);
+  const total = data.intervals.reduce((a, i) => a + intervalSeconds(i), 0);
   const list_ = (devices.value ?? []).filter((d) => d.kind === 'device');
   return (
     <div class="table-wrap">
@@ -344,7 +347,7 @@ function DeviceTable({ data }: { data: DayData }) {
         </thead>
         <tbody>
           {list_.map((d) => {
-            const seconds = data.intervals.filter((i) => i.device === d.id).reduce((a, i) => a + i.seconds, 0);
+            const seconds = data.intervals.filter((i) => i.device === d.id).reduce((a, i) => a + intervalSeconds(i), 0);
             const opens = data.sessions.filter((e) => e.sender === d.id && (e.data as { kind?: string }).kind === 'open').length;
             const notes = data.notifications.filter((e) => e.sender === d.id).length;
             return (

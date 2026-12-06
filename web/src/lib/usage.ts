@@ -17,6 +17,14 @@ export function groupKey(i: Interval, by: GroupBy): string | null {
   }
 }
 
+/** An interval's length in seconds, fractions kept so sums don't drift. */
+export function intervalSeconds(i: Interval): number {
+  return (i.end - i.start) / 1000;
+}
+
+/** Event types whose arrival can change usage. */
+export const USAGE_TYPES = ['core/foreground', 'core/presence', 'core/usage'];
+
 export interface Group {
   key: string | null;
   seconds: number;
@@ -27,7 +35,7 @@ export function groupIntervals(intervals: Interval[], by: GroupBy): Group[] {
   const totals = new Map<string | null, number>();
   for (const i of intervals) {
     const key = groupKey(i, by);
-    totals.set(key, (totals.get(key) ?? 0) + i.seconds);
+    totals.set(key, (totals.get(key) ?? 0) + intervalSeconds(i));
   }
   return [...totals.entries()]
     .map(([key, seconds]) => ({ key, seconds }))
@@ -50,6 +58,18 @@ export function intervalTitle(i: Interval): string {
   const section = i.section ? ` ${i.section}` : '';
   if (service && service.toLowerCase() !== where.toLowerCase()) return `${service}${section} (${where})`;
   return `${where}${section}`;
+}
+
+/** Why time that wasn't plainly active counted, for a line of detail. */
+export function basisNote(i: Interval): string {
+  switch (i.basis) {
+    case 'audible':
+      return ', idle but playing sound';
+    case 'unobserved':
+      return ', with no activity reports';
+    default:
+      return '';
+  }
 }
 
 /** The query filter that selects a group in GET /usage/detail, if any. */

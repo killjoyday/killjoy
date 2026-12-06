@@ -664,6 +664,11 @@ impl Backend for FakeBackend {
                 event: event.id.clone(),
                 device: event.sender.clone(),
                 start: event.body.time,
+                end: event
+                    .body
+                    .time
+                    .plus(i64::from(usage.seconds) * TimeMs::SECOND),
+                basis: None,
                 usage,
             })
             .collect();

@@ -45,9 +45,9 @@ The decrypted body:
 
 ```json
 {
-  "type": "core/usage",
+  "type": "core/foreground",
   "time": "2026-12-06T21:10:00Z",
-  "data": { "seconds": 300, "app": "com.google.android.youtube", "service": "youtube", "category": "video", "section": "shorts" }
+  "data": { "duration_ms": 300000, "app": "com.google.android.youtube", "service": "youtube", "category": "video", "section": "shorts", "audible": true }
 }
 ```
 
@@ -61,13 +61,17 @@ The decrypted body:
 
 | Type | Meaning | Behaviour |
 |---|---|---|
-| `core/usage` | A foreground interval: device, app or domain, service, category, and the section inside the app where it can be seen. Also counts and flags for items scrolled, typing versus watching, and background media. | Appended |
+| `core/foreground` | What was in front for an interval: app or domain, service, category, the section inside the app where it can be seen, whether it was playing sound, and items scrolled past | Appended |
+| `core/presence` | Whether the person was active or idle for an interval | Appended |
+| `core/usage` | A stretch of use, as devices recorded it before they recorded the two above. Still read as history | Appended |
 | `core/session` | An unlock or app open and what caused it: a notification, a link or nothing | Appended |
 | `core/notification` | A notification received, by app | Appended |
 | `core/context` | A change of context: location label, network, calendar state, focus mode | Appended |
 | `core/receipt` | What enforcement did: a block shown, an attempt against it, an action a device couldn't carry out, tampering | Appended |
 | `core/report` | Something you said: a stated intent, a "worth it?" rating | Appended |
 | `core/total` | One device's daily total per category and service, for reviews and dashboards | Replaced |
+
+Devices record what they observe; usage is derived from it. Time something was in front counts as use unless presence says the person was idle and nothing was playing, or the device was locked; when in doubt it counts (`docs/engine.md`, "Usage from observation"). One function in the core does this for rules, summaries and dashboards alike, so every count can be explained from the intervals and worked out again.
 
 Every usage record resolves to four levels (device, app or domain, service, category), so a rule can target any of them. On devices with no Mast service, DNS lookups stand in at service level.
 

@@ -10,7 +10,7 @@
 //! Everything here is pure: no clock, no I/O, so every device, the engine and
 //! the summaries reach the same answer from the same intervals.
 
-use crate::TimeMs;
+use crate::{PresenceState, TimeMs};
 
 /// A stretch of time `[start, end)` with the data observed throughout it.
 /// `end == start` is a zero-length interval: one report that nothing has
@@ -131,6 +131,199 @@ impl<T: PartialEq + Clone> Beats<T> {
     pub fn finish(&mut self) -> Option<Interval<T>> {
         self.newest.take()
     }
+}
+
+/// The merge window for foreground and presence heartbeats. A node reports
+/// the state at least every 15 seconds while it runs, so a gap longer than
+/// this means it wasn't running or the device slept, and isn't counted.
+pub const PULSE_MS: i64 = 60_000;
+
+// ---- usage, derived ----
+
+/// Why a stretch of a foreground interval counted as use.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Basis {
+    /// The person was active.
+    Active,
+    /// The person was idle, but it was playing sound: passive watching or
+    /// listening is still use.
+    Audible,
+    /// Nothing says whether the person was there, so it counts.
+    Unobserved,
+}
+
+impl Basis {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Audible => "audible",
+            Self::Unobserved => "unobserved",
+        }
+    }
+}
+
+/// What one stretch of a foreground interval was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Status {
+    Counted(Basis),
+    /// Idle and silent: not use.
+    Idle,
+    /// Locked: not use, whatever was playing.
+    Locked,
+}
+
+/// One stretch `[start, end)` of a foreground interval and what it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Segment {
+    pub start: TimeMs,
+    pub end: TimeMs,
+    pub status: Status,
+}
+
+/// Splits the foreground interval `[start, end)` by the presence intervals
+/// that overlap it and says what each stretch was. This is the one rule for
+/// what counts as use, shared by the engine, the node and the summaries:
+///
+/// - time an `active` presence covers counts, whatever else covers it;
+/// - otherwise time a `locked` presence covers doesn't count;
+/// - otherwise time an `idle` presence covers counts only if the foreground
+///   was audible;
+/// - time no presence covers counts.
+///
+/// So missing or contradictory presence data never removes time: when in
+/// doubt the time counts. Adjacent stretches with the same status are joined;
+/// zero-length intervals have none. The order of `presence` doesn't matter.
+pub fn segments(
+    start: TimeMs,
+    end: TimeMs,
+    audible: bool,
+    presence: &[Interval<PresenceState>],
+) -> Vec<Segment> {
+    if end <= start {
+        return Vec::new();
+    }
+    let covering: Vec<&Interval<PresenceState>> = presence
+        .iter()
+        .filter(|p| p.start < p.end && p.start < end && p.end > start)
+        .collect();
+    let mut edges: Vec<TimeMs> = vec![start, end];
+    for p in &covering {
+        edges.push(p.start.max(start));
+        edges.push(p.end.min(end));
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    let mut out: Vec<Segment> = Vec::new();
+    for pair in edges.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        // Every presence edge is an edge here, so each presence covers a
+        // stretch completely or not at all.
+        let covers = |state: PresenceState| {
+            covering
+                .iter()
+                .any(|p| p.data == state && p.start <= a && b <= p.end)
+        };
+        let status = if covers(PresenceState::Active) {
+            Status::Counted(Basis::Active)
+        } else if covers(PresenceState::Locked) {
+            Status::Locked
+        } else if covers(PresenceState::Idle) {
+            if audible {
+                Status::Counted(Basis::Audible)
+            } else {
+                Status::Idle
+            }
+        } else {
+            Status::Counted(Basis::Unobserved)
+        };
+        match out.last_mut() {
+            Some(last) if last.status == status && last.end == a => last.end = b,
+            _ => out.push(Segment {
+                start: a,
+                end: b,
+                status,
+            }),
+        }
+    }
+    out
+}
+
+/// The stretches of `[start, end)` that count as use, joined where they
+/// touch.
+pub fn counted(
+    start: TimeMs,
+    end: TimeMs,
+    audible: bool,
+    presence: &[Interval<PresenceState>],
+) -> Vec<(TimeMs, TimeMs)> {
+    let mut out: Vec<(TimeMs, TimeMs)> = Vec::new();
+    for s in segments(start, end, audible, presence) {
+        if !matches!(s.status, Status::Counted(_)) {
+            continue;
+        }
+        match out.last_mut() {
+            Some(last) if last.1 == s.start => last.1 = s.end,
+            _ => out.push((s.start, s.end)),
+        }
+    }
+    out
+}
+
+/// One piece of usage derived from a foreground interval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Piece {
+    pub start: TimeMs,
+    pub end: TimeMs,
+    /// Why it counted.
+    pub basis: Basis,
+    /// Items scrolled past. A foreground interval's items all go on a piece
+    /// that starts where it starts: scrolling is itself evidence of use, so
+    /// they count even if presence says idle. If no counted stretch starts
+    /// there, they go on a zero-length piece at the start, with basis
+    /// `Active`.
+    pub items: u32,
+}
+
+/// The usage a foreground interval stands for: the stretches [`segments`]
+/// counts, one piece per stretch, carrying its items as [`Piece::items`]
+/// describes. What the engine counts and what the summaries show.
+pub fn usage_pieces(
+    start: TimeMs,
+    end: TimeMs,
+    audible: bool,
+    items: u32,
+    presence: &[Interval<PresenceState>],
+) -> Vec<Piece> {
+    let mut pieces: Vec<Piece> = segments(start, end, audible, presence)
+        .into_iter()
+        .filter_map(|s| match s.status {
+            Status::Counted(basis) => Some(Piece {
+                start: s.start,
+                end: s.end,
+                basis,
+                items: 0,
+            }),
+            Status::Idle | Status::Locked => None,
+        })
+        .collect();
+    if items > 0 {
+        match pieces.first_mut() {
+            Some(first) if first.start == start => first.items = items,
+            _ => pieces.insert(
+                0,
+                Piece {
+                    start,
+                    end: start,
+                    basis: Basis::Active,
+                    items,
+                },
+            ),
+        }
+    }
+    pieces
 }
 
 #[cfg(test)]
@@ -272,6 +465,163 @@ mod tests {
         assert_eq!(beats.newest(), Some(&iv(0, 45_000, "a")));
     }
 
+    // ---- derivation ----
+
+    fn p(start: i64, end: i64, state: PresenceState) -> Interval<PresenceState> {
+        Interval {
+            start: TimeMs(start),
+            end: TimeMs(end),
+            data: state,
+        }
+    }
+
+    use PresenceState::{Active, Idle, Locked};
+
+    fn spans(v: Vec<(TimeMs, TimeMs)>) -> Vec<(i64, i64)> {
+        v.into_iter().map(|(a, b)| (a.0, b.0)).collect()
+    }
+
+    #[test]
+    fn idle_time_is_taken_out_and_active_time_stays() {
+        let presence = [p(0, 30, Active), p(30, 60, Idle), p(60, 100, Active)];
+        assert_eq!(
+            spans(counted(TimeMs(10), TimeMs(90), false, &presence)),
+            vec![(10, 30), (60, 90)]
+        );
+        let segs = segments(TimeMs(10), TimeMs(90), false, &presence);
+        assert_eq!(
+            segs.iter().map(|s| s.status).collect::<Vec<_>>(),
+            vec![
+                Status::Counted(Basis::Active),
+                Status::Idle,
+                Status::Counted(Basis::Active)
+            ]
+        );
+    }
+
+    #[test]
+    fn audible_idle_time_counts_but_locked_never_does() {
+        let presence = [p(0, 50, Idle), p(50, 100, Locked)];
+        assert_eq!(
+            spans(counted(TimeMs(0), TimeMs(100), true, &presence)),
+            vec![(0, 50)]
+        );
+        assert_eq!(
+            segments(TimeMs(0), TimeMs(100), true, &presence)[0].status,
+            Status::Counted(Basis::Audible)
+        );
+        assert!(counted(TimeMs(0), TimeMs(100), false, &presence).is_empty());
+    }
+
+    #[test]
+    fn no_presence_or_contradictory_presence_counts() {
+        assert_eq!(
+            spans(counted(TimeMs(0), TimeMs(100), false, &[])),
+            vec![(0, 100)]
+        );
+        // A gap in presence counts.
+        assert_eq!(
+            spans(counted(TimeMs(0), TimeMs(100), false, &[p(20, 40, Idle)])),
+            vec![(0, 20), (40, 100)]
+        );
+        // Active and idle at once: active wins. Active and locked: active wins.
+        assert_eq!(
+            spans(counted(
+                TimeMs(0),
+                TimeMs(100),
+                false,
+                &[p(0, 100, Idle), p(0, 100, Locked), p(10, 20, Active)]
+            )),
+            vec![(10, 20)]
+        );
+    }
+
+    #[test]
+    fn edges_are_exact_to_the_millisecond() {
+        // An idle interval ending exactly where the foreground starts takes
+        // nothing; one ending a millisecond in takes one millisecond.
+        assert_eq!(
+            spans(counted(TimeMs(100), TimeMs(200), false, &[p(0, 100, Idle)])),
+            vec![(100, 200)]
+        );
+        assert_eq!(
+            spans(counted(TimeMs(100), TimeMs(200), false, &[p(0, 101, Idle)])),
+            vec![(101, 200)]
+        );
+        assert_eq!(
+            spans(counted(
+                TimeMs(100),
+                TimeMs(200),
+                false,
+                &[p(199, 300, Idle)]
+            )),
+            vec![(100, 199)]
+        );
+        assert_eq!(
+            spans(counted(
+                TimeMs(100),
+                TimeMs(200),
+                false,
+                &[p(200, 300, Idle)]
+            )),
+            vec![(100, 200)]
+        );
+        // Zero-length presence covers nothing; a zero-length foreground has
+        // nothing to count.
+        assert_eq!(
+            spans(counted(
+                TimeMs(100),
+                TimeMs(200),
+                false,
+                &[p(150, 150, Idle)]
+            )),
+            vec![(100, 200)]
+        );
+        assert!(segments(TimeMs(100), TimeMs(100), false, &[]).is_empty());
+    }
+
+    #[test]
+    fn items_go_at_the_start_even_when_idle() {
+        let pieces = usage_pieces(TimeMs(0), TimeMs(100), false, 7, &[p(0, 50, Idle)]);
+        assert_eq!(
+            pieces,
+            vec![
+                Piece {
+                    start: TimeMs(0),
+                    end: TimeMs(0),
+                    basis: Basis::Active,
+                    items: 7
+                },
+                Piece {
+                    start: TimeMs(50),
+                    end: TimeMs(100),
+                    basis: Basis::Unobserved,
+                    items: 0
+                },
+            ]
+        );
+        let pieces = usage_pieces(TimeMs(0), TimeMs(100), false, 7, &[]);
+        assert_eq!(
+            pieces,
+            vec![Piece {
+                start: TimeMs(0),
+                end: TimeMs(100),
+                basis: Basis::Unobserved,
+                items: 7
+            }]
+        );
+        // Pieces split where the reason changes.
+        let pieces = usage_pieces(
+            TimeMs(0),
+            TimeMs(100),
+            true,
+            0,
+            &[p(0, 50, Active), p(50, 100, Idle)],
+        );
+        let bases: Vec<Basis> = pieces.iter().map(|p| p.basis).collect();
+        assert_eq!(bases, vec![Basis::Active, Basis::Audible]);
+    }
+
     mod properties {
         use super::*;
         use proptest::prelude::*;
@@ -298,6 +648,83 @@ mod tests {
         }
 
         proptest! {
+            #[test]
+            fn derivation_agrees_with_a_millisecond_by_millisecond_reading(
+                start in 0i64..60,
+                len in 0i64..60,
+                audible in any::<bool>(),
+                presence in proptest::collection::vec((0i64..130, 0i64..40, 0u8..3), 0..6),
+            ) {
+                let presence: Vec<_> = presence
+                    .into_iter()
+                    .map(|(s, l, k)| p(s, s + l, [Active, Idle, Locked][k as usize]))
+                    .collect();
+                let end = start + len;
+                let made = segments(TimeMs(start), TimeMs(end), audible, &presence);
+                // Each millisecond, read on its own.
+                let mut expected: Vec<Status> = Vec::new();
+                for ms in start..end {
+                    let covers = |state| presence.iter().any(|q| q.data == state && q.start.0 <= ms && ms < q.end.0);
+                    expected.push(if covers(Active) {
+                        Status::Counted(Basis::Active)
+                    } else if covers(Locked) {
+                        Status::Locked
+                    } else if covers(Idle) {
+                        if audible { Status::Counted(Basis::Audible) } else { Status::Idle }
+                    } else {
+                        Status::Counted(Basis::Unobserved)
+                    });
+                }
+                let mut got: Vec<Status> = Vec::new();
+                for seg in &made {
+                    prop_assert!(seg.start < seg.end);
+                    for _ in seg.start.0..seg.end.0 {
+                        got.push(seg.status);
+                    }
+                }
+                prop_assert_eq!(&got, &expected);
+                for pair in made.windows(2) {
+                    prop_assert_eq!(pair[0].end, pair[1].start);
+                    prop_assert!(pair[0].status != pair[1].status);
+                }
+                // Order of presence doesn't matter.
+                let mut reversed = presence.clone();
+                reversed.reverse();
+                prop_assert_eq!(segments(TimeMs(start), TimeMs(end), audible, &reversed), made);
+            }
+
+            #[test]
+            fn more_activity_never_counts_less_and_more_idleness_never_counts_more(
+                start in 0i64..60,
+                len in 0i64..60,
+                audible in any::<bool>(),
+                presence in proptest::collection::vec((0i64..130, 0i64..40, 0u8..3), 0..6),
+                extra in (0i64..130, 0i64..40, 0u8..3),
+            ) {
+                let make = |(s, l, k): (i64, i64, u8)| p(s, s + l, [Active, Idle, Locked][k as usize]);
+                let presence: Vec<_> = presence.into_iter().map(make).collect();
+                let total = |presence: &[Interval<PresenceState>]| -> i64 {
+                    counted(TimeMs(start), TimeMs(start + len), audible, presence)
+                        .iter()
+                        .map(|(a, b)| b.since(*a))
+                        .sum()
+                };
+                let before = total(&presence);
+                prop_assert!(before <= len);
+                let mut more = presence.clone();
+                let extra = make(extra);
+                more.push(extra.clone());
+                let after = total(&more);
+                match extra.data {
+                    Active => prop_assert!(after >= before),
+                    Idle | Locked => prop_assert!(after <= before),
+                }
+                // Being audible never counts less.
+                let loud = counted(TimeMs(start), TimeMs(start + len), true, &presence)
+                    .iter().map(|(a, b)| b.since(*a)).sum::<i64>();
+                prop_assert!(loud >= before);
+            }
+
             #[test]
             fn in_order_reports_merge_exactly_as_the_rule_says(
                 gaps in reports(),

@@ -7,10 +7,11 @@
 use std::collections::BTreeMap;
 
 use chrono_tz::Tz;
+use mast_model::observe::{usage_pieces, Interval};
 use mast_model::{
     Action, Body, ClientId, ClientKind, Condition, Contribution, CoreEvent, EventId, Label,
-    MappingOp, Matcher, PersonId, ReceiptKind, RetireTerms, Rule, RuleId, RuleKind, RuleTime,
-    SessionKind, Silence, StreamClass, StreamId, Target, TimeMs, MODEL_VERSION,
+    MappingOp, Matcher, PersonId, PresenceState, ReceiptKind, RetireTerms, Rule, RuleId, RuleKind,
+    RuleTime, SessionKind, Silence, StreamClass, StreamId, Target, TimeMs, MODEL_VERSION,
 };
 use serde_json::Value;
 
@@ -209,6 +210,17 @@ pub(crate) struct UsageEntry<'a> {
     pub act: Act<'a>,
 }
 
+/// One of this device's foreground intervals.
+#[derive(Debug)]
+pub(crate) struct ForegroundEntry<'a> {
+    pub sender: &'a ClientId,
+    pub start: TimeMs,
+    pub end: TimeMs,
+    pub audible: bool,
+    pub items: u32,
+    pub act: Act<'a>,
+}
+
 #[derive(Debug)]
 pub(crate) struct OpenEntry<'a> {
     pub sender: &'a ClientId,
@@ -241,7 +253,11 @@ pub(crate) struct Index<'a> {
     pub heartbeats: BTreeMap<&'a ClientId, TimeMs>,
     /// Latest contribution per other device, rule and aggregate.
     pub contributions: BTreeMap<(&'a ClientId, &'a RuleId, u32), (Order<'a>, &'a Contribution)>,
+    /// This device's usage: `core/usage` events, then what its foreground
+    /// intervals stand for once the presence intervals are known.
     pub usage: Vec<UsageEntry<'a>>,
+    pub foreground: Vec<ForegroundEntry<'a>>,
+    pub presence: Vec<Interval<PresenceState>>,
     pub opens: Vec<OpenEntry<'a>>,
     /// This device's unlock times, by its own clock.
     pub unlocks: Vec<TimeMs>,
@@ -263,6 +279,19 @@ impl<'a> Index<'a> {
         let mut index = Self::default();
         for event in events {
             index.add(event, facts, now, device_zone);
+        }
+        // Usage is derived from this device's foreground and presence
+        // intervals by the rule every reader shares.
+        for f in &index.foreground {
+            for piece in usage_pieces(f.start, f.end, f.audible, f.items, &index.presence) {
+                index.usage.push(UsageEntry {
+                    sender: f.sender,
+                    start: piece.start,
+                    end: piece.end,
+                    items: piece.items,
+                    act: f.act,
+                });
+            }
         }
         // What this device is missing from a device stands for a block on
         // everything that nothing can lift (decision D), received before
@@ -404,6 +433,44 @@ impl<'a> Index<'a> {
                     },
                 });
             }
+            CoreEvent::Foreground(f) if own_detail && mine => {
+                let end = e
+                    .body
+                    .time
+                    .plus(i64::try_from(f.duration_ms).unwrap_or(i64::MAX));
+                self.foreground.push(ForegroundEntry {
+                    sender: &e.sender,
+                    start: e.body.time,
+                    end,
+                    audible: f.audible,
+                    items: f.items.unwrap_or(0),
+                    act: Act {
+                        device: &e.sender,
+                        app: f.app.as_deref(),
+                        domain: f.domain.as_deref(),
+                        service: f.service.as_deref(),
+                        category: f.category.as_deref(),
+                        section: f.section.as_deref(),
+                        local: None,
+                    },
+                });
+                self.set_context(
+                    "audible",
+                    (e.body.time, &e.id),
+                    if f.audible { "true" } else { "false" },
+                );
+            }
+            CoreEvent::Presence(p) if own_detail && mine => {
+                let end = e
+                    .body
+                    .time
+                    .plus(i64::try_from(p.duration_ms).unwrap_or(i64::MAX));
+                self.presence.push(Interval {
+                    start: e.body.time,
+                    end,
+                    data: p.state,
+                });
+            }
             CoreEvent::Session(session) if own_detail => match session.kind {
                 SessionKind::Open => self.opens.push(OpenEntry {
                     sender: &e.sender,
@@ -422,15 +489,19 @@ impl<'a> Index<'a> {
                 SessionKind::Unlock => {}
             },
             CoreEvent::Context(context) if own_detail && mine => {
-                let order = (e.body.time, &e.id);
-                match self.context.get(context.key.as_str()) {
-                    Some((existing, _)) if *existing >= order => {}
-                    _ => {
-                        self.context.insert(&context.key, (order, &context.value));
-                    }
-                }
+                self.set_context(&context.key, (e.body.time, &e.id), &context.value);
             }
             _ => {}
+        }
+    }
+
+    /// Keeps a context value if it is the latest for its key so far.
+    fn set_context(&mut self, key: &'a str, order: Order<'a>, value: &'a str) {
+        match self.context.get(key) {
+            Some((existing, _)) if *existing >= order => {}
+            _ => {
+                self.context.insert(key, (order, value));
+            }
         }
     }
 

@@ -180,7 +180,9 @@ impl MastMcp {
             .await))
     }
 
-    #[tool(description = "Individual foreground intervals between two times, optionally filtered.")]
+    #[tool(
+        description = "The stretches of use between two times (pieces of foreground intervals that counted, with why), optionally filtered."
+    )]
     async fn usage_detail(
         &self,
         Parameters(p): Parameters<UsageDetailParams>,

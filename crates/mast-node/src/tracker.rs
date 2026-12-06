@@ -1,20 +1,44 @@
-//! Turns what a platform sees into usage events.
+//! Turns what a platform sees into foreground and presence intervals.
 //!
 //! The tracker is a small state machine with no clock of its own: every call
-//! carries the time. It keeps one open foreground interval and emits a
-//! `core/usage` event when that interval ends or grows past a minute, so a
-//! crash loses at most a minute of use.
+//! carries the time. It keeps two streams of heartbeats (see
+//! `mast_model::observe`): what is in front, and whether the person is
+//! active, idle or locked out. Every signal, and every tick, reports the
+//! current state of both; reports of the same thing within
+//! [`PULSE_MS`] of each other grow one interval, anything else starts a new
+//! one. A change is reported twice at the same instant, once as the old
+//! state (so the old interval reaches the moment of the change) and once as
+//! the new one.
+//!
+//! Nothing is recorded while the device is locked: locking finishes both
+//! intervals.
+//!
+//! Finished intervals come back from [`Tracker::on`] to be recorded. The two
+//! still growing are in [`Tracker::open`], for the node to show the engine
+//! as it goes. Intervals of no length are never recorded. Whether time
+//! counts as use is decided later, from both streams together, by
+//! `mast_model::observe::usage_pieces`.
 
 use mast_catalog::Catalog;
-use mast_model::{CoreEvent, Notification, Session, SessionCause, SessionKind, TimeMs, Usage};
+use mast_model::observe::{Beats, Interval, PULSE_MS};
+use mast_model::{
+    CoreEvent, Foreground as ForegroundEvent, Notification, Presence, PresenceState, Session,
+    SessionCause, SessionKind, TimeMs,
+};
 
-/// How long an open interval may grow before it is written out.
-const FLUSH_AFTER_MS: i64 = 60_000;
-/// If nothing at all is heard for this long, the device was asleep or the
-/// service was stopped, and the gap doesn't count as use.
-const MAX_GAP_MS: i64 = 3 * 60_000;
 /// An app opened this soon after one of its notifications was opened by it.
 const NOTIFICATION_CAUSE_MS: i64 = 10_000;
+
+/// An interval is finished, and the next begins, once it is this long. It
+/// bounds how far back a reader must look for an interval reaching into a
+/// window, how much an unclean stop can lose, and how long time can go
+/// unrecorded on the relay.
+pub const LONGEST_INTERVAL_MS: i64 = TimeMs::HOUR;
+
+/// When importing past observations, which are changes with nothing in
+/// between, time is fed to the tracker in steps of this much so the state
+/// between two changes is one interval.
+pub const IMPORT_STEP_MS: i64 = PULSE_MS / 2;
 
 /// What is in front of the person.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -23,18 +47,42 @@ pub struct Foreground {
     pub domain: Option<String>,
     pub section: Option<String>,
     pub title: Option<String>,
+    /// It is playing sound (a browser tab with audio).
+    pub audible: bool,
 }
 
 impl Foreground {
+    /// The same app, site and section: no new open.
     fn same_activity(&self, other: &Foreground) -> bool {
         self.app == other.app && self.domain == other.domain && self.section == other.section
     }
+
+    fn shown(&self) -> Shown {
+        Shown {
+            app: self.app.clone(),
+            domain: self.domain.clone(),
+            section: self.section.clone(),
+            audible: self.audible,
+        }
+    }
+}
+
+/// What makes two foreground reports the same interval. The title is left
+/// out: a new tab title on the same site is the same activity, and an
+/// interval keeps the title it started with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Shown {
+    app: Option<String>,
+    domain: Option<String>,
+    section: Option<String>,
+    audible: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signal {
-    /// A different app, site or section came to the front. `None` means
-    /// nothing trackable is in front, such as the desktop or home screen.
+    /// A different app, site or section came to the front, or the same one
+    /// started or stopped playing sound. `None` means nothing trackable is
+    /// in front, such as the desktop or home screen.
     Foreground(Option<Foreground>),
     /// The person stopped using the device without locking it.
     Idle,
@@ -47,26 +95,22 @@ pub enum Signal {
     Notification {
         app: String,
     },
-    /// Time passed. Send one at least every minute.
+    /// Time passed and nothing changed. Send one at least every 15 seconds
+    /// while running, well inside the merge window.
     Tick,
-}
-
-#[derive(Debug)]
-struct Open {
-    started: TimeMs,
-    foreground: Foreground,
 }
 
 #[derive(Debug)]
 pub struct Tracker {
     catalog: &'static Catalog,
-    /// What is in front, whether or not it is being counted right now.
-    foreground: Option<Foreground>,
-    /// The interval being counted. `None` while idle, locked or with nothing in front.
-    open: Option<Open>,
+    /// What is in front, whether or not anyone is looking.
+    front: Option<Foreground>,
     idle: bool,
     locked: bool,
-    last_heard: Option<TimeMs>,
+    shown: Beats<Shown>,
+    /// The title the open foreground interval started with.
+    title: Option<String>,
+    presence: Beats<PresenceState>,
     last_notification: Option<(String, TimeMs)>,
 }
 
@@ -74,54 +118,40 @@ impl Tracker {
     pub fn new(catalog: &'static Catalog) -> Self {
         Self {
             catalog,
-            foreground: None,
-            open: None,
+            front: None,
             idle: false,
             locked: false,
-            last_heard: None,
+            shown: Beats::new(PULSE_MS),
+            title: None,
+            presence: Beats::new(PULSE_MS),
             last_notification: None,
         }
     }
 
-    /// The current foreground, if it is being counted.
-    pub fn counting(&self) -> Option<&Foreground> {
-        self.open.as_ref().map(|open| &open.foreground)
-    }
-
     /// Feeds one signal in and returns the events to record, each with the
-    /// time it happened.
+    /// time it happened: finished intervals, opens, unlocks and
+    /// notifications.
     pub fn on(&mut self, at: TimeMs, signal: Signal) -> Vec<(TimeMs, CoreEvent)> {
         let mut out = Vec::new();
-        self.account_for_gap(at, &mut out);
-
+        // The state until now, before anything changes.
+        self.beat(at, &mut out);
         match signal {
             Signal::Foreground(next) => {
-                let unchanged = match (&self.foreground, &next) {
-                    (Some(current), Some(next)) => current.same_activity(next),
-                    (None, None) => true,
+                let opened = match (&self.front, &next) {
+                    (Some(current), Some(next)) => !current.same_activity(next),
+                    (None, Some(_)) => true,
                     _ => false,
                 };
-                if !unchanged {
-                    self.close(at, &mut out);
+                if opened {
                     if let Some(next) = &next {
                         out.push((at, self.session_open(at, next)));
                     }
-                    self.foreground = next;
-                    self.reopen(at);
                 }
+                self.front = next;
             }
-            Signal::Idle => {
-                self.close(at, &mut out);
-                self.idle = true;
-            }
-            Signal::Active => {
-                self.idle = false;
-                self.reopen(at);
-            }
-            Signal::Locked => {
-                self.close(at, &mut out);
-                self.locked = true;
-            }
+            Signal::Idle => self.idle = true,
+            Signal::Active => self.idle = false,
+            Signal::Locked => self.locked = true,
             Signal::Unlocked => {
                 self.locked = false;
                 self.idle = false;
@@ -135,7 +165,6 @@ impl Tracker {
                         cause: SessionCause::Unknown,
                     }),
                 ));
-                self.reopen(at);
             }
             Signal::Notification { app } => {
                 let labels = self.catalog.labels(Some(&app), None);
@@ -148,80 +177,130 @@ impl Tracker {
                 ));
                 self.last_notification = Some((app, at));
             }
-            Signal::Tick => {
-                let due = self
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| at.since(open.started) >= FLUSH_AFTER_MS);
-                if due {
-                    self.close(at, &mut out);
-                    self.reopen(at);
+            Signal::Tick => {}
+        }
+        // And the state from now on.
+        self.beat(at, &mut out);
+        out
+    }
+
+    /// Finishes both intervals, for a clean shutdown.
+    pub fn stop(&mut self, at: TimeMs) -> Vec<(TimeMs, CoreEvent)> {
+        let mut out = Vec::new();
+        self.beat(at, &mut out);
+        if let Some(interval) = self.shown.finish() {
+            self.push_foreground(interval, &mut out);
+        }
+        if let Some(interval) = self.presence.finish() {
+            push_presence(interval, &mut out);
+        }
+        out
+    }
+
+    /// The intervals still growing, as the events they will be when
+    /// finished: the foreground interval first, then presence. Intervals of
+    /// no length are left out.
+    pub fn open(&self) -> Vec<(TimeMs, CoreEvent)> {
+        let mut out = Vec::new();
+        if let Some(interval) = self.shown.newest() {
+            self.push_foreground(interval.clone(), &mut out);
+        }
+        if let Some(interval) = self.presence.newest() {
+            push_presence(interval.clone(), &mut out);
+        }
+        out
+    }
+
+    /// Whether the person is there. Nothing is recorded while locked:
+    /// locking ends the foreground interval, so there is nothing for a
+    /// locked presence to exclude, and a locked device costs no events.
+    fn state(&self) -> Option<PresenceState> {
+        if self.locked {
+            None
+        } else if self.idle {
+            Some(PresenceState::Idle)
+        } else {
+            Some(PresenceState::Active)
+        }
+    }
+
+    /// Reports the current state of both streams at `at`.
+    fn beat(&mut self, at: TimeMs, out: &mut Vec<(TimeMs, CoreEvent)>) {
+        match self.state() {
+            Some(state) => {
+                if let Some(finished) = self.presence.beat(at, state) {
+                    push_presence(finished, out);
+                }
+                if self
+                    .presence
+                    .newest()
+                    .is_some_and(|open| open.len_ms() >= LONGEST_INTERVAL_MS)
+                {
+                    if let Some(finished) = self.presence.finish() {
+                        push_presence(finished, out);
+                    }
+                    self.presence.beat(at, state);
+                }
+            }
+            None => {
+                if let Some(finished) = self.presence.finish() {
+                    push_presence(finished, out);
                 }
             }
         }
-
-        self.last_heard = Some(at);
-        out
-    }
-
-    /// Ends the open interval, for a clean shutdown.
-    pub fn stop(&mut self, at: TimeMs) -> Vec<(TimeMs, CoreEvent)> {
-        let mut out = Vec::new();
-        self.account_for_gap(at, &mut out);
-        self.close(at, &mut out);
-        out
-    }
-
-    /// If nothing was heard for a long time, or the clock went backwards, end
-    /// the open interval where the silence began.
-    fn account_for_gap(&mut self, at: TimeMs, out: &mut Vec<(TimeMs, CoreEvent)>) {
-        let Some(last_heard) = self.last_heard else {
-            return;
-        };
-        let gap = at.since(last_heard);
-        if gap > MAX_GAP_MS {
-            self.close(last_heard, out);
-            self.reopen(at);
-        } else if gap < 0 {
-            // The clock moved back. Whatever was open can't be measured.
-            self.open = None;
-            self.reopen(at);
+        // Nothing is in front of a locked screen.
+        let front = self.front.as_ref().filter(|_| !self.locked);
+        match front {
+            Some(front) => {
+                let shown = front.shown();
+                let title = front.title.clone();
+                let starts = self.shown.newest().is_none_or(|open| open.data != shown);
+                if let Some(finished) = self.shown.beat(at, shown.clone()) {
+                    self.push_foreground(finished, out);
+                }
+                if self
+                    .shown
+                    .newest()
+                    .is_some_and(|open| open.len_ms() >= LONGEST_INTERVAL_MS)
+                {
+                    if let Some(finished) = self.shown.finish() {
+                        self.push_foreground(finished, out);
+                    }
+                    self.shown.beat(at, shown);
+                }
+                if starts || self.shown.newest().is_some_and(|open| open.start == at) {
+                    self.title = title;
+                }
+            }
+            None => {
+                if let Some(finished) = self.shown.finish() {
+                    self.push_foreground(finished, out);
+                }
+            }
         }
     }
 
-    fn reopen(&mut self, at: TimeMs) {
-        if self.open.is_some() || self.idle || self.locked {
-            return;
-        }
-        if let Some(foreground) = &self.foreground {
-            self.open = Some(Open {
-                started: at,
-                foreground: foreground.clone(),
-            });
-        }
-    }
-
-    fn close(&mut self, at: TimeMs, out: &mut Vec<(TimeMs, CoreEvent)>) {
-        let Some(open) = self.open.take() else { return };
-        let seconds = at.since(open.started) / 1000;
-        if seconds < 1 {
+    fn push_foreground(&self, interval: Interval<Shown>, out: &mut Vec<(TimeMs, CoreEvent)>) {
+        let duration_ms = interval.len_ms();
+        if duration_ms == 0 {
             return;
         }
-        let labels = self.catalog.labels(
-            open.foreground.app.as_deref(),
-            open.foreground.domain.as_deref(),
-        );
+        let shown = interval.data;
+        let labels = self
+            .catalog
+            .labels(shown.app.as_deref(), shown.domain.as_deref());
         out.push((
-            open.started,
-            CoreEvent::Usage(Usage {
-                seconds: u32::try_from(seconds).unwrap_or(u32::MAX),
-                app: open.foreground.app,
-                domain: open.foreground.domain,
+            interval.start,
+            CoreEvent::Foreground(ForegroundEvent {
+                duration_ms: u64::try_from(duration_ms).unwrap_or(0),
+                app: shown.app,
+                domain: shown.domain,
                 service: labels.service,
                 category: labels.category,
-                section: open.foreground.section,
-                title: open.foreground.title,
-                ..Usage::default()
+                section: shown.section,
+                title: self.title.clone(),
+                audible: shown.audible,
+                items: None,
             }),
         ));
     }
@@ -250,6 +329,20 @@ impl Tracker {
     }
 }
 
+fn push_presence(interval: Interval<PresenceState>, out: &mut Vec<(TimeMs, CoreEvent)>) {
+    let duration_ms = interval.len_ms();
+    if duration_ms == 0 {
+        return;
+    }
+    out.push((
+        interval.start,
+        CoreEvent::Presence(Presence {
+            duration_ms: u64::try_from(duration_ms).unwrap_or(0),
+            state: interval.data,
+        }),
+    ));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,11 +354,22 @@ mod tests {
         }))
     }
 
-    fn usages(events: &[(TimeMs, CoreEvent)]) -> Vec<(i64, Option<String>, u32)> {
+    /// Finished foreground intervals as (start, app, milliseconds).
+    fn fgs(events: &[(TimeMs, CoreEvent)]) -> Vec<(i64, Option<String>, u64)> {
         events
             .iter()
             .filter_map(|(at, event)| match event {
-                CoreEvent::Usage(usage) => Some((at.0, usage.app.clone(), usage.seconds)),
+                CoreEvent::Foreground(f) => Some((at.0, f.app.clone(), f.duration_ms)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn presences(events: &[(TimeMs, CoreEvent)]) -> Vec<(i64, PresenceState, u64)> {
+        events
+            .iter()
+            .filter_map(|(at, event)| match event {
+                CoreEvent::Presence(p) => Some((at.0, p.state, p.duration_ms)),
                 _ => None,
             })
             .collect()
@@ -275,23 +379,66 @@ mod tests {
         Tracker::new(Catalog::builtin())
     }
 
+    /// Ticks every 15 seconds from `from` up to and including `to`.
+    fn ticks(tracker: &mut Tracker, from: i64, to: i64) -> Vec<(TimeMs, CoreEvent)> {
+        let mut out = Vec::new();
+        let mut at = from;
+        while at <= to {
+            out.extend(tracker.on(TimeMs(at), Signal::Tick));
+            at += 15_000;
+        }
+        out
+    }
+
     #[test]
-    fn switching_apps_closes_the_interval_and_labels_it() {
+    fn switching_apps_finishes_the_interval_and_labels_it() {
         let mut tracker = tracker();
         let opened = tracker.on(TimeMs(0), app("com.google.android.youtube"));
         assert!(
             matches!(&opened[0].1, CoreEvent::Session(s) if s.kind == SessionKind::Open && s.service.as_deref() == Some("youtube"))
         );
-
-        let events = tracker.on(TimeMs(30_000), app("org.example.notes"));
+        assert!(ticks(&mut tracker, 15_000, 30_000).is_empty());
+        let events = tracker.on(TimeMs(37_000), app("org.example.notes"));
         assert_eq!(
-            usages(&events),
-            vec![(0, Some("com.google.android.youtube".into()), 30)]
+            fgs(&events),
+            vec![(0, Some("com.google.android.youtube".into()), 37_000)]
         );
-        let CoreEvent::Usage(usage) = &events[0].1 else {
+        let CoreEvent::Foreground(f) = events
+            .iter()
+            .find(|(_, e)| matches!(e, CoreEvent::Foreground(_)))
+            .unwrap()
+            .1
+            .clone()
+        else {
             panic!()
         };
-        assert_eq!(usage.category.as_deref(), Some("video"));
+        assert_eq!(f.category.as_deref(), Some("video"));
+    }
+
+    #[test]
+    fn steady_use_is_one_interval_an_hour() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), app("a"));
+        // Nothing finishes for most of an hour.
+        assert!(ticks(&mut tracker, 15_000, 3_585_000).is_empty());
+        let open = tracker.open();
+        assert_eq!(fgs(&open), vec![(0, Some("a".into()), 3_585_000)]);
+        assert_eq!(
+            presences(&open),
+            vec![(0, PresenceState::Active, 3_585_000)]
+        );
+        // Then the hour is done and the next begins where it ends.
+        let hour = ticks(&mut tracker, 3_600_000, 3_600_000);
+        assert_eq!(fgs(&hour), vec![(0, Some("a".into()), 3_600_000)]);
+        assert_eq!(
+            presences(&hour),
+            vec![(0, PresenceState::Active, 3_600_000)]
+        );
+        ticks(&mut tracker, 3_615_000, 3_615_000);
+        assert_eq!(
+            fgs(&tracker.open()),
+            vec![(3_600_000, Some("a".into()), 15_000)]
+        );
     }
 
     #[test]
@@ -307,65 +454,104 @@ mod tests {
     }
 
     #[test]
-    fn ticks_flush_long_intervals_without_losing_time() {
+    fn starting_to_play_sound_starts_a_new_interval_but_no_open() {
         let mut tracker = tracker();
-        tracker.on(TimeMs(0), app("a"));
-        assert!(tracker.on(TimeMs(30_000), Signal::Tick).is_empty());
-        assert_eq!(
-            usages(&tracker.on(TimeMs(60_000), Signal::Tick)),
-            vec![(0, Some("a".into()), 60)]
-        );
-        assert_eq!(
-            usages(&tracker.on(TimeMs(75_000), app("b"))),
-            vec![(60_000, Some("a".into()), 15)]
-        );
+        tracker.on(TimeMs(0), app("firefox"));
+        let loud = Signal::Foreground(Some(Foreground {
+            app: Some("firefox".into()),
+            audible: true,
+            ..Foreground::default()
+        }));
+        let events = tracker.on(TimeMs(10_000), loud);
+        assert_eq!(fgs(&events), vec![(0, Some("firefox".into()), 10_000)]);
+        assert!(!events
+            .iter()
+            .any(|(_, e)| matches!(e, CoreEvent::Session(_))));
+        tracker.on(TimeMs(20_000), Signal::Tick);
+        let CoreEvent::Foreground(open) = &tracker.open()[0].1 else {
+            panic!("the foreground interval comes first")
+        };
+        assert!(open.audible);
     }
 
     #[test]
-    fn idle_and_lock_stop_the_count_and_coming_back_resumes_it() {
+    fn idle_keeps_the_foreground_and_records_presence() {
         let mut tracker = tracker();
         tracker.on(TimeMs(0), app("a"));
+        let idle = tracker.on(TimeMs(10_000), Signal::Idle);
+        assert!(fgs(&idle).is_empty());
+        assert_eq!(presences(&idle), vec![(0, PresenceState::Active, 10_000)]);
+        let back = tracker.on(TimeMs(50_000), Signal::Active);
         assert_eq!(
-            usages(&tracker.on(TimeMs(10_000), Signal::Idle)),
-            vec![(0, Some("a".into()), 10)]
+            presences(&back),
+            vec![(10_000, PresenceState::Idle, 40_000)]
         );
-        assert!(tracker.counting().is_none());
-        tracker.on(TimeMs(50_000), Signal::Active);
+        // Locking ends what was in front.
+        let locked = tracker.on(TimeMs(55_000), Signal::Locked);
+        assert_eq!(fgs(&locked), vec![(0, Some("a".into()), 55_000)]);
         assert_eq!(
-            usages(&tracker.on(TimeMs(55_000), Signal::Locked)),
-            vec![(50_000, Some("a".into()), 5)]
+            presences(&locked),
+            vec![(50_000, PresenceState::Active, 5_000)]
         );
+        assert!(fgs(&tracker.open()).is_empty());
 
         let unlocked = tracker.on(TimeMs(100_000), Signal::Unlocked);
-        assert!(matches!(&unlocked[0].1, CoreEvent::Session(s) if s.kind == SessionKind::Unlock));
+        assert!(
+            matches!(&unlocked.last().unwrap().1, CoreEvent::Session(s) if s.kind == SessionKind::Unlock)
+        );
+        // Nothing was recorded while locked.
+        assert!(presences(&unlocked).is_empty());
         assert_eq!(
-            usages(&tracker.on(TimeMs(102_000), app("b"))),
-            vec![(100_000, Some("a".into()), 2)]
+            fgs(&tracker.on(TimeMs(102_000), app("b"))),
+            vec![(100_000, Some("a".into()), 2_000)]
         );
     }
 
     #[test]
-    fn a_long_silence_is_not_counted() {
+    fn a_gap_longer_than_the_window_is_not_counted() {
         let mut tracker = tracker();
         tracker.on(TimeMs(0), app("a"));
-        tracker.on(TimeMs(20_000), Signal::Tick);
+        ticks(&mut tracker, 15_000, 30_000);
         // The laptop slept for an hour.
-        let events = tracker.on(TimeMs(3_620_000), Signal::Tick);
-        assert_eq!(usages(&events), vec![(0, Some("a".into()), 20)]);
+        let events = tracker.on(TimeMs(3_630_000), Signal::Tick);
+        assert_eq!(fgs(&events), vec![(0, Some("a".into()), 30_000)]);
+        assert_eq!(presences(&events), vec![(0, PresenceState::Active, 30_000)]);
         assert_eq!(
-            usages(&tracker.on(TimeMs(3_630_000), app("b"))),
-            vec![(3_620_000, Some("a".into()), 10)]
+            fgs(&tracker.on(TimeMs(3_640_000), app("b"))),
+            vec![(3_630_000, Some("a".into()), 10_000)]
         );
     }
 
     #[test]
-    fn a_clock_that_moves_back_discards_the_open_interval() {
+    fn a_tick_exactly_at_the_edge_of_the_window_still_merges() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), app("a"));
+        tracker.on(TimeMs(10_000), Signal::Tick);
+        assert!(tracker
+            .on(TimeMs(10_000 + PULSE_MS), Signal::Tick)
+            .is_empty());
+        let events = tracker.on(TimeMs(10_000 + 2 * PULSE_MS + 1), Signal::Tick);
+        assert_eq!(
+            fgs(&events),
+            vec![(0, Some("a".into()), 10_000 + PULSE_MS as u64)]
+        );
+    }
+
+    #[test]
+    fn a_clock_that_moves_back_never_overlaps_or_loses_recorded_time() {
         let mut tracker = tracker();
         tracker.on(TimeMs(100_000), app("a"));
-        assert!(usages(&tracker.on(TimeMs(40_000), Signal::Tick)).is_empty());
+        tracker.on(TimeMs(130_000), Signal::Tick);
+        assert!(tracker.on(TimeMs(40_000), Signal::Tick).is_empty());
+        // A switch reported "before" the record ends happens where it ends.
         assert_eq!(
-            usages(&tracker.on(TimeMs(45_000), app("b"))),
-            vec![(40_000, Some("a".into()), 5)]
+            fgs(&tracker.on(TimeMs(45_000), app("b"))),
+            vec![(100_000, Some("a".into()), 30_000)]
+        );
+        tracker.on(TimeMs(140_000), Signal::Tick);
+        assert_eq!(
+            fgs(&tracker.open()),
+            vec![(130_000, Some("b".into()), 10_000)]
         );
     }
 
@@ -379,9 +565,9 @@ mod tests {
             },
         );
         let events = tracker.on(TimeMs(4_000), app("com.instagram.android"));
-        assert!(
-            matches!(&events[0].1, CoreEvent::Session(s) if s.cause == SessionCause::Notification)
-        );
+        assert!(events.iter().any(
+            |(_, e)| matches!(e, CoreEvent::Session(s) if s.cause == SessionCause::Notification)
+        ));
 
         let later = tracker.on(TimeMs(60_000), app("other"));
         assert!(later
@@ -390,14 +576,30 @@ mod tests {
     }
 
     #[test]
-    fn nothing_in_front_counts_nothing() {
+    fn nothing_in_front_counts_nothing_and_stop_finishes_both() {
         let mut tracker = tracker();
         tracker.on(TimeMs(0), app("a"));
         assert_eq!(
-            usages(&tracker.on(TimeMs(3_000), Signal::Foreground(None))).len(),
+            fgs(&tracker.on(TimeMs(3_000), Signal::Foreground(None))).len(),
             1
         );
-        assert!(tracker.on(TimeMs(90_000), Signal::Tick).is_empty());
-        assert!(tracker.stop(TimeMs(95_000)).is_empty());
+        assert!(ticks(&mut tracker, 15_000, 90_000).is_empty());
+        let stopped = tracker.stop(TimeMs(95_000));
+        assert!(fgs(&stopped).is_empty());
+        assert_eq!(
+            presences(&stopped),
+            vec![(0, PresenceState::Active, 95_000)]
+        );
+        assert!(tracker.open().is_empty());
+    }
+
+    #[test]
+    fn zero_length_intervals_are_never_recorded() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), app("a"));
+        let events = tracker.on(TimeMs(0), app("b"));
+        assert!(fgs(&events).is_empty());
+        assert!(tracker.open().is_empty());
+        assert!(tracker.stop(TimeMs(0)).is_empty());
     }
 }

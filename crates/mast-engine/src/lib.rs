@@ -40,8 +40,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use facts::{
-    ActiveBlock, Activity, ClientFacts, Decision, Evaluation, Facts, Now, Restriction, RuleState,
-    RulesFrom, StreamFacts,
+    ActiveBlock, Activity, ClientFacts, Counted, Decision, Evaluation, ExplainedAggregate,
+    Explanation, Facts, Now, Restriction, RuleState, RulesFrom, StreamFacts,
 };
 pub use prune::{Pruned, Retention};
 pub use time::{day_start, week_start};
@@ -267,6 +267,29 @@ impl Engine {
         true
     }
 
+    /// Replaces an event this device hasn't sent with a newer version of
+    /// it, or adds it. This is how the node grows the foreground and presence
+    /// intervals it is still observing: each is an unsent event that gets
+    /// longer until it is finished and sent. An event the relay has stamped
+    /// can't be revised, and a stamped copy is applied as by
+    /// [`Engine::apply`].
+    pub fn revise(&mut self, event: &Decoded) -> bool {
+        if event.received.is_some() {
+            return self.apply(event);
+        }
+        if let Some(known) = self.events.get(&event.id) {
+            if known.received.is_some() || known.body == event.body {
+                return false;
+            }
+        }
+        let stored = Stored::of(event);
+        if let Some(derived) = self.derived.get_mut() {
+            derived.ix.update(self.events.get(&event.id), Some(&stored));
+        }
+        self.events.insert(event.id.clone(), stored);
+        true
+    }
+
     /// The number of events held.
     pub fn len(&self) -> usize {
         self.events.len()
@@ -475,6 +498,33 @@ impl Engine {
                 .collect();
         }
         states
+    }
+
+    /// Which of this device's usage intervals (or opens) each of the rule's
+    /// target aggregates counts now, and what other devices contribute: the
+    /// working behind its value. `None` if no rule with this id counts. It
+    /// reads what evaluation reads and changes nothing. Silent devices'
+    /// time, which `count_as_usage` adds, isn't listed.
+    pub fn explain(&self, facts: &Facts, now: &Now, rule: &RuleId) -> Option<Explanation> {
+        let mut kept = self.derived.lock();
+        let derived = Derived::sync(&mut kept, &self.events, facts, &now.zone);
+        let winners = derived.winners(now.time);
+        let Derived { ix, slots, .. } = derived;
+        let env = Env {
+            facts,
+            ix,
+            events: &self.events,
+            now: now.time,
+            last_heard: now.last_heard,
+        };
+        let entry = winners
+            .into_iter()
+            .map(|i| &slots[i].entry)
+            .find(|entry| &entry.rule.id == rule)?;
+        Some(Explanation {
+            rule: rule.clone(),
+            aggregates: env.explain(entry),
+        })
     }
 
     /// The engine's whole state, for a `core/snapshot` or local storage: the

@@ -280,7 +280,11 @@ export function validateRule(rule: Rule): void {
 
 // --- Events ----------------------------------------------------------------
 
-/** A foreground interval on the sending device. The body's `time` is when it started. */
+/**
+ * Usage recorded as such: what devices recorded before they recorded
+ * `core/foreground` and `core/presence` intervals, from which usage is now
+ * derived. Still read as history. The body's `time` is when it started.
+ */
 export const Usage = object("Usage", {
   seconds: u32(),
   app: optional(string()),
@@ -295,6 +299,35 @@ export const Usage = object("Usage", {
   media: optional(boolean()),
 });
 export type Usage = Infer<typeof Usage>;
+
+/**
+ * What was in front on the sending device, from the body's `time` for
+ * `duration_ms`: one interval of merged heartbeats. Whether the person was
+ * there is recorded in `core/presence`; usage is derived from both.
+ */
+export const Foreground = object("Foreground", {
+  duration_ms: u64(),
+  app: optional(string()),
+  domain: optional(string()),
+  service: optional(string()),
+  category: optional(string()),
+  section: optional(string()),
+  /** Window title. Sensitive: `detail` streams only. */
+  title: optional(string()),
+  /** It was playing sound. Absent means false. */
+  audible: optional(boolean()),
+  items: optional(u32()),
+});
+export type Foreground = Infer<typeof Foreground>;
+
+export const PresenceState = enumOf("PresenceState", ["active", "idle", "locked"]);
+
+/** Whether the person was there, from the body's `time` for `duration_ms`. */
+export const Presence = object("Presence", {
+  duration_ms: u64(),
+  state: PresenceState,
+});
+export type Presence = Infer<typeof Presence>;
 
 export const SessionKind = enumOf("SessionKind", ["unlock", "open"]);
 export const SessionCause = enumOf("SessionCause", ["notification", "link", "launcher", "unknown"]);
@@ -439,6 +472,8 @@ export type Directory = Infer<typeof Directory>;
 /** The schema of every core event type this SDK knows, by type name. */
 export const CORE_EVENTS = {
   "core/usage": Usage,
+  "core/foreground": Foreground,
+  "core/presence": Presence,
   "core/session": Session,
   "core/notification": Notification,
   "core/context": Context,

@@ -164,6 +164,14 @@
     },
     {
       "may_have_slot": false,
+      "type": "core/foreground"
+    },
+    {
+      "may_have_slot": false,
+      "type": "core/presence"
+    },
+    {
+      "may_have_slot": false,
       "type": "core/session"
     },
     {

@@ -342,6 +342,8 @@ pub enum RuleCommand {
     Add { file: String },
     /// Ask to retire a rule. It stops applying on its own retirement terms.
     Retire { id: String },
+    /// Show what a rule's limits count on this device, interval by interval.
+    Explain { id: String },
 }
 
 #[derive(Debug, Subcommand)]

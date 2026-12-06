@@ -10,11 +10,12 @@ use mast_crypto::{
     holds_rules_log, new_event_id, open_event, rules_log, seal_event, CryptoError, Logged,
 };
 use mast_engine::{Activity, Engine, Facts, Now, Retention};
+use mast_model::observe::PULSE_MS;
 use mast_model::{
     Aggregate, Body, Capabilities, ClientId, ClientKind, Condition, Contribution, CoreEvent,
-    Decoded, Envelope, EventId, GrantPayload, Heartbeat, Matcher, Rule, RuleId, RuleKind, RuleTime,
-    Scope, SessionKind, SilencePolicy, Source, StreamClass, StreamId, Target, TimeMs, Total, Usage,
-    Window, Zone, MODEL_VERSION, RULES_LOG_TYPES,
+    Decoded, Envelope, EventId, GrantPayload, Heartbeat, Rule, RuleId, RuleKind, RuleTime, Scope,
+    SessionKind, SilencePolicy, Source, StreamClass, StreamId, TimeMs, Total, Window, Zone,
+    MODEL_VERSION, RULES_LOG_TYPES,
 };
 use mast_store::{DeliveredEvent, EventMeta, EventQuery, RejectedEvent, Store};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,7 @@ use crate::clock::{Clock, TimeKeeper};
 use crate::error::{NodeError, Result};
 use crate::labels::Labeler;
 use crate::tracker::{Foreground, Tracker};
+use crate::usage;
 
 const EXIT_MEMORY_KEY: &str = "node/exit_memory";
 /// The node's time, saved every tick so a restart resumes from it.
@@ -39,6 +41,12 @@ pub(crate) const REVOKED_KEY: &str = "node/revoked";
 /// Events in the `rules` stream this device read and refused (see
 /// [`RefusedRule`]).
 const RULES_REFUSED_KEY: &str = "node/rules_refused";
+/// The intervals the tracker was still growing at the last tick (see
+/// [`State::open`]), so a restart after an unclean stop records them.
+pub(crate) const OPEN_INTERVALS_KEY: &str = "node/open_intervals";
+/// Silent-browser time is attributed in steps of at least this much while an
+/// interval grows, and the rest when it finishes.
+const SILENT_STEP_MS: i64 = 60_000;
 
 /// A `rules` event this device verified and decrypted but refused, because
 /// its sender had no right to it or it was malformed. It is not missing, so
@@ -105,6 +113,8 @@ pub(crate) enum Accept {
 #[derive(Debug, Default)]
 pub(crate) struct Published {
     pub contributions: BTreeMap<(mast_model::RuleId, u32), (TimeMs, f64)>,
+    /// When each contribution was last published.
+    pub contributions_at: BTreeMap<(mast_model::RuleId, u32), TimeMs>,
     pub totals: BTreeMap<String, u32>,
     pub heartbeat: Option<TimeMs>,
     pub totals_at: Option<TimeMs>,
@@ -142,6 +152,13 @@ pub(crate) struct State {
     /// Synthetic usage intervals attributed while a browser was extension-silent
     /// for `SilencePolicy::CountAsUsage` rules.
     pub silent_usage: Vec<SilentUsageRecord>,
+    /// The intervals the tracker is still growing, as the events they will
+    /// be: in the engine as unsent events (revised each tick), not yet in
+    /// the store. A finished interval is recorded with the same id.
+    pub open: Vec<(EventId, Body)>,
+    /// How much of the open foreground interval starting at this time has
+    /// been attributed as silent-browser usage, in milliseconds.
+    pub silent_attributed: Option<(TimeMs, i64)>,
     /// The latest time at which `Engine::prune` ran. The engine is never
     /// called with an earlier time afterwards.
     pub pruned_at: Option<TimeMs>,
@@ -217,6 +234,19 @@ impl State {
     /// with its outbox entry in one transaction, and applies it to the engine.
     /// Every locally made event goes through here.
     pub fn record(&mut self, to: To, body: Body, slot: Option<String>) -> Result<Decoded> {
+        let id = new_event_id(self.now());
+        self.record_as(to, id, body, slot)
+    }
+
+    /// [`State::record`] with the id given, for an interval that was shown
+    /// to the engine under that id while it grew.
+    pub fn record_as(
+        &mut self,
+        to: To,
+        id: EventId,
+        body: Body,
+        slot: Option<String>,
+    ) -> Result<Decoded> {
         let stream = self.stream_for(to);
         let (epoch, key) = self
             .account
@@ -224,7 +254,6 @@ impl State {
             .get(&stream)
             .cloned()
             .ok_or_else(|| NodeError::Internal(format!("no key to seal to {stream}")))?;
-        let id = new_event_id(self.now());
         let envelope = seal_event(
             &self.account.identity,
             &stream,
@@ -261,7 +290,9 @@ impl State {
     /// Applies a stored event to the engine and what else follows it, and
     /// tells watchers.
     pub fn after_store(&mut self, event: &Decoded, notify: bool) {
-        self.engine.apply(event);
+        // Revise, not apply: a finished interval replaces the open one the
+        // engine was shown under the same id.
+        self.engine.revise(event);
         let class = self.facts.streams.get(&event.stream).map(|s| s.class);
         let mut rules_changed = false;
         if let Ok(Some(core)) = CoreEvent::from_body(&event.body) {
@@ -630,6 +661,42 @@ impl State {
             self.engine
                 .apply(&rec.to_decoded(detail.clone(), me.clone()));
         }
+        for event in self.open_events() {
+            self.engine.revise(&event);
+        }
+        Ok(())
+    }
+
+    /// The open intervals as unsent events of this device.
+    pub fn open_events(&self) -> Vec<Decoded> {
+        let stream = self.account.detail_stream();
+        self.open
+            .iter()
+            .map(|(id, body)| Decoded {
+                id: id.clone(),
+                stream: stream.clone(),
+                sender: self.me().clone(),
+                seq: None,
+                received: None,
+                body: body.clone(),
+            })
+            .collect()
+    }
+
+    /// Records the intervals that were open when the node last stopped
+    /// without finishing them, as they were at its last tick.
+    pub fn recover_open(&mut self) -> Result<()> {
+        let saved: Vec<(EventId, Body)> = self
+            .store
+            .kv_get_json(OPEN_INTERVALS_KEY)?
+            .unwrap_or_default();
+        for (id, body) in saved {
+            if self.store.get_event(&id)?.is_none() {
+                self.record_as(To::Detail, id, body, None)?;
+            }
+        }
+        self.store
+            .kv_set_json(OPEN_INTERVALS_KEY, &Vec::<(EventId, Body)>::new())?;
         Ok(())
     }
 
@@ -874,44 +941,110 @@ impl State {
         Some(fg)
     }
 
-    /// Records what the tracker produced, relabelled with the account's mappings.
+    /// Records what the tracker produced, relabelled with the account's
+    /// mappings, then shows the engine the intervals still growing.
     pub fn record_tracked(&mut self, events: Vec<(TimeMs, CoreEvent)>) -> Result<()> {
         for (time, event) in events {
-            let mut silent_browser: Option<(String, u32)> = None;
-            let event = match event {
-                CoreEvent::Usage(mut usage) => {
-                    let labels = self
-                        .labeler
-                        .labels(usage.app.as_deref(), usage.domain.as_deref());
-                    usage.service = labels.service;
-                    usage.category = labels.category;
-                    if usage.seconds > 0 && usage.domain.is_none() {
-                        if let Some(app) = &usage.app {
-                            if browser::is_browser(Self::catalog(), app) {
-                                silent_browser = Some((app.clone(), usage.seconds));
-                            }
-                        }
-                    }
-                    CoreEvent::Usage(usage)
-                }
-                CoreEvent::Session(mut session) => {
-                    let labels = self.labeler.labels(session.app.as_deref(), None);
-                    session.service = labels.service;
-                    session.category = labels.category;
-                    CoreEvent::Session(session)
-                }
-                CoreEvent::Notification(mut notification) => {
-                    notification.service =
-                        self.labeler.labels(Some(&notification.app), None).service;
-                    CoreEvent::Notification(notification)
-                }
-                other => other,
+            let event = self.relabel(event);
+            let kind = event.type_name();
+            let body = event.to_body(time);
+            // A finished interval keeps the id it grew under.
+            let id = match self
+                .open
+                .iter()
+                .position(|(_, open)| open.kind == kind && open.time == time)
+            {
+                Some(i) => self.open.remove(i).0,
+                None => new_event_id(self.now()),
             };
-            self.record_core(To::Detail, event, time, None)?;
-            if let Some((browser_app, seconds)) = silent_browser {
-                self.attribute_silent_browser_usage(&browser_app, time, seconds)?;
+            if let CoreEvent::Foreground(f) = &event {
+                self.attribute_silent(time, f, i64::try_from(f.duration_ms).unwrap_or(0), true)?;
             }
+            self.record_as(To::Detail, id, body, None)?;
         }
+        self.sync_open()
+    }
+
+    /// Shows the engine the intervals the tracker is still growing, as
+    /// unsent events, and saves them so a restart can record them.
+    fn sync_open(&mut self) -> Result<()> {
+        let mut open = Vec::new();
+        for (time, event) in self.tracker.open() {
+            let event = self.relabel(event);
+            let kind = event.type_name();
+            let id = self
+                .open
+                .iter()
+                .find(|(_, body)| body.kind == kind && body.time == time)
+                .map_or_else(|| new_event_id(self.now()), |(id, _)| id.clone());
+            if let CoreEvent::Foreground(f) = &event {
+                self.attribute_silent(time, f, i64::try_from(f.duration_ms).unwrap_or(0), false)?;
+            }
+            open.push((id, event.to_body(time)));
+        }
+        if open == self.open {
+            return Ok(());
+        }
+        self.open = open;
+        for event in self.open_events() {
+            self.engine.revise(&event);
+        }
+        self.store.kv_set_json(OPEN_INTERVALS_KEY, &self.open)?;
+        Ok(())
+    }
+
+    /// The tracker's event with the account's mappings applied to its labels.
+    pub fn relabel(&self, event: CoreEvent) -> CoreEvent {
+        match event {
+            CoreEvent::Foreground(mut f) => {
+                let labels = self.labeler.labels(f.app.as_deref(), f.domain.as_deref());
+                f.service = labels.service;
+                f.category = labels.category;
+                CoreEvent::Foreground(f)
+            }
+            CoreEvent::Session(mut session) => {
+                let labels = self.labeler.labels(session.app.as_deref(), None);
+                session.service = labels.service;
+                session.category = labels.category;
+                CoreEvent::Session(session)
+            }
+            CoreEvent::Notification(mut notification) => {
+                notification.service = self.labeler.labels(Some(&notification.app), None).service;
+                CoreEvent::Notification(notification)
+            }
+            other => other,
+        }
+    }
+
+    /// Attributes the part of a foreground interval in a browser with no
+    /// site not yet attributed: in steps of a minute or more while it
+    /// grows, and all of the rest once it is `finished`.
+    fn attribute_silent(
+        &mut self,
+        start: TimeMs,
+        f: &mast_model::Foreground,
+        len_ms: i64,
+        finished: bool,
+    ) -> Result<()> {
+        let Some(app) = f
+            .app
+            .as_ref()
+            .filter(|app| f.domain.is_none() && browser::is_browser(Self::catalog(), app))
+        else {
+            return Ok(());
+        };
+        let done = match self.silent_attributed {
+            Some((at, done)) if at == start => done,
+            _ => 0,
+        };
+        let step = (len_ms - done) / TimeMs::SECOND * TimeMs::SECOND;
+        if step <= 0 || (!finished && step < SILENT_STEP_MS) {
+            return Ok(());
+        }
+        let app = app.clone();
+        let seconds = u32::try_from(step / TimeMs::SECOND).unwrap_or(u32::MAX);
+        self.attribute_silent_browser_usage(&app, start.plus(done), seconds)?;
+        self.silent_attributed = (!finished).then_some((start, done + step));
         Ok(())
     }
 
@@ -1028,11 +1161,25 @@ impl State {
         for c in contributions {
             let key = (c.rule.clone(), c.aggregate);
             let value = (c.window_start, c.value);
-            if self.published.contributions.get(&key) == Some(&value) {
+            let published = self.published.contributions.get(&key);
+            if published == Some(&value) {
+                continue;
+            }
+            // Use grows a little every tick while an interval is open; a
+            // new window goes out at once, a new value at most once a
+            // merge window, as often as usage used to be recorded.
+            let same_window = published.is_some_and(|(start, _)| *start == c.window_start);
+            let recent = self
+                .published
+                .contributions_at
+                .get(&key)
+                .is_some_and(|at| now.since(*at) < PULSE_MS);
+            if same_window && recent {
                 continue;
             }
             let slot = format!("contribution/{}/{}", c.rule, c.aggregate);
             self.record_core(To::State, CoreEvent::Contribution(c), now, Some(slot))?;
+            self.published.contributions_at.insert(key.clone(), now);
             self.published.contributions.insert(key, value);
         }
         Ok(())
@@ -1048,26 +1195,20 @@ impl State {
         };
         let start = mast_engine::day_start(&calendar, &self.zone, now)?;
         let day = local_date(&self.zone, start);
-        let usage = self.store.query_events(
-            &EventQuery::new()
-                .kind("core/usage")
-                .sender(self.me().clone())
-                .stream(self.account.detail_stream())
-                .from(start),
-        )?;
-        let mut sums: BTreeMap<(bool, String), u32> = BTreeMap::new();
-        for event in usage {
-            let Ok(Some(CoreEvent::Usage(u))) = CoreEvent::from_body(&event.body) else {
+        let mut sums: BTreeMap<(bool, String), i64> = BTreeMap::new();
+        for used in usage::used_in(self, start, now.max(start))? {
+            if &used.device != self.me() {
                 continue;
-            };
-            if let Some(category) = u.category {
-                *sums.entry((true, category)).or_default() += u.seconds;
             }
-            if let Some(service) = u.service {
-                *sums.entry((false, service)).or_default() += u.seconds;
+            if let Some(category) = used.usage.category.clone() {
+                *sums.entry((true, category)).or_default() += used.ms();
+            }
+            if let Some(service) = used.usage.service.clone() {
+                *sums.entry((false, service)).or_default() += used.ms();
             }
         }
-        for ((is_category, label), seconds) in sums {
+        for ((is_category, label), ms) in sums {
+            let seconds = u32::try_from(ms / TimeMs::SECOND).unwrap_or(u32::MAX);
             let slot = format!(
                 "total/{day}/{}/{label}",
                 if is_category { "category" } else { "service" }
@@ -1224,11 +1365,24 @@ impl State {
             }));
         }
 
-        let Some((win_start, win_end)) = self.aggregate_window(&rule.time, limit.window, now)?
-        else {
-            return Ok(None);
+        let value = if let Source::Events { .. } = limit.source {
+            let Some((win_start, win_end)) =
+                self.aggregate_window(&rule.time, limit.window, now)?
+            else {
+                return Ok(None);
+            };
+            self.events_value(limit, win_start, win_end)?
+        } else {
+            // What the engine counts, as `GET /rules/{id}/explain` shows it.
+            let Some(explained) = self
+                .engine
+                .explain(&self.facts, &self.engine_now(), &rule.id)
+                .and_then(|e| e.aggregates.into_iter().find(|a| a.index == 0))
+            else {
+                return Ok(None);
+            };
+            explained.own
         };
-        let value = self.own_aggregate_value(rule, limit, win_start, win_end)?;
         Ok(Some(RuleProgress {
             value,
             limit: limit.value,
@@ -1291,83 +1445,9 @@ impl State {
         })
     }
 
-    fn own_aggregate_value(
-        &self,
-        rule: &Rule,
-        limit: &Aggregate,
-        win_start: TimeMs,
-        win_end: TimeMs,
-    ) -> Result<f64> {
-        let me = self.me();
-        let detail = self.account.detail_stream();
+    /// What an aggregate over events counts in `[win_start, win_end)`.
+    fn events_value(&self, limit: &Aggregate, win_start: TimeMs, win_end: TimeMs) -> Result<f64> {
         match &limit.source {
-            Source::TargetSeconds | Source::TargetItems => {
-                let events = self.store.query_events(
-                    &EventQuery::new()
-                        .kind("core/usage")
-                        .sender(me.clone())
-                        .stream(detail)
-                        .from(win_start.minus(TimeMs::HOUR))
-                        .to(win_end)
-                        .oldest_first(),
-                )?;
-                let mut total = 0.0;
-                for event in events {
-                    let Ok(Some(CoreEvent::Usage(usage))) = CoreEvent::from_body(&event.body)
-                    else {
-                        continue;
-                    };
-                    if !self.target_matches_usage(&rule.target, &usage, me) {
-                        continue;
-                    }
-                    match limit.source {
-                        Source::TargetSeconds => {
-                            let start = event.body.time;
-                            let end = start.plus(i64::from(usage.seconds) * TimeMs::SECOND);
-                            let overlap = end.min(win_end).since(start.max(win_start)).max(0);
-                            total += overlap as f64 / 1000.0;
-                        }
-                        Source::TargetItems => {
-                            if event.body.time >= win_start && event.body.time < win_end {
-                                total += f64::from(usage.items.unwrap_or(0));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Ok(total)
-            }
-            Source::TargetOpens => {
-                let events = self.store.query_events(
-                    &EventQuery::new()
-                        .kind("core/session")
-                        .sender(me.clone())
-                        .stream(detail)
-                        .from(win_start)
-                        .to(win_end)
-                        .oldest_first(),
-                )?;
-                let mut opens = 0u64;
-                for event in events {
-                    let Ok(Some(CoreEvent::Session(session))) = CoreEvent::from_body(&event.body)
-                    else {
-                        continue;
-                    };
-                    if session.kind != SessionKind::Open {
-                        continue;
-                    }
-                    let synthetic = Usage {
-                        app: session.app,
-                        service: session.service,
-                        category: session.category,
-                        ..Usage::default()
-                    };
-                    if self.target_matches_usage(&rule.target, &synthetic, me) {
-                        opens += 1;
-                    }
-                }
-                Ok(opens as f64)
-            }
             Source::Events {
                 kind,
                 from,
@@ -1416,35 +1496,7 @@ impl State {
                 }
                 Ok(total)
             }
-        }
-    }
-
-    fn target_matches_usage(&self, target: &Target, usage: &Usage, device: &ClientId) -> bool {
-        let labels = self
-            .labeler
-            .labels(usage.app.as_deref(), usage.domain.as_deref());
-        let service = labels.service.as_deref().or(usage.service.as_deref());
-        let category = labels.category.as_deref().or(usage.category.as_deref());
-        let matched = |m: &Matcher| match m {
-            Matcher::App(a) => usage.app.as_deref() == Some(a.as_str()),
-            Matcher::Domain(d) => usage.domain.as_deref().is_some_and(|u| {
-                u == d || u.strip_suffix(d.as_str()).is_some_and(|r| r.ends_with('.'))
-            }),
-            Matcher::Service(s) => service == Some(s.as_str()),
-            Matcher::Category(c) => category == Some(c.as_str()),
-            Matcher::Section {
-                service: want_service,
-                section,
-            } => {
-                service == Some(want_service.as_str())
-                    && usage.section.as_deref() == Some(section.as_str())
-            }
-            Matcher::Device(d) => d == device,
-            Matcher::Local { .. } => false,
-        };
-        match target {
-            Target::Any(matchers) => matchers.iter().any(matched),
-            Target::AllExcept(matchers) => !matchers.iter().any(matched),
+            _ => Ok(0.0),
         }
     }
 

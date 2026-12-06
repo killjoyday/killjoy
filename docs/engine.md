@@ -45,7 +45,7 @@ A call costs what the rules and the events inside their windows cost, not the wh
 - **Rules** count only from the `rules` stream, if `Rule::validate` passes, `owner` is the sender's person, and the sender's grant allows it: `add_block` for a block, with `retire.delay_ms <= max_retire_ms` and no `not_before` or `approver` when the cap is set; `add_allow` for an allow.
 - **Duplicate rule ids.** If two events carry the same rule id, the first by `received` (then event id) wins and the other is ignored.
 - **Retirements, cancellations and mappings** count only from the `rules` stream. Nothing in an `ext` stream can change a rule.
-- **Usage, sessions, context and receipts** count only from a `detail` stream whose owner is the sending device.
+- **Usage, foreground and presence intervals, sessions, context and receipts** count only from a `detail` stream whose owner is the sending device. Foreground and presence intervals are read only from this device: other devices count through contributions.
 - **Heartbeats and contributions** count only from the `state` stream and from devices.
 - **Approvals** are `core/attestation` events of kind `approval`, counted only from devices and only in the `state` stream, and attributed to the sender's person. An app or agent can't give an approval, even one belonging to the approver (`docs/security.md`, finding 7).
 
@@ -66,9 +66,37 @@ A call costs what the rules and the events inside their windows cost, not the wh
 - **Resolution.** For each member that identifies the activity (its app, its domain, or a service it is in), the latest counting mapping for the label decides, ordered by `received`. The activity is under the label if any of those latest mappings is an add, or if the activity's own label names it and none of those latest mappings is a removal. Services are resolved first (from the app and domain), then categories (from the app, the domain and the resolved services). There is one level of indirection: a service's category comes from a mapping or from the activity's own label, not from labels other devices reported.
 - **Aggregates** resolve mappings as a block's target does, against the rule's own retirement terms.
 
+## Usage from observation
+
+Devices record what they observe, not usage: `core/foreground` intervals (what was in front) and `core/presence` intervals (whether the person was active or idle), each one interval of merged heartbeats (`docs/node.md`, "Observation"). Usage is derived from them by one pure function, `mast_model::observe::usage_pieces`, which this engine, its reference, the node's summaries and the dashboard's numbers all use.
+
+**The rule.** A foreground interval is split at the edges of the presence intervals that overlap it, and each stretch is judged on its own:
+
+| What covers the stretch | Counts? | Basis |
+| --- | --- | --- |
+| an `active` presence, whatever else does | yes | `active` |
+| otherwise a `locked` presence | no | |
+| otherwise an `idle` presence, and the foreground was `audible` | yes | `audible` |
+| otherwise an `idle` presence | no | |
+| no presence at all | yes | `unobserved` |
+
+Items scrolled past all count, on a piece at the interval's start (a zero-length one if that moment didn't count): scrolling is itself use.
+
+**Why these choices.**
+
+- **Fail closed means active wins and gaps count.** Time with no presence report, or with contradictory reports (active and idle at once), counts. A device that stops reporting presence, or reports it badly, can only make limits bite sooner. Only an explicit idle or locked report removes time.
+- **Audible while idle counts.** Watching a video or listening to something without touching the device is use; the owner's intent is that passive video counts. A silent tab left open while the person is away doesn't.
+- **Derived in the engine, not stored.** The intervals are the record. Storing derived usage beside them would be a second copy that could disagree, and would cost relay events. Instead the index keeps, per foreground interval, the pieces it stands for, under the same `usage` map the aggregates already read, keyed by (piece start, foreground event id). Adding or removing a foreground or presence interval re-derives only the foreground intervals it overlaps, and the running sums see each change as an ordinary added or removed usage entry. So `decide` and `evaluate` still cost microseconds, and `next_change` works as before: a growing piece is an interval with an end, like a `core/usage` event.
+- **Labels are the foreground interval's.** A piece carries its interval's activity (app, domain, service, category, section); presence only decides time.
+- **`core/usage` still counts.** Events recorded before devices recorded intervals, and the node's synthetic silent-browser usage, are read as before.
+
+**Open intervals.** The node shows the engine the interval it is still growing as an unsent event, and `Engine::revise` replaces it with each longer copy under the same id (an unsent event whose body differs; a received copy is applied as usual). When the interval finishes, the recorded event has the same id, so it replaces the last revision. Rules see use up to the node's last tick (15 seconds), not up to when the interval ends.
+
+**Explaining a count.** `Engine::explain(facts, now, rule)` gives, for each aggregate over a rule's target, its window, the pieces it counts with the events they come from, this device's value summed exactly as evaluation sums it, and the other devices' contributions. `tests/properties.rs` checks that this value equals the engine's own contribution for every generated history. The node serves it as `GET /rules/{id}/explain`.
+
 ## Aggregates
 
-- `target_seconds` adds the part of each matching `core/usage` interval that falls inside the window. An interval is placed by its body `time` (the sending device's clock) and runs for `seconds`.
+- `target_seconds` adds the part of each matching usage piece that falls inside the window: a piece of a `core/foreground` interval (see above) or a `core/usage` event. A piece is placed by the sending device's clock (body `time`, plus the interval's length).
 - `target_opens` counts matching `core/session` events of kind `open`; `target_items` sums `items` of matching usage. Both are placed by body `time`.
 - **`scope: shared`** with a `day`, `week` or `hour` window: this device's own value plus, for each other device of the rule's subject, its latest `core/contribution` for the rule and aggregate index, counted only if its `window_start` equals the current window's start. Non-finite contributions are ignored and negative ones count as zero.
 - **`scope: local`**, `session` and `rolling_ms` windows use only this device's events and publish no contribution.
@@ -95,6 +123,8 @@ A call costs what the rules and the events inside their windows cost, not the wh
 ## Context
 
 A `context` condition holds while the latest `core/context` for the key from this device (by body `time`) has the given value.
+
+The key `audible` comes from foreground intervals instead: it is `"true"` or `"false"`, from the latest of this device's `core/foreground` intervals by body `time`, open or finished. Locking finishes the foreground interval, so while the device is locked `audible` keeps the value it had before. Presence is not context: it changes what counts as use, not which rules apply.
 
 ## Failing closed
 
@@ -123,6 +153,7 @@ What is kept:
 - **Forever:** every rule, retirement, cancellation, mapping and approval event, readable or not. They are few, and old ones still decide who holds a rule id, when an allow matured and whether a retirement stands.
 - **Until sent:** every event without a `received` time.
 - **The latest of each:** the latest heartbeat per sender; the latest contribution per sender, rule and aggregate; the latest context value per sender and key; per device, the latest unlock that is not ahead of the clock, and any dated after it; per rule, the latest exit receipt already received, and any after it. "Latest" is judged per sender and stream.
+- **This device's foreground intervals** that end after the cut for usage (below), and the latest one; **its presence intervals** that end after the earliest kept foreground interval starts, and the latest one. A presence interval matters only through the foreground intervals it overlaps.
 - **This device's usage and opens** back to the longest window any rule reads them over, and never less than `keep_ms`: two hours for an hour window, 50 hours for a day, eight days and two hours for a week (the slack covers daylight-saving changes and zones that skipped a day), the length of a rolling window, and back to the current session's unlock for a session window (everything, if no unlock is known).
 - **Events of a type some rule's `events` source names,** back to that source's window in the same way.
 - **Everything received within `keep_ms`,** apart from heartbeats, contributions and the other types of which only the latest matters.
@@ -139,24 +170,27 @@ A rule stops pinning history once its retirement took effect at least `keep_ms` 
 
 `rcargo bench -p mast-engine` (`benches/device.rs`) times each call on a phone with 90 days of history from three devices under 25 rules, for the reference and for the engine before and after a prune, and reports memory. It checks that all three agree before timing anything.
 
-On the shared build machine in December 2026, with 96,945 events (medians):
+On the shared build machine on 6 December 2026, with 96,945 events (medians; the machine was busier than for earlier runs, so compare columns, not runs):
 
 | Call | Reference | Engine | Engine, pruned |
 | --- | --- | --- | --- |
-| `evaluate`, nothing new | 43 ms | 3.6 µs | 3.8 µs |
-| `evaluate` after a new usage event | 52 ms | 65 µs | 61 µs |
-| `decide` | 39 ms | 2.6 µs | 2.6 µs |
-| `decide` straight after a new usage event | 46 ms | 63 µs | 60 µs |
-| `rules` | 41 ms | 14 µs | 14 µs |
-| `apply`, a new usage event | 9.7 µs | 2.0 µs | 1.7 µs |
-| `snapshot` | 513 ms | 220 ms | 32 ms |
-| `restore` | 574 ms | 238 ms | 31 ms |
-| first `evaluate` after a restore | 49 ms | 46 ms | 6 ms |
-| memory, events and index | 240 MB | 173 MB | 30 MB |
+| `evaluate`, nothing new | 59 ms | 7.5 µs | 4.3 µs |
+| `evaluate` after a new usage event | 64 ms | 130 µs | 71 µs |
+| `decide` | 52 ms | 6.2 µs | 3.6 µs |
+| `decide` straight after a new usage event | 76 ms | 126 µs | 69 µs |
+| `rules` | 51 ms | 22 µs | 14 µs |
+| `apply`, a new usage event | 11.5 µs | 4.1 µs | 2.0 µs |
+| `revise`, the open foreground interval one tick longer | 15 µs | 5.7 µs | 3.0 µs |
+| `evaluate` after that revise | 138 ms | 119 µs | 67 µs |
+| `decide` after that evaluate | 118 ms | 8.4 µs | 4.8 µs |
+| `snapshot` | 714 ms | 453 ms | 40 ms |
+| `restore` | 1.23 s | 435 ms | 48 ms |
+| first `evaluate` after a restore | 139 ms | 87 ms | 8.6 ms |
+| memory, events and index | 239 MB | 164 MB | 28 MB |
 
-The first prune took 157 ms and kept 15,276 events (a 4.5 MB snapshot instead of 28 MB); the next day's took 4 ms. Almost all the memory is the events themselves, about 2 KB each, most of it their JSON bodies.
+Growing the open foreground interval every tick costs what a new usage event did once a minute. The first prune took 175 ms and kept 15,276 events (a 4.5 MB snapshot instead of 28 MB); the next day's took 3 ms. Almost all the memory is the events themselves, about 2 KB each, most of it their JSON bodies.
 
 ## Open
 
-- **Opens on a domain or section target never count.** A `core/session` carries an app, a service and a category but no domain or section, so `target_opens` over a target that names a domain or a section finds nothing. The engine can't repair this from what it is given: guessing opens from usage would count a long visit, which the tracker reports a minute at a time, as many opens or as none, depending on a threshold nobody chose. The fix is in the model: give `Session` optional `domain` and `section` fields, as `Usage` has. The node's tracker already knows both when it records an open, and the engine then needs one change, carrying the two fields into the open's activity in `store.rs`. That touches `docs/protocol.md`, `mast-model` and the tracker, so it is left as a proposal here.
+- **Opens on a domain or section target never count.** A `core/session` carries an app, a service and a category but no domain or section, so `target_opens` over a target that names a domain or a section finds nothing. The engine can't repair this from what it is given: guessing opens from usage would count a long visit, which the tracker may split into several intervals, as many opens or as none, depending on a threshold nobody chose. The fix is in the model: give `Session` optional `domain` and `section` fields, as `Usage` has. The node's tracker already knows both when it records an open, and the engine then needs one change, carrying the two fields into the open's activity in `store.rs`. That touches `docs/protocol.md`, `mast-model` and the tracker, so it is left as a proposal here.
 - **Usage in a local selection is never counted.** `Matcher::Local` matches an `Activity` that carries the selection's token on its device, so blocks, allows and exceptions on a local selection work. Usage and session events carry no token, so an aggregate over a target made only of local selections stays at zero. On iOS the system counts such usage itself and reports thresholds, not usage, so this needs a design of its own rather than a field.
