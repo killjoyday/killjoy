@@ -3,9 +3,15 @@
 //! - Uses `zwlr_foreign_toplevel_manager_v1` for active-window tracking and closing windows.
 //! - Detects `ext_foreign_toplevel_list_v1` (read-only window list without focus state or close).
 //! - Uses `zwlr_output_power_manager_v1` for compositor DPMS (screen off/on).
+//! - Automatically recovers if the compositor starts late or restarts.
+
+use std::collections::HashMap;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use mast_platform::{now_ms, Foreground, Observation, ObservationKind, PlatformError};
-use std::collections::HashMap;
 use tokio::sync::{mpsc, watch};
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::{wl_output, wl_registry};
@@ -23,12 +29,57 @@ use wayland_protocols_wlr::output_power_management::v1::client::zwlr_output_powe
     self, ZwlrOutputPowerV1,
 };
 
-use crate::detect::WaylandProtocols;
-use crate::enforcer::matches_window;
+use crate::detect::{self, WaylandProtocols};
 use crate::fd_wait::StopPipe;
+use crate::identity::{AppIdentityResolver, ResolvedApp, WindowHint};
+
+const RECONNECT_MIN: Duration = Duration::from_millis(250);
+const RECONNECT_MAX: Duration = Duration::from_secs(5);
 
 /// `zwlr_foreign_toplevel_handle_v1::State::Activated` wire value.
 const WLR_STATE_ACTIVATED: u32 = 2;
+
+/// Connects to the running Wayland compositor, falling back to `systemd --user`
+/// `WAYLAND_DISPLAY` or live `$XDG_RUNTIME_DIR/wayland-*` sockets if the initial
+/// environment variable points at a dead socket after a compositor restart.
+pub(crate) fn connect_wayland() -> Result<Connection, PlatformError> {
+    if let Ok(conn) = Connection::connect_to_env() {
+        return Ok(conn);
+    }
+
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+
+    if let Some(sd) = detect::read_systemd_user_environment() {
+        let rt = sd.xdg_runtime_dir.or_else(|| runtime_dir.clone());
+        if let (Some(rt), Some(disp)) = (rt, sd.wayland_display) {
+            let path = if disp.starts_with('/') {
+                PathBuf::from(&disp)
+            } else {
+                rt.join(&disp)
+            };
+            if let Ok(stream) = UnixStream::connect(&path) {
+                if let Ok(conn) = Connection::from_socket(stream) {
+                    return Ok(conn);
+                }
+            }
+        }
+    }
+
+    if let Some(rt) = runtime_dir {
+        if let Some(disp) = detect::discover_wayland_socket(&rt) {
+            if let Ok(stream) = UnixStream::connect(rt.join(&disp)) {
+                if let Ok(conn) = Connection::from_socket(stream) {
+                    return Ok(conn);
+                }
+            }
+        }
+    }
+
+    Connection::connect_to_env()
+        .map_err(|e| PlatformError::Unavailable(format!("Wayland connection failed: {e}")))
+}
 
 /// Parses a wlroots toplevel `state` byte array (`wl_array` of native-endian `u32`).
 pub fn is_state_activated(bytes: &[u8]) -> bool {
@@ -39,7 +90,7 @@ pub fn is_state_activated(bytes: &[u8]) -> bool {
 
 /// Probes the running Wayland compositor's registry for relevant protocol globals.
 pub fn probe_protocols() -> Option<WaylandProtocols> {
-    let conn = Connection::connect_to_env().ok()?;
+    let conn = connect_wayland().ok()?;
     let display = conn.display();
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
@@ -94,12 +145,24 @@ impl ToplevelEntry {
         self.activated = self.pending_activated;
     }
 
+    fn resolve_identity(&self) -> ResolvedApp {
+        let hint = WindowHint {
+            class: self.app.clone(),
+            instance: None,
+            desktop_id: None,
+            title: (!self.title.is_empty()).then(|| self.title.clone()),
+            pid: None,
+        };
+        AppIdentityResolver::global().resolve_live(&hint)
+    }
+
     fn to_foreground(&self) -> Option<Foreground> {
         if self.app.is_empty() && self.title.is_empty() {
             return None;
         }
+        let resolved = self.resolve_identity();
         Some(Foreground {
-            app: self.app.clone(),
+            app: resolved.id,
             title: (!self.title.is_empty()).then(|| self.title.clone()),
             domain: None,
         })
@@ -114,11 +177,11 @@ struct WlrObserverState {
 }
 
 impl WlrObserverState {
-    fn new() -> Self {
+    fn new(last_fg: Option<Foreground>) -> Self {
         Self {
             manager: None,
             toplevels: HashMap::new(),
-            last_fg: None,
+            last_fg,
             pending_observations: Vec::new(),
         }
     }
@@ -226,17 +289,17 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for WlrObserverState {
     }
 }
 
-/// Spawns a Wayland `zwlr_foreign_toplevel_manager_v1` foreground observer task.
-pub async fn spawn_observer(
-    tx: mpsc::Sender<Observation>,
-    stop: watch::Receiver<bool>,
-) -> Result<(), PlatformError> {
-    let conn = Connection::connect_to_env()
-        .map_err(|e| PlatformError::Unavailable(format!("Wayland connection failed: {e}")))?;
+/// Runs one connected wlroots observer session until stopped (`Ok(true)`) or disconnected (`Ok(false)`).
+fn run_wlroots_session(
+    tx: &mpsc::Sender<Observation>,
+    stop_pipe: &StopPipe,
+    last_fg: &mut Option<Foreground>,
+) -> Result<bool, PlatformError> {
+    let conn = connect_wayland()?;
     let display = conn.display();
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
-    let mut state = WlrObserverState::new();
+    let mut state = WlrObserverState::new(last_fg.clone());
 
     let _registry = display.get_registry(&qh, ());
     queue
@@ -255,24 +318,26 @@ pub async fn spawn_observer(
         .map_err(|e| PlatformError::Backend(format!("Wayland toplevel roundtrip failed: {e}")))?;
 
     for obs in state.pending_observations.drain(..) {
-        if tx.send(obs).await.is_err() {
-            return Ok(());
+        if tx.blocking_send(obs).is_err() {
+            *last_fg = state.last_fg;
+            return Ok(true);
         }
     }
 
-    let stop_pipe = StopPipe::from_watch(stop)?;
-
-    tokio::task::spawn_blocking(move || loop {
+    loop {
         if queue.dispatch_pending(&mut state).is_err() {
-            break;
+            *last_fg = state.last_fg;
+            return Ok(false);
         }
         for obs in state.pending_observations.drain(..) {
             if tx.blocking_send(obs).is_err() {
-                return;
+                *last_fg = state.last_fg;
+                return Ok(true);
             }
         }
         if queue.flush().is_err() {
-            break;
+            *last_fg = state.last_fg;
+            return Ok(false);
         }
 
         let Some(guard) = queue.prepare_read() else {
@@ -283,19 +348,91 @@ pub async fn spawn_observer(
             Ok(ready) => ready,
             Err(_) => {
                 drop(guard);
-                break;
+                *last_fg = state.last_fg;
+                return Ok(false);
             }
         };
         if !ready {
             drop(guard);
-            break;
+            *last_fg = state.last_fg;
+            return Ok(true);
         }
 
         match guard.read() {
             Ok(_) => {}
             Err(wayland_client::backend::WaylandError::Io(ref io_err))
                 if io_err.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(_) => break,
+            Err(_) => {
+                *last_fg = state.last_fg;
+                return Ok(false);
+            }
+        }
+    }
+}
+
+/// Spawns a Wayland `zwlr_foreign_toplevel_manager_v1` foreground observer task
+/// with automatic reconnect if the compositor starts late or restarts.
+pub async fn spawn_observer(
+    tx: mpsc::Sender<Observation>,
+    mut stop: watch::Receiver<bool>,
+) -> Result<(), PlatformError> {
+    let stop_pipe = Arc::new(StopPipe::from_watch(stop.clone())?);
+
+    tokio::spawn(async move {
+        let mut backoff = RECONNECT_MIN;
+        let mut last_fg: Option<Foreground> = None;
+
+        loop {
+            if *stop.borrow() || tx.is_closed() {
+                break;
+            }
+
+            let tx_c = tx.clone();
+            let pipe_c = stop_pipe.clone();
+            let prev_fg = last_fg.clone();
+
+            let res = tokio::task::spawn_blocking(move || {
+                let mut fg = prev_fg;
+                let outcome = run_wlroots_session(&tx_c, &pipe_c, &mut fg);
+                (outcome, fg)
+            })
+            .await;
+
+            match res {
+                Ok((Ok(true), _)) => break,
+                Ok((Ok(false), fg)) => {
+                    last_fg = fg;
+                    backoff = RECONNECT_MIN;
+                    tracing::warn!("wlroots Wayland connection lost; waiting to reconnect");
+                    if last_fg.take().is_some()
+                        && tx
+                            .send(Observation::new(
+                                now_ms(),
+                                ObservationKind::Foreground(None),
+                            ))
+                            .await
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok((Err(err), fg)) => {
+                    last_fg = fg;
+                    tracing::debug!(error = %err, "wlroots compositor not ready; retrying");
+                }
+                Err(_) => break,
+            }
+
+            tokio::select! {
+                biased;
+                _ = stop.changed() => {
+                    if *stop.borrow() {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep(backoff) => {}
+            }
+            backoff = (backoff * 2).min(RECONNECT_MAX);
         }
     });
 
@@ -403,16 +540,17 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for WlrCloseState {
 /// Closes all wlroots toplevels matching `app` (and optional exact `title`).
 /// Returns the number of matching windows requested to close.
 pub fn close_matching_windows(app: &str, title: Option<&str>) -> Result<usize, PlatformError> {
-    close_where(|w_app, w_title| matches_window(w_app, w_title, app, title))
+    close_where(|resolved, w_title| {
+        resolved.matches_target(app) && title.is_none_or(|expected| w_title == expected)
+    })
 }
 
-/// Closes all wlroots toplevels for which `predicate(app, title)` returns `true`.
+/// Closes all wlroots toplevels for which `predicate(&resolved, title)` returns `true`.
 pub fn close_where<F>(mut predicate: F) -> Result<usize, PlatformError>
 where
-    F: FnMut(&str, &str) -> bool,
+    F: FnMut(&ResolvedApp, &str) -> bool,
 {
-    let conn = Connection::connect_to_env()
-        .map_err(|e| PlatformError::Unavailable(format!("Wayland connection failed: {e}")))?;
+    let conn = connect_wayland()?;
     let display = conn.display();
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
@@ -437,7 +575,8 @@ where
 
     let mut closed = 0usize;
     for (handle, entry) in state.handles.values() {
-        if predicate(&entry.app, &entry.title) {
+        let resolved = entry.resolve_identity();
+        if predicate(&resolved, &entry.title) {
             handle.close();
             closed += 1;
         }
@@ -522,8 +661,7 @@ impl Dispatch<ZwlrOutputPowerV1, ()> for PowerState {
 
 /// Turns all outputs off (`off = true`) or on (`off = false`) using `zwlr_output_power_manager_v1`.
 pub fn set_dpms(off: bool) -> Result<usize, PlatformError> {
-    let conn = Connection::connect_to_env()
-        .map_err(|e| PlatformError::Unavailable(format!("Wayland connection failed: {e}")))?;
+    let conn = connect_wayland()?;
     let display = conn.display();
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
