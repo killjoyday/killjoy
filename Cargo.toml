@@ -39,6 +39,17 @@ chacha20poly1305 = { version = "0.11", default-features = false, features = ["al
 data-encoding = "2"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 zeroize = { version = "1", features = ["derive"] }
+mast-api = { path = "crates/mast-api" }
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+serde_urlencoded = "0.7"
+clap = { version = "4", features = ["derive", "env"] }
+rmcp = { version = "3.12", default-features = false, features = ["macros", "server", "transport-io"] }
+schemars = "1"
+assert_cmd = "2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
