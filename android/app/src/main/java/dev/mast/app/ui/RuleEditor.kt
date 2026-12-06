@@ -37,6 +37,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -831,15 +834,26 @@ private fun KindRow(
                 },
                 style = MastType.label,
                 color = if (chosen && !included) colors.tide else colors.fog,
+                // The checkbox already says chosen; "Included" says why it can't be changed.
+                modifier = if (included) Modifier else Modifier.clearAndSetSemantics {},
             )
         }
         if (more != null) {
             val spoken = if (more == 1) "Show the kind under $name" else "Show the $more kinds under $name"
-            TextAction(
+            Text(
                 if (more == 1) "1 under it" else "$more under it",
-                Modifier.padding(start = 12.dp).semantics { contentDescription = spoken },
+                style = MastType.label,
                 color = colors.tide,
-                onClick = onMore,
+                modifier = Modifier
+                    .padding(start = 12.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onMore)
+                    .clearAndSetSemantics {
+                        contentDescription = spoken
+                        role = Role.Button
+                        onClick { onMore(); true }
+                    }
+                    .padding(vertical = 12.dp),
             )
         }
     }
