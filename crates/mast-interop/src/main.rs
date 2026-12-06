@@ -3,8 +3,11 @@
 //!
 //! Usage:
 //!   mast-interop <relay-url> [signup-token]
+//!   mast-interop handoff <command> …   (see handoff.rs)
 //!
 //! Prints each step as it runs and exits non-zero on the first failure.
+
+mod handoff;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -150,6 +153,9 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("handoff") {
+        return handoff::run(&args[1..]).await;
+    }
     if args.is_empty() || args.len() > 2 || args[0] == "-h" || args[0] == "--help" {
         bail!("usage: mast-interop <relay-url> [signup-token]");
     }

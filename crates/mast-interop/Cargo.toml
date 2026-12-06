@@ -13,8 +13,10 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 mast-crypto.workspace = true
+mast-engine.workspace = true
 mast-model.workspace = true
 mast-sync.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 

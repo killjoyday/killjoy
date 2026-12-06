@@ -1022,7 +1022,13 @@ export class MastClient {
 
   #rule(joined: Joined, rule: NewRule): Rule {
     const { person } = joined.grant;
-    const parsed = Rule.parse({ ...rule, id: rule.id ?? newRuleId(), owner: rule.owner ?? person, subject: rule.subject ?? person }, "rule");
+    let parsed: Rule;
+    try {
+      parsed = Rule.parse({ ...rule, id: rule.id ?? newRuleId(), owner: rule.owner ?? person, subject: rule.subject ?? person }, "rule");
+    } catch (error) {
+      // The caller's rule is wrong, not something received.
+      throw new MastError("invalid_argument", `invalid rule: ${message(error)}`, { cause: error });
+    }
     validateRule(parsed);
     return parsed;
   }
