@@ -458,6 +458,12 @@ fn node_status_devices_events_and_run_lifecycle_work() {
     assert!(!status.removed);
     assert_eq!(status.device_name, "test-phone");
     assert_eq!(device.pairing_state().unwrap(), PairingStateView::None);
+    // Nothing to cancel, and no relay to invite a person through.
+    assert!(matches!(
+        device.cancel_pairing(),
+        Err(DeviceError::NotFound(_))
+    ));
+    assert!(device.invite_person().is_err());
 
     let devices = device.devices().unwrap();
     assert_eq!(devices.len(), 1);

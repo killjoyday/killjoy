@@ -2359,6 +2359,12 @@ impl Node {
         self.switch_account(account, &keys, &grants, client).await
     }
 
+    /// Whether this device is one of the account's roots, which alone may
+    /// invite a person. A standalone device is the root of its own account.
+    pub fn is_root(&self) -> Result<bool> {
+        Ok(self.state()?.account.is_root())
+    }
+
     /// `GET /pairing`: how the pairing this device started is going.
     pub async fn pairing_state(&self) -> Result<PairingState> {
         lock(&self.inner.pairing)?

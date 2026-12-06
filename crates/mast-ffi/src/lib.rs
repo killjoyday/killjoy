@@ -27,7 +27,8 @@ pub use types::{
     AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
     DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
     DeviceUsage, EventView, EventsFilter, Observation, ObservationKind, PairingAcceptedView,
-    PairingStartedView, PairingStateView, Progress, ReceiptOutcome, Restriction, RuleView,
+    PairingCancelledView, PairingStartedView, PairingStateView, Progress, ReceiptOutcome,
+    Restriction, RuleView,
 };
 
 use mast_model::{PersonId, Rule, RuleId};

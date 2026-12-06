@@ -241,6 +241,16 @@ pub struct PairingStartedView {
     pub expires_at: i64,
 }
 
+/// A waiting pairing or invitation this device stopped.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PairingCancelledView {
+    pub code: String,
+    /// Whether the relay's mailbox was closed. `false` when the relay
+    /// couldn't be reached: a device there could still answer until the code
+    /// expires, though this device never takes the answer up.
+    pub withdrawn: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum PairingStateView {
     None,

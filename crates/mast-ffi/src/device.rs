@@ -14,9 +14,9 @@ use mast_model::{
     RuleKind, RuleTime, StreamClass, TimeMs,
 };
 use mast_node::api::{
-    AcceptPairing, CreateAccount, DecideQuery, DeclineProposal, DeviceInfo, EventsQuery,
-    InspectPairing, NewEvent, NewRule, Order, PairingState, RuleState, StartPairing,
-    UsageDetailQuery, WatchMessage,
+    AcceptPairing, AdmitPerson, CreateAccount, DecideQuery, DeclineProposal, DeviceInfo,
+    EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule, Order, PairingState, RuleState,
+    StartPairing, UsageDetailQuery, WatchMessage,
 };
 use mast_node::clock::{Clock, SystemClock};
 use mast_node::{Node, NodeConfig};
@@ -42,7 +42,8 @@ use crate::types::{
     AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
     DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
     DeviceUsage, EventView, EventsFilter, Observation, ObservationKind, PairingAcceptedView,
-    PairingStartedView, PairingStateView, Progress, ReceiptOutcome, Restriction, RuleView,
+    PairingCancelledView, PairingStartedView, PairingStateView, Progress, ReceiptOutcome,
+    Restriction, RuleView,
 };
 
 #[derive(Default)]
@@ -604,6 +605,70 @@ impl Device {
             Err(mast_node::NodeError::NotFound(_)) => Ok(PairingStateView::None),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Stops the pairing or invitation this device is waiting on, so another
+    /// can start (say, against the right relay). Nothing about the device
+    /// changes. `NotFound` if none is waiting; `Conflict` if the other device
+    /// has already answered, since this device is then joining.
+    pub fn cancel_pairing(&self) -> Result<PairingCancelledView, DeviceError> {
+        let node = self.node();
+        let cancelled = self.runtime.block_on(node.cancel_pairing())?;
+        Ok(PairingCancelledView {
+            code: cancelled.code,
+            withdrawn: cancelled.withdrawn,
+        })
+    }
+
+    /// Whether this device may add a person to the account: only a root may.
+    pub fn can_invite_person(&self) -> Result<bool, DeviceError> {
+        Ok(self.node().is_root()?)
+    }
+
+    /// On a root: invites a new person. Returns the code to give them; they
+    /// enter it with [`Device::join_as_person`] on their first device, and
+    /// then this device admits them with [`Device::admit_person`].
+    pub fn invite_person(&self) -> Result<PairingStartedView, DeviceError> {
+        let node = self.node();
+        let started = self.runtime.block_on(node.invite_person())?;
+        Ok(PairingStartedView {
+            code: started.code,
+            expires_at: started.expires_at.0,
+        })
+    }
+
+    /// On a new person's first device: answers the invitation `code` and
+    /// waits, in the background, for the root to admit it; `pairing_state`
+    /// says how it went, as for `start_pairing`.
+    pub fn join_as_person(
+        &self,
+        relay: String,
+        code: String,
+        device_name: String,
+    ) -> Result<PairingStartedView, DeviceError> {
+        let node = self.node();
+        let started = self.runtime.block_on(node.join_as_person(JoinAsPerson {
+            relay,
+            code,
+            device_name,
+        }))?;
+        Ok(PairingStartedView {
+            code: started.code,
+            expires_at: started.expires_at.0,
+        })
+    }
+
+    /// On the root that made the invitation, once the new person's device
+    /// has answered: admits it as that person's first device.
+    pub fn admit_person(&self, code: String) -> Result<PairingAcceptedView, DeviceError> {
+        let node = self.node();
+        let accepted = self
+            .runtime
+            .block_on(node.admit_person(AdmitPerson { code }))?;
+        Ok(PairingAcceptedView {
+            device_id: accepted.device.to_string(),
+            name: accepted.name,
+        })
     }
 
     pub fn accept_pairing(&self, code: String) -> Result<PairingAcceptedView, DeviceError> {
