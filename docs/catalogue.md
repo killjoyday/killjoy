@@ -29,7 +29,7 @@ It is one file, `crates/mast-catalog/data/catalog.json`, compiled into every bin
 
 Categories are paths. A rule on `games` covers `games/launchers`, and a rule can be written at either level. A service sits in exactly one category, the one most people would put it in; a service a person uses differently (YouTube for work, Discord for a team, Steam only to chat) is theirs to remap with a mapping, and the catalogue does not guess at a "work" or "life" split for them.
 
-Version 1 of the catalogue had `video`, `social`, `social/messaging`, `news`, `work`, `music`, `games`, `shopping`, `mail`, `navigation` and `essential`. They all remain, and every service keeps its old category or moves under it (Reddit to `social/forums`, Slack to `work/chat`), so a rule written against the old names still matches everything it did.
+Version 1 of the catalogue had `video`, `social`, `messaging`, `news`, `work`, `music`, `games`, `shopping`, `mail`, `navigation` and `essential`. All but `messaging` remain, and every service keeps its old category or moves under it (Reddit to `social/forums`, Slack to `work/chat`), so a rule written against the old names still matches everything it did. `messaging` became `social/messaging`, and the model reads the old name as the new path wherever a rule or a mapping names it (`MOVED_CATEGORIES` in `mast-model`'s `rule.rs`). Because messaging now sits under social, a rule on `social` written against version 1 also covers messaging apps.
 
 | Path | Name | What belongs in it |
 | --- | --- | --- |

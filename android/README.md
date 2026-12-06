@@ -66,6 +66,50 @@ debug build can't replace a release build or the other way round.
 If Mast is a device admin on the phone, Android refuses to uninstall it until
 that is turned off in Settings (Security > Device admin apps).
 
+## Upgrading from an earlier build
+
+Installing a newer build over an older one keeps the app's data, and the new
+build reads it. This was tested by installing `main` over a build from
+`f8f7746` on an emulator paired to an account with a laptop. Every rule kind
+was set up and partly used first.
+
+What carries over:
+
+- Rules, and what they have counted today: a limit half used stays half used,
+  with no time counted twice.
+- Passes used this week still count against the cap.
+- An ask that is waiting opens when it was due. One that was already open
+  stays open until it was due to close.
+- Earned time.
+- Blocks hold through the install. Android keeps the accessibility service on,
+  and Mast was blocking again within seconds, before the app was opened.
+
+What changes:
+
+- **Categories cover more.** The old catalogue's `messaging` is now
+  `social/messaging`. A rule written on `messaging` still covers the same
+  apps, but a rule on `social` now covers messaging apps too. Other
+  categories gained subcategories and services they didn't know before
+  (`video` now covers streaming services, `work` office apps). Each change
+  makes a rule stricter, never looser.
+- **Wording.** Some rules read a little differently ("Social apps" becomes
+  "Social", "messaging apps" becomes "anything in Messaging (Social)").
+- **Opens.** An open is now any move into an app from something else, so the
+  day's figures and opens limits count more opens than the earlier build
+  did. The trip through a system dialog, such as a permission prompt, isn't
+  counted as another open. An open that a block stops still counts.
+- **"Earn it" rules** made by the earlier build are read as today's form
+  (`earlier_earned_exit` in `mast-model`). They read as "Earn it" in the
+  editor again, and earning counts time on this phone, as before.
+- **Other devices.** A `mastd` older than the phone can't read the usage the
+  new build records, so it undercounts the phone's share of a shared limit
+  until it is updated. Sync between them keeps working. Update the other
+  devices at the same time as the phone.
+
+Before upgrading a real phone, build a release with the same release key as
+the installed app (see above): a debug build can't replace it. Afterwards,
+open Mast once and check that the rule list reads as expected.
+
 ## Layout
 
 All code is in `app/src/main/java/dev/mast/app/`:
