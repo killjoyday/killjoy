@@ -9,27 +9,30 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures_util::stream::{self, StreamExt};
 use mast_model::{
-    AccountId, Attestation, Body, Capabilities, ClientId, ClientKind, CoreEvent, Decoded, EventId,
-    Mapping, Matcher, PersonId, Retire, Rule, RuleId, RuleKind, StreamClass, StreamId, Target,
-    TimeMs, Usage,
+    AccountId, AddBlockCap, Attestation, Body, Capabilities, ClientId, ClientKind, CoreEvent,
+    Decoded, EventId, Mapping, Matcher, PersonId, Retire, Rule, RuleCaps, RuleId, RuleKind,
+    StreamClass, StreamId, Target, TimeMs, Usage,
 };
 use tokio::sync::broadcast;
 
 use crate::{
     AcceptPairing, AccountCreated, AccountStatus, ApiError, Backend, BrowserDecision,
     BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, BrowserRestriction, CreateAccount,
-    DecideQuery, Decision, DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery, GroupBy,
-    Interval, NewEvent, NewRule, Order, PairingAccepted, PairingStarted, PairingState, Recorded,
-    RetireStarted, Retirement, RuleAdded, RuleState, Rules, StartPairing, Status, StoredEvent,
-    Template, UsageDetail, UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery,
-    WatchMessage, WatchStream,
+    DecideQuery, Decision, DeclineProposal, DeviceInfo, DeviceRevoked, Devices, Events,
+    EventsQuery, GrantSummary, GroupBy, InspectPairing, Interval, NewEvent, NewRule, Order,
+    PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, ProposalItem,
+    Proposals, Recorded, RetireStarted, Retirement, RuleAdded, RuleState, Rules, StartPairing,
+    Status, StoredEvent, Template, UsageDetail, UsageDetailQuery, UsageGroup, UsageSummary,
+    UsageSummaryQuery, WatchMessage, WatchStream,
 };
 
 pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const OTHER_DEVICE: &str = "c_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub const AGENT_CLIENT: &str = "c_cccccccccccccccccccccccccc";
 pub const PERSON: &str = "p_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const ACCOUNT: &str = "a_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const PAIRING_CODE: &str = "WXYZ-2345";
+pub const AGENT_PAIRING_CODE: &str = "AGNT-5678";
 
 const STREAM: &str = "s_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -85,6 +88,34 @@ fn encode(mut count: u64, alphabet: &[u8; 32]) -> String {
 const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
+fn full_device_grant() -> GrantSummary {
+    GrantSummary {
+        read: vec![
+            StreamClass::Summary,
+            StreamClass::Rules,
+            StreamClass::State,
+            StreamClass::Detail,
+            StreamClass::Ext,
+        ],
+        write: vec![
+            StreamClass::Summary,
+            StreamClass::Rules,
+            StreamClass::State,
+            StreamClass::Detail,
+            StreamClass::Ext,
+        ],
+        rules: Some(RuleCaps {
+            add_block: Some(AddBlockCap {
+                max_retire_ms: None,
+            }),
+            add_allow: true,
+            retire: true,
+        }),
+        issue: true,
+        expires_at: None,
+    }
+}
+
 impl FakeBackend {
     /// A standalone device with no events.
     pub fn new() -> Self {
@@ -98,6 +129,7 @@ impl FakeBackend {
             valid: true,
             last_heartbeat: Some(now()),
             capabilities: Some(capabilities()),
+            grant: Some(full_device_grant()),
         };
         Self {
             inner: Arc::new(Mutex::new(Inner {
@@ -165,6 +197,7 @@ impl FakeBackend {
             valid: true,
             last_heartbeat: None,
             capabilities: None,
+            grant: Some(full_device_grant()),
         });
     }
 
@@ -310,6 +343,7 @@ impl Backend for FakeBackend {
             relay: request.relay,
             connected: true,
             last_heard: Some(now()),
+            revoked: false,
         });
         Ok(AccountCreated {
             account: AccountId::new_unchecked(ACCOUNT),
@@ -355,6 +389,7 @@ impl Backend for FakeBackend {
                     relay: "https://relay.example".into(),
                     connected: true,
                     last_heard: Some(now()),
+                    revoked: false,
                 });
                 done
             }
@@ -363,19 +398,101 @@ impl Backend for FakeBackend {
         Ok(state)
     }
 
+    async fn inspect_pairing(&self, request: InspectPairing) -> Result<PairingPreview, ApiError> {
+        let inner = self.called("inspect_pairing");
+        if inner.account.is_none() {
+            return Err(ApiError::unavailable("this device has no account"));
+        }
+        drop(inner);
+        if request.code == PAIRING_CODE {
+            Ok(PairingPreview {
+                client: ClientId::new_unchecked(OTHER_DEVICE),
+                name: "phone".into(),
+                kind: ClientKind::Device,
+            })
+        } else if request.code == AGENT_PAIRING_CODE {
+            Ok(PairingPreview {
+                client: ClientId::new_unchecked(AGENT_CLIENT),
+                name: "coach".into(),
+                kind: ClientKind::Agent,
+            })
+        } else {
+            Err(ApiError::not_found("no client is waiting with that code"))
+        }
+    }
+
     async fn accept_pairing(&self, request: AcceptPairing) -> Result<PairingAccepted, ApiError> {
         let inner = self.called("accept_pairing");
         if inner.account.is_none() {
             return Err(ApiError::unavailable("this device has no account"));
         }
         drop(inner);
-        if request.code != PAIRING_CODE {
+        let (client_id, name, claimed_kind) = if request.code == PAIRING_CODE {
+            (
+                ClientId::new_unchecked(OTHER_DEVICE),
+                "phone".to_owned(),
+                ClientKind::Device,
+            )
+        } else if request.code == AGENT_PAIRING_CODE {
+            (
+                ClientId::new_unchecked(AGENT_CLIENT),
+                "coach".to_owned(),
+                ClientKind::Agent,
+            )
+        } else {
             return Err(ApiError::not_found("no device is waiting with that code"));
+        };
+        let kind = request.kind.unwrap_or(ClientKind::Device);
+        if kind != claimed_kind {
+            return Err(ApiError::bad_request(format!(
+                "pairing request claims kind {claimed_kind:?}, not {kind:?}"
+            )));
         }
-        self.add_device(OTHER_DEVICE, "phone");
+        let grant_summary = if kind == ClientKind::Device {
+            if request.grant.is_some() {
+                return Err(ApiError::bad_request(
+                    "device grants always have full access; omit grant for devices",
+                ));
+            }
+            full_device_grant()
+        } else {
+            let spec = request.grant.unwrap_or_default();
+            let mut write = spec.write;
+            if !write.contains(&StreamClass::Ext) {
+                write.push(StreamClass::Ext);
+            }
+            if spec
+                .rules
+                .as_ref()
+                .is_some_and(|r| r.add_block.is_some() || r.add_allow || r.retire)
+                && !write.contains(&StreamClass::Rules)
+            {
+                write.push(StreamClass::Rules);
+            }
+            GrantSummary {
+                read: spec.read,
+                write,
+                rules: spec.rules,
+                issue: false,
+                expires_at: spec.expires_at,
+            }
+        };
+        self.lock().devices.push(DeviceInfo {
+            id: client_id.clone(),
+            kind,
+            name: name.clone(),
+            person: PersonId::new_unchecked(PERSON),
+            this_device: false,
+            valid: true,
+            last_heartbeat: None,
+            capabilities: None,
+            grant: Some(grant_summary.clone()),
+        });
         Ok(PairingAccepted {
-            device: ClientId::new_unchecked(OTHER_DEVICE),
-            name: "phone".into(),
+            device: client_id,
+            name,
+            kind: Some(kind),
+            grant: Some(grant_summary),
         })
     }
 
@@ -750,6 +867,141 @@ impl Backend for FakeBackend {
         let mut inner = self.called("browser_heartbeat");
         inner.browser_heartbeats.push(heartbeat);
         Ok(BrowserHeartbeatAck { now: now() })
+    }
+
+    async fn proposals(&self) -> Result<Proposals, ApiError> {
+        let inner = self.called("proposals");
+        let answered: std::collections::BTreeSet<String> = inner
+            .events
+            .iter()
+            .filter(|e| e.stream_class == StreamClass::State && e.body.kind == "core/attestation")
+            .filter_map(|e| match CoreEvent::from_body(&e.body) {
+                Ok(Some(CoreEvent::Attestation(a)))
+                    if matches!(a.kind.as_str(), "proposal_accepted" | "proposal_declined") =>
+                {
+                    a.subject
+                }
+                _ => None,
+            })
+            .collect();
+        let mut proposals = Vec::new();
+        for event in &inner.events {
+            if event.body.kind != "core/proposal" || answered.contains(event.id.as_str()) {
+                continue;
+            }
+            let Ok(Some(CoreEvent::Proposal(proposal))) = CoreEvent::from_body(&event.body) else {
+                continue;
+            };
+            let sender = inner.devices.iter().find(|d| d.id == event.sender);
+            proposals.push(ProposalItem {
+                event: event.id.clone(),
+                sender: event.sender.clone(),
+                sender_name: sender.map(|d| d.name.clone()),
+                sender_kind: sender.map(|d| d.kind),
+                time: event.body.time,
+                received: event.received,
+                proposal,
+            });
+        }
+        Ok(Proposals { proposals })
+    }
+
+    async fn accept_proposal(&self, event_id: EventId) -> Result<ProposalAccepted, ApiError> {
+        let proposal = {
+            let inner = self.called("accept_proposal");
+            let ev = inner
+                .events
+                .iter()
+                .find(|e| e.id == event_id && e.body.kind == "core/proposal")
+                .cloned()
+                .ok_or_else(|| ApiError::not_found(format!("no proposal {event_id}")))?;
+            let already = inner.events.iter().any(|e| {
+                e.stream_class == StreamClass::State
+                    && matches!(
+                        CoreEvent::from_body(&e.body),
+                        Ok(Some(CoreEvent::Attestation(a)))
+                            if matches!(a.kind.as_str(), "proposal_accepted" | "proposal_declined")
+                                && a.subject.as_deref() == Some(event_id.as_str())
+                    )
+            });
+            if already {
+                return Err(ApiError::conflict(format!(
+                    "proposal {event_id} has already been answered"
+                )));
+            }
+            let Ok(Some(CoreEvent::Proposal(p))) = CoreEvent::from_body(&ev.body) else {
+                return Err(ApiError::not_found(format!("no proposal {event_id}")));
+            };
+            p
+        };
+        let added = if let Some(rule) = proposal.add {
+            Some(self.add(rule)?)
+        } else {
+            None
+        };
+        let retired = if let Some(rule_id) = proposal.retire {
+            Some(self.retire_rule(rule_id).await?)
+        } else {
+            None
+        };
+        let att = self.record(
+            StreamClass::State,
+            CoreEvent::Attestation(Attestation {
+                kind: "proposal_accepted".into(),
+                subject: Some(event_id.to_string()),
+                value: None,
+                detail: None,
+            })
+            .to_body(now()),
+        );
+        Ok(ProposalAccepted {
+            proposal: event_id,
+            event: att.id,
+            added,
+            retired,
+        })
+    }
+
+    async fn decline_proposal(
+        &self,
+        event_id: EventId,
+        request: DeclineProposal,
+    ) -> Result<Recorded, ApiError> {
+        {
+            let inner = self.called("decline_proposal");
+            if !inner
+                .events
+                .iter()
+                .any(|e| e.id == event_id && e.body.kind == "core/proposal")
+            {
+                return Err(ApiError::not_found(format!("no proposal {event_id}")));
+            }
+            let already = inner.events.iter().any(|e| {
+                e.stream_class == StreamClass::State
+                    && matches!(
+                        CoreEvent::from_body(&e.body),
+                        Ok(Some(CoreEvent::Attestation(a)))
+                            if matches!(a.kind.as_str(), "proposal_accepted" | "proposal_declined")
+                                && a.subject.as_deref() == Some(event_id.as_str())
+                    )
+            });
+            if already {
+                return Err(ApiError::conflict(format!(
+                    "proposal {event_id} has already been answered"
+                )));
+            }
+        }
+        let att = self.record(
+            StreamClass::State,
+            CoreEvent::Attestation(Attestation {
+                kind: "proposal_declined".into(),
+                subject: Some(event_id.to_string()),
+                value: None,
+                detail: request.reason,
+            })
+            .to_body(now()),
+        );
+        Ok(Recorded { event: att.id })
     }
 }
 

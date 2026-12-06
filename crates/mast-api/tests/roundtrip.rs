@@ -199,6 +199,8 @@ async fn status_and_setup() {
     let error = client
         .accept_pairing(&AcceptPairing {
             code: PAIRING_CODE.into(),
+            kind: None,
+            grant: None,
         })
         .await
         .unwrap_err();
@@ -236,9 +238,21 @@ async fn status_and_setup() {
         })
     ));
 
+    let preview = client
+        .inspect_pairing(&InspectPairing {
+            code: PAIRING_CODE.into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(preview.client.as_str(), OTHER_DEVICE);
+    assert_eq!(preview.name, "phone");
+    assert_eq!(preview.kind, mast_model::ClientKind::Device);
+
     let accepted = client
         .accept_pairing(&AcceptPairing {
             code: PAIRING_CODE.into(),
+            kind: None,
+            grant: None,
         })
         .await
         .unwrap();
@@ -647,6 +661,132 @@ async fn unknown_paths_and_bad_bodies_get_json_errors() {
 
     let bad_id = raw("POST /v1/rules/nonsense/retire HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
     assert!(bad_id.starts_with("HTTP/1.1 400"), "{bad_id}");
+
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn agent_admission_and_proposals_roundtrip() {
+    use mast_api::testing::{AGENT_CLIENT, AGENT_PAIRING_CODE};
+    use mast_model::{AddBlockCap, ClientKind, RuleCaps};
+
+    let server = Server::start(FakeBackend::new()).await;
+    let client = server.client();
+
+    client
+        .create_account(&CreateAccount {
+            relay: "https://relay.example".into(),
+            signup_token: "token".into(),
+            device_name: "laptop".into(),
+        })
+        .await
+        .unwrap();
+
+    // Inspect & admit an agent with limited grant.
+    let preview = client
+        .inspect_pairing(&InspectPairing {
+            code: AGENT_PAIRING_CODE.into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(preview.kind, ClientKind::Agent);
+    assert_eq!(preview.name, "coach");
+
+    let expires_at = testing::now().plus(30 * TimeMs::DAY);
+    let accepted = client
+        .accept_pairing(&AcceptPairing {
+            code: AGENT_PAIRING_CODE.into(),
+            kind: Some(ClientKind::Agent),
+            grant: Some(GrantSpec {
+                read: vec![StreamClass::Summary, StreamClass::Rules],
+                write: vec![],
+                rules: Some(RuleCaps {
+                    add_block: Some(AddBlockCap {
+                        max_retire_ms: Some(24 * 3_600_000),
+                    }),
+                    add_allow: false,
+                    retire: false,
+                }),
+                expires_at: Some(expires_at),
+            }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(accepted.device.as_str(), AGENT_CLIENT);
+    assert_eq!(accepted.kind, Some(ClientKind::Agent));
+    let summary = accepted.grant.unwrap();
+    assert_eq!(summary.read, vec![StreamClass::Summary, StreamClass::Rules]);
+    assert!(summary.write.contains(&StreamClass::Ext));
+    assert!(summary.write.contains(&StreamClass::Rules));
+    assert_eq!(summary.expires_at, Some(expires_at));
+
+    // Proposals inbox: add two proposals, accept one, decline the other.
+    let p1 = client
+        .add_event(&NewEvent {
+            kind: "core/proposal".into(),
+            time: None,
+            data: json!({
+                "add": {
+                    "id": "r_22222222222222222222222222",
+                    "kind": "allow",
+                    "owner": testing::PERSON,
+                    "subject": testing::PERSON,
+                    "name": "Weekend YouTube",
+                    "target": { "any": [{ "service": "youtube" }] }
+                },
+                "reason": "Allow YouTube on Saturday"
+            }),
+        })
+        .await
+        .unwrap();
+    let p2 = client
+        .add_event(&NewEvent {
+            kind: "core/proposal".into(),
+            time: None,
+            data: json!({
+                "add": {
+                    "id": "r_33333333333333333333333333",
+                    "kind": "block",
+                    "owner": testing::PERSON,
+                    "subject": testing::PERSON,
+                    "name": "Block games",
+                    "target": { "any": [{ "category": "games" }] },
+                    "action": [{ "do": "block" }]
+                },
+                "reason": "Too much gaming"
+            }),
+        })
+        .await
+        .unwrap();
+
+    let open = client.proposals().await.unwrap().proposals;
+    assert_eq!(open.len(), 2);
+
+    let res = client.accept_proposal(&p1.event).await.unwrap();
+    assert_eq!(res.proposal, p1.event);
+    assert!(res.added.is_some());
+
+    let declined = client
+        .decline_proposal(
+            &p2.event,
+            &DeclineProposal {
+                reason: Some("not right now".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!declined.event.as_str().is_empty());
+
+    assert!(client.proposals().await.unwrap().proposals.is_empty());
+    // Re-accepting is conflict.
+    let again = client.accept_proposal(&p1.event).await.unwrap_err();
+    assert!(matches!(
+        again,
+        ClientError::Api(ApiError {
+            code: ErrorCode::Conflict,
+            ..
+        })
+    ));
 
     server.stop().await.unwrap();
 }
