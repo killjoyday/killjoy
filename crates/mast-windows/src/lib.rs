@@ -22,6 +22,7 @@ pub mod identity;
 pub mod idle;
 pub mod notice;
 pub mod plan;
+pub mod sound;
 
 #[cfg(windows)]
 mod platform;

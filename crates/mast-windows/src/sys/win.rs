@@ -128,7 +128,7 @@ fn process_facts(pid: u32) -> Option<ProcessFacts> {
     let aumid = (status.0 == 0 && id_length > 1)
         .then(|| String::from_utf16_lossy(&id[..id_length as usize - 1]));
 
-    Some(ProcessFacts { exe, aumid })
+    Some(ProcessFacts { pid, exe, aumid })
 }
 
 struct ChildSearch {
