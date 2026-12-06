@@ -1086,3 +1086,43 @@ fn a_rule_someone_else_made_about_you_waits_for_you_to_accept_it() {
         .assert()
         .failure();
 }
+
+#[test]
+fn adding_a_rule_about_someone_else_says_it_waits_for_them() {
+    let server = Server::start();
+    let rule = format!(
+        r#"{{"kind":"block","name":"Evenings off video","owner":"{}","subject":"p_partneraaaaaaaaaaaaaaaaaa","target":{{"any":[{{"category":"video"}}]}},"action":[{{"do":"block"}}],"retire":{{"delay_ms":86400000}}}}"#,
+        mast_api::testing::PERSON
+    );
+    let assert = server
+        .mast()
+        .args(["rule", "add", "-"])
+        .write_stdin(rule)
+        .assert()
+        .success();
+    let out = stdout(&assert);
+    assert!(
+        out.contains("It counts once p_partneraaaaaaaaaaaaaaaaaa accepts it"),
+        "{out}"
+    );
+    assert!(!out.contains("applies at once"), "{out}");
+}
+
+#[test]
+fn a_reader_that_goes_away_is_not_an_error() {
+    let server = Server::start();
+    let mut child = server
+        .mast_process()
+        .arg("status")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Close our end before the command has anything to print, as `| head`
+    // does once it has read enough.
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+}

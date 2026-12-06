@@ -675,7 +675,32 @@ pub enum BrowserCommand {
     },
 }
 
+/// `println!` panics when stdout is a pipe whose reader has gone, as in
+/// `mast usage | head`. The reader chose to stop: leave quietly. Anything else
+/// that goes wrong while printing is still reported.
+fn leave_quietly_when_the_reader_has_gone() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info.payload();
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        // Broken pipe on Unix; "the pipe is being closed" or "the pipe has
+        // been ended" on Windows.
+        let closed = ["os error 32)", "os error 232)", "os error 109)"]
+            .iter()
+            .any(|code| message.contains(code));
+        if message.starts_with("failed printing to stdout") && closed {
+            std::process::exit(0);
+        }
+        default(info);
+    }));
+}
+
 fn main() -> ExitCode {
+    leave_quietly_when_the_reader_has_gone();
     let cli = Cli::parse();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

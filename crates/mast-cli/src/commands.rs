@@ -212,7 +212,8 @@ pub async fn run(cli: Cli) -> Result<()> {
             let value: serde_json::Value =
                 serde_json::from_str(&text).context("the rule is not valid JSON")?;
             let added = client.add_rule(&NewRule::from_value(value)?).await?;
-            out.emit(&added, print_added)
+            let waits = waits_for_acceptance(&client, &added).await;
+            out.emit(&added, |added| print_added(added, waits))
         }
         Command::Rule {
             command: RuleCommand::Accept { id },
@@ -459,16 +460,46 @@ fn terms(args: &TermsArgs) -> Result<Terms> {
 
 async fn add_template(client: &Client, out: Out, template: Template) -> Result<()> {
     let added = client.add_from_template(&template).await?;
-    out.emit(&added, print_added)
+    let waits = waits_for_acceptance(client, &added).await;
+    out.emit(&added, |added| print_added(added, waits))
 }
 
-fn print_added(added: &RuleAdded) {
+/// Whether a rule just added counts only once its subject accepts it: it is
+/// about someone else, and the service says it is waiting.
+async fn waits_for_acceptance(client: &Client, added: &RuleAdded) -> bool {
+    if added.rule.owner == added.rule.subject {
+        return false;
+    }
+    client.rules().await.is_ok_and(|rules| {
+        rules
+            .rules
+            .iter()
+            .any(|state| state.rule.id == added.rule.id && state.awaiting_acceptance)
+    })
+}
+
+fn print_added(added: &RuleAdded, waits: bool) {
     let rule = &added.rule;
     let name = if rule.name.is_empty() {
         String::new()
     } else {
         format!(" ({})", rule.name)
     };
+    if waits {
+        println!(
+            "Added {} {}{name}. It counts once {} accepts it on one of their devices (mast rule accept {}).",
+            if rule.kind == RuleKind::Block { "block" } else { "allow" },
+            rule.id,
+            rule.subject,
+            rule.id
+        );
+        println!("  target   {}", format::target(&rule.target));
+        if rule.kind == RuleKind::Block {
+            println!("  action   {}", format::actions(&rule.action));
+            println!("  retiring {}", format::retire_terms(&rule.retire));
+        }
+        return;
+    }
     match rule.kind {
         RuleKind::Block => {
             println!("Added block {}{name}. It applies at once.", rule.id);
@@ -1444,7 +1475,7 @@ async fn proposal_accept(client: &Client, out: Out, event: String) -> Result<()>
     out.emit(&accepted, |a| {
         println!("Accepted proposal {}.", a.proposal);
         if let Some(added) = &a.added {
-            print_added(added);
+            print_added(added, false);
         }
         if let Some(retired) = &a.retired {
             match (retired.at, retired.needs_approval) {

@@ -59,7 +59,6 @@ Updated as work lands. Newest first.
 
 - An app icon: `design/icons/` holds the proposals and `design/icons/lashing.html` the variations on the one preferred so far; none is exported to the apps yet.
 - Android: screens for keeping time with a relay (`Device::clock_status`), for a mapping in a proposal and its effect, a block-screen state for an ask that is due while the relay can't be reached, labels on text fields for TalkBack, and a way for a root to cancel an invitation.
-- `mast rule add` says "It applies at once" for a rule that waits for acceptance, and `mast` panics on a broken pipe.
 - Sound from native apps, and mappings in proposals.
 - Android and `mast-ffi`: category names and service names from the catalogue (`Format.kt` hard-codes its own), so the app shows "Google Maps" and the new categories.
 - Who may bind a child (`docs/security.md`, decision G).
