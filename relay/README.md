@@ -1,0 +1,76 @@
+# Mast relay
+
+The relay stores and forwards encrypted events between a person's devices, apps and agents. It authenticates requests, checks grants and signatures, assigns `seq` and `received`, and keeps time. It never sees an event body, the account secret or a private key. The API it implements is "Relay API" in [`docs/protocol.md`](../docs/protocol.md).
+
+It is a Cloudflare Worker with two SQLite-backed Durable Object classes:
+
+| Path | What |
+|---|---|
+| `src/index.ts` | The Worker: routing, CORS, `GET /v1/time`, the pairing routes. |
+| `src/account.ts` | `Account`, one object per account id. Grants, revocations, stream keys, wrapped keys, events, request authentication and the subscribe WebSocket (hibernating). |
+| `src/pairing.ts` | `Pairing`, one object per pairing id. Two write-once boxes, deleted by an alarm after 10 minutes. |
+| `src/protocol.ts` | Ids, signing inputs, parsing and verifying grants, revocations, stream key records and envelopes. |
+| `test/client.ts` | A reference client that signs requests, events, grants, revocations and stream key records. It shares no code with the relay. |
+| `test/*.test.ts` | Tests, run inside workerd against real Durable Objects. |
+| `scripts/smoke.ts` | A smoke test for a deployed relay. |
+
+## How validity works
+
+Signatures are checked when a grant, revocation or stream key record is registered, and only checked values are stored. Whether a grant is valid is worked out again from stored data on every request, because it changes with time and revocations: a grant is valid if its client isn't revoked, it hasn't expired, and it is either a root grant for one of the account's root keys or its issuer held a valid `issue: true` device grant when the relay registered it. Chains are at most 4 grants long. See "Grants" in the protocol for how revocation times are compared.
+
+## Tests
+
+```sh
+pnpm install
+pnpm test        # vitest with @cloudflare/vitest-plugin
+pnpm typecheck   # wrangler types --check, then tsc for src, test and scripts
+```
+
+The tests run with `SIGNUP_TOKEN=test-signup-token` (set in `vitest.config.ts`). The warning `Missing required secrets: SIGNUP_TOKEN` comes from reading `wrangler.jsonc` and is harmless.
+
+`test/vectors.test.ts` verifies the signatures in `../testdata/vectors/*.json` and is skipped when that directory has no JSON files. The format it expects is described at the top of that file.
+
+After changing `wrangler.jsonc`, run `pnpm types` to regenerate `worker-configuration.d.ts`.
+
+## Run locally
+
+```sh
+pnpm dev         # wrangler dev on http://localhost:8787
+```
+
+Signup is open locally unless you put `SIGNUP_TOKEN=...` in `.dev.vars` (ignored by git).
+
+## Deploy
+
+The deployment is the Worker `mast-relay` on the Cloudflare account starting `a738`, at https://mast-relay.callumalpass.workers.dev, with no custom domain. Its URL and signup token are in `~/.config/mast/relay.env` (mode 600) as `MAST_RELAY_URL` and `MAST_SIGNUP_TOKEN`.
+
+```sh
+export CLOUDFLARE_ACCOUNT_ID=a738af70299a1b59abd43fe1275f5892
+pnpm exec wrangler deploy                    # deploy the current code; secrets are kept
+set -a; . ~/.config/mast/relay.env; set +a
+node scripts/smoke.ts                        # check the deployment
+```
+
+The first deploy uploaded the token with the version, so signup was never open:
+
+```sh
+pnpm exec wrangler deploy --secrets-file <file with {"SIGNUP_TOKEN": "..."}>
+```
+
+To change the token, run `pnpm exec wrangler secret put SIGNUP_TOKEN` (it prompts for the value and deploys at once) and update `~/.config/mast/relay.env`. Deleting the secret opens signup to anyone.
+
+## Roll back or delete
+
+```sh
+pnpm exec wrangler deployments list          # recent versions
+pnpm exec wrangler rollback [<version-id>]   # back to an earlier version
+pnpm exec wrangler delete --name mast-relay  # remove the Worker
+```
+
+A rollback changes code only; Durable Object data stays as it is, so don't roll back across a schema change. Deleting the Worker removes it and its URL; delete its Durable Object namespaces too (`Account`, `Pairing`, under Workers & Pages → Durable Objects in the dashboard, or by marking them `"state": "deleted"` in `exports` and deploying first) to remove the stored data.
+
+## Limits and what isn't done
+
+- Limits are in "Limits" in the protocol. Read responses also stop at about 4 MiB and set `more`.
+- There is no rate limiting. The pairing mailbox is unauthenticated, so anyone can create mailboxes; each holds at most two 4 KiB boxes for 10 minutes.
+- Events are kept until replaced through their slot. Retention is not defined yet, and the record of replaced ids (kept so a retried old event isn't brought back) grows with it.

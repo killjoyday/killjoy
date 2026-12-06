@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mast-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "ACCOUNT", "class_name": "Account" },
+      { "name": "PAIRING", "class_name": "Pairing" }
+    ]
+  },
+  "exports": {
+    "Account": { "type": "durable-object", "storage": "sqlite" },
+    "Pairing": { "type": "durable-object", "storage": "sqlite" }
+  },
+  // SIGNUP_TOKEN gates POST /v1/accounts. When it is unset, anyone may sign up.
+  "secrets": { "required": ["SIGNUP_TOKEN"] },
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  }
+}

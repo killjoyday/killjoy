@@ -1,0 +1,296 @@
+// The parts of docs/protocol.md the relay checks: identifiers, signing inputs,
+// signed values (grants, revocations, stream key records) and envelopes.
+// The relay never sees an event body in the clear and doesn't try to.
+
+import { b64decode, b64encode, base32encode, decodeUtf8, sha256, utf8 } from "./encoding";
+import { HttpError } from "./http";
+
+export const ACCOUNT_ID = /^a_[a-z2-7]{26}$/;
+export const CLIENT_ID = /^c_[a-z2-7]{26}$/;
+export const PERSON_ID = /^p_[a-z2-7]{26}$/;
+export const STREAM_ID = /^s_[a-z2-7]{26}$/;
+export const EVENT_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+export const PAIRING_ID = /^[a-z2-7]{16}$/;
+
+export const MAX_ENVELOPE_BYTES = 64 * 1024;
+export const MAX_EVENTS_PER_APPEND = 256;
+export const MAX_READ_LIMIT = 1000;
+/** How far a request's Mast-Time may be from the relay's clock. */
+export const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+/** Longest grant chain, counting the root and the leaf. */
+export const MAX_CHAIN = 4;
+
+export type StreamOp = "append" | "read";
+export type ClientKind = "device" | "app" | "agent";
+
+export interface GrantPayload {
+  v: 1;
+  account: string;
+  client: string;
+  sign_key: string;
+  enc_key: string;
+  kind: ClientKind;
+  person: string;
+  name: string;
+  streams: Record<string, StreamOp[]>;
+  issue: boolean;
+  issued_at: number;
+  expires_at: number | null;
+  issuer: string;
+}
+
+export interface RevocationPayload {
+  v: 1;
+  account: string;
+  client: string;
+  revoked_at: number;
+  issuer: string;
+}
+
+export interface StreamKeyPayload {
+  v: 1;
+  account: string;
+  stream: string;
+  epoch: number;
+  enc_key: string;
+  issued_at: number;
+  issuer: string;
+}
+
+export interface Envelope {
+  id: string;
+  stream: string;
+  sender: string;
+  epoch: number;
+  slot?: string;
+  body: string;
+  sig: string;
+}
+
+export function grantAllows(grant: GrantPayload, stream: string, op: StreamOp): boolean {
+  return ["*", stream].some((key) => grant.streams[key]?.includes(op) ?? false);
+}
+
+/** `c_` + base32(SHA-256(signing public key)[0..16]). */
+export async function clientIdFor(signKey: Uint8Array): Promise<string> {
+  return "c_" + base32encode((await sha256(signKey)).slice(0, 16));
+}
+
+export async function verifyEd25519(
+  publicKey: Uint8Array,
+  signature: Uint8Array,
+  message: string,
+): Promise<boolean> {
+  if (publicKey.length !== 32 || signature.length !== 64) return false;
+  try {
+    const key = await crypto.subtle.importKey("raw", publicKey, { name: "Ed25519" }, false, [
+      "verify",
+    ]);
+    return await crypto.subtle.verify("Ed25519", key, signature, utf8.encode(message));
+  } catch {
+    return false;
+  }
+}
+
+// --- Signing inputs -------------------------------------------------------
+
+export function requestSigningInput(
+  method: string,
+  pathAndQuery: string,
+  time: string,
+  bodySha256: string,
+): string {
+  return `mast/request/v1\n${method}\n${pathAndQuery}\n${time}\n${bodySha256}`;
+}
+
+export function eventSigningInput(e: Envelope, bodySha256: string): string {
+  return `mast/event/v1\n${e.id}\n${e.stream}\n${e.sender}\n${e.epoch}\n${e.slot ?? ""}\n${bodySha256}`;
+}
+
+export type SignedContext = "mast/grant/v1" | "mast/revoke/v1" | "mast/streamkey/v1";
+
+// --- Signed values: payload_b64.sig_b64 ------------------------------------
+
+export interface Signed<T> {
+  /** The original `payload_b64.sig_b64` string. */
+  value: string;
+  payload: T;
+  /** Verifies the signature under `signKey` (base64url Ed25519 public key). */
+  verify(signKey: string): Promise<boolean>;
+}
+
+function splitSigned(value: unknown, what: string): { payloadB64: string; sig: Uint8Array; json: unknown } {
+  if (typeof value !== "string") throw new HttpError("bad_request", `${what} must be a string`);
+  const parts = value.split(".");
+  const sig = parts.length === 2 ? b64decode(parts[1]!) : null;
+  const payloadBytes = parts.length === 2 && parts[0] ? b64decode(parts[0]) : null;
+  const text = payloadBytes && decodeUtf8(payloadBytes);
+  if (!sig || text == null) throw new HttpError("bad_request", `${what} must be payload_b64.sig_b64`);
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new HttpError("bad_request", `${what} payload is not JSON`);
+  }
+  if (typeof json !== "object" || json === null || Array.isArray(json)) {
+    throw new HttpError("bad_request", `${what} payload must be an object`);
+  }
+  return { payloadB64: parts[0]!, sig, json };
+}
+
+function signed<T>(value: string, context: SignedContext, payloadB64: string, sig: Uint8Array, payload: T): Signed<T> {
+  return {
+    value,
+    payload,
+    async verify(signKey: string) {
+      const key = b64decode(signKey);
+      return key !== null && verifyEd25519(key, sig, `${context}\n${payloadB64}`);
+    },
+  };
+}
+
+// Field checks. Each throws bad_request naming the field.
+
+type Obj = Record<string, unknown>;
+
+function bad(what: string, field: string): never {
+  throw new HttpError("bad_request", `${what}: bad or missing "${field}"`);
+}
+
+function str(o: Obj, field: string, what: string, pattern?: RegExp): string {
+  const v = o[field];
+  if (typeof v !== "string" || (pattern && !pattern.test(v))) bad(what, field);
+  return v;
+}
+
+function key32(o: Obj, field: string, what: string): string {
+  const v = str(o, field, what);
+  if (b64decode(v)?.length !== 32) bad(what, field);
+  return v;
+}
+
+/** A non-negative integer, as used for times and epochs. */
+function uint(o: Obj, field: string, what: string, max = Number.MAX_SAFE_INTEGER): number {
+  const v = o[field];
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > max) bad(what, field);
+  return v;
+}
+
+export const MAX_EPOCH = 2 ** 32 - 1;
+
+function version(o: Obj, what: string): 1 {
+  if (o.v !== 1) bad(what, "v");
+  return 1;
+}
+
+/**
+ * Parses a grant and checks its form, including that `client` is derived
+ * from `sign_key`. Does not check the signature or the chain.
+ */
+export async function parseGrant(value: unknown): Promise<Signed<GrantPayload>> {
+  const what = "grant";
+  const { payloadB64, sig, json } = splitSigned(value, what);
+  const o = json as Obj;
+  const streams: Record<string, StreamOp[]> = {};
+  const rawStreams = o.streams ?? {};
+  if (typeof rawStreams !== "object" || rawStreams === null || Array.isArray(rawStreams)) bad(what, "streams");
+  for (const [stream, ops] of Object.entries(rawStreams)) {
+    if (stream !== "*" && !STREAM_ID.test(stream)) bad(what, "streams");
+    if (!Array.isArray(ops) || !ops.every((op) => op === "append" || op === "read")) bad(what, "streams");
+    streams[stream] = ops as StreamOp[];
+  }
+  const kind = o.kind;
+  if (kind !== "device" && kind !== "app" && kind !== "agent") bad(what, "kind");
+  if (o.issue !== undefined && typeof o.issue !== "boolean") bad(what, "issue");
+  if (o.name !== undefined && typeof o.name !== "string") bad(what, "name");
+  const expires = o.expires_at ?? null;
+  if (expires !== null) uint(o, "expires_at", what);
+  const payload: GrantPayload = {
+    v: version(o, what),
+    account: str(o, "account", what, ACCOUNT_ID),
+    client: str(o, "client", what, CLIENT_ID),
+    sign_key: key32(o, "sign_key", what),
+    enc_key: key32(o, "enc_key", what),
+    kind,
+    person: str(o, "person", what, PERSON_ID),
+    name: (o.name as string | undefined) ?? "",
+    streams,
+    issue: o.issue === true,
+    issued_at: uint(o, "issued_at", what),
+    expires_at: expires as number | null,
+    issuer: str(o, "issuer", what, CLIENT_ID),
+  };
+  if ((await clientIdFor(b64decode(payload.sign_key)!)) !== payload.client) {
+    throw new HttpError("bad_request", "grant: client is not derived from sign_key");
+  }
+  return signed(value as string, "mast/grant/v1", payloadB64, sig, payload);
+}
+
+export function parseRevocation(value: unknown): Signed<RevocationPayload> {
+  const what = "revocation";
+  const { payloadB64, sig, json } = splitSigned(value, what);
+  const o = json as Obj;
+  const payload: RevocationPayload = {
+    v: version(o, what),
+    account: str(o, "account", what, ACCOUNT_ID),
+    client: str(o, "client", what, CLIENT_ID),
+    revoked_at: uint(o, "revoked_at", what),
+    issuer: str(o, "issuer", what, CLIENT_ID),
+  };
+  return signed(value as string, "mast/revoke/v1", payloadB64, sig, payload);
+}
+
+export function parseStreamKey(value: unknown): Signed<StreamKeyPayload> {
+  const what = "record";
+  const { payloadB64, sig, json } = splitSigned(value, what);
+  const o = json as Obj;
+  const payload: StreamKeyPayload = {
+    v: version(o, what),
+    account: str(o, "account", what, ACCOUNT_ID),
+    stream: str(o, "stream", what, STREAM_ID),
+    epoch: uint(o, "epoch", what, MAX_EPOCH),
+    enc_key: key32(o, "enc_key", what),
+    issued_at: uint(o, "issued_at", what),
+    issuer: str(o, "issuer", what, CLIENT_ID),
+  };
+  return signed(value as string, "mast/streamkey/v1", payloadB64, sig, payload);
+}
+
+/**
+ * Checks an envelope's form and returns it with only the fields the relay
+ * stores (anything else, including a client-supplied seq or received, is
+ * dropped). Throws HttpError("bad_request") when malformed.
+ */
+export function parseEnvelope(value: unknown): Envelope {
+  const what = "envelope";
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new HttpError("bad_request", "envelope must be an object");
+  }
+  const o = value as Obj;
+  const envelope: Envelope = {
+    id: str(o, "id", what, EVENT_ID),
+    stream: str(o, "stream", what, STREAM_ID),
+    sender: str(o, "sender", what, CLIENT_ID),
+    epoch: uint(o, "epoch", what, MAX_EPOCH),
+    body: str(o, "body", what),
+    sig: str(o, "sig", what),
+  };
+  if (b64decode(envelope.body) === null) bad(what, "body");
+  if (b64decode(envelope.sig)?.length !== 64) bad(what, "sig");
+  if (o.slot !== undefined && o.slot !== null) {
+    const slot = str(o, "slot", what);
+    if (slot.length > 64 || b64decode(slot) === null) bad(what, "slot");
+    envelope.slot = slot;
+  }
+  return envelope;
+}
+
+/** Verifies an event's signature under the sender's signing key. */
+export async function verifyEvent(e: Envelope, signKey: string): Promise<boolean> {
+  const body = b64decode(e.body);
+  const sig = b64decode(e.sig);
+  const key = b64decode(signKey);
+  if (!body || !sig || !key) return false;
+  const input = eventSigningInput(e, b64encode(await sha256(body)));
+  return verifyEd25519(key, sig, input);
+}
