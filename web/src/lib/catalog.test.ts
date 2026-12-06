@@ -15,6 +15,8 @@ import {
   memberOf,
   sectionMappedCategories,
   sectionsOf,
+  serviceName,
+  serviceOf,
 } from './catalog';
 import type { RuleState, StoredEvent } from '../api/types';
 
@@ -82,7 +84,10 @@ describe('nested categories', () => {
     const social = tree.find((n) => n.path === 'social');
     expect(social).toBeDefined();
     expect(social!.name).toBe('Social');
-    expect(social!.children.map((c) => [c.path, c.name])).toEqual([['social/messaging', 'Messaging']]);
+    expect(social!.children.map((c) => [c.path, c.name])).toEqual([
+      ['social/forums', 'Forums'],
+      ['social/messaging', 'Messaging'],
+    ]);
     expect(tree.some((n) => n.path === 'social/messaging')).toBe(false);
     expect(categoryParent('social/messaging')).toBe('social');
     expect(categoryParent('social')).toBeNull();
@@ -95,7 +100,7 @@ describe('nested categories', () => {
     ]);
     const tree = categoryTree(allCategories(changes));
     const video = tree.find((n) => n.path === 'video');
-    expect(video?.children.map((c) => c.path)).toEqual(['video/short-form']);
+    expect(video?.children.map((c) => c.path)).toEqual(['video/live', 'video/short-form', 'video/streaming']);
   });
 });
 
@@ -116,5 +121,36 @@ describe('section mappings', () => {
     expect(sectionMappedCategories('youtube', 'shorts', changes)).toEqual(['social']);
     expect(sectionMappedCategories('instagram', 'reels', changes)).toEqual([]);
     expect(sectionsOf('youtube')).toContain('shorts');
+  });
+});
+
+describe('the catalogue as the service reads it', () => {
+  it('names services and categories from the data', () => {
+    expect(serviceName('disney_plus')).toBe('Disney+');
+    expect(serviceName('made_up_thing')).toBe('Made up thing');
+    expect(categoryName('ai')).toBe('AI');
+    expect(categoryName('games/launchers')).toBe('Launchers and stores (games)');
+    expect(categoryName('custom/thing')).toBe('Thing (custom)');
+  });
+
+  it('finds a service by any platform id, as Rust does', () => {
+    expect(serviceOf({ app: 'com.spotify.music' })).toBe('spotify');
+    expect(serviceOf({ app: 'com.spotify.Client' })).toBe('spotify');
+    expect(serviceOf({ app: 'SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify' })).toBe('spotify');
+    expect(serviceOf({ app: 'org.example.unknown' })).toBeNull();
+  });
+
+  it('takes the nearest domain entry, and the domain over the app', () => {
+    expect(serviceOf({ domain: 'music.amazon.com' })).toBe('amazon_music');
+    expect(serviceOf({ domain: 'www.amazon.com' })).toBe('amazon');
+    expect(serviceOf({ domain: 'WWW.YouTube.com.' })).toBe('youtube');
+    expect(serviceOf({ domain: 'notyoutube.com' })).toBeNull();
+    expect(serviceOf({ app: 'firefox', domain: 'm.youtube.com' })).toBe('youtube');
+  });
+
+  it('keeps every category of the first catalogue', () => {
+    for (const c of ['video', 'social', 'social/messaging', 'news', 'work', 'music', 'games', 'shopping', 'mail', 'navigation', 'essential']) {
+      expect(categories).toContain(c);
+    }
   });
 });

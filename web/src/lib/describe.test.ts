@@ -73,14 +73,14 @@ describe('rule sentences', () => {
 
   it('reads allows', () => {
     expect(ruleSentence(demo('Phone and maps, always').rule, ctx)).toBe(
-      'Allow Phone, Maps and essential at all times.',
+      'Allow Phone, Google Maps and essentials at all times.',
     );
   });
 
   it('covers every part of the model', () => {
     const rule = fx.ruleAdded.rule as Rule;
     const text = ruleParagraph(rule, ctx).join(' ');
-    expect(text).toContain('everything except essential, Maps, the app com.android.dialer, example.org, YouTube Shorts');
+    expect(text).toContain('everything except essentials, Google Maps, the app com.android.dialer, example.org, YouTube Shorts');
     expect(text).toContain('make you wait 30 seconds first');
     expect(text).toContain('A device silent for 15 minutes counts its silent time as use.');
     expect(text).toContain('Days run from');

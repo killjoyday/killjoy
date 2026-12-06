@@ -7,13 +7,24 @@ import raw from '../../../crates/mast-catalog/data/catalog.json';
 import type { Label, Mapping, Matcher, RuleState, StoredEvent } from '../api/types';
 
 interface RawService {
+  name?: string;
   category: string;
-  apps: string[];
-  domains: string[];
+  /** Version 1 files list every platform's ids here. */
+  apps?: string[];
+  android?: string[];
+  linux?: string[];
+  windows?: string[];
+  domains?: string[];
+}
+
+interface RawCategory {
+  name: string;
+  about: string;
 }
 
 interface RawCatalog {
   version: number;
+  categories: Record<string, RawCategory>;
   services: Record<string, RawService>;
   sections: Record<string, string[]>;
   browsers: string[];
@@ -21,40 +32,16 @@ interface RawCatalog {
 
 const catalog = raw as RawCatalog;
 
-const SERVICE_NAMES: Record<string, string> = {
-  youtube: 'YouTube',
-  netflix: 'Netflix',
-  twitch: 'Twitch',
-  disney_plus: 'Disney+',
-  prime_video: 'Prime Video',
-  tiktok: 'TikTok',
-  instagram: 'Instagram',
-  facebook: 'Facebook',
-  x: 'X',
-  threads: 'Threads',
-  bluesky: 'Bluesky',
-  mastodon: 'Mastodon',
-  reddit: 'Reddit',
-  snapchat: 'Snapchat',
-  pinterest: 'Pinterest',
-  linkedin: 'LinkedIn',
-  tumblr: 'Tumblr',
-  hacker_news: 'Hacker News',
-  whatsapp: 'WhatsApp',
-  signal: 'Signal',
-  telegram: 'Telegram',
-  messenger: 'Messenger',
-  discord: 'Discord',
-  slack: 'Slack',
-  spotify: 'Spotify',
-  steam: 'Steam',
-  amazon: 'Amazon',
-  ebay: 'eBay',
-  gmail: 'Gmail',
-  maps: 'Maps',
-  phone: 'Phone',
-  clock: 'Clock',
-};
+function appIds(s: RawService): string[] {
+  return [...(s.apps ?? []), ...(s.android ?? []), ...(s.linux ?? []), ...(s.windows ?? [])];
+}
+
+const byApp = new Map<string, string>();
+const byDomain = new Map<string, string>();
+for (const [id, s] of Object.entries(catalog.services)) {
+  for (const app of appIds(s)) byApp.set(app, id);
+  for (const domain of s.domains ?? []) byDomain.set(domain, id);
+}
 
 /** `hacker_news` → `Hacker news`, for ids without a known name. */
 function humanize(id: string): string {
@@ -63,7 +50,17 @@ function humanize(id: string): string {
 }
 
 export function serviceName(id: string): string {
-  return SERVICE_NAMES[id] ?? humanize(id);
+  return catalog.services[id]?.name ?? humanize(id);
+}
+
+/** One category's name, from the catalogue's tree or made from its path. */
+function categoryPartName(path: string): string {
+  return catalog.categories[path]?.name ?? humanize(path.slice(path.lastIndexOf('/') + 1));
+}
+
+/** One line on what belongs in a category, if the catalogue says. */
+export function categoryAbout(path: string): string | null {
+  return catalog.categories[path]?.about ?? null;
 }
 
 /**
@@ -73,14 +70,15 @@ export function serviceName(id: string): string {
  */
 export function categoryName(id: string): string {
   const parts = id.split('/');
-  const last = humanize(parts[parts.length - 1] ?? id);
-  return parts.length > 1 ? `${last} (${parts.slice(0, -1).join(' / ').toLowerCase()})` : last;
+  const last = categoryPartName(id);
+  if (parts.length === 1) return last;
+  const parents = parts.slice(0, -1).map((_, i) => categoryPartName(parts.slice(0, i + 1).join('/')));
+  return `${last} (${parents.join(' / ').toLowerCase()})`;
 }
 
 /** The final segment name of a category path: `social/messaging` → `Messaging`. */
 export function categoryShortName(id: string): string {
-  const parts = id.split('/');
-  return humanize(parts[parts.length - 1] ?? id);
+  return categoryPartName(id);
 }
 
 /** The parent path of a nested category, or null for a top-level category. */
@@ -152,10 +150,12 @@ export const services: string[] = Object.keys(catalog.services).sort((a, b) =>
   serviceName(a).localeCompare(serviceName(b)),
 );
 
-/** Every category the catalogue names, with each parent of a nested one. */
+/** Every category in the catalogue's tree, with each parent of a nested one. */
 export const categories: string[] = [
   ...new Set(
-    Object.values(catalog.services).flatMap((s) => s.category.split('/').map((_, i, parts) => parts.slice(0, i + 1).join('/'))),
+    [...Object.keys(catalog.categories), ...Object.values(catalog.services).map((s) => s.category)].flatMap((c) =>
+      c.split('/').map((_, i, parts) => parts.slice(0, i + 1).join('/')),
+    ),
   ),
 ].sort();
 
@@ -171,11 +171,26 @@ export function isBrowser(app: string): boolean {
   return catalog.browsers.includes(app);
 }
 
-/** The service an app or domain belongs to in the default catalogue. */
+/**
+ * The service an app or domain belongs to in the default catalogue, as
+ * `Catalog::labels` in crates/mast-catalog finds it: a domain wins over the
+ * app and matches its nearest entry (itself or a parent), and a Windows
+ * packaged app's model id (`Family!App`) matches its family.
+ */
 export function serviceOf(member: { app?: string | null; domain?: string | null }): string | null {
-  for (const [id, s] of Object.entries(catalog.services)) {
-    if (member.app && s.apps.includes(member.app)) return id;
-    if (member.domain && s.domains.some((d) => member.domain === d || member.domain!.endsWith(`.${d}`))) return id;
+  if (member.domain) {
+    let rest: string | undefined = member.domain.replace(/\.+$/, '').toLowerCase();
+    while (rest) {
+      const id = byDomain.get(rest);
+      if (id) return id;
+      const dot = rest.indexOf('.');
+      rest = dot < 0 ? undefined : rest.slice(dot + 1);
+    }
+  }
+  if (member.app) {
+    const bang = member.app.indexOf('!');
+    const id = byApp.get(member.app) ?? (bang > 0 ? byApp.get(member.app.slice(0, bang)) : undefined);
+    if (id) return id;
   }
   return null;
 }
@@ -185,9 +200,9 @@ export function defaultCategoryOf(service: string): string | null {
 }
 
 /** Known app ids, for suggestions. */
-export const knownApps: string[] = Object.values(catalog.services).flatMap((s) => s.apps);
+export const knownApps: string[] = Object.values(catalog.services).flatMap(appIds);
 /** Known domains, for suggestions. */
-export const knownDomains: string[] = Object.values(catalog.services).flatMap((s) => s.domains);
+export const knownDomains: string[] = Object.values(catalog.services).flatMap((s) => s.domains ?? []);
 
 export function labelText(label: Label): string {
   return 'category' in label ? categoryName(label.category) : serviceName(label.service);
@@ -271,7 +286,7 @@ export function effectiveMembers(label: Label, changes: MappingChange[]): Member
     }
   } else {
     const s = catalog.services[label.service];
-    for (const app of s?.apps ?? []) members.set(`app:${app}`, { kind: 'app', value: app });
+    for (const app of s ? appIds(s) : []) members.set(`app:${app}`, { kind: 'app', value: app });
     for (const domain of s?.domains ?? []) members.set(`domain:${domain}`, { kind: 'domain', value: domain });
   }
   const key = labelKey(label);
