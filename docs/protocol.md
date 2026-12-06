@@ -1,4 +1,4 @@
-# Mast wire protocol, version 1
+# Mast wire protocol
 
 This is the contract between devices, clients and the relay. `docs/spec.md` says what the system does and why; this file says what goes over the wire. The Rust types in `crates/mast-model` are the source of truth for JSON shapes. If this file and the code disagree, fix one of them in the same change.
 
@@ -17,14 +17,14 @@ This is the contract between devices, clients and the relay. `docs/spec.md` says
 |---|---|
 | Account | `a_` + base32(16 random bytes) |
 | Client | `c_` + base32(SHA-256(signing public key)[0..16]) |
-| Person | `p_` + base32(16 random bytes) |
+| Person | `p_` + base32(SHA-256(person public key)[0..16]); a person from before grant version 2 keeps the `p_` + base32(16 random bytes) it was given |
 | Stream | `s_` + base32(16 bytes), see "Streams" |
 | Rule | `r_` + base32(16 random bytes) |
 | Event | ULID (26 characters, Crockford base32, upper case) |
 
-A client id is derived from its key, so an id can't be claimed by another key.
+A client id is derived from its key, so an id can't be claimed by another key. The same holds for a person id made since grant version 2 (see "Persons").
 
-Where an id's form matters, readers check it. Every id joined into a signing input with line feeds (an envelope's `id`, `stream` and `sender`, and its `slot`) must have its exact form, or the envelope doesn't parse. In a signed grant, `client` must be derived from `sign_key`, `issuer` from the key that verifies the signature, and `account` must be the expected account. Every other id (a grant's `person` and the keys of its `streams`, the ids inside event bodies) is only compared with others and never joined into anything signed, so one in the wrong form matches nothing; the Rust model doesn't check those when it reads them. The relay checks the form of every id it stores, and the local API checks ids in its paths.
+Where an id's form matters, readers check it. Every id joined into a signing input with line feeds (an envelope's `id`, `stream` and `sender`, and its `slot`) must have its exact form, or the envelope doesn't parse. In a signed grant, `client` must be derived from `sign_key`, `person` from `person_key` when there is one, `issuer` from the key that verifies the signature, and `account` must be the expected account. Every other id (a grant's `person` and the keys of its `streams`, the ids inside event bodies) is only compared with others and never joined into anything signed, so one in the wrong form matches nothing; the Rust model doesn't check those when it reads them. The relay checks the form of every id it stores, and the local API checks ids in its paths.
 
 ## Keys
 
@@ -34,6 +34,8 @@ Every client (device, app or agent) has:
 - an X25519 encryption key pair.
 
 Devices on one account also share a 32-byte **account secret**, handed over during pairing. The relay never sees it.
+
+A person may also have an Ed25519 **person key**; see "Persons".
 
 HPKE (RFC 9180) is used in base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305. An HPKE output is carried as `enc (32 bytes) || ciphertext`.
 
@@ -128,18 +130,20 @@ A device that doesn't hold the log in a device's latest heartbeat treats that de
 
 ## Grants
 
-A grant says what one client may do. It is `payload_b64 + "." + sig_b64`, with the signature over `"mast/grant/v1\n" + payload_b64` by the issuer.
+A grant says what one client may do, and for whom. This is grant version 2. Version 1, which accounts made before it still hold, is described under "Grant version 1" below.
+
+A grant is `payload_b64 + "." + sig_b64`, or `payload_b64 + "." + sig_b64 + "." + person_sig_b64` when it carries a person signature (see "Persons"). `sig` is the issuer's Ed25519 signature over `"mast/grant/v2\n" + payload_b64`.
 
 ```jsonc
 {
-  "v": 1,
+  "v": 2,
   "account": "a_…",
   "client": "c_…",
   "sign_key": "b64",
   "enc_key": "b64",
   "kind": "device",              // device | app | agent
   "person": "p_…",               // whose client this is
-  "name": "Pixel 9",
+  "person_key": "b64",           // the person's public key; absent for a person from before version 2
   "streams": { "*": ["append", "read"] },   // or per stream id
   "rules": { "add_block": { "max_retire_ms": null }, "add_allow": true, "retire": true },
   "issue": true,                 // may issue grants and stream key records; devices only
@@ -149,25 +153,103 @@ A grant says what one client may do. It is `payload_b64 + "." + sig_b64`, with t
 }
 ```
 
-- A **root grant** is self-issued (`issuer == client`) and is valid only if its `sign_key` is one of the account's roots, fixed when the account is created.
-- Any other grant is valid if its signature verifies under the issuer's `sign_key`, the issuer's own grant is valid and has `issue: true`, it has not expired and its client has not been revoked. Chains are at most 4 long, counting the root grant and the client's own.
+A grant has no `name`. A version 2 payload that has one is malformed: names are in the encrypted `core/directory` (see "Names"), so the relay never learns what a device or app is called.
+
+- A **root grant** is self-issued (`issuer == client`) and is valid only if its `sign_key` is one of the account's roots, fixed when the account is created, and it carries a person signature.
+- Any other grant is valid if its signature verifies under the issuer's `sign_key`, the issuer's own grant is valid and has `issue: true`, it has not expired, its client has not been revoked, and it meets the person rule below. Chains are at most 4 long, counting the root grant and the client's own.
 - **Only a grant with every right may have `issue`.** That is a `device` grant with `append` and `read` on `"*"` and `rules` of `{ "add_block": { "max_retire_ms": null }, "add_allow": true, "retire": true }`. Any other grant with `issue: true` is malformed. So nothing a client issues can be wider than what it holds itself.
 - **A root holds its root grant and no other.** A grant for a client whose `sign_key` is a root is valid only if it is the self-issued root grant. Otherwise any device could register a narrower grant for the root, and as the newest it would apply.
-- **Only a root grant may issue a grant for another person.** A grant's `person` must equal its issuer's `person` unless the issuer's grant is a root grant. A device can add devices, apps and agents for its own person, but can't make a client that speaks as someone else, for example as the approver of its own rules.
+- **The person rule.** A grant names a person, and it is valid only if that person signed for it, directly or through the device that issued it. Precisely, one of these holds:
+  - **Same person.** The issuer's grant (judged at this grant's `registered_at`) names the same `person` and the same `person_key` (both absent counts as the same). A device adds devices, apps and agents for its own person this way, and its own grant is the person's delegation to it.
+  - **Signed by the person.** The grant carries a person signature, and either it is a root grant or its issuer's grant is a root grant. This is how an account's first device joins, and how a root adds another person's first device (see "Adding a person").
+
+  So a client for a person can only be made by a device of that person, or by a root with that person's signature. A root can no longer make a client for another person, and nobody can make one for a person from before version 2 except that person's own devices.
 - "Valid" for an issuer means valid when the relay registered the grant it issued, using the `registered_at` times from `GET /accounts/{a}/grants`. A grant stays valid after its issuer expires or is revoked, as long as the issuer was valid at that moment.
-- `rules` is absent for clients that may not touch rules. `add_block.max_retire_ms` caps the retirement delay of blocks the client adds; `null` means no cap. The relay ignores `rules`; devices enforce it.
-- A **revocation** is `payload_b64 + "." + sig_b64` over `"mast/revoke/v1\n" + payload_b64`, with payload `{ "v": 1, "account", "client", "revoked_at", "issuer" }`, issued by a device with `issue: true`. A root can only be revoked by a root, so a stolen device can't take the account from its owner. A revoked client is refused at once. A revocation takes effect when the relay registers it and never earlier: what the client sent before that stands, and so do the grants it issued before that. `revoked_at` is the issuer's note of when it decided and decides nothing. If it could reach back, revoking a device with an early `revoked_at` would delete that device's blocks on every other device with no delay. `issued_at` is likewise only a claim, so a stolen key can't backdate grants. A grant registered in the same millisecond as the revocation counts as after it.
+- `rules` is absent for clients that may not touch rules. `add_block.max_retire_ms` caps the retirement delay of blocks the client adds; `null` means no cap. The relay ignores `rules`, except to check the "every right" condition above; devices enforce it.
+- A **revocation** is `payload_b64 + "." + sig_b64` over `"mast/revoke/v1\n" + payload_b64`, with payload `{ "v": 1, "account", "client", "revoked_at", "issuer" }`, issued by a device with `issue: true`. A root can only be revoked by a root, so a stolen device can't take the account from its owner. Any other client may be revoked by any device that may issue, of any person: revoking takes nothing back (below), so a person removing another's lost phone loosens nothing. A revoked client is refused at once. A revocation takes effect when the relay registers it and never earlier: what the client sent before that stands, and so do the grants it issued before that. `revoked_at` is the issuer's note of when it decided and decides nothing. If it could reach back, revoking a device with an early `revoked_at` would delete that device's blocks on every other device with no delay. `issued_at` is likewise only a claim, so a stolen key can't backdate grants. A grant registered in the same millisecond as the revocation counts as after it.
 
 Precisely, whether a client holds a valid grant at time T is decided from the relay's `registered_at` times (as `GET /accounts/{a}/grants` lists them), because `issued_at` and `revoked_at` are only the issuer's claims. `testdata/vectors/grants.json` has a worked example.
 
 - A grant registered after T is not valid at T. A grant is not valid at or after its `expires_at`.
-- The issuer's grant is judged at the grant's `registered_at`, not at T, and must be a `device` grant with `issue: true`, and either a root grant or one for the same `person`. So a grant stays valid after its issuer is revoked or expires, if it was registered before.
+- The issuer's grant is judged at the grant's `registered_at`, not at T, and must be a `device` grant with `issue: true` and meet the person rule. So a grant stays valid after its issuer is revoked or expires, if it was registered before.
 - A chain counts every grant up to and including the root grant: root alone is 1, root → device → app is 3.
 - A client is revoked from the `registered_at` of a valid revocation naming it. A revocation is valid if its signature verifies and its issuer held a valid `device` grant with `issue: true` at the revocation's `registered_at`, judged with only the revocations registered before it. Only a root may revoke a root.
-- If several of a client's grants are valid at T, the most recently registered one applies.
+- If several of a client's grants are valid at T, the most recently registered one applies. A device ignores a grant that gives a client another `kind` or `person` than one of its earlier grants (`docs/security.md`, finding 4).
 - A grant's `client` must equal the id derived from its `sign_key`, and its `account` must be the account it is registered to.
+- A version 1 grant is valid only if it was registered before the account's first version 2 grant (see "Grant version 1").
 
 **When now is.** An event is judged at its `received` time. Anything a client judges "now" (its own grant, which clients are valid, a stream key record before encrypting to it) is judged at its estimate of the relay's clock, but no earlier than the newest `registered_at` among the grants it has listed. The relay's clock has passed every registration, so an estimate a few milliseconds slow must not make a grant registered a moment ago look not yet valid.
+
+**What each reader checks.** The relay, `mast-crypto`'s `GrantSet` (used by the node, `mast-view` and the web app's core) and the TypeScript SDK apply the rules above, and agree on `testdata/vectors/grants.json`.
+
+- A grant whose person signature is present but doesn't verify under its `person_key`, whose `person` isn't derived from its `person_key`, or that has a person signature but no `person_key`, is malformed. The relay refuses it with `bad_request`; `GrantSet` and the SDK don't take it in.
+- A grant that lacks a person signature it needs (a root grant, or a grant from a root for another person) is refused by the relay with `forbidden`. A reader that is handed one anyway, by a relay it doesn't trust, takes it in but never finds it valid. Its client then holds no grant: the relay refuses its requests, every device drops its events and counts them as dropped, the SDK skips them, and nothing it issued is valid.
+- The engine is not told about grants, only each client's kind, person and rule rights over time (`ClientFacts`), so it doesn't change. What changes is that the person in those facts can no longer be one another person's root made up.
+
+### Persons
+
+A person is someone the account's rules can name as owner, subject or approver. Each person made since version 2 has a **person key**, an Ed25519 key pair, and an id derived from its public half:
+
+```
+person id = "p_" + base32(SHA-256(person public key)[0..16])
+```
+
+so the id can't be claimed with another key, and a relay that puts another key in a grant changes the id with it.
+
+**What it signs.** The person key signs exactly one thing: a grant for the person's first device, as `"mast/person/v2\n" + payload_b64`, over the same payload bytes the issuer signs. That payload binds the account, the client id and its keys, the person id and key, the kind, the streams and rule rights, `issue`, the issue time, the expiry and the issuer, so the signature can't be used for another client, another account or a wider grant. The context string differs from the issuer's (`"mast/grant/v2"`), so neither signature can pass for the other.
+
+**Where it lives.** Nowhere, after that. The person key is made in memory on the person's first device, when it creates an account or joins one as a new person, signs that device's grant, and is erased. It is never stored, wrapped or sent. A person's later devices, apps and agents act for them through the same-person rule: each is issued by a device of that person, so its grant is a delegation that leads back, grant by grant, to the one the person key signed. The browser never holds a person key; the web app is an `app` client admitted by a device of its person, as every app and agent is.
+
+Why not keep it, or copy it to every device of the person: a person key that outlives its use is a standing right to make clients for that person, which revoking a device doesn't take away. A thief of the device holding it, with a root's help, could keep making clients for the person after the device was revoked. Delegation through grants has no such right outside the devices themselves, and revoking a device ends what it can issue.
+
+**Losing a device.** Losing the first device costs nothing: its grant was only the first delegation. The person's other devices keep their grants (a grant stays valid after its issuer is revoked) and keep admitting devices, apps and agents for the person. A lost device is revoked from any other device that may issue. Each device admitted by a later device sits one link further down the chain, and chains are at most 4 long, so a person who replaces devices one from another eventually needs a device admitted again by a root.
+
+**Losing every device.** As before, nothing of the person's can be recovered, and nobody, a root included, can make a new client for that person again. Rules they own can't be retired, which is stricter, not looser. The person can join again as a new person with a new id. Key recovery remains an open question (`docs/spec.md`); what person keys would make possible is this: if the person key were kept offline by the person when it is made (written down as a recovery code, rather than erased), a root could later admit a replacement device for the *same* person by issuing it a grant the person key signs, under the rule above, and the person's rules would follow. Nothing of this is built, and what it costs (a long-lived secret on paper, which is exactly the standing right described above) is the decision to be made.
+
+**A root's own account.** The root of a new account makes a person key with its identity and signs its own root grant with it: `person` is derived from the key, and the grant carries both signatures.
+
+### Adding a person
+
+A person's first device joins through an invitation that a root makes, because only a root may issue for another person, and the new person's key must sign the grant before the root can register it. Two pairing mailboxes are used, addressed by one secret `S` (10 random bytes, shown as 16 base32 characters) that the inviting root makes and shows:
+
+```
+invite id  = base32(SHA-256("mast/invite/v2\n" + S)[0..10]),        key = HKDF-SHA256(S, info = "mast/invite/v2")
+grant id   = base32(SHA-256("mast/invite/v2/grant\n" + S)[0..10]),  key = HKDF-SHA256(S, info = "mast/invite/v2/grant")
+```
+
+Boxes are sealed as in "Pairing mailbox" under each mailbox's key.
+
+1. **Invite.** The root `PUT /pairings/{invite id}/request` with `{ "relay", "account", "roots", "account_secret", "issuer" }`, where `issuer` is its own client id, and shows the code.
+2. **Answer.** On the new person's device the code is typed in. It reads the invitation, makes its person key, and builds its own grant payload: a `device` grant with every right and `issue: true`, no expiry, `person` derived from the person key, `issuer` from the invitation. It signs the payload with the person key, erases the key, and `PUT /pairings/{invite id}/response` with `{ "name", "payload": payload_b64, "person_sig": b64 }`.
+3. **Admit.** On the root the code is entered again. It reads the answer and checks that the payload is exactly such a grant (this account, issued by itself, a client derived from the keys, every right, no expiry, the person derived from the person key) and that the person signature verifies. It signs the payload as issuer, registers `payload_b64.sig.person_sig`, wraps the stream keys to the new device as for any device, and `PUT /pairings/{grant id}/request` with `{ "grant" }`.
+4. **Join.** The new device polls the grant mailbox, checks that the grant is the payload it made with the root's signature and that the relay lists it as valid, and carries on as a joining device does.
+
+What the code authenticates: everything in both mailboxes, in both directions. The invitation tells the new device which relay and account it is joining, with the account's real root keys, so the relay can't put the device in an account of its own. The answer tells the root the new device's keys and the new person's key, so the relay can't substitute its own person key: the boxes are authenticated encryption under a key only holders of the code have, and the person id is derived from the key in any case. Existing members learn the new person's key from the registered grant, which the root signed over it; there is nothing else to learn it from, so there is nothing for the relay to swap. The relay can't introduce a person at all: that takes a root's signature on the grant.
+
+The invitation hands the account secret to whoever holds the code before the root has seen who answered. The account secret derives stream ids and decrypts nothing; the root still decides, at step 3, whether to admit.
+
+### Names
+
+A client's display name is not in its grant. Each device lists names in its `core/directory` in `state`, which is encrypted like every event body: its own name on the entry for its own `ext` stream, and the name of each app and agent it admitted on the entry for that client's `ext` stream. A reader takes a name from an entry it accepts as it accepts the stream's owner (a device naming itself, or a device that may issue naming an app or agent whose grant lets it append to that stream), and the newest accepted name for a client wins. A client nobody has named, or that a reader can't see the `state` stream for, is shown by its client id. A device on a version from before this reads the name from the grant, finds none in a version 2 grant, and shows an empty name.
+
+### Grant version 1, and accounts made with it
+
+Version 1 grants are as above except: `"v": 1`; signed over `"mast/grant/v1\n" + payload_b64`, with no person signature; a `name` field; no `person_key`; and person ids were random. Their person rule was weaker: a grant had to name its issuer's person unless the issuer's grant was a root grant, so a root could make a client for anyone.
+
+The relay registers only version 2 grants, and creates accounts only with a version 2 root grant. Readers judge version 1 grants by the version 1 rules, and only those registered before the account's first version 2 grant. A version 1 grant registered later is never valid.
+
+**Upgrading an account.** An account made with version 1 needs no step to upgrade. Its version 1 grants stay valid as they were, its person ids stay as they are, and every rule, retirement and approval that names them means the same. From the moment the relay runs version 2 it registers only version 2 grants, so new clients get version 2 grants and nothing else can be added in the old form. A device of a person from version 1 (who has no person key) issues version 2 grants for that person with no `person_key`, under the same-person rule; no other person's root can issue for them at all, since that would need a person signature.
+
+Persons from version 1 get no key, for two reasons. Their ids are random, so a key can't be tied to one by derivation: a key would have to be bound by whichever device of the person claimed it first, and a root that had already made itself a client for the person under version 1 could claim it first. And replacing their ids with derived ones would change the person every rule names, so blocks would stop applying to the devices they covered. A person key is needed only for a root to add a device for a person, which is what should no longer happen; for a person from version 1, it now can't.
+
+Nothing makes a device lose a block in the upgrade: no grant that was valid becomes invalid, no person id changes, and the engine's facts don't change.
+
+What the upgrade doesn't do:
+
+- A client that a root made for another person under version 1 stays valid, and that client's device can issue version 2 grants for that person. The person can see it in `mast devices` and revoke it from any of their devices.
+- A relay run by a root can stamp a version 1 grant it made after the upgrade as registered before the account's first version 2 grant, and so before any check can tell. In accounts made with version 2 no version 1 grant is valid at all, so this applies only to accounts made before.
+- A device still running a version from before this can't read version 2 grants. It drops the events of every client admitted since, including blocks they add, and can't admit anything: the relay refuses its version 1 grants. Update every device.
+- Names in version 1 grants stay where they are, inside the signed bytes the relay stores and lists. Only version 2 grants are free of them.
 
 ## Request authentication
 
@@ -188,9 +270,9 @@ All paths are under `/v1`. Errors are `{ "error": { "code": "…", "message": "�
 | Method and path | Purpose |
 |---|---|
 | `GET /time` | `{ "now": ms }` |
-| `POST /accounts` | Create an account. Body `{ "account", "root_grant", "signup_token" }`. Signed by the root key. `signup_token` must match the relay's `SIGNUP_TOKEN` secret when one is set. |
+| `POST /accounts` | Create an account. Body `{ "account", "root_grant", "signup_token" }`. Signed by the root key. The root grant must be a version 2 root grant with its person signature. `signup_token` must match the relay's `SIGNUP_TOKEN` secret when one is set. |
 | `GET /accounts/{a}` | `{ "account", "roots": ["b64"], "created_at" }` |
-| `POST /accounts/{a}/grants` | Register a grant. Body `{ "grant" }`. |
+| `POST /accounts/{a}/grants` | Register a grant. Body `{ "grant" }`. Only version 2 grants; a version 1 grant is `bad_request`. |
 | `GET /accounts/{a}/grants` | `{ "grants": [{ "grant", "registered_at" }], "revocations": [{ "revocation", "registered_at" }] }` |
 | `POST /accounts/{a}/revocations` | Body `{ "revocation" }`. |
 | `PUT /accounts/{a}/streams/{s}/keys/{epoch}` | Announce a stream key. Body `{ "record" }`. Caller must be a device. |
@@ -218,8 +300,10 @@ A new device has no grant, so pairing goes through a short-lived mailbox address
 1. The new device makes a random 10-byte pairing secret `S` and shows it as 16 base32 characters.
 2. `pairing id = base32(SHA-256("mast/pairing/v1\n" + S)[0..10])`, hashing the 10 raw bytes of `S`, and `key = HKDF-SHA256(S, info = "mast/pairing/v1")`.
 3. The new device `PUT /pairings/{id}/request` with `{ "box": "b64" }`. A box is a 12-byte random nonce followed by ChaCha20-Poly1305 ciphertext under `key`, with no associated data. The plaintext is `{ "sign_key", "enc_key", "name", "kind" }`.
-4. An existing device is given `S`, reads `GET /pairings/{id}/request`, issues a grant, registers it, wraps the stream keys, and `PUT /pairings/{id}/response` with a box holding `{ "relay", "account", "person", "grant", "roots", "account_secret", "ext_stream" }`. `ext_stream` is present only for an app or agent: it is the `ext` stream the device made for the new client's own events, which the grant lets it append to. A device makes its own `ext` stream when it joins.
+4. An existing device is given `S`, reads `GET /pairings/{id}/request`, issues a grant for its own person (the same-person rule in "Grants"), registers it, wraps the stream keys, and `PUT /pairings/{id}/response` with a box holding `{ "relay", "account", "person", "grant", "roots", "account_secret", "ext_stream" }`. `ext_stream` is present only for an app or agent: it is the `ext` stream the device made for the new client's own events, which the grant lets it append to. A device makes its own `ext` stream when it joins.
 5. The new device polls `GET /pairings/{id}/response`.
+
+This is how a person adds their own devices, and how a device admits an app or agent: the name in the request goes into the admitting device's `core/directory` (for an app or agent) or the new device's own (for a device), not into the grant. A new person's first device joins differently, through an invitation; see "Adding a person".
 
 A mailbox lives for 10 minutes from its first write. Each side can be written once: writing the same box again succeeds, a different one is a `conflict`. `GET` returns `{ "box" }`, or `not_found` until that side is written. The relay learns nothing but the timing.
 
