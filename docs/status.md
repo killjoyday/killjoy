@@ -63,15 +63,14 @@ Updated as work lands. Newest first.
 
 ## In progress
 
-Nothing.
+- `lane/release`: a `core/release` event that gives up a revoked device's missing rules after a seven-day wait (`docs/security.md`, second review, question A).
+- `lane/pairing-cutoff`: the consent cut-off carried in the sealed pairing answer, so a joining device doesn't take the relay's word for it (question F).
 
 ## Next
 
 - An app icon: `design/icons/` holds the proposals and `design/icons/lashing.html` the variations on the one preferred so far; none is exported to the apps yet.
 - Android: the app has not been used with TalkBack itself, only checked in the accessibility tree.
 - Who may bind a child (`docs/security.md`, decision G).
-- Giving up a revoked device's missing rules (`docs/security.md`, question A): designed, not built.
-- Carrying the consent cut-off in the pairing answer (`docs/security.md`, question F): designed, not built.
 
 ## Known gaps
 
