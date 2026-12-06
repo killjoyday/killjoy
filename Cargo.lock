@@ -1699,6 +1699,7 @@ name = "mast-web"
 version = "0.1.0"
 dependencies = [
  "mast-api",
+ "mast-catalog",
  "mast-crypto",
  "mast-engine",
  "mast-model",

@@ -41,7 +41,7 @@ lint:
 
 # Verify wasm32-unknown-unknown crates stay portable.
 wasm-check:
-    {{cargo}} check --target wasm32-unknown-unknown -p mast-model -p mast-crypto -p mast-engine
+    {{cargo}} check --target wasm32-unknown-unknown -p mast-model -p mast-crypto -p mast-engine -p mast-view -p mast-web
 
 # Format all Rust code (runs locally because it edits files).
 fmt:
