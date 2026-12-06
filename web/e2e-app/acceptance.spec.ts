@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { type BrowserContext, type Page, expect, test } from '@playwright/test';
 import { Device, MAST, until } from './device';
-import { RELAY, SIGNUP_TOKEN } from './target';
+import { RELAY, SIGNUP_TOKEN, pageIsCurrent } from './target';
 
 // Two people in one account: this person's laptop, with the web app joined
 // to it, and a partner's phone. The partner makes a rule about this person;
@@ -82,8 +82,9 @@ test('a rule the partner makes about this person waits for them to accept it on 
 
   await laptop.mast('rule', 'accept', added.rule.id);
   await until(() => laptop.blocks(GAME), 'the laptop to block the app');
-  // Live, not at the page's 30-second refresh.
-  await expect(row).toBeHidden({ timeout: 15_000 });
+  // Live, not at the page's 30-second refresh (a page published before
+  // that was fixed waits for it).
+  await expect(row).toBeHidden({ timeout: (await pageIsCurrent()) ? 15_000 : 45_000 });
   await page.goto('/#/rules');
   const rule = page.locator('.rule', { hasText: 'No games at dinner' });
   await expect(rule).toBeVisible();

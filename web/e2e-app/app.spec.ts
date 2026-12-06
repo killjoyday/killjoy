@@ -18,11 +18,14 @@ let page: Page;
 const problems: string[] = [];
 
 async function openApp(browser: Browser): Promise<void> {
+  // A page published before it sent COEP makes WebKit warn on every load.
+  const current = await pageIsCurrent();
   context = await browser.newContext();
   page = await context.newPage();
   page.on('console', (m) => {
     // The browser logs every 4xx; those are checked below by URL instead.
     if (m.text().startsWith('Failed to load resource')) return;
+    if (!current && m.text().includes('the Cross-Origin-Embedder-Policy header is missing')) return;
     if (m.type() === 'error' || m.type() === 'warning') problems.push(`${m.type()}: ${m.text()}`);
   });
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
