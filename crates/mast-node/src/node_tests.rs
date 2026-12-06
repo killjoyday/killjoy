@@ -2995,3 +2995,232 @@ async fn coming_to_the_front_plans_the_wake_at_the_limit() {
         .next_change()
         .is_none_or(|t| t.since(g.clock.now()) > 15_000));
 }
+
+// ---- Cancelling a waiting pairing ----
+
+/// A relay that knows only the pairing mailbox and the time, each side
+/// written once as the real one does, or that answers every request with a
+/// server error while `down`.
+#[derive(Clone, Default)]
+struct Mailbox {
+    sides: Arc<std::sync::Mutex<BTreeMap<String, String>>>,
+    down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Mailbox {
+    async fn start() -> (Self, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mailbox = Mailbox::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let served = mailbox.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mailbox = served.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    // Read the head, then as much body as it announces.
+                    let (head, body) = loop {
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&raw).to_string();
+                        if let Some(at) = text.find("\r\n\r\n") {
+                            let head = text[..at].to_string();
+                            let length = head
+                                .lines()
+                                .find_map(|l| {
+                                    let l = l.to_ascii_lowercase();
+                                    l.strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            if raw.len() >= at + 4 + length {
+                                break (head, text[at + 4..at + 4 + length].to_string());
+                            }
+                        }
+                    };
+                    let (status, reply) = mailbox.answer(&head, &body);
+                    let resp = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (mailbox, format!("http://{addr}"))
+    }
+
+    fn answer(&self, head: &str, body: &str) -> (u16, String) {
+        let error = |code: &str| format!(r#"{{"error":{{"code":"{code}","message":"{code}"}}}}"#);
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return (500, error("internal"));
+        }
+        let mut words = head.split_whitespace();
+        let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+        if path == "/v1/time" {
+            return (200, format!(r#"{{"now":{}}}"#, mast_platform::now_ms().0));
+        }
+        let Some(side) = path.strip_prefix("/v1/pairings/") else {
+            return (404, error("not_found"));
+        };
+        let mut sides = self.sides.lock().unwrap();
+        match method {
+            "GET" => match sides.get(side) {
+                Some(sealed) => (200, format!(r#"{{"box":"{sealed}"}}"#)),
+                None => (404, error("not_found")),
+            },
+            "PUT" => {
+                let sealed = serde_json::from_str::<serde_json::Value>(body).unwrap()["box"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                match sides.get(side) {
+                    Some(old) if *old != sealed => (409, error("conflict")),
+                    _ => {
+                        sides.insert(side.to_string(), sealed);
+                        (200, "{}".into())
+                    }
+                }
+            }
+            _ => (404, error("not_found")),
+        }
+    }
+
+    fn get(&self, mailbox: &str, side: &str) -> Option<String> {
+        self.sides
+            .lock()
+            .unwrap()
+            .get(&format!("{mailbox}/{side}"))
+            .cloned()
+    }
+
+    fn put(&self, mailbox: &str, side: &str, sealed: String) {
+        self.sides
+            .lock()
+            .unwrap()
+            .insert(format!("{mailbox}/{side}"), sealed);
+    }
+}
+
+fn start(relay: &str) -> StartPairing {
+    StartPairing {
+        relay: relay.into(),
+        device_name: "phone".into(),
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_waiting_pairing_closes_its_mailbox_and_lets_another_start() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let f = fixture();
+    let started = f.node.start_pairing(start(&relay)).await.unwrap();
+    assert!(matches!(
+        f.node.start_pairing(start(&relay)).await,
+        Err(NodeError::Conflict(_))
+    ));
+
+    let cancelled = f.node.cancel_pairing().await.unwrap();
+    assert_eq!(cancelled.code, started.code);
+    assert!(cancelled.withdrawn);
+    // The side an existing device would answer in now says so.
+    let secret = mast_crypto::PairingSecret::from_code(&started.code).unwrap();
+    let closed = mailbox.get(&secret.id(), "response").expect("closed");
+    assert!(secret.is_withdrawn_pairing(&closed));
+    // Nothing is left: no pairing, no account, the same identity.
+    tokio::task::yield_now().await;
+    assert!(matches!(
+        f.node.pairing_state().await,
+        Err(NodeError::NotFound(_))
+    ));
+    let status = f.node.status().await.unwrap();
+    assert!(status.account.is_none());
+    assert!(matches!(
+        f.node.cancel_pairing().await,
+        Err(NodeError::NotFound(_))
+    ));
+
+    // Another pairing can start, and its state isn't touched by the old one.
+    let again = f.node.start_pairing(start(&relay)).await.unwrap();
+    assert_ne!(again.code, started.code);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(matches!(
+        f.node.pairing_state().await.unwrap(),
+        PairingState::Waiting { code, .. } if code == again.code
+    ));
+    f.node.cancel_pairing().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_while_the_relay_is_unreachable_stops_all_the_same() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let f = fixture();
+    f.node.start_pairing(start(&relay)).await.unwrap();
+    mailbox
+        .down
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let cancelled = f.node.cancel_pairing().await.unwrap();
+    assert!(!cancelled.withdrawn, "the relay wasn't told");
+    assert!(matches!(
+        f.node.pairing_state().await,
+        Err(NodeError::NotFound(_))
+    ));
+    mailbox
+        .down
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    f.node.start_pairing(start(&relay)).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pairing_already_answered_is_not_cancelled() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let f = fixture();
+    let started = f.node.start_pairing(start(&relay)).await.unwrap();
+    let secret = mast_crypto::PairingSecret::from_code(&started.code).unwrap();
+    // Another device answered (here with something this one can't use).
+    mailbox.put(&secret.id(), "response", secret.seal_withdrawn_admission());
+    assert!(matches!(
+        f.node.cancel_pairing().await,
+        Err(NodeError::Conflict(_))
+    ));
+}
+
+#[tokio::test]
+async fn cancelling_a_wait_to_be_admitted_as_a_person_closes_the_grant_mailbox() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let root = mast_crypto::Identity::generate();
+    let secret = mast_crypto::PairingSecret::generate();
+    let invite = mast_model::PersonInvite {
+        relay: relay.clone(),
+        account: mast_model::AccountId::new_unchecked("a_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        roots: vec![root.sign_key().to_b64()],
+        account_secret: "A".repeat(43),
+        issuer: root.client_id().clone(),
+    };
+    mailbox.put(&secret.invite_id(), "request", secret.seal_invite(&invite));
+    let f = fixture();
+    let code = secret.code().to_string();
+    f.node
+        .join_as_person(JoinAsPerson {
+            relay: relay.clone(),
+            code: code.clone(),
+            device_name: "new phone".into(),
+        })
+        .await
+        .unwrap();
+    let cancelled = f.node.cancel_pairing().await.unwrap();
+    assert_eq!(cancelled.code, code);
+    assert!(cancelled.withdrawn);
+    // The root would find the grant mailbox closed and refuse to admit.
+    let closed = mailbox
+        .get(&secret.invite_grant_id(), "request")
+        .expect("closed");
+    assert!(secret.is_withdrawn_admission(&closed));
+    assert!(f.node.status().await.unwrap().account.is_none());
+}

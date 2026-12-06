@@ -127,11 +127,34 @@ struct Inner {
     shutdown: watch::Sender<bool>,
     /// The pairing this device started, if any.
     pairing: Mutex<Option<PairingState>>,
+    /// The pairing still waiting, which `cancel_pairing` can stop.
+    waiting: Mutex<Option<Waiting>>,
     next_change: Mutex<Option<TimeMs>>,
     run_lock: tokio::sync::Mutex<()>,
     send_lock: tokio::sync::Mutex<()>,
     refresh_lock: tokio::sync::Mutex<()>,
     setup_lock: tokio::sync::Mutex<()>,
+}
+
+/// A pairing this device started that is still waiting for the other
+/// device, as `cancel_pairing` needs it.
+struct Waiting {
+    code: String,
+    /// Set to stop the waiting task. The task checks it again under the
+    /// setup lock before it joins, so a cancelled pairing never joins.
+    stop: watch::Sender<bool>,
+    client: RelayClient,
+    /// The mailbox and side the other device would answer in, and the
+    /// withdrawal to write there.
+    mailbox: String,
+    side: MailboxSide,
+    withdrawal: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MailboxSide {
+    Request,
+    Response,
 }
 
 /// Digest of rule states watched for transitions (entering/leaving force,
@@ -272,6 +295,7 @@ impl Node {
                 account_changed: watch::channel(0).0,
                 shutdown: watch::channel(false).0,
                 pairing: Mutex::new(None),
+                waiting: Mutex::new(None),
                 next_change: Mutex::new(None),
                 run_lock: tokio::sync::Mutex::new(()),
                 send_lock: tokio::sync::Mutex::new(()),
@@ -1800,28 +1824,104 @@ impl Node {
         let code = secret.code().to_string();
         let lifetime = i64::try_from(PAIRING_LIFETIME.as_millis()).unwrap_or(i64::MAX);
         let expires_at = self.state()?.now().plus(lifetime);
+        let stop = self.wait_for(Waiting {
+            code: code.clone(),
+            stop: watch::channel(false).0,
+            client: client.clone(),
+            mailbox: secret.id(),
+            side: MailboxSide::Response,
+            withdrawal: secret.seal_withdrawn_pairing(),
+        })?;
         *lock(&self.inner.pairing)? = Some(PairingState::Waiting {
             code: code.clone(),
             expires_at,
         });
         let node = self.clone();
         let relay = request.relay.clone();
-        self.finish_pairing_in_background(async move {
-            node.wait_for_pairing(client, secret, identity, name, relay)
+        let stopped = stop.clone();
+        self.finish_pairing_in_background(code.clone(), stopped, async move {
+            node.wait_for_pairing(client, secret, identity, name, relay, stop)
                 .await
         });
         Ok(PairingStarted { code, expires_at })
+    }
+
+    /// Notes the pairing now waiting and returns what tells its task to stop.
+    fn wait_for(&self, waiting: Waiting) -> Result<watch::Receiver<bool>> {
+        let stop = waiting.stop.subscribe();
+        *lock(&self.inner.waiting)? = Some(waiting);
+        Ok(stop)
+    }
+
+    /// `POST /pairing/cancel`: stops the pairing or invitation this device is
+    /// waiting on, so another can start. It closes the relay's mailbox where
+    /// the other device would answer, so that device refuses to go on, and
+    /// leaves this device as it was: a pairing that is already joining
+    /// finishes first, and then there is nothing to cancel. Refused if the
+    /// other device has answered already, since then this device is joining.
+    pub async fn cancel_pairing(&self) -> Result<PairingCancelled> {
+        let _setup = self.inner.setup_lock.lock().await;
+        let Some(waiting) = lock(&self.inner.waiting)?.take() else {
+            return Err(NodeError::NotFound("no pairing is waiting".into()));
+        };
+        let closed = match waiting.side {
+            MailboxSide::Response => {
+                waiting
+                    .client
+                    .put_pairing_response(&waiting.mailbox, &waiting.withdrawal)
+                    .await
+            }
+            MailboxSide::Request => {
+                waiting
+                    .client
+                    .put_pairing_request(&waiting.mailbox, &waiting.withdrawal)
+                    .await
+            }
+        };
+        let withdrawn = match closed {
+            Ok(()) => true,
+            Err(error) if error.relay_code() == Some(RelayErrorCode::Conflict) => {
+                // The other device answered first; the waiting task will
+                // join with that answer.
+                let code = waiting.code.clone();
+                *lock(&self.inner.waiting)? = Some(waiting);
+                return Err(NodeError::Conflict(format!(
+                    "the other device already answered pairing {code}; this device is joining"
+                )));
+            }
+            // An unreachable relay (perhaps the wrong one) can't be told, but
+            // this device stops all the same: it never takes up an answer.
+            Err(_) => false,
+        };
+        let _ = waiting.stop.send(true);
+        *lock(&self.inner.pairing)? = None;
+        Ok(PairingCancelled {
+            code: waiting.code,
+            withdrawn,
+        })
     }
 
     /// Runs the waiting half of a pairing, then records how it went for
     /// [`Node::pairing_state`].
     fn finish_pairing_in_background(
         &self,
+        code: String,
+        stop: watch::Receiver<bool>,
         waiting: impl std::future::Future<Output = Result<()>> + Send + 'static,
     ) {
         let node = self.clone();
         tokio::spawn(async move {
             let result = waiting.await;
+            // A cancelled pairing leaves no state behind: `cancel_pairing`
+            // cleared it, and another pairing may have started since.
+            if *stop.borrow() {
+                return;
+            }
+            if let Ok(mut waiting) = lock(&node.inner.waiting) {
+                if waiting.as_ref().is_some_and(|w| w.code == code) {
+                    *waiting = None;
+                }
+            }
             let state = match result {
                 Ok(()) => match node.state() {
                     Ok(st) => PairingState::Done {
@@ -1893,15 +1993,33 @@ impl Node {
         let code = secret.code().to_string();
         let lifetime = i64::try_from(PAIRING_LIFETIME.as_millis()).unwrap_or(i64::MAX);
         let expires_at = self.state()?.now().plus(lifetime);
+        let stop = self.wait_for(Waiting {
+            code: code.clone(),
+            stop: watch::channel(false).0,
+            client: client.clone(),
+            mailbox: secret.invite_grant_id(),
+            side: MailboxSide::Request,
+            withdrawal: secret.seal_withdrawn_admission(),
+        })?;
         *lock(&self.inner.pairing)? = Some(PairingState::Waiting {
             code: code.clone(),
             expires_at,
         });
         let node = self.clone();
         let relay = request.relay.clone();
-        self.finish_pairing_in_background(async move {
-            node.wait_for_admission(client, secret, invite, payload_b64, identity, name, relay)
-                .await
+        let stopped = stop.clone();
+        self.finish_pairing_in_background(code.clone(), stopped, async move {
+            node.wait_for_admission(
+                client,
+                secret,
+                invite,
+                payload_b64,
+                identity,
+                name,
+                relay,
+                stop,
+            )
+            .await
         });
         Ok(PairingStarted { code, expires_at })
     }
@@ -1916,6 +2034,7 @@ impl Node {
         identity: Identity,
         name: String,
         relay: String,
+        mut stop: watch::Receiver<bool>,
     ) -> Result<()> {
         let deadline = Instant::now() + PAIRING_LIFETIME;
         let mut shutdown = self.inner.shutdown.subscribe();
@@ -1932,6 +2051,7 @@ impl Node {
             }
             tokio::select! {
                 _ = wait_shutdown(&mut shutdown) => return Err(NodeError::Internal("shutting down".into())),
+                _ = stop.wait_for(|stop| *stop) => return Err(cancelled()),
                 _ = tokio::time::sleep(PAIRING_POLL) => {}
             }
         };
@@ -1953,6 +2073,9 @@ impl Node {
             ext_stream: None,
         };
         let _setup = self.inner.setup_lock.lock().await;
+        if *stop.borrow() {
+            return Err(cancelled());
+        }
         self.join(client, response, identity, name, relay).await
     }
 
@@ -2007,6 +2130,12 @@ impl Node {
             }
             Err(error) => return Err(error.into()),
         };
+        // A new device that cancelled closed the side this root answers in.
+        match client.get_pairing_request(&secret.invite_grant_id()).await {
+            Ok(boxed) => return Err(answered(secret.is_withdrawn_admission(&boxed.data))),
+            Err(error) if not_found(&error) => {}
+            Err(error) => return Err(error.into()),
+        }
         let (grant, new_client, client_wraps, summary) = {
             let st = self.state()?;
             if !st.account.is_root() {
@@ -2052,12 +2181,18 @@ impl Node {
                 .put_wrapped_key(&account, &stream, epoch, &new_client, &wrapped)
                 .await?;
         }
-        client
+        if let Err(error) = client
             .put_pairing_request(
                 &secret.invite_grant_id(),
                 &secret.seal_admitted(&PersonAdmitted { grant }),
             )
-            .await?;
+            .await
+        {
+            if error.relay_code() == Some(RelayErrorCode::Conflict) {
+                return Err(self.take_back(new_client).await);
+            }
+            return Err(error.into());
+        }
         self.refresh_account().await?;
         Ok(PairingAccepted {
             device: new_client,
@@ -2067,6 +2202,25 @@ impl Node {
         })
     }
 
+    /// Revokes a client this device has just registered a grant for, when
+    /// the new device cancelled between the check and the answer: nobody
+    /// will use that grant. Returns the error to report.
+    async fn take_back(&self, client: ClientId) -> NodeError {
+        let revoked = match self.refresh_account().await {
+            Ok(()) => self.revoke_device(client.clone(), None).await.map(|_| ()),
+            Err(error) => Err(error),
+        };
+        match revoked {
+            Ok(()) => NodeError::Conflict(
+                "the new device cancelled the pairing; its grant was revoked again".into(),
+            ),
+            Err(error) => NodeError::Conflict(format!(
+                "the new device cancelled the pairing, and revoking the grant made for it \
+                 ({client}) failed: {error}; revoke it from the device list"
+            )),
+        }
+    }
+
     async fn wait_for_pairing(
         &self,
         client: RelayClient,
@@ -2074,6 +2228,7 @@ impl Node {
         identity: Identity,
         name: String,
         relay: String,
+        mut stop: watch::Receiver<bool>,
     ) -> Result<()> {
         let deadline = Instant::now() + PAIRING_LIFETIME;
         let mut shutdown = self.inner.shutdown.subscribe();
@@ -2094,10 +2249,14 @@ impl Node {
             let sleep_for = wait.min(deadline.saturating_duration_since(now));
             tokio::select! {
                 _ = wait_shutdown(&mut shutdown) => return Err(NodeError::Internal("shutting down".into())),
+                _ = stop.wait_for(|stop| *stop) => return Err(cancelled()),
                 _ = tokio::time::sleep(sleep_for) => {}
             }
         };
         let _setup = self.inner.setup_lock.lock().await;
+        if *stop.borrow() {
+            return Err(cancelled());
+        }
         self.join(client, response, identity, name, relay).await
     }
 
@@ -2250,6 +2409,12 @@ impl Node {
             Err(error) => return Err(error.into()),
         };
         let pairing = secret.open_request(&boxed.data)?;
+        // A new device that cancelled closed the side this device answers in.
+        match client.get_pairing_response(&secret.id()).await {
+            Ok(boxed) => return Err(answered(secret.is_withdrawn_pairing(&boxed.data))),
+            Err(error) if not_found(&error) => {}
+            Err(error) => return Err(error.into()),
+        }
         let kind = request.kind.unwrap_or(ClientKind::Device);
         if kind != pairing.kind {
             return Err(NodeError::bad(format!(
@@ -2393,9 +2558,15 @@ impl Node {
                 .put_wrapped_key(&account, &stream, epoch, &new_client, &wrapped)
                 .await?;
         }
-        client
+        if let Err(error) = client
             .put_pairing_response(&secret.id(), &secret.seal_response(&response))
-            .await?;
+            .await
+        {
+            if error.relay_code() == Some(RelayErrorCode::Conflict) {
+                return Err(self.take_back(new_client).await);
+            }
+            return Err(error.into());
+        }
         self.refresh_account().await?;
         if kind != ClientKind::Device {
             {
@@ -3126,6 +3297,19 @@ fn latest(grants: &[StoredGrant]) -> TimeMs {
         .map(|g| g.registered_at)
         .max()
         .unwrap_or_default()
+}
+
+/// Why a pairing whose answer side is already written can't be answered.
+fn answered(withdrawn: bool) -> NodeError {
+    NodeError::Conflict(if withdrawn {
+        "the new device cancelled this pairing".into()
+    } else {
+        "this pairing has already been answered".into()
+    })
+}
+
+fn cancelled() -> NodeError {
+    NodeError::Conflict("the pairing was cancelled".into())
 }
 
 fn tamper(detail: String) -> Receipt {

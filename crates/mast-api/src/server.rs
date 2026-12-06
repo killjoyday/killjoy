@@ -32,10 +32,10 @@ use crate::{
     AcceptPairing, AccountCreated, AdmitPerson, ApiError, Backend, BrowserDecision,
     BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery,
     Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery,
-    InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingPreview,
-    PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded, RetireStarted, RuleAdded,
-    RuleExplanation, Rules, StartPairing, Status, Template, UsageDetail, UsageDetailQuery,
-    UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
+    InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled,
+    PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded,
+    RetireStarted, RuleAdded, RuleExplanation, Rules, StartPairing, Status, Template, UsageDetail,
+    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -74,6 +74,7 @@ pub(crate) fn router_with_shutdown(
         .route("/pairing/start", post(start_pairing))
         .route("/pairing/accept", post(accept_pairing))
         .route("/pairing/join", post(join_as_person))
+        .route("/pairing/cancel", post(cancel_pairing))
         .route("/persons/invite", post(invite_person))
         .route("/persons/admit", post(admit_person))
         .route("/devices", get(devices))
@@ -393,6 +394,10 @@ async fn join_as_person(
     input: Result<Json<JoinAsPerson>, JsonRejection>,
 ) -> ApiResult<PairingStarted> {
     s.backend.join_as_person(body(input)?).await.map(Json)
+}
+
+async fn cancel_pairing(State(s): State<AppState>) -> ApiResult<PairingCancelled> {
+    s.backend.cancel_pairing().await.map(Json)
 }
 
 async fn invite_person(State(s): State<AppState>) -> ApiResult<PairingStarted> {

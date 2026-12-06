@@ -3,8 +3,8 @@
 use chacha20poly1305::aead::Aead;
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
 use mast_model::{
-    PairingRequest, PairingResponse, PersonAdmitted, PersonAnswer, PersonInvite, INVITE_CONTEXT,
-    INVITE_GRANT_CONTEXT, PAIRING_CONTEXT,
+    PairingRequest, PairingResponse, PairingWithdrawn, PersonAdmitted, PersonAnswer, PersonInvite,
+    INVITE_CONTEXT, INVITE_GRANT_CONTEXT, PAIRING_CONTEXT,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -118,6 +118,39 @@ impl PairingSecret {
         self.open(INVITE_GRANT_CONTEXT, sealed)
     }
 
+    /// Encrypts a withdrawal for the pairing mailbox's response side: the
+    /// new device has stopped waiting, so nobody may answer.
+    pub fn seal_withdrawn_pairing(&self) -> String {
+        self.seal(
+            PAIRING_CONTEXT,
+            &PairingWithdrawn { withdrawn: true },
+            random(),
+        )
+    }
+
+    /// Whether a box from the pairing mailbox's response side is a
+    /// withdrawal.
+    pub fn is_withdrawn_pairing(&self, sealed: &str) -> bool {
+        self.open::<PairingWithdrawn>(PAIRING_CONTEXT, sealed)
+            .is_ok_and(|w| w.withdrawn)
+    }
+
+    /// Encrypts a withdrawal for the grant mailbox's request side: the new
+    /// person's device has stopped waiting, so the root may not admit it.
+    pub fn seal_withdrawn_admission(&self) -> String {
+        self.seal(
+            INVITE_GRANT_CONTEXT,
+            &PairingWithdrawn { withdrawn: true },
+            random(),
+        )
+    }
+
+    /// Whether a box from the grant mailbox's request side is a withdrawal.
+    pub fn is_withdrawn_admission(&self, sealed: &str) -> bool {
+        self.open::<PairingWithdrawn>(INVITE_GRANT_CONTEXT, sealed)
+            .is_ok_and(|w| w.withdrawn)
+    }
+
     fn cipher(&self, context: &str) -> ChaCha20Poly1305 {
         let key = hkdf32(&self.0, context);
         ChaCha20Poly1305::new(&(*key).into())
@@ -181,6 +214,23 @@ mod tests {
             name: "Pixel 9".into(),
             kind: ClientKind::Device,
         }
+    }
+
+    #[test]
+    fn a_withdrawal_is_told_apart_from_an_answer() {
+        let secret = PairingSecret::generate();
+        let withdrawn = secret.seal_withdrawn_pairing();
+        assert!(secret.is_withdrawn_pairing(&withdrawn));
+        assert!(secret.open_response(&withdrawn).is_err());
+        // Another mailbox's key, or another secret, doesn't read it.
+        assert!(!secret.is_withdrawn_admission(&withdrawn));
+        assert!(!PairingSecret::generate().is_withdrawn_pairing(&withdrawn));
+        let admission = secret.seal_withdrawn_admission();
+        assert!(secret.is_withdrawn_admission(&admission));
+        assert!(secret.open_admitted(&admission).is_err());
+        // A real answer isn't a withdrawal.
+        let request = secret.seal_request(&request());
+        assert!(!secret.is_withdrawn_pairing(&request));
     }
 
     #[test]

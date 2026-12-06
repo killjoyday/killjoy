@@ -215,6 +215,35 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         bail!("A is not in relay mode after creating an account");
     }
 
+    step("B starts a pairing and cancels it; A can't admit it");
+    let cancelled = b
+        .node
+        .start_pairing(StartPairing {
+            relay: relay.into(),
+            device_name: String::new(),
+        })
+        .await?;
+    let stopped = b.node.cancel_pairing().await?;
+    if stopped.code != cancelled.code || !stopped.withdrawn {
+        bail!("cancelling didn't close the mailbox: {stopped:?}");
+    }
+    ok(format!("B cancelled {}", cancelled.code));
+    match a
+        .node
+        .accept_pairing(AcceptPairing {
+            code: cancelled.code,
+            kind: None,
+            grant: None,
+        })
+        .await
+    {
+        Err(mast_node::NodeError::Conflict(reason)) => ok(format!("A refuses: {reason}")),
+        other => bail!("A admitted a cancelled pairing: {other:?}"),
+    }
+    if b.node.status().await?.account.is_some() {
+        bail!("B is half-joined after cancelling");
+    }
+
     step("pair B; A admits it");
     pair(relay, &a, &b).await?;
     wait_for("A and B both list two valid devices", SYNC, || async {
