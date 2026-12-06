@@ -12,7 +12,7 @@ pnpm test           # unit tests (vitest)
 pnpm build          # writes build/, which the Rust build embeds
 ```
 
-The demo server is the real loopback transport with a `FakeBackend` holding two weeks of usage, two devices, an app, an agent with a narrow grant, open proposals (an allow and a retirement), waiting pairing requests (`WXYZ-2345` for a device, `APPP-3456` for an app, `AGNT-5678` for an agent) and rules in every state. Pass `--revoked` to preview the removed-device state, or `--relay-error "<msg>"` for a relay error:
+The demo server is the real loopback transport with a `FakeBackend` holding two weeks of usage, two devices, an app, an agent with a narrow grant, open proposals (an allow and a retirement), waiting pairing requests (`WXYZ-2345` for a device, `APPP-3456` for an app, `AGNT-5678` for an agent) and rules in every state. Pass `--now <ms|rfc3339>` to pin its clock (and pause the 15-second live ticker), `--revoked` to preview the removed-device state, or `--relay-error "<msg>"` for a relay error:
 
 ```sh
 pnpm build
@@ -45,6 +45,7 @@ Its end-to-end tests run the built page against a local relay and a real `mastd`
 rcargo --pull mastd --pull mast build -p mastd -p mast-cli   # from the repository root
 MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app
 pnpm e2e:app                                     # starts wrangler dev on :8789 if nothing answers there
+pnpm e2e:app -- --browser=firefox                # runs the same suite in Playwright Firefox
 SCREENSHOTS=1 pnpm e2e:app screenshots           # into test-results/app-screens/
 ```
 
@@ -68,7 +69,7 @@ The same fixtures carry Rust's output for each template (`src/lib/templates.test
 ## End-to-end tests and screenshots
 
 ```sh
-pnpm e2e                       # starts the demo binary on :47312 and runs e2e/dashboard.spec.ts
+pnpm e2e                       # starts the demo binary on :47312 (pinned clock; override with MAST_DEMO_NOW) and runs e2e/dashboard.spec.ts
 SCREENSHOTS=1 pnpm e2e screenshots   # every screen, light and dark, 380px and 1440px, into test-results/screens/
 ```
 
