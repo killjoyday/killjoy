@@ -128,6 +128,7 @@ fn event() -> Value {
         version: 1,
         clock: TimeMs(T0 - 2_000),
         platform: "linux".into(),
+        rules: None,
     })
     .to_body(TimeMs(T0 - 2_000));
     let ikm_e = seed("event ikm_e");
@@ -1307,6 +1308,16 @@ fn model() -> Value {
             clock: TimeMs(T0 - 2_000),
             platform: "linux".into(),
             rules: None,
+        }),
+        // A heartbeat that also carries its sender's rules log.
+        CoreEvent::Heartbeat(Heartbeat {
+            version: 1,
+            clock: TimeMs(T0 - 1_000),
+            platform: "android".into(),
+            rules: Some(mast_model::RulesLog {
+                count: 3,
+                hash: b64(&seed("rules log")),
+            }),
         }),
         CoreEvent::Capabilities(Capabilities {
             platform: "linux".into(),

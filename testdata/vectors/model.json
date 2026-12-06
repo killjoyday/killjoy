@@ -481,6 +481,19 @@
     },
     {
       "data": {
+        "clock": 1796099999000,
+        "platform": "android",
+        "rules": {
+          "count": 3,
+          "hash": "fwETyzIbweztBUWF1YbXE3F1AVL1wU2pxBsvxnz0jUw"
+        },
+        "version": 1
+      },
+      "time": 1796100024000,
+      "type": "core/heartbeat"
+    },
+    {
+      "data": {
         "enforce": [
           "block",
           "inform"
@@ -491,7 +504,7 @@
         ],
         "platform": "linux"
       },
-      "time": 1796100024000,
+      "time": 1796100025000,
       "type": "core/capabilities"
     },
     {
@@ -501,7 +514,7 @@
         "subject": "01M8QYE280E50J4GTHE1R259DY",
         "value": 1.0
       },
-      "time": 1796100025000,
+      "time": 1796100026000,
       "type": "core/attestation"
     },
     {
@@ -542,7 +555,7 @@
         "reason": "Video is over three hours today.",
         "retire": "r_cuxqftj5zhxif4ke5br6a573ku"
       },
-      "time": 1796100026000,
+      "time": 1796100027000,
       "type": "core/proposal"
     },
     {
@@ -553,7 +566,7 @@
         },
         "upto": 1042
       },
-      "time": 1796100027000,
+      "time": 1796100028000,
       "type": "core/snapshot"
     },
     {
@@ -588,7 +601,7 @@
           }
         ]
       },
-      "time": 1796100028000,
+      "time": 1796100029000,
       "type": "core/directory"
     }
   ],

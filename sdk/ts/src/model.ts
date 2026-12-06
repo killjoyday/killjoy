@@ -376,7 +376,20 @@ export const Contribution = object("Contribution", {
 export type Contribution = Infer<typeof Contribution>;
 
 /** "This device's service is running." Replaced through its slot. */
-export const Heartbeat = object("Heartbeat", { version: u32(), clock: timeMs(), platform: string() });
+/**
+ * How many rule, retire, cancel and mapping events a device has sent to the
+ * `rules` stream, and a running hash of them. A device holding fewer of the
+ * sender's events treats that sender's rules as unreadable until it catches up.
+ */
+export const RulesLog = object("RulesLog", { count: u64(), hash: string() });
+export type RulesLog = Infer<typeof RulesLog>;
+
+export const Heartbeat = object("Heartbeat", {
+  version: u32(),
+  clock: timeMs(),
+  platform: string(),
+  rules: optional(RulesLog),
+});
 export type Heartbeat = Infer<typeof Heartbeat>;
 
 /** What a device can observe and enforce. */
