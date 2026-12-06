@@ -86,9 +86,17 @@ A failed request gets the HTTP status below and the body:
   "outbox": 0,                     // events made here and not yet accepted by the relay
   "rejected": 0,                   // events the relay refused for good (counted since the service started)
   "dropped": 0,                    // incoming events that failed checks and were not stored
-  "relay_error": "…"               // the latest error talking to the relay; absent once it works again
+  "relay_error": "…",              // the latest error talking to the relay; absent once it works again
+  "clock": {                       // how the node keeps time
+    "ahead_ms": 4500000,           // how far the device's clock is ahead of `now`: positive when Mast is behind
+    "corrected": false,            // whether a relay's clock corrects `now`
+    "measured_at": 1796499990000,  // when a relay's clock was last measured since the service started; absent if never
+    "time_relay": "https://…"      // with no account, the relay asked for the time; absent when that is off
+  }
 }
 ```
+
+`clock` is for telling the person, never for deciding anything: the device's clock can be set, and `now` never follows it. `ahead_ms` grows when the device is off and nothing corrects the estimate, which is the case with no account and keeping time with a relay off (`POST /clock/relay`). `corrected` is true with an account (until the device is removed from it) and, with no account, while a time relay is set. `clock_offset_ms` is the same difference with the opposite sign.
 
 `capabilities` is a `mast_model::Capabilities`. Once a device's grant is revoked on the relay, the node confirms removal (ruling out clock skew), stops its send and receive loops while continuing to enforce existing rules, sets `account.revoked: true`, and sets `relay_error` to `"this device was removed from the account"`. This state persists across restarts until the device rejoins through `POST /pairing/start`.
 
@@ -117,6 +125,12 @@ The state of the pairing this device started, tagged by `state`:
 ### `POST /pairing/cancel`
 
 On the new device: stop waiting for the pairing (`POST /pairing/start`) or invitation (`POST /pairing/join`) it started, so another can start, say against the right relay. No body. The node closes the side of the relay's mailbox the other device would answer in (`docs/protocol.md`, "Withdrawing"), stops waiting, and forgets the pairing; the device keeps its identity, account (if any) and everything else. Response `{ "code", "withdrawn" }`: `withdrawn` is `false` if the relay couldn't be reached, in which case a device there could still answer until the code expires, though this device never takes the answer up. A pairing that is already joining finishes before this answers. `not_found` if no pairing is waiting; `conflict` if the other device has already answered, since this device is then joining.
+
+### `POST /clock/relay`
+
+With no account, turn keeping time with a relay on or off. Body `{ "relay": "https://…" }` to turn it on, `{ "relay": null }` to turn it off. Response: the `clock` object of `GET /status`. The choice is saved and outlives restarts; until the person makes one the node uses its configured default, which is off.
+
+While it is on, the node asks that relay `GET /v1/time` when it starts, every hour, after a failure with backoff from 5 seconds to 10 minutes, and when the device's clock jumps. The request is unauthenticated and carries nothing about the device; the relay sees an address asking the time. The answer moves the estimate under the same bounds as an account's relay (`docs/node.md`, "Time"). A device with an account ignores this and keeps time with its account's relay. `bad_request` if the address isn't an `http` or `https` URL.
 
 ### `POST /pairing/inspect`
 
