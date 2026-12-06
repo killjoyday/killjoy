@@ -1,0 +1,10 @@
+{
+  // Tests, examples, scripts and the file storage adapter, which may use Node.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node", "vite/client", "@cloudflare/vitest-plugin/types"]
+  },
+  "include": ["src", "test", "examples", "scripts", "*.ts"]
+}

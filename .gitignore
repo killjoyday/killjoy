@@ -13,3 +13,7 @@ local.properties
 *.iml
 .DS_Store
 android/app/src/main/jniLibs/
+# TypeScript SDK: Playwright and vitest leave these behind.
+sdk/ts/test-results/
+sdk/ts/.vitest-attachments/
+__screenshots__/
