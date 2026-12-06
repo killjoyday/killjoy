@@ -23,5 +23,5 @@ pub use mast_store::{SecretStore, StoreError};
 
 pub use clock::{Clock, FakeClock, SystemClock};
 pub use error::{NodeError, Result};
-pub use node::{Node, NodeConfig};
+pub use node::{Node, NodeConfig, DEFAULT_TIME_RELAY};
 pub use state::PruneReport;

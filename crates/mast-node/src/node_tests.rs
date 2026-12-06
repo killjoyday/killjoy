@@ -3492,3 +3492,308 @@ async fn a_rule_about_this_person_counts_once_accepted_here() {
         Err(NodeError::NotFound(_))
     ));
 }
+
+// ---- keeping time with a relay, with no account ----------------------------
+
+/// A relay that answers `GET /v1/time` with `now()` and records each request
+/// it receives, whole.
+async fn start_time_relay(
+    now: impl Fn() -> TimeMs + Send + Sync + 'static,
+) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    let now = Arc::new(now);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let seen = seen.clone();
+            let now = now.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                seen.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let body = format!(r#"{{"now":{}}}"#, now().0);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (format!("http://{addr}"), requests)
+}
+
+impl Fixture {
+    /// Measures the time relay's clock once, as the sync loop does.
+    async fn keep_time_once(node: &Node) {
+        let client = node.clock_client().unwrap().expect("a time relay");
+        node.estimate_clock(&client).await.expect("measure");
+    }
+
+    async fn rule_state(node: &Node, rule: &RuleId) -> RuleState {
+        node.rules()
+            .await
+            .unwrap()
+            .rules
+            .into_iter()
+            .find(|r| &r.rule.id == rule)
+            .expect("the rule")
+    }
+
+    async fn used(node: &Node, from: TimeMs, to: TimeMs) -> u64 {
+        node.usage_summary(UsageSummaryQuery {
+            from,
+            to,
+            group_by: GroupBy::Service,
+            active: false,
+        })
+        .await
+        .unwrap()
+        .total_seconds
+    }
+}
+
+/// Off by default: a standalone device that reboots resumes from its saved
+/// time as before and says how far behind it is. Turned on, one measurement
+/// makes the lost time up, and the relay saw nothing but a request for the
+/// time.
+#[tokio::test]
+async fn a_standalone_device_keeps_time_with_a_relay_only_when_turned_on() {
+    let f = fixture();
+    f.youtube_limit(60 * 60).await;
+    f.pass(MINUTE).await;
+    let before = f.node.status().await.unwrap();
+    assert_eq!(before.clock.ahead_ms, 0);
+    assert!(!before.clock.corrected);
+    assert_eq!(before.clock.time_relay, None);
+    drop(f.node);
+
+    f.clock.set_wall(f.clock.now().plus(8 * TimeMs::HOUR));
+    f.clock.reboot();
+    let node = open_in(f.dir.path(), &f.clock, &f.platform);
+    let status = node.status().await.unwrap();
+    assert_eq!(status.now, before.now);
+    assert_eq!(status.clock.ahead_ms, 8 * TimeMs::HOUR);
+    assert!(!status.clock.corrected);
+    assert!(node.clock_client().unwrap().is_none());
+
+    let clock = f.clock.clone();
+    let (url, requests) = start_time_relay(move || clock.now()).await;
+    let set = node.set_time_relay(Some(format!(" {url} "))).await.unwrap();
+    assert_eq!(set.time_relay.as_deref(), Some(url.as_str()));
+    assert!(set.corrected);
+    Fixture::keep_time_once(&node).await;
+    let status = node.status().await.unwrap();
+    assert!(status.clock.ahead_ms.abs() < 1000, "{status:?}");
+    assert!(status.clock.measured_at.is_some());
+    assert!(status.account.is_none());
+
+    // One plain request for the time: no signature, no device or account.
+    let requests = requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    let request = requests[0].to_ascii_lowercase();
+    assert!(request.starts_with("get /v1/time "), "{request}");
+    let device = node.device().unwrap();
+    let account = node.state().unwrap().account.id.clone();
+    for secret in [
+        "authorization",
+        "signature",
+        device.as_str(),
+        account.as_str(),
+        "test device",
+    ] {
+        assert!(!request.contains(&secret.to_ascii_lowercase()), "{request}");
+    }
+
+    // The choice outlives a restart, and turning it off stops it.
+    drop(node);
+    let node = open_in(f.dir.path(), &f.clock, &f.platform);
+    assert!(node.status().await.unwrap().clock.corrected);
+    let off = node.set_time_relay(None).await.unwrap();
+    assert!(!off.corrected);
+    drop(node);
+    let node = open_in(f.dir.path(), &f.clock, &f.platform);
+    assert!(node.clock_client().unwrap().is_none());
+    assert!(node
+        .set_time_relay(Some("ftp://nowhere".into()))
+        .await
+        .is_err());
+}
+
+/// A measurement after a long time off moves the estimate hours ahead at
+/// once. Everything the rules depend on follows: a schedule entered while
+/// off is in force, one left while off is not, the day's count starts over
+/// at the day boundary, and a wait that ended while off has ended. Nothing
+/// is counted for the time off, and nothing counted before is counted again.
+#[tokio::test]
+async fn a_measurement_after_time_off_skips_nothing_and_counts_nothing_twice() {
+    let f = fixture();
+    let clock = f.clock.clone();
+    let (url, _) = start_time_relay(move || clock.now()).await;
+    let limit = f.youtube_limit(60 * 60).await.rule.id;
+    let bedtime = f
+        .node
+        .add_rule_from_template(Template::Bedtime(Bedtime {
+            start: 22 * 60,
+            end: 6 * 60,
+            days: Vec::new(),
+            allow: Vec::new(),
+            terms: Terms::default(),
+        }))
+        .await
+        .unwrap()
+        .rule
+        .id;
+    // A rule retired at 10:00 on a day's delay: it ends at 10:00 tomorrow.
+    let retiring = f.youtube_limit(10 * 60 * 60).await.rule.id;
+    f.node.retire_rule(retiring.clone()).await.unwrap();
+    f.node.flush_outbox().await.unwrap();
+    f.node.set_time_relay(Some(url)).await.unwrap();
+
+    // 10:00 to 10:45: three quarters of an hour of YouTube, then the device
+    // switches off with it in front.
+    f.front(YOUTUBE).await;
+    f.pass(45 * MINUTE).await;
+    let day1 = START.minus(6 * TimeMs::HOUR); // 04:00, the day's start
+    assert_eq!(
+        Fixture::used(&f.node, day1, START.plus(TimeMs::DAY)).await,
+        45 * 60
+    );
+    drop(f.node);
+
+    // Off until 23:00.
+    f.clock.set_wall(START.plus(13 * TimeMs::HOUR));
+    f.clock.reboot();
+    let node = open_in(f.dir.path(), &f.clock, &f.platform);
+    assert!(!Fixture::rule_state(&node, &bedtime).await.in_force);
+    Fixture::keep_time_once(&node).await;
+    node.tick().await.unwrap();
+    let status = node.status().await.unwrap();
+    assert!(status.clock.ahead_ms.abs() < 1000, "{status:?}");
+    assert!(Fixture::rule_state(&node, &bedtime).await.in_force);
+    let progress = Fixture::rule_state(&node, &limit).await.progress.unwrap();
+    assert_eq!(progress.value, (45 * 60) as f64);
+    assert!(Fixture::rule_state(&node, &retiring)
+        .await
+        .retired
+        .is_none());
+    node.tick().await.unwrap();
+    drop(node);
+
+    // Off overnight until 10:30: past 04:00, 06:00 and the wait's end.
+    f.clock.set_wall(START.plus(TimeMs::DAY + 30 * MINUTE));
+    f.clock.reboot();
+    let node = open_in(f.dir.path(), &f.clock, &f.platform);
+    Fixture::keep_time_once(&node).await;
+    node.tick().await.unwrap();
+    assert!(!Fixture::rule_state(&node, &bedtime).await.in_force);
+    let progress = Fixture::rule_state(&node, &limit).await.progress.unwrap();
+    assert_eq!(progress.value, 0.0);
+    assert!(Fixture::rule_state(&node, &retiring)
+        .await
+        .retired
+        .is_some());
+
+    // Twenty minutes today count once, today; yesterday keeps its 45.
+    let at = node.status().await.unwrap().now;
+    node.observe(FakePlatform::foreground(at, YOUTUBE))
+        .await
+        .unwrap();
+    for _ in 0..80 {
+        f.clock.advance(15_000);
+        node.tick().await.unwrap();
+    }
+    let progress = Fixture::rule_state(&node, &limit).await.progress.unwrap();
+    assert_eq!(progress.value, (20 * 60) as f64);
+    let day2 = day1.plus(TimeMs::DAY);
+    assert_eq!(Fixture::used(&node, day1, day2).await, 45 * 60);
+    assert_eq!(
+        Fixture::used(&node, day2, day2.plus(TimeMs::DAY)).await,
+        20 * 60
+    );
+}
+
+/// Setting the device's clock ahead before a restart, with an honest time
+/// relay: the relay answers the true time, so no wait ends early and no
+/// schedule starts or ends early.
+#[tokio::test]
+async fn setting_the_clock_ahead_gains_nothing_with_a_time_relay() {
+    let f = fixture();
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let truth = Arc::new(AtomicI64::new(START.0));
+    let relay_truth = truth.clone();
+    let (url, _) = start_time_relay(move || TimeMs(relay_truth.load(Ordering::SeqCst))).await;
+    let retiring = f.youtube_limit(60 * 60).await.rule.id;
+    f.node.retire_rule(retiring.clone()).await.unwrap();
+    f.node.set_time_relay(Some(url)).await.unwrap();
+    f.pass(MINUTE).await;
+    truth.fetch_add(MINUTE, Ordering::SeqCst);
+
+    // Running: the clock set two days ahead, which the node notices.
+    f.clock.set_wall(START.plus(2 * TimeMs::DAY));
+    f.pass(MINUTE).await;
+    truth.fetch_add(MINUTE, Ordering::SeqCst);
+    Fixture::keep_time_once(&f.node).await;
+    assert!(Fixture::rule_state(&f.node, &retiring)
+        .await
+        .retired
+        .is_none());
+    drop(f.node);
+
+    // Off an hour, with the clock set a week ahead, then a restart.
+    f.clock.set_wall(START.plus(7 * TimeMs::DAY));
+    truth.fetch_add(TimeMs::HOUR, Ordering::SeqCst);
+    f.clock.reboot();
+    let node = open_in(f.dir.path(), &f.clock, &f.platform);
+    Fixture::keep_time_once(&node).await;
+    node.tick().await.unwrap();
+    let now = node.status().await.unwrap().now;
+    assert!(
+        now.since(TimeMs(truth.load(Ordering::SeqCst))).abs() < 1000,
+        "{now:?}"
+    );
+    assert!(Fixture::rule_state(&node, &retiring)
+        .await
+        .retired
+        .is_none());
+}
+
+/// A device with no block has nothing to protect, so it takes the relay's
+/// time whole, wherever its estimate started.
+#[tokio::test]
+async fn a_device_with_no_block_takes_the_relays_time_whole() {
+    let f = fixture();
+    let (url, _) = start_time_relay(|| START.plus(3 * TimeMs::DAY)).await;
+    f.node.set_time_relay(Some(url)).await.unwrap();
+    Fixture::keep_time_once(&f.node).await;
+    let now = f.node.status().await.unwrap().now;
+    assert!(now.since(START.plus(3 * TimeMs::DAY)).abs() < 1000);
+}
+
+/// The run loop measures the time relay as soon as it starts.
+#[tokio::test]
+async fn the_run_loop_keeps_time_with_the_relay() {
+    let f = fixture();
+    let (url, requests) = start_time_relay(|| START.plus(TimeMs::HOUR)).await;
+    f.node.set_time_relay(Some(url)).await.unwrap();
+    let node = f.node.clone();
+    let handle = tokio::spawn(async move { node.run().await });
+    let mut measured = false;
+    for _ in 0..100 {
+        if f.node.status().await.unwrap().clock.measured_at.is_some() {
+            measured = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    f.node.shutdown();
+    handle.await.unwrap().unwrap();
+    assert!(measured);
+    assert!(!requests.lock().unwrap().is_empty());
+    assert!(f.node.status().await.unwrap().now >= START.plus(TimeMs::HOUR));
+}

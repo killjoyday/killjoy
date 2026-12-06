@@ -57,6 +57,19 @@ const BATCH: usize = 256;
 /// How long a pairing mailbox lives on the relay.
 const PAIRING_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const PAIRING_POLL: Duration = Duration::from_secs(2);
+/// Where the node keeps the person's choice of time relay, once made.
+const TIME_RELAY_KEY: &str = "node/time_relay";
+/// How often a device with no account measures its time relay's clock.
+const TIME_CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
+/// The first and longest waits before measuring a time relay that failed.
+const TIME_RETRY_MIN: Duration = Duration::from_secs(5);
+const TIME_RETRY_MAX: Duration = Duration::from_secs(10 * 60);
+
+/// The relay a device with no account keeps time with until the person
+/// chooses (`NodeConfig::time_relay`, `POST /clock/relay`). `None` keeps
+/// the default of a device with no account: nothing leaves it. Set to a
+/// relay's address to keep time with that relay by default.
+pub const DEFAULT_TIME_RELAY: Option<&str> = None;
 
 /// What a node is opened with.
 #[derive(Clone)]
@@ -73,6 +86,9 @@ pub struct NodeConfig {
     /// secret, stream private keys). When `None`, keys are kept in the SQLite
     /// store's `secrets` table.
     pub secrets: Option<Arc<dyn SecretStore>>,
+    /// The relay a device with no account asks for the time, until the
+    /// person chooses otherwise. Defaults to [`DEFAULT_TIME_RELAY`].
+    pub time_relay: Option<String>,
 }
 
 impl NodeConfig {
@@ -89,11 +105,20 @@ impl NodeConfig {
             platform,
             clock: Arc::new(SystemClock::new()),
             secrets: None,
+            time_relay: DEFAULT_TIME_RELAY.map(str::to_owned),
         }
     }
 
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Sets the relay a device with no account keeps time with until the
+    /// person chooses, or `None` for none. The person's choice, once made
+    /// through [`Node::set_time_relay`], wins.
+    pub fn with_time_relay(mut self, relay: Option<String>) -> Self {
+        self.time_relay = relay;
         self
     }
 
@@ -119,6 +144,10 @@ struct Inner {
     state: Mutex<State>,
     /// The relay client and account, when there is an account.
     relay: Mutex<Option<(RelayClient, AccountId)>>,
+    /// The relay a device with no account keeps time with, if any.
+    time_relay: Mutex<Option<(String, RelayClient)>>,
+    /// When a relay's clock was last measured.
+    measured_at: Mutex<Option<TimeMs>>,
     enforcer: tokio::sync::Mutex<Enforcer>,
     events: broadcast::Sender<WatchMessage>,
     outbox: Arc<Notify>,
@@ -198,6 +227,16 @@ async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|&stopped| stopped).await;
 }
 
+/// A client for asking a relay the time and nothing else. It holds a key
+/// made for it and thrown away, not this device's, so even a mistake can't
+/// sign a request as this device; `GET /v1/time` isn't signed anyway.
+fn time_relay_client(url: String) -> Result<(String, RelayClient)> {
+    let url = url.trim().to_owned();
+    let client = RelayClient::new(&url, Arc::new(Identity::generate()))
+        .map_err(|e| NodeError::BadRequest(format!("not a relay address: {e}")))?;
+    Ok((url, client))
+}
+
 impl Node {
     /// Opens the node in `config.data_dir`, creating a standalone identity on
     /// first use. Reopening resumes with the same identity, account, keys,
@@ -244,6 +283,11 @@ impl Node {
             )),
             None => None,
         };
+        let chosen: Option<Option<String>> = store.kv_get_json(TIME_RELAY_KEY)?;
+        let time_relay = match chosen.unwrap_or(config.time_relay) {
+            Some(url) => Some(time_relay_client(url)?),
+            None => None,
+        };
         let revoked: bool =
             store.kv_get_json(REVOKED_KEY)?.unwrap_or(false) && !account.standalone();
         let pruned_at: Option<TimeMs> = store.kv_get_json(PRUNED_AT_KEY)?;
@@ -288,6 +332,8 @@ impl Node {
                 clock,
                 state: Mutex::new(state),
                 relay: Mutex::new(relay),
+                time_relay: Mutex::new(time_relay),
+                measured_at: Mutex::new(None),
                 enforcer: tokio::sync::Mutex::new(Enforcer::default()),
                 events,
                 outbox,
@@ -663,7 +709,7 @@ impl Node {
 
             let standalone = st.account.standalone();
             let jump = st.time.check(self.inner.clock.as_ref());
-            let reestimate = !standalone && jump != Jump::None;
+            let reestimate = jump != Jump::None;
             if let (true, Jump::Backward(ms)) = (standalone, jump) {
                 let now = st.now();
                 st.record_core(
@@ -707,7 +753,7 @@ impl Node {
             reestimate
         };
         if reestimate {
-            if let Some((client, _)) = self.relay()? {
+            if let Some(client) = self.clock_client()? {
                 let _ = self.estimate_clock(&client).await;
             }
         }
@@ -1296,10 +1342,10 @@ impl Node {
             }
             let relay = self.relay().ok().flatten();
             let Some((client, account)) = relay else {
-                tokio::select! {
-                    _ = wait_shutdown(&mut shutdown) => return,
-                    _ = account_changed.changed() => continue,
+                if self.keep_time(&mut shutdown, &mut account_changed).await {
+                    return;
                 }
+                continue;
             };
             let _ = self.estimate_clock(&client).await;
             if let Err(error) = self.refresh_account().await {
@@ -1585,16 +1631,26 @@ impl Node {
     /// count allow (see `clock.rs`). A relay more than two minutes behind
     /// the estimate, or ahead of it by more than can be followed, is recorded
     /// as a tamper receipt.
+    ///
+    /// A device with no account that holds no block has nothing to protect,
+    /// so it takes the measurement whole, as a new account's first one is.
     async fn estimate_clock(&self, client: &RelayClient) -> Result<()> {
         let started = Instant::now();
         let relay = client.get_time().await?.now;
         let rtt = i64::try_from(started.elapsed().as_millis()).unwrap_or(0);
         let mut st = self.state()?;
+        let standalone = st.account.standalone();
+        if standalone && !st.has_unretired_blocks() {
+            st.time.trust_next();
+        }
         let measured = st
             .time
             .measure(self.inner.clock.as_ref(), relay.plus(rtt / 2));
         let now = st.now();
-        st.last_heard = Some(now);
+        *lock(&self.inner.measured_at)? = Some(now);
+        if !standalone {
+            st.last_heard = Some(now);
+        }
         let note = if measured.refused > JUMP_LIMIT_MS {
             Some(format!(
                 "the relay's clock is {} s ahead of what this device can count; not followed",
@@ -1612,7 +1668,102 @@ impl Node {
             st.record_core(To::Detail, CoreEvent::Receipt(tamper(note)), now, None)?;
         }
         st.save_time()?;
+        drop(st);
+        if measured.gap.abs() >= TimeMs::SECOND {
+            // The estimate moved: evaluate at the new time now, not at the
+            // next tick.
+            self.inner.wake.notify_one();
+        }
         Ok(())
+    }
+
+    /// The relay whose clock this device measures: the account's, or with
+    /// no account the time relay, if the person turned that on.
+    fn clock_client(&self) -> Result<Option<RelayClient>> {
+        if let Some((client, _)) = self.relay()? {
+            return Ok(Some(client));
+        }
+        Ok(lock(&self.inner.time_relay)?
+            .as_ref()
+            .map(|(_, client)| client.clone()))
+    }
+
+    /// With no account: measures the time relay's clock, if there is one,
+    /// every [`TIME_CHECK_EVERY`] and with backoff while it fails, until the
+    /// account or the setting changes (`false`) or the node shuts down
+    /// (`true`).
+    async fn keep_time(
+        &self,
+        shutdown: &mut watch::Receiver<bool>,
+        account_changed: &mut watch::Receiver<u64>,
+    ) -> bool {
+        let mut retry = TIME_RETRY_MIN;
+        loop {
+            let client = self.clock_client().ok().flatten();
+            let wait = match client {
+                None => None,
+                Some(client) => match self.estimate_clock(&client).await {
+                    Ok(()) => {
+                        retry = TIME_RETRY_MIN;
+                        Some(TIME_CHECK_EVERY)
+                    }
+                    Err(_) => {
+                        let wait = retry;
+                        retry = (retry * 2).min(TIME_RETRY_MAX);
+                        Some(wait)
+                    }
+                },
+            };
+            tokio::select! {
+                _ = wait_shutdown(shutdown) => return true,
+                _ = account_changed.changed() => return false,
+                _ = async {
+                    match wait {
+                        Some(wait) => tokio::time::sleep(wait).await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
+            }
+        }
+    }
+
+    /// Turns keeping time with a relay on (an address) or off (`None`) for a
+    /// device with no account, and remembers the choice. Only `GET /v1/time`
+    /// is asked, without authentication; nothing about the device is sent.
+    /// A device with an account keeps time with its account's relay and
+    /// ignores this until it has none.
+    pub async fn set_time_relay(&self, relay: Option<String>) -> Result<ClockStatus> {
+        let relay = relay.filter(|url| !url.trim().is_empty());
+        let client = relay.map(time_relay_client).transpose()?;
+        {
+            let st = self.state()?;
+            let chosen = client.as_ref().map(|(url, _)| url.clone());
+            st.store.kv_set_json(TIME_RELAY_KEY, &chosen)?;
+        }
+        *lock(&self.inner.time_relay)? = client;
+        // The sync loop starts over and measures the new relay at once.
+        self.inner.account_changed.send_modify(|n| *n += 1);
+        self.clock_status()
+    }
+
+    /// How the node keeps time, for `status`.
+    fn clock_status(&self) -> Result<ClockStatus> {
+        let time_relay = lock(&self.inner.time_relay)?
+            .as_ref()
+            .map(|(url, _)| url.clone());
+        let measured_at = *lock(&self.inner.measured_at)?;
+        let st = self.state()?;
+        let corrected = if st.account.standalone() {
+            time_relay.is_some()
+        } else {
+            !st.revoked
+        };
+        Ok(ClockStatus {
+            ahead_ms: st.time.wall_ahead(st.clock.as_ref()),
+            corrected,
+            measured_at,
+            time_relay,
+        })
     }
 
     // ---- account setup ----------------------------------------------------
@@ -2680,6 +2831,7 @@ impl Node {
 
     /// `GET /status`.
     pub async fn status(&self) -> Result<Status> {
+        let clock = self.clock_status()?;
         let st = self.state()?;
         let now = st.now();
         Ok(Status {
@@ -2708,6 +2860,7 @@ impl Node {
             rejected: st.store.list_rejected_outbox()?.len() as u64,
             dropped: st.dropped,
             relay_error: st.relay_error.clone(),
+            clock,
         })
     }
 

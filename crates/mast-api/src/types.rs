@@ -54,6 +54,40 @@ pub struct Status {
     /// The last error talking to the relay, while the relay is failing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_error: Option<String>,
+    /// How the node keeps time.
+    #[serde(default)]
+    pub clock: ClockStatus,
+}
+
+/// How the node keeps time. Rules are evaluated at the node's estimate of
+/// the relay's clock, which the device's own clock never moves
+/// (`docs/node.md`, "Time").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockStatus {
+    /// How far the device's own clock is ahead of the node's estimate, in
+    /// milliseconds: positive when Mast's time is behind. For showing a
+    /// person only; the device's clock can be set, so nothing trusts it.
+    pub ahead_ms: i64,
+    /// Whether a relay's clock corrects the estimate: the account's relay,
+    /// or with no account the relay this device keeps time with. When
+    /// false, time lost while the device was off stays lost.
+    pub corrected: bool,
+    /// When a relay's clock was last measured since the node started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_at: Option<TimeMs>,
+    /// With no account, the relay this device asks for the time, if
+    /// keeping time with a relay is turned on. Ignored while the device has
+    /// an account, which keeps time with the account's relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_relay: Option<String>,
+}
+
+/// `POST /clock/relay`: turns keeping time with a relay on (an address) or
+/// off (`null`) for a device with no account. Only `GET /v1/time` is asked,
+/// without authentication.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetTimeRelay {
+    pub relay: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
