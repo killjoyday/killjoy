@@ -7,6 +7,22 @@ use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 
+fn opener_command(url: &str) -> Command {
+    if cfg!(target_os = "windows") {
+        let mut cmd = Command::new("rundll32");
+        cmd.arg("url.dll,FileProtocolHandler").arg(url);
+        cmd
+    } else if cfg!(target_os = "macos") {
+        let mut cmd = Command::new("open");
+        cmd.arg(url);
+        cmd
+    } else {
+        let mut cmd = Command::new("xdg-open");
+        cmd.arg(url);
+        cmd
+    }
+}
+
 /// Prints the URL and, unless `print_only`, asks the desktop to open it.
 pub fn open(socket: &Path, print_only: bool) -> Result<()> {
     let url = match mast_api::loopback::dashboard_url(socket) {
@@ -22,17 +38,37 @@ pub fn open(socket: &Path, print_only: bool) -> Result<()> {
     if print_only {
         return Ok(());
     }
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    Command::new(opener)
-        .arg(&url)
-        .stdin(Stdio::null())
+    let mut cmd = opener_command(&url);
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("can't run {opener}; open the URL above yourself"))?;
+        .with_context(|| format!("can't run {program}; open the URL above yourself"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opener_passes_url_to_platform_handler() {
+        let url = "http://127.0.0.1:47310/?token=0123456789abcdef";
+        let cmd = opener_command(url);
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        if cfg!(target_os = "windows") {
+            assert_eq!(cmd.get_program(), "rundll32");
+            assert_eq!(args, vec!["url.dll,FileProtocolHandler", url]);
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(cmd.get_program(), "open");
+            assert_eq!(args, vec![url]);
+        } else {
+            assert_eq!(cmd.get_program(), "xdg-open");
+            assert_eq!(args, vec![url]);
+        }
+    }
 }

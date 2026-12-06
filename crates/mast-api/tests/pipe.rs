@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mast_api::client::{Client, ClientError};
-use mast_api::server::{plain_instances, serve_pipe};
+use mast_api::server::{bind_pipe, plain_instances, serve_pipe, serve_pipe_listener};
 use mast_api::testing::FakeBackend;
 use tokio::sync::oneshot;
 
@@ -88,6 +88,29 @@ async fn a_second_server_on_the_same_pipe_is_refused() {
     )
     .await;
     assert!(second.is_err());
+
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bind_pipe_claims_the_pipe_before_serving() {
+    let name = test_pipe();
+    let listener = bind_pipe(plain_instances(name.clone())).unwrap();
+    // A second bind fails immediately, before the first listener even starts serving.
+    assert!(bind_pipe(plain_instances(name.clone())).is_err());
+
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = tokio::spawn(serve_pipe_listener(
+        listener,
+        Arc::new(FakeBackend::new()),
+        async move {
+            let _ = stopped.await;
+        },
+    ));
+    let client = Client::new(&name);
+    wait_for_server(&client).await;
+    assert!(!client.status().await.unwrap().version.is_empty());
 
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();

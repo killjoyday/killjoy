@@ -113,20 +113,42 @@ the running service by its window.
 ## The service
 
 `mast-windows-service` opens the node with `WindowsPlatform` and serves the
-local API on the user's pipe, in the foreground, until Ctrl+C,
-`mast-windows-service stop`, or the session ends. It is what `mastd` will be on
-Windows, kept here until `mastd` grows a Windows side.
+local API on the user's pipe and the loopback dashboard on `127.0.0.1:47310`,
+in the foreground, until Ctrl+C, `mast-windows-service stop`, or the session
+ends. It is what `mastd` will be on Windows, kept here until `mastd` grows a
+Windows side.
 
 ```
-mast-windows-service --data-dir <dir> [--pipe <name>] [--device-name <name>]
-                     [--zone <IANA>] [--idle-ms <ms>] [--dry-run]
+mast-windows-service [--data-dir <dir>] [--pipe <name>] [--device-name <name>]
+                     [--zone <IANA>] [--idle-ms <ms>]
+                     [--dashboard-port <port> | --no-dashboard] [--dry-run]
 mast-windows-service stop      # run in the desktop session
 ```
 
 Defaults: data in `%LOCALAPPDATA%\Mast`, the pipe for `%USERNAME%`, the device
-named after `%COMPUTERNAME%`, the system's time zone (via `iana-time-zone`). It
-must run in the signed-in desktop session; from anywhere else it starts but
-can enforce nothing and says so.
+named after `%COMPUTERNAME%`, the system's time zone (via `iana-time-zone`),
+and the loopback dashboard on `127.0.0.1:47310` (overridden by
+`--dashboard-port` / `%MAST_DASHBOARD_PORT%`, or disabled with `--no-dashboard`
+/ `%MAST_NO_DASHBOARD%=1`). It must run in the signed-in desktop session; from
+anywhere else it starts but can enforce nothing and says so.
+
+### The loopback dashboard
+
+Like `mastd`, `mast-windows-service` binds its primary transport (the named
+pipe) first, so a second instance fails before touching the running service's
+loopback files, and then binds the loopback HTTP server on `127.0.0.1`
+(non-fatal if the port is already taken).
+
+Because `\\.\pipe\` is not a filesystem directory, `mast-api::loopback` keeps
+`loopback-token` and `loopback-address` under `%LOCALAPPDATA%\Mast` for the
+user's default pipe (or `%LOCALAPPDATA%\Mast\pipes\<name>` for a custom pipe).
+Both files inherit the user profile directory's access list rather than Unix
+mode bits. `mast open` reads both files and launches the default browser via
+`rundll32 url.dll,FileProtocolHandler` (or prints the URL with `--print`).
+Build `web/build` (`pnpm build` in `web/`) before running
+`scripts/windows-build.sh` if you want the dashboard UI embedded in
+`mast-windows-service.exe`; without it, the loopback API still serves and `/`
+returns 503 with build instructions.
 
 ### What `mastd` needs to become the Windows service proper
 

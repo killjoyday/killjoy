@@ -15,7 +15,7 @@ use std::sync::Arc;
 #[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
-pub use pipe::{plain_instances, serve_pipe};
+pub use pipe::{bind_pipe, plain_instances, serve_pipe, serve_pipe_listener, PipeListener};
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path as UrlPath, Query, State};

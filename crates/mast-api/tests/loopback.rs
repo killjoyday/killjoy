@@ -418,6 +418,26 @@ fn token_file_is_private_stable_and_replaced_when_exposed() {
 }
 
 #[test]
+fn token_file_is_stable_and_replaces_malformed() {
+    let dir = scratch("token-file-portable");
+    let path = loopback::token_path(&dir.join("mast.sock"));
+
+    let first = Token::load_or_create(&path).unwrap();
+    assert_eq!(first.as_str().len(), 64);
+    assert_eq!(Token::load_or_create(&path).unwrap(), first);
+    assert_eq!(format!("{first:?}"), "Token(…)");
+
+    std::fs::write(&path, "short").unwrap();
+    let replaced = Token::load_or_create(&path).unwrap();
+    assert_ne!(replaced.as_str(), "short");
+    assert_eq!(replaced.as_str().len(), 64);
+    assert_eq!(Token::load_or_create(&path).unwrap(), replaced);
+
+    assert!(Token::new("too short").is_none());
+    assert!(Token::new("x".repeat(40) + " ").is_none());
+}
+
+#[test]
 fn dashboard_url_reads_both_files() {
     let dir = scratch("url");
     let socket = dir.join("mast.sock");
