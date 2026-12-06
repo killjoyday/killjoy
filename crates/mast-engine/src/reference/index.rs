@@ -121,6 +121,8 @@ pub(crate) struct RuleEntry {
     /// The relay's `received` time, or now for a block this device made and
     /// hasn't sent yet.
     pub received: TimeMs,
+    /// True when this rule event has not been stamped by the relay yet.
+    pub unsent: bool,
     pub unreadable: bool,
     /// False when the retirement terms of an unreadable rule couldn't be read.
     pub retirable: bool,
@@ -281,6 +283,7 @@ impl<'a> Index<'a> {
                     rule,
                     event,
                     received,
+                    unsent: false,
                     unreadable: true,
                     retirable: false,
                     zone: Tz::UTC,
@@ -475,6 +478,7 @@ impl<'a> Index<'a> {
             rule: rule.clone(),
             event: e.id.clone(),
             received: e.received.unwrap_or(now),
+            unsent: e.received.is_none(),
             unreadable: read.unreadable,
             retirable: read.retirable,
             zone: Tz::UTC,

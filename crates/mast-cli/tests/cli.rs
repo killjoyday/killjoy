@@ -670,7 +670,7 @@ fn service_install_writes_the_unit_and_uninstall_removes_it() {
     let unit = std::fs::read_to_string(units.join("mastd.service")).unwrap();
     let exec = format!("ExecStart=\"{}\"", mastd.canonicalize().unwrap().display());
     assert!(unit.contains(&exec), "{unit}");
-    assert!(unit.contains("Restart=on-failure"), "{unit}");
+    assert!(unit.contains("Restart=always"), "{unit}");
 
     // Status works whether or not a user manager or service is there.
     let assert = mast()

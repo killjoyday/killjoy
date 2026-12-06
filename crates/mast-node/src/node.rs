@@ -18,7 +18,7 @@ use mast_model::{
     RevocationPayload, Rule, RuleId, RuleKind, SilencePolicy, StreamClass, TimeMs, Usage,
     MODEL_VERSION,
 };
-use mast_platform::{Observation, ObservationKind, ObservationStream, Platform};
+use mast_platform::{Observation, ObservationKind, ObservationStream, Outcome, Platform};
 use mast_store::{
     DeliveredEvent, EventQuery, Order as StoreOrder, RejectedEvent, SecretStore, Store,
     StoredGrant, StoredRevocation, StoredStreamKey,
@@ -143,6 +143,7 @@ struct Enforcer {
     enforcement: Enforcement,
     decision: Option<Decision>,
     rules_digest: Option<RulesDigest>,
+    hold_outcomes: BTreeMap<RuleId, Outcome>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
@@ -682,7 +683,7 @@ impl Node {
     /// records their receipts.
     pub async fn evaluate(&self) -> Result<()> {
         let mut enforcer = self.inner.enforcer.lock().await;
-        let (sends, now) = {
+        let (sends, standing, standing_actions, now) = {
             let mut st = self.state()?;
             let now = st.engine_now();
             let facts = st.facts.clone();
@@ -808,6 +809,7 @@ impl Node {
                                     target: rs.rule.target.clone(),
                                     action: rs.rule.action.clone(),
                                     unreadable: rs.unreadable,
+                                    holds_until: None,
                                 });
                             }
                             if let Some((_, _, dec)) = &mut front {
@@ -884,6 +886,89 @@ impl Node {
                 })
                 .collect();
 
+            let has_label_matcher = |ms: &[mast_model::Matcher]| {
+                ms.iter().any(|m| {
+                    matches!(
+                        m,
+                        mast_model::Matcher::Service(_) | mast_model::Matcher::Category(_)
+                    )
+                })
+            };
+            let needs_mappings = evaluation.blocks.iter().any(|b| {
+                let target_has = match &b.target {
+                    mast_model::Target::Any(ms) | mast_model::Target::AllExcept(ms) => {
+                        has_label_matcher(ms)
+                    }
+                };
+                let allow_has = b.action.iter().any(|a| match a {
+                    mast_model::Action::LockOut { allow, .. } => has_label_matcher(allow),
+                    _ => false,
+                });
+                target_has || allow_has
+            }) || all_rules.iter().any(|r| {
+                r.rule.kind == RuleKind::Allow
+                    && r.in_force
+                    && !r.wins_against.is_empty()
+                    && matches!(&r.rule.target, mast_model::Target::Any(ms) if has_label_matcher(ms))
+            });
+            let mappings: Vec<Mapping> = if needs_mappings {
+                st.store
+                    .query_events(
+                        &EventQuery::new()
+                            .kind("core/mapping")
+                            .stream(st.account.stream(StreamClass::Rules, None)),
+                    )?
+                    .into_iter()
+                    .filter(|e| st.sender_can_map(&e.sender))
+                    .filter_map(|e| match CoreEvent::from_body(&e.body) {
+                        Ok(Some(CoreEvent::Mapping(m))) => Some(m),
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let standing = enforce::standing(
+                &evaluation.blocks,
+                front.as_ref().map(|(_, _, d)| d),
+                &supported,
+                |matcher| {
+                    enforce::candidate_domains_for_label(State::catalog(), &mappings, matcher)
+                },
+                |rule, domain| {
+                    let labels = st.labeler.labels(None, Some(domain));
+                    let act = mast_engine::Activity {
+                        domain: Some(domain.to_owned()),
+                        service: labels.service,
+                        category: labels.category,
+                        ..mast_engine::Activity::default()
+                    };
+                    st.engine
+                        .decide(&facts, &now, &act)
+                        .restrictions
+                        .iter()
+                        .any(|r| &r.rule == rule)
+                },
+                |rule| {
+                    let mut out = Vec::new();
+                    for rs in &all_rules {
+                        if rs.rule.kind == RuleKind::Allow
+                            && rs.in_force
+                            && rs.wins_against.contains(rule)
+                        {
+                            if let mast_model::Target::Any(ms) = &rs.rule.target {
+                                out.extend(ms.iter().cloned());
+                            }
+                        }
+                    }
+                    out
+                },
+            );
+            let standing_actions: BTreeMap<RuleId, &'static str> = standing
+                .iter()
+                .map(|s| (s.rule.clone(), s.state.action_name()))
+                .collect();
+
             let decision = front.map(|(_, activity, decision)| Decision::new(activity, decision));
             if decision != enforcer.decision {
                 enforcer.decision = decision.clone();
@@ -915,10 +1000,74 @@ impl Node {
             }
             enforcer.rules_digest = Some(rules_digest);
             *lock(&self.inner.next_change)? = next_change;
-            (sends, now.time)
+            (sends, standing, standing_actions, now.time)
         };
+
+        let hold_report = self.inner.platform.hold(now, &standing).await;
+        let mut hold_answered_slow = BTreeSet::new();
+        let max_tamper_id = hold_report
+            .tamper
+            .iter()
+            .map(|(id, _, _)| *id)
+            .filter(|id| *id > 0)
+            .max();
+        if !hold_report.outcomes.is_empty()
+            || !hold_report.tamper.is_empty()
+            || !enforcer.hold_outcomes.is_empty()
+        {
+            let mut next_outcomes = BTreeMap::new();
+            let mut new_receipts: Vec<(TimeMs, Receipt)> = Vec::new();
+            for (rule, outcome) in hold_report.outcomes {
+                let action = standing_actions.get(&rule).copied();
+                if action == Some("slow_network") {
+                    hold_answered_slow.insert(rule.clone());
+                }
+                if enforcer.hold_outcomes.get(&rule) != Some(&outcome) {
+                    let (kind, detail) = match &outcome {
+                        Outcome::Enforced { detail } => (ReceiptKind::Enforced, detail.clone()),
+                        Outcome::Unsupported { reason } => {
+                            (ReceiptKind::Unenforced, Some(reason.clone()))
+                        }
+                        Outcome::Failed { reason } => {
+                            (ReceiptKind::Unenforced, Some(format!("failed: {reason}")))
+                        }
+                    };
+                    new_receipts.push((
+                        now,
+                        Receipt {
+                            kind,
+                            rule: Some(rule.clone()),
+                            action: action.map(str::to_owned),
+                            app: None,
+                            detail,
+                        },
+                    ));
+                }
+                next_outcomes.insert(rule, outcome);
+            }
+            enforcer.hold_outcomes = next_outcomes;
+            for (_, at, detail) in hold_report.tamper {
+                new_receipts.push((at, tamper(detail)));
+            }
+            if !new_receipts.is_empty() {
+                let mut st = self.state()?;
+                for (at, receipt) in new_receipts {
+                    st.record_core(To::Detail, CoreEvent::Receipt(receipt), at, None)?;
+                }
+            }
+        }
+        if let Some(through) = max_tamper_id {
+            self.inner.platform.tamper_recorded(through).await;
+        }
+
         for send in sends {
             let outcome = self.inner.platform.apply(&send.directive).await;
+            if matches!(outcome, Outcome::Unsupported { .. })
+                && send.directive.action_name() == "slow_network"
+                && send.rules.iter().all(|r| hold_answered_slow.contains(r))
+            {
+                continue;
+            }
             let mut st = self.state()?;
             for receipt in send.receipts(&outcome) {
                 st.record_core(To::Detail, CoreEvent::Receipt(receipt), now, None)?;

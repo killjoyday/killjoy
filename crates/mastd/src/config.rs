@@ -37,6 +37,13 @@ pub struct Args {
     /// Disable the loopback web dashboard server.
     #[arg(long, env = "MAST_NO_DASHBOARD")]
     pub no_dashboard: bool,
+    /// The mast-guard Unix socket. Defaults to /run/mast-guard/guard.sock when
+    /// it exists; unset when mast-guard is not installed.
+    #[arg(long, env = "MAST_GUARD_SOCKET", value_name = "PATH")]
+    pub guard_socket: Option<PathBuf>,
+    /// Disable talking to mast-guard even if its socket exists.
+    #[arg(long, env = "MAST_NO_GUARD")]
+    pub no_guard: bool,
     /// Log more: -v for each directive and relay state change, -vv for
     /// everything. $MAST_LOG takes a tracing filter instead.
     #[arg(short, long, action = clap::ArgAction::Count)]
@@ -59,6 +66,8 @@ pub struct File {
     pub dry_run: Option<bool>,
     pub dashboard: Option<bool>,
     pub dashboard_port: Option<u16>,
+    pub guard: Option<bool>,
+    pub guard_socket: Option<PathBuf>,
 }
 
 /// How the service talks to the desktop.
@@ -84,6 +93,8 @@ pub struct Config {
     pub platform: PlatformChoice,
     /// Port on 127.0.0.1 for the dashboard, or `None` when disabled.
     pub dashboard_port: Option<u16>,
+    /// Path to `mast-guard`'s Unix socket, or `None` when no guard is used.
+    pub guard_socket: Option<PathBuf>,
     /// Where the settings came from, for the log.
     pub file: Option<PathBuf>,
 }
@@ -97,6 +108,7 @@ pub struct Environment {
     pub xdg_runtime_dir: Option<PathBuf>,
     pub host_name: Option<String>,
     pub zone: Option<String>,
+    pub default_guard_socket_exists: bool,
 }
 
 impl Environment {
@@ -114,6 +126,7 @@ impl Environment {
             xdg_runtime_dir: var("XDG_RUNTIME_DIR"),
             host_name: host_name(),
             zone: system_zone(),
+            default_guard_socket_exists: Path::new(mast_linux::DEFAULT_GUARD_SOCKET).exists(),
         }
     }
 
@@ -188,6 +201,19 @@ impl Config {
                     .unwrap_or(mast_api::loopback::DEFAULT_PORT),
             )
         };
+        let guard_socket = if args.no_guard {
+            None
+        } else if let Some(path) = args.guard_socket.clone() {
+            Some(absolute(path)?)
+        } else if file.guard == Some(false) {
+            None
+        } else if let Some(path) = file.guard_socket {
+            Some(absolute(path)?)
+        } else if env.default_guard_socket_exists {
+            Some(PathBuf::from(mast_linux::DEFAULT_GUARD_SOCKET))
+        } else {
+            None
+        };
         Ok(Self {
             data_dir: absolute(data_dir)?,
             socket: absolute(socket)?,
@@ -195,6 +221,7 @@ impl Config {
             zone,
             platform,
             dashboard_port,
+            guard_socket,
             file: file_path,
         })
     }
@@ -262,6 +289,7 @@ mod tests {
             xdg_runtime_dir: Some(dir.join("run")),
             host_name: Some("desk".into()),
             zone: Some("Australia/Melbourne".into()),
+            default_guard_socket_exists: false,
         }
     }
 
@@ -278,7 +306,60 @@ mod tests {
             config.dashboard_port,
             Some(mast_api::loopback::DEFAULT_PORT)
         );
+        assert_eq!(config.guard_socket, None);
         assert_eq!(config.file, None);
+    }
+
+    #[test]
+    fn guard_socket_follows_precedence_and_auto_detect() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = env(dir.path());
+        e.default_guard_socket_exists = true;
+
+        // Auto-detects default socket when present.
+        let detected = Config::resolve(&Args::default(), &e).unwrap();
+        assert_eq!(
+            detected.guard_socket,
+            Some(PathBuf::from(mast_linux::DEFAULT_GUARD_SOCKET))
+        );
+
+        // `guard = false` in file disables it.
+        std::fs::create_dir_all(dir.path().join("config/mast")).unwrap();
+        std::fs::write(
+            dir.path().join("config/mast/config.toml"),
+            "guard = false\n",
+        )
+        .unwrap();
+        assert_eq!(
+            Config::resolve(&Args::default(), &e).unwrap().guard_socket,
+            None
+        );
+
+        // Explicit flag beats file `guard = false`.
+        let flag = Config::resolve(
+            &Args {
+                guard_socket: Some(PathBuf::from("/run/custom/guard.sock")),
+                ..Args::default()
+            },
+            &e,
+        )
+        .unwrap();
+        assert_eq!(
+            flag.guard_socket,
+            Some(PathBuf::from("/run/custom/guard.sock"))
+        );
+
+        // `--no-guard` beats everything.
+        let disabled = Config::resolve(
+            &Args {
+                guard_socket: Some(PathBuf::from("/run/custom/guard.sock")),
+                no_guard: true,
+                ..Args::default()
+            },
+            &e,
+        )
+        .unwrap();
+        assert_eq!(disabled.guard_socket, None);
     }
 
     #[test]

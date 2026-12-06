@@ -60,6 +60,7 @@ pub struct Catalog {
     version: u32,
     by_app: HashMap<String, String>,
     by_domain: HashMap<String, String>,
+    domains_by_service: HashMap<String, Vec<String>>,
     category_of: HashMap<String, String>,
     sections: HashMap<String, Vec<String>>,
     section_patterns: HashMap<String, HashMap<String, SectionPattern>>,
@@ -82,6 +83,7 @@ impl Catalog {
             version: raw.version,
             by_app: HashMap::new(),
             by_domain: HashMap::new(),
+            domains_by_service: HashMap::new(),
             category_of: HashMap::new(),
             sections: raw.sections,
             section_patterns: raw.section_patterns,
@@ -91,8 +93,14 @@ impl Catalog {
             for app in entry.apps {
                 catalog.by_app.insert(app, service.clone());
             }
-            for domain in entry.domains {
-                catalog.by_domain.insert(domain, service.clone());
+            let mut domains = entry.domains;
+            domains.sort();
+            domains.dedup();
+            for domain in &domains {
+                catalog.by_domain.insert(domain.clone(), service.clone());
+            }
+            if !domains.is_empty() {
+                catalog.domains_by_service.insert(service.clone(), domains);
             }
             catalog.category_of.insert(service, entry.category);
         }
@@ -120,6 +128,27 @@ impl Catalog {
 
     pub fn category_of_service(&self, service: &str) -> Option<&str> {
         self.category_of.get(service).map(String::as_str)
+    }
+
+    /// Domains belonging to `service` in the catalogue.
+    pub fn domains_of(&self, service: &str) -> &[String] {
+        self.domains_by_service
+            .get(service)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Domains belonging to any service under `category` in the catalogue.
+    pub fn domains_of_category(&self, category: &str) -> Vec<&str> {
+        let mut domains: Vec<&str> = self
+            .category_of
+            .iter()
+            .filter(|(_, cat)| cat.as_str() == category)
+            .flat_map(|(service, _)| self.domains_of(service).iter().map(String::as_str))
+            .collect();
+        domains.sort_unstable();
+        domains.dedup();
+        domains
     }
 
     /// The sections of a service that platforms may be able to detect.
@@ -159,6 +188,14 @@ mod tests {
         let catalog = Catalog::builtin();
         assert_eq!(catalog.version(), 1);
         assert!(catalog.category_of_service("youtube").is_some());
+        assert!(catalog
+            .domains_of("youtube")
+            .iter()
+            .any(|d| d == "youtube.com"));
+        assert!(catalog.domains_of("unknown-service").is_empty());
+        assert!(catalog
+            .domains_of_category("video")
+            .contains(&"youtube.com"));
     }
 
     #[test]

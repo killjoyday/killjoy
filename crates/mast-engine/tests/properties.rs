@@ -829,12 +829,15 @@ enum Check {
     NextChange,
     /// The same for the reference's own `next_change`.
     ReferenceNextChange,
+    /// Every block's `holds_until` never outlives when the block actually stops holding.
+    HoldsUntil,
 }
 
 /// How often histories reached the states worth testing.
 #[derive(Debug, Default)]
 struct Reached {
     blocks_in_force: u32,
+    holds_until_some: u32,
     restrictions: u32,
     nonzero_contributions: u32,
     exits_used: u32,
@@ -1342,6 +1345,11 @@ impl Play {
         let facts = self.facts.clone();
         let expected = self.reference.evaluate(&facts, &moment);
         self.reached.blocks_in_force += expected.blocks.len() as u32;
+        self.reached.holds_until_some += expected
+            .blocks
+            .iter()
+            .filter(|b| b.holds_until.is_some())
+            .count() as u32;
         self.reached.exits_used += expected.exits_used.len() as u32;
         self.reached.next_changes += u32::from(expected.next_change.is_some());
         let nonzero = expected.contributions.iter().filter(|c| c.value > 0.0);
@@ -1391,6 +1399,10 @@ impl Play {
             }
             Check::NextChange => Some(engine.next_change),
             Check::ReferenceNextChange => (!self.rolling_seconds).then_some(expected.next_change),
+            Check::HoldsUntil => {
+                self.holds_until_never_late(&engine.blocks)?;
+                None
+            }
         };
         if let Some(next_change) = next_change {
             self.nothing_changes_before(next_change)?;
@@ -1446,6 +1458,96 @@ impl Play {
         Ok(())
     }
 
+    /// Checks that no active block's `holds_until` is later than the time the
+    /// block stops being in force or stops restricting any activity it
+    /// restricted at `now`, in a continuation with no new events.
+    fn holds_until_never_late(
+        &self,
+        blocks: &[mast_engine::ActiveBlock],
+    ) -> Result<(), TestCaseError> {
+        let now = self.now;
+        let moment = self.moment(now);
+        let acts = activities();
+        let initial_decisions: Vec<Vec<RuleId>> = acts
+            .iter()
+            .map(|a| {
+                self.engine
+                    .decide(&self.facts, &moment, a)
+                    .restrictions
+                    .into_iter()
+                    .map(|r| r.rule)
+                    .collect()
+            })
+            .collect();
+        for block in blocks {
+            let Some(until) = block.holds_until else {
+                continue;
+            };
+            prop_assert!(
+                until > now,
+                "holds_until {:?} is not after now {:?} for {:?}",
+                until,
+                now,
+                block.rule
+            );
+            let mut probes = vec![
+                now.plus(1),
+                TimeMs(now.0 + (until.0 - now.0) / 2),
+                until.minus(1),
+            ];
+            let mut cursor = now;
+            let mut probe_engine = self.engine.clone();
+            for _ in 0..12 {
+                let m = Now {
+                    time: cursor,
+                    ..moment.clone()
+                };
+                let Some(next) = probe_engine.evaluate(&self.facts, &m).next_change else {
+                    break;
+                };
+                if next >= until {
+                    break;
+                }
+                probes.push(next);
+                cursor = next;
+            }
+            for probe in probes {
+                if probe <= now || probe >= until {
+                    continue;
+                }
+                let later = Now {
+                    time: probe,
+                    ..moment.clone()
+                };
+                let mut check_eng = self.engine.clone();
+                let ev = check_eng.evaluate(&self.facts, &later);
+                prop_assert!(
+                    ev.blocks.iter().any(|b| b.rule == block.rule),
+                    "block {:?} stopped being in force at {:?}, before holds_until {:?} (reported at {:?})",
+                    block.rule,
+                    probe,
+                    until,
+                    now
+                );
+                for (act, initial) in acts.iter().zip(&initial_decisions) {
+                    if initial.contains(&block.rule) {
+                        let dec = check_eng.decide(&self.facts, &later, act);
+                        prop_assert!(
+                            dec.restrictions.iter().any(|r| r.rule == block.rule),
+                            "block {:?} stopped restricting {:?} at {:?}, before holds_until {:?} (reported at {:?})",
+                            block.rule,
+                            act,
+                            probe,
+                            until,
+                            now
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// At the end: an engine given every event at once, in another order,
     /// answers `decide` and `rules` the same.
     fn finish(&mut self) -> Result<(), TestCaseError> {
@@ -1494,12 +1596,13 @@ fn generated_histories_reach_the_interesting_states() {
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
     let mut runner = TestRunner::deterministic();
-    let mut total = [0u32; 12];
+    let mut total = [0u32; 13];
     for _ in 0..400 {
         let case = case().new_tree(&mut runner).unwrap().current();
         let reached = play(&case, Check::Pruning).unwrap();
         let counts = [
             reached.blocks_in_force,
+            reached.holds_until_some,
             reached.restrictions,
             reached.nonzero_contributions,
             reached.exits_used,
@@ -1518,6 +1621,7 @@ fn generated_histories_reach_the_interesting_states() {
     }
     let names = [
         "blocks in force",
+        "blocks with holds_until",
         "restrictions",
         "contributions above zero",
         "exits used",
@@ -1570,5 +1674,10 @@ proptest! {
     #[test]
     fn nothing_changes_before_the_references_next_change(case in case()) {
         play(&case, Check::ReferenceNextChange)?;
+    }
+
+    #[test]
+    fn holds_until_never_outlives_a_block(case in case()) {
+        play(&case, Check::HoldsUntil)?;
     }
 }

@@ -23,6 +23,9 @@ pub async fn run(cli: Cli) -> Result<()> {
     if let Command::Browser { command } = cli.command {
         return crate::browser::run(command, cli.socket, cli.json);
     }
+    if let Command::Guard { command } = cli.command {
+        return crate::guard::run(command, cli.socket, cli.json).await;
+    }
     let client = match cli.socket {
         Some(path) => Ok(Client::new(path)),
         None => Client::from_env(),
@@ -272,6 +275,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         } => proposal_decline(&client, out, event, reason).await,
         Command::Browser { .. } => unreachable!("handled above"),
         Command::Service { .. } => unreachable!("handled above"),
+        Command::Guard { .. } => unreachable!("handled above"),
     }
 }
 

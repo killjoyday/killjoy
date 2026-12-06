@@ -2059,3 +2059,143 @@ async fn record_receipt_report_import_and_enriched_rule_state() {
     assert_eq!(reports[0].body.data["kind"], "intent");
     assert_eq!(reports[0].body.data["text"], "watching a lecture");
 }
+
+#[tokio::test]
+async fn hold_sends_standing_filters_allows_and_records_outcomes_and_tamper_once_per_spell() {
+    let f = fixture();
+    f.platform
+        .set_hold_outcome(Some(mast_platform::Outcome::enforced_with("network")));
+
+    // Add a standing allow for youtu.be BEFORE the block so it wins immediately.
+    let person = f.node.state().unwrap().account.person.clone();
+    let allow_rule = Rule {
+        id: RuleId::new_unchecked("r_allowyoutubedotbe000000000"),
+        kind: RuleKind::Allow,
+        owner: person.clone(),
+        subject: person,
+        name: "allow short links".into(),
+        target: Target::Any(vec![Matcher::Domain("youtu.be".into())]),
+        when: mast_model::Condition::Always,
+        unless: None,
+        action: Vec::new(),
+        time: mast_model::RuleTime::default(),
+        on_silence: mast_model::Silence::default(),
+        min_version: MODEL_VERSION,
+        retire: mast_model::RetireTerms::default(),
+    };
+    let allow_map = serde_json::to_value(&allow_rule)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .clone();
+    f.node.add_rule(NewRule(allow_map)).await.unwrap();
+    f.node.flush_outbox().await.unwrap();
+
+    // Map an extra domain into the `youtube` service via an account mapping.
+    f.node
+        .change_mapping(Mapping {
+            op: mast_model::MappingOp::Add,
+            member: Matcher::Domain("invidious.example.org".into()),
+            label: mast_model::Label::Service("youtube".into()),
+        })
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+
+    // Add a 2-hour focus block on service:youtube.
+    let added = f
+        .node
+        .add_rule_from_template(Template::FocusSession(FocusSession {
+            target: Target::Any(vec![Matcher::Service("youtube".into())]),
+            duration_ms: 2 * TimeMs::HOUR as u64,
+            from: None,
+            terms: Terms::default(),
+        }))
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+
+    f.platform.clear();
+    f.pass(15_000).await;
+    f.pass(15_000).await;
+
+    let holds = f.platform.holds();
+    assert!(holds.len() >= 2);
+    let (_, last_standing) = holds.last().unwrap();
+    assert_eq!(last_standing.len(), 1);
+    assert_eq!(last_standing[0].rule, added.rule.id);
+    assert_eq!(
+        last_standing[0].holds_until,
+        Some(START.plus(2 * TimeMs::HOUR))
+    );
+    match &last_standing[0].state {
+        DeviceState::BlockDomains { matchers } => {
+            assert!(matchers.contains(&Matcher::Domain("youtube.com".into())));
+            assert!(matchers.contains(&Matcher::Domain("invidious.example.org".into())));
+            // Allow won for youtu.be, so it must be omitted from BlockDomains.
+            assert!(!matchers.contains(&Matcher::Domain("youtu.be".into())));
+        }
+        other => panic!("expected BlockDomains, got {other:?}"),
+    }
+
+    // Outcome was recorded once for the whole spell, not once per tick.
+    let receipts = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/receipt".into()),
+            ..EventsQuery::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    let enforced_network: Vec<_> = receipts
+        .iter()
+        .filter(|e| {
+            e.body.data["kind"] == "enforced"
+                && e.body.data["rule"] == added.rule.id.as_str()
+                && e.body.data["detail"] == "network"
+        })
+        .collect();
+    assert_eq!(enforced_network.len(), 1);
+
+    // Queue tamper events (id 4 and id 7) and a synthetic unreachable (id 0).
+    f.platform.push_hold_tamper(
+        4,
+        START.plus(60_000),
+        "guard: ruleset_changed table altered",
+    );
+    f.platform
+        .push_hold_tamper(7, START.plus(70_000), "guard: service_silent");
+    f.pass(15_000).await;
+    assert_eq!(f.platform.tamper_acked(), vec![7]);
+
+    // Synthetic id 0 tamper does not invoke tamper_recorded.
+    f.platform.clear();
+    f.platform
+        .push_hold_tamper(0, START.plus(90_000), "guard unreachable");
+    f.platform
+        .set_hold_outcome(Some(mast_platform::Outcome::failed("guard unreachable")));
+    f.pass(15_000).await;
+    assert!(f.platform.tamper_acked().is_empty());
+
+    let receipts = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/receipt".into()),
+            ..EventsQuery::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    assert!(receipts.iter().any(|e| e.body.data["kind"] == "tamper"
+        && e.body.data["detail"] == "guard: ruleset_changed table altered"));
+    assert!(receipts.iter().any(
+        |e| e.body.data["kind"] == "tamper" && e.body.data["detail"] == "guard: service_silent"
+    ));
+    assert!(receipts
+        .iter()
+        .any(|e| e.body.data["kind"] == "tamper" && e.body.data["detail"] == "guard unreachable"));
+    assert!(receipts.iter().any(|e| e.body.data["kind"] == "unenforced"
+        && e.body.data["rule"] == added.rule.id.as_str()
+        && e.body.data["detail"] == "failed: guard unreachable"));
+}

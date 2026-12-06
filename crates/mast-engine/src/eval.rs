@@ -249,6 +249,18 @@ pub(crate) struct Env<'a> {
     pub last_heard: Option<TimeMs>,
 }
 
+/// How long a condition or rule factor is certain to hold its current value.
+/// Ordered from strictest/earliest (`AnyMoment`) to never ending (`Never`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Bound {
+    /// Could change at any moment (no guarantee).
+    AnyMoment,
+    /// Guaranteed to hold until at least this instant.
+    Until(TimeMs),
+    /// This factor alone will never end the hold.
+    Never,
+}
+
 /// A rule's state at one moment, and how long it stays good.
 #[derive(Debug)]
 pub(crate) struct Frame {
@@ -266,6 +278,9 @@ pub(crate) struct Frame {
     /// For a live rule: whether its condition holds (for a block, also when a
     /// silent device enforces it).
     pub when: bool,
+    /// For a live rule: how long `when` is certain to keep its current value
+    /// (independent of `now` while this frame stays good).
+    pub when_bound: Bound,
     /// For a live, readable block with an exit: whether the exit condition holds.
     pub exit_open: Option<bool>,
     pub lifted: bool,
@@ -348,6 +363,10 @@ impl RuleCache {
     /// Running aggregate values stay: they catch up from the index's log.
     pub fn touch(&mut self) {
         self.frame = None;
+    }
+
+    pub fn cached_frame(&self) -> Option<&Frame> {
+        self.frame.as_ref()
     }
 }
 
@@ -496,6 +515,121 @@ impl<'a> Env<'a> {
         });
         let next = sorted.partition_point(|t| *t <= self.now);
         w.note_opt(sorted.get(next).copied());
+    }
+
+    /// Earliest relay-clock time block `b` (currently in force) could stop
+    /// being in force or be loosened on its own terms, or `None` if that could
+    /// happen at any moment.
+    pub fn holds_until(
+        &self,
+        b: &RuleEntry,
+        when_bound: Bound,
+        b_contested: bool,
+        contested_bound: Bound,
+        allows: &[(&RuleEntry, &Frame)],
+    ) -> Option<TimeMs> {
+        if b.event.as_str() == crate::facts::MISSING_EVENT || b.rule.unless.is_some() || b_contested
+        {
+            return None;
+        }
+        let mut bound = when_bound.min(contested_bound);
+
+        let without_approver = |since: TimeMs| -> TimeMs {
+            let mut at = since.plus(ms(b.rule.retire.delay_ms));
+            if let Some(not_before) = b.rule.retire.not_before {
+                at = at.max(not_before);
+            }
+            at
+        };
+
+        // Retirement bound: an existing uncancelled retirement, or a new one
+        // submitted right now. An approver never extends the hold because
+        // approval could arrive at any moment.
+        if b.retirable {
+            bound = bound.min(Bound::Until(without_approver(self.now)));
+            for x in self
+                .ix
+                .retires
+                .get(&b.rule.id)
+                .into_iter()
+                .flatten()
+                .filter(|x| x.person == b.rule.owner && x.can_retire)
+            {
+                let min_eff = without_approver(x.received);
+                let cancelled = self
+                    .ix
+                    .cancels
+                    .get(&x.event)
+                    .into_iter()
+                    .flatten()
+                    .any(|c| c.person == b.rule.owner && c.received.is_some_and(|cr| cr < min_eff));
+                if !cancelled {
+                    bound = bound.min(Bound::Until(min_eff));
+                }
+            }
+        }
+
+        // Allow bound: allows that haven't started yet, haven't matured yet,
+        // or already win against `b` while their `when` is currently false.
+        let w = Waker::new(self.now);
+        for &(a, a_frame) in allows {
+            let a_recv = a.received_at(self.now);
+            if a_recv > self.now {
+                bound = bound.min(Bound::Until(a_recv));
+                continue;
+            }
+            if self.allow_wins(a, b, &w) {
+                if !a_frame.when {
+                    bound = bound.min(a_frame.when_bound);
+                }
+            } else if b.retirable {
+                let min_from = without_approver(a_recv);
+                if min_from > self.now {
+                    bound = bound.min(Bound::Until(min_from));
+                } else {
+                    bound = Bound::AnyMoment;
+                }
+            }
+        }
+
+        // Mapping bound: future-stamped mappings, and loosening mappings
+        // received after `b` that haven't matured yet.
+        let mut has_unsent_mapping = false;
+        let mut has_now_mapping = false;
+        for m in &self.ix.mappings.list {
+            let Some(m_recv) = m.received else {
+                has_unsent_mapping = true;
+                continue;
+            };
+            if m_recv > self.now {
+                bound = bound.min(Bound::Until(m_recv));
+                continue;
+            }
+            if m_recv == self.now {
+                has_now_mapping = true;
+            }
+            if m.add_allow && b.retirable && b.received.is_some_and(|b_recv| m_recv > b_recv) {
+                let matured = self
+                    .loosening_from(m_recv, b, m.event.as_str())
+                    .is_some_and(|from| from <= self.now);
+                if !matured {
+                    let min_from = without_approver(m_recv);
+                    if min_from > self.now {
+                        bound = bound.min(Bound::Until(min_from));
+                    } else {
+                        bound = Bound::AnyMoment;
+                    }
+                }
+            }
+        }
+        if has_unsent_mapping && has_now_mapping {
+            bound = Bound::AnyMoment;
+        }
+
+        match bound {
+            Bound::Until(t) if t > self.now => Some(t),
+            _ => None,
+        }
     }
 
     // ---- matching ----
@@ -718,6 +852,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             retired_at,
             live,
             when: false,
+            when_bound: Bound::AnyMoment,
             exit_open: None,
             lifted: false,
             lifted_until: None,
@@ -727,18 +862,23 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             let block = r.rule.kind == RuleKind::Block;
             if r.unreadable {
                 frame.when = true;
+                frame.when_bound = Bound::Never;
             } else {
-                let holds = self.cond(&r.rule.when, &mut 0);
+                let (holds, mut when_bound) = self.cond(&r.rule.when, &mut 0);
                 let enforced = block
                     && r.rule.on_silence.policy == SilencePolicy::Enforce
                     && !self.silent_since().is_empty();
                 frame.when = holds || enforced;
+                if !holds && enforced {
+                    when_bound = Bound::AnyMoment;
+                }
+                frame.when_bound = when_bound;
             }
             if block && !r.unreadable {
                 if let Some(exit) = &r.rule.unless {
                     let mut first = 0;
                     walk_aggregates(&r.rule.when, &mut |_| first += 1);
-                    let open = self.cond(&exit.when, &mut first);
+                    let (open, _) = self.cond(&exit.when, &mut first);
                     frame.exit_open = Some(open);
                     match exit.grants_ms {
                         None => frame.lifted = open,
@@ -784,13 +924,43 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
     // ---- conditions ----
 
     /// Evaluates every branch, without short-circuiting, so aggregates are
-    /// numbered consistently and every boundary is reported.
-    fn cond(&mut self, c: &Condition, next: &mut u32) -> bool {
+    /// numbered consistently and every boundary is reported. Returns whether
+    /// the condition holds and how long that truth value is certain to last.
+    fn cond(&mut self, c: &Condition, next: &mut u32) -> (bool, Bound) {
         match c {
-            Condition::Always => true,
-            Condition::All(parts) => parts.iter().fold(true, |all, p| self.cond(p, next) & all),
-            Condition::Any(parts) => parts.iter().fold(false, |any, p| self.cond(p, next) | any),
-            Condition::Not(inner) => !self.cond(inner, next),
+            Condition::Always => (true, Bound::Never),
+            Condition::All(parts) => {
+                let mut all = true;
+                let mut min_all = Bound::Never;
+                let mut max_false = Bound::AnyMoment;
+                for p in parts {
+                    let (holds, bound) = self.cond(p, next);
+                    min_all = min_all.min(bound);
+                    if !holds {
+                        all = false;
+                        max_false = max_false.max(bound);
+                    }
+                }
+                (all, if all { min_all } else { max_false })
+            }
+            Condition::Any(parts) => {
+                let mut any = false;
+                let mut min_all = Bound::Never;
+                let mut max_true = Bound::AnyMoment;
+                for p in parts {
+                    let (holds, bound) = self.cond(p, next);
+                    min_all = min_all.min(bound);
+                    if holds {
+                        any = true;
+                        max_true = max_true.max(bound);
+                    }
+                }
+                (any, if any { max_true } else { min_all })
+            }
+            Condition::Not(inner) => {
+                let (holds, bound) = self.cond(inner, next);
+                (!holds, bound)
+            }
             Condition::Aggregate(aggregate) => {
                 let index = *next;
                 *next += 1;
@@ -800,28 +970,37 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             Condition::Between { from, to } => {
                 self.w.note(*from);
                 self.w.note(*to);
-                *from <= self.env.now && self.env.now < *to
+                let now = self.env.now;
+                if *from <= now && now < *to {
+                    (true, Bound::Until(*to))
+                } else if now < *from {
+                    (false, Bound::Until(*from))
+                } else {
+                    (false, Bound::Never)
+                }
             }
-            Condition::Context(context) => self
-                .env
-                .ix
-                .context
-                .get(context.key.as_str())
-                .and_then(|values| values.values().next_back())
-                .is_some_and(|value| *value == context.is),
+            Condition::Context(context) => (
+                self.env
+                    .ix
+                    .context
+                    .get(context.key.as_str())
+                    .and_then(|values| values.values().next_back())
+                    .is_some_and(|value| *value == context.is),
+                Bound::AnyMoment,
+            ),
         }
     }
 
-    /// Whether the schedule holds now. What is kept is good from when it was
-    /// worked out until the schedule's next boundary.
-    fn schedule(&mut self, schedule: &Schedule) -> bool {
+    /// Whether the schedule holds now, and how long that answer lasts. What is
+    /// kept is good from when it was worked out until the schedule's next boundary.
+    fn schedule(&mut self, schedule: &Schedule) -> (bool, Bound) {
         let now = self.env.now;
         let slot = self.schedule;
         self.schedule += 1;
         if let Some((at, next, holds)) = self.cache.schedules.get(slot) {
             if *at <= now && next.is_none_or(|next| now < next) {
                 self.w.note_opt(*next);
-                return *holds;
+                return (*holds, next.map_or(Bound::AnyMoment, Bound::Until));
             }
         }
         let mut next: Option<TimeMs> = None;
@@ -837,10 +1016,10 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         }
         self.cache.schedules[slot] = (now, next, holds);
         self.w.note_opt(next);
-        holds
+        (holds, next.map_or(Bound::AnyMoment, Bound::Until))
     }
 
-    fn aggregate(&mut self, a: &Aggregate, index: u32) -> bool {
+    fn aggregate(&mut self, a: &Aggregate, index: u32) -> (bool, Bound) {
         let now = self.env.now;
         let (start, end) = self.window(a.window);
         let rolling = match a.window {
@@ -850,11 +1029,15 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         // When each silent device's silence inside the window began, and the
         // value before their silent time was added.
         let mut silent: Vec<TimeMs> = Vec::new();
-        let mut before_silence = 0.0;
+        let before_silence: f64;
         let value = if let Source::Events { .. } = a.source {
-            self.events_value(&a.source, start, end, rolling)
+            let v = self.events_value(&a.source, start, end, rolling);
+            before_silence = v;
+            v
         } else if let Some(length) = rolling {
-            self.rolling_value(a, start, length)
+            let v = self.rolling_value(a, start, length);
+            before_silence = v;
+            v
         } else {
             let mut value = self.own_value(&a.source, index, start, end);
             if is_shared(a) {
@@ -869,6 +1052,8 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                         silent.push(from);
                     }
                 }
+            } else {
+                before_silence = value;
             }
             value
         };
@@ -888,7 +1073,17 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 self.w.note(now.plus(wait));
             }
         }
-        holds
+        let bound = if holds
+            && matches!(a.window, Window::Day | Window::Week | Window::Hour)
+            && matches!(a.cmp, Cmp::Over | Cmp::AtLeast)
+            && !matches!(a.source, Source::Events { field: Some(_), .. })
+            && compare(a.cmp, before_silence, a.value)
+        {
+            end.map_or(Bound::AnyMoment, Bound::Until)
+        } else {
+            Bound::AnyMoment
+        };
+        (holds, bound)
     }
 
     /// The window an aggregate covers now: `[start, end)`, open-ended for

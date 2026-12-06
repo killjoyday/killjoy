@@ -4,6 +4,7 @@
 mod browser;
 mod commands;
 mod format;
+mod guard;
 mod mcp;
 mod native_host;
 mod open;
@@ -130,6 +131,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ServiceCommand,
     },
+    /// Install, inspect, recover or remove the root Linux guard (mast-guard).
+    Guard {
+        #[command(subcommand)]
+        command: GuardCommand,
+    },
     /// Open the dashboard in the browser, signed in with the loopback token.
     Open {
         /// Only print the URL.
@@ -192,6 +198,66 @@ pub enum ServiceCommand {
     Status {
         #[arg(long, value_name = "DIR")]
         unit_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GuardCommand {
+    /// Install or upgrade mast-guard (requires root).
+    Install {
+        /// User uid(s) to manage. Defaults to $SUDO_UID or your current uid.
+        #[arg(long = "user", value_name = "UID")]
+        users: Vec<u32>,
+        /// Host(s) always reachable during lock-outs (e.g. the relay).
+        /// Defaults to the relay configured in mastd, if any.
+        #[arg(long = "allow", value_name = "HOST")]
+        allow: Vec<String>,
+        /// Install under this root directory instead of /.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+        /// Path to the mast-guard binary.
+        #[arg(long, value_name = "PATH")]
+        guard_bin: Option<PathBuf>,
+    },
+    /// Show what the guard is holding for you and why (works without mastd).
+    Status {
+        /// The guard's Unix socket. Defaults to /run/mast-guard/guard.sock.
+        #[arg(long, value_name = "PATH")]
+        guard_socket: Option<PathBuf>,
+        /// Path to the mast-guard binary.
+        #[arg(long, value_name = "PATH")]
+        guard_bin: Option<PathBuf>,
+    },
+    /// Lift the guard's own lock-outs after a genuine fault (requires root;
+    /// leases inside their hold stay in force, and recovery is recorded).
+    Recover {
+        /// The user uid to recover. Defaults to $SUDO_UID.
+        #[arg(long, value_name = "UID")]
+        user: Option<u32>,
+        /// How many minutes to suspend the guard's own lock-out (max 240).
+        #[arg(long, default_value_t = 60)]
+        minutes: u32,
+        /// The guard's Unix socket. Defaults to /run/mast-guard/guard.sock.
+        #[arg(long, value_name = "PATH")]
+        guard_socket: Option<PathBuf>,
+        /// Path to the mast-guard binary.
+        #[arg(long, value_name = "PATH")]
+        guard_bin: Option<PathBuf>,
+    },
+    /// Request or finish removing mast-guard after its uninstall delay (requires root; recorded).
+    Uninstall {
+        /// Call off a pending uninstall.
+        #[arg(long)]
+        cancel: bool,
+        /// The guard's Unix socket. Defaults to /run/mast-guard/guard.sock.
+        #[arg(long, value_name = "PATH")]
+        guard_socket: Option<PathBuf>,
+        /// Remove files under this root directory instead of /.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+        /// Path to the mast-guard binary.
+        #[arg(long, value_name = "PATH")]
+        guard_bin: Option<PathBuf>,
     },
 }
 
