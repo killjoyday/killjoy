@@ -4,9 +4,9 @@
 
 use mast_model::{
     Action, Attestation, Body, Cancel, ClientId, Condition, Context, Contribution, Decoded,
-    EventId, Heartbeat, Mapping, PersonId, Receipt, ReceiptKind, Retire, RetireTerms, Rule, RuleId,
-    RuleKind, RuleTime, Session, SessionKind, Silence, StreamId, Target, TimeMs, Usage,
-    MODEL_VERSION,
+    EventId, Foreground, Heartbeat, Mapping, PersonId, Presence, PresenceState, Receipt,
+    ReceiptKind, Retire, RetireTerms, Rule, RuleId, RuleKind, RuleTime, Session, SessionKind,
+    Silence, StreamId, Target, TimeMs, Usage, MODEL_VERSION,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -69,6 +69,18 @@ pub(crate) enum Parsed {
         items: u32,
         act: ActOwned,
     },
+    /// What was in front, for `duration_ms`.
+    Foreground {
+        duration_ms: u64,
+        audible: bool,
+        items: u32,
+        act: ActOwned,
+    },
+    /// Whether the person was there, for `duration_ms`.
+    Presence {
+        duration_ms: u64,
+        state: PresenceState,
+    },
     Open {
         act: ActOwned,
     },
@@ -115,6 +127,22 @@ impl Parsed {
                     section: u.section,
                 },
             }),
+            "core/foreground" => read::<Foreground>(data).map(|f| Self::Foreground {
+                duration_ms: f.duration_ms,
+                audible: f.audible,
+                items: f.items.unwrap_or(0),
+                act: ActOwned {
+                    app: f.app,
+                    domain: f.domain,
+                    service: f.service,
+                    category: f.category,
+                    section: f.section,
+                },
+            }),
+            "core/presence" => read::<Presence>(data).map(|p| Self::Presence {
+                duration_ms: p.duration_ms,
+                state: p.state,
+            }),
             "core/session" => read::<Session>(data).map(|s| match s.kind {
                 SessionKind::Open => Self::Open {
                     act: ActOwned {
@@ -132,6 +160,11 @@ impl Parsed {
         };
         parsed.unwrap_or(Self::Other)
     }
+}
+
+/// The end of an interval that starts at `start` and lasts `duration_ms`.
+pub(crate) fn end_of(start: TimeMs, duration_ms: u64) -> TimeMs {
+    start.plus(i64::try_from(duration_ms).unwrap_or(i64::MAX))
 }
 
 #[derive(Debug, Clone, PartialEq)]

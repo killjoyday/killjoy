@@ -50,7 +50,7 @@ stream id = "s_" + base32(HMAC-SHA256(account_secret, "mast/stream/v1\n" + class
 | `summary` | empty | `core/total` |
 | `rules` | empty | `core/rule`, `core/retire`, `core/cancel`, `core/mapping` |
 | `state` | empty | `core/contribution`, `core/heartbeat`, `core/capabilities`, `core/attestation`, `core/snapshot`, `core/directory` |
-| `detail` | client id of the device | `core/usage`, `core/session`, `core/notification`, `core/context`, `core/receipt`, `core/report` |
+| `detail` | client id of the device | `core/foreground`, `core/presence`, `core/usage`, `core/session`, `core/notification`, `core/context`, `core/receipt`, `core/report` |
 | `ext` | none: the id is random | Whatever the connected app or agent adds, including `core/proposal` and `core/attestation` |
 
 `ext` streams are listed in a `core/directory` event in `state`.
@@ -95,6 +95,18 @@ Rotating a stream key means announcing epoch N+1 and wrapping it to the remainin
 - **Clients check the relay's stamps.** `id`, `stream` and `sender` must have their exact forms, or the envelope is refused. In a read or a subscription, `seq` must rise strictly and `received` must not fall from one event to the next, and both must be present. A `received` more than 5 minutes ahead of the client's own clock is refused, in reads and in the answer to an append. A device also remembers the newest `received` it has processed and refuses a later event (higher `seq`) stamped earlier than that. Without these checks a relay could put a block off by stamping it far ahead, or let an allow skip a block's delay by stamping it in the past.
 
 Body types are listed in `docs/spec.md` and defined in `crates/mast-model/src/event.rs`. A type only ever gains optional fields.
+
+**Observation intervals.** `core/foreground` and `core/presence` describe `[time, time + duration_ms)` on the sending device's clock. A device merges heartbeats into intervals before sealing them (`docs/node.md`, "Observation"), so an interval is one event however many reports made it; none is longer than an hour, and a device's intervals of one type don't overlap.
+
+```jsonc
+// core/foreground
+{ "duration_ms": 754250, "app": "org.mozilla.firefox", "domain": "youtube.com", "service": "youtube",
+  "category": "video", "section": "shorts", "title": "…", "audible": true, "items": 12 }
+// core/presence: state is "active", "idle" or "locked"
+{ "duration_ms": 300000, "state": "idle" }
+```
+
+Only `duration_ms` (and `state`) are required. `audible` is omitted when false. `title` is sensitive and goes only in `detail` streams. Neither type may carry a slot.
 
 ### Rules log
 

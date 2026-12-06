@@ -79,7 +79,9 @@ export class Device {
   /** Runs `mast --json <args>` and returns what it printed. */
   async mast<T = any>(...args: string[]): Promise<T> {
     try {
-      const { stdout } = await promisify(execFile)(MAST, ['--socket', this.socket, '--json', ...args], { timeout: 60_000 });
+      // In UTC, as the device and the browser reckon days, so `today` agrees.
+      const env = { ...process.env, TZ: 'Etc/UTC' };
+      const { stdout } = await promisify(execFile)(MAST, ['--socket', this.socket, '--json', ...args], { timeout: 60_000, env });
       return (stdout.trim() ? JSON.parse(stdout) : {}) as T;
     } catch (error) {
       const stderr = (error as { stderr?: string }).stderr ?? '';

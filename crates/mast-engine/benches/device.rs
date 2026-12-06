@@ -856,9 +856,33 @@ fn fresh_minute(n: u64, time: TimeMs, activity: &Activity) -> Decoded {
     event
 }
 
+/// This device's open foreground interval, `minutes` long, as the node shows
+/// it to the engine every tick: unsent, always under the same id.
+fn open_interval(start: TimeMs, minutes: i64, activity: &Activity) -> Decoded {
+    let body = CoreEvent::Foreground(Foreground {
+        duration_ms: u64::try_from(minutes * MIN).unwrap_or(0),
+        app: activity.app.clone(),
+        domain: activity.domain.clone(),
+        service: activity.service.clone(),
+        category: activity.category.clone(),
+        section: activity.section.clone(),
+        ..Foreground::default()
+    })
+    .to_body(start);
+    Decoded {
+        id: EventId::parse("01JZZZZZZZZZZZZZZZZZZZZZZZ").expect("a valid id"),
+        stream: detail(&phone()),
+        sender: phone(),
+        seq: None,
+        received: None,
+        body,
+    }
+}
+
 trait Eng: Clone {
     fn new() -> Self;
     fn apply(&mut self, event: &Decoded) -> bool;
+    fn revise(&mut self, event: &Decoded) -> bool;
     fn evaluate(&mut self, facts: &Facts, now: &Now) -> Evaluation;
     fn decide(&self, facts: &Facts, now: &Now, activity: &Activity) -> Decision;
     fn rules(&self, facts: &Facts, now: &Now) -> Vec<RuleState>;
@@ -874,6 +898,9 @@ macro_rules! eng {
             }
             fn apply(&mut self, event: &Decoded) -> bool {
                 <$ty>::apply(self, event)
+            }
+            fn revise(&mut self, event: &Decoded) -> bool {
+                <$ty>::revise(self, event)
             }
             fn evaluate(&mut self, facts: &Facts, now: &Now) -> Evaluation {
                 <$ty>::evaluate(self, facts, now)
@@ -1060,6 +1087,40 @@ fn measure<E: Eng>(table: &mut Table, column: usize, engine: &E, facts: &Facts) 
         timed(|| e.decide(facts, &now, activity))
     });
     table.put(column, "decide, straight after a new usage event", t);
+
+    // A tick while one app stays in front: the open foreground interval
+    // grows, then the node evaluates and asks about it.
+    let mut e = engine.clone();
+    e.evaluate(facts, &now(end()));
+    let activity = &acts[0];
+    let mut revisions = Vec::new();
+    let mut evaluations = Vec::new();
+    let mut decisions = Vec::new();
+    let began = Instant::now();
+    for i in 0..600usize {
+        let minutes = i as i64 + 1;
+        let time = end().plus(minutes * MIN);
+        let event = open_interval(end(), minutes, activity);
+        let now = now(time);
+        revisions.push(timed(|| e.revise(&event)));
+        evaluations.push(timed(|| e.evaluate(facts, &now)));
+        decisions.push(timed(|| e.decide(facts, &now, activity)));
+        if began.elapsed() > BUDGET * 3 && i >= 3 {
+            break;
+        }
+    }
+    for (name, mut times) in [
+        ("revise, the open foreground interval", revisions),
+        ("evaluate, after that revise", evaluations),
+        ("decide, after that evaluate (open interval)", decisions),
+    ] {
+        times.sort();
+        let timing = Timing {
+            median: times[times.len() / 2],
+            p95: times[(times.len() * 95 / 100).min(times.len() - 1)],
+        };
+        table.put(column, name, timing);
+    }
 
     let t = sample(20, BUDGET, |_| timed(|| engine.snapshot()));
     table.put(column, "snapshot", t);

@@ -17,7 +17,7 @@ use mast_model::{
     GrantPayload, Mapping, PairingRequest, PairingResponse, Receipt, ReceiptKind, Report, Retire,
     RevocationPayload, Rule, RuleId, RuleKind, SilencePolicy, StreamClass, TimeMs, MODEL_VERSION,
 };
-use mast_platform::{Observation, ObservationKind, ObservationStream, Platform};
+use mast_platform::{Observation, ObservationKind, ObservationStream, Outcome, Platform};
 use mast_store::{
     DeliveredEvent, EventQuery, RejectedEvent, SecretStore, Store, StoredGrant, StoredRevocation,
     StoredStreamKey,
@@ -143,6 +143,7 @@ struct Enforcer {
     enforcement: Enforcement,
     decision: Option<Decision>,
     rules_digest: Option<RulesDigest>,
+    hold_outcomes: BTreeMap<RuleId, Outcome>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
@@ -233,6 +234,8 @@ impl Node {
             foreground_instance: 0,
             browsers: BTreeMap::new(),
             silent_usage: Vec::new(),
+            open: Vec::new(),
+            silent_attributed: None,
             pruned_at,
             opened_at,
             pruned_since_open: false,
@@ -240,6 +243,7 @@ impl Node {
             outbox: outbox.clone(),
         };
         state.rebuild_engine()?;
+        state.recover_open()?;
         Ok(Node {
             inner: Arc::new(Inner {
                 platform: config.platform,
@@ -345,7 +349,7 @@ impl Node {
         }
         {
             let mut st = self.state()?;
-            let at = self.inner.clock.now();
+            let at = st.now();
             let events = st.tracker.stop(at);
             st.record_tracked(events)?;
             st.save_exit_memory()?;
@@ -430,7 +434,8 @@ impl Node {
 
     /// Imports historical platform observations strictly earlier than `before`
     /// (for example pre-install Android UsageStats), turning them into
-    /// labelled `core/usage` / `core/session` / `core/notification` events in
+    /// labelled `core/foreground` / `core/presence` / `core/session` /
+    /// `core/notification` events in
     /// this device's `detail` stream without queuing them to the relay outbox.
     /// Returns how many events were imported.
     pub async fn import_observations(
@@ -442,6 +447,14 @@ impl Node {
         let mut tracked = Vec::new();
         let mut last = None;
         for obs in observations.into_iter().filter(|o| o.at < before) {
+            // Observations are changes; between them the state held. Time
+            // passes in steps well inside the merge window so it joins up.
+            if let Some(mut at) = last {
+                while obs.at.since(at) > tracker::IMPORT_STEP_MS {
+                    at = at.plus(tracker::IMPORT_STEP_MS);
+                    tracked.extend(tracker.on(at, Signal::Tick));
+                }
+            }
             let signal = match obs.kind {
                 ObservationKind::Foreground(fg) => {
                     Signal::Foreground(fg.map(|fg| tracker::Foreground {
@@ -449,6 +462,7 @@ impl Node {
                         domain: fg.domain,
                         section: None,
                         title: fg.title,
+                        audible: false,
                     }))
                 }
                 ObservationKind::Idle => Signal::Idle,
@@ -470,28 +484,7 @@ impl Node {
             let me = st.me().clone();
             let mut count = 0usize;
             for (time, event) in tracked {
-                let event = match event {
-                    CoreEvent::Usage(mut usage) => {
-                        let labels = st
-                            .labeler
-                            .labels(usage.app.as_deref(), usage.domain.as_deref());
-                        usage.service = labels.service;
-                        usage.category = labels.category;
-                        CoreEvent::Usage(usage)
-                    }
-                    CoreEvent::Session(mut session) => {
-                        let labels = st.labeler.labels(session.app.as_deref(), None);
-                        session.service = labels.service;
-                        session.category = labels.category;
-                        CoreEvent::Session(session)
-                    }
-                    CoreEvent::Notification(mut notification) => {
-                        notification.service =
-                            st.labeler.labels(Some(&notification.app), None).service;
-                        CoreEvent::Notification(notification)
-                    }
-                    other => other,
-                };
+                let event = st.relabel(event);
                 let decoded = Decoded {
                     id: mast_crypto::new_event_id(time),
                     stream: detail.clone(),
@@ -540,6 +533,7 @@ impl Node {
                         domain: fg.domain,
                         section: None,
                         title: fg.title,
+                        audible: false,
                     });
                     let next_browser = desktop_fg
                         .as_ref()
@@ -576,7 +570,10 @@ impl Node {
                 }
                 ObservationKind::Notification { app } => Signal::Notification { app },
             };
-            let events = st.tracker.on(observation.at, signal);
+            // The node's guarded clock, not the platform's report: intervals
+            // are measured on the same time as everything else.
+            let at = st.now();
+            let events = st.tracker.on(at, signal);
             st.record_tracked(events)?;
         }
         self.evaluate().await
@@ -589,7 +586,6 @@ impl Node {
     pub async fn tick(&self) -> Result<()> {
         let reestimate = {
             let mut st = self.state()?;
-            let wall = self.inner.clock.now();
             // If a focused browser's extension stopped heartbeating or was
             // disabled, clear its stale domain/section so subsequent time is
             // tracked under the browser app (and triggers on_silence policies).
@@ -612,8 +608,9 @@ impl Node {
                                     || (!browser::heartbeat_healthy(bstate, now) && stale_obs)
                                 {
                                     st.set_effective_foreground(Some(desktop_fg.clone()));
+                                    let at = st.now();
                                     let evs =
-                                        st.tracker.on(wall, Signal::Foreground(Some(desktop_fg)));
+                                        st.tracker.on(at, Signal::Foreground(Some(desktop_fg)));
                                     st.record_tracked(evs)?;
                                 }
                             }
@@ -621,7 +618,8 @@ impl Node {
                     }
                 }
             }
-            let events = st.tracker.on(wall, Signal::Tick);
+            let at = st.now();
+            let events = st.tracker.on(at, Signal::Tick);
             st.record_tracked(events)?;
 
             let standalone = st.account.standalone();
@@ -682,7 +680,7 @@ impl Node {
     /// records their receipts.
     pub async fn evaluate(&self) -> Result<()> {
         let mut enforcer = self.inner.enforcer.lock().await;
-        let (sends, now) = {
+        let (sends, standing, standing_actions, now) = {
             let mut st = self.state()?;
             let now = st.engine_now();
             let facts = st.facts.clone();
@@ -808,6 +806,7 @@ impl Node {
                                     target: rs.rule.target.clone(),
                                     action: rs.rule.action.clone(),
                                     unreadable: rs.unreadable,
+                                    holds_until: None,
                                 });
                             }
                             if let Some((_, _, dec)) = &mut front {
@@ -884,6 +883,94 @@ impl Node {
                 })
                 .collect();
 
+            let has_label_matcher = |ms: &[mast_model::Matcher]| {
+                ms.iter().any(|m| {
+                    matches!(
+                        m,
+                        mast_model::Matcher::Service(_) | mast_model::Matcher::Category(_)
+                    )
+                })
+            };
+            let needs_mappings = evaluation.blocks.iter().any(|b| {
+                let target_has = match &b.target {
+                    mast_model::Target::Any(ms) | mast_model::Target::AllExcept(ms) => {
+                        has_label_matcher(ms)
+                    }
+                };
+                let allow_has = b.action.iter().any(|a| match a {
+                    mast_model::Action::LockOut { allow, .. } => has_label_matcher(allow),
+                    _ => false,
+                });
+                target_has || allow_has
+            }) || all_rules.iter().any(|r| {
+                r.rule.kind == RuleKind::Allow
+                    && r.in_force
+                    && !r.wins_against.is_empty()
+                    && matches!(&r.rule.target, mast_model::Target::Any(ms) if has_label_matcher(ms))
+            });
+            let mappings: Vec<Mapping> = if needs_mappings {
+                st.store
+                    .query_events(
+                        &EventQuery::new()
+                            .kind("core/mapping")
+                            .stream(st.account.stream(StreamClass::Rules, None)),
+                    )?
+                    .into_iter()
+                    .filter_map(|e| match CoreEvent::from_body(&e.body) {
+                        // Only candidates: each is put to the engine below,
+                        // which applies its own terms to mappings.
+                        Ok(Some(CoreEvent::Mapping(m))) if st.shows_mapping(&e.sender, m.op) => {
+                            Some(m)
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let standing = enforce::standing(
+                &evaluation.blocks,
+                front.as_ref().map(|(_, _, d)| d),
+                &supported,
+                |matcher| {
+                    enforce::candidate_domains_for_label(State::catalog(), &mappings, matcher)
+                },
+                |rule, domain| {
+                    // Catalogue labels only, as on every activity the engine
+                    // decides about; it applies the account's mappings itself.
+                    let labels = st.labeler.own(None, Some(domain));
+                    let act = mast_engine::Activity {
+                        domain: Some(domain.to_owned()),
+                        service: labels.service,
+                        category: labels.category,
+                        ..mast_engine::Activity::default()
+                    };
+                    st.engine
+                        .decide(&facts, &now, &act)
+                        .restrictions
+                        .iter()
+                        .any(|r| &r.rule == rule)
+                },
+                |rule| {
+                    let mut out = Vec::new();
+                    for rs in &all_rules {
+                        if rs.rule.kind == RuleKind::Allow
+                            && rs.in_force
+                            && rs.wins_against.contains(rule)
+                        {
+                            if let mast_model::Target::Any(ms) = &rs.rule.target {
+                                out.extend(ms.iter().cloned());
+                            }
+                        }
+                    }
+                    out
+                },
+            );
+            let standing_actions: BTreeMap<RuleId, &'static str> = standing
+                .iter()
+                .map(|s| (s.rule.clone(), s.state.action_name()))
+                .collect();
+
             let decision = front.map(|(_, activity, decision)| Decision::new(activity, decision));
             if decision != enforcer.decision {
                 enforcer.decision = decision.clone();
@@ -915,10 +1002,74 @@ impl Node {
             }
             enforcer.rules_digest = Some(rules_digest);
             *lock(&self.inner.next_change)? = next_change;
-            (sends, now.time)
+            (sends, standing, standing_actions, now.time)
         };
+
+        let hold_report = self.inner.platform.hold(now, &standing).await;
+        let mut hold_answered_slow = BTreeSet::new();
+        let max_tamper_id = hold_report
+            .tamper
+            .iter()
+            .map(|(id, _, _)| *id)
+            .filter(|id| *id > 0)
+            .max();
+        if !hold_report.outcomes.is_empty()
+            || !hold_report.tamper.is_empty()
+            || !enforcer.hold_outcomes.is_empty()
+        {
+            let mut next_outcomes = BTreeMap::new();
+            let mut new_receipts: Vec<(TimeMs, Receipt)> = Vec::new();
+            for (rule, outcome) in hold_report.outcomes {
+                let action = standing_actions.get(&rule).copied();
+                if action == Some("slow_network") {
+                    hold_answered_slow.insert(rule.clone());
+                }
+                if enforcer.hold_outcomes.get(&rule) != Some(&outcome) {
+                    let (kind, detail) = match &outcome {
+                        Outcome::Enforced { detail } => (ReceiptKind::Enforced, detail.clone()),
+                        Outcome::Unsupported { reason } => {
+                            (ReceiptKind::Unenforced, Some(reason.clone()))
+                        }
+                        Outcome::Failed { reason } => {
+                            (ReceiptKind::Unenforced, Some(format!("failed: {reason}")))
+                        }
+                    };
+                    new_receipts.push((
+                        now,
+                        Receipt {
+                            kind,
+                            rule: Some(rule.clone()),
+                            action: action.map(str::to_owned),
+                            app: None,
+                            detail,
+                        },
+                    ));
+                }
+                next_outcomes.insert(rule, outcome);
+            }
+            enforcer.hold_outcomes = next_outcomes;
+            for (_, at, detail) in hold_report.tamper {
+                new_receipts.push((at, tamper(detail)));
+            }
+            if !new_receipts.is_empty() {
+                let mut st = self.state()?;
+                for (at, receipt) in new_receipts {
+                    st.record_core(To::Detail, CoreEvent::Receipt(receipt), at, None)?;
+                }
+            }
+        }
+        if let Some(through) = max_tamper_id {
+            self.inner.platform.tamper_recorded(through).await;
+        }
+
         for send in sends {
             let outcome = self.inner.platform.apply(&send.directive).await;
+            if matches!(outcome, Outcome::Unsupported { .. })
+                && send.directive.action_name() == "slow_network"
+                && send.rules.iter().all(|r| hold_answered_slow.contains(r))
+            {
+                continue;
+            }
             let mut st = self.state()?;
             for receipt in send.receipts(&outcome) {
                 st.record_core(To::Detail, CoreEvent::Receipt(receipt), now, None)?;
@@ -2111,7 +2262,8 @@ impl Node {
         Ok(st.reader(&history).usage_summary(query, st.now())?)
     }
 
-    /// `GET /usage/detail`: individual foreground intervals, oldest first.
+    /// `GET /usage/detail`: the stretches of use, oldest first: pieces of
+    /// foreground intervals that counted, with why.
     /// With a limit, the latest ones are kept.
     pub async fn usage_detail(&self, query: UsageDetailQuery) -> Result<UsageDetail> {
         let st = self.state()?;
@@ -2132,6 +2284,17 @@ impl Node {
         self.inner.events.subscribe()
     }
 
+    /// `GET /rules/{id}/explain`: what the rule's aggregates over its target
+    /// count now, piece by piece, as the engine counts them.
+    pub async fn explain_rule(&self, rule: RuleId) -> Result<RuleExplanation> {
+        let st = self.state()?;
+        let now = st.engine_now();
+        let history = StoreHistory(&st.store);
+        st.reader(&history)
+            .explain_rule(&st.engine, &now, rule.clone())?
+            .ok_or_else(|| NodeError::NotFound(format!("no rule {rule}")))
+    }
+
     /// `GET /decide`: what the engine would do about this activity now.
     pub async fn decide(&self, query: DecideQuery) -> Result<Decision> {
         query.check()?;
@@ -2141,6 +2304,7 @@ impl Node {
             domain: query.domain,
             section: None,
             title: None,
+            audible: false,
         };
         let activity = st.activity(&fg);
         let now = st.engine_now();
@@ -2163,6 +2327,7 @@ impl Node {
             labeler: &st.labeler,
             zone: &st.zone,
             name: &st.account.settings.device_name,
+            open: st.open_events(),
         };
         Ok(reader.rules(&mut st.engine, &now)?)
     }
@@ -2356,35 +2521,8 @@ impl Node {
     /// been accepted or declined by a device of this account.
     pub async fn proposals(&self) -> Result<Proposals> {
         let st = self.state()?;
-        let now = st.now();
-        let answered = answered_proposals(&st)?;
-        let clients = st.account.clients(now);
-        let mut items = Vec::new();
-        for event in st
-            .store
-            .query_events(&EventQuery::new().kind("core/proposal").oldest_first())?
-        {
-            if st.view(&event).is_none() || answered.contains(&event.id) {
-                continue;
-            }
-            let Ok(Some(CoreEvent::Proposal(proposal))) = CoreEvent::from_body(&event.body) else {
-                continue;
-            };
-            if proposal.add.is_none() && proposal.retire.is_none() {
-                continue;
-            }
-            let sender_info = clients.get(&event.sender);
-            items.push(ProposalItem {
-                event: event.id,
-                sender: event.sender,
-                sender_name: sender_info.map(|(g, _)| g.name.clone()),
-                sender_kind: sender_info.map(|(g, _)| g.kind),
-                time: event.body.time,
-                received: event.received,
-                proposal,
-            });
-        }
-        Ok(Proposals { proposals: items })
+        let history = StoreHistory(&st.store);
+        Ok(st.reader(&history).proposals(st.now())?)
     }
 
     /// `POST /proposals/{event}/accept`: performs the proposed rule add and/or
@@ -2525,7 +2663,6 @@ impl Node {
         let in_front = {
             let mut st = self.state()?;
             let now = st.now();
-            let wall = self.inner.clock.now();
             let canon = browser::canonical_browser(&observation.browser);
             {
                 let entry = st.browsers.entry(canon.clone()).or_default();
@@ -2552,9 +2689,10 @@ impl Node {
                     domain: observation.domain.clone(),
                     section: observation.section.clone(),
                     title,
+                    audible: observation.audible,
                 };
                 st.set_effective_foreground(Some(fg.clone()));
-                let events = st.tracker.on(wall, Signal::Foreground(Some(fg)));
+                let events = st.tracker.on(now, Signal::Foreground(Some(fg)));
                 st.record_tracked(events)?;
                 true
             } else {
@@ -2669,33 +2807,8 @@ fn kind_label(kind: ClientKind) -> &'static str {
 /// Proposal event ids that a device of this account has already accepted or
 /// declined via a `core/attestation` in the `state` stream.
 pub(crate) fn answered_proposals(st: &State) -> Result<BTreeSet<EventId>> {
-    let state_stream = st.account.stream(StreamClass::State, None);
-    let mut answered = BTreeSet::new();
-    for event in st.store.query_events(
-        &EventQuery::new()
-            .kind("core/attestation")
-            .stream(state_stream)
-            .oldest_first(),
-    )? {
-        if st
-            .facts
-            .clients
-            .get(&event.sender)
-            .is_none_or(|c| c.kind != ClientKind::Device)
-        {
-            continue;
-        }
-        let Ok(Some(CoreEvent::Attestation(a))) = CoreEvent::from_body(&event.body) else {
-            continue;
-        };
-        if !matches!(a.kind.as_str(), "proposal_accepted" | "proposal_declined") {
-            continue;
-        }
-        if let Some(subject) = a.subject.and_then(|s| EventId::parse(s).ok()) {
-            answered.insert(subject);
-        }
-    }
-    Ok(answered)
+    let history = StoreHistory(&st.store);
+    Ok(st.reader(&history).answered_proposals()?)
 }
 
 fn load_open_proposal(st: &State, event_id: &EventId) -> Result<mast_model::Proposal> {

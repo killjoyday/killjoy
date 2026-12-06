@@ -1,10 +1,18 @@
 //! Enforcement engine for Linux directives, with an inspectable dry-run mode.
 
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use mast_model::{Action, Matcher};
-use mast_platform::{DeviceState, Directive, DirectiveKind, Outcome, PlatformError};
+use mast_guard::client::Client as GuardClient;
+use mast_guard::platform::{lease_for_state, leases_for_block};
+use mast_guard::proto::{LeaseOutcome, LeaseRequest, MAX_HOLD_MS};
+use mast_model::{Action, Matcher, RuleId, TimeMs};
+use mast_platform::{
+    DeviceState, Directive, DirectiveKind, HoldReport, Outcome, PlatformError, Standing,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -52,6 +60,9 @@ pub enum DryRunAction {
     },
     StopLockOut,
     LockSession,
+    Hold {
+        leases: Vec<LeaseRequest>,
+    },
 }
 
 /// Thread-safe log of operations recorded in dry-run mode.
@@ -169,6 +180,9 @@ pub struct LinuxEnforcer {
     probe: SessionProbe,
     hyprland_client: Option<HyprlandClient>,
     gnome_state: Arc<RwLock<GnomeExtensionState>>,
+    guard_socket: Option<PathBuf>,
+    guard_available: Arc<AtomicBool>,
+    guard_unreachable: AtomicBool,
     dry_run: Option<DryRunLog>,
     lockout_stop: Mutex<Option<watch::Sender<bool>>>,
     notices: notify::NoticeLimiter,
@@ -187,7 +201,16 @@ impl LinuxEnforcer {
             _ => None,
         };
         let gnome_state = Arc::new(RwLock::new(probe.gnome_extension));
-        Self::with_shared(backend, probe, hyprland_client, gnome_state, None)
+        let guard_available = Arc::new(AtomicBool::new(probe.guard_available));
+        Self::with_shared(
+            backend,
+            probe,
+            hyprland_client,
+            gnome_state,
+            None,
+            guard_available,
+            None,
+        )
     }
 
     pub fn new_dry_run(backend: BackendKind, probe: SessionProbe, log: DryRunLog) -> Self {
@@ -202,7 +225,16 @@ impl LinuxEnforcer {
             _ => None,
         };
         let gnome_state = Arc::new(RwLock::new(probe.gnome_extension));
-        Self::with_shared(backend, probe, hyprland_client, gnome_state, Some(log))
+        let guard_available = Arc::new(AtomicBool::new(probe.guard_available));
+        Self::with_shared(
+            backend,
+            probe,
+            hyprland_client,
+            gnome_state,
+            None,
+            guard_available,
+            Some(log),
+        )
     }
 
     pub(crate) fn with_shared(
@@ -210,6 +242,8 @@ impl LinuxEnforcer {
         probe: SessionProbe,
         hyprland_client: Option<HyprlandClient>,
         gnome_state: Arc<RwLock<GnomeExtensionState>>,
+        guard_socket: Option<PathBuf>,
+        guard_available: Arc<AtomicBool>,
         dry_run: Option<DryRunLog>,
     ) -> Self {
         Self {
@@ -217,9 +251,136 @@ impl LinuxEnforcer {
             probe,
             hyprland_client,
             gnome_state,
+            guard_socket,
+            guard_available,
+            guard_unreachable: AtomicBool::new(false),
             dry_run,
             lockout_stop: Mutex::new(None),
             notices: notify::NoticeLimiter::default(),
+        }
+    }
+
+    /// Configures a `mast-guard` Unix socket path on this enforcer.
+    pub fn with_guard_socket(mut self, socket: Option<PathBuf>) -> Self {
+        self.guard_socket = socket;
+        self
+    }
+
+    /// Sends the standing restrictions to `mast-guard` and collects any
+    /// waiting tamper records. Does nothing when no guard socket is configured.
+    pub async fn hold_standing(&self, now: TimeMs, standing: &[Standing]) -> HoldReport {
+        let Some(socket) = self.guard_socket.clone() else {
+            return HoldReport::default();
+        };
+        let (leases, rule_ranges) = build_guard_leases(now, standing);
+        if let Some(log) = &self.dry_run {
+            log.push(DryRunAction::Hold { leases });
+            return HoldReport {
+                outcomes: rule_ranges
+                    .into_iter()
+                    .map(|(rule, _)| (rule, Outcome::enforced_with("dry-run network")))
+                    .collect(),
+                tamper: Vec::new(),
+            };
+        }
+
+        let join = tokio::task::spawn_blocking(move || send_to_guard(&socket, leases)).await;
+        match join {
+            Ok(Ok((results, events, dropped))) => {
+                self.guard_unreachable.store(false, Ordering::SeqCst);
+                self.guard_available.store(true, Ordering::SeqCst);
+                let mut outcomes = Vec::with_capacity(rule_ranges.len());
+                for (rule, range) in rule_ranges {
+                    let slice = results.get(range.clone());
+                    let outcome = match slice {
+                        Some(slice)
+                            if !slice.is_empty()
+                                && slice.iter().all(|r| r.outcome == LeaseOutcome::Standing) =>
+                        {
+                            Outcome::enforced_with("network")
+                        }
+                        Some(slice) => {
+                            let details: Vec<String> = slice
+                                .iter()
+                                .filter(|r| r.outcome != LeaseOutcome::Standing)
+                                .map(|r| match (&r.detail, r.outcome) {
+                                    (Some(d), _) if !d.is_empty() => d.clone(),
+                                    (_, LeaseOutcome::Full) => "guard lease table is full".into(),
+                                    (_, LeaseOutcome::Invalid) => "guard rejected lease".into(),
+                                    (_, LeaseOutcome::Standing) => String::new(),
+                                })
+                                .collect();
+                            Outcome::failed(details.join("; "))
+                        }
+                        None => Outcome::failed("guard returned too few lease results"),
+                    };
+                    outcomes.push((rule, outcome));
+                }
+                let mut tamper: Vec<(u64, TimeMs, String)> = events
+                    .into_iter()
+                    .map(|ev| {
+                        let text = if ev.detail.is_empty() {
+                            format!("guard: {}", ev.kind.name())
+                        } else {
+                            format!("guard: {} {}", ev.kind.name(), ev.detail)
+                        };
+                        (ev.seq, TimeMs(ev.at_ms), text)
+                    })
+                    .collect();
+                if dropped > 0 {
+                    tamper.push((0, now, format!("guard: dropped {dropped} record(s)")));
+                }
+                HoldReport { outcomes, tamper }
+            }
+            Ok(Err(err)) => {
+                let first_in_spell = !self.guard_unreachable.swap(true, Ordering::SeqCst);
+                let reason = format!("guard unreachable: {err}");
+                let outcomes = rule_ranges
+                    .into_iter()
+                    .map(|(rule, _)| (rule, Outcome::failed(reason.clone())))
+                    .collect();
+                let tamper = if first_in_spell {
+                    vec![(0, now, "guard unreachable".to_owned())]
+                } else {
+                    Vec::new()
+                };
+                HoldReport { outcomes, tamper }
+            }
+            Err(err) => {
+                let first_in_spell = !self.guard_unreachable.swap(true, Ordering::SeqCst);
+                let reason = format!("guard task failed: {err}");
+                let outcomes = rule_ranges
+                    .into_iter()
+                    .map(|(rule, _)| (rule, Outcome::failed(reason.clone())))
+                    .collect();
+                let tamper = if first_in_spell {
+                    vec![(0, now, "guard unreachable".to_owned())]
+                } else {
+                    Vec::new()
+                };
+                HoldReport { outcomes, tamper }
+            }
+        }
+    }
+
+    /// Acknowledges guard records up through `through` after `mast-node` has
+    /// recorded them as `core/receipt` events.
+    pub async fn ack_tamper(&self, through: u64) {
+        if through == 0 || self.dry_run.is_some() {
+            return;
+        }
+        let Some(socket) = self.guard_socket.clone() else {
+            return;
+        };
+        let res = tokio::task::spawn_blocking(move || {
+            let mut client = GuardClient::connect(&socket)?;
+            client.ack(through)
+        })
+        .await;
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!("failed to acknowledge guard records: {err}"),
+            Err(err) => tracing::warn!("guard ack task failed: {err}"),
         }
     }
 
@@ -299,6 +460,9 @@ impl LinuxEnforcer {
             DeviceState::SlowNetwork { .. } => Outcome::unsupported(
                 "slow_network requires root privileges (nftables/tc); see mast-linux README",
             ),
+            DeviceState::BlockDomains { .. } => {
+                Outcome::unsupported("domain blocking is enforced through mast-guard via hold")
+            }
         }
     }
 
@@ -709,6 +873,75 @@ impl Drop for LinuxEnforcer {
     }
 }
 
+fn domains_of_label_catalog(matcher: &Matcher) -> Vec<String> {
+    let catalog = mast_catalog::Catalog::builtin();
+    match matcher {
+        Matcher::Service(service) => catalog.domains_of(service).to_vec(),
+        Matcher::Category(category) => catalog
+            .domains_of_category(category)
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Maps `standing` into guard lease requests, remembering which slice of
+/// requests corresponds to each rule.
+fn build_guard_leases(
+    now: TimeMs,
+    standing: &[Standing],
+) -> (Vec<LeaseRequest>, Vec<(RuleId, Range<usize>)>) {
+    let mut leases = Vec::new();
+    let mut ranges = Vec::new();
+    for item in standing {
+        let hold_ms = item
+            .holds_until
+            .map(|until| u64::try_from(until.since(now).max(0)).unwrap_or(0))
+            .unwrap_or(0)
+            .min(MAX_HOLD_MS);
+        let start = leases.len();
+        match &item.state {
+            DeviceState::BlockDomains { matchers } => {
+                leases.extend(leases_for_block(
+                    matchers,
+                    &domains_of_label_catalog,
+                    hold_ms,
+                ));
+            }
+            DeviceState::LockOut { .. } | DeviceState::SlowNetwork { .. } => {
+                if let Some(req) = lease_for_state(&item.state, &domains_of_label_catalog, hold_ms)
+                {
+                    leases.push(req);
+                }
+            }
+            _ => {}
+        }
+        let end = leases.len();
+        if end > start {
+            ranges.push((item.rule.clone(), start..end));
+        }
+    }
+    (leases, ranges)
+}
+
+fn send_to_guard(
+    socket: &std::path::Path,
+    leases: Vec<LeaseRequest>,
+) -> Result<
+    (
+        Vec<mast_guard::proto::LeaseResult>,
+        Vec<mast_guard::proto::Event>,
+        u64,
+    ),
+    mast_guard::client::ClientError,
+> {
+    let mut client = GuardClient::connect(socket)?;
+    let (results, _standing) = client.set(leases)?;
+    let (events, dropped) = client.events()?;
+    Ok((results, events, dropped))
+}
+
 async fn block_hyprland(
     client: &HyprlandClient,
     app: &str,
@@ -1106,6 +1339,7 @@ mod tests {
             screensaver_lock_available: true,
             logind_available: true,
             notifications_available: true,
+            guard_available: false,
         }
     }
 
@@ -1463,5 +1697,154 @@ mod tests {
             DryRunAction::SetDpms { backend, command, off: true }
                 if backend == "x11" && command == "DPMSForceLevel(Off)"
         )));
+    }
+
+    #[tokio::test]
+    async fn hold_sends_leases_collects_tamper_acks_and_reports_unreachable_once_per_spell() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        use mast_guard::proto::{
+            Event, EventKind, LeaseResult, Op, Reply, Request, Response, Restriction,
+        };
+
+        let sock_path =
+            std::env::temp_dir().join(format!("mast-linux-guard-test-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let received_sets = Arc::new(Mutex::new(Vec::<Vec<LeaseRequest>>::new()));
+        let received_acks = Arc::new(Mutex::new(Vec::<u64>::new()));
+        let sets_bg = received_sets.clone();
+        let acks_bg = received_acks.clone();
+
+        // Serve two connections: first does Set+Events, second does Ack.
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let req: Request = serde_json::from_str(&line).unwrap();
+                    line.clear();
+                    let reply = match req.op {
+                        Op::Set { leases } => {
+                            let results = leases
+                                .iter()
+                                .map(|_| LeaseResult {
+                                    outcome: LeaseOutcome::Standing,
+                                    detail: None,
+                                })
+                                .collect();
+                            sets_bg.lock().unwrap().push(leases);
+                            Reply::Set {
+                                results,
+                                standing: Vec::new(),
+                            }
+                        }
+                        Op::Events => Reply::Events {
+                            events: vec![
+                                Event {
+                                    seq: 3,
+                                    at_ms: 1_700_000_000_000,
+                                    kind: EventKind::RulesetChanged,
+                                    detail: "table deleted".into(),
+                                },
+                                Event {
+                                    seq: 5,
+                                    at_ms: 1_700_000_001_000,
+                                    kind: EventKind::ServiceSilent,
+                                    detail: String::new(),
+                                },
+                            ],
+                            dropped: 0,
+                        },
+                        Op::Ack { through } => {
+                            acks_bg.lock().unwrap().push(through);
+                            Reply::Acked
+                        }
+                        other => panic!("unexpected op: {other:?}"),
+                    };
+                    let mut out = serde_json::to_vec(&Response::ok(reply)).unwrap();
+                    out.push(b'\n');
+                    stream.write_all(&out).unwrap();
+                }
+            }
+        });
+
+        let enforcer = LinuxEnforcer::new(BackendKind::None, SessionProbe::default())
+            .with_guard_socket(Some(sock_path.clone()));
+        let now = TimeMs(1_700_000_010_000);
+        let standing = vec![
+            Standing {
+                rule: rule_id(),
+                state: DeviceState::BlockDomains {
+                    matchers: vec![Matcher::Service("youtube".into())],
+                },
+                holds_until: Some(now.plus(60_000)),
+            },
+            Standing {
+                rule: RuleId::new_unchecked("r_slow0000000000000000000000"),
+                state: DeviceState::SlowNetwork { kbps: Some(64) },
+                holds_until: None,
+            },
+        ];
+
+        let report = enforcer.hold_standing(now, &standing).await;
+        assert_eq!(report.outcomes.len(), 2);
+        assert_eq!(report.outcomes[0].1, Outcome::enforced_with("network"));
+        assert_eq!(report.outcomes[1].1, Outcome::enforced_with("network"));
+        assert_eq!(
+            report.tamper,
+            vec![
+                (
+                    3,
+                    TimeMs(1_700_000_000_000),
+                    "guard: ruleset_changed table deleted".to_owned(),
+                ),
+                (
+                    5,
+                    TimeMs(1_700_000_001_000),
+                    "guard: service_silent".to_owned(),
+                ),
+            ]
+        );
+
+        enforcer.ack_tamper(5).await;
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&sock_path);
+
+        {
+            let sets = received_sets.lock().unwrap();
+            assert_eq!(sets.len(), 1);
+            assert_eq!(sets[0].len(), 2);
+            assert_eq!(sets[0][0].hold_ms, 60_000);
+            assert!(matches!(
+                &sets[0][0].restriction,
+                Restriction::BlockDomains { domains } if domains.iter().any(|d| d == "youtube.com")
+            ));
+            assert_eq!(
+                sets[0][1],
+                LeaseRequest {
+                    restriction: Restriction::SlowNetwork { kbps: 64 },
+                    hold_ms: 0,
+                }
+            );
+        }
+        assert_eq!(*received_acks.lock().unwrap(), vec![5]);
+
+        // With the socket gone, first hold reports `guard unreachable` once,
+        // and the second hold in the same spell does not duplicate the tamper entry.
+        let down1 = enforcer.hold_standing(now, &standing).await;
+        assert!(down1
+            .outcomes
+            .iter()
+            .all(|(_, o)| matches!(o, Outcome::Failed { .. })));
+        assert_eq!(down1.tamper, vec![(0, now, "guard unreachable".to_owned())]);
+
+        let down2 = enforcer.hold_standing(now, &standing).await;
+        assert!(down2.tamper.is_empty());
     }
 }

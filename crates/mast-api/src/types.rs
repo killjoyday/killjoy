@@ -169,6 +169,179 @@ pub struct GrantSummary {
     pub expires_at: Option<TimeMs>,
 }
 
+const STREAM_CLASS_ORDER: [StreamClass; 5] = [
+    StreamClass::Summary,
+    StreamClass::Rules,
+    StreamClass::Detail,
+    StreamClass::State,
+    StreamClass::Ext,
+];
+
+fn canonical_classes(classes: &[StreamClass]) -> Vec<StreamClass> {
+    STREAM_CLASS_ORDER
+        .iter()
+        .copied()
+        .filter(|c| classes.contains(c))
+        .collect()
+}
+
+fn stream_class_words(class: StreamClass) -> &'static str {
+    match class {
+        StreamClass::Summary => "daily totals",
+        StreamClass::Rules => "rules",
+        StreamClass::Detail => "detailed usage",
+        StreamClass::State => "device status",
+        StreamClass::Ext => "app and agent events",
+    }
+}
+
+fn join_words(items: &[String], word: &str) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [head @ .., last] => format!("{} {word} {last}", head.join(", ")),
+    }
+}
+
+fn duration_words_ms(ms: u64) -> String {
+    let total = ms.saturating_add(500) / 1000;
+    if total == 0 {
+        return "no time".into();
+    }
+    const UNITS: [(u64, &str); 5] = [
+        (7 * 86_400, "week"),
+        (86_400, "day"),
+        (3_600, "hour"),
+        (60, "minute"),
+        (1, "second"),
+    ];
+    let mut out = Vec::new();
+    let mut rest = total;
+    for (size, word) in UNITS {
+        if size == 7 * 86_400 && total % size != 0 {
+            continue;
+        }
+        if rest >= size {
+            let n = rest / size;
+            out.push(format!("{n} {word}{}", if n == 1 { "" } else { "s" }));
+            rest -= n * size;
+            if out.len() == 2 {
+                break;
+            }
+        } else if out.len() == 1 {
+            break;
+        }
+    }
+    out.join(" ")
+}
+
+impl GrantSummary {
+    /// Normalizes a limited-client [`GrantSpec`] into the effective
+    /// [`GrantSummary`] the node will issue (always writable on `ext`, and on
+    /// `rules` whenever any rule capability is enabled).
+    pub fn from_spec(spec: &GrantSpec) -> Self {
+        let read = canonical_classes(&spec.read);
+        let mut write = spec.write.clone();
+        if !write.contains(&StreamClass::Ext) {
+            write.push(StreamClass::Ext);
+        }
+        let has_rule_caps = spec
+            .rules
+            .as_ref()
+            .is_some_and(|r| r.add_block.is_some() || r.add_allow || r.retire);
+        if has_rule_caps && !write.contains(&StreamClass::Rules) {
+            write.push(StreamClass::Rules);
+        }
+        let write = canonical_classes(&write);
+        let rules = has_rule_caps.then(|| spec.rules.clone()).flatten();
+        Self {
+            read,
+            write,
+            rules,
+            issue: false,
+            expires_at: spec.expires_at,
+        }
+    }
+
+    /// Plain-language reading of what this grant allows, excluding expiry
+    /// (which callers format in the local time zone). Shared with the
+    /// dashboard and verified by `tests/web_types.rs`.
+    pub fn describe_capabilities(&self, kind: ClientKind) -> String {
+        if kind == ClientKind::Device && self.issue {
+            return "Full device access.".into();
+        }
+        let mut sentences = Vec::new();
+
+        let read_classes = canonical_classes(&self.read);
+        if read_classes.is_empty() {
+            sentences.push("Can\u{2019}t read your data.".into());
+        } else {
+            let names: Vec<String> = read_classes
+                .into_iter()
+                .map(|c| stream_class_words(c).to_owned())
+                .collect();
+            sentences.push(format!("Can read {}.", join_words(&names, "and")));
+        }
+
+        let can_ext = self.write.contains(&StreamClass::Ext);
+        let rules = self.rules.as_ref();
+        let add_block = rules.and_then(|r| r.add_block.as_ref());
+        let add_allow = rules.is_some_and(|r| r.add_allow);
+        let retire = rules.is_some_and(|r| r.retire);
+        let has_any_rule_right = add_block.is_some() || add_allow || retire;
+
+        if !has_any_rule_right {
+            if can_ext {
+                sentences.push("Can add its own events and propose changes.".into());
+            } else {
+                sentences.push("Can\u{2019}t add events.".into());
+            }
+            sentences.push("Can\u{2019}t change rules directly.".into());
+        } else {
+            let mut can = Vec::new();
+            if can_ext {
+                can.push("add its own events".into());
+                can.push("propose changes".into());
+            }
+            if let Some(block) = add_block {
+                let text = match block.max_retire_ms {
+                    Some(0) => "add blocks with no retirement delay".into(),
+                    Some(ms) => format!("add blocks (up to {} to retire)", duration_words_ms(ms)),
+                    None => "add blocks with any retirement delay".into(),
+                };
+                can.push(text);
+            }
+            if add_allow {
+                can.push("add allows".into());
+            }
+            if retire {
+                can.push("start removing rules".into());
+            }
+            sentences.push(format!("Can {}.", join_words(&can, "and")));
+
+            let mut cant = Vec::new();
+            if add_block.is_none() {
+                cant.push("add blocks".into());
+            }
+            if !add_allow {
+                cant.push(if add_block.is_none() {
+                    "allows".into()
+                } else {
+                    "add allows".into()
+                });
+            }
+            if !retire {
+                cant.push("start removing rules".into());
+            }
+            if !cant.is_empty() {
+                sentences.push(format!("Can\u{2019}t {}.", join_words(&cant, "or")));
+            }
+        }
+
+        sentences.join(" ")
+    }
+}
+
 /// `POST /pairing/accept`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptPairing {
@@ -240,7 +413,13 @@ pub enum GroupBy {
     #[default]
     Category,
     Service,
+    /// The app id, or the site for time in a browser.
     App,
+    /// The site; time outside a browser has none.
+    Domain,
+    /// The section of a service, as `service/section` (`youtube/shorts`);
+    /// time outside a known section has none.
+    Section,
     Device,
 }
 
@@ -250,7 +429,24 @@ impl GroupBy {
             Self::Category => "category",
             Self::Service => "service",
             Self::App => "app",
+            Self::Domain => "domain",
+            Self::Section => "section",
             Self::Device => "device",
+        }
+    }
+
+    /// The key a stretch of use falls under. `device` is its device's id.
+    pub fn key(self, usage: &Usage, device: &ClientId) -> Option<String> {
+        match self {
+            Self::Category => usage.category.clone(),
+            Self::Service => usage.service.clone(),
+            Self::App => usage.app.clone().or_else(|| usage.domain.clone()),
+            Self::Domain => usage.domain.clone(),
+            Self::Section => usage
+                .section
+                .as_ref()
+                .map(|section| format!("{}/{section}", usage.service.as_deref().unwrap_or("?"))),
+            Self::Device => Some(device.to_string()),
         }
     }
 }
@@ -263,6 +459,11 @@ pub struct UsageSummaryQuery {
     pub to: TimeMs,
     #[serde(default)]
     pub group_by: GroupBy,
+    /// Only time the person was active: usage intersected with the
+    /// periods presence says `active`, leaving out idle time with sound
+    /// and time no presence covers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,6 +503,14 @@ pub struct UsageDetailQuery {
     /// At most this many intervals, the latest ones. Default 1000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Only time the person was active, as in `UsageSummaryQuery::active`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
+    /// Join stretches of the same activity on one device that touch, such
+    /// as an interval split at the hour or by a restart with no gap. A
+    /// joined stretch names its first event and carries the items of all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flood: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,14 +519,23 @@ pub struct UsageDetail {
     pub intervals: Vec<Interval>,
 }
 
-/// One `core/usage` event, clipped to the query's window: `start` and
-/// `usage.seconds` describe the part inside it.
+/// One stretch of use, clipped to the query's window: a piece of a
+/// `core/foreground` interval that counted (see `docs/engine.md`, "Usage
+/// from observation"), or a `core/usage` event recorded before devices
+/// recorded intervals. `start`, `end` and `usage.seconds` describe the part
+/// inside the window; `usage.items` are there only on the piece that starts
+/// the interval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interval {
+    /// The `core/foreground` or `core/usage` event it comes from.
     pub event: EventId,
     pub device: ClientId,
     /// When it started, by the device's clock.
     pub start: TimeMs,
+    pub end: TimeMs,
+    /// Why it counted. Absent for a `core/usage` event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<mast_model::observe::Basis>,
     #[serde(flatten)]
     pub usage: Usage,
 }
@@ -608,6 +826,70 @@ pub struct RuleProgress {
     pub by_device: Vec<DeviceContribution>,
 }
 
+/// `GET /rules/{id}/explain`: what each of a rule's aggregates over its
+/// target counts now, down to the intervals, so a count can be checked and
+/// worked out again by hand. Aggregates over events aren't explained.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleExplanation {
+    pub rule: RuleId,
+    /// The time it was worked out at.
+    pub at: TimeMs,
+    pub aggregates: Vec<AggregateExplanation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AggregateExplanation {
+    /// Which aggregate of the rule, counting every aggregate in its
+    /// condition in order from 0.
+    pub index: u32,
+    pub source: mast_model::Source,
+    /// The threshold.
+    pub limit: f64,
+    pub window_start: TimeMs,
+    /// Absent for session and rolling windows, which run to now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_end: Option<TimeMs>,
+    /// The total: `own` plus every contribution.
+    pub value: f64,
+    /// This device's value: seconds, items or opens.
+    pub own: f64,
+    /// For a shared aggregate, the subject's other devices' latest
+    /// contributions for this window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributions: Vec<DeviceContribution>,
+    /// What makes up `own`, oldest first.
+    pub counted: Vec<CountedPiece>,
+}
+
+/// One piece of this device's use or one open that a rule counts, clipped to
+/// the window. Seconds are `end - start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CountedPiece {
+    /// The `core/foreground`, `core/usage` or `core/session` event.
+    pub event: EventId,
+    pub start: TimeMs,
+    pub end: TimeMs,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub items: u32,
+    /// Why a piece of a `core/foreground` interval counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<mast_model::observe::Basis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// One device's contribution to a shared aggregate in its current window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceContribution {
@@ -797,4 +1079,75 @@ pub struct ProposalAccepted {
 pub struct DeclineProposal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mast_model::AddBlockCap;
+
+    #[test]
+    fn grant_summary_from_spec_normalizes_write_and_order() {
+        let spec = GrantSpec {
+            read: vec![StreamClass::Rules, StreamClass::Summary, StreamClass::Rules],
+            write: vec![],
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap {
+                    max_retire_ms: Some(86_400_000),
+                }),
+                add_allow: false,
+                retire: false,
+            }),
+            expires_at: Some(TimeMs(1_800_000_000_000)),
+        };
+        let summary = GrantSummary::from_spec(&spec);
+        assert_eq!(summary.read, vec![StreamClass::Summary, StreamClass::Rules]);
+        assert_eq!(summary.write, vec![StreamClass::Rules, StreamClass::Ext]);
+        assert!(!summary.issue);
+        assert_eq!(summary.expires_at, Some(TimeMs(1_800_000_000_000)));
+    }
+
+    #[test]
+    fn grant_summary_describes_clients_in_plain_words() {
+        let full = GrantSummary {
+            read: STREAM_CLASS_ORDER.to_vec(),
+            write: STREAM_CLASS_ORDER.to_vec(),
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap {
+                    max_retire_ms: None,
+                }),
+                add_allow: true,
+                retire: true,
+            }),
+            issue: true,
+            expires_at: None,
+        };
+        assert_eq!(
+            full.describe_capabilities(ClientKind::Device),
+            "Full device access."
+        );
+
+        let app = GrantSummary::from_spec(&GrantSpec::default());
+        assert_eq!(
+            app.describe_capabilities(ClientKind::App),
+            "Can\u{2019}t read your data. Can add its own events and propose changes. Can\u{2019}t change rules directly."
+        );
+
+        let coach = GrantSummary::from_spec(&GrantSpec {
+            read: vec![StreamClass::Summary, StreamClass::Rules],
+            write: vec![],
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap {
+                    max_retire_ms: Some(86_400_000),
+                }),
+                add_allow: false,
+                retire: false,
+            }),
+            expires_at: None,
+        });
+        assert_eq!(
+            coach.describe_capabilities(ClientKind::Agent),
+            "Can read daily totals and rules. Can add its own events, propose changes and add blocks (up to 1 day to retire). Can\u{2019}t add allows or start removing rules."
+        );
+    }
 }

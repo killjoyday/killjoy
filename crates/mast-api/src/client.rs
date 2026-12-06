@@ -19,8 +19,9 @@ use crate::{
     BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
     DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing, NewEvent, NewRule,
     PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
-    Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template, UsageDetail,
-    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WatchQuery, PREFIX,
+    Recorded, RetireStarted, RuleAdded, RuleExplanation, Rules, StartPairing, Status, Template,
+    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WatchQuery,
+    PREFIX,
 };
 
 /// Environment variable that overrides the default socket path.
@@ -272,6 +273,10 @@ impl Client {
     pub async fn retire_rule(&self, rule: &RuleId) -> Result<RetireStarted, ClientError> {
         self.post(&format!("/rules/{rule}/retire"), &serde_json::json!({}))
             .await
+    }
+
+    pub async fn explain_rule(&self, rule: &RuleId) -> Result<RuleExplanation, ClientError> {
+        self.get(&format!("/rules/{rule}/explain")).await
     }
 
     pub async fn cancel_retirement(&self, event: &EventId) -> Result<Recorded, ClientError> {

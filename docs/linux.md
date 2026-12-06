@@ -1,9 +1,10 @@
 # Mast on Linux
 
-On a Linux desktop Mast is two programs:
+On a Linux desktop Mast is two user programs, plus an optional root-owned guard:
 
 - **`mastd`**, the service: the device node (`docs/node.md`) on the Linux platform (`crates/mast-linux`), serving the local API (`docs/local-api.md`) on a Unix socket and the web dashboard on `127.0.0.1:47310`.
-- **`mast`**, the command: a client of that socket, the MCP server for agents (`mast mcp`), and `mast service` for running `mastd` under systemd.
+- **`mast`**, the command: a client of that socket, the MCP server for agents (`mast mcp`), `mast service` for running `mastd` under systemd, and `mast guard` for managing `mast-guard`.
+- **`mast-guard`** (optional, `docs/linux-guard.md`): a small root service that holds network blocks, lock-outs and slow-network restrictions per user even when `mastd` is stopped or killed, and records tampering.
 
 ## Install
 
@@ -64,6 +65,8 @@ Each setting comes from the first of: a command-line flag, an environment variab
 | `--dry-run` | `MAST_DRY_RUN` | `dry_run` | off |
 | `--dashboard-port PORT` | `MAST_DASHBOARD_PORT` | `dashboard_port` | `47310` (`0` picks a free port) |
 | `--no-dashboard` | `MAST_NO_DASHBOARD` | `dashboard = false` | dashboard enabled |
+| `--guard-socket PATH` | `MAST_GUARD_SOCKET` | `guard_socket` | `/run/mast-guard/guard.sock` if it exists at startup, otherwise disabled |
+| `--no-guard` | `MAST_NO_GUARD` | `guard = false` | auto-detect `/run/mast-guard/guard.sock` |
 
 The config file is optional; a file named with `--config` must exist. Unknown keys are an error. For example:
 
@@ -85,9 +88,18 @@ The data directory holds the device's keys and its whole event store. Back it up
 ## The systemd service
 
 ```sh
-mast service install     # write, enable and start the user unit
+mast service install     # write, enable and start the user unit (Restart=always)
 mast service status      # installed? target? enabled? running? answering on its socket?
 mast service uninstall   # stop, disable and remove the unit; the data directory is kept
+```
+
+To also enforce domain blocks, lock-outs and slow-network rules at the network level so stopping `mastd` cannot bypass them, install the root guard (`docs/linux-guard.md`):
+
+```sh
+sudo mast guard install      # install and start mast-guard for your user and relay host
+mast guard status            # show standing leases, holds, lock state and queued tamper records
+sudo mast guard recover      # emergency fault recovery (only lifts guard lock-outs; recorded as tamper)
+sudo mast guard uninstall    # start or complete the delayed uninstall (recorded as tamper)
 ```
 
 `install` writes `~/.config/systemd/user/mastd.service` (or `--unit-dir`) from `packaging/systemd/mastd.service`, with `ExecStart` pointing at the `mastd` next to `mast`, on your `PATH`, or given with `--mastd`. It then runs `systemctl --user daemon-reload`, clears any old target symlink, `enable`s, and `restart`s the unit. Running it again after upgrading picks up the new binary (and migrates the target if your desktop changed). `--no-systemctl` only writes the file. Packagers can install `packaging/systemd/mastd.service` to `/usr/lib/systemd/user/` with `mastd` in `/usr/bin`.
@@ -125,7 +137,8 @@ On Hyprland that is an `exec-once` line, or `dbus-update-activation-environment 
 - **Block** closes the app's windows each time it comes to the front, so it can be reopened but not used. Block-and-close (`block-close`, the default for `mast focus`, `mast limit`, and `mast loop`) also signals the app's processes to quit.
 - **Lock out** sweeps and closes normal application windows outside the rule's allowlist while locking the session via `systemd-logind` or the running session D-Bus `ScreenSaver` (`org.freedesktop.ScreenSaver`, `org.gnome.ScreenSaver`, `org.xfce.ScreenSaver`).
 - **Inform** and blocked notices use the desktop notification service over D-Bus (`org.freedesktop.Notifications`, such as `dunst`, `mako`, `xfce4-notifyd`, GNOME Shell, or Plasma notifications).
-- **Not on Linux yet:** `wait`, `slow_network`, `hold_notifications`, `intent`, tasks and hiding sections (browser sites and sections are handled by the browser extension in `docs/browser.md`).
+- **With `mast-guard` running** (`docs/linux-guard.md`): `mastd` adds `slow_network` to `Capabilities::enforce` on every desktop and forwards domain blocks, lock-outs and slow-network rules as standing leases. On desktops without window closing (such as GNOME without `mast@mast.dev` or read-only wlroots), `block` and `lock_out` are also advertised because the network half works, while `CapabilityGap` still notes explicitly that desktop windows cannot be closed and enforcement is network-only.
+- **Not on Linux yet:** `wait`, `hold_notifications`, `intent`, tasks and hiding sections (browser sites and sections are handled by the browser extension in `docs/browser.md`). `slow_network` requires `mast-guard`.
 
 When something is blocked, you get a notification naming the rule and when it ends, for example *"Mast closed Firefox: rule "Video" is in force until 04:00"*, or *"until it is retired"* for a block that lasts until then. Reopening the same app within a minute closes it again without another notification.
 

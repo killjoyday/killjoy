@@ -15,7 +15,7 @@ Manifest V3 browser extension for Firefox and Chromium-family browsers (Chrome, 
 | `nativeMessaging` | Connect to `dev.mast.native_host` (`mast native-host`) to send observations/heartbeats and receive enforcement decisions and rule change notifications. |
 | `tabs` | Read the active tab's URL, title, and private-window flag; navigate blocked tabs to `blocked.html` and back to the saved original URL once a block lifts; close tabs when a rule specifies `block` with `close: true`. |
 | `webNavigation` | Observe single-page app history transitions (`onHistoryStateUpdated`) and navigation commits (`onCommitted`) so section changes (such as navigating into YouTube Shorts without a full page reload) are caught immediately. |
-| `idle` | Detect when the user is idle or the screen is locked so idle browser time is not reported as active web usage. |
+| `idle` | Detect when the screen is locked, so nothing is reported while it is. While the person is merely idle the active tab is still reported, with whether it plays sound; the node decides whether that time counts. |
 | `alarms` | Send the periodic 1-minute heartbeat and re-check open block pages reliably across MV3 service worker sleep cycles. |
 | `storage` | Persist the last-known active restrictions cache (`storage.local`) so already-active blocks stay enforced across brief `mastd` restarts. |
 | Content script on `http://*/*`, `https://*/*` | Inject CSS to hide section entry points (`hide_section`), render `wait` / `intent` / `inform` overlays in an isolated shadow DOM, and report SPA URL transitions. |

@@ -29,7 +29,7 @@
 | `mast-linux` | Linux implementation of `mast-platform`. | `mast-platform` |
 | `mast-api` | The local API: its request and response types, the `Backend` trait, the Unix-socket server (named pipe on Windows), the loopback server and the client. | `mast-model`, `mast-engine` |
 | `mast-windows` | Windows implementation of `mast-platform`, plus the named-pipe local API and a foreground service binary. See `docs/windows.md`. | `mast-platform` |
-| `mast-view` | What a client makes of its events: the roster of clients and the engine's facts, the checks before an event counts, labels, and the local API's read views (rules and their state, usage, devices, events). No I/O; events come through a `History` trait. | `mast-model`, `mast-crypto`, `mast-engine`, `mast-api`, `mast-catalog` |
+| `mast-view` | What a client makes of its events: the roster of clients and the engine's facts, the checks before an event counts, labels, and usage derived from devices' observed intervals, and the local API's read views (rules with their state, progress and explanation, usage, devices, events, proposals). No I/O; events come through a `History` trait. | `mast-model`, `mast-crypto`, `mast-engine`, `mast-api`, `mast-catalog` |
 | `mast-web` | The web app's account in the browser, compiled to WebAssembly: events the SDK verified and decrypted, held in memory and read through `mast-view`. See `docs/web-app.md`. | `mast-view` |
 | `mast-node` | The device node: wires store, engine, crypto, sync and a platform together, and implements the local API's `Backend`, serving its reads through `mast-view`. | all of the above except `mast-web` |
 | `mast-ffi` | UniFFI bindings over `mast-node` for Kotlin and, later, Swift. | `mast-node` |
@@ -53,7 +53,7 @@
 
 ## How a device works
 
-1. The platform reports activity (which app or site is in front, sessions, notifications). The node turns it into `core/usage` and related events in the local store.
+1. The platform reports activity (which app or site is in front, whether the person is active, sessions, notifications). The node merges the reports into `core/foreground` and `core/presence` intervals and related events in the local store. Usage is derived from the intervals by `mast_model::observe`, in the engine and for the summaries alike, and summaries are shaped by `mast_model::summary` (flood, intersection, merge by key, sort by duration).
 2. The node feeds events to the engine, asks it what is restricted now, and tells the platform what to enforce. The platform reports what it did as receipts.
 3. The node seals new events to their streams, queues them in the outbox, and sends them to the relay. Events from other devices arrive over the subscription, are verified and decrypted, stored and fed to the engine.
 4. The engine also produces this device's contributions to shared aggregates and its heartbeat, which go out like any other event.

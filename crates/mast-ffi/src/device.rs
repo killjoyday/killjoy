@@ -40,19 +40,6 @@ use crate::types::{
     PairingStartedView, PairingStateView, Progress, ReceiptOutcome, Restriction, RuleView,
 };
 
-/// The tracker writes an open interval out after a minute; a live figure
-/// never needs to add more than that (plus a late tick).
-const MAX_LIVE_MS: i64 = 90_000;
-
-/// Live foreground tracking so `day()` reflects seconds in the currently-open
-/// interval before the node's tracker flushes it at 60 seconds.
-#[derive(Default)]
-struct LiveState {
-    foreground: Option<String>,
-    open_since: Option<i64>,
-    locked: bool,
-}
-
 #[derive(Default)]
 struct RunnerState {
     run_handle: Option<JoinHandle<()>>,
@@ -67,7 +54,6 @@ pub struct Device {
     runtime: Runtime,
     node: Arc<Node>,
     runner: Mutex<RunnerState>,
-    live: Mutex<LiveState>,
     meta: Mutex<FfiMeta>,
 }
 
@@ -193,13 +179,6 @@ impl Device {
 
     /// A different app is in front, or nothing trackable is (`None`).
     pub fn foreground(&self, app: Option<String>, at: i64) {
-        {
-            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            if live.foreground != app {
-                live.foreground = app.clone();
-                live.open_since = (!live.locked && app.is_some()).then_some(at);
-            }
-        }
         let fg = app.map(|app| PlatformForeground {
             app,
             title: None,
@@ -213,11 +192,6 @@ impl Device {
 
     /// The screen went off.
     pub fn locked(&self, at: i64) {
-        {
-            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            live.locked = true;
-            live.open_since = None;
-        }
         self.send_observation(PlatformObservation::new(
             TimeMs(at),
             PlatformObservationKind::Locked,
@@ -225,11 +199,6 @@ impl Device {
     }
 
     pub fn unlocked(&self, at: i64) {
-        {
-            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            live.locked = false;
-            live.open_since = live.foreground.is_some().then_some(at);
-        }
         self.send_observation(PlatformObservation::new(
             TimeMs(at),
             PlatformObservationKind::Unlocked,
@@ -823,7 +792,6 @@ impl Device {
             runtime,
             node: Arc::new(node),
             runner: Mutex::new(RunnerState::default()),
-            live: Mutex::new(LiveState::default()),
             meta: Mutex::new(meta),
         }))
     }
@@ -848,14 +816,6 @@ impl Device {
                 let _ = node.flush_outbox().await;
             });
         }
-    }
-
-    fn live_interval(&self, at: i64, latest_stored_end: i64) -> Option<(i64, i64, String)> {
-        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        let since = live.open_since?;
-        let app = live.foreground.clone()?;
-        let start = since.max(at - MAX_LIVE_MS).max(latest_stored_end);
-        (at > start).then_some((start, at, app))
     }
 
     async fn build_rules(&self, node: &Node, at: i64) -> Vec<RuleView> {
@@ -975,16 +935,12 @@ impl Device {
         let mut ms_by_app_device: HashMap<(String, ClientId), i64> = HashMap::new();
         let mut labels_by_app: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
         let mut ms_by_device: HashMap<ClientId, i64> = HashMap::new();
-        let mut latest_own_end: i64 = i64::MIN;
 
         for iv in &intervals {
             let from = iv.start.0.max(start);
-            let to = (iv.start.0 + i64::from(iv.usage.seconds) * 1000).min(end);
+            let to = iv.end.0.min(end);
             if to <= from {
                 continue;
-            }
-            if me.as_ref() == Some(&iv.device) {
-                latest_own_end = latest_own_end.max(to);
             }
             let Some(app_key) = iv.usage.app.clone().or_else(|| iv.usage.domain.clone()) else {
                 continue;
@@ -999,30 +955,6 @@ impl Device {
                 .or_insert_with(|| (iv.usage.service.clone(), iv.usage.category.clone()));
             *ms_by_device.entry(iv.device.clone()).or_default() += dur;
             add_to_hours(&mut hours, start, from, to);
-        }
-
-        // Add live open interval for this device if included in filter.
-        let include_me = filter_client.is_none() || filter_client.as_ref() == me.as_ref();
-        if include_me {
-            if let (Some(me_id), Some((live_from, live_to, app))) =
-                (me.as_ref(), self.live_interval(at, latest_own_end))
-            {
-                let from = live_from.max(start);
-                let to = live_to.min(end);
-                if to > from {
-                    let dur = to - from;
-                    let labels = Catalog::builtin().labels(Some(&app), None);
-                    *ms_by_app.entry(app.clone()).or_default() += dur;
-                    *ms_by_app_device
-                        .entry((app.clone(), me_id.clone()))
-                        .or_default() += dur;
-                    labels_by_app
-                        .entry(app)
-                        .or_insert_with(|| (labels.service, labels.category));
-                    *ms_by_device.entry(me_id.clone()).or_default() += dur;
-                    add_to_hours(&mut hours, start, from, to);
-                }
-            }
         }
 
         // Sessions (opens + unlocks) and notifications.
@@ -1209,7 +1141,6 @@ impl Device {
 
         let filter_client = device_id.and_then(|id| ClientId::parse(id).ok());
         let app_service = app.and_then(|a| Catalog::builtin().labels(Some(a), None).service);
-        let me = node.device().ok();
 
         let intervals = node
             .usage_detail(UsageDetailQuery {
@@ -1223,18 +1154,6 @@ impl Device {
             .map(|d| d.intervals)
             .unwrap_or_default();
 
-        let mut latest_own_end = i64::MIN;
-        for iv in &intervals {
-            if me.as_ref() == Some(&iv.device) {
-                latest_own_end =
-                    latest_own_end.max(iv.start.0 + i64::from(iv.usage.seconds) * 1000);
-            }
-        }
-        let include_me = filter_client.is_none() || filter_client.as_ref() == me.as_ref();
-        let live = include_me
-            .then(|| self.live_interval(at, latest_own_end))
-            .flatten();
-
         windows
             .into_iter()
             .map(|(start, end)| {
@@ -1244,25 +1163,9 @@ impl Device {
                         continue;
                     }
                     let from = iv.start.0.max(start);
-                    let to = (iv.start.0 + i64::from(iv.usage.seconds) * 1000).min(end);
+                    let to = iv.end.0.min(end);
                     if to > from {
                         ms += to - from;
-                    }
-                }
-                if let Some((l_from, l_to, ref l_app)) = live {
-                    let labels = Catalog::builtin().labels(Some(l_app), None);
-                    let synthetic = mast_model::Usage {
-                        app: Some(l_app.clone()),
-                        service: labels.service,
-                        category: labels.category,
-                        ..mast_model::Usage::default()
-                    };
-                    if matches_app_or_service(app, app_service.as_deref(), &synthetic) {
-                        let from = l_from.max(start);
-                        let to = l_to.min(end);
-                        if to > from {
-                            ms += to - from;
-                        }
                     }
                 }
                 DayTotal {
@@ -1296,40 +1199,16 @@ impl Device {
             .unwrap_or_default();
 
         let mut ms_by_device: HashMap<ClientId, i64> = HashMap::new();
-        let mut latest_own_end = i64::MIN;
         for iv in &intervals {
-            if me.as_ref() == Some(&iv.device) {
-                latest_own_end =
-                    latest_own_end.max(iv.start.0 + i64::from(iv.usage.seconds) * 1000);
-            }
             if !matches_app_or_service(Some(app), labels.service.as_deref(), &iv.usage) {
                 continue;
             }
             let from = iv.start.0.max(start);
-            let to = (iv.start.0 + i64::from(iv.usage.seconds) * 1000).min(end);
+            let to = iv.end.0.min(end);
             if to > from {
                 *ms_by_device.entry(iv.device.clone()).or_default() += to - from;
             }
         }
-        if let (Some(me_id), Some((l_from, l_to, l_app))) =
-            (me.as_ref(), self.live_interval(at, latest_own_end))
-        {
-            let l_labels = Catalog::builtin().labels(Some(&l_app), None);
-            let synthetic = mast_model::Usage {
-                app: Some(l_app),
-                service: l_labels.service,
-                category: l_labels.category,
-                ..mast_model::Usage::default()
-            };
-            if matches_app_or_service(Some(app), labels.service.as_deref(), &synthetic) {
-                let from = l_from.max(start);
-                let to = l_to.min(end);
-                if to > from {
-                    *ms_by_device.entry(me_id.clone()).or_default() += to - from;
-                }
-            }
-        }
-
         let sessions = node
             .query_events(EventsQuery {
                 kind: Some("core/session".into()),

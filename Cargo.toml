@@ -111,3 +111,9 @@ opt-level = 3
 
 [profile.release.package.chacha20poly1305]
 opt-level = 3
+
+# Line tables are enough for backtraces, and full debug info makes each
+# checkout's `target/` several times larger: a dozen worktrees filled the
+# shared build machine's disk.
+[profile.dev]
+debug = "line-tables-only"

@@ -75,7 +75,7 @@ The desktop platform observer (`mast-linux`) remains the source of truth for **w
 - **When `POST /v1/browser/observation` arrives:**
   1. Record `last_observation` and `last_observation_at` for `canonical(obs.browser)`.
   2. Check whether the desktop platform's current foreground `app` is the same canonical browser.
-     - If **yes**: feed `Signal::Foreground(Some(Foreground { app: Some(desktop_app), domain: obs.domain.clone(), section: obs.section.clone(), title: obs.title.clone() }))` into `Tracker`. (If `obs.incognito` is true, avoid persisting raw titles if privacy policy requires, while still counting `domain` and `section` so private windows cannot bypass rules.) Flush/record any events `Tracker::on` emits, then run `evaluate()`.
+     - If **yes**: feed `Signal::Foreground(Some(Foreground { app: Some(desktop_app), domain: obs.domain.clone(), section: obs.section.clone(), title: obs.title.clone(), audible: obs.audible }))` into `Tracker`. (If `obs.incognito` is true, avoid persisting raw titles if privacy policy requires, while still counting `domain` and `section` so private windows cannot bypass rules.) Flush/record any events `Tracker::on` emits, then run `evaluate()`.
      - If **no** (another window is in front on the desktop, e.g. a background browser tab changed or navigated): do **not** replace the desktop's foreground in `Tracker`, so usage is not double-counted or misattributed. Still evaluate and return the `BrowserDecision` so background tabs enforce immediately when switched to.
 - **When the desktop platform reports a foreground change to a browser window (`catalog.is_browser(&app)`):**
   1. Look up `BrowserState` for `canonical(&app)`.
@@ -83,7 +83,8 @@ The desktop platform observer (`mast-linux`) remains the source of truth for **w
   3. Otherwise pass `Foreground { app: Some(app), domain: None, section: None, title }`.
 - **When the desktop platform switches away from the browser** (to another app, idle, or locked):
   - `Tracker` already closes the browser's usage interval normally. Keep `BrowserState.last_observation` so switching back to the browser resumes the right domain immediately if the active tab did not change.
-- **When `obs.domain` is `None`** (new tab page, `about:`/`chrome:` settings, or browser reported idle/unfocused):
+- **Sound.** `obs.audible` says whether the active tab is playing sound (`tab.audible`, which is true for a muted tab that is playing too). The extension keeps reporting the active tab while the person is idle, and reports again when its sound starts or stops, so the foreground interval says whether idle time was passive watching. A change of sound alone ends the foreground interval but records no open. Only the active tab counts: music in a background tab doesn't make idle time use.
+- **When `obs.domain` is `None`** (new tab page, `about:`/`chrome:` settings, or browser reported locked/unfocused):
   - Clear `domain` and `section` in `BrowserState`. If that browser is currently in front, feed `Foreground { app: Some(desktop_app), domain: None, section: None, title: obs.title }` to `Tracker`.
 
 ### 3. Build the `BrowserDecision` response

@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'preact/hooks';
 import type { GroupBy, Interval, RuleState, StoredEvent, TimeMs } from '../api/types';
-import { conditionText, matcherText, ruleName, stateText } from '../lib/describe';
+import { conditionText, matcherText, progressText, ruleName, senderName, stateText } from '../lib/describe';
 import { clock, count, date, duration, list, relative, when } from '../lib/format';
 import { upcoming } from '../lib/next';
 import { href } from '../lib/route';
 import { addDays, dayStart } from '../lib/time';
-import { groupIntervals, groupKey, groupName, intervalTitle } from '../lib/usage';
+import { basisNote, groupIntervals, groupKey, groupName, intervalSeconds, intervalTitle, USAGE_TYPES } from '../lib/usage';
 import { useDebounced, useLoad, useStoredState, useWatch } from '../state/hooks';
 import { api, clientName, ctx, current, devices, now, rules, zone } from '../state/store';
 import { Bars, DayTimeline, type TimelineLane } from '../ui/charts';
@@ -91,7 +91,9 @@ export function Today() {
   const [selected, setSelected] = useState<string | null>(null);
 
   // Reload when the day changes, not on every tick of the clock.
-  const day = useLoad(() => loadDay(today, addDays(today, 1, tz)), [today, tz]);
+  // And every minute: the interval in front grows without an event for it.
+  const minute = Math.floor(t / 60_000);
+  const day = useLoad(() => loadDay(today, addDays(today, 1, tz)), [today, tz, minute]);
   const elapsed = Math.max(60_000, t - today);
   // The comparison moves slowly; refresh it every quarter hour of the day.
   const quarter = Math.floor(elapsed / (15 * 60_000));
@@ -99,7 +101,7 @@ export function Today() {
 
   const reloadDay = useDebounced(day.reload, 1500);
   useWatch((m) => {
-    if (m.kind === 'event' && ['core/usage', 'core/session', 'core/notification'].includes(m.event.type) && m.event.time >= today) reloadDay();
+    if (m.kind === 'event' && [...USAGE_TYPES, 'core/session', 'core/notification'].includes(m.event.type) && m.event.time >= today) reloadDay();
   });
 
   const deviceList = (devices.value ?? []).filter((d) => d.kind === 'device');
@@ -110,7 +112,7 @@ export function Today() {
   const intervals = data ? forDevice(data.intervals) : [];
   const sessions = data ? forDevice(data.sessions) : [];
   const notifications = data ? forDevice(data.notifications) : [];
-  const total = intervals.reduce((a, i) => a + i.seconds, 0);
+  const total = intervals.reduce((a, i) => a + intervalSeconds(i), 0);
   const opens = sessions.filter((e) => (e.data as { kind?: string }).kind === 'open');
   const groups = useMemo(() => groupIntervals(intervals, by), [intervals, by]);
 
@@ -262,11 +264,11 @@ function Timeline({ data, by, selected, device }: { data: DayData; by: GroupBy; 
     spans: data.intervals
       .filter((i) => i.device === id)
       .map((i) => ({
-        key: i.event,
+        key: `${i.event}@${i.start}`,
         start: i.start,
-        end: i.start + i.seconds * 1000,
+        end: i.end,
         title: intervalTitle(i),
-        detail: `${clock(i.start, tz)}–${clock(i.start + i.seconds * 1000, tz)}, ${duration(i.seconds)}${i.category ? `, ${categoryName(i.category).toLowerCase()}` : ''}`,
+        detail: `${clock(i.start, tz)}–${clock(i.end, tz)}, ${duration(intervalSeconds(i))}${i.category ? `, ${categoryName(i.category).toLowerCase()}` : ''}${basisNote(i)}`,
         on: selected !== null && String(groupKey(i, by)) === selected,
       })),
     ticks: [
@@ -304,11 +306,12 @@ export function IntervalTable({ intervals, showDate = false }: { intervals: Inte
         </thead>
         <tbody>
           {shown.map((i) => (
-            <tr key={i.event}>
+            <tr key={`${i.event}@${i.start}`}>
               <td class="num">{showDate ? when(i.start, tz, now.value) : clock(i.start, tz)}</td>
-              <td class="r num">{duration(i.seconds)}</td>
+              <td class="r num">{duration(intervalSeconds(i))}</td>
               <td>
                 {intervalTitle(i)}
+                {i.basis && i.basis !== 'active' && <span class="faint small">{basisNote(i)}</span>}
                 {i.title && <div class="faint small">{i.title}</div>}
               </td>
               <td>{i.category ? categoryName(i.category) : <span class="faint">none</span>}</td>
@@ -329,7 +332,7 @@ export function IntervalTable({ intervals, showDate = false }: { intervals: Inte
 }
 
 function DeviceTable({ data }: { data: DayData }) {
-  const total = data.intervals.reduce((a, i) => a + i.seconds, 0);
+  const total = data.intervals.reduce((a, i) => a + intervalSeconds(i), 0);
   const list_ = (devices.value ?? []).filter((d) => d.kind === 'device');
   return (
     <div class="table-wrap">
@@ -346,7 +349,7 @@ function DeviceTable({ data }: { data: DayData }) {
         </thead>
         <tbody>
           {list_.map((d) => {
-            const seconds = data.intervals.filter((i) => i.device === d.id).reduce((a, i) => a + i.seconds, 0);
+            const seconds = data.intervals.filter((i) => i.device === d.id).reduce((a, i) => a + intervalSeconds(i), 0);
             const opens = data.sessions.filter((e) => e.sender === d.id && (e.data as { kind?: string }).kind === 'open').length;
             const notes = data.notifications.filter((e) => e.sender === d.id).length;
             return (
@@ -419,7 +422,7 @@ function NowPanel() {
   const live = current.value;
   const inForce = (all ?? []).filter((r) => r.rule.kind === 'block' && r.retired === undefined && (r.in_force || r.unreadable) && !r.lifted);
   const lifted = (all ?? []).filter((r) => r.rule.kind === 'block' && r.lifted && r.retired === undefined);
-  const next = all ? upcoming(all, t, tz).slice(0, 6) : [];
+  const next = all ? upcoming(all, t).slice(0, 6) : [];
   return (
     <section aria-labelledby="now-h">
       <div class="section-head">
@@ -448,12 +451,16 @@ function NowPanel() {
           {inForce.map((r) => (
             <BlockNow key={r.rule.id} state={r} />
           ))}
-          {lifted.map((r) => (
-            <li key={r.rule.id}>
-              <a href={href(`rules/${r.rule.id}`)}>{r.rule.name || 'Unnamed rule'}</a>
-              <div class="small muted">{stateText(r, c).label}. It would otherwise apply to {matcherSummary(r)}.</div>
-            </li>
-          ))}
+          {lifted.map((r) => {
+            const prog = r.progress ? progressText(r.rule, r.progress, c) : null;
+            return (
+              <li key={r.rule.id}>
+                <a href={href(`rules/${r.rule.id}`)}>{r.rule.name || 'Unnamed rule'}</a>
+                <div class="small muted">{stateText(r, c).label}. It would otherwise apply to {matcherSummary(r)}.</div>
+                {prog && <div class="small faint num">{prog.inline}</div>}
+              </li>
+            );
+          })}
         </ul>
       )}
       <h3 style={{ marginTop: '24px', marginBottom: '6px' }}>Coming up</h3>
@@ -485,7 +492,11 @@ function matcherSummary(r: RuleState): string {
 
 function BlockNow({ state }: { state: RuleState }) {
   const c = ctx.value;
+  const tz = zone.value;
+  const t = now.value;
   const why = state.unreadable ? 'This device can’t read it fully, so it applies as a plain block.' : `Because: ${conditionText(state.rule.when ?? 'always', c)}.`;
+  const prog = state.progress ? progressText(state.rule, state.progress, c) : null;
+  const by = senderName(state.sender, c);
   return (
     <li>
       <div class="spread">
@@ -494,9 +505,16 @@ function BlockNow({ state }: { state: RuleState }) {
         </a>
         <span class="tag active">in force</span>
       </div>
-      <div class="small">Restricts {matcherSummary(state)}.</div>
+      <div class="small">
+        Restricts {matcherSummary(state)}.
+        {state.in_force_until !== undefined && (
+          <span class="muted"> Until {when(state.in_force_until, tz, t)}.</span>
+        )}
+      </div>
       <div class="small muted">{why}</div>
-      {state.retiring?.[0]?.at !== undefined && <div class="small muted">Retiring {relative(state.retiring[0].at, now.value)}.</div>}
+      {prog && <div class="small faint num">{prog.inline}</div>}
+      {by && <div class="small faint">Added by {by}</div>}
+      {state.retiring?.[0]?.at !== undefined && <div class="small muted">Retiring {relative(state.retiring[0].at, t)}.</div>}
     </li>
   );
 }

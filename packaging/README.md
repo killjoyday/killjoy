@@ -6,7 +6,8 @@ This directory holds Linux packaging definitions and service files for Mast.
 
 | Path | Purpose |
 |---|---|
-| `packaging/systemd/mastd.service` | systemd user unit for `mastd` (owned by the `mastd` lane). |
+| `packaging/systemd/mastd.service` | systemd user unit for `mastd` (`Restart=always`). |
+| `packaging/systemd/mast-guard.service` | systemd system unit for `mast-guard` (root network enforcement daemon; see `docs/linux-guard.md`). |
 | `packaging/arch/PKGBUILD` | Arch Linux release package installing `mast`, `mastd`, and `mastd.service`. |
 | `packaging/arch/PKGBUILD-git` | Arch Linux VCS (`-git`) package tracking `main`. |
 

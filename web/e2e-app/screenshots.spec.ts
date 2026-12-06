@@ -12,7 +12,7 @@ const SIZES: [string, number, number][] = [
   ['narrow', 380, 860],
   ['wide', 1440, 960],
 ];
-const SCREENS = ['today', 'rules', 'devices', 'browser'];
+const SCREENS = ['today', 'rules', 'proposals', 'devices', 'browser'];
 
 let device: Device;
 let page: Page;
@@ -23,6 +23,8 @@ async function shoot(name: string): Promise<void> {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width, height });
       await page.waitForTimeout(300);
+      // Choosing a screen scrolls the narrow nav sideways, which can scroll the page too.
+      await page.evaluate(() => window.scrollTo(0, 0));
       await page.screenshot({ path: `test-results/app-screens/${name}-${scheme}-${size}.png`, fullPage: true });
     }
   }

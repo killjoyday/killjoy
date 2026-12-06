@@ -25,12 +25,45 @@ export const status: T.Status = {
   "clock_offset_ms": -12,
   "device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
   "device_name": "laptop",
-  "dropped": 0,
+  "dropped": 2,
   "model_version": 1,
   "now": 1796500000000,
   "outbox": 3,
   "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "rejected": 1,
+  "relay_error": "connection timed out",
+  "version": "0.1.0",
+  "zone": "Australia/Melbourne"
+};
+
+export const statusRevoked: T.Status = {
+  "account": {
+    "account": "a_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "connected": false,
+    "last_heard": 1796499400000,
+    "relay": "https://relay.example",
+    "revoked": true
+  },
+  "capabilities": {
+    "enforce": [
+      "block",
+      "lock_out"
+    ],
+    "observe": [
+      "foreground"
+    ],
+    "platform": "linux"
+  },
+  "clock_offset_ms": 0,
+  "device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "device_name": "laptop",
+  "dropped": 0,
+  "model_version": 1,
+  "now": 1796500000000,
+  "outbox": 0,
+  "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
   "rejected": 0,
+  "relay_error": "this device was removed from the account",
   "version": "0.1.0",
   "zone": "Australia/Melbourne"
 };
@@ -74,13 +107,89 @@ export const pairingFailed: T.PairingState = {
   "state": "failed"
 };
 
+export const inspectPairing: T.InspectPairing = {
+  "code": "AGNT-5678"
+};
+
+export const pairingPreview: T.PairingPreview = {
+  "client": "c_cccccccccccccccccccccccccc",
+  "kind": "agent",
+  "name": "coach"
+};
+
+export const grantSpec: T.GrantSpec = {
+  "expires_at": 1799092000000,
+  "read": [
+    "summary",
+    "rules"
+  ],
+  "rules": {
+    "add_allow": false,
+    "add_block": {
+      "max_retire_ms": 86400000
+    },
+    "retire": false
+  },
+  "write": [
+    "ext",
+    "rules"
+  ]
+};
+
 export const acceptPairing: T.AcceptPairing = {
   "code": "WXYZ-2345"
+};
+
+export const acceptPairingAgent: T.AcceptPairing = {
+  "code": "AGNT-5678",
+  "grant": {
+    "expires_at": 1799092000000,
+    "read": [
+      "summary",
+      "rules"
+    ],
+    "rules": {
+      "add_allow": false,
+      "add_block": {
+        "max_retire_ms": 86400000
+      },
+      "retire": false
+    },
+    "write": [
+      "ext",
+      "rules"
+    ]
+  },
+  "kind": "agent"
 };
 
 export const pairingAccepted: T.PairingAccepted = {
   "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
   "name": "phone"
+};
+
+export const pairingAcceptedAgent: T.PairingAccepted = {
+  "device": "c_cccccccccccccccccccccccccc",
+  "grant": {
+    "expires_at": 1799092000000,
+    "read": [
+      "summary",
+      "rules"
+    ],
+    "rules": {
+      "add_allow": false,
+      "add_block": {
+        "max_retire_ms": 86400000
+      },
+      "retire": false
+    },
+    "write": [
+      "rules",
+      "ext"
+    ]
+  },
+  "kind": "agent",
+  "name": "coach"
 };
 
 export const devices: T.Devices = {
@@ -182,30 +291,11 @@ export const devices: T.Devices = {
     },
     {
       "grant": {
-        "issue": true,
-        "read": [
-          "summary",
-          "rules",
-          "state",
-          "detail",
-          "ext"
-        ],
-        "rules": {
-          "add_allow": true,
-          "add_block": {
-            "max_retire_ms": null
-          },
-          "retire": true
-        },
         "write": [
-          "summary",
-          "rules",
-          "state",
-          "detail",
           "ext"
         ]
       },
-      "id": "c_focustimeraaaaaaaaaaaaaaa",
+      "id": "c_focustimeraaaaaaaaaaaaaaaa",
       "kind": "app",
       "name": "Focus timer",
       "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -214,30 +304,24 @@ export const devices: T.Devices = {
     },
     {
       "grant": {
-        "issue": true,
+        "expires_at": 1798919200000,
         "read": [
           "summary",
-          "rules",
-          "state",
-          "detail",
-          "ext"
+          "rules"
         ],
         "rules": {
-          "add_allow": true,
+          "add_allow": false,
           "add_block": {
-            "max_retire_ms": null
+            "max_retire_ms": 86400000
           },
-          "retire": true
+          "retire": false
         },
         "write": [
-          "summary",
           "rules",
-          "state",
-          "detail",
           "ext"
         ]
       },
-      "id": "c_agentaaaaaaaaaaaaaaaaaaaa",
+      "id": "c_agentaaaaaaaaaaaaaaaaaaaaa",
       "kind": "agent",
       "name": "Claude (coach)",
       "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -245,6 +329,11 @@ export const devices: T.Devices = {
       "valid": true
     }
   ]
+};
+
+export const deviceRevoked: T.DeviceRevoked = {
+  "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "revoked_at": 1796500000000
 };
 
 export const usageSummary: T.UsageSummary = {
@@ -269,9 +358,11 @@ export const usageDetail: T.UsageDetail = {
   "intervals": [
     {
       "app": "com.instagram.android",
+      "basis": "audible",
       "category": "social",
       "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
       "domain": "instagram.com",
+      "end": 1796500300000,
       "event": "01JDEMAAAAAAAAAAAAAAAAAAAD",
       "items": 31,
       "media": true,
@@ -283,6 +374,58 @@ export const usageDetail: T.UsageDetail = {
       "typing": false
     }
   ]
+};
+
+export const ruleExplanation: T.RuleExplanation = {
+  "aggregates": [
+    {
+      "contributions": [
+        {
+          "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "name": "phone",
+          "this_device": false,
+          "value": 300.0
+        }
+      ],
+      "counted": [
+        {
+          "app": "org.mozilla.firefox",
+          "basis": "active",
+          "category": "video",
+          "domain": "youtube.com",
+          "end": 1796500000000,
+          "event": "01JDEMAAAAAAAAAAAAAAAAAAAD",
+          "items": 4,
+          "section": "shorts",
+          "service": "youtube",
+          "start": 1796499100000
+        },
+        {
+          "end": 1796500000000,
+          "event": "01JDEMAAAAAAAAAAAAAAAAAAAE",
+          "start": 1796500000000
+        }
+      ],
+      "index": 0,
+      "limit": 2700.0,
+      "own": 900.0,
+      "source": "target_seconds",
+      "value": 1200.0,
+      "window_end": 1796582800000,
+      "window_start": 1796496400000
+    },
+    {
+      "counted": [],
+      "index": 3,
+      "limit": 900.0,
+      "own": 0.0,
+      "source": "target_seconds",
+      "value": 0.0,
+      "window_start": 1796499400000
+    }
+  ],
+  "at": 1796500000000,
+  "rule": "r_everythingaaaaaaaaaaaaaaa"
 };
 
 export const events: T.Events = {
@@ -393,6 +536,7 @@ export const rules: T.Rules = {
     {
       "event": "000000000000000001000001XR",
       "in_force": false,
+      "next_start": 1796558400000,
       "received": 1795438000000,
       "rule": {
         "action": [
@@ -440,11 +584,16 @@ export const rules: T.Rules = {
           }
         }
       },
-      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+      "sender": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb"
     },
     {
       "event": "000000000000000001000001XT",
       "in_force": false,
+      "progress": {
+        "limit": 1800.0,
+        "shared": true,
+        "value": 0.0
+      },
       "received": 1795708000000,
       "rule": {
         "action": [
@@ -489,7 +638,7 @@ export const rules: T.Rules = {
               "source": {
                 "events": {
                   "field": "minutes",
-                  "from": "c_focustimeraaaaaaaaaaaaaaa",
+                  "from": "c_focustimeraaaaaaaaaaaaaaaa",
                   "type": "app.focus/session"
                 }
               },
@@ -511,8 +660,58 @@ export const rules: T.Rules = {
       "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
+      "event": "000000000000000001000001XY",
+      "in_force": false,
+      "next_start": 1796551200000,
+      "received": 1796316400000,
+      "rule": {
+        "action": [
+          {
+            "do": "wait",
+            "seconds": 30
+          },
+          {
+            "close": false,
+            "do": "block"
+          }
+        ],
+        "id": "r_eveningredditaaaaaaaaaaaaa",
+        "kind": "block",
+        "min_version": 1,
+        "name": "Evening Reddit pause",
+        "on_silence": {
+          "after_ms": 900000,
+          "policy": "ignore"
+        },
+        "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "retire": {
+          "delay_ms": 43200000
+        },
+        "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target": {
+          "any": [
+            {
+              "service": "reddit"
+            }
+          ]
+        },
+        "time": {
+          "day_resets": 240,
+          "zone": "device"
+        },
+        "when": {
+          "schedule": {
+            "end": 1380,
+            "start": 1260
+          }
+        }
+      },
+      "sender": "c_agentaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
       "event": "000000000000000001000001XX",
       "in_force": true,
+      "in_force_until": 1796501800000,
       "received": 1796498800000,
       "rule": {
         "action": [
@@ -562,7 +761,7 @@ export const rules: T.Rules = {
       "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
-      "event": "000000000000000001000001Y0",
+      "event": "000000000000000001000001Y1",
       "in_force": true,
       "received": 1796395600000,
       "rule": {
@@ -602,7 +801,7 @@ export const rules: T.Rules = {
       "unreadable": true
     },
     {
-      "event": "000000000000000001000001XZ",
+      "event": "000000000000000001000001Y0",
       "in_force": false,
       "received": 1795290400000,
       "retired": 1796233600000,
@@ -691,7 +890,7 @@ export const rules: T.Rules = {
       "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
-      "event": "000000000000000001000001XY",
+      "event": "000000000000000001000001XZ",
       "in_force": false,
       "received": 1796057200000,
       "retired": 1796064400000,
@@ -787,6 +986,10 @@ export const rules: T.Rules = {
     {
       "event": "000000000000000001000001XS",
       "in_force": false,
+      "progress": {
+        "limit": 4.0,
+        "value": 2.0
+      },
       "received": 1795808800000,
       "retiring": [
         {
@@ -854,11 +1057,16 @@ export const rules: T.Rules = {
           }
         }
       },
-      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+      "sender": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb"
     },
     {
       "event": "000000000000000001000001XQ",
       "in_force": false,
+      "progress": {
+        "limit": 2700.0,
+        "shared": true,
+        "value": 0.0
+      },
       "received": 1795542400000,
       "rule": {
         "action": [
@@ -910,6 +1118,7 @@ export const rules: T.Rules = {
     {
       "event": "000000000000000001000001XV",
       "in_force": false,
+      "next_start": 1796594400000,
       "received": 1795614400000,
       "rule": {
         "action": [
@@ -1461,6 +1670,286 @@ export const retireStarted: T.RetireStarted = {
   "needs_approval": false
 };
 
+export const proposals: T.Proposals = {
+  "proposals": [
+    {
+      "event": "000000000000000001000001Y4",
+      "reason": "You have stayed under the video budget for a week.",
+      "received": 1796406401000,
+      "retire": "r_videobudgetaaaaaaaaaaaaaaa",
+      "sender": "c_agentaaaaaaaaaaaaaaaaaaaaa",
+      "sender_kind": "agent",
+      "sender_name": "Claude (coach)",
+      "time": 1796406400000
+    },
+    {
+      "add": {
+        "id": "r_weekendhnallowaaaaaaaaaaaa",
+        "kind": "allow",
+        "min_version": 1,
+        "name": "Weekend morning reading",
+        "on_silence": {
+          "after_ms": 900000,
+          "policy": "ignore"
+        },
+        "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "retire": {
+          "delay_ms": 0
+        },
+        "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target": {
+          "any": [
+            {
+              "domain": "news.ycombinator.com"
+            }
+          ]
+        },
+        "time": {
+          "day_resets": 240,
+          "zone": "device"
+        },
+        "when": {
+          "schedule": {
+            "days": [
+              6,
+              7
+            ],
+            "end": 660,
+            "start": 480
+          }
+        }
+      },
+      "event": "000000000000000001000001Y5",
+      "reason": "You only browse Hacker News briefly on weekend mornings; this lets it through without changing your weekday blocks.",
+      "received": 1796482001000,
+      "sender": "c_agentaaaaaaaaaaaaaaaaaaaaa",
+      "sender_kind": "agent",
+      "sender_name": "Claude (coach)",
+      "time": 1796482000000
+    }
+  ]
+};
+
+export const proposalAccepted: T.ProposalAccepted = {
+  "added": {
+    "event": "01JDEMAAAAAAAAAAAAAAAAAAAG",
+    "rule": {
+      "action": [
+        {
+          "do": "inform"
+        },
+        {
+          "do": "wait",
+          "seconds": 30
+        },
+        {
+          "do": "intent"
+        },
+        {
+          "do": "task",
+          "kind": "math"
+        },
+        {
+          "do": "grayscale"
+        },
+        {
+          "do": "slow_network",
+          "kbps": 150
+        },
+        {
+          "do": "hide_section"
+        },
+        {
+          "do": "hold_notifications"
+        },
+        {
+          "close": true,
+          "do": "block"
+        },
+        {
+          "allow": [
+            {
+              "service": "phone"
+            }
+          ],
+          "do": "lock_out",
+          "screen_off": true
+        }
+      ],
+      "id": "r_everythingaaaaaaaaaaaaaaa",
+      "kind": "block",
+      "min_version": 1,
+      "name": "Everything",
+      "on_silence": {
+        "after_ms": 900000,
+        "policy": "count_as_usage"
+      },
+      "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "retire": {
+        "approver": "p_partneraaaaaaaaaaaaaaaaaa",
+        "delay_ms": 86400000,
+        "not_before": 1796507200000
+      },
+      "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "target": {
+        "all_except": [
+          {
+            "category": "essential"
+          },
+          {
+            "service": "maps"
+          },
+          {
+            "app": "com.android.dialer"
+          },
+          {
+            "domain": "example.org"
+          },
+          {
+            "section": {
+              "section": "shorts",
+              "service": "youtube"
+            }
+          },
+          {
+            "device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "local": {
+              "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "token": "opaque"
+            }
+          }
+        ]
+      },
+      "time": {
+        "day_resets": 240,
+        "zone": "Europe/Lisbon"
+      },
+      "unless": {
+        "grants_ms": 1800000,
+        "when": {
+          "aggregate": {
+            "cmp": "at_least",
+            "scope": "shared",
+            "source": {
+              "events": {
+                "matching": {
+                  "kind": "scan"
+                },
+                "type": "core/attestation"
+              }
+            },
+            "value": 1.0,
+            "window": "day"
+          }
+        }
+      },
+      "when": {
+        "all": [
+          "always",
+          {
+            "any": [
+              {
+                "aggregate": {
+                  "cmp": "over",
+                  "scope": "shared",
+                  "source": "target_seconds",
+                  "value": 60.0,
+                  "window": "day"
+                }
+              },
+              {
+                "aggregate": {
+                  "cmp": "at_least",
+                  "scope": "local",
+                  "source": "target_opens",
+                  "value": 3.0,
+                  "window": "week"
+                }
+              },
+              {
+                "aggregate": {
+                  "cmp": "under",
+                  "scope": "shared",
+                  "source": "target_items",
+                  "value": 15.0,
+                  "window": "hour"
+                }
+              },
+              {
+                "aggregate": {
+                  "cmp": "over",
+                  "scope": "shared",
+                  "source": "target_seconds",
+                  "value": 900.0,
+                  "window": "session"
+                }
+              },
+              {
+                "aggregate": {
+                  "cmp": "at_least",
+                  "scope": "shared",
+                  "source": {
+                    "events": {
+                      "field": "km",
+                      "from": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+                      "matching": {
+                        "kind": "outdoor"
+                      },
+                      "type": "app.strava/run"
+                    }
+                  },
+                  "value": 5.0,
+                  "window": {
+                    "rolling_ms": 600000
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "not": {
+              "context": {
+                "is": "work",
+                "key": "location"
+              }
+            }
+          },
+          {
+            "schedule": {
+              "days": [
+                1,
+                2,
+                3
+              ],
+              "end": 390,
+              "start": 1320
+            }
+          },
+          {
+            "between": {
+              "from": 1796500000000,
+              "to": 1796503600000
+            }
+          }
+        ]
+      }
+    }
+  },
+  "event": "01JDEMAAAAAAAAAAAAAAAAAAAJ",
+  "proposal": "01JDEMAAAAAAAAAAAAAAAAAAAI",
+  "retired": {
+    "at": 1796586400000,
+    "event": "01JDEMAAAAAAAAAAAAAAAAAAAH",
+    "needs_approval": false
+  }
+};
+
+export const declineProposal: T.DeclineProposal = {
+  "reason": "Keep the limit for now"
+};
+
 export const decision: T.Decision = {
   "activity": {
     "app": "firefox",
@@ -1950,3 +2439,174 @@ export const lockNowRule: T.Rule = {
   }
 };
 
+/** Plain-language grant readings from Rust, for parity tests. */
+export const grantDescriptions: { kind: T.ClientKind; grant: T.GrantSummary; text: string }[] = [
+  {
+    "grant": {
+      "issue": true,
+      "read": [
+        "summary",
+        "rules",
+        "state",
+        "detail",
+        "ext"
+      ],
+      "rules": {
+        "add_allow": true,
+        "add_block": {
+          "max_retire_ms": null
+        },
+        "retire": true
+      },
+      "write": [
+        "summary",
+        "rules",
+        "state",
+        "detail",
+        "ext"
+      ]
+    },
+    "kind": "device",
+    "text": "Full device access."
+  },
+  {
+    "grant": {
+      "write": [
+        "ext"
+      ]
+    },
+    "kind": "app",
+    "text": "Can’t read your data. Can add its own events and propose changes. Can’t change rules directly."
+  },
+  {
+    "grant": {
+      "read": [
+        "summary"
+      ],
+      "write": [
+        "ext"
+      ]
+    },
+    "kind": "app",
+    "text": "Can read daily totals. Can add its own events and propose changes. Can’t change rules directly."
+  },
+  {
+    "grant": {
+      "read": [
+        "summary",
+        "rules"
+      ],
+      "write": [
+        "ext"
+      ]
+    },
+    "kind": "agent",
+    "text": "Can read daily totals and rules. Can add its own events and propose changes. Can’t change rules directly."
+  },
+  {
+    "grant": {
+      "expires_at": 1799092000000,
+      "read": [
+        "summary",
+        "rules"
+      ],
+      "rules": {
+        "add_allow": false,
+        "add_block": {
+          "max_retire_ms": 86400000
+        },
+        "retire": false
+      },
+      "write": [
+        "rules",
+        "ext"
+      ]
+    },
+    "kind": "agent",
+    "text": "Can read daily totals and rules. Can add its own events, propose changes and add blocks (up to 1 day to retire). Can’t add allows or start removing rules."
+  },
+  {
+    "grant": {
+      "read": [
+        "summary",
+        "rules"
+      ],
+      "rules": {
+        "add_allow": false,
+        "add_block": {
+          "max_retire_ms": 0
+        },
+        "retire": false
+      },
+      "write": [
+        "rules",
+        "ext"
+      ]
+    },
+    "kind": "agent",
+    "text": "Can read daily totals and rules. Can add its own events, propose changes and add blocks with no retirement delay. Can’t add allows or start removing rules."
+  },
+  {
+    "grant": {
+      "read": [
+        "summary",
+        "rules",
+        "detail"
+      ],
+      "rules": {
+        "add_allow": false,
+        "add_block": {
+          "max_retire_ms": null
+        },
+        "retire": true
+      },
+      "write": [
+        "rules",
+        "ext"
+      ]
+    },
+    "kind": "agent",
+    "text": "Can read daily totals, rules and detailed usage. Can add its own events, propose changes, add blocks with any retirement delay and start removing rules. Can’t add allows."
+  },
+  {
+    "grant": {
+      "read": [
+        "rules"
+      ],
+      "rules": {
+        "add_allow": false,
+        "retire": true
+      },
+      "write": [
+        "rules",
+        "ext"
+      ]
+    },
+    "kind": "agent",
+    "text": "Can read rules. Can add its own events, propose changes and start removing rules. Can’t add blocks or allows."
+  },
+  {
+    "grant": {
+      "read": [
+        "summary",
+        "rules",
+        "detail",
+        "state",
+        "ext"
+      ],
+      "rules": {
+        "add_allow": true,
+        "add_block": {
+          "max_retire_ms": null
+        },
+        "retire": true
+      },
+      "write": [
+        "rules",
+        "ext"
+      ]
+    },
+    "kind": "agent",
+    "text": "Can read daily totals, rules, detailed usage, device status and app and agent events. Can add its own events, propose changes, add blocks with any retirement delay, add allows and start removing rules."
+  }
+];

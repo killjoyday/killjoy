@@ -274,39 +274,80 @@ fn a_block_beyond_the_web_apps_cap_is_dropped() {
     assert!(w.rules(20_000).is_empty());
 }
 
+/// Usage comes from what devices observed, `core/foreground` intervals
+/// with `core/presence`, worked out as a device works it out, and from the
+/// `core/usage` events devices recorded before; labels are the catalogue's
+/// with the account's mappings.
 #[test]
-fn usage_is_summed_from_each_devices_detail_stream() {
+fn usage_is_derived_from_each_devices_detail_stream() {
     let mut w = World::new();
     let device = w.device.clone();
-    let usage = |seconds: u32| json!({ "seconds": seconds, "app": "org.example.game", "category": "games" });
-    let a = w.event(
+    const YOUTUBE: &str = "com.google.android.youtube";
+    // Recorded the old way: ten minutes.
+    let old = w.event(
         &device,
         StreamClass::Detail,
         "core/usage",
         HOUR,
         HOUR + 1,
-        usage(600),
+        json!({ "seconds": 600, "app": YOUTUBE }),
     );
-    let b = w.event(
+    // Observed: twenty minutes in front, the last ten of them idle and
+    // silent, so only the first ten count.
+    let front = w.event(
         &device,
         StreamClass::Detail,
-        "core/usage",
+        "core/foreground",
         2 * HOUR,
-        2 * HOUR + 1,
-        usage(300),
+        2 * HOUR + 20 * 60_000,
+        json!({ "duration_ms": 20 * 60_000, "app": YOUTUBE }),
     );
-    w.ingest(vec![a, b]);
-    let query = json!({ "from": 0, "to": 3 * HOUR, "group_by": "category" }).to_string();
-    let summary: Value =
-        serde_json::from_str(&w.core.usage_summary(&query, (3 * HOUR) as f64).unwrap()).unwrap();
-    assert_eq!(summary["total_seconds"], 900);
-    assert_eq!(summary["groups"][0]["key"], "games");
+    let active = w.event(
+        &device,
+        StreamClass::Detail,
+        "core/presence",
+        2 * HOUR,
+        2 * HOUR + 10 * 60_000,
+        json!({ "duration_ms": 10 * 60_000, "state": "active" }),
+    );
+    let idle = w.event(
+        &device,
+        StreamClass::Detail,
+        "core/presence",
+        2 * HOUR + 10 * 60_000,
+        2 * HOUR + 20 * 60_000,
+        json!({ "duration_ms": 10 * 60_000, "state": "idle" }),
+    );
+    w.ingest(vec![old, front, active, idle]);
+    let summary = |query: Value| -> Value {
+        serde_json::from_str(
+            &w.core
+                .usage_summary(&query.to_string(), (3 * HOUR) as f64)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let by_category = summary(json!({ "from": 0, "to": 3 * HOUR, "group_by": "category" }));
+    assert_eq!(by_category["total_seconds"], 1200);
+    assert_eq!(by_category["groups"][0]["key"], "video");
 
-    let by_device = json!({ "from": 0, "to": 3 * HOUR, "group_by": "device" }).to_string();
-    let summary: Value =
-        serde_json::from_str(&w.core.usage_summary(&by_device, (3 * HOUR) as f64).unwrap())
-            .unwrap();
-    assert_eq!(summary["groups"][0]["name"], "laptop");
+    let by_device = summary(json!({ "from": 0, "to": 3 * HOUR, "group_by": "device" }));
+    assert_eq!(by_device["groups"][0]["name"], "laptop");
+
+    // Only time the person was active: the old event says nothing about
+    // presence, so it is left out.
+    let active_only = summary(json!({
+        "from": 0, "to": 3 * HOUR, "group_by": "category", "active": true
+    }));
+    assert_eq!(active_only["total_seconds"], 600);
+
+    let query = json!({ "from": 0, "to": 3 * HOUR }).to_string();
+    let detail: Value = serde_json::from_str(&w.core.usage_detail(&query).unwrap()).unwrap();
+    let intervals = detail["intervals"].as_array().unwrap();
+    assert_eq!(intervals.len(), 2);
+    assert_eq!(intervals[0]["basis"], Value::Null);
+    assert_eq!(intervals[1]["basis"], "active");
+    assert_eq!(intervals[1]["end"], 2 * HOUR + 10 * 60_000);
 }
 
 #[test]

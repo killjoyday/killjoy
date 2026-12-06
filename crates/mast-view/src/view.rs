@@ -6,19 +6,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mast_api::{
-    DeviceContribution, DeviceInfo, Devices, Events, EventsQuery, GroupBy, Interval, Order,
-    Retirement, RuleProgress, RuleState, Rules, StoredEvent, UsageDetail, UsageDetailQuery,
-    UsageGroup, UsageSummary, UsageSummaryQuery,
+    AggregateExplanation, CountedPiece, DeviceContribution, DeviceInfo, Devices, Events,
+    EventsQuery, GroupBy, Interval, Order, ProposalItem, Proposals, Retirement, RuleExplanation,
+    RuleProgress, RuleState, Rules, StoredEvent, UsageDetail, UsageDetailQuery, UsageGroup,
+    UsageSummary, UsageSummaryQuery,
 };
 use mast_engine::{Engine, Facts, Now};
+use mast_model::observe::Interval as ObservedInterval;
+use mast_model::summary;
 use mast_model::{
-    Aggregate, ClientId, ClientKind, Condition, CoreEvent, Decoded, EventId, Matcher, Rule, RuleId,
-    RuleKind, RuleTime, Scope, SessionKind, Source, StreamClass, Target, TimeMs, Usage, Window,
+    Aggregate, ClientId, ClientKind, Condition, CoreEvent, Decoded, EventId, Rule, RuleId,
+    RuleKind, RuleTime, Scope, SessionKind, Source, StreamClass, TimeMs, Window,
 };
 
 use crate::history::{History, Query};
 use crate::labels::Labeler;
 use crate::roster::Roster;
+use crate::usage::{self, Used};
 use crate::ViewError;
 
 /// What a view reads.
@@ -31,6 +35,10 @@ pub struct Reader<'a> {
     pub zone: &'a str,
     /// This client's name, if its grant doesn't give one.
     pub name: &'a str,
+    /// Events this client shows its engine but hasn't stored yet: the
+    /// intervals a device is still growing. They count towards usage up to
+    /// now.
+    pub open: Vec<Decoded>,
 }
 
 impl Reader<'_> {
@@ -89,45 +97,9 @@ impl Reader<'_> {
         Ok(Devices { devices })
     }
 
-    /// Usage intervals that overlap `[from, to)`, from devices' own `detail`
-    /// streams, each clipped to the window: the event, its usage with
-    /// `seconds` clipped, and where the clipped part starts.
-    fn usage_in(
-        &self,
-        from: TimeMs,
-        to: TimeMs,
-    ) -> Result<Vec<(Decoded, Usage, TimeMs)>, ViewError> {
-        // An interval that started a little before the window may reach into it.
-        let query = Query::new()
-            .kind("core/usage")
-            .from(from.minus(TimeMs::HOUR))
-            .to(to)
-            .oldest_first();
-        let mut out = Vec::new();
-        for event in self.history.query(&query)? {
-            let own_detail = self.facts.streams.get(&event.stream).is_some_and(|s| {
-                s.class == StreamClass::Detail && s.owner.as_ref() == Some(&event.sender)
-            });
-            if !own_detail {
-                continue;
-            }
-            let Ok(Some(CoreEvent::Usage(mut usage))) = CoreEvent::from_body(&event.body) else {
-                continue;
-            };
-            let start = event.body.time;
-            let end = start.plus(i64::from(usage.seconds) * 1000);
-            let start_in = start.max(from);
-            let seconds = end.min(to).since(start_in).max(0) / 1000;
-            if seconds > 0 {
-                usage.seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
-                out.push((event, usage, start_in));
-            }
-        }
-        Ok(out)
-    }
-
-    /// `GET /usage/summary`: seconds of use grouped by category, service, app
-    /// or device, across every device this client has data for.
+    /// `GET /usage/summary`: seconds of use grouped by category, service,
+    /// app, domain, section or device, across every device this client has
+    /// data for, longest first.
     pub fn usage_summary(
         &self,
         query: UsageSummaryQuery,
@@ -142,28 +114,26 @@ impl Reader<'_> {
             .into_iter()
             .map(|(client, (grant, _))| (client.to_string(), grant.name))
             .collect();
-        let mut groups: BTreeMap<Option<String>, u64> = BTreeMap::new();
-        for (event, usage, _) in self.usage_in(query.from, query.to)? {
-            let key = match query.group_by {
-                GroupBy::Category => usage.category,
-                GroupBy::Service => usage.service,
-                GroupBy::App => usage.app.or(usage.domain),
-                GroupBy::Device => Some(event.sender.to_string()),
-            };
-            *groups.entry(key).or_default() += u64::from(usage.seconds);
-        }
-        let mut groups: Vec<UsageGroup> = groups
+        // Merged by key in milliseconds, so pieces shorter than a second
+        // count, then the longest first.
+        let used = self.used_in(query.from, query.to, query.active)?;
+        let mut totals = summary::merge_by_key(used.into_iter().map(|used| ObservedInterval {
+            start: used.start,
+            end: used.end,
+            data: query.group_by.key(&used.usage, &used.device),
+        }));
+        summary::sort_by_duration(&mut totals);
+        let groups: Vec<UsageGroup> = totals
             .into_iter()
-            .map(|(key, seconds)| UsageGroup {
+            .map(|total| UsageGroup {
                 name: match query.group_by {
-                    GroupBy::Device => key.as_ref().and_then(|k| names.get(k).cloned()),
+                    GroupBy::Device => total.key.as_ref().and_then(|k| names.get(k).cloned()),
                     _ => None,
                 },
-                key,
-                seconds,
+                key: total.key,
+                seconds: u64::try_from(total.ms / TimeMs::SECOND).unwrap_or(0),
             })
             .collect();
-        groups.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(a.key.cmp(&b.key)));
         Ok(UsageSummary {
             from: query.from,
             to: query.to,
@@ -173,18 +143,22 @@ impl Reader<'_> {
         })
     }
 
-    /// `GET /usage/detail`: individual foreground intervals, oldest first.
-    /// With a limit, the latest ones are kept.
+    /// `GET /usage/detail`: the stretches of use, oldest first: pieces of
+    /// foreground intervals that counted, with why. With a limit, the latest
+    /// ones are kept.
     pub fn usage_detail(&self, query: UsageDetailQuery) -> Result<UsageDetail, ViewError> {
         if query.to < query.from {
             return Err(ViewError::BadRequest("to is before from".into()));
         }
         let limit = query.limit.map_or(1000, |l| l as usize);
-        let mut intervals: Vec<Interval> = self
-            .usage_in(query.from, query.to)?
+        let mut used = self.used_in(query.from, query.to, query.active)?;
+        if query.flood {
+            used = usage::flood(used);
+        }
+        let mut intervals: Vec<Interval> = used
             .into_iter()
-            .filter(|(event, usage, _)| {
-                query.device.as_ref().is_none_or(|d| *d == event.sender)
+            .filter(|Used { device, usage, .. }| {
+                query.device.as_ref().is_none_or(|d| d == device)
                     && query
                         .app
                         .as_ref()
@@ -198,16 +172,174 @@ impl Reader<'_> {
                         .as_ref()
                         .is_none_or(|c| usage.category.as_ref() == Some(c))
             })
-            .map(|(event, usage, start)| Interval {
-                event: event.id,
-                device: event.sender,
-                start,
-                usage,
+            .map(|used| Interval {
+                event: used.event,
+                device: used.device,
+                start: used.start,
+                end: used.end,
+                basis: used.basis,
+                usage: used.usage,
             })
             .collect();
         let excess = intervals.len().saturating_sub(limit);
         intervals.drain(..excess);
         Ok(UsageDetail { intervals })
+    }
+
+    /// `GET /rules/{id}/explain`: what the rule's aggregates over its target
+    /// count now, piece by piece, as the engine counts them. `None` if the
+    /// engine has no such rule in force.
+    ///
+    /// `engine` must hold the same events as the history.
+    pub fn explain_rule(
+        &self,
+        engine: &Engine,
+        now: &Now,
+        rule: RuleId,
+    ) -> Result<Option<RuleExplanation>, ViewError> {
+        let Some(explanation) = engine.explain(self.facts, now, &rule) else {
+            return Ok(None);
+        };
+        let me = self.me().clone();
+        let names: BTreeMap<ClientId, String> = self
+            .roster
+            .clients(now.time)
+            .into_iter()
+            .map(|(client, (grant, _))| (client, grant.name))
+            .collect();
+        let mut aggregates = Vec::new();
+        for a in explanation.aggregates {
+            let end = a.window_end.unwrap_or(now.time);
+            // The summaries' pieces come from the same intervals by the same
+            // rule, so they carry the labels and basis of the engine's.
+            let used: BTreeMap<(EventId, TimeMs), Used> = self
+                .used_in(a.window_start, end, false)?
+                .into_iter()
+                .filter(|u| u.device == me)
+                .map(|u| ((u.event.clone(), u.start), u))
+                .collect();
+            let mut counted = Vec::new();
+            for c in a.counted {
+                let mut piece = CountedPiece {
+                    event: c.event.clone(),
+                    start: c.start,
+                    end: c.end,
+                    items: c.items,
+                    basis: None,
+                    app: None,
+                    domain: None,
+                    service: None,
+                    category: None,
+                    section: None,
+                };
+                if let Some(u) = used.get(&(c.event.clone(), c.start)) {
+                    piece.basis = u.basis;
+                    piece.app = u.usage.app.clone();
+                    piece.domain = u.usage.domain.clone();
+                    piece.service = u.usage.service.clone();
+                    piece.category = u.usage.category.clone();
+                    piece.section = u.usage.section.clone();
+                } else if let Some(event) = self.history.get(&c.event)? {
+                    if let Ok(Some(CoreEvent::Session(s))) = CoreEvent::from_body(&event.body) {
+                        piece.app = s.app;
+                        piece.service = s.service;
+                        piece.category = s.category;
+                    }
+                }
+                counted.push(piece);
+            }
+            let contributions: Vec<DeviceContribution> = a
+                .contributions
+                .into_iter()
+                .map(|(device, value)| DeviceContribution {
+                    name: names.get(&device).cloned(),
+                    this_device: false,
+                    device,
+                    value,
+                })
+                .collect();
+            aggregates.push(AggregateExplanation {
+                index: a.index,
+                source: a.source,
+                limit: a.limit,
+                window_start: a.window_start,
+                window_end: a.window_end,
+                value: a.own + contributions.iter().map(|c| c.value).sum::<f64>(),
+                own: a.own,
+                contributions,
+                counted,
+            });
+        }
+        Ok(Some(RuleExplanation {
+            rule,
+            at: now.time,
+            aggregates,
+        }))
+    }
+
+    /// The proposals a device has answered: those named by a
+    /// `proposal_accepted` or `proposal_declined` attestation from a device
+    /// in the `state` stream.
+    pub fn answered_proposals(&self) -> Result<BTreeSet<EventId>, ViewError> {
+        let state_stream = self.roster.stream(StreamClass::State, None);
+        let mut answered = BTreeSet::new();
+        for event in self.history.query(
+            &Query::new()
+                .kind("core/attestation")
+                .stream(state_stream)
+                .oldest_first(),
+        )? {
+            if self
+                .facts
+                .clients
+                .get(&event.sender)
+                .is_none_or(|c| c.kind != ClientKind::Device)
+            {
+                continue;
+            }
+            let Ok(Some(CoreEvent::Attestation(a))) = CoreEvent::from_body(&event.body) else {
+                continue;
+            };
+            if !matches!(a.kind.as_str(), "proposal_accepted" | "proposal_declined") {
+                continue;
+            }
+            if let Some(subject) = a.subject.and_then(|s| EventId::parse(s).ok()) {
+                answered.insert(subject);
+            }
+        }
+        Ok(answered)
+    }
+
+    /// `GET /proposals`: proposals no device has answered yet, oldest first.
+    pub fn proposals(&self, now: TimeMs) -> Result<Proposals, ViewError> {
+        let answered = self.answered_proposals()?;
+        let clients = self.roster.clients(now);
+        let mut items = Vec::new();
+        for event in self
+            .history
+            .query(&Query::new().kind("core/proposal").oldest_first())?
+        {
+            if self.view(&event).is_none() || answered.contains(&event.id) {
+                continue;
+            }
+            let Ok(Some(CoreEvent::Proposal(proposal))) = CoreEvent::from_body(&event.body) else {
+                continue;
+            };
+            if proposal.add.is_none() && proposal.retire.is_none() {
+                continue;
+            }
+            let sender_info = clients.get(&event.sender);
+            items.push(ProposalItem {
+                event: event.id,
+                sender: event.sender,
+                sender_name: sender_info.map(|(g, _)| g.name.clone()),
+                sender_kind: sender_info.map(|(g, _)| g.kind),
+                time: event.body.time,
+                received: event.received,
+                proposal,
+            });
+        }
+        Ok(Proposals { proposals: items })
     }
 
     /// `GET /events`: stored events, decoded. Events in streams this client
@@ -417,8 +549,9 @@ impl Reader<'_> {
             };
             let progress = if retired.is_none() {
                 self.rule_progress(
+                    engine,
                     &r.rule,
-                    now.time,
+                    &now,
                     &own_contributions,
                     &other_contributions,
                     &clients,
@@ -494,11 +627,14 @@ impl Reader<'_> {
     /// Computes progress toward `rule`'s first aggregate condition (if any) in
     /// its current window. Shared aggregates use `own_contributions` from the
     /// engine plus other valid devices' latest contributions in the store;
-    /// local / rolling / session aggregates query this client's events.
+    /// local / rolling / session aggregates over the rule's target are what
+    /// the engine counts ([`Reader::explain_rule`]), and those over events
+    /// are counted from the history.
     pub fn rule_progress(
         &self,
+        engine: &Engine,
         rule: &Rule,
-        now: TimeMs,
+        now: &Now,
         own_contributions: &BTreeMap<(RuleId, u32), (TimeMs, f64)>,
         other_contributions: &BTreeMap<(ClientId, RuleId), (TimeMs, f64)>,
         clients: &BTreeMap<ClientId, (String, bool)>,
@@ -561,11 +697,23 @@ impl Reader<'_> {
             }));
         }
 
-        let Some((win_start, win_end)) = self.aggregate_window(&rule.time, limit.window, now)?
-        else {
-            return Ok(None);
+        let value = if let Source::Events { .. } = limit.source {
+            let Some((win_start, win_end)) =
+                self.aggregate_window(&rule.time, limit.window, now.time)?
+            else {
+                return Ok(None);
+            };
+            self.events_value(limit, win_start, win_end)?
+        } else {
+            // What the engine counts, as `GET /rules/{id}/explain` shows it.
+            let Some(explained) = engine
+                .explain(self.facts, now, &rule.id)
+                .and_then(|e| e.aggregates.into_iter().find(|a| a.index == 0))
+            else {
+                return Ok(None);
+            };
+            explained.own
         };
-        let value = self.own_aggregate_value(rule, limit, win_start, win_end)?;
         Ok(Some(RuleProgress {
             value,
             limit: limit.value,
@@ -628,83 +776,14 @@ impl Reader<'_> {
         })
     }
 
-    fn own_aggregate_value(
+    /// What an aggregate over events counts in `[win_start, win_end)`.
+    fn events_value(
         &self,
-        rule: &Rule,
         limit: &Aggregate,
         win_start: TimeMs,
         win_end: TimeMs,
     ) -> Result<f64, ViewError> {
-        let me = self.me();
-        let detail = self.roster.stream(StreamClass::Detail, Some(me));
         match &limit.source {
-            Source::TargetSeconds | Source::TargetItems => {
-                let events = self.history.query(
-                    &Query::new()
-                        .kind("core/usage")
-                        .sender(me.clone())
-                        .stream(detail)
-                        .from(win_start.minus(TimeMs::HOUR))
-                        .to(win_end)
-                        .oldest_first(),
-                )?;
-                let mut total = 0.0;
-                for event in events {
-                    let Ok(Some(CoreEvent::Usage(usage))) = CoreEvent::from_body(&event.body)
-                    else {
-                        continue;
-                    };
-                    if !self.target_matches_usage(&rule.target, &usage, me) {
-                        continue;
-                    }
-                    match limit.source {
-                        Source::TargetSeconds => {
-                            let start = event.body.time;
-                            let end = start.plus(i64::from(usage.seconds) * TimeMs::SECOND);
-                            let overlap = end.min(win_end).since(start.max(win_start)).max(0);
-                            total += overlap as f64 / 1000.0;
-                        }
-                        Source::TargetItems => {
-                            if event.body.time >= win_start && event.body.time < win_end {
-                                total += f64::from(usage.items.unwrap_or(0));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Ok(total)
-            }
-            Source::TargetOpens => {
-                let events = self.history.query(
-                    &Query::new()
-                        .kind("core/session")
-                        .sender(me.clone())
-                        .stream(detail)
-                        .from(win_start)
-                        .to(win_end)
-                        .oldest_first(),
-                )?;
-                let mut opens = 0u64;
-                for event in events {
-                    let Ok(Some(CoreEvent::Session(session))) = CoreEvent::from_body(&event.body)
-                    else {
-                        continue;
-                    };
-                    if session.kind != SessionKind::Open {
-                        continue;
-                    }
-                    let synthetic = Usage {
-                        app: session.app,
-                        service: session.service,
-                        category: session.category,
-                        ..Usage::default()
-                    };
-                    if self.target_matches_usage(&rule.target, &synthetic, me) {
-                        opens += 1;
-                    }
-                }
-                Ok(opens as f64)
-            }
             Source::Events {
                 kind,
                 from,
@@ -753,35 +832,7 @@ impl Reader<'_> {
                 }
                 Ok(total)
             }
-        }
-    }
-
-    fn target_matches_usage(&self, target: &Target, usage: &Usage, device: &ClientId) -> bool {
-        let labels = self
-            .labeler
-            .labels(usage.app.as_deref(), usage.domain.as_deref());
-        let service = labels.service.as_deref().or(usage.service.as_deref());
-        let category = labels.category.as_deref().or(usage.category.as_deref());
-        let matched = |m: &Matcher| match m {
-            Matcher::App(a) => usage.app.as_deref() == Some(a.as_str()),
-            Matcher::Domain(d) => usage.domain.as_deref().is_some_and(|u| {
-                u == d || u.strip_suffix(d.as_str()).is_some_and(|r| r.ends_with('.'))
-            }),
-            Matcher::Service(s) => service == Some(s.as_str()),
-            Matcher::Category(c) => category == Some(c.as_str()),
-            Matcher::Section {
-                service: want_service,
-                section,
-            } => {
-                service == Some(want_service.as_str())
-                    && usage.section.as_deref() == Some(section.as_str())
-            }
-            Matcher::Device(d) => d == device,
-            Matcher::Local { .. } => false,
-        };
-        match target {
-            Target::Any(matchers) => matchers.iter().any(matched),
-            Target::AllExcept(matchers) => !matchers.iter().any(matched),
+            _ => Ok(0.0),
         }
     }
 }

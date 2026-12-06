@@ -1,8 +1,9 @@
 //! What a client of a Mast account makes of the events it holds: the
 //! account's clients ([`Roster`]), the checks an event passes before it
 //! counts ([`ingest`]), labels from the catalogue and mappings
-//! ([`Labeler`]), and the local API's read views ([`Reader`]): rules with
-//! their state and progress, usage, devices and events.
+//! ([`Labeler`]), usage derived from observed intervals ([`usage`]), and the
+//! local API's read views ([`Reader`]): rules with their state, progress and
+//! explanation, usage, devices and events.
 //!
 //! The device node (`mast-node`) and the web app (`mast-web`, compiled to
 //! WebAssembly) both use it, so the dashboard shows the same answers
@@ -12,11 +13,13 @@ pub mod history;
 pub mod ingest;
 pub mod labels;
 pub mod roster;
+pub mod usage;
 pub mod view;
 
 pub use history::{History, MemoryHistory, Query};
 pub use labels::{Labeler, Labels};
 pub use roster::Roster;
+pub use usage::Used;
 pub use view::{block_ends, block_next_start, one_off_end, Reader};
 
 use thiserror::Error;

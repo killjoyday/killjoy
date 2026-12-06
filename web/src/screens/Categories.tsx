@@ -174,7 +174,7 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
                       type="button"
                       class="button quiet small"
                       aria-label={`Remove ${memberText(m)} from ${name}`}
-                      disabled={connection.value === 'offline' || mapProblem() !== null}
+                      disabled={connection.value === 'offline' || mapProblem('remove') !== null}
                       onClick={() => {
                         setError(null);
                         setRemoving(m);
@@ -250,7 +250,7 @@ function AddBack({ label, member }: { label: Label; member: Member }) {
     <button
       type="button"
       class="button quiet small"
-      disabled={busy || connection.value === 'offline' || mapProblem() !== null}
+      disabled={busy || connection.value === 'offline' || mapProblem('add') !== null}
       onClick={() => {
         setBusy(true);
         api.changeMapping({ op: 'add', member: memberMatcher(member), label }).finally(() => setBusy(false));
@@ -323,7 +323,7 @@ function AddMember({ label, kinds }: { label: Label; kinds: MemberKind[] }) {
             <option key={o} value={o} />
           ))}
         </datalist>
-        <button type="submit" class="button" disabled={!clean || busy || connection.value === 'offline' || mapProblem() !== null}>
+        <button type="submit" class="button" disabled={!clean || busy || connection.value === 'offline' || mapProblem('add') !== null}>
           Add
         </button>
       </div>

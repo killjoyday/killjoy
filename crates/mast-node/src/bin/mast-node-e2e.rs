@@ -287,6 +287,7 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
             from: a.now().await?.minus(10 * 60_000),
             to: a.now().await?,
             group_by: GroupBy::Service,
+            active: false,
         })
         .await?
         .groups

@@ -384,7 +384,7 @@ describe("writing", () => {
 });
 
 describe("cancelling and mapping", () => {
-  test("cancelling a retirement needs retire; a mapping needs uncapped add_block and add_allow", async () => {
+  test("cancelling a retirement needs retire; adding to a category needs add_block, taking out add_allow", async () => {
     const device = await newDevice();
     const helper = await join(device, "app", {
       read: ["rules"],
@@ -400,14 +400,19 @@ describe("cancelling and mapping", () => {
     const mapping = { op: "add" as const, member: { domain: "example.com" }, label: { category: "video" } };
     const refused = await failure(helper.changeMapping(mapping));
     expect(refused).toBeInstanceOf(NotAllowedError);
-    expect((refused as NotAllowedError).needs).toContain("add_block with no cap");
+    expect((refused as NotAllowedError).needs).toContain("add_block");
+    // Taking out needs add_allow, which the helper has.
+    await helper.changeMapping({ ...mapping, op: "remove" });
 
+    // A capped add_block is enough to add.
     const mapper = await join(device, "app", {
       read: ["rules"],
       append: ["rules"],
-      rules: { add_block: { max_retire_ms: null }, add_allow: true },
+      rules: { add_block: { max_retire_ms: HOUR } },
     });
     await mapper.changeMapping(mapping);
+    const out = await failure(mapper.changeMapping({ ...mapping, op: "remove" }));
+    expect((out as NotAllowedError).needs).toContain("add_allow");
     expect((await failure(mapper.changeMapping({ ...mapping, op: "move" } as never))).code).toBe("invalid_argument");
     // Without retire, no cancelling.
     expect(((await failure(mapper.cancelRetirement(retired.id))) as NotAllowedError).needs).toBe("the rule capability retire");
@@ -416,6 +421,7 @@ describe("cancelling and mapping", () => {
     expect(read.map((e) => [e.body.type, e.body.data])).toEqual([
       ["core/retire", { rule: rule.id }],
       ["core/cancel", { retire: retired.id }],
+      ["core/mapping", { ...mapping, op: "remove" }],
       ["core/mapping", mapping],
     ]);
 

@@ -137,6 +137,9 @@ const app = defineConfig({
   base: './',
   publicDir: here('app/public'),
   plugins: [webApp()],
+  // Said here rather than left to tsconfig.json, which leaves the web app's
+  // own code to tsconfig.app.json, so the transform wouldn't find it.
+  oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } },
   resolve: {
     alias: { '@mast/client': here('../sdk/ts/src/index.ts') },
   },

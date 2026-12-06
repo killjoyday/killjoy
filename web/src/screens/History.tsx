@@ -30,6 +30,7 @@ export function History() {
   const q = route.value.query;
   const range = q.get('range') ?? '7';
   const by = (q.get('by') as GroupBy | null) ?? 'category';
+  const active = q.get('count') === 'active';
   const selected = q.get('group');
   const today = dayStart(now.value, tz);
 
@@ -51,9 +52,9 @@ export function History() {
   const loaded = useLoad<Loaded>(async () => {
     const days: TimeMs[] = [];
     for (let d = first; d < end && days.length < 400; d = addDays(d, 1, tz)) days.push(d);
-    const summaries = await Promise.all(days.map((d) => api.usageSummary(d, addDays(d, 1, tz), by)));
+    const summaries = await Promise.all(days.map((d) => api.usageSummary(d, addDays(d, 1, tz), by, active)));
     return { days, summaries };
-  }, [first, end, by, tz]);
+  }, [first, end, by, tz, active]);
 
   const table = useMemo(() => {
     if (!loaded.data) return null;
@@ -109,9 +110,20 @@ export function History() {
             ['category', 'Category'],
             ['service', 'Service'],
             ['app', 'App'],
+            ['domain', 'Site'],
+            ['section', 'Section'],
             ['device', 'Device'],
           ]}
           onChange={(v) => setQuery({ by: v, group: undefined })}
+        />
+        <Segmented
+          label="Count"
+          value={active ? 'active' : 'all'}
+          options={[
+            ['all', 'All use'],
+            ['active', 'Active only'],
+          ]}
+          onChange={(v) => setQuery({ count: v === 'active' ? 'active' : undefined })}
         />
       </div>
 
@@ -225,19 +237,26 @@ export function History() {
             </div>
           </section>
 
-          {chosen && <Intervals from={first} to={end} by={by} groupKey_={chosen.key} title={nameOf(chosen.key, chosen.name)} />}
+          {active && (
+            <p class="help">
+              Active only leaves out time the person was idle with sound playing, and time no device reported activity for. Limits count all use.
+            </p>
+          )}
+
+          {chosen && <Intervals from={first} to={end} by={by} active={active} groupKey_={chosen.key} title={nameOf(chosen.key, chosen.name)} />}
         </>
       )}
     </div>
   );
 }
 
-function Intervals({ from, to, by, groupKey_, title }: { from: TimeMs; to: TimeMs; by: GroupBy; groupKey_: string | null; title: string }) {
+function Intervals({ from, to, by, active, groupKey_, title }: { from: TimeMs; to: TimeMs; by: GroupBy; active: boolean; groupKey_: string | null; title: string }) {
   const loaded = useLoad<Interval[]>(async () => {
     const filter = detailFilter(groupKey_, by) ?? {};
-    const all = await api.allIntervals({ from, to, ...filter });
+    // Flooded: an interval split at the hour or by a restart shows as one row.
+    const all = await api.allIntervals({ from, to, ...filter, active, flood: true });
     return all.filter((i) => groupKey(i, by) === groupKey_);
-  }, [from, to, by, groupKey_]);
+  }, [from, to, by, active, groupKey_]);
   return (
     <section class="section" aria-labelledby="intervals-h">
       <div class="section-head">

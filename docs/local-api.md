@@ -183,9 +183,9 @@ This is not offered through MCP: an agent can't remove a device.
 
 ## Usage and events
 
-### `GET /usage/summary?from&to&group_by`
+### `GET /usage/summary?from&to&group_by&active`
 
-Seconds of use in `[from, to)` from `core/usage` intervals, across all devices this one has data for. An interval that only partly overlaps the window counts for the overlapping part. `from` and `to` are required; `group_by` is `category` (default), `service`, `app` or `device`. Grouping by `app` uses the domain for intervals without an app.
+Seconds of use in `[from, to)`, across all devices this one has data for: the pieces of `core/foreground` intervals that count as use, derived with presence by the core's rule (`docs/engine.md`, "Usage from observation"), plus `core/usage` events recorded before devices recorded intervals. This device's open intervals count up to its last tick. A piece that only partly overlaps the window counts for the overlapping part; pieces are summed in milliseconds and the sums rounded down to seconds. `from` and `to` are required; `group_by` is `category` (default), `service`, `app`, `domain`, `section` or `device`. Grouping by `app` uses the domain for intervals without an app; `section` keys are `service/section` (`youtube/shorts`). Groups are merged by key and sorted longest first (`docs/engine.md`, "Summaries"). With `active=true`, only time the person was active counts: each piece is intersected with its device's `active` presence periods, which leaves out idle time with sound, time with no presence report and `core/usage` events. Rules don't use this; it is a view.
 
 ```jsonc
 {
@@ -199,19 +199,22 @@ Seconds of use in `[from, to)` from `core/usage` intervals, across all devices t
 
 `bad_request` if `to` is before `from`.
 
-### `GET /usage/detail?from&to&device&app&service&category&limit`
+### `GET /usage/detail?from&to&device&app&service&category&limit&active&flood`
 
-Individual foreground intervals overlapping `[from, to)`, each clipped to the window (its `start` and `seconds` describe the part inside), filtered by exact matches, oldest first. `limit` (default 1000) keeps the latest ones.
+The stretches of use overlapping `[from, to)` that make up the summary, each clipped to the window, filtered by exact matches, oldest first. `limit` (default 1000) keeps the latest ones. A foreground interval cut by idle time gives several pieces with the same `event`, so a piece is identified by `event` and `start`. `active=true` keeps only active time, as in the summary. `flood=true` joins stretches of the same activity on one device that touch (same labels and basis; the title may differ), such as an interval split at the hour: the joined stretch names its first event and title, and its `items` are the sum. No gap is filled, so the time is the same either way.
 
 ```jsonc
 { "intervals": [ {
-  "event": "01J…", "device": "c_…",
-  "start": ms,                 // by the device's clock, no earlier than `from`
-  "seconds": 300, "app": "…", "domain": "…", "service": "…", "category": "…", "section": "…", "title": "…", …
+  "event": "01J…",             // the core/foreground (or core/usage) event
+  "device": "c_…",
+  "start": ms, "end": ms,      // by the device's clock, inside [from, to)
+  "basis": "active",           // why it counted: active, audible (idle but playing sound) or unobserved (no presence report); absent for core/usage
+  "seconds": 300,              // whole seconds of [start, end)
+  "app": "…", "domain": "…", "service": "…", "category": "…", "section": "…", "title": "…",
+  "items": 12,                 // only on the piece that starts its interval
+  "media": true                // the interval was playing sound
 } ] }
 ```
-
-Each interval is the `mast_model::Usage` data flattened next to `event`, `device` and `start`.
 
 ### `GET /events?type&stream_class&sender&from&to&limit&order`
 
@@ -321,6 +324,26 @@ Ask to retire a rule. Takes no body. Response:
 
 `not_found` for an unknown rule, `conflict` for one already retired. Retiring an allow is instant.
 
+### `GET /rules/{id}/explain`
+
+What each of the rule's aggregates over its target counts now on this device, piece by piece, as the engine counts it, so a number on the dashboard can be checked by hand. Aggregates over events aren't explained.
+
+```jsonc
+{ "rule": "r_…", "at": ms,
+  "aggregates": [ {
+    "index": 0,                 // which aggregate, counting every aggregate in when then unless from 0
+    "source": "target_seconds", "limit": 2700,
+    "window_start": ms, "window_end": ms,   // window_end absent for session and rolling windows
+    "value": 1200,              // own plus every contribution
+    "own": 900,                 // this device: seconds, items or opens
+    "contributions": [ { "device": "c_…", "name": "phone", "this_device": false, "value": 300 } ],
+    "counted": [ { "event": "01J…", "start": ms, "end": ms, "basis": "active",
+                   "app": "…", "domain": "…", "service": "…", "category": "…", "section": "…", "items": 4 } ]
+  } ] }
+```
+
+`own` is the sum of `end - start` over `counted` (or of `items`, or the number of opens). `not_found` for a rule that isn't held.
+
 ### `POST /retirements/{event}/cancel`
 
 Cancel a pending retirement, named by its `core/retire` event. Takes no body. Response `{ "event": "01J…" }`, the `core/cancel` event. `not_found` if no such retirement is pending.
@@ -333,7 +356,9 @@ Add or remove a member under a category or service. The body is a `mast_model::M
 { "op": "add", "member": { "domain": "nebula.tv" }, "label": { "category": "video" } }
 ```
 
-`op` is `add` or `remove`; `member` is an `app`, `domain` or `service` matcher; `label` is `{ "category" }` or `{ "service" }`. Response `{ "event": "01J…" }`.
+`op` is `add` or `remove`; `member` is an `app`, `domain`, `service` or `section` matcher (`{ "section": { "service": "youtube", "section": "shorts" } }`); `label` is `{ "category" }` or `{ "service" }`. Categories are paths: `video/short-form` is under `video`. Response `{ "event": "01J…" }`.
+
+The labels in `GET /usage/*` and totals follow mappings at once, resolved by specificity (`docs/node.md`, "Labels"). Rules follow them on each rule's terms: an add at once, a removal after each block's delay.
 
 ### `GET /decide?app&domain`
 
@@ -359,7 +384,7 @@ Apps and agents file `core/proposal` events in their `ext` stream to suggest add
 
 ### `GET /proposals`
 
-Open `core/proposal` events that have not yet been accepted or declined by a device, oldest first:
+Open `core/proposal` events that have not yet been accepted or declined by a device, oldest first. The `mast_model::Proposal` fields (`add`, `retire`, `reason`) are flattened onto each item:
 
 ```jsonc
 { "proposals": [ {
@@ -369,11 +394,9 @@ Open `core/proposal` events that have not yet been accepted or declined by a dev
   "sender_kind": "agent",                 // device, app or agent; absent if unknown
   "time": ms,                             // proposal body time
   "received": ms,                         // absent while unsent
-  "proposal": {                           // mast_model::Proposal
-    "add": { … },                         // optional Rule to add
-    "retire": "r_…",                      // optional RuleId to retire
-    "reason": "…"                         // optional explanation
-  }
+  "add": { … },                           // optional Rule to add
+  "retire": "r_…",                        // optional RuleId to retire
+  "reason": "…"                           // optional explanation (absent when empty)
 } ] }
 ```
 
@@ -384,7 +407,7 @@ Accept an open proposal. Takes no body. Performs the proposed `add` (with this d
 ```jsonc
 {
   "proposal": "01J…",
-  "attestation": "01J…",                  // core/attestation recording acceptance
+  "event": "01J…",                        // core/attestation recording acceptance
   "added": { "rule": { … }, "event": "01J…" },          // present when proposal.add was set
   "retired": { "event": "01J…", "at": ms, "needs_approval": false }  // present when proposal.retire was set
 }
@@ -402,7 +425,7 @@ Endpoints called by the browser extension's native messaging host (`mast native-
 
 ### `POST /browser/observation`
 
-Report the active tab of the focused browser window and receive the decision for that activity in one round trip.
+Report the active tab of the focused browser window and receive the decision for that activity in one round trip. The extension reports it while the person is idle too, and sends a new observation when the tab starts or stops playing sound: idle time in front of an audible tab counts as use (`docs/engine.md`, "Usage from observation").
 
 Body:
 
@@ -413,7 +436,8 @@ Body:
   "section": "shorts",           // catalogue section id within the service, or null / absent
   "title": "Short title",        // optional tab title
   "at": 1796500000000,           // when observed (TimeMs)
-  "incognito": false             // whether the active tab is in a private/incognito window
+  "incognito": false,            // whether the active tab is in a private/incognito window
+  "audible": true                // whether the active tab is playing sound; absent means false
 }
 ```
 
@@ -480,8 +504,8 @@ Response:
 | `mast proposals` | `GET /proposals` |
 | `mast proposal accept <event>` | `POST /proposals/{event}/accept` |
 | `mast proposal decline <event> [--reason <text>]` | `POST /proposals/{event}/decline` |
-| `mast usage [--from --to --by]` | `GET /usage/summary`, default from the start of today to now, by category |
-| `mast usage detail [--from --to --device --app --service --category --limit]` | `GET /usage/detail` |
+| `mast usage [--from --to --by --active]` | `GET /usage/summary`, default from the start of today to now, by category |
+| `mast usage detail [--from --to --device --app --service --category --limit --active --flood]` | `GET /usage/detail` |
 | `mast events [--type --class --sender --from --to --limit --latest]` | `GET /events` |
 | `mast event add <type> --data <json> [--time]` | `POST /events` |
 | `mast watch [--type]` | `GET /watch` |
@@ -505,8 +529,8 @@ Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago)
 
 | Tool | Calls |
 |---|---|
-| `usage_summary(from, to, group_by?)` | `GET /usage/summary` |
-| `usage_detail(from, to, device?, app?, service?, category?, limit?)` | `GET /usage/detail` |
+| `usage_summary(from, to, group_by?, active?)` | `GET /usage/summary` |
+| `usage_detail(from, to, device?, app?, service?, category?, limit?, active?, flood?)` | `GET /usage/detail` |
 | `list_events(type?, from, to?, limit?, latest_first?)` | `GET /events` |
 | `add_event(type, time?, data)` | `POST /events`, refusing anything but `app.*` types |
 | `list_rules()` | `GET /rules` |

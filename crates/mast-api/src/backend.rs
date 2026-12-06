@@ -6,8 +6,8 @@ use crate::{
     BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
     DeviceRevoked, Devices, Events, EventsQuery, InspectPairing, NewEvent, NewRule,
     PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
-    Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template, UsageDetail,
-    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage,
+    Recorded, RetireStarted, RuleAdded, RuleExplanation, Rules, StartPairing, Status, Template,
+    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage,
 };
 
 /// Every message the node produces, from the moment of subscribing. Ends
@@ -76,6 +76,10 @@ pub trait Backend: Send + Sync + 'static {
         _heartbeat: BrowserHeartbeat,
     ) -> Result<BrowserHeartbeatAck, ApiError> {
         Err(ApiError::unavailable("browser endpoint not implemented"))
+    }
+    /// `GET /rules/{id}/explain`.
+    async fn explain_rule(&self, _rule: RuleId) -> Result<RuleExplanation, ApiError> {
+        Err(ApiError::unavailable("explain endpoint not implemented"))
     }
     /// `POST /pairing/inspect`.
     async fn inspect_pairing(&self, _request: InspectPairing) -> Result<PairingPreview, ApiError> {

@@ -8,16 +8,18 @@ import { addProblem, proposals, rights } from '../state/rights';
 import { devices } from '../state/store';
 
 /**
- * Said where usage is shown: which devices' usage this browser can't read.
- * Usage is in each device's detail stream, which a grant names device by
- * device, so a device added after this browser joined isn't readable.
+ * Said where usage is shown: which devices' usage this browser can't read,
+ * and that time a device is still recording isn't here yet. Usage is in
+ * each device's detail stream, which a grant names device by device, so a
+ * device added after this browser joined isn't readable. A device sends an
+ * interval once it is finished (`docs/protocol.md`, "Observation
+ * intervals"), so what is in front on it now arrives later.
  */
 export function DetailNote() {
   const r = rights.value;
   if (!r) return null;
   const all = (devices.value ?? []).filter((d) => d.kind === 'device' && d.valid);
   const hidden = all.filter((d) => !r.detail.includes(d.id));
-  if (r.detail.length > 0 && hidden.length === 0) return null;
   return (
     <p class="notice" role="note">
       {r.detail.length === 0 ? (
@@ -27,9 +29,33 @@ export function DetailNote() {
         </>
       ) : (
         <>
-          This browser may not read usage from {hidden.map((d) => d.name).join(', ')}, so its time isn’t counted here.
+          {hidden.length > 0 && (
+            <>This browser may not read usage from {hidden.map((d) => d.name).join(', ')}, so its time isn’t counted here. </>
+          )}
+          Time on a device shows here once the device sends it: when what’s in front changes, or after an hour at most.
         </>
       )}{' '}
+      <a href={href('browser')}>What this browser may do</a>
+    </p>
+  );
+}
+
+/**
+ * Said on the Proposals screen: only a device's answer to a proposal
+ * counts, so they are answered there, and which proposals this browser can
+ * see at all.
+ */
+export function ProposalsNote() {
+  const r = rights.value;
+  if (!r) return null;
+  return (
+    <p class="notice" role="note">
+      Proposals are accepted or declined on a device: a device adds the rule with its own rights, and only a device’s
+      answer counts.{' '}
+      {r.readOthers
+        ? ''
+        : 'This browser may read only its own requests, so those from apps and agents aren’t listed here. '}
+      {!r.readState && 'It can’t read devices’ answers either, so a request may still be listed after one was answered. '}
       <a href={href('browser')}>What this browser may do</a>
     </p>
   );

@@ -247,6 +247,10 @@ fn from_directive(directive: &Directive) -> PlatformDirective {
                 action: state.action_name().to_owned(),
                 active: kbps.is_some(),
             },
+            DeviceState::BlockDomains { matchers } => PlatformDirectiveKind::Other {
+                action: state.action_name().to_owned(),
+                active: !matchers.is_empty(),
+            },
         },
     };
     PlatformDirective {

@@ -57,7 +57,7 @@ A grant ends when it expires or when a device revokes it. The relay then refuses
 
 **Add an allow or start a retirement**, if the grant has `rules.add_allow` or `rules.retire` and append on the `rules` stream: `addAllow()` and `retire(ruleId)`. Few grants have these, and devices still apply them on the rule's own terms: an allow counts only from when the relay stamped it, and a retirement takes the rule's full delay. Without the right, `propose` is the way to ask.
 
-**Cancel a retirement or change a category**, with `cancelRetirement(retireEventId)` (needs `rules.retire`) and `changeMapping(mapping)` (needs `rules.add_allow` and an uncapped `rules.add_block`, since taking something out of a category loosens every block on it).
+**Cancel a retirement or change a category**, with `cancelRetirement(retireEventId)` (needs `rules.retire`) and `changeMapping(mapping)` (adding to a category or service needs `rules.add_block`, and taking something out needs `rules.add_allow`, as for rules, since taking something out of a category loosens every block on it).
 
 **Judge the account itself.** `accountRecords()` returns the roots, the account secret and the relay's list of grants and revocations, for a second implementation to check again. The web app hands them to the Rust core in WebAssembly. Each event carries its `slot`, the keyed hash the relay sees, so a reader that holds events can replace them as the relay does. `relayNow()` is the relay's clock as the client estimates it.
 

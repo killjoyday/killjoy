@@ -8,19 +8,30 @@
 //! from a fixed seed relative to `now`, so the same `now` gives the same data.
 
 use mast_model::{
-    AccountId, Body, Capabilities, ClientKind, CoreEvent, Heartbeat, Label, Mapping, MappingOp,
-    Matcher, Notification, Receipt, ReceiptKind, Report, Rule, RuleId, RuleTime, Session,
-    SessionCause, SessionKind, StreamClass, TimeMs, Usage, Zone,
+    AccountId, AddBlockCap, Body, Capabilities, ClientId, ClientKind, CoreEvent, Heartbeat, Label,
+    Mapping, MappingOp, Matcher, Notification, Receipt, ReceiptKind, Report, Rule, RuleCaps,
+    RuleId, RuleTime, Session, SessionCause, SessionKind, StreamClass, TimeMs, Usage, Zone,
 };
 use serde_json::json;
 
-use crate::testing::{FakeBackend, DEVICE, OTHER_DEVICE, PERSON};
-use crate::{AccountStatus, Activity, Decision, Retirement, WatchMessage};
+use crate::testing::{
+    FakeBackend, AGENT_PAIRING_CODE, APP_PAIRING_CODE, DEVICE, OTHER_DEVICE, PAIRING_CODE, PERSON,
+};
+use crate::{
+    AccountStatus, Activity, Decision, DeviceContribution, GrantSpec, GrantSummary, Retirement,
+    RuleProgress, WatchMessage,
+};
 
 /// The demo's focus timer app, which posts `app.focus/session` events.
-pub const FOCUS_APP: &str = "c_focustimeraaaaaaaaaaaaaaa";
+pub const FOCUS_APP: &str = "c_focustimeraaaaaaaaaaaaaaaa";
 /// An agent on the account with a capped grant.
-pub const AGENT: &str = "c_agentaaaaaaaaaaaaaaaaaaaa";
+pub const AGENT: &str = "c_agentaaaaaaaaaaaaaaaaaaaaa";
+/// A waiting device ready to be admitted with [`PAIRING_CODE`].
+pub const WAITING_DEVICE: &str = "c_tabletaaaaaaaaaaaaaaaaaaaa";
+/// A waiting app ready to be admitted with [`APP_PAIRING_CODE`].
+pub const WAITING_APP: &str = "c_stravasyncaaaaaaaaaaaaaaaa";
+/// A waiting agent ready to be admitted with [`AGENT_PAIRING_CODE`].
+pub const WAITING_AGENT: &str = "c_focuscoachaaaaaaaaaaaaaaaa";
 /// The zone the fake reports in `GET /status`.
 pub const ZONE: &str = "Australia/Melbourne";
 
@@ -134,13 +145,13 @@ const HN: Use = site("news.ycombinator.com", Some("hacker_news"), Some("news"));
 const YOUTUBE_WEB: Use = site("youtube.com", Some("youtube"), Some("video"));
 const NETFLIX_WEB: Use = site("netflix.com", Some("netflix"), Some("video"));
 const REDDIT_WEB: Use = site("reddit.com", Some("reddit"), Some("social"));
-const DISCORD: Use = app("discord", Some("discord"), "messaging");
+const DISCORD: Use = app("discord", Some("discord"), "social/messaging");
 const STEAM: Use = app("steam", Some("steam"), "games");
 const SPOTIFY_DESKTOP: Use = app("Spotify", Some("spotify"), "music");
 const WIKIPEDIA: Use = site("en.wikipedia.org", None, None);
 
 const INSTAGRAM: Use = app("com.instagram.android", Some("instagram"), "social");
-const WHATSAPP: Use = app("com.whatsapp", Some("whatsapp"), "messaging");
+const WHATSAPP: Use = app("com.whatsapp", Some("whatsapp"), "social/messaging");
 const YOUTUBE: Use = app("com.google.android.youtube", Some("youtube"), "video");
 const TIKTOK: Use = app("com.zhiliaoapp.musically", Some("tiktok"), "social");
 const REDDIT: Use = app("com.reddit.frontpage", Some("reddit"), "social");
@@ -338,6 +349,7 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
         last_heard: Some(now.minus(4_000)),
         revoked: false,
     }));
+    backend.set_status_counts(0, 0, 2);
     backend.add_device(OTHER_DEVICE, "Pixel 8");
     backend.update_device(OTHER_DEVICE, |d| {
         d.last_heartbeat = Some(now.minus(3 * MINUTE + 12_000));
@@ -366,14 +378,47 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
         d.last_heartbeat = Some(now.minus(40_000));
     });
     backend.add_device(FOCUS_APP, "Focus timer");
-    backend.update_device(FOCUS_APP, |d| d.kind = ClientKind::App);
+    backend.update_device(FOCUS_APP, |d| {
+        d.kind = ClientKind::App;
+        d.grant = Some(GrantSummary::from_spec(&GrantSpec::default()));
+    });
     backend.add_device(AGENT, "Claude (coach)");
-    backend.update_device(AGENT, |d| d.kind = ClientKind::Agent);
+    backend.update_device(AGENT, |d| {
+        d.kind = ClientKind::Agent;
+        d.grant = Some(GrantSummary::from_spec(&GrantSpec {
+            read: vec![StreamClass::Summary, StreamClass::Rules],
+            write: vec![StreamClass::Rules, StreamClass::Ext],
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap {
+                    max_retire_ms: Some(DAY as u64),
+                }),
+                add_allow: false,
+                retire: false,
+            }),
+            expires_at: Some(now.plus(28 * DAY)),
+        }));
+    });
+
+    backend.set_waiting_pairing(PAIRING_CODE, WAITING_DEVICE, "Tablet", ClientKind::Device);
+    backend.set_waiting_pairing(
+        APP_PAIRING_CODE,
+        WAITING_APP,
+        "Strava sync",
+        ClientKind::App,
+    );
+    backend.set_waiting_pairing(
+        AGENT_PAIRING_CODE,
+        WAITING_AGENT,
+        "Focus coach",
+        ClientKind::Agent,
+    );
 
     let mut random = Random(0x6d61_7374);
     let today = local_midnight(now);
-    let mut video_today = 0i64;
-    let mut social_today = 0i64;
+    let mut video_laptop = 0i64;
+    let mut video_phone = 0i64;
+    let mut social_laptop = 0i64;
+    let mut social_phone = 0i64;
     for days_ago in (0..=14i64).rev() {
         // Close enough for a demo: local midnights a whole number of days apart.
         let midnight = local_midnight(today.minus(days_ago * DAY - 2 * HOUR));
@@ -405,10 +450,18 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
                             Some(t.plus(length * 1000 + 2_000)),
                         );
                         if days_ago == 0 && use_.category == Some("video") {
-                            video_today += length;
+                            if device == DEVICE {
+                                video_laptop += length;
+                            } else {
+                                video_phone += length;
+                            }
                         }
                         if days_ago == 0 && use_.category == Some("social") {
-                            social_today += length;
+                            if device == DEVICE {
+                                social_laptop += length;
+                            } else {
+                                social_phone += length;
+                            }
                         }
                         if device == OTHER_DEVICE && (first || random.chance(30)) {
                             session(
@@ -420,13 +473,14 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
                                 SessionCause::Unknown,
                             );
                         }
-                        let cause = if use_.category == Some("messaging") || random.chance(25) {
-                            SessionCause::Notification
-                        } else if random.chance(15) {
-                            SessionCause::Link
-                        } else {
-                            SessionCause::Launcher
-                        };
+                        let cause =
+                            if use_.category == Some("social/messaging") || random.chance(25) {
+                                SessionCause::Notification
+                            } else if random.chance(15) {
+                                SessionCause::Link
+                            } else {
+                                SessionCause::Launcher
+                            };
                         session(&backend, device, t, SessionKind::Open, Some(&use_), cause);
                         first = false;
                         t = t.plus(length * 1000);
@@ -561,8 +615,29 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
         );
     }
 
-    rules(&backend, now, today, video_today, social_today);
+    rules(
+        &backend,
+        now,
+        today,
+        (video_laptop, video_phone),
+        (social_laptop, social_phone),
+    );
     backend
+}
+
+/// Switches a demo backend into the revoked-device state: the relay confirmed
+/// this device was removed from the account, syncing stopped, and existing
+/// rules continue to apply until the device rejoins.
+pub fn set_revoked(backend: &FakeBackend, now: TimeMs) {
+    backend.set_account(Some(AccountStatus {
+        account: AccountId::new_unchecked("a_demoaccountaaaaaaaaaaaaaa"),
+        relay: "https://mast-relay.example.workers.dev".into(),
+        connected: false,
+        last_heard: Some(now.minus(12 * MINUTE)),
+        revoked: true,
+    }));
+    backend.set_relay_error(Some("this device was removed from the account".into()));
+    backend.update_device(DEVICE, |d| d.valid = false);
 }
 
 fn session(
@@ -596,11 +671,91 @@ fn weekday_of(midnight: TimeMs) -> i64 {
     (local_days + 3).rem_euclid(7) + 1
 }
 
-fn minute_of_day(now: TimeMs, today: TimeMs) -> i64 {
-    now.since(today) / MINUTE
+fn next_day_reset(today: TimeMs, now: TimeMs, reset_min: i64) -> TimeMs {
+    let candidate = today.plus(reset_min * MINUTE);
+    if candidate > now {
+        candidate
+    } else {
+        local_midnight(today.plus(26 * HOUR)).plus(reset_min * MINUTE)
+    }
 }
 
-fn rules(backend: &FakeBackend, now: TimeMs, today: TimeMs, video_today: i64, social_today: i64) {
+fn next_schedule_edge(
+    today: TimeMs,
+    now: TimeMs,
+    days: &[i64],
+    start_min: i64,
+    end_min: i64,
+) -> (bool, Option<TimeMs>, Option<TimeMs>) {
+    let crosses = end_min <= start_min;
+    let mut in_force = false;
+    let mut until: Option<TimeMs> = None;
+    let mut next_start: Option<TimeMs> = None;
+    for offset in -1..=8i64 {
+        let day = local_midnight(today.plus(offset * DAY + 2 * HOUR));
+        let wd = weekday_of(day);
+        if !days.is_empty() && !days.contains(&wd) {
+            continue;
+        }
+        let start = day.plus(start_min * MINUTE);
+        let end = if crosses {
+            local_midnight(day.plus(26 * HOUR)).plus(end_min * MINUTE)
+        } else {
+            day.plus(end_min * MINUTE)
+        };
+        if start <= now && now < end {
+            in_force = true;
+            until = Some(until.map_or(end, |u| u.min(end)));
+        } else if start > now {
+            next_start = Some(next_start.map_or(start, |n| n.min(start)));
+        }
+    }
+    if in_force {
+        (true, until, None)
+    } else {
+        (false, None, next_start)
+    }
+}
+
+fn shared_progress(laptop: i64, phone: i64, limit: f64) -> RuleProgress {
+    let mut by_device = Vec::new();
+    if laptop > 0 {
+        by_device.push(DeviceContribution {
+            device: ClientId::new_unchecked(DEVICE),
+            name: Some("laptop".into()),
+            this_device: true,
+            value: laptop as f64,
+        });
+    }
+    if phone > 0 {
+        by_device.push(DeviceContribution {
+            device: ClientId::new_unchecked(OTHER_DEVICE),
+            name: Some("Pixel 8".into()),
+            this_device: false,
+            value: phone as f64,
+        });
+    }
+    by_device.sort_by(|a, b| b.value.total_cmp(&a.value));
+    RuleProgress {
+        value: (laptop + phone) as f64,
+        limit,
+        shared: true,
+        by_device,
+    }
+}
+
+fn rules(
+    backend: &FakeBackend,
+    now: TimeMs,
+    today: TimeMs,
+    video_by_device: (i64, i64),
+    social_by_device: (i64, i64),
+) {
+    let (video_laptop, video_phone) = video_by_device;
+    let (social_laptop, social_phone) = social_by_device;
+    let video_today = video_laptop + video_phone;
+    let social_today = social_laptop + social_phone;
+
     let video = rule_id("videobudget");
     let bedtime = rule_id("bedtime");
     let loop_ = rule_id("reelsloop");
@@ -609,6 +764,7 @@ fn rules(backend: &FakeBackend, now: TimeMs, today: TimeMs, video_today: i64, so
     let always = rule_id("phoneandmaps");
     let hn = rule_id("hnallow");
     let focus = rule_id("focusnow");
+    let evening_reddit = rule_id("eveningreddit");
     let lock = rule_id("lockweekend");
     let games = rule_id("gameslimit");
     let future = rule_id("futurerule");
@@ -635,10 +791,16 @@ fn rules(backend: &FakeBackend, now: TimeMs, today: TimeMs, video_today: i64, so
             "retire": { "delay_ms": 86_400_000 }
         })),
         now.minus(11 * DAY + 2 * HOUR),
-        |s| s.in_force = video_today > 2700,
+        |s| {
+            s.in_force = video_today > 2700;
+            if s.in_force {
+                s.in_force_until = Some(next_day_reset(today, now, 240));
+            }
+            s.progress = Some(shared_progress(video_laptop, video_phone, 2700.0));
+        },
     );
 
-    let minute = minute_of_day(now, today);
+    let (bed_in, bed_until, bed_next) = next_schedule_edge(today, now, &[], 23 * 60, 6 * 60 + 30);
     backend.insert_rule(
         rule(json!({
             "id": bedtime, "kind": "block", "name": "Bedtime",
@@ -648,7 +810,12 @@ fn rules(backend: &FakeBackend, now: TimeMs, today: TimeMs, video_today: i64, so
             "retire": { "delay_ms": 86_400_000 }
         })),
         now.minus(12 * DAY + 7 * HOUR),
-        |s| s.in_force = !(390..1380).contains(&minute),
+        |s| {
+            s.sender = Some(ClientId::new_unchecked(OTHER_DEVICE));
+            s.in_force = bed_in;
+            s.in_force_until = bed_until;
+            s.next_start = bed_next;
+        },
     );
 
     backend.insert_rule(
@@ -661,7 +828,14 @@ fn rules(backend: &FakeBackend, now: TimeMs, today: TimeMs, video_today: i64, so
         })),
         now.minus(8 * DAY),
         |s| {
+            s.sender = Some(ClientId::new_unchecked(OTHER_DEVICE));
             s.in_force = false;
+            s.progress = Some(RuleProgress {
+                value: 2.0,
+                limit: 4.0,
+                shared: false,
+                by_device: Vec::new(),
+            });
             s.retiring = vec![Retirement {
                 event: mast_model::EventId::new_unchecked("01JDEM0RET1RE0000000000000"),
                 requested: Some(now.minus(6 * HOUR)),
@@ -686,6 +860,7 @@ fn rules(backend: &FakeBackend, now: TimeMs, today: TimeMs, video_today: i64, so
         now.minus(9 * DAY + 4 * HOUR),
         |s| {
             s.in_force = false;
+            s.progress = Some(shared_progress(social_laptop, social_phone, 1800.0));
             if social_today > 1800 {
                 s.lifted = true;
                 s.lifted_until = Some(now.plus(19 * MINUTE));
@@ -693,7 +868,8 @@ fn rules(backend: &FakeBackend, now: TimeMs, today: TimeMs, video_today: i64, so
         },
     );
 
-    let weekday = weekday_of(today);
+    let (work_in, work_until, work_next) =
+        next_schedule_edge(today, now, &[1, 2, 3, 4, 5], 9 * 60, 17 * 60);
     backend.insert_rule(
         rule(json!({
             "id": work, "kind": "block", "name": "Work hours: no news or social",
@@ -712,7 +888,11 @@ fn rules(backend: &FakeBackend, now: TimeMs, today: TimeMs, video_today: i64, so
             "retire": { "delay_ms": 10_800_000, "approver": "p_partneraaaaaaaaaaaaaaaaaa" }
         })),
         now.minus(10 * DAY + 6 * HOUR),
-        |s| s.in_force = weekday <= 5 && (540..1020).contains(&minute),
+        |s| {
+            s.in_force = work_in;
+            s.in_force_until = work_until;
+            s.next_start = work_next;
+        },
     );
 
     backend.insert_rule(
@@ -734,7 +914,29 @@ fn rules(backend: &FakeBackend, now: TimeMs, today: TimeMs, video_today: i64, so
             "retire": { "delay_ms": 0, "not_before": now.plus(30 * MINUTE).0 }
         })),
         now.minus(20 * MINUTE),
-        |_| {},
+        |s| {
+            s.in_force = true;
+            s.in_force_until = Some(now.plus(30 * MINUTE));
+        },
+    );
+
+    let (reddit_in, reddit_until, reddit_next) =
+        next_schedule_edge(today, now, &[], 21 * 60, 23 * 60);
+    backend.insert_rule(
+        rule(json!({
+            "id": evening_reddit, "kind": "block", "name": "Evening Reddit pause",
+            "target": { "any": [{ "service": "reddit" }] },
+            "when": { "schedule": { "start": 21 * 60, "end": 23 * 60 } },
+            "action": [{ "do": "wait", "seconds": 30 }, { "do": "block" }],
+            "retire": { "delay_ms": 43_200_000 }
+        })),
+        now.minus(2 * DAY + 3 * HOUR),
+        |s| {
+            s.sender = Some(ClientId::new_unchecked(AGENT));
+            s.in_force = reddit_in;
+            s.in_force_until = reddit_until;
+            s.next_start = reddit_next;
+        },
     );
 
     let lock_from = now.minus(5 * DAY + 3 * HOUR);
@@ -809,15 +1011,38 @@ fn rules(backend: &FakeBackend, now: TimeMs, today: TimeMs, video_today: i64, so
         .to_body(at.plus(6 * MINUTE)),
         Some(at.plus(6 * MINUTE + 1_000)),
     );
+    let weekend_allow = rule_id("weekendhnallow");
     backend.store_event(
         AGENT,
         StreamClass::Ext,
         Body {
             kind: "core/proposal".into(),
             time: now.minus(26 * HOUR),
-            data: json!({ "retire": video, "reason": "You have stayed under the video budget for a week." }),
+            data: json!({
+                "retire": video,
+                "reason": "You have stayed under the video budget for a week."
+            }),
         },
         Some(now.minus(26 * HOUR).plus(1_000)),
+    );
+    backend.store_event(
+        AGENT,
+        StreamClass::Ext,
+        Body {
+            kind: "core/proposal".into(),
+            time: now.minus(5 * HOUR),
+            data: json!({
+                "add": rule(json!({
+                    "id": weekend_allow,
+                    "kind": "allow",
+                    "name": "Weekend morning reading",
+                    "target": { "any": [{ "domain": "news.ycombinator.com" }] },
+                    "when": { "schedule": { "days": [6, 7], "start": 8 * 60, "end": 11 * 60 } }
+                })),
+                "reason": "You only browse Hacker News briefly on weekend mornings; this lets it through without changing your weekday blocks."
+            }),
+        },
+        Some(now.minus(5 * HOUR).plus(1_000)),
     );
 }
 

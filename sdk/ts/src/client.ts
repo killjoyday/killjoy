@@ -1237,24 +1237,31 @@ export class MastClient {
 
   /**
    * Adds an app, domain or service to a category or service, or takes it out.
-   * Devices count a mapping only from a client that may add allows and blocks
-   * with no cap, since taking something out of a category loosens every block
-   * on it; anything less is refused here.
+   * Devices show an addition from a client that may add blocks, and a
+   * removal from one that may add allows, as for rules: taking something out
+   * of a category loosens every block on it. Anything less is refused here.
+   * A capped client's addition is shown, but rules count it only within the
+   * cap.
    */
   async changeMapping(mapping: Mapping, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<Published> {
-    const joined = await this.#fresh();
-    const has = this.#has(joined);
-    const rules = joined.grant.rules;
-    if (joined.grant.kind !== "device" && !(rules?.add_allow && rules.add_block && rules.add_block.max_retire_ms === null)) {
-      throw new NotAllowedError("the rule capabilities add_allow and add_block with no cap, to change a mapping", has);
-    }
-    const stream = this.#rulesStream(joined, has);
     let parsed: Mapping;
     try {
       parsed = Mapping.parse(mapping, "mapping");
     } catch (error) {
       throw new MastError("invalid_argument", `invalid mapping: ${message(error)}`, { cause: error });
     }
+    const joined = await this.#fresh();
+    const has = this.#has(joined);
+    const rules = joined.grant.rules;
+    if (joined.grant.kind !== "device") {
+      if (parsed.op === "add" && !rules?.add_block) {
+        throw new NotAllowedError("the rule capability add_block, to add to a category or service", has);
+      }
+      if (parsed.op === "remove" && !rules?.add_allow) {
+        throw new NotAllowedError("the rule capability add_allow, to take something out of a category or service", has);
+      }
+    }
+    const stream = this.#rulesStream(joined, has);
     return this.#append(joined, stream, "core/mapping", parsed, options);
   }
 

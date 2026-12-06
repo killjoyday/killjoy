@@ -18,8 +18,8 @@ use mast_api::{
 use mast_crypto::{new_rule_id, AccountSecret};
 use mast_engine::{Activity, Engine, Facts, Now};
 use mast_model::{
-    AccountId, Body, ClientId, ClientKind, CoreEvent, Decoded, EventId, PersonId, StreamClass,
-    StreamId, TimeMs, RULES_LOG_TYPES,
+    AccountId, Body, ClientId, ClientKind, CoreEvent, Decoded, EventId, PersonId, RuleId,
+    StreamClass, StreamId, TimeMs, RULES_LOG_TYPES,
 };
 use mast_view::ingest::{self, RefusedRule};
 use mast_view::{Labeler, MemoryHistory, Reader, Roster, ViewError};
@@ -256,8 +256,26 @@ impl Core {
             labeler: &self.labeler,
             zone: &self.zone,
             name: &self.name,
+            open: Vec::new(),
         };
         json(&reader.rules(&mut self.engine, &now).map_err(bad)?)
+    }
+
+    /// `GET /rules/{id}/explain`, for the moment in `at`. The browser
+    /// records no usage, so a rule's own count here is zero and what it
+    /// counts comes from devices' contributions.
+    pub fn explain_rule(&self, rule: &str, at: &str) -> Result<String, Fail> {
+        let rule: RuleId = serde_json::from_value(serde_json::Value::String(rule.to_owned()))
+            .map_err(|e| Fail(format!("bad_request: {e}")))?;
+        let now = self.now(at)?;
+        match self
+            .reader()
+            .explain_rule(&self.engine, &now, rule.clone())
+            .map_err(bad)?
+        {
+            Some(explanation) => json(&explanation),
+            None => Err(Fail(format!("not_found: no rule {rule}"))),
+        }
     }
 
     /// `GET /usage/summary`.
@@ -283,6 +301,12 @@ impl Core {
         json(&self.reader().events(query).map_err(bad)?)
     }
 
+    /// `GET /proposals`: those no device has answered. Only a device
+    /// answers them.
+    pub fn proposals(&self, now: f64) -> Result<String, Fail> {
+        json(&self.reader().proposals(TimeMs(now as i64)).map_err(bad)?)
+    }
+
     /// `GET /devices`.
     pub fn devices(&self, now: f64) -> Result<String, Fail> {
         json(&self.reader().devices(TimeMs(now as i64)).map_err(bad)?)
@@ -296,9 +320,11 @@ impl Core {
             .check()
             .map_err(|e| Fail(format!("bad_request: {}", e.message)))?;
         let now = self.now(at)?;
+        // The catalogue's labels only, as on every activity the engine
+        // decides about; it applies the account's mappings itself.
         let labels = self
             .labeler
-            .labels(query.app.as_deref(), query.domain.as_deref());
+            .own(query.app.as_deref(), query.domain.as_deref());
         let activity = Activity {
             app: query.app,
             domain: query.domain,
@@ -352,6 +378,7 @@ impl Core {
             labeler: &self.labeler,
             zone: &self.zone,
             name: &self.name,
+            open: Vec::new(),
         }
     }
 
@@ -400,7 +427,7 @@ impl Core {
     fn accept(&mut self, event: Verified, logged: &mut BTreeSet<ClientId>) -> Result<bool, String> {
         // The web app shows its own writes at once and then hears them again
         // from the relay; the engine must see each event only once.
-        if self.history.get(&event.id).is_some() {
+        if self.history.event(&event.id).is_some() {
             return Ok(false);
         }
         let Some(class) = self.facts.streams.get(&event.stream).map(|s| s.class) else {
@@ -449,7 +476,7 @@ impl Core {
         match CoreEvent::from_body(&decoded.body) {
             Ok(Some(CoreEvent::Mapping(mapping)))
                 if class == StreamClass::Rules
-                    && ingest::sender_can_map(&self.facts, &decoded.sender) =>
+                    && ingest::shows_mapping(&self.facts, &decoded.sender, mapping.op) =>
             {
                 self.labeler.add(
                     decoded.received.unwrap_or(decoded.body.time),

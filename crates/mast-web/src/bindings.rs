@@ -48,6 +48,10 @@ impl Account {
         self.0.rules(at).map_err(thrown)
     }
 
+    pub fn explain_rule(&self, rule: &str, at: &str) -> Result<String, JsError> {
+        self.0.explain_rule(rule, at).map_err(thrown)
+    }
+
     pub fn usage_summary(&self, query: &str, now: f64) -> Result<String, JsError> {
         self.0.usage_summary(query, now).map_err(thrown)
     }
@@ -58,6 +62,10 @@ impl Account {
 
     pub fn events(&self, query: &str) -> Result<String, JsError> {
         self.0.events(query).map_err(thrown)
+    }
+
+    pub fn proposals(&self, now: f64) -> Result<String, JsError> {
+        self.0.proposals(now).map_err(thrown)
     }
 
     pub fn devices(&self, now: f64) -> Result<String, JsError> {

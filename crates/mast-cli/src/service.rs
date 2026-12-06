@@ -392,7 +392,7 @@ mod tests {
             "{unit}"
         );
         assert_eq!(unit.matches("ExecStart=").count(), 1);
-        assert!(unit.contains("Restart=on-failure"));
+        assert!(unit.contains("Restart=always"));
         assert!(unit.contains("PartOf=graphical-session.target"));
         assert!(unit.contains("After=graphical-session.target"));
         assert!(unit.contains("WantedBy=graphical-session.target"));

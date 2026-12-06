@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mast_model::{Action, Capabilities};
+use mast_model::{Action, Capabilities, TimeMs};
 use mast_platform::{
-    BoxFuture, Directive, Enforcer, Observation, ObservationKind, ObservationStream, Observer,
-    Outcome, Platform, PlatformError,
+    BoxFuture, Directive, Enforcer, HoldReport, Observation, ObservationKind, ObservationStream,
+    Observer, Outcome, Platform, PlatformError, Standing,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -112,6 +112,25 @@ impl Enforcer for Supervised {
             }
             outcome
         })
+    }
+
+    fn hold<'a>(&'a self, now: TimeMs, standing: &'a [Standing]) -> BoxFuture<'a, HoldReport> {
+        Box::pin(async move {
+            let report = self.inner.hold(now, standing).await;
+            for (rule, outcome) in &report.outcomes {
+                if let Outcome::Failed { reason } = outcome {
+                    tracing::warn!(%rule, reason, "guard hold failed");
+                }
+            }
+            for (_, _, detail) in &report.tamper {
+                tracing::warn!(detail, "guard tamper record");
+            }
+            report
+        })
+    }
+
+    fn tamper_recorded(&self, through: u64) -> BoxFuture<'_, ()> {
+        self.inner.tamper_recorded(through)
     }
 }
 

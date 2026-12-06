@@ -1589,6 +1589,8 @@ dependencies = [
  "anyhow",
  "chrono",
  "futures-util",
+ "mast-catalog",
+ "mast-guard",
  "mast-model",
  "mast-platform",
  "rustix",
@@ -1608,6 +1610,7 @@ dependencies = [
 name = "mast-model"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "thiserror",

@@ -20,6 +20,7 @@
 use std::future::Future;
 use std::io::{self, Write as _};
 use std::net::{Ipv4Addr, SocketAddr};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -89,10 +90,13 @@ impl Token {
     /// Reads the token at `path`, or creates a new one there (mode 600, in a
     /// directory created with mode 700). A file that is malformed or that
     /// other users could read is replaced, since its token may have leaked.
+    ///
+    /// On Windows there are no modes to set or check: the file takes the
+    /// access list of its directory, which under the user's profile lets in
+    /// that user, the system and administrators only.
     pub fn load_or_create(path: &Path) -> io::Result<Self> {
         if let Ok(meta) = std::fs::metadata(path) {
-            let private = meta.is_file() && meta.permissions().mode() & 0o077 == 0;
-            if private {
+            if meta.is_file() && is_private(&meta) {
                 if let Some(token) = Self::new(std::fs::read_to_string(path)?.trim()) {
                     return Ok(token);
                 }
@@ -121,24 +125,36 @@ impl Token {
     }
 }
 
+/// Whether nobody but the file's owner can read it.
+#[cfg(unix)]
+fn is_private(meta: &std::fs::Metadata) -> bool {
+    meta.permissions().mode() & 0o077 == 0
+}
+
+#[cfg(not(unix))]
+fn is_private(_meta: &std::fs::Metadata) -> bool {
+    true
+}
+
 /// Writes `contents` to `path` with mode 600, replacing it atomically. The
 /// directory is created with mode 700 if it is missing.
 fn write_private(path: &Path, contents: &str) -> io::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder.create(dir)?;
     }
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".new");
     let temporary = PathBuf::from(temporary);
     let _ = std::fs::remove_file(&temporary);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temporary)?;
     file.write_all(contents.as_bytes())?;
     file.sync_all()?;
     std::fs::rename(&temporary, path)

@@ -2,7 +2,7 @@
 
 The web app is the dashboard as a web page that isn't served by a device. It is a set of static files that can be hosted anywhere. It joins the account as an `app` client: it shows a pairing code, a device admits it with `mast pair accept <code> --kind app …`, and from then on it reads the account through the relay, decrypting what its grant allows in the browser. It writes only what the grant allows.
 
-It has the same screens as the dashboard a device serves (Today, History, Rules and the builder, Activity, Categories, Devices), plus "This browser", which shows what its grant allows and lets the person forget the browser.
+It has the same screens as the dashboard a device serves (Today, History, Rules and the builder, Proposals, Activity, Categories, Devices), plus "This browser", which shows what its grant allows and lets the person forget the browser.
 
 Code: `web/` builds both pages (`pnpm build` for a device's dashboard, `pnpm build:app` for this one). The web app's own parts are `web/src/account/`, `web/src/web-app/` and `web/app/`. Its core is `crates/mast-web`, and it uses `crates/mast-view` and the TypeScript SDK (`sdk/ts`).
 
@@ -17,7 +17,7 @@ The rule is that there is one implementation of the model. Rule evaluation, rule
 
 The dashboard's read side was already separate in spirit, so it moved, without being rewritten, into a crate both sides use:
 
-- **`mast-view`** (new, pure, builds for wasm32) holds the views a device's local API answers with: the roster of grants and revocations (`Roster`), event history behind a `History` trait (the device's SQLite store, or memory in the browser), the rule, usage, event and device views (`Reader`), the ingest checks a device applies to a `rules` event, and the labeler that resolves apps and domains to services and categories. These were moved from `mast-node` (`account.rs`, `node.rs`, `state.rs`, `labels.rs`) as they were. `mast-node` now calls them through `StoreHistory`, and its tests pass unchanged.
+- **`mast-view`** (new, pure, builds for wasm32) holds the views a device's local API answers with: the roster of grants and revocations (`Roster`), event history behind a `History` trait (the device's SQLite store, or memory in the browser), the rule, usage, event, device and proposal views and rule explanations (`Reader`), usage derived from devices' `core/foreground` and `core/presence` intervals with old `core/usage` events read as they are (`usage.rs`), the ingest checks a device applies to a `rules` event, and the labeler that resolves apps and domains to services and categories. These were moved from `mast-node` (`account.rs`, `node.rs`, `state.rs`, `labels.rs`, `usage.rs`) as they were. `mast-node` now calls them through `StoreHistory`, and its tests pass unchanged.
 - **`mast-web`** (new) is the web app's core: a thin layer over `mast-view` and `mast-engine`, compiled to WebAssembly with wasm-bindgen. It takes events the SDK has already verified and decrypted, does with each what a device does after decrypting it (checks a `rules` event against its sender's grant at `received`, keeps the newest event in a slot, applies it to the engine, notes mappings and stream directories, and tracks the rules log of decision D), and answers the local API's questions in the local API's JSON shapes. It also builds new rules and template rules as a device does, so the browser never builds a rule itself.
 
 The SDK does what it does for every client: it pairs, keeps the identity, fetches and follows events, checks each event's signature against its sender's grant chain back to the account's roots, decrypts, and sends writes after checking them against the grant. The decrypted events go straight into the core and nowhere else.
@@ -26,7 +26,7 @@ In the page, `AccountApi` (`web/src/account/account-api.ts`) answers the same ca
 
 ### What the web app sees, and what it can't
 
-- **Only what devices have synced.** A device sends usage when an interval ends and syncs it when it can reach the relay. Time spent on a device that is offline shows up once it has synced.
+- **Only what devices have synced.** A device records what was in front as intervals and sends one when it ends: when what is in front changes, or after an hour at most. A device counts the interval it is still growing up to now; the browser can't see it until it is sent. Time spent on a device that is offline shows up once it has synced. The usage screens say this in a note.
 - **Only what the grant lets it read.** Usage comes from each device's `detail` stream, and a grant names those streams device by device. `--read detail` grants the detail streams of the devices on the account *when the browser is admitted*. A device added later isn't readable until a device admits the browser again. The Today, History and Activity screens say which devices' usage is missing, and when no detail is readable they say so instead of showing empty charts. Without `rules`, the Rules screen says that it can't read rules.
 - **Its own view of shared rules.** Shared rules, such as a daily limit across devices, are evaluated from devices' contributions in the `state` stream, exactly as one device sees another's. The browser contributes no usage of its own. So a rule's state in the browser matches what a device shows once both have synced. "Right now" and the decision for an app are judged as on a device of the person that has no usage of its own.
 - **Nothing a device knows only locally.** The browser can't show what is in front of the person, a device's outbox, or a device's dropped events.
@@ -41,9 +41,11 @@ What the browser may write is decided by its grant, which the SDK checks before 
 | Add a block | `rules.add_block`, within its cap, and append on `rules` | Builder, templates |
 | Add an allow | `rules.add_allow` | Builder, templates |
 | Start or cancel a retirement | `rules.retire` | Rules |
-| Change a category | `rules.add_allow` and `rules.add_block` with no cap (a mapping can loosen any block) | Categories |
+| Add to a category or service | `rules.add_block` (a capped client's addition is shown, and counts only for rules within its cap) | Categories |
+| Take something out of one | `rules.add_allow` (taking out can loosen any block on the category) | Categories |
 | Ask for any of these | a stream of its own (every app has one) | Builder and templates ("Ask a device to add it"), Rules ("Ask a device") |
-| Add or remove devices | a device | Not in the web app |
+| Accept or decline a proposal | a device: only a device's answer counts | Proposals lists them, read-only |
+| Admit or remove devices, apps or agents | a device: only a device grant may issue grants, and the browser's is an app's | Devices lists every client with what it may do, without the controls |
 
 Each screen shows the limit before the person tries. The builder disables "Review and add" and says why, for example "This browser may only add blocks that can be retired within 1 day; this one takes 2 days." Where the grant falls short, it offers to send a `core/proposal` instead. A device lists it under `mast proposals`, and the person accepts or declines it there.
 
@@ -94,8 +96,9 @@ This section is also in [security.md](security.md#the-web-app).
 
 - it can read everything the grant allows, from the oldest event the relay keeps to the moment it is revoked. After revocation, devices rotate the keys of every stream it could read, so it can read nothing written afterwards;
 - under the recommended grant it can add blocks retirable within a day, and start retirements. Each retirement waits out its rule's full delay and shows as "retiring" on every device, where the person can cancel it. Starting it again restarts the full wait;
+- it can add apps and sites to categories. That changes the labels the screens show, and rules count such an addition only if they are within its cap (`docs/security.md`, decision F), so it can make things stricter for a day at most;
 - it can file proposals, which change nothing unless the person accepts them on a device;
-- it can't add allows, change categories, admit or remove devices, or exceed its grant in any way: devices drop what exceeds it.
+- it can't add allows, take anything out of a category, answer proposals, admit or remove devices, or exceed its grant in any way: devices drop what exceeds it.
 
 Revoke it from a device: `mast device revoke <client id>`, or Remove on a device's Devices screen. The browser's client id is on its "This browser" screen. "Forget this browser" removes the key from the browser but doesn't revoke it, and the screen says so.
 
@@ -139,6 +142,6 @@ To try it locally: `pnpm preview:app` in `web/` serves `build-app/` on port 5175
 
 ## Tests
 
-- `crates/mast-web/src/tests.rs`: the core against hand-made events, including a retirement from the web waiting out its delay, a block beyond the web app's cap dropped, slots, revocation and duplicates.
+- `crates/mast-web/src/tests.rs`: the core against hand-made events, including usage derived from foreground and presence intervals next to an old `core/usage` event, a retirement from the web waiting out its delay, a block beyond the web app's cap dropped, slots, revocation and duplicates.
 - `sdk/ts/test/browser/storage-sealed.test.ts`: the sealed storage in Chromium.
-- `web/e2e-app/app.spec.ts`: the built page in Chromium against a local relay and a real `mastd` on its scripted test platform. It covers joining, every screen agreeing with the device, a rule made on the device appearing live, the grant's cap shown before trying, a rule made in the browser enforced by the device, a retirement from the browser honouring its delay, a narrow grant degrading and offering a proposal, and revocation ending access. It also fails on console errors and on any request to another origin. See `web/README.md` to run it.
+- `web/e2e-app/app.spec.ts`: the built page in Chromium against a local relay and a real `mastd` on its scripted test platform. It covers joining, every screen agreeing with the device (Devices with each client's access and no controls, Proposals read-only), a rule made on the device appearing live, the grant's cap shown before trying, a rule made in the browser enforced by the device, a retirement from the browser honouring its delay, usage in the browser matching `mast usage` app by app for time the device recorded as `core/foreground` intervals, a narrow grant degrading and offering a proposal that neither browser can answer, and revocation ending access. It also fails on console errors and on any request to another origin. See `web/README.md` to run it.

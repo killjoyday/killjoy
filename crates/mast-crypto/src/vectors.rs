@@ -11,12 +11,12 @@ use hpke::rand_core::{TryCryptoRng, TryRng};
 use mast_model::{
     signed_input, stream_id_input, AccountId, Action, AddBlockCap, Aggregate, Attestation, Body,
     Cancel, Capabilities, ClientKind, Cmp, Condition, Context, ContextIs, Contribution, CoreEvent,
-    Directory, DirectoryEntry, Envelope, EventId, Exit, GrantPayload, Heartbeat, Label, Mapping,
-    MappingOp, Matcher, Notification, PairingRequest, PairingResponse, PersonId, Proposal, Receipt,
-    ReceiptKind, Report, Retire, RetireTerms, RevocationPayload, Rule, RuleCaps, RuleId, RuleKind,
-    RuleTime, Schedule, Scope, Session, SessionCause, SessionKind, Silence, SilencePolicy,
-    Snapshot, Source, StreamClass, StreamId, StreamKeyPayload, StreamOp, Target, TimeMs, Total,
-    Usage, Window, Zone, ALL_STREAMS, SLOT_CONTEXT,
+    Directory, DirectoryEntry, Envelope, EventId, Exit, Foreground, GrantPayload, Heartbeat, Label,
+    Mapping, MappingOp, Matcher, Notification, PairingRequest, PairingResponse, PersonId, Presence,
+    PresenceState, Proposal, Receipt, ReceiptKind, Report, Retire, RetireTerms, RevocationPayload,
+    Rule, RuleCaps, RuleId, RuleKind, RuleTime, Schedule, Scope, Session, SessionCause,
+    SessionKind, Silence, SilencePolicy, Snapshot, Source, StreamClass, StreamId, StreamKeyPayload,
+    StreamOp, Target, TimeMs, Total, Usage, Window, Zone, ALL_STREAMS, SLOT_CONTEXT,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -228,6 +228,8 @@ fn slot_types() -> Value {
         "core/snapshot",
         "core/directory",
         "core/usage",
+        "core/foreground",
+        "core/presence",
         "core/session",
         "core/notification",
         "core/context",
@@ -898,6 +900,8 @@ fn every_variant_has_a_sample(
 ) {
     match event {
         CoreEvent::Usage(_)
+        | CoreEvent::Foreground(_)
+        | CoreEvent::Presence(_)
         | CoreEvent::Session(_)
         | CoreEvent::Notification(_)
         | CoreEvent::Context(_)
@@ -1242,6 +1246,34 @@ fn model() -> Value {
             items: Some(12),
             typing: Some(false),
             media: Some(true),
+        }),
+        CoreEvent::Foreground(Foreground {
+            duration_ms: 754_250,
+            app: Some("org.mozilla.firefox".into()),
+            domain: Some("youtube.com".into()),
+            service: Some("youtube".into()),
+            category: Some("video".into()),
+            section: Some("shorts".into()),
+            title: Some("A video".into()),
+            audible: true,
+            items: Some(12),
+        }),
+        CoreEvent::Foreground(Foreground {
+            duration_ms: 60_000,
+            app: Some("org.example.notes".into()),
+            ..Foreground::default()
+        }),
+        CoreEvent::Presence(Presence {
+            duration_ms: 120_000,
+            state: PresenceState::Active,
+        }),
+        CoreEvent::Presence(Presence {
+            duration_ms: 300_000,
+            state: PresenceState::Idle,
+        }),
+        CoreEvent::Presence(Presence {
+            duration_ms: 1_500,
+            state: PresenceState::Locked,
         }),
         session(SessionKind::Unlock, SessionCause::Notification),
         session(SessionKind::Open, SessionCause::Link),

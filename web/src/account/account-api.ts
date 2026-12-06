@@ -9,17 +9,19 @@
 // device, are refused.
 
 import { type MastEvent, MastError, NotAllowedError, type Published } from '@mast/client';
-import { Api, ApiError } from '../api/client';
+import { Api, ApiError, type DetailQuery } from '../api/client';
 import type {
   Decision,
   Devices,
   Events,
   Mapping,
   NewRule,
+  Proposals,
   Recorded,
   RetireStarted,
   Rule,
   RuleAdded,
+  RuleExplanation,
   Rules,
   Status,
   StreamClass,
@@ -39,6 +41,7 @@ function core<T>(call: () => string): T {
   } catch (error) {
     const text = error instanceof Error ? error.message : String(error);
     if (text.startsWith('bad_request: ')) throw new ApiError('bad_request', text.slice('bad_request: '.length), 400);
+    if (text.startsWith('not_found: ')) throw new ApiError('not_found', text.slice('not_found: '.length), 404);
     throw new ApiError('internal', text, 500);
   }
 }
@@ -58,6 +61,9 @@ function refused(error: unknown): ApiError {
 function onlyDevices(): never {
   throw new ApiError('forbidden', 'Only a device can do this.', 403);
 }
+
+/** A boolean query parameter, as the local API reads it. */
+const flag = (on: boolean | undefined) => (on ? true : undefined);
 
 /** Leaves out what the local API would leave out of a query string. */
 function query(q: object): string {
@@ -139,17 +145,14 @@ export class AccountApi extends Api {
       this.#wake = setTimeout(() => this.session.tick(), next - now + 250);
     }
   }
-  override usageSummary = async (from: TimeMs, to: TimeMs, group_by: GroupBy = 'category'): Promise<UsageSummary> =>
-    core(() => this.session.core.usage_summary(query({ from, to, group_by }), this.#now()));
-  override usageDetail = async (q: {
-    from: TimeMs;
-    to: TimeMs;
-    device?: string;
-    app?: string;
-    service?: string;
-    category?: string;
-    limit?: number;
-  }): Promise<UsageDetail> => core(() => this.session.core.usage_detail(query(q)));
+  override explainRule = async (id: string): Promise<RuleExplanation> =>
+    core(() => this.session.core.explain_rule(id, this.#at()));
+  override usageSummary = async (from: TimeMs, to: TimeMs, group_by: GroupBy = 'category', active = false): Promise<UsageSummary> =>
+    core(() => this.session.core.usage_summary(query({ from, to, group_by, active: flag(active) }), this.#now()));
+  override usageDetail = async (q: DetailQuery & { limit?: number }): Promise<UsageDetail> =>
+    core(() => this.session.core.usage_detail(query({ ...q, active: flag(q.active), flood: flag(q.flood) })));
+  /** Those no device has answered, as far as this browser can read. */
+  override proposals = async (): Promise<Proposals> => core(() => this.session.core.proposals(this.#now()));
   override events = async (q: {
     type?: string;
     stream_class?: StreamClass;
@@ -265,6 +268,10 @@ export class AccountApi extends Api {
   override createAccount = onlyDevices;
   override startPairing = onlyDevices;
   override pairing = onlyDevices;
+  override inspectPairing = onlyDevices;
   override acceptPairing = onlyDevices;
+  // Only a device's answer to a proposal counts.
+  override acceptProposal = onlyDevices;
+  override declineProposal = onlyDevices;
   override revokeDevice = onlyDevices;
 }

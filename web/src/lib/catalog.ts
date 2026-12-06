@@ -66,8 +66,20 @@ export function serviceName(id: string): string {
   return SERVICE_NAMES[id] ?? humanize(id);
 }
 
+/**
+ * Categories are paths: `social/messaging` is under `social`, and a rule on
+ * `social` covers it. Named by their last part, with the parent after it:
+ * `Messaging (social)`.
+ */
 export function categoryName(id: string): string {
-  return humanize(id);
+  const parts = id.split('/');
+  const last = humanize(parts[parts.length - 1] ?? id);
+  return parts.length > 1 ? `${last} (${parts.slice(0, -1).join(' / ').toLowerCase()})` : last;
+}
+
+/** Whether category `label` is `parent` or under it. */
+export function categoryCovers(parent: string, label: string): boolean {
+  return label === parent || label.startsWith(`${parent}/`);
 }
 
 export function sectionName(service: string, section: string): string {
@@ -78,7 +90,12 @@ export const services: string[] = Object.keys(catalog.services).sort((a, b) =>
   serviceName(a).localeCompare(serviceName(b)),
 );
 
-export const categories: string[] = [...new Set(Object.values(catalog.services).map((s) => s.category))].sort();
+/** Every category the catalogue names, with each parent of a nested one. */
+export const categories: string[] = [
+  ...new Set(
+    Object.values(catalog.services).flatMap((s) => s.category.split('/').map((_, i, parts) => parts.slice(0, i + 1).join('/'))),
+  ),
+].sort();
 
 export function sectionsOf(service: string): string[] {
   return catalog.sections[service] ?? [];
@@ -162,7 +179,7 @@ export function effectiveMembers(label: Label, changes: MappingChange[]): Member
   const members = new Map<string, Member>();
   if ('category' in label) {
     for (const [id, s] of Object.entries(catalog.services)) {
-      if (s.category === label.category) members.set(`service:${id}`, { kind: 'service', value: id });
+      if (categoryCovers(label.category, s.category)) members.set(`service:${id}`, { kind: 'service', value: id });
     }
   } else {
     const s = catalog.services[label.service];
@@ -181,7 +198,8 @@ export function effectiveMembers(label: Label, changes: MappingChange[]): Member
 }
 
 function matcherNames(m: Matcher, label: Label): boolean {
-  return 'category' in label ? 'category' in m && m.category === label.category : 'service' in m && m.service === label.service;
+  // A rule on `social` takes in `social/messaging` too.
+  return 'category' in label ? 'category' in m && categoryCovers(m.category, label.category) : 'service' in m && m.service === label.service;
 }
 
 /**

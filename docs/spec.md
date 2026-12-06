@@ -45,9 +45,9 @@ The decrypted body:
 
 ```json
 {
-  "type": "core/usage",
+  "type": "core/foreground",
   "time": "2026-12-06T21:10:00Z",
-  "data": { "seconds": 300, "app": "com.google.android.youtube", "service": "youtube", "category": "video", "section": "shorts" }
+  "data": { "duration_ms": 300000, "app": "com.google.android.youtube", "service": "youtube", "category": "video", "section": "shorts", "audible": true }
 }
 ```
 
@@ -61,7 +61,9 @@ The decrypted body:
 
 | Type | Meaning | Behaviour |
 |---|---|---|
-| `core/usage` | A foreground interval: device, app or domain, service, category, and the section inside the app where it can be seen. Also counts and flags for items scrolled, typing versus watching, and background media. | Appended |
+| `core/foreground` | What was in front for an interval: app or domain, service, category, the section inside the app where it can be seen, whether it was playing sound, and items scrolled past | Appended |
+| `core/presence` | Whether the person was active or idle for an interval | Appended |
+| `core/usage` | A stretch of use, as devices recorded it before they recorded the two above. Still read as history | Appended |
 | `core/session` | An unlock or app open and what caused it: a notification, a link or nothing | Appended |
 | `core/notification` | A notification received, by app | Appended |
 | `core/context` | A change of context: location label, network, calendar state, focus mode | Appended |
@@ -69,7 +71,9 @@ The decrypted body:
 | `core/report` | Something you said: a stated intent, a "worth it?" rating | Appended |
 | `core/total` | One device's daily total per category and service, for reviews and dashboards | Replaced |
 
-Every usage record resolves to four levels (device, app or domain, service, category), so a rule can target any of them. On devices with no Mast service, DNS lookups stand in at service level.
+Devices record what they observe; usage is derived from it. Time something was in front counts as use unless presence says the person was idle and nothing was playing, or the device was locked; when in doubt it counts (`docs/engine.md`, "Usage from observation"). One function in the core does this for rules, summaries and dashboards alike, so every count can be explained from the intervals and worked out again.
+
+Every usage record resolves to four levels (device, app or domain, service, category), so a rule can target any of them. Categories are paths: `social/messaging` is under `social`, and a rule on `social` covers it. On devices with no Mast service, DNS lookups stand in at service level.
 
 Mast never logs content: no keystrokes, screenshots, message text or contacts. URLs reduce to domain plus section by default.
 
@@ -80,7 +84,7 @@ Mast never logs content: no keystrokes, screenshots, message text or contacts. U
 | `core/rule` | A block or an allow (section 3) | Appended, immutable |
 | `core/retire` | A request to retire a rule | Appended |
 | `core/cancel` | Cancels a pending retirement | Appended |
-| `core/mapping` | Adds an app or domain to a category or section, or removes it | Appended |
+| `core/mapping` | Adds an app, domain, service or section of a service to a category or service, or removes it | Appended |
 | `core/contribution` | One device's contribution to one shared rule's aggregate for the current window | Replaced |
 | `core/heartbeat` | "This device's service is running", with client version, clock reading and a count and hash of its `rules` events | Replaced |
 | `core/capabilities` | What this device can observe and enforce | Replaced |
@@ -159,7 +163,7 @@ A rule has a target, a condition, an exit condition, an action and retirement te
 - **An allow that is older than a block wins at once.** A standing "phone and maps are always allowed" survives any new block, which also guards against locking yourself out.
 - **An allow takes effect against each block separately.** It can beat a block with a 1-hour delay while still waiting on one with 7 days.
 - **Cancelling a pending retirement is instant.**
-- **Category and section mappings follow the same rule.** Adding a member is instant. A removal counts against each block after that block's delay, like an allow.
+- **Category and section mappings follow the same rule.** Adding a member is instant. A removal counts against each block after that block's delay, like an allow. For rules, an activity is under every label a counting mapping adds it to; for what people see, the most specific mapping wins (a section beats a domain, a domain an app, an app a service).
 
 ### What end users see
 

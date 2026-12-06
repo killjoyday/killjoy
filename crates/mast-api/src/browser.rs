@@ -29,6 +29,11 @@ pub struct BrowserObservation {
     /// Whether the active tab is in a private/incognito window.
     #[serde(default)]
     pub incognito: bool,
+    /// Whether the active tab is playing sound. Time spent idle in front of
+    /// an audible tab counts as usage (passive video); idle and silent
+    /// doesn't.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audible: bool,
 }
 
 impl BrowserObservation {

@@ -12,8 +12,10 @@ export interface Rights {
   addBlock: { maxRetireMs: number | null } | null;
   addAllow: boolean;
   retire: boolean;
-  /** Changing what is in a category needs blocks with no cap and allows. */
-  map: boolean;
+  /** Adding to a category or service: needs the right to add blocks. */
+  mapAdd: boolean;
+  /** Taking something out of one: needs the right to add allows. */
+  mapRemove: boolean;
   /** Whether it has a stream of its own, where proposals go. */
   propose: boolean;
   /** Whether it may append to the rules stream, which every rule change needs. */
@@ -22,6 +24,8 @@ export interface Rights {
   detail: ClientId[];
   /** Whether it may read the rules stream. */
   readRules: boolean;
+  /** Whether it may read other apps' and agents' streams, where their proposals are. */
+  readOthers: boolean;
   /** Whether it may read devices' heartbeats and contributions. */
   readState: boolean;
   /** When the grant ends. */
@@ -58,12 +62,21 @@ export function retireProblem(): string | null {
   return null;
 }
 
-/** Why this page may not change a category, or null if it may. */
-export function mapProblem(): string | null {
+/**
+ * Why this page may not change a category, or null if it may: adding needs
+ * the right to add blocks, taking out the right to add allows. With no `op`,
+ * what it may not do of either.
+ */
+export function mapProblem(op?: 'add' | 'remove'): string | null {
   const r = rights.value;
   if (!r) return null;
-  if (!r.appendRules || !r.map) return 'This browser may not change categories: that needs the right to add blocks with no cap and allows.';
-  return null;
+  if (!r.appendRules) return 'This browser may not change categories.';
+  const add = 'This browser may not add to categories: that needs the right to add blocks.';
+  const remove = 'This browser may not take things out of categories: that needs the right to add allows.';
+  if (op === 'add') return r.mapAdd ? null : add;
+  if (op === 'remove') return r.mapRemove ? null : remove;
+  if (!r.mapAdd && !r.mapRemove) return 'This browser may not change categories: adding needs the right to add blocks, and taking out the right to add allows.';
+  return !r.mapAdd ? add : !r.mapRemove ? remove : null;
 }
 
 /**

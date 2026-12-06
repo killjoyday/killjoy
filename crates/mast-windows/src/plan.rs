@@ -149,6 +149,9 @@ pub fn plan(directive: &Directive, support: &Support, now: TimeMs) -> Result<Vec
             DeviceState::Grayscale(on) => grayscale(*on),
             DeviceState::HoldNotifications(_) => Err(Outcome::unsupported(NO_HOLD)),
             DeviceState::SlowNetwork { .. } => Err(Outcome::unsupported(NO_SLOW_NETWORK)),
+            DeviceState::BlockDomains { .. } => Err(Outcome::unsupported(
+                "network domain blocking is not supported on Windows",
+            )),
         },
     }
 }

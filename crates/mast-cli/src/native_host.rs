@@ -39,6 +39,8 @@ pub enum HostRequest {
         at: TimeMs,
         #[serde(default)]
         incognito: bool,
+        #[serde(default)]
+        audible: bool,
     },
     Heartbeat {
         #[serde(default)]
@@ -381,6 +383,7 @@ async fn handle_request(
             title,
             at,
             incognito,
+            audible,
         } => {
             let browser = browser
                 .filter(|s| !s.trim().is_empty())
@@ -392,6 +395,7 @@ async fn handle_request(
                 title,
                 at,
                 incognito,
+                audible,
             };
             match client.browser_observation(&obs).await {
                 Ok(decision) => HostResponse::Decision {
@@ -587,7 +591,7 @@ fn rule_applies_to_site(
         Matcher::App(app) => app.eq_ignore_ascii_case(browser),
         Matcher::Domain(d) => domain.is_some_and(|dom| dom == d || dom.ends_with(&format!(".{d}"))),
         Matcher::Service(s) => service == Some(s.as_str()),
-        Matcher::Category(c) => category == Some(c.as_str()),
+        Matcher::Category(c) => category.is_some_and(|have| mast_model::category_covers(c, have)),
         Matcher::Section {
             service: s,
             section: sec,

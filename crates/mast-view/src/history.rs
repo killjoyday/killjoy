@@ -85,6 +85,9 @@ impl Query {
 pub trait History {
     /// The events matching `query`, ordered by `time` and then id.
     fn query(&self, query: &Query) -> Result<Vec<Decoded>, ViewError>;
+
+    /// The event with this id, if held.
+    fn get(&self, id: &EventId) -> Result<Option<Decoded>, ViewError>;
 }
 
 /// Events held in memory, for a client with no database. A newer event with
@@ -111,7 +114,7 @@ impl MemoryHistory {
         self.events.is_empty()
     }
 
-    pub fn get(&self, id: &EventId) -> Option<&Decoded> {
+    pub fn event(&self, id: &EventId) -> Option<&Decoded> {
         let time = self.times.get(id)?;
         self.events.get(&(*time, id.clone()))
     }
@@ -156,6 +159,10 @@ impl History for MemoryHistory {
         } else {
             matching.collect()
         })
+    }
+
+    fn get(&self, id: &EventId) -> Result<Option<Decoded>, ViewError> {
+        Ok(self.event(id).cloned())
     }
 }
 

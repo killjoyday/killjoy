@@ -233,13 +233,34 @@ export type PairingState =
   | { state: 'done'; account: AccountId; person: PersonId }
   | { state: 'failed'; reason: string };
 
+export interface InspectPairing {
+  code: string;
+}
+
+export interface PairingPreview {
+  client: ClientId;
+  name: string;
+  kind: ClientKind;
+}
+
+export interface GrantSpec {
+  read?: StreamClass[];
+  write?: StreamClass[];
+  rules?: RuleCaps;
+  expires_at?: TimeMs;
+}
+
 export interface AcceptPairing {
   code: string;
+  kind?: ClientKind;
+  grant?: GrantSpec;
 }
 
 export interface PairingAccepted {
   device: ClientId;
   name: string;
+  kind?: ClientKind;
+  grant?: GrantSummary;
 }
 
 export type ClientKind = 'device' | 'app' | 'agent';
@@ -281,10 +302,15 @@ export interface Devices {
   devices: DeviceInfo[];
 }
 
+export interface DeviceRevoked {
+  device: ClientId;
+  revoked_at: TimeMs;
+}
+
 // ---------------------------------------------------------------------------
 // Usage and events
 
-export type GroupBy = 'category' | 'service' | 'app' | 'device';
+export type GroupBy = 'category' | 'service' | 'app' | 'domain' | 'section' | 'device';
 
 export interface UsageGroup {
   key: string | null;
@@ -300,10 +326,21 @@ export interface UsageSummary {
   total_seconds: number;
 }
 
+/** Why a stretch of a foreground interval counted as use. */
+export type Basis = 'active' | 'audible' | 'unobserved';
+
+/**
+ * One stretch of use, clipped to the query's window: a piece of a
+ * `core/foreground` interval that counted, or a `core/usage` event from
+ * before devices recorded intervals (no `basis`). One interval cut by idle
+ * time gives several pieces with the same `event`.
+ */
 export interface Interval extends Usage {
   event: EventId;
   device: ClientId;
   start: TimeMs;
+  end: TimeMs;
+  basis?: Basis;
 }
 
 export interface UsageDetail {
@@ -376,6 +413,38 @@ export interface DeviceContribution {
   value: number;
 }
 
+/** `GET /rules/{id}/explain`. */
+export interface RuleExplanation {
+  rule: RuleId;
+  at: TimeMs;
+  aggregates: AggregateExplanation[];
+}
+
+export interface AggregateExplanation {
+  index: number;
+  source: Source;
+  limit: number;
+  window_start: TimeMs;
+  window_end?: TimeMs;
+  value: number;
+  own: number;
+  contributions?: DeviceContribution[];
+  counted: CountedPiece[];
+}
+
+export interface CountedPiece {
+  event: EventId;
+  start: TimeMs;
+  end: TimeMs;
+  items?: number;
+  basis?: Basis;
+  app?: string;
+  domain?: string;
+  service?: string;
+  category?: string;
+  section?: string;
+}
+
 export interface RuleProgress {
   value: number;
   limit: number;
@@ -413,6 +482,36 @@ export interface RetireStarted {
   event: EventId;
   at?: TimeMs;
   needs_approval: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Proposals
+
+export interface ProposalItem {
+  event: EventId;
+  sender: ClientId;
+  sender_name?: string;
+  sender_kind?: ClientKind;
+  time: TimeMs;
+  received?: TimeMs;
+  add?: Rule;
+  retire?: RuleId;
+  reason?: string;
+}
+
+export interface Proposals {
+  proposals: ProposalItem[];
+}
+
+export interface ProposalAccepted {
+  proposal: EventId;
+  event: EventId;
+  added?: RuleAdded;
+  retired?: RetireStarted;
+}
+
+export interface DeclineProposal {
+  reason?: string;
 }
 
 // ---------------------------------------------------------------------------

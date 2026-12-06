@@ -6,8 +6,8 @@
 
 use mast_crypto::{holds_rules_log, Logged};
 use mast_model::{
-    Body, ClientId, ClientKind, CoreEvent, EventId, GrantPayload, RuleKind, RulesLog, StreamClass,
-    TimeMs, MODEL_VERSION, RULES_LOG_TYPES,
+    Body, ClientId, ClientKind, CoreEvent, EventId, GrantPayload, MappingOp, RuleKind, RulesLog,
+    StreamClass, TimeMs, MODEL_VERSION, RULES_LOG_TYPES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -96,18 +96,20 @@ pub fn is_missing_rules(
     }
 }
 
-/// Whether a `core/mapping` from `sender` counts for labels: from a device,
-/// or from a client that may add allows and uncapped blocks.
-pub fn sender_can_map(facts: &mast_engine::Facts, sender: &ClientId) -> bool {
+/// Whether a mapping from `sender` changes the labels people see: an add
+/// from a client that may add blocks, a removal from one that may add
+/// allows, as for rules. Capped clients' adds are shown too; the engine
+/// still counts them only against rules within their cap
+/// (`docs/security.md`, decision F), since what is shown never reaches rule
+/// matching (`labels.rs`).
+pub fn shows_mapping(facts: &mast_engine::Facts, sender: &ClientId, op: MappingOp) -> bool {
     let Some(client) = facts.clients.get(sender) else {
         return false;
     };
     client.kind == ClientKind::Device
-        || client.rules_at(None).is_some_and(|c| {
-            c.add_allow
-                && c.add_block
-                    .as_ref()
-                    .is_some_and(|b| b.max_retire_ms.is_none())
+        || client.rules_at(None).is_some_and(|c| match op {
+            MappingOp::Add => c.add_block.is_some(),
+            MappingOp::Remove => c.add_allow,
         })
 }
 

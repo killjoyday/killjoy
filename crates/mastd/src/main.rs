@@ -85,7 +85,7 @@ async fn run(args: Args) -> Result<()> {
         .with_context(|| format!("creating {}", config.data_dir.display()))?;
     let _lock = lock_data_dir(&config.data_dir)?;
 
-    let platform = open_platform(&config.platform).await?;
+    let platform = open_platform(&config.platform, config.guard_socket.as_deref()).await?;
     let zone = match &config.zone {
         Some(zone) => zone.clone(),
         None => {
@@ -198,19 +198,32 @@ fn lock_data_dir(dir: &Path) -> Result<File> {
     }
 }
 
-async fn open_platform(choice: &PlatformChoice) -> Result<Arc<dyn Platform>> {
+async fn open_platform(
+    choice: &PlatformChoice,
+    guard_socket: Option<&Path>,
+) -> Result<Arc<dyn Platform>> {
     Ok(match choice {
         PlatformChoice::Scripted(dir) => {
             tracing::info!("using the scripted test platform in {}", dir.display());
             Arc::new(platform::Scripted::new(dir.clone())?)
         }
         PlatformChoice::Desktop | PlatformChoice::DryRun => {
-            let mut linux = detect_linux_platform().await?;
+            let mut linux = detect_linux_platform(guard_socket).await?;
             if *choice == PlatformChoice::DryRun {
                 linux = linux.into_dry_run().0;
                 tracing::info!("dry run: enforcement is logged, not carried out");
             }
             tracing::info!("desktop: {}", linux.backend_summary());
+            if let Some(socket) = guard_socket {
+                if linux.session_probe().guard_available {
+                    tracing::info!(socket = %socket.display(), "mast-guard connected");
+                } else {
+                    tracing::warn!(
+                        socket = %socket.display(),
+                        "mast-guard configured but unreachable at startup"
+                    );
+                }
+            }
             for gap in linux.capability_gaps() {
                 tracing::warn!(code = %gap.code, "{}", gap.detail);
             }
@@ -225,8 +238,8 @@ async fn open_platform(choice: &PlatformChoice) -> Result<Arc<dyn Platform>> {
     })
 }
 
-async fn detect_linux_platform() -> Result<LinuxPlatform> {
-    let linux = LinuxPlatform::detect().await;
+async fn detect_linux_platform(guard_socket: Option<&Path>) -> Result<LinuxPlatform> {
+    let linux = LinuxPlatform::detect_with_guard(guard_socket.map(Path::to_path_buf)).await;
     if *linux.backend() != BackendKind::None {
         return Ok(linux);
     }
@@ -255,7 +268,7 @@ async fn detect_linux_platform() -> Result<LinuxPlatform> {
             _ = interrupt.recv() => anyhow::bail!("stopped while waiting for a graphical session"),
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
         }
-        let linux = LinuxPlatform::detect().await;
+        let linux = LinuxPlatform::detect_with_guard(guard_socket.map(Path::to_path_buf)).await;
         if *linux.backend() != BackendKind::None {
             tracing::info!("graphical session detected: {}", linux.backend_summary());
             return Ok(linux);

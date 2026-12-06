@@ -95,18 +95,38 @@ test('every screen agrees with the device', async () => {
   const decision = await device.blocks(GAME);
   expect(decision).toBe(true);
 
-  // Today: the same time spent.
+  // Today: the same time spent. Nothing in front first, so the device has
+  // finished and sent every interval: one still growing isn't on the relay.
+  device.observe({ foreground: null });
+  await until(async () => {
+    const { events } = await device.mast<{ events: { data: { app?: string } }[] }>('events', '--type', 'core/foreground');
+    return events.some((e) => e.data.app === CHESS);
+  }, 'the device to finish the interval');
+  await until(async () => (await device.mast<{ outbox: number }>('status')).outbox === 0, 'the device to send it');
   await page.goto('/#/today');
-  const usage = await device.mast<{ total_seconds: number; groups: { key: string; seconds: number }[] }>('usage', '--by', 'app');
-  expect(usage.total_seconds).toBeGreaterThan(0);
-  await expect(page.locator('.figure', { hasText: 'Screen time across devices' })).toContainText(duration(usage.total_seconds));
+  await expect(page.getByRole('note')).toContainText('once the device sends it');
+  // Today adds up the intervals with their fractions of a second, as the
+  // device's own dashboard does; `mast usage` floors each group's total.
+  const { intervals } = await device.mast<{ intervals: { start: number; end: number }[] }>('usage', 'detail');
+  const seconds = intervals.reduce((a, i) => a + (i.end - i.start) / 1000, 0);
+  expect(seconds).toBeGreaterThan(0);
+  await expect(page.locator('.figure', { hasText: 'Screen time across devices' })).toContainText(duration(seconds));
   await expect(page.getByRole('region', { name: 'Right now' })).toContainText('No game');
 
-  // Devices: the laptop, and this browser among the apps.
+  // Devices: the laptop, and this browser among the apps, each with what it
+  // may do. Nothing to admit or remove here: only a device may.
   await page.goto('/#/devices');
-  await expect(page.getByRole('cell', { name: 'laptop', exact: true })).toBeVisible();
-  await expect(page.getByRole('cell', { name: /Web app · this browser/ })).toBeVisible();
+  await expect(page.locator('.client-row', { has: page.getByRole('heading', { name: 'laptop', exact: true }) })).toBeVisible();
+  const self = page.locator('.client-row', { hasText: 'this browser' });
+  await expect(self).toContainText('Web app');
+  await expect(self.locator('.access')).not.toBeEmpty();
+  await expect(page.getByRole('heading', { name: 'Connect a device, app or agent' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Remove/ })).toHaveCount(0);
+
+  // Proposals: listed as a device lists them, answered only on a device.
+  await page.goto('/#/proposals');
+  await expect(page.getByRole('heading', { name: 'Proposals', level: 1 })).toBeVisible();
+  await expect(page.getByRole('note')).toContainText('accepted or declined on a device');
 
   // History and Activity read the same events.
   await page.goto('/#/history');
@@ -197,6 +217,40 @@ test('a retirement started in the browser waits out the rule’s delay', async (
   expect(problems).toEqual([]);
 });
 
+test('usage in the browser agrees with `mast usage` for interval-recorded time', async () => {
+  // Some time in two more apps, then nothing in front, so that every
+  // interval is finished and sent: the browser can't see one still growing.
+  const NOTES = 'org.example.notes';
+  const MAPS = 'org.example.maps';
+  device.observe({ foreground: { app: NOTES } });
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  device.observe({ foreground: { app: MAPS } });
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  device.observe({ foreground: null });
+  // The device recorded intervals (core/foreground), not core/usage.
+  const recorded = await until(async () => {
+    const { events } = await device.mast<{ events: { data: { app?: string } }[] }>('events', '--type', 'core/foreground', '--limit', '1000');
+    return events.some((e) => e.data.app === MAPS) && events;
+  }, 'the device to record the intervals');
+  expect(recorded.some((e) => e.data.app === NOTES)).toBe(true);
+  const { events: old } = await device.mast<{ events: unknown[] }>('events', '--type', 'core/usage');
+  expect(old).toEqual([]);
+  await until(async () => (await device.mast<{ outbox: number }>('status')).outbox === 0, 'the device to send them');
+
+  // Today, by app, as the device counts it and as History shows it.
+  const usage = await device.mast<{ total_seconds: number; groups: { key: string | null; seconds: number }[] }>(
+    'usage', '--by', 'app', '--from', 'today',
+  );
+  for (const app of [GAME, CHESS, NOTES, MAPS]) expect(usage.groups.map((g) => g.key)).toContain(app);
+  await page.goto('/#/history?by=app&range=1');
+  const table = page.locator('table');
+  for (const g of usage.groups) {
+    await expect(table.locator('tr', { hasText: g.key ?? 'Unknown' }).first()).toContainText(duration(g.seconds));
+  }
+  await expect(page.locator('.figure').first()).toContainText(duration(usage.total_seconds));
+  expect(problems).toEqual([]);
+});
+
 test('a narrow grant degrades and says why', async ({ browser }) => {
   const narrow = await browser.newContext();
   const other = await narrow.newPage();
@@ -227,6 +281,14 @@ test('a narrow grant degrades and says why', async ({ browser }) => {
     return open.proposals.length > 0 && open.proposals;
   }, 'the device to see the proposal');
   expect(JSON.stringify(proposals)).toContain('Please block chess');
+  // Neither browser answers it: only a device's answer counts. The first
+  // reads no other app's stream, and says so.
+  await other.goto('/#/proposals');
+  await expect(other.getByRole('note').filter({ hasText: 'accepted or declined on a device' })).toBeVisible();
+  await expect(other.getByRole('button', { name: /Accept/ })).toHaveCount(0);
+  await page.goto('/#/proposals');
+  await expect(page.getByRole('note')).toContainText('may read only its own requests');
+  await expect(page.locator('.proposal', { hasText: 'Please block chess' })).toHaveCount(0);
   await narrow.close();
 });
 

@@ -4,7 +4,7 @@ On Linux, `mastd` is a user service that watches the window in front and closes 
 
 `mast-guard` (`crates/mast-guard`) is a small root service that closes both as far as a design can without pretending. It enforces on the network, per user, and it keeps restrictions standing when `mastd` is stopped, killed or lied about.
 
-It is built and tested (see "Testing") but not yet wired into `mastd`: "Wiring it into mastd" lists what the next stage does.
+`mastd` talks to it automatically whenever `/run/mast-guard/guard.sock` is present (or a socket is given via `--guard-socket` / `MAST_GUARD_SOCKET` / `guard_socket`), and stays unchanged when no guard is installed or `--no-guard` is set.
 
 ## The split
 
@@ -177,84 +177,64 @@ Packaging options that raise the bar further, none of them done here:
 
 Anything running as the user can speak to the guard as that user, so a program could send `set` with nothing in it. That releases only leases past their hold, which `mastd` re-asserts within 15 seconds; it can't touch a hold. Rules whose own terms let them end at any moment (an exit, a zero delay) are the ones this weakens, and they are also the ones the person could lawfully lift anyway. The same program could ask for restrictions the person didn't want; that harms only itself.
 
-## Installing
+## Installing and CLI commands
 
-`mast-guard install --user <uid> --allow <relay host>` (root) creates the `mast-guard` account for the DNS worker (sysusers), copies the program to `/usr/local/bin/mast-guard`, writes `/etc/mast-guard/config.json` unless one exists, writes `/etc/systemd/system/mast-guard.service` (the file in `packaging/systemd/`), and enables and starts it. Running it again upgrades in place; the leases are on disk and the table stays in the kernel across the restart.
+`mast` wraps `mast-guard` with four subcommands:
 
-The logic is `mast_guard::install::install`. `mast guard install` in `mast-cli` should be a thin call to it (or run `mast-guard install`) with the user's uid and the relay's host name from `mastd`'s configuration; it isn't wired in yet.
+```sh
+sudo mast guard install [--user UID ...] [--allow HOST ...]   # install or upgrade mast-guard (root)
+mast guard status [--json]                                     # show standing leases, holds, lock state and queued records (no mastd needed)
+sudo mast guard recover [--user UID] [--minutes N]             # emergency recovery after a fault (root; recorded as tamper)
+sudo mast guard uninstall [--cancel]                           # request or complete delayed removal (root; recorded as tamper)
+```
+
+Each subcommand delegates to the `mast-guard` binary (looked up next to `mast`, in `/usr/local/bin/mast-guard`, on `PATH`, or passed via `--guard-bin`) and accepts `--guard-socket` (and `--root` on `install` / `uninstall`).
+
+- **`install`** (root): if `--user` is omitted, uses `$SUDO_UID` (or the real uid); if `--allow` is omitted, asks a running `mastd` for the account's relay host name so the relay stays reachable during lock-outs. Calls `mast_guard::install::install`, which creates the `mast-guard` account for the DNS worker (`sysusers`), copies the binary to `/usr/local/bin/mast-guard`, writes `/etc/mast-guard/config.json` unless one exists, writes `/etc/systemd/system/mast-guard.service` (from `packaging/systemd/`), and enables and starts it. Running it again upgrades in place; leases stay on disk and the firewall table stays in the kernel across the restart.
+- **`status`**: connects directly to the guard socket as the managed user, so it works even while `mastd` is stopped or locked out.
+- **`recover`** (root, default 60 minutes): meant for genuine faults when `mastd` cannot start. It is **not** a way out of an active block:
+  - it requires root (`sudo`);
+  - it lifts only the guard's own lock-outs (`silence`, `state_lost`, `leases_full`) for the requested window and releases leases kept standing *only* by silence;
+  - it **never** releases or shortens any lease still inside its hold (`holds_until`);
+  - it is recorded as a `recovered` event (with the duration and count of released silence-only leases) and published by `mastd` as a `core/receipt` of kind `tamper` visible to partners.
+- **`uninstall`** (root): starts the configured uninstall delay (24 hours by default) and records `uninstall_requested`. Calling it again before the delay passes is refused; `--cancel` cancels it and records `uninstall_cancelled`. Calling it again after the delay tells the guard to drop its firewall table, delete its state and exit with status 64 (which `mast-guard.service` does not restart), then removes the installed files.
 
 The configuration is JSON; only `users` is required. Fields: `users`, `always_allow`, `silence { grace_secs, policy, lockout_after_secs, restart_every_secs }`, `restart_command`, `session_path`, `upstream_dns`, `dns_port` (5370; one port per user), `worker_uid`, `worker_gid`, `doh_addresses`, `doh_hosts`, `block_by_address`, `uninstall_delay_secs`, `state_dir`, `socket`, `nft`.
 
 Needs the `nft` program with the `destroy` command (nftables 1.0.7, Linux 6.3), which is how an address's lifetime in a set is renewed in one transaction. Tested with nftables 1.1.7 on Linux 7.2.
 
-## Wiring it into mastd
+## How it works with mastd
 
-Nothing in `mast-linux`, `mast-node`, `mast-engine` or `mast-cli` was changed. The steps, smallest first:
+The guard is wired through six layers:
 
-**1. Engine: say how long a block is certain to last.** Add `holds_until: Option<TimeMs>` to `mast_engine::ActiveBlock`: the earliest time this block could stop being in force with no new events, or `None` if that could be any moment. It is the earliest of:
+1. **Engine (`crates/mast-engine`).** `ActiveBlock` carries `holds_until: Option<TimeMs>`: the earliest relay-clock time the block could stop being in force with no new events, or `None` if it could end at any moment. Both the indexed engine and `mast_engine::reference` compute the exact same value, and `tests/properties.rs` checks that `holds_until` never outlives a block in any no-new-events continuation. Because erring late would lock a person out past their own terms, the engine returns `None` whenever uncertain (rules with `unless`, rolling/session/context/under conditions, `on_silence`-driven enforcement, catch-up blocks for missing rules, unretirable/unreadable rules with no finite window end).
+2. **Platform traits (`crates/mast-platform`).** `DeviceState::BlockDomains { matchers }`, `Standing { rule, state, holds_until }`, `HoldReport { outcomes, tamper }`, and default no-op methods `Enforcer::hold` and `Enforcer::tamper_recorded` let platforms with a standing enforcer hold restrictions independently while platforms without one (Windows, Android) stay unchanged.
+3. **Node (`crates/mast-node`).** On every evaluation (observations, 15-second ticks, `next_change`, and rule changes), `enforce::standing` maps each active block (using the first action the platform supports) to a `Standing` restriction:
 
-- when its `when` could turn false: the end of the current schedule window, or the end of the current `day`, `week` or `hour` window of an aggregate that is over its threshold. A `rolling_ms` or `session` window, a `context` condition or `on_silence: enforce` makes it `None`.
-- when it could retire: the effective time of a counted retirement, or with none pending the later of `now + retire.delay_ms` and `not_before`. An approver doesn't make it later. An unreadable term means never.
-- when something could loosen it: the same formula for each allow and each loosening mapping received after the block that hasn't won yet, and `now + delay` for one that doesn't exist yet (so this term is never later than the retirement term).
-- a rule with `unless` is `None`.
+   | The block's action and target | `Standing::state` | `holds_until` |
+   |---|---|---|
+   | `block` on `Target::Any(matchers)` | `BlockDomains { matchers }` expanded from `mast-catalog` + account `core/mapping` events, excluding domains freed by a winning allow (`Engine::decide`) | the block's |
+   | `block` on `Target::AllExcept(matchers)` | `LockOut { active: true, allow: matchers }` (expanded + winning allows) | the block's |
+   | `lock_out { allow }` on `AllExcept(except)` | `LockOut { active: true, allow: allow + except }` (expanded + winning allows) | the block's |
+   | `slow_network { kbps }` on `AllExcept` | `SlowNetwork { kbps }` | the block's |
+   | `lock_out` or `slow_network` on `Any` | the same state, only while a matching activity is in front | `None` |
 
-The places in `eval.rs` that call `wake` already compute most of these instants.
-
-**2. Platform traits: let a platform hold restrictions itself.** In `mast-platform`:
-
-```rust
-/// One restriction in force, before blocks are merged.
-pub struct Standing {
-    pub rule: RuleId,
-    pub state: DeviceState,
-    /// Relay-clock time until which it is certain to last.
-    pub holds_until: Option<TimeMs>,
-}
-pub struct HoldReport {
-    pub outcomes: Vec<(RuleId, Outcome)>,
-    /// Things the platform saw that should become `tamper` receipts.
-    pub tamper: Vec<(u64, TimeMs, String)>,
-}
-// On Enforcer, both with default bodies that do nothing:
-fn hold<'a>(&'a self, now: TimeMs, standing: &'a [Standing]) -> BoxFuture<'a, HoldReport>;
-fn tamper_recorded(&self, through: u64) -> BoxFuture<'_, ()>;
-```
-
-and one new device state, `DeviceState::BlockDomains { matchers: Vec<Matcher> }`.
-
-**3. Node: call it on every evaluation.** In the decide-and-enforce step (`mast-node/src/node.rs`, next to `enforce::plan`), build `standing` from `Evaluation::blocks`, one entry per block, using the first action the platform supports:
-
-| The block's action and target | `Standing::state` | `holds_until` |
-|---|---|---|
-| `block` on `Target::Any(matchers)` | `BlockDomains { matchers }`, leaving out any domain for which `decide` says this rule doesn't restrict it (an allow has won) | the block's |
-| `block` on `Target::AllExcept(matchers)` | `LockOut { active: true, allow: matchers }` | the block's |
-| `lock_out { allow }` on `AllExcept(except)` | `LockOut { active: true, allow: allow + except }` | the block's |
-| `slow_network { kbps }` on `AllExcept` | `SlowNetwork { kbps }` | the block's |
-| `lock_out` or `slow_network` on `Any` (held only while the target is in front) | the same state, only while it is in front | `None` |
-
-Call `hold` on each observation and tick (the node already ticks every 15 seconds, which is the heartbeat the guard needs). Record `outcomes` as `enforced` or `unenforced` receipts once per spell as for directives, record each `tamper` entry as a `core/receipt` of kind `tamper` with the text as `detail`, then call `tamper_recorded` with the highest id.
-
-**4. Linux platform: map and send.** `mast-linux` depends on `mast-guard` with the `platform` feature. `LinuxEnforcer::hold`, in a blocking task:
-
-- maps each `Standing` with `mast_guard::platform::leases_for_block` (for `BlockDomains`) or `lease_for_state` (for `LockOut` and `SlowNetwork`), passing `hold_ms = holds_until - now` (zero if `None` or past) and a `domains_of_label` that turns a `Service` or `Category` matcher into domains from `mast-catalog` (which needs a `domains_of(service)` accessor; today it only maps the other way) and the account's mappings;
-- sends them all in one `Client::set` to `/run/mast-guard/guard.sock` (path from `mastd`'s configuration; no socket configured means no guard, and none of this runs);
-- turns `results` into outcomes: `standing` is `Outcome::enforced_with("network")`, anything else `Outcome::failed`;
-- calls `Client::events` and returns them as `tamper` entries, formatted `guard: <kind> <detail>`; `tamper_recorded` calls `Client::ack`;
-- if the guard can't be reached, returns `Outcome::failed` for everything and one `tamper` entry, `guard unreachable`, per spell.
-
-The existing window-level handling of `DeviceState::LockOut` in `apply` stays; `SlowNetwork` in `apply` can go on answering unsupported, since `hold` now carries it.
-
-**5. Capabilities.** No new names. When the guard answers `status` at start, `mast-linux` adds `slow_network` to `Capabilities::enforce` (it is absent today). `block` and `lock_out` are already advertised where the desktop supports them; with the guard they are also advertised on desktops where windows can't be closed (GNOME, KDE), because the network half works there.
-
-**6. `mastd` unit and CLI.** `Restart=always` in the user unit. `mast guard install | status | recover | uninstall` in `mast-cli` as thin calls to the `mast-guard` program.
-
-`docs/status.md` and `docs/architecture.md` were left alone because other lanes are editing them; they need a line each for the new crate.
+   The node calls `Enforcer::hold(now, &standing)`, records each outcome once per spell (`enforced` / `unenforced`, suppressing a redundant `Unsupported` `slow_network` receipt from `apply` when `hold` answered for that rule), stores every returned tamper entry as a `core/receipt` of kind `tamper`, and acknowledges the highest non-zero guard sequence id via `Enforcer::tamper_recorded`.
+4. **Linux platform (`crates/mast-linux`).** `LinuxEnforcer::hold` runs in a blocking task against the configured guard socket. It converts each `Standing` into guard leases via `mast_guard::platform::leases_for_block` / `lease_for_state` with `hold_ms = (holds_until - now)` clamped to `[0, MAX_HOLD_MS]`, sends them in one `Client::set`, maps `standing` results to `Outcome::enforced_with("network")` (and rejected leases to `Outcome::failed`), fetches queued tamper records with `Client::events` (formatting each as `guard: <kind> <detail>` plus a synthetic dropped-count warning if `dropped > 0`), and calls `Client::ack` in `tamper_recorded`. If the guard cannot be reached, it fails the standing rules and emits one `guard unreachable` tamper entry per unreachable spell. If no guard socket is configured, `hold` is a no-op.
+5. **Capabilities and `mastd` configuration (`crates/mast-linux`, `crates/mastd`).** `mastd` resolves the guard socket with normal precedence: `--guard-socket` / `MAST_GUARD_SOCKET` / `guard_socket` (`--no-guard` / `MAST_NO_GUARD` / `guard = false` disables it), falling back to `/run/mast-guard/guard.sock` automatically when that socket exists at startup. When `mast-guard` answers `status` at startup, `mast-linux` adds `slow_network` to `Capabilities::enforce` and also advertises `block` and `lock_out` on desktops that cannot close windows (such as GNOME without its extension or read-only wlroots), while keeping `CapabilityGap` notices honest that desktop window closing is unavailable and enforcement is network-only.
+6. **Systemd user unit and CLI (`packaging/systemd/mastd.service`, `crates/mast-cli`).** `mastd.service` sets `Restart=always` so a user-side kill brings `mastd` back promptly alongside the guard's own restart command, and `mast guard install | status | recover | uninstall` expose the guard from `mast`.
 
 ## Testing
 
-`rcargo test -p mast-guard --all-features` runs on the build VM: the lease book with a hand-moved clock (holds, combining, silence, the three policies, recovery, clock jumps, restart, lost state, uninstall), the protocol's validation, the ruleset text, the DNS wire code against truncated and altered packets, the worker's verdicts, the report-line parser, install and remove under a scratch root, the directive mapping, and the whole daemon over its socket with a recording backend.
+- **Unit and property tests** (`rcargo test --workspace` and `rcargo test -p mast-engine --all-features`):
+  - `mast-engine`: `tests/holds_until.rs` and `tests/properties.rs` (`holds_until_never_outlives_a_block` across generated histories, verifying exact agreement between the indexed engine and `mast_engine::reference` and that `holds_until` never exceeds actual block lifetime with no new events).
+  - `mast-node`: `enforce::tests` covering the full block-to-standing mapping table (including allows, `core/mapping` expansion, `AllExcept`, `LockOut` allowlists, and `Any`-target foreground gating) and `node_tests.rs` end-to-end tests of `hold`, receipt deduplication, tamper recording and acking.
+  - `mast-linux`, `mastd`, `mast-cli`: mock Unix-socket guard tests (leases, tamper ack, once-per-spell `guard unreachable`, capabilities with/without guard), config precedence and default-socket auto-detection, and `mast guard` argument/uid/relay-host resolution.
+  - `mast-guard` (`rcargo test -p mast-guard --all-features`): the lease book with a hand-moved clock (holds, combining, silence, the three policies, recovery, clock jumps, restart, lost state, uninstall), protocol validation, ruleset text, DNS wire code, worker verdicts, report-line parser, install/remove under a scratch root, directive mapping, and daemon over a socket with a recording backend.
 
-`crates/mast-guard/tests/netns.sh` needs this machine, not root:
+- **End-to-end `mast` + `mastd` + `mast-guard` in a disposable sandbox** (Ubuntu XFCE container via `desk`, running real `mastd` on X11 `:1` and real `mast-guard --dry-run` as root on `/run/mast-guard/guard.sock`): verified no-guard baseline, auto-detection and `slow_network`/`lock_out`/`block` capabilities, 25s domain focus block held across `kill -9 mastd` and `silence` lockout, `sudo mast guard recover` lifting the silence lockout while leaving the held lease intact and recording `recovered`, release on time after expiry and `mast rule retire` with all tamper receipts (`service_silent`, `silence_lockout`, `recovered`, `service_returned`) delivered and acknowledged (`events_waiting: 0`), `slow_network` enforced without contradictory `unenforced` receipt, once-per-spell `guard unreachable` when `mast-guard` is killed, `mast guard install --root` (`SUDO_UID` auto-detection), `mast guard uninstall` delay and clean exit, and `mast service install` writing `Restart=always`.
+
+- **Packet-level namespace test (`crates/mast-guard/tests/netns.sh`)** — needs this machine (no root):
 
 ```sh
 rcargo --pull mast-guard --pull mast-guard-nstest build -p mast-guard
@@ -277,8 +257,9 @@ It runs the real daemon as root inside an unprivileged user, network, mount and 
 
 ### Not exercised
 
-These need real root or a real session and have not been run:
+These need real root with `CAP_NET_ADMIN` or a real systemd session (the `desk` Docker sandbox drops `CAP_NET_ADMIN`, blocks `unshare`, and runs `s6-svscan` instead of `systemd`) and have not been run end-to-end with `mastd`:
 
+- **Live nftables + DNS packet blocking and manual `nft` table flush (`ruleset_changed`) driven from `mastd`.** Both are exercised in isolation by `netns.sh` and unit tests, and the full IPC/lease/tamper-receipt path from `mastd` is exercised in the sandbox with `mast-guard --dry-run`.
 - **The unit under systemd.** Whether the capability set and the system call filter in `mast-guard.service` are enough for `nft` and for starting the worker. `systemd-analyze verify` accepts the file and `systemd-analyze security --offline` scores it 2.5 ("OK"). To try it without touching the host's firewall (the service gets a network namespace of its own):
 
   ```sh
@@ -287,7 +268,7 @@ These need real root or a real session and have not been run:
 
   That script, which uses `sudo systemd-run`, has itself never been run.
 - **The live half of `install` and `remove`:** `systemd-sysusers` and the `systemctl` calls (`install.rs`, the `if live` branches). The file-writing half is tested under a scratch root.
-- **The default restart command** (`systemctl --user --machine=<uid>@.host start mastd.service`) and **the default session path** (`/run/systemd/users/<uid>`). The test uses a stand-in command and path.
+- **The default restart command** (`systemctl --user --machine=<uid>@.host start mastd.service`) and **the default session path** (`/run/systemd/users/<uid>`). Tests use a stand-in command and path.
 - **The real internet:** CDNs, real DoH clients, browsers, `systemd-resolved`. The claims under "What this does not catch" about shared addresses are reasoning, not measurement.
 - **A reboot.** Restart with the same boot id is tested with real processes; a different boot id only in the lease book's unit test.
 - **Long holds on a real clock**, and **suspend**.

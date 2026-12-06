@@ -7,6 +7,8 @@ export interface ActivitySnapshot {
   section: string | null;
   title: string | null;
   incognito: boolean;
+  /** Whether the tab is playing sound. */
+  audible: boolean;
 }
 
 export interface DebouncerTimers {
@@ -110,6 +112,7 @@ export function sameActivity(a: ActivitySnapshot, b: ActivitySnapshot): boolean 
   return (
     a.domain === b.domain &&
     a.section === b.section &&
-    a.incognito === b.incognito
+    a.incognito === b.incognito &&
+    a.audible === b.audible
   );
 }

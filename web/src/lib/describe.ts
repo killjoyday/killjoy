@@ -4,11 +4,13 @@
 import type {
   Action,
   Aggregate,
+  ClientId,
   Condition,
   Exit,
   Matcher,
   Retirement,
   Rule,
+  RuleProgress,
   RuleState,
   Silence,
   Source,
@@ -380,12 +382,24 @@ export function stateText(state: RuleState, ctx: Context): StateText {
     );
     tone = 'waiting';
   } else if (state.in_force) {
-    label = 'In force';
-    detail.push(`In force now: ${conditionText(rule.when ?? 'always', ctx)}.`);
+    label =
+      state.in_force_until !== undefined
+        ? `In force until ${when(state.in_force_until, ctx.zone, ctx.now)}`
+        : 'In force';
+    detail.push(
+      state.in_force_until !== undefined
+        ? `In force until ${when(state.in_force_until, ctx.zone, ctx.now)} (${relative(state.in_force_until, ctx.now)}) if nothing changes.`
+        : `In force now: ${conditionText(rule.when ?? 'always', ctx)}.`,
+    );
     tone = 'active';
   } else {
-    label = 'Not in force now';
-    detail.push(`Applies ${conditionText(rule.when ?? 'always', ctx)}.`);
+    label =
+      state.next_start !== undefined ? `Starts ${when(state.next_start, ctx.zone, ctx.now)}` : 'Not in force now';
+    detail.push(
+      state.next_start !== undefined
+        ? `Not in force now. Next starts ${when(state.next_start, ctx.zone, ctx.now)} (${relative(state.next_start, ctx.now)}).`
+        : `Applies ${conditionText(rule.when ?? 'always', ctx)}.`,
+    );
     tone = 'quiet';
   }
   if (retiring.length) {
@@ -415,13 +429,86 @@ export function retireConsequence(rule: Rule, ctx: Context): string {
   return parts.join(' ');
 }
 
-/** "45m of 1h used" for a simple daily seconds limit, or null. */
-export function limitOf(rule: Rule): { seconds: number; window: Window } | null {
-  const c = rule.when;
-  if (!c || c === 'always' || !('aggregate' in c)) return null;
-  const a = c.aggregate;
-  if (a.source !== 'target_seconds' || a.cmp === 'under') return null;
-  return { seconds: a.value, window: a.window };
+/** First aggregate condition in a rule, matching `first_aggregate` in the node. */
+export function firstAggregate(c: Condition | undefined): Aggregate | null {
+  if (!c || c === 'always') return null;
+  if ('aggregate' in c) return c.aggregate;
+  if ('all' in c) {
+    for (const child of c.all) {
+      const found = firstAggregate(child);
+      if (found) return found;
+    }
+    return null;
+  }
+  if ('any' in c) {
+    for (const child of c.any) {
+      const found = firstAggregate(child);
+      if (found) return found;
+    }
+    return null;
+  }
+  if ('not' in c) return firstAggregate(c.not);
+  return null;
+}
+
+export interface ProgressReading {
+  /** Compact summary: "48m of 45m used" or "2 of 4 opens". */
+  summary: string;
+  /** Remaining allowance when below limit, e.g. "13m left". */
+  remaining?: string;
+  /** Per-device breakdown for shared aggregates. */
+  devices: { id: string; name: string; thisDevice: boolean; text: string; value: number }[];
+  /** Inline combined reading: "48m of 45m used (laptop 29m, Pixel 8 19m)". */
+  inline: string;
+}
+
+function formatProgressAmount(value: number, agg: Aggregate | null): string {
+  if (!agg || agg.source === 'target_seconds') return duration(value);
+  return number(value);
+}
+
+/** Plain-language reading of `RuleState.progress`, using the rule's first aggregate for units. */
+export function progressText(rule: Rule, progress: RuleProgress, ctx: Context): ProgressReading {
+  const agg = firstAggregate(rule.when);
+  const val = formatProgressAmount(progress.value, agg);
+  const lim = formatProgressAmount(progress.limit, agg);
+  let summary: string;
+  let remaining: string | undefined;
+  if (!agg || agg.source === 'target_seconds') {
+    summary = `${val} of ${lim} used`;
+    if (progress.limit > progress.value) {
+      remaining = `${duration(progress.limit - progress.value)} left`;
+    }
+  } else if (agg.source === 'target_opens') {
+    summary = `${val} of ${lim} opens`;
+  } else if (agg.source === 'target_items') {
+    summary = `${val} of ${lim} items`;
+  } else {
+    const unit = agg.source.events.field ?? 'events';
+    summary = `${val} of ${lim} ${unit}`;
+  }
+
+  const devices = (progress.by_device ?? []).map((d) => ({
+    id: d.device,
+    name: d.name ?? (ctx.clients?.[d.device]?.replace(' (this device)', '') || `${d.device.slice(0, 10)}…`),
+    thisDevice: d.this_device,
+    text: formatProgressAmount(d.value, agg),
+    value: d.value,
+  }));
+
+  const parts = [summary];
+  if (remaining) parts.push(remaining);
+  let inline = parts.join(', ');
+  if (progress.shared && devices.length > 0) {
+    inline += ` (${devices.map((d) => `${d.name} ${d.text}`).join(', ')})`;
+  }
+  return { summary, remaining, devices, inline };
+}
+
+/** Display name of who added a rule, or null if unknown. */
+export function senderName(sender: ClientId | undefined, ctx: Context): string | null {
+  if (!sender) return null;
+  return clientName(sender, ctx);
 }
 
 export function capital(text: string): string {

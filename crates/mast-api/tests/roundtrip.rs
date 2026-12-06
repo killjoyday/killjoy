@@ -302,6 +302,7 @@ async fn usage_and_events() {
             from: base,
             to: base.plus(TimeMs::HOUR),
             group_by: GroupBy::Category,
+            active: false,
         })
         .await
         .unwrap();
@@ -314,6 +315,7 @@ async fn usage_and_events() {
             from: base,
             to: base.plus(TimeMs::HOUR),
             group_by: GroupBy::Device,
+            active: false,
         })
         .await
         .unwrap();
@@ -324,6 +326,7 @@ async fn usage_and_events() {
             from: base,
             to: base.minus(1),
             group_by: GroupBy::App,
+            active: false,
         })
         .await
         .unwrap_err();

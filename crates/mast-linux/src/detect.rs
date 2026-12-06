@@ -291,6 +291,8 @@ pub struct SessionProbe {
     pub screensaver_lock_available: bool,
     pub logind_available: bool,
     pub notifications_available: bool,
+    /// True when `mast-guard` answered `status` on its Unix socket.
+    pub guard_available: bool,
 }
 
 /// Chooses the desktop backend from environment variables.

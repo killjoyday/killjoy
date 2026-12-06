@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mast icon: Lashing variations</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --fg: var(--foreground, CanvasText);
+    --soft: var(--muted-foreground, color-mix(in srgb, CanvasText 62%, Canvas));
+    --line: var(--border, color-mix(in srgb, CanvasText 16%, Canvas));
+    --page: var(--background, Canvas);
+    /* Mast's own colours, from the Android app and the dashboard. */
+    --night: #0e2128;
+    --foam: #eef2f0;
+    --amber: #e3b556;
+    --teal: #5cc3cb;
+    --paper: #faf9f6;
+    --ink: #1d1c1a;
+    --blue: #2f56a8;
+  }
+  body { margin: 0; font: 14px/1.5 var(--font-sans, system-ui, sans-serif); color: var(--fg); }
+  p { margin: 0; }
+  .intro { color: var(--soft); max-width: 62ch; margin-bottom: 20px; }
+  .concept { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 22px 0; border-top: 1px solid var(--line); }
+  .concept h2 { font-size: 15px; font-weight: 600; margin: 0 0 2px; display: flex; gap: 8px; align-items: baseline; }
+  .concept h2 span { font-weight: 400; color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .concept .why { color: var(--soft); max-width: 62ch; }
+  .concept .pick { color: var(--fg); }
+  .tiles { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px 16px; }
+  .tile { display: block; flex: none; }
+  .tile svg { display: block; width: 100%; height: 100%; }
+  .sq { border-radius: 22.5%; overflow: hidden; }
+  .circle { border-radius: 50%; overflow: hidden; }
+  .night { background: var(--night); }
+  .paper { background: var(--paper); box-shadow: inset 0 0 0 1px rgba(29, 28, 26, 0.12); }
+  .mono { display: flex; align-items: flex-end; gap: 12px; padding-left: 6px; }
+  .strip { padding: 22px 0 6px; border-top: 1px solid var(--line); }
+  .strip h2 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+  .strip > p { color: var(--soft); max-width: 62ch; margin-bottom: 14px; }
+  .strip .row { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: flex-start; margin-bottom: 14px; }
+  .strip .cell { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 11px; color: var(--soft); text-align: center; max-width: 84px; }
+  .bar { display: flex; align-items: center; gap: 14px; padding: 8px 12px; border-radius: 8px; width: fit-content; max-width: 100%; flex-wrap: wrap; }
+  .bar.dark { background: #1b1b1d; color: #e9e9ea; }
+  .bar.light { background: #ececec; color: #222; }
+  .bar span { font-size: 11px; opacity: 0.6; padding-left: 4px; }
+  @media (min-width: 640px) {
+    .concept { grid-template-columns: 190px minmax(0, 1fr); gap: 24px; }
+  }
+</style>
+</head>
+<body>
+<p class="intro">Eleven takes on Lashing, with the first proposal kept at the top for comparison. They vary four things: how many wraps there are and how they are spaced, what a wrap is (a cord laid over the mast, a curve round it, or a cut through it), whether anything else says "rope" or "mast", and how heavy the whole mark is. As before, each is the app icon on night and on paper, Android's round mask, and one colour at 48, 24 and 16 pixels.</p>
+<p class="intro" style="color:var(--fg)">My pick is <b>Whipping</b>, with <b>Two turns</b> second. The first Lashing spreads its wraps evenly along the mast, and even stripes on a pole are what make a barber pole. Whipping gathers them into one tight binding with bare mast above and below, so it reads as something tied on, and at 16 pixels it settles into a mast with a band, which is still the same picture. Two turns is the plainest answer and the strongest in a tray. If you want the mark to work with no second colour at all, <b>Cut</b> is the one to take, and it came out better than I expected. I left out the literal version, a yard lashed across the mast: it is a cross, and no amount of rope at the join changes what people see first.</p>
+<div id="concepts"></div>
+<div class="strip">
+  <h2>Colour</h2>
+  <p>The first Lashing in six colourings. The drawing doesn't change, so any of these can go with any variation above.</p>
+  <div class="row" id="colours"></div>
+</div>
+<div class="strip">
+  <h2>Side by side</h2>
+  <div class="row" id="lineup"></div>
+  <div class="bar dark" id="tray-dark"></div>
+  <div style="height:10px"></div>
+  <div class="bar light" id="tray-light"></div>
+</div>
+
+<script>
+// Each mark is a function of its colours: fg (the mast), accent (the cord) and
+// bg (what is behind it, used to cut a gap where the cord crosses the mast).
+
+const mast = (c, x, w, y = 8, h = 48, rx = 2.5) =>
+  `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${c.fg}"/>`;
+
+// A cord laid over the mast: a gap in the background colour, then the cord.
+const cord = (c, d, w, gap = w * 2) => `
+  <path d="${d}" fill="none" stroke="${c.bg}" stroke-width="${gap}" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="${d}" fill="none" stroke="${c.accent}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+
+// Straight wraps from x0 to x1, each rising by `rise`, with their left ends at `ys`.
+const wraps = (c, ys, x0, x1, rise, w, gap) =>
+  ys.map((y) => cord(c, `M${x0} ${y} L${x1} ${y - rise}`, w, gap)).join('');
+
+// A wrap that sags in the middle, as a cord round something round does.
+const sag = (c, cy, rx, ry, w, tilt = -12) => `
+  <g transform="rotate(${tilt} 32 ${cy})">${cord(c, `M${32 - rx} ${cy} A${rx} ${ry} 0 0 0 ${32 + rx} ${cy}`, w)}</g>`;
+
+// A mast from x0 to x1 cut through by sloping gaps centred at `cuts`.
+const SLOPE = 0.3;
+const sliced = (c, x0, x1, top, bottom, cuts, gap) => {
+  const d = ((x1 - x0) / 2) * SLOPE;
+  const edges = [[top, top]];
+  for (const cut of cuts) {
+    edges.push([cut + d - gap / 2, cut - d - gap / 2], [cut + d + gap / 2, cut - d + gap / 2]);
+  }
+  edges.push([bottom, bottom]);
+  let out = '';
+  for (let i = 0; i < edges.length; i += 2) {
+    const [a, b] = [edges[i], edges[i + 1]];
+    out += `<path d="M${x0} ${a[0]} L${x1} ${a[1]} L${x1} ${b[1]} L${x0} ${b[0]} Z" fill="${c.fg}" stroke="${c.fg}" stroke-width="1.4" stroke-linejoin="round"/>`;
+  }
+  return out;
+};
+// A band of cord lying in one of those gaps, flush with the mast's sides.
+const inlay = (c, x0, x1, cut, thick) => {
+  const d = ((x1 - x0) / 2) * SLOPE;
+  const t = thick / 2;
+  return `<path d="M${x0} ${cut + d - t} L${x1} ${cut - d - t} L${x1} ${cut - d + t} L${x0} ${cut + d + t} Z" fill="${c.accent}" stroke="${c.accent}" stroke-width="0.8" stroke-linejoin="round"/>`;
+};
+
+const twoHeavy = (c) => mast(c, 25.5, 13, 7, 50) + wraps(c, [28.5, 43], 19, 45, 7, 5.5, 10);
+const cut = (c) => sliced(c, 26.5, 37.5, 8.7, 55.3, [20.5, 32, 43.5], 5);
+const cutSmall = (c) => sliced(c, 25.7, 38.3, 7.7, 56.3, [24, 40], 7.5);
+
+const marks = [
+  {
+    name: 'First proposal',
+    note: 'Three wraps, evenly spaced, with their ends standing proud of the mast.',
+    why: 'Kept for comparison. Its weakness is the even spacing: at a glance, a striped pole. Below 32 pixels it drops to two heavier wraps.',
+    draw: (c) => mast(c, 26.5, 11) + wraps(c, [25.5, 35.5, 45.5], 22, 42, 5.5, 3.8),
+    small: twoHeavy,
+  },
+  {
+    name: 'Whipping',
+    note: 'Four wraps close together in the middle, with bare mast above and below.',
+    why: 'A binding and not a pattern, which is what takes the barber pole away. The wraps touch, so they read as one coil of rope. Small sizes use three heavier wraps, which settle into a band.',
+    draw: (c) => mast(c, 27, 10, 7, 50) + wraps(c, [27, 32.5, 38, 43.5], 22.5, 41.5, 5, 3.4, 6.4),
+    small: (c) => mast(c, 26, 12, 6, 52) + wraps(c, [28.5, 36, 43.5], 20, 44, 6, 5, 9),
+  },
+  {
+    name: 'Two turns',
+    note: 'Two wraps, each a third heavier.',
+    why: 'The plainest version. Two is too few to be a pattern, so it reads as rope, and it is the same drawing at every size. Closest in spirit to Hitch, without the loops behind.',
+    draw: (c) => mast(c, 26, 12) + wraps(c, [29.5, 42.5], 20.5, 43.5, 6.5, 5, 9.6),
+    small: twoHeavy,
+  },
+  {
+    name: 'Stout',
+    note: 'A thick post that fills the icon, with three broad wraps.',
+    why: 'The most weight, so it holds its own next to other app icons and needs no small-size drawing. Less of a mast and more of a bollard or a spool of thread.',
+    draw: (c) => mast(c, 23, 18, 9, 46, 4) + wraps(c, [24, 35.5, 47], 18.5, 45.5, 7, 5.2, 8.2),
+  },
+  {
+    name: 'Round',
+    note: 'Three wraps that sag in the middle, the way cord sits round something round.',
+    why: 'The curve makes the mast a cylinder and the wraps rope, so it is less flat and less like stripes. The curve is lost below 24 pixels, where it looks like the first proposal.',
+    draw: (c) => mast(c, 26.5, 11) + sag(c, 21.5, 11, 3.4, 3.8) + sag(c, 32, 11, 3.4, 3.8) + sag(c, 42.5, 11, 3.4, 3.8),
+    small: (c) => mast(c, 25.5, 13, 7, 50) + sag(c, 24.5, 13.5, 4.5, 5.5, -13) + sag(c, 39.5, 13.5, 4.5, 5.5, -13),
+  },
+  {
+    name: 'Loose end',
+    note: 'The first proposal with the end of the cord hanging from the lowest wrap.',
+    why: 'A loose end says rope more directly than anything else here, and makes the mark lopsided in a way that is easy to remember. It is also the fussiest: the end goes below 32 pixels.',
+    draw: (c) =>
+      mast(c, 27.5, 11) +
+      wraps(c, [24.5, 34.5], 23, 43, 5.5, 3.8) +
+      cord(c, 'M20 56 C18.8 51.5 19.2 46 23 44.5 L43 39', 3.8),
+    small: twoHeavy,
+  },
+  {
+    name: 'Pennant',
+    note: 'The first proposal flying a pennant from the masthead.',
+    why: 'Answers "a pole with stripes" from the other side: the pennant makes it a mast. Ties it to the Sail and Square rig family if we want a boat elsewhere, at the cost of a second idea in one mark.',
+    draw: (c) =>
+      mast(c, 25, 11) +
+      `<path d="M36 8.6 L48.5 13 L36 17.4 Z" fill="${c.accent}"/>` +
+      wraps(c, [30.5, 39.5, 48.5], 20.5, 40.5, 5.5, 3.8),
+    small: (c) =>
+      mast(c, 23.5, 13, 7, 50) +
+      `<path d="M36.5 7.5 L52 14 L36.5 20.5 Z" fill="${c.accent}"/>` +
+      wraps(c, [34, 47], 17, 43, 7, 5.5, 10),
+  },
+  {
+    name: 'Crossed',
+    note: 'Two wraps crossing over the mast, one over the other.',
+    why: 'How a lashing is finished, and the over-and-under shows it is cord. Risk: an X on a bar is also how you draw "not allowed", which is half true of this app and not the half to lead with.',
+    draw: (c) => mast(c, 26.5, 11) + cord(c, 'M21.5 39.5 L42.5 25.5', 3.8) + cord(c, 'M21.5 25.5 L42.5 39.5', 3.8),
+    small: (c) => mast(c, 25.5, 13, 7, 50) + cord(c, 'M19 42 L45 23', 5.2, 9) + cord(c, 'M19 23 L45 42', 5.2, 9),
+  },
+  {
+    name: 'Level',
+    note: 'Three wraps straight across.',
+    why: 'Calm, and nothing like a barber pole or a screw. But without the slant it stops being rope: it is a ladder, an aerial or a stack of rungs.',
+    draw: (c) => mast(c, 26.5, 11) + wraps(c, [22, 32, 42], 21.5, 42.5, 0, 3.8),
+    small: (c) => mast(c, 25.5, 13, 7, 50) + wraps(c, [25, 39], 19.5, 44.5, 0, 5.5, 10),
+  },
+  {
+    name: 'Cut',
+    note: 'The wraps are gaps: a mast in four pieces, one colour.',
+    why: 'Needs no second colour, so the tray glyph, the favicon and the app icon are the same drawing. Quietest of the set. The rope is only implied, and it can read as a segmented bar.',
+    draw: cut,
+    small: cutSmall,
+  },
+  {
+    name: 'Inlaid',
+    note: 'Cut, with a band of cord lying in each gap, flush with the sides of the mast.',
+    why: 'Keeps a clean bar silhouette, which sits well in small squares. Flush bands are the most stripe-like of all, though, and in one colour it has to fall back to Cut.',
+    draw: (c) =>
+      c.accent === c.fg
+        ? cut(c)
+        : sliced(c, 26.5, 37.5, 8.7, 55.3, [20.5, 32, 43.5], 8.4) +
+          [20.5, 32, 43.5].map((y) => inlay(c, 26.2, 37.8, y, 3.2)).join(''),
+    small: cutSmall,
+  },
+  {
+    name: 'Whipping, cut',
+    note: 'Whipping in one colour: four close cuts through the middle of the mast.',
+    why: 'What Whipping would be in a tray, on a lock screen or stamped into something. The binding is only a texture here, so it is less clearly rope than Cut is clearly a mast in pieces.',
+    draw: (c) => sliced(c, 26.5, 37.5, 7.7, 56.3, [23, 29, 35, 41], 3.6),
+    small: (c) => sliced(c, 25.7, 38.3, 6.7, 57.3, [25, 32, 39], 5.2),
+  },
+];
+
+// Below 32 pixels a mark uses its `small` drawing when it has one.
+const svg = (mark, colours, size) =>
+  `<svg viewBox="0 0 64 64" role="img" aria-label="${mark.name}">${(size < 32 && mark.small ? mark.small : mark.draw)(colours)}</svg>`;
+
+const onNight = { fg: 'var(--foam)', accent: 'var(--amber)', bg: 'var(--night)' };
+const onPaper = { fg: 'var(--ink)', accent: 'var(--blue)', bg: 'var(--paper)' };
+const mono = (bg) => ({ fg: 'currentColor', accent: 'currentColor', bg });
+
+const tile = (mark, colours, size, cls, style = '') =>
+  `<span class="tile ${cls}" style="width:${size}px;height:${size}px;${style}">${svg(mark, colours, size)}</span>`;
+
+const concepts = document.getElementById('concepts');
+marks.forEach((mark, i) => {
+  const el = document.createElement('section');
+  el.className = 'concept';
+  el.innerHTML = `
+    <div>
+      <h2>${mark.name} <span>${i === 0 ? 'as shown before' : String(i).padStart(2, '0')}</span></h2>
+      <p class="why pick">${mark.note}</p>
+      <p class="why" style="margin-top:6px">${mark.why}</p>
+    </div>
+    <div class="tiles">
+      ${tile(mark, onNight, 112, 'sq night')}
+      ${tile(mark, onPaper, 112, 'sq paper')}
+      ${tile(mark, onNight, 72, 'circle night')}
+      <span class="mono">
+        ${tile(mark, mono('var(--page)'), 48, '')}
+        ${tile(mark, mono('var(--page)'), 24, '')}
+        ${tile(mark, mono('var(--page)'), 16, '')}
+      </span>
+    </div>`;
+  concepts.appendChild(el);
+});
+
+const colourings = [
+  ['Foam mast, amber cord, on night', { fg: 'var(--foam)', accent: 'var(--amber)', bg: 'var(--night)' }, ''],
+  ['Amber mast, foam cord', { fg: 'var(--amber)', accent: 'var(--foam)', bg: 'var(--night)' }, ''],
+  ['Foam mast, teal cord', { fg: 'var(--foam)', accent: 'var(--teal)', bg: 'var(--night)' }, ''],
+  ['Night on amber', { fg: 'var(--night)', accent: 'var(--foam)', bg: 'var(--amber)' }, ''],
+  ['Ink mast, blue cord, on paper', { fg: 'var(--ink)', accent: 'var(--blue)', bg: 'var(--paper)' }, 'box-shadow: inset 0 0 0 1px rgba(29, 28, 26, 0.12);'],
+  ['Night mast, amber cord, on paper', { fg: 'var(--night)', accent: '#c8922a', bg: 'var(--paper)' }, 'box-shadow: inset 0 0 0 1px rgba(29, 28, 26, 0.12);'],
+];
+document.getElementById('colours').innerHTML = colourings
+  .map(([label, c, extra]) => `<span class="cell">${tile(marks[0], c, 72, 'sq', `background:${c.bg};${extra}`)}${label}</span>`)
+  .join('');
+
+document.getElementById('lineup').innerHTML = marks
+  .map((mark) => `<span class="cell">${tile(mark, onNight, 56, 'sq night')}${mark.name}</span>`)
+  .join('');
+const tray = (bg, label) =>
+  marks.map((mark) => tile(mark, mono(bg), 18, '')).join('') + `<span>${label}</span>`;
+document.getElementById('tray-dark').innerHTML = tray('#1b1b1d', '18 px, as in a dark tray or toolbar');
+document.getElementById('tray-light').innerHTML = tray('#ececec', '18 px, on a light one');
+</script>
+</body>
+</html>

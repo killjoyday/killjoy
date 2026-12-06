@@ -198,10 +198,13 @@ function RightsList({ r, names }: { r: Rights; names: Record<string, string> }) 
   } else not.push('add blocks');
   (r.addAllow ? may : not).push('add allows');
   (r.retire ? may : not).push('start retiring a rule, which still waits out the rule’s own delay');
-  (r.map ? may : not).push('change categories');
+  (r.mapAdd ? may : not).push('add apps and sites to categories');
+  (r.mapRemove ? may : not).push('take apps and sites out of categories');
   if (!r.appendRules && (r.addBlock || r.addAllow || r.retire)) not.push('send rule changes at all: its grant has no access to the rules stream');
   if (r.propose) may.push('ask a device for anything else, which the person then accepts or declines there');
-  not.push('add or remove devices');
+  (r.readOthers ? may : not).push('see what other apps and agents ask for');
+  not.push('accept or decline what apps and agents ask for: only a device can');
+  not.push('add or remove devices, apps or agents');
   return (
     <div class="cols">
       <div>

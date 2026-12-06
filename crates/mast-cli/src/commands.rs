@@ -23,6 +23,9 @@ pub async fn run(cli: Cli) -> Result<()> {
     if let Command::Browser { command } = cli.command {
         return crate::browser::run(command, cli.socket, cli.json);
     }
+    if let Command::Guard { command } = cli.command {
+        return crate::guard::run(command, cli.socket, cli.json).await;
+    }
     let client = match cli.socket {
         Some(path) => Ok(Client::new(path)),
         None => Client::from_env(),
@@ -79,7 +82,8 @@ pub async fn run(cli: Cli) -> Result<()> {
             command: None,
             range,
             by,
-        } => usage_summary(&client, out, range, &by).await,
+            active,
+        } => usage_summary(&client, out, range, &by, active).await,
         Command::Usage {
             command:
                 Some(UsageCommand::Detail {
@@ -89,6 +93,8 @@ pub async fn run(cli: Cli) -> Result<()> {
                     service,
                     category,
                     limit,
+                    active,
+                    flood,
                 }),
             ..
         } => {
@@ -101,6 +107,8 @@ pub async fn run(cli: Cli) -> Result<()> {
                 service,
                 category,
                 limit,
+                active,
+                flood,
             };
             usage_detail(&client, out, query).await
         }
@@ -147,6 +155,13 @@ pub async fn run(cli: Cli) -> Result<()> {
                 }
                 println!("To cancel: mast retirement cancel {}", s.event);
             })
+        }
+        Command::Rule {
+            command: RuleCommand::Explain { id },
+        } => {
+            let id = RuleId::parse(id)?;
+            let explained = client.explain_rule(&id).await?;
+            out.emit(&explained, print_explanation)
         }
         Command::Retirement {
             command: RetirementCommand::Cancel { event },
@@ -272,6 +287,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         } => proposal_decline(&client, out, event, reason).await,
         Command::Browser { .. } => unreachable!("handled above"),
         Command::Service { .. } => unreachable!("handled above"),
+        Command::Guard { .. } => unreachable!("handled above"),
     }
 }
 
@@ -579,12 +595,23 @@ async fn devices(client: &Client, out: Out) -> Result<()> {
     })
 }
 
-async fn usage_summary(client: &Client, out: Out, range: Range, by: &str) -> Result<()> {
+async fn usage_summary(
+    client: &Client,
+    out: Out,
+    range: Range,
+    by: &str,
+    active: bool,
+) -> Result<()> {
     let (from, to) = range_ms(&range)?;
     let group_by: GroupBy = serde_json::from_value(serde_json::Value::String(by.into()))
-        .map_err(|_| anyhow!("--by is category, service, app or device"))?;
+        .map_err(|_| anyhow!("--by is category, service, app, domain, section or device"))?;
     let summary = client
-        .usage_summary(&UsageSummaryQuery { from, to, group_by })
+        .usage_summary(&UsageSummaryQuery {
+            from,
+            to,
+            group_by,
+            active,
+        })
         .await?;
     out.emit(&summary, |s| {
         println!(
@@ -620,6 +647,61 @@ async fn usage_summary(client: &Client, out: Out, range: Range, by: &str) -> Res
     })
 }
 
+fn print_explanation(e: &mast_api::RuleExplanation) {
+    if e.aggregates.is_empty() {
+        println!("Rule {} has no limit over its target to explain.", e.rule);
+        return;
+    }
+    let dash = || "-".to_owned();
+    for a in &e.aggregates {
+        let source = serde_json::to_value(&a.source)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "events".to_owned());
+        println!(
+            "Aggregate {} ({source}): {} of {} since {}; this device {}{}.",
+            a.index,
+            a.value,
+            a.limit,
+            format::time(a.window_start),
+            a.own,
+            if a.contributions.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ", other devices {}",
+                    a.contributions
+                        .iter()
+                        .map(|c| format!("{} {}", c.name.as_deref().unwrap_or("?"), c.value))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        );
+        let mut t = format::Table::new(&["START", "TIME", "WHY", "WHAT", "EVENT"]);
+        for c in &a.counted {
+            let what = c
+                .domain
+                .clone()
+                .or_else(|| c.app.clone())
+                .or_else(|| c.service.clone())
+                .unwrap_or_else(dash);
+            t.row(vec![
+                format::time(c.start),
+                format::duration_secs(u64::try_from(c.end.since(c.start) / 1000).unwrap_or(0)),
+                c.basis.map_or_else(dash, |b| b.name().to_owned()),
+                if c.items > 0 {
+                    format!("{what} ({} items)", c.items)
+                } else {
+                    what
+                },
+                c.event.to_string(),
+            ]);
+        }
+        t.print();
+    }
+}
+
 async fn usage_detail(client: &Client, out: Out, query: UsageDetailQuery) -> Result<()> {
     let detail = client.usage_detail(&query).await?;
     out.emit(&detail, |d| {
@@ -630,6 +712,7 @@ async fn usage_detail(client: &Client, out: Out, query: UsageDetailQuery) -> Res
         let mut t = format::Table::new(&[
             "START",
             "TIME",
+            "WHY",
             "DEVICE",
             "APP OR DOMAIN",
             "SERVICE",
@@ -640,6 +723,7 @@ async fn usage_detail(client: &Client, out: Out, query: UsageDetailQuery) -> Res
             t.row(vec![
                 format::time(i.start),
                 format::duration_secs(u64::from(i.usage.seconds)),
+                i.basis.map_or_else(dash, |b| b.name().to_owned()),
                 i.device.to_string(),
                 i.usage
                     .app

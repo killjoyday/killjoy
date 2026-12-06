@@ -33,12 +33,24 @@ const CAUSES: Record<string, string> = {
   launcher: 'from the launcher',
 };
 
+const PRESENCE: Record<string, string> = {
+  active: 'Active',
+  idle: 'Idle',
+  locked: 'Locked',
+};
+
 /** A one-line summary of an event. */
 export function eventText(e: StoredEvent, ctx: Context): string {
   const d = (e.data && typeof e.data === 'object' ? e.data : {}) as Data;
   switch (e.type) {
     case 'core/usage':
       return `${what(d)} for ${duration(Number(d.seconds) || 0)}${d.section ? `, ${String(d.section)}` : ''}`;
+    case 'core/foreground':
+      return `${what(d)} in front for ${duration((Number(d.duration_ms) || 0) / 1000)}${d.section ? `, ${String(d.section)}` : ''}${d.audible ? ', playing sound' : ''}`;
+    case 'core/presence': {
+      const state = PRESENCE[str(d.state) ?? ''] ?? 'Presence';
+      return `${state} for ${duration((Number(d.duration_ms) || 0) / 1000)}`;
+    }
     case 'core/session': {
       const cause = CAUSES[str(d.cause) ?? ''];
       const base = d.kind === 'unlock' ? 'Unlocked' : `Opened ${what(d)}`;
@@ -96,7 +108,9 @@ export function eventText(e: StoredEvent, ctx: Context): string {
 
 /** Event types worth offering as filters, grouped as the spec groups them. */
 export const EVENT_TYPES: [string, string][] = [
-  ['core/usage', 'Usage'],
+  ['core/foreground', 'What was in front'],
+  ['core/presence', 'Active and idle'],
+  ['core/usage', 'Usage (before intervals)'],
   ['core/session', 'Opens and unlocks'],
   ['core/notification', 'Notifications'],
   ['core/context', 'Context'],

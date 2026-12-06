@@ -155,6 +155,8 @@ fn activities() -> Vec<Activity> {
             section: Some("shorts".into()),
             ..youtube()
         },
+        // Labelled with a category under `video`.
+        labelled("com.tiktok", "tiktok", "video/short-form"),
         Activity {
             app: Some("ios.opaque".into()),
             local: Some("tok1".into()),
@@ -167,6 +169,7 @@ fn activities() -> Vec<Activity> {
 fn matchers() -> Vec<Matcher> {
     vec![
         Matcher::Category("video".into()),
+        Matcher::Category("video/short-form".into()),
         Matcher::Category("social".into()),
         Matcher::Category("phone".into()),
         Matcher::Service("youtube".into()),
@@ -196,6 +199,10 @@ fn members() -> Vec<Matcher> {
         Matcher::Domain("example.org".into()),
         Matcher::Service("youtube".into()),
         Matcher::Service("tiktok".into()),
+        Matcher::Section {
+            service: "youtube".into(),
+            section: "shorts".into(),
+        },
         Matcher::Category("video".into()),
     ]
 }
@@ -203,6 +210,7 @@ fn members() -> Vec<Matcher> {
 fn labels() -> Vec<Label> {
     vec![
         Label::Category("video".into()),
+        Label::Category("video/short-form".into()),
         Label::Category("social".into()),
         Label::Category("phone".into()),
         Label::Service("youtube".into()),
@@ -274,6 +282,27 @@ enum Op {
         act: u8,
         items: u8,
         recv: Recv,
+    },
+    Foreground {
+        device: u8,
+        back: i64,
+        ms: u64,
+        act: u8,
+        audible: bool,
+        items: u8,
+        recv: Recv,
+    },
+    Presence {
+        device: u8,
+        back: i64,
+        ms: u64,
+        state: u8,
+        recv: Recv,
+    },
+    /// The node grows an interval it hasn't sent yet.
+    Revise {
+        which: u8,
+        longer: u64,
     },
     Open {
         device: u8,
@@ -428,10 +457,17 @@ fn condition() -> impl Strategy<Value = Condition> {
         from: TimeMs(from * HOUR),
         to: TimeMs((from + hours) * HOUR),
     });
-    let context = (0..2u8, 0..2u8).prop_map(|(key, value)| {
-        Condition::Context(ContextIs {
-            key: format!("key{key}"),
-            is: format!("value{value}"),
+    let context = (0..3u8, 0..2u8).prop_map(|(key, value)| {
+        Condition::Context(match key {
+            // The key the engine keeps from foreground intervals.
+            2 => ContextIs {
+                key: "audible".into(),
+                is: ["true", "false"][value as usize].into(),
+            },
+            _ => ContextIs {
+                key: format!("key{key}"),
+                is: format!("value{value}"),
+            },
         })
     });
     let leaf = prop_oneof![
@@ -618,6 +654,7 @@ fn op() -> impl Strategy<Value = Op> {
         ])
     };
     let seconds = || prop::sample::select(vec![0u32, 1, 60, 300, 3_600, 90_000]);
+    let ms = || prop::sample::select(vec![0u64, 1, 999, 60_000, 300_000, 3_600_000, 90_000_000]);
     let back = move || {
         prop_oneof![
             6 => prop::sample::select(vec![0, 1, MIN, 9 * MIN]),
@@ -649,6 +686,16 @@ fn op() -> impl Strategy<Value = Op> {
                 device, back, seconds, act, items, recv
             }
         ),
+        8 => (d(), back(), ms(), a(), any::<bool>(), 0..3u8, recv()).prop_map(
+            |(device, back, ms, act, audible, items, recv)| Op::Foreground {
+                device, back, ms, act, audible, items, recv
+            }
+        ),
+        6 => (d(), back(), ms(), 0..3u8, recv()).prop_map(
+            |(device, back, ms, state, recv)| Op::Presence { device, back, ms, state, recv }
+        ),
+        3 => (any::<u8>(), prop::sample::select(vec![1u64, 1_000, MIN as u64, HOUR as u64]))
+            .prop_map(|(which, longer)| Op::Revise { which, longer }),
         4 => (d(), back(), a(), recv())
             .prop_map(|(device, back, act, recv)| Op::Open { device, back, act, recv }),
         // Sometimes dated ahead of the clock, as after the clock is set back.
@@ -829,12 +876,15 @@ enum Check {
     NextChange,
     /// The same for the reference's own `next_change`.
     ReferenceNextChange,
+    /// Every block's `holds_until` never outlives when the block actually stops holding.
+    HoldsUntil,
 }
 
 /// How often histories reached the states worth testing.
 #[derive(Debug, Default)]
 struct Reached {
     blocks_in_force: u32,
+    holds_until_some: u32,
     restrictions: u32,
     nonzero_contributions: u32,
     exits_used: u32,
@@ -1101,6 +1151,82 @@ impl Play {
                 let device = device(*d);
                 self.core(&device, detail(&device), *recv, now.minus(*back), usage);
             }
+            Op::Foreground {
+                device: d,
+                back,
+                ms,
+                act,
+                audible,
+                items,
+                recv,
+            } => {
+                let activity = &activities()[*act as usize % 6];
+                let foreground = CoreEvent::Foreground(Foreground {
+                    duration_ms: *ms,
+                    app: activity.app.clone(),
+                    domain: activity.domain.clone(),
+                    service: activity.service.clone(),
+                    category: activity.category.clone(),
+                    section: activity.section.clone(),
+                    audible: *audible,
+                    items: (*items > 0).then_some(u32::from(*items)),
+                    ..Foreground::default()
+                });
+                let device = device(*d);
+                self.core(
+                    &device,
+                    detail(&device),
+                    *recv,
+                    now.minus(*back),
+                    foreground,
+                );
+            }
+            Op::Presence {
+                device: d,
+                back,
+                ms,
+                state,
+                recv,
+            } => {
+                let presence = CoreEvent::Presence(Presence {
+                    duration_ms: *ms,
+                    state: [
+                        PresenceState::Active,
+                        PresenceState::Idle,
+                        PresenceState::Locked,
+                    ][*state as usize % 3],
+                });
+                let device = device(*d);
+                self.core(&device, detail(&device), *recv, now.minus(*back), presence);
+            }
+            Op::Revise { which, longer } => {
+                let stamped = |id: &EventId| {
+                    let mut copies = self.made.iter().filter(|e| &e.id == id);
+                    copies.any(|e| e.received.is_some())
+                };
+                let open: Vec<&Decoded> = self
+                    .made
+                    .iter()
+                    .filter(|e| {
+                        e.received.is_none()
+                            && !stamped(&e.id)
+                            && matches!(e.body.kind.as_str(), "core/foreground" | "core/presence")
+                    })
+                    .collect();
+                if open.is_empty() {
+                    return Ok(());
+                }
+                let mut revised = open[*which as usize % open.len()].clone();
+                let duration = revised.body.data["duration_ms"].as_u64().unwrap_or(0);
+                revised.body.data["duration_ms"] = json!(duration + longer);
+                // The twin catches up first, so it sees the same revision.
+                self.flush();
+                self.reference.revise(&revised);
+                self.engine.revise(&revised);
+                self.pruned.revise(&revised);
+                self.twin.revise(&revised);
+                self.made.push(revised);
+            }
             Op::Open {
                 device: d,
                 back,
@@ -1342,6 +1468,11 @@ impl Play {
         let facts = self.facts.clone();
         let expected = self.reference.evaluate(&facts, &moment);
         self.reached.blocks_in_force += expected.blocks.len() as u32;
+        self.reached.holds_until_some += expected
+            .blocks
+            .iter()
+            .filter(|b| b.holds_until.is_some())
+            .count() as u32;
         self.reached.exits_used += expected.exits_used.len() as u32;
         self.reached.next_changes += u32::from(expected.next_change.is_some());
         let nonzero = expected.contributions.iter().filter(|c| c.value > 0.0);
@@ -1363,6 +1494,23 @@ impl Play {
         let next_change = match self.check {
             Check::Agreement => {
                 same("the engine", &engine)?;
+                // What `explain` lists adds up to what the engine publishes.
+                for c in &engine.contributions {
+                    let explained = self.engine.explain(&facts, &moment, &c.rule);
+                    let aggregate = explained
+                        .as_ref()
+                        .and_then(|e| e.aggregates.iter().find(|a| a.index == c.aggregate));
+                    if let Some(aggregate) = aggregate {
+                        prop_assert_eq!(aggregate.window_start, c.window_start);
+                        prop_assert!(
+                            aggregate.own == c.value,
+                            "explained {} but contributed {} for {}",
+                            aggregate.own,
+                            c.value,
+                            c.rule
+                        );
+                    }
+                }
                 same("the twin", &twin)?;
                 prop_assert_eq!(
                     twin.next_change,
@@ -1391,6 +1539,10 @@ impl Play {
             }
             Check::NextChange => Some(engine.next_change),
             Check::ReferenceNextChange => (!self.rolling_seconds).then_some(expected.next_change),
+            Check::HoldsUntil => {
+                self.holds_until_never_late(&engine.blocks)?;
+                None
+            }
         };
         if let Some(next_change) = next_change {
             self.nothing_changes_before(next_change)?;
@@ -1446,6 +1598,96 @@ impl Play {
         Ok(())
     }
 
+    /// Checks that no active block's `holds_until` is later than the time the
+    /// block stops being in force or stops restricting any activity it
+    /// restricted at `now`, in a continuation with no new events.
+    fn holds_until_never_late(
+        &self,
+        blocks: &[mast_engine::ActiveBlock],
+    ) -> Result<(), TestCaseError> {
+        let now = self.now;
+        let moment = self.moment(now);
+        let acts = activities();
+        let initial_decisions: Vec<Vec<RuleId>> = acts
+            .iter()
+            .map(|a| {
+                self.engine
+                    .decide(&self.facts, &moment, a)
+                    .restrictions
+                    .into_iter()
+                    .map(|r| r.rule)
+                    .collect()
+            })
+            .collect();
+        for block in blocks {
+            let Some(until) = block.holds_until else {
+                continue;
+            };
+            prop_assert!(
+                until > now,
+                "holds_until {:?} is not after now {:?} for {:?}",
+                until,
+                now,
+                block.rule
+            );
+            let mut probes = vec![
+                now.plus(1),
+                TimeMs(now.0 + (until.0 - now.0) / 2),
+                until.minus(1),
+            ];
+            let mut cursor = now;
+            let mut probe_engine = self.engine.clone();
+            for _ in 0..12 {
+                let m = Now {
+                    time: cursor,
+                    ..moment.clone()
+                };
+                let Some(next) = probe_engine.evaluate(&self.facts, &m).next_change else {
+                    break;
+                };
+                if next >= until {
+                    break;
+                }
+                probes.push(next);
+                cursor = next;
+            }
+            for probe in probes {
+                if probe <= now || probe >= until {
+                    continue;
+                }
+                let later = Now {
+                    time: probe,
+                    ..moment.clone()
+                };
+                let mut check_eng = self.engine.clone();
+                let ev = check_eng.evaluate(&self.facts, &later);
+                prop_assert!(
+                    ev.blocks.iter().any(|b| b.rule == block.rule),
+                    "block {:?} stopped being in force at {:?}, before holds_until {:?} (reported at {:?})",
+                    block.rule,
+                    probe,
+                    until,
+                    now
+                );
+                for (act, initial) in acts.iter().zip(&initial_decisions) {
+                    if initial.contains(&block.rule) {
+                        let dec = check_eng.decide(&self.facts, &later, act);
+                        prop_assert!(
+                            dec.restrictions.iter().any(|r| r.rule == block.rule),
+                            "block {:?} stopped restricting {:?} at {:?}, before holds_until {:?} (reported at {:?})",
+                            block.rule,
+                            act,
+                            probe,
+                            until,
+                            now
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// At the end: an engine given every event at once, in another order,
     /// answers `decide` and `rules` the same.
     fn finish(&mut self) -> Result<(), TestCaseError> {
@@ -1494,12 +1736,13 @@ fn generated_histories_reach_the_interesting_states() {
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
     let mut runner = TestRunner::deterministic();
-    let mut total = [0u32; 12];
+    let mut total = [0u32; 13];
     for _ in 0..400 {
         let case = case().new_tree(&mut runner).unwrap().current();
         let reached = play(&case, Check::Pruning).unwrap();
         let counts = [
             reached.blocks_in_force,
+            reached.holds_until_some,
             reached.restrictions,
             reached.nonzero_contributions,
             reached.exits_used,
@@ -1518,6 +1761,7 @@ fn generated_histories_reach_the_interesting_states() {
     }
     let names = [
         "blocks in force",
+        "blocks with holds_until",
         "restrictions",
         "contributions above zero",
         "exits used",
@@ -1570,5 +1814,10 @@ proptest! {
     #[test]
     fn nothing_changes_before_the_references_next_change(case in case()) {
         play(&case, Check::ReferenceNextChange)?;
+    }
+
+    #[test]
+    fn holds_until_never_outlives_a_block(case in case()) {
+        play(&case, Check::HoldsUntil)?;
     }
 }
