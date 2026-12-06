@@ -98,7 +98,10 @@ object Grants {
  * removal still waits out the rule's delay, counted from when the relay
  * receives it.
  */
-fun retireTiming(allow: Boolean, terms: RetireTermsView, now: Long): String {
+fun retireTiming(allow: Boolean, terms: RetireTermsView, now: Long, retiringAt: Long? = null): String {
+    if (retiringAt != null) {
+        return "Its removal has already been asked for: it stops holding about ${dayAndClock(retiringAt, now)}. Accepting doesn't make that sooner."
+    }
     if (allow) return "The allow stops as soon as the relay receives your answer."
     val notBefore = terms.notBefore
     val delay = terms.delayMs.toLong()

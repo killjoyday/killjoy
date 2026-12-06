@@ -204,7 +204,7 @@ fun ProposalScreen(nav: Nav, eventId: String) {
                 // Once accepting, the same words appear under "If you accept".
                 if (step != Step.Accept) {
                     Gap(6.dp)
-                    Text(retireTiming(rule.allow, rule.retire, now), style = MastType.body, color = colors.ink)
+                    Text(retireTiming(rule.allow, rule.retire, now, rule.retiringAt), style = MastType.body, color = colors.ink)
                 }
             }
         }
@@ -272,7 +272,7 @@ fun acceptWords(item: ProposalView, words: RuleWords, now: Long): String {
         parts += if (rule == null) {
             "Removal of the rule starts on its own terms."
         } else {
-            "Removal of ${words.title(rule.draft, now)} starts. ${retireTiming(rule.allow, rule.retire, now)}"
+            "Removal of ${words.title(rule.draft, now)} starts. ${retireTiming(rule.allow, rule.retire, now, rule.retiringAt)}"
         }
     }
     return parts.joinToString(" ")

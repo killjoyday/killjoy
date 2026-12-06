@@ -99,6 +99,7 @@ class GrantsTest {
         custom = false,
         json = "{}",
         retire = RetireTermsView(delayMs = day.toULong(), notBefore = null, needsApproval = false),
+        retiringAt = null,
     )
 
     private fun proposal(add: ProposedRule? = null, retire: ProposedRule? = null) = ProposalView(
@@ -122,6 +123,12 @@ class GrantsTest {
         assertEquals("Add a block and remove a rule", proposalKind(proposal(add = rule(false), retire = rule(false))))
         assertEquals("Coach (agent)", proposalSender(proposal()))
         assertEquals("An unnamed client", proposalSender(proposal().copy(senderName = null, senderKind = null)))
+    }
+
+    @Test
+    fun a_removal_already_asked_for_says_when_it_ends() {
+        val said = acceptWords(proposal(retire = rule(false).copy(retiringAt = now + 3_600_000L)), RuleWords { it }, now)
+        assertTrue(said, said.contains("already been asked for"))
     }
 
     @Test

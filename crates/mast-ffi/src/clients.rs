@@ -59,6 +59,9 @@ pub struct ProposedRule {
     pub custom: bool,
     pub json: String,
     pub retire: RetireTermsView,
+    /// For a rule this phone holds: removal has already been asked for and
+    /// takes effect at this time.
+    pub retiring_at: Option<i64>,
 }
 
 /// One open proposal from an app or agent.
@@ -170,6 +173,7 @@ pub(crate) fn proposed_rule(rule: &Rule) -> ProposedRule {
             not_before: rule.retire.not_before.map(|t| t.0),
             needs_approval: rule.retire.approver.is_some(),
         },
+        retiring_at: None,
     }
 }
 
@@ -178,7 +182,15 @@ pub(crate) fn proposal_view(item: ProposalItem, rules: &[RuleState]) -> Proposal
         rules
             .iter()
             .find(|state| &state.rule.id == id && state.retired.is_none())
-            .map(|state| proposed_rule(&state.rule))
+            .map(|state| ProposedRule {
+                retiring_at: state
+                    .retiring
+                    .iter()
+                    .filter_map(|r| r.at)
+                    .map(|t| t.0)
+                    .min(),
+                ..proposed_rule(&state.rule)
+            })
     });
     ProposalView {
         event_id: item.event.to_string(),
