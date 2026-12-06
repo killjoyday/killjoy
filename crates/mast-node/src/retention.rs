@@ -242,7 +242,8 @@ impl Node {
     /// [`Node::tick`] after each daily prune, so one that failed is tried
     /// again. Returns what each request freed; nothing when this device is
     /// standalone, removed, or may not issue, or the relay is one from
-    /// before clearing (it answers `bad_request` or `not_found`).
+    /// before pruning (`not_found`). A relay from before clearing refuses
+    /// the record as `forbidden`, which is returned as an error.
     pub async fn clear_revoked_streams(&self) -> Result<Vec<(ClientId, PruneResponse)>> {
         let Some((client, account)) = self.relay()? else {
             return Ok(Vec::new());
