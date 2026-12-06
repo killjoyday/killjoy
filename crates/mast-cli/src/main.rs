@@ -61,7 +61,8 @@ pub enum Command {
         /// The relay's address, such as https://relay.example.net, or `off`.
         relay: String,
     },
-    /// Revoke a device, app or agent of the account.
+    /// Revoke a device, app or agent of the account, or give up a lost
+    /// device's missing rules.
     Device {
         #[command(subcommand)]
         command: DeviceCommand,
@@ -105,6 +106,14 @@ pub enum Command {
     Retirement {
         #[command(subcommand)]
         command: RetirementCommand,
+    },
+    /// Devices this one is missing rules from, and releases of their
+    /// missing rules.
+    Releases,
+    /// Cancel a release of a device's missing rules during its week.
+    Release {
+        #[command(subcommand)]
+        command: ReleaseCommand,
     },
     /// Daily limit: no more than this much of the target per day, across devices.
     Limit(LimitArgs),
@@ -366,6 +375,22 @@ pub enum DeviceCommand {
     /// Revoke a client: the relay stops accepting it at once, and every
     /// stream key is rotated so it can't read anything new.
     Revoke { id: String },
+    /// Give up a lost device's rules that this account's devices are
+    /// missing, which block everything until then. Revokes the device if it
+    /// isn't revoked yet. Takes effect a week after the relay receives it;
+    /// the rules of it that reach no device by then are lost.
+    Release {
+        id: String,
+        /// Skip the confirmation prompt.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ReleaseCommand {
+    /// Cancel a release during its week, by its event id.
+    Cancel { event: String },
 }
 
 #[derive(Debug, Args)]

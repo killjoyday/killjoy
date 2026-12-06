@@ -19,7 +19,8 @@ use crate::{format, parse, AccountCommand, Cli, Command, DeviceCommand, EventCom
 use crate::{EventsArgs, PairAcceptArgs, ProposalCommand, UsageCommand};
 use crate::{MapArgs, MapCommand};
 use crate::{
-    PairCommand, PersonCommand, Range, RetirementCommand, RuleCommand, TargetArgs, TermsArgs,
+    PairCommand, PersonCommand, Range, ReleaseCommand, RetirementCommand, RuleCommand, TargetArgs,
+    TermsArgs,
 };
 
 pub async fn run(cli: Cli) -> Result<()> {
@@ -152,6 +153,52 @@ pub async fn run(cli: Cli) -> Result<()> {
                     format::time(r.revoked_at)
                 )
             })
+        }
+        Command::Device {
+            command: DeviceCommand::Release { id, yes },
+        } => {
+            let id = ClientId::parse(id)?;
+            if !yes {
+                let mut stderr = std::io::stderr();
+                writeln!(
+                    stderr,
+                    "This revokes {id} if it isn't revoked yet, and gives up its rules that this\n\
+                     account's devices are missing. It takes seven days from when the relay\n\
+                     receives it; until then everything stays blocked, and any device of yours\n\
+                     can cancel it. Rules of it that reach no device by then are lost for good."
+                )?;
+                write!(stderr, "Give up its missing rules? [y/N] ")?;
+                stderr.flush()?;
+                let mut line = String::new();
+                std::io::stdin().lock().read_line(&mut line)?;
+                let answer = line.trim().to_ascii_lowercase();
+                if answer != "y" && answer != "yes" {
+                    bail!("cancelled");
+                }
+            }
+            let started = client.release_device(&id).await?;
+            out.emit(&started, |s| {
+                match s.at {
+                    Some(at) => println!(
+                        "Giving up {}'s missing rules. It takes effect at {} unless cancelled (release {}).",
+                        s.device,
+                        format::time(at),
+                        s.event
+                    ),
+                    None => println!(
+                        "Giving up {}'s missing rules. It takes effect seven days after it reaches the relay (release {}).",
+                        s.device, s.event
+                    ),
+                }
+            })
+        }
+        Command::Releases => releases(&client, out).await,
+        Command::Release {
+            command: ReleaseCommand::Cancel { event },
+        } => {
+            let event = EventId::parse(event)?;
+            let recorded = client.cancel_release(&event).await?;
+            out.emit(&recorded, |_| println!("Cancelled release {event}."))
         }
         Command::Usage {
             command: None,
@@ -771,6 +818,69 @@ async fn wait_for_pairing(client: &Client, out: Out, started: &PairingStarted) -
             }
         }
     }
+}
+
+async fn releases(client: &Client, out: Out) -> Result<()> {
+    let releases = client.releases().await?;
+    out.emit(&releases, |r| {
+        if r.missing.is_empty() && r.releases.is_empty() {
+            println!("This device isn't missing rules from any device.");
+        }
+        for m in &r.missing {
+            let name = if m.name.is_empty() { "unnamed device" } else { &m.name };
+            let why = if m.pruned {
+                "asked the relay to delete rules events"
+            } else {
+                "sent rules events this device doesn't hold"
+            };
+            let state = if m.blocking {
+                "everything is blocked because of it"
+            } else {
+                "its missing rules were given up"
+            };
+            let revoked = if m.revoked { ", revoked" } else { "" };
+            println!("{name} ({}{revoked}): {why}; {state}.", m.device);
+            if m.blocking {
+                match m.released_at {
+                    Some(at) => println!("  A release lifts the block at {}.", format::time(at)),
+                    None if m.revoked => {
+                        println!("  To give up its missing rules: mast device release {}", m.device)
+                    }
+                    None => println!(
+                        "  If it is lost, revoke it and give up its missing rules: mast device release {}",
+                        m.device
+                    ),
+                }
+            }
+        }
+        for x in &r.releases {
+            let when = match x.at {
+                Some(at) => format::time(at),
+                None => "seven days after it reaches the relay".into(),
+            };
+            let mut notes = Vec::new();
+            if x.cancelled {
+                notes.push("cancelled");
+            }
+            if !x.counts_here {
+                notes.push("doesn't count here");
+            }
+            if x.can_cancel {
+                notes.push("can be cancelled");
+            }
+            let notes = if notes.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", notes.join(", "))
+            };
+            println!(
+                "Release {} of {} by {}: takes effect {when}{notes}.",
+                x.event,
+                if x.device_name.is_empty() { x.device.as_str() } else { &x.device_name },
+                if x.by_name.is_empty() { x.by.as_str() } else { &x.by_name },
+            );
+        }
+    })
 }
 
 async fn devices(client: &Client, out: Out) -> Result<()> {
