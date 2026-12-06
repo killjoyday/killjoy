@@ -144,6 +144,8 @@ A block made on Android can have a way through: passes, an ask that opens after 
 - refuses a claim of earned time until this device's own use of the earning apps or categories today reaches the rule's minutes;
 - then records the attestation in the account's `rules` stream, evaluates, and sends at once.
 
+The dashboard's "Use a pass…" is tested against a real standalone `mastd` (`web/e2e/device.spec.ts`): the pass opens the block on the device, the count on the page goes down, and `mast rules` agrees. "Ask to open it" and "Use it now" are tested against the demo's fake backend only.
+
 The engine counts such an attestation only from a device of the subject in `rules` (or `state`, where Android recorded them before), so nothing else can open a way through. What the node can't stop is a person forging their own device's events with its key or by editing `node.db` (`docs/security.md`, "What Mast does not try to stop"). A tag is a speed bump, not a lock: its id is in the rule, and a writable tag can copy it.
 
 ## Standalone mode

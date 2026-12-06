@@ -30,7 +30,15 @@ export class Device {
   readonly socket: string;
   private readonly socketDir: string;
 
-  constructor(readonly name = 'laptop') {
+  /**
+   * `dashboardPort` serves the device's own dashboard on that loopback port,
+   * for tests of the dashboard against a real device; by default it serves
+   * none.
+   */
+  constructor(
+    readonly name = 'laptop',
+    readonly dashboardPort: number | null = null,
+  ) {
     const scratch = join(import.meta.dirname, '../.e2e');
     mkdirSync(scratch, { recursive: true });
     this.dir = mkdtempSync(join(scratch, 'device-'));
@@ -47,7 +55,8 @@ export class Device {
     const env: NodeJS.ProcessEnv = { ...process.env, XDG_CONFIG_HOME: join(this.dir, 'config') };
     for (const name of ['MAST_CONFIG', 'MAST_LOG', 'MAST_SOCKET', 'MAST_DATA_DIR', 'MAST_DRY_RUN']) delete env[name];
     const args = ['--data-dir', join(this.dir, 'data'), '--socket', this.socket, '--test-platform', join(this.dir, 'platform')];
-    args.push('--device-name', this.name, '--zone', 'Etc/UTC', '--no-dashboard', '-v');
+    args.push('--device-name', this.name, '--zone', 'Etc/UTC', '-v');
+    args.push(...(this.dashboardPort === null ? ['--no-dashboard'] : ['--dashboard-port', String(this.dashboardPort)]));
     this.process = spawn(MASTD, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     this.process.stdout?.on('data', (chunk) => (this.log += chunk));
     this.process.stderr?.on('data', (chunk) => (this.log += chunk));

@@ -84,11 +84,12 @@ The same fixtures carry Rust's output for each template (`src/lib/templates.test
 ## End-to-end tests and screenshots
 
 ```sh
-pnpm e2e                       # starts the demo binary on :47312 (pinned clock; override with MAST_DEMO_NOW) and runs e2e/dashboard.spec.ts
+pnpm e2e                       # starts the demo binary on :47312 (pinned clock; override with MAST_DEMO_NOW) and runs e2e/dashboard.spec.ts,
+                                # and e2e/device.spec.ts against a real standalone mastd serving its dashboard on :47396 (MAST_E2E_DEVICE_PORT)
 SCREENSHOTS=1 pnpm e2e screenshots   # every screen, light and dark, 380px and 1440px, into test-results/screens/
 ```
 
-Both need the demo binary built as above and a Playwright Chromium (`npx playwright install chromium`). `docs/` holds a few of the screenshots.
+Both need the demo binary built as above (and `e2e/device.spec.ts` needs `target/debug/mastd` and `target/debug/mast`, built after `pnpm build` so `mastd` embeds this dashboard: `rcargo --pull mastd --pull mast build -p mastd -p mast-cli`) and a Playwright Chromium (`npx playwright install chromium`). `docs/` holds a few of the screenshots.
 
 ## Layout
 
