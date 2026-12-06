@@ -1,11 +1,11 @@
 //! Signed values carried as `payload_b64 + "." + sig_b64`: grants,
-//! revocations and stream key records. A grant may carry a third part, the
+//! revocations, stream key records and prune records. A grant may carry a third part, the
 //! person's signature.
 
 use mast_model::{
-    signed_input, split_grant, split_signed, AccountId, GrantPayload, RevocationPayload,
-    StreamKeyPayload, GRANT_CONTEXT, GRANT_V1_CONTEXT, GRANT_VERSION, PERSON_CONTEXT,
-    REVOKE_CONTEXT, STREAMKEY_CONTEXT,
+    signed_input, split_grant, split_signed, AccountId, GrantPayload, PrunePayload,
+    RevocationPayload, StreamKeyPayload, GRANT_CONTEXT, GRANT_V1_CONTEXT, GRANT_VERSION,
+    PERSON_CONTEXT, PRUNE_CONTEXT, REVOKE_CONTEXT, STREAMKEY_CONTEXT,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -133,6 +133,24 @@ impl SignedPayload for RevocationPayload {
     }
     fn issuer(&self) -> &mast_model::ClientId {
         &self.issuer
+    }
+}
+
+/// A prune record is signed by the client whose events it deletes, so that
+/// client is its issuer.
+impl SignedPayload for PrunePayload {
+    fn context(&self) -> &'static str {
+        PRUNE_CONTEXT
+    }
+
+    fn version(&self) -> u32 {
+        self.v
+    }
+    fn account(&self) -> &AccountId {
+        &self.account
+    }
+    fn issuer(&self) -> &mast_model::ClientId {
+        &self.client
     }
 }
 

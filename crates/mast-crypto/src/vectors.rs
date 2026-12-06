@@ -13,11 +13,11 @@ use mast_model::{
     Cancel, Capabilities, ClientKind, Cmp, Condition, Context, ContextIs, Contribution, CoreEvent,
     Directory, DirectoryEntry, Envelope, EventId, Exit, Foreground, GrantPayload, Heartbeat, Label,
     Mapping, MappingOp, Matcher, Notification, PairingRequest, PairingResponse, PersonAdmitted,
-    PersonAnswer, PersonId, PersonInvite, Presence, PresenceState, Proposal, Receipt, ReceiptKind,
-    Report, Retire, RetireTerms, RevocationPayload, Rule, RuleCaps, RuleId, RuleKind, RuleTime,
-    Schedule, Scope, Session, SessionCause, SessionKind, Silence, SilencePolicy, Snapshot, Source,
-    StreamClass, StreamId, StreamKeyPayload, StreamOp, Target, TimeMs, Total, Usage, Window, Zone,
-    ALL_STREAMS, GRANT_CONTEXT, PERSON_CONTEXT, SLOT_CONTEXT,
+    PersonAnswer, PersonId, PersonInvite, Presence, PresenceState, Proposal, PrunePayload, Receipt,
+    ReceiptKind, Report, Retire, RetireTerms, RevocationPayload, Rule, RuleCaps, RuleId, RuleKind,
+    RuleTime, Schedule, Scope, Session, SessionCause, SessionKind, Silence, SilencePolicy,
+    Snapshot, Source, StreamClass, StreamId, StreamKeyPayload, StreamOp, Target, TimeMs, Total,
+    Usage, Window, Zone, ALL_STREAMS, GRANT_CONTEXT, PERSON_CONTEXT, SLOT_CONTEXT,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -1062,6 +1062,30 @@ fn stream_keys() -> Value {
     })
 }
 
+fn prune() -> Value {
+    let account: AccountId = id(AccountId::new_unchecked, "a_", "account");
+    let (client, client_value) = identity("device");
+    let stream = AccountSecret::from_bytes(seed("account secret"))
+        .stream_id(StreamClass::Detail, Some(client.client_id()));
+    let record = signed(
+        &client,
+        &PrunePayload {
+            v: 1,
+            account: account.clone(),
+            client: client.client_id().clone(),
+            stream: stream.clone(),
+            before: 1042,
+            issued_at: TimeMs(T0 + 60_000),
+        },
+    );
+    json!({
+        "account": account,
+        "client": client_value,
+        "stream": stream,
+        "record": record,
+    })
+}
+
 fn pairing() -> Value {
     let secret_bytes: [u8; 10] = seed("pairing secret")[..10].try_into().expect("10 bytes");
     let secret = PairingSecret::from_bytes(secret_bytes);
@@ -1885,6 +1909,14 @@ fn model() -> Value {
             revoked_at: TimeMs(T0 + 10_000),
             issuer: device.client_id().clone(),
         }],
+        "prunes": [PrunePayload {
+            v: 1,
+            account: account.clone(),
+            client: device.client_id().clone(),
+            stream: ext.clone(),
+            before: 1042,
+            issued_at: TimeMs(T0 + 60_000),
+        }],
         "stream_keys": [StreamKeyPayload {
             v: 1,
             account: account.clone(),
@@ -1939,6 +1971,7 @@ fn all() -> Vec<(&'static str, Value)> {
         ("grants.json", grants()),
         ("request.json", request()),
         ("stream_key.json", stream_keys()),
+        ("prune.json", prune()),
         ("pairing.json", pairing()),
         ("derivation.json", derivation()),
         ("event_unslotted.json", event_unslotted()),
@@ -2009,6 +2042,7 @@ fn every_signature_verifies_from_public_fields() {
     }
     // Two events, sixteen grants, four revocations, nine malformed grants,
     // six version 1 account grants, two header requests, two WebSocket
-    // requests, one stream key record; and five person signatures.
-    assert_eq!(count, 47);
+    // requests, one stream key record, one prune record; and five person
+    // signatures.
+    assert_eq!(count, 48);
 }
