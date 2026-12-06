@@ -12,6 +12,7 @@ path = "src/bin/mast-linux-probe.rs"
 
 [dependencies]
 anyhow = "1"
+chrono = { workspace = true, features = ["clock"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 mast-model.workspace = true
 mast-platform.workspace = true

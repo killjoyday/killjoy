@@ -47,6 +47,11 @@ pub enum Command {
     },
     /// The account's devices, apps and agents.
     Devices,
+    /// Revoke a device, app or agent of the account.
+    Device {
+        #[command(subcommand)]
+        command: DeviceCommand,
+    },
     /// Time spent, grouped (default today, by category); `usage detail` lists intervals.
     #[command(args_conflicts_with_subcommands = true)]
     Usage {
@@ -164,6 +169,13 @@ pub enum PairCommand {
     },
     /// On a device already on the account: admit the device showing this code.
     Accept { code: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DeviceCommand {
+    /// Revoke a client: the relay stops accepting it at once, and every
+    /// stream key is rotated so it can't read anything new.
+    Revoke { id: String },
 }
 
 #[derive(Debug, Args)]
@@ -289,9 +301,14 @@ pub struct TargetArgs {
 /// What every template takes.
 #[derive(Debug, Args)]
 pub struct TermsArgs {
-    /// How long a retirement takes to apply, such as 24h. Default none.
+    /// How long a retirement takes to apply, such as 24h or 0s. Defaults to
+    /// 24h for limit, bedtime, loop and earn; focus sessions and locks can't
+    /// be retired before they end whatever this says.
     #[arg(long, value_name = "DURATION")]
     pub retire_delay: Option<String>,
+    /// A name for the rule, shown in listings and notices.
+    #[arg(long)]
+    pub name: Option<String>,
     /// The rule's time zone: an IANA name, or `device` (the default).
     #[arg(long)]
     pub zone: Option<String>,

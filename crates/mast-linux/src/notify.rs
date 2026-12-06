@@ -1,7 +1,10 @@
 //! Desktop notifications via `org.freedesktop.Notifications` over D-Bus.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
+use mast_model::TimeMs;
 use mast_platform::PlatformError;
 use zbus::zvariant::Value;
 
@@ -9,20 +12,86 @@ const BUS_NAME: &str = "org.freedesktop.Notifications";
 const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
 const INTERFACE: &str = "org.freedesktop.Notifications";
 
-/// Formats the notification summary and body for a `block` directive.
-pub fn format_block_notification(rule_label: &str, app: &str) -> (String, String) {
+/// How long the same rule and app stay quiet after a notice, so an app that
+/// is opened again and again (and closed each time) doesn't flood the person.
+pub const NOTICE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Formats the notification summary and body for a `block` directive: which
+/// rule closed the app, and until when.
+pub fn format_block_notification(
+    rule_label: &str,
+    app: &str,
+    until: Option<TimeMs>,
+    now: TimeMs,
+) -> (String, String) {
     (
-        format!("Mast: {rule_label}"),
-        format!("Blocked {app} under rule \"{rule_label}\"."),
+        format!("{app} is blocked"),
+        format!(
+            "Mast closed {app}: rule \"{rule_label}\" is in force {}.",
+            describe_until(until, now)
+        ),
     )
 }
 
 /// Formats the notification summary and body for an `inform` directive.
-pub fn format_inform_notification(rule_label: &str, app: &str) -> (String, String) {
+pub fn format_inform_notification(
+    rule_label: &str,
+    app: &str,
+    until: Option<TimeMs>,
+    now: TimeMs,
+) -> (String, String) {
     (
         format!("Mast: {rule_label}"),
-        format!("Rule \"{rule_label}\" is active for {app}."),
+        format!(
+            "Rule \"{rule_label}\" applies to {app} {}.",
+            describe_until(until, now)
+        ),
     )
+}
+
+/// "until 21:30", "until Mon 04:00", "until 24 Dec 04:00", or "until it is
+/// retired" when the rule has no end in sight, in the local time zone.
+pub fn describe_until(until: Option<TimeMs>, now: TimeMs) -> String {
+    let local = |t: TimeMs| {
+        chrono::DateTime::from_timestamp_millis(t.0).map(|t| t.with_timezone(&chrono::Local))
+    };
+    let (Some(until), Some(now)) = (until.and_then(local), local(now)) else {
+        return "until it is retired".to_owned();
+    };
+    let days = (until.date_naive() - now.date_naive()).num_days();
+    let format = match days {
+        ..=0 => "%H:%M",
+        1..=6 => "%a %H:%M",
+        _ => "%-d %b %H:%M",
+    };
+    format!("until {}", until.format(format))
+}
+
+/// Remembers when each (rule, app) pair was last notified about.
+#[derive(Debug, Default)]
+pub struct NoticeLimiter {
+    last: Mutex<HashMap<(String, String), Instant>>,
+}
+
+impl NoticeLimiter {
+    /// Whether a notice about `rule` and `app` may go out now; if so, counts
+    /// it as sent.
+    pub fn allow(&self, rule: &str, app: &str) -> bool {
+        self.allow_at(rule, app, Instant::now())
+    }
+
+    fn allow_at(&self, rule: &str, app: &str, now: Instant) -> bool {
+        let Ok(mut last) = self.last.lock() else {
+            return true;
+        };
+        last.retain(|_, at| now.duration_since(*at) < NOTICE_INTERVAL);
+        let key = (rule.to_owned(), app.to_owned());
+        if last.contains_key(&key) {
+            return false;
+        }
+        last.insert(key, now);
+        true
+    }
 }
 
 /// Returns `true` if a freedesktop notification daemon owns the bus name or is activatable.
@@ -84,15 +153,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_block_and_inform_notifications_with_rule_name() {
-        let (summary, body) = format_block_notification("Video budget", "firefox");
-        assert_eq!(summary, "Mast: Video budget");
-        assert!(body.contains("firefox"));
-        assert!(body.contains("Video budget"));
+    fn formats_block_and_inform_notifications_with_rule_and_end() {
+        let now = TimeMs(1_796_500_000_000);
+        let (summary, body) =
+            format_block_notification("Video budget", "firefox", Some(now.plus(60_000)), now);
+        assert_eq!(summary, "firefox is blocked");
+        assert!(body.contains("Video budget"), "{body}");
+        assert!(body.contains("until "), "{body}");
 
-        let (summary, body) = format_inform_notification("Bedtime", "discord");
+        let (summary, body) = format_inform_notification("Bedtime", "discord", None, now);
         assert_eq!(summary, "Mast: Bedtime");
         assert!(body.contains("discord"));
-        assert!(body.contains("Bedtime"));
+        assert!(body.contains("until it is retired"), "{body}");
+    }
+
+    #[test]
+    fn ends_far_away_name_the_day() {
+        let now = TimeMs(1_796_500_000_000);
+        let soon = describe_until(Some(now.plus(TimeMs::MINUTE)), now);
+        let later = describe_until(Some(now.plus(3 * TimeMs::DAY)), now);
+        let far = describe_until(Some(now.plus(30 * TimeMs::DAY)), now);
+        assert!(soon.starts_with("until "), "{soon}");
+        assert!(later.split(' ').count() == 3, "{later}");
+        assert!(far.split(' ').count() == 4, "{far}");
+    }
+
+    #[test]
+    fn notices_are_rate_limited_per_rule_and_app() {
+        let limiter = NoticeLimiter::default();
+        let start = Instant::now();
+        assert!(limiter.allow_at("r1", "foot", start));
+        assert!(!limiter.allow_at("r1", "foot", start + Duration::from_secs(5)));
+        assert!(limiter.allow_at("r1", "firefox", start + Duration::from_secs(5)));
+        assert!(limiter.allow_at("r2", "foot", start + Duration::from_secs(5)));
+        assert!(limiter.allow_at("r1", "foot", start + NOTICE_INTERVAL));
     }
 }

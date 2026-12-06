@@ -121,6 +121,21 @@ fn account_pairing_and_devices() {
 
     let assert = server.mast().args(["--json", "devices"]).assert().success();
     assert_eq!(json(&assert)["devices"].as_array().unwrap().len(), 2);
+
+    let assert = server
+        .mast()
+        .args(["device", "revoke", OTHER_DEVICE])
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains(&format!("Revoked {OTHER_DEVICE}")));
+    let assert = server.mast().arg("devices").assert().success();
+    assert!(stdout(&assert).contains("revoked"));
+    let assert = server
+        .mast()
+        .args(["device", "revoke", "c_nonsense"])
+        .assert()
+        .failure();
+    assert!(!stderr(&assert).is_empty());
 }
 
 #[test]
@@ -336,6 +351,31 @@ fn templates_rules_and_retirement() {
         bedtime["rule"]["when"]["schedule"]["days"],
         serde_json::json!([1, 2, 3, 4, 5])
     );
+    // A commitment can't be dropped at once unless asked for.
+    assert_eq!(bedtime["rule"]["retire"]["delay_ms"], 86_400_000);
+    let assert = server
+        .mast()
+        .args([
+            "--json",
+            "limit",
+            "--target",
+            "app:game",
+            "--per-day",
+            "1m",
+            "--retire-delay",
+            "0s",
+            "--name",
+            "Games",
+        ])
+        .assert()
+        .success();
+    let limit = json(&assert);
+    assert_eq!(limit["rule"]["retire"]["delay_ms"], 0);
+    assert_eq!(limit["rule"]["name"], "Games");
+    assert_eq!(
+        limit["rule"]["action"],
+        serde_json::json!([{ "do": "block", "close": true }])
+    );
 
     server
         .mast()
@@ -415,7 +455,7 @@ fn templates_rules_and_retirement() {
 
     let assert = server.mast().args(["--json", "rules"]).assert().success();
     let rules = json(&assert);
-    assert_eq!(rules["rules"].as_array().unwrap().len(), 7);
+    assert_eq!(rules["rules"].as_array().unwrap().len(), 8);
     let limit_id = rules["rules"]
         .as_array()
         .unwrap()

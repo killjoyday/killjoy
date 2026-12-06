@@ -1409,6 +1409,7 @@ name = "mast-linux"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "futures-util",
  "mast-model",
  "mast-platform",
@@ -1438,8 +1439,11 @@ name = "mast-node"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "chrono",
  "chrono-tz",
+ "futures-util",
+ "mast-api",
  "mast-catalog",
  "mast-crypto",
  "mast-engine",

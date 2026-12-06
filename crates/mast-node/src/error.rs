@@ -1,9 +1,10 @@
+use mast_api::{ApiError, ErrorCode};
 use mast_crypto::CryptoError;
 use mast_engine::EngineError;
 use mast_model::ModelError;
 use mast_platform::PlatformError;
 use mast_store::StoreError;
-use mast_sync::SyncError;
+use mast_sync::{RelayErrorCode, SyncError};
 use thiserror::Error;
 
 /// Everything that can go wrong in a node operation.
@@ -12,12 +13,19 @@ pub enum NodeError {
     /// The caller asked for something malformed or not allowed.
     #[error("{0}")]
     BadRequest(String),
-    #[error("{0} not found")]
+    /// The caller may not do this, such as retiring someone else's rule.
+    #[error("{0}")]
+    Forbidden(String),
+    #[error("{0}")]
     NotFound(String),
-    /// The node isn't in a state where this makes sense, such as accepting a
-    /// pairing on a device with no account.
+    /// The request clashes with the node's state, such as creating an
+    /// account on a device that has one.
     #[error("{0}")]
     Conflict(String),
+    /// The node can't do it now, such as accepting a pairing on a device with
+    /// no account.
+    #[error("{0}")]
+    Unavailable(String),
     #[error("store: {0}")]
     Store(#[from] StoreError),
     #[error("crypto: {0}")]
@@ -40,20 +48,51 @@ pub enum NodeError {
 }
 
 impl NodeError {
-    /// The error code the local API reports, as in `docs/local-api.md`.
-    pub fn code(&self) -> &'static str {
+    /// The local API error code, as in `docs/local-api.md`.
+    pub fn code(&self) -> ErrorCode {
         match self {
-            Self::BadRequest(_) | Self::Model(_) | Self::Json(_) => "bad_request",
-            Self::NotFound(_) => "not_found",
-            Self::Conflict(_) => "conflict",
-            Self::Sync(error) if error.is_retryable() => "unavailable",
-            Self::Sync(_) => "relay",
-            _ => "internal",
+            Self::BadRequest(_) | Self::Model(_) | Self::Json(_) => ErrorCode::BadRequest,
+            Self::Forbidden(_) => ErrorCode::Forbidden,
+            Self::NotFound(_) => ErrorCode::NotFound,
+            Self::Conflict(_) => ErrorCode::Conflict,
+            Self::Unavailable(_) => ErrorCode::Unavailable,
+            Self::Sync(error) if error.is_retryable() => ErrorCode::Unavailable,
+            Self::Sync(error) => match error.relay_code() {
+                Some(RelayErrorCode::Unauthenticated | RelayErrorCode::Forbidden) => {
+                    ErrorCode::Forbidden
+                }
+                Some(RelayErrorCode::NotFound) => ErrorCode::NotFound,
+                Some(RelayErrorCode::Conflict) => ErrorCode::Conflict,
+                Some(RelayErrorCode::BadRequest | RelayErrorCode::TooLarge) => {
+                    ErrorCode::BadRequest
+                }
+                _ => ErrorCode::Unavailable,
+            },
+            _ => ErrorCode::Internal,
         }
     }
 
     pub(crate) fn bad(message: impl Into<String>) -> Self {
         Self::BadRequest(message.into())
+    }
+}
+
+impl From<NodeError> for ApiError {
+    fn from(error: NodeError) -> Self {
+        ApiError::new(error.code(), error.to_string())
+    }
+}
+
+impl From<ApiError> for NodeError {
+    fn from(error: ApiError) -> Self {
+        match error.code {
+            ErrorCode::BadRequest => Self::BadRequest(error.message),
+            ErrorCode::Forbidden => Self::Forbidden(error.message),
+            ErrorCode::NotFound => Self::NotFound(error.message),
+            ErrorCode::Conflict => Self::Conflict(error.message),
+            ErrorCode::Unavailable => Self::Unavailable(error.message),
+            ErrorCode::Internal => Self::Internal(error.message),
+        }
     }
 }
 

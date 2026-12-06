@@ -1,12 +1,12 @@
 use futures_util::stream::BoxStream;
-use mast_model::{Attestation, EventId, Mapping, RuleId};
+use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
 
 use crate::{
     AcceptPairing, AccountCreated, ApiError, BrowserDecision, BrowserHeartbeat,
-    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, Devices, Events,
-    EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted, PairingState, Recorded,
-    RetireStarted, RuleAdded, Rules, StartPairing, Status, Template, UsageDetail, UsageDetailQuery,
-    UsageSummary, UsageSummaryQuery, WatchMessage,
+    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeviceRevoked,
+    Devices, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted, PairingState,
+    Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template, UsageDetail,
+    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage,
 };
 
 /// Every message the node produces, from the moment of subscribing. Ends
@@ -34,6 +34,8 @@ pub trait Backend: Send + Sync + 'static {
     async fn accept_pairing(&self, request: AcceptPairing) -> Result<PairingAccepted, ApiError>;
     /// `GET /devices`.
     async fn devices(&self) -> Result<Devices, ApiError>;
+    /// `POST /devices/{id}/revoke`: revoke another client of the account now.
+    async fn revoke_device(&self, device: ClientId) -> Result<DeviceRevoked, ApiError>;
     /// `GET /usage/summary`.
     async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<UsageSummary, ApiError>;
     /// `GET /usage/detail`.
