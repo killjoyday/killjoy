@@ -353,7 +353,10 @@ function Join({ initialRelay = '', rejoin = false }: { initialRelay?: string; re
         </p>
       )}
       {!rejoin && <p class="muted">This shows a code. Enter it on a device already in the account to let this one in.</p>}
-      <Field label="Relay address" help="The same relay your other devices use. Its Devices screen shows it.">
+      <Field
+        label="Relay address"
+        help={rejoin ? 'The relay this device belonged to.' : 'The same relay your other devices use. Its Devices screen shows it.'}
+      >
         <input type="url" required placeholder="https://relay.example" value={relay} onInput={(e) => setRelay(e.currentTarget.value)} />
       </Field>
       <Field label="Name for this device">

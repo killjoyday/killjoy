@@ -899,7 +899,8 @@ pre.command {
   padding: 10px 12px;
   border-radius: var(--radius);
   font-size: 13px;
-  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   margin: 12px 0 0;
 }
 
@@ -1722,16 +1723,15 @@ summary.label {
 .preset-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  border-top: 1px solid var(--rule);
 }
 
 .preset {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--rule);
-  border-radius: var(--radius);
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--rule);
   cursor: pointer;
 }
 
@@ -1740,7 +1740,6 @@ summary.label {
 }
 
 .preset.chosen {
-  border-color: var(--accent);
   background: var(--fill);
 }
 
@@ -1832,6 +1831,9 @@ summary.label {
     grid-column: 1;
     grid-row: auto;
     margin-top: 6px;
+  }
+  .client-row .controls .button.quiet {
+    margin-left: -8px;
   }
 }
 

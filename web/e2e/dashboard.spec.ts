@@ -1,5 +1,26 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import { expect, test } from '@playwright/test';
+import { TOKEN } from '../playwright.config';
 import { open, settled } from './screens';
+
+async function startDemo(port: number, extraArgs: string[]): Promise<ChildProcess> {
+  const bin = process.env.MAST_DEMO_BIN ?? '../target/debug/examples/dashboard-demo';
+  const child = spawn(bin, ['--port', String(port), '--token', TOKEN, ...extraArgs], {
+    stdio: 'ignore',
+  });
+  const url = `http://127.0.0.1:${port}/`;
+  for (let i = 0; i < 60; i += 1) {
+    try {
+      const res = await fetch(url);
+      if (res.ok || res.status === 401 || res.status === 503) return child;
+    } catch {
+      // Starting up.
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  child.kill('SIGTERM');
+  throw new Error(`demo server on :${port} did not start`);
+}
 
 // The main path of each screen, against the demo server. Tests share one
 // server, so each one adds things under names no other test uses.
@@ -43,9 +64,12 @@ test('history goes from a range down to single intervals', async ({ page }) => {
   await expect(page.getByRole('cell', { name: /youtube/i }).first()).toBeVisible();
 });
 
-test('rules read in plain words, and retiring says how long it takes', async ({ page }) => {
+test('rules read in plain words, show richer state, and retiring says how long it takes', async ({ page }) => {
   await open(page, 'rules');
   await expect(page.getByText('Block video after more than 45 minutes of use today across your devices.')).toBeVisible();
+  await expect(page.locator('.rule', { hasText: 'Evening Reddit pause' })).toContainText('added by Claude (coach)');
+  await expect(page.locator('.rule', { hasText: 'Break the Reels loop' })).toContainText('2 of 4 opens');
+
   const bedtime = page.locator('.rule', { hasText: 'Bedtime' });
   await bedtime.getByRole('button', { name: /Retire/ }).click();
   const dialog = page.getByRole('dialog');
@@ -59,6 +83,12 @@ test('rules read in plain words, and retiring says how long it takes', async ({ 
   await loop.getByRole('button', { name: 'Cancel retirement' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel the retirement' }).click();
   await expect(loop).not.toContainText('retiring in');
+
+  // Rule detail shows sender and progress from RuleState.
+  await page.getByRole('link', { name: 'Video budget' }).click();
+  await expect(page.getByRole('heading', { name: 'Video budget', level: 1 })).toBeVisible();
+  await expect(page.getByText(/added by laptop/)).toBeVisible();
+  await expect(page.getByText(/of 45m used/)).toBeVisible();
 });
 
 test('a nested rule built in the builder is added and listed', async ({ page }) => {
@@ -166,26 +196,112 @@ test('categories show members, take additions and resolve lookups', async ({ pag
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
 });
 
-test('devices list the account and can remove an app', async ({ page }) => {
+test('devices list clients with access readings, admit an agent and remove an app', async ({ page }) => {
   await open(page, 'devices');
   await expect(page.getByText('Synced through')).toBeVisible();
-  await expect(page.getByRole('cell', { name: 'Pixel 8', exact: true })).toBeVisible();
+  await expect(page.getByText('2 incoming events failed checks')).toBeVisible();
+
+  const pixel = page.locator('.client-row', { hasText: 'Pixel 8' });
+  await expect(pixel).toContainText('Full device access.');
+
+  const agent = page.locator('.client-row', { hasText: 'Claude (coach)' });
+  await expect(agent).toContainText('Can read daily totals and rules.');
+  await expect(agent).toContainText('up to 1 day to retire');
+  await expect(agent).toContainText('Can’t add allows or start removing rules.');
+
+  // Admit a waiting agent via inspect -> choose preset & customize -> accept.
+  await page.getByLabel('Pairing code').fill('AGNT-5678');
+  await page.getByRole('button', { name: 'Check code' }).click();
+  const panel = page.locator('.admit-panel');
+  await expect(panel).toContainText('Focus coach');
+  await expect(panel).toContainText('agent');
+  await panel.getByLabel(/Coach \(blocks up to 1 day\)/).check();
+  await expect(panel.locator('.statement')).toContainText('add blocks (up to 1 day to retire)');
+  await panel.getByRole('button', { name: 'Adjust access details…' }).click();
+  await panel.getByLabel(/Detailed usage/).check();
+  await expect(panel.locator('.statement')).toContainText('detailed usage');
+  await panel.getByRole('button', { name: 'Admit agent' }).click();
+
+  await expect(page.getByRole('status')).toContainText('Admitted Focus coach (agent).');
+  const admitted = page.locator('.client-row', { hasText: 'Focus coach' });
+  await expect(admitted).toContainText('detailed usage');
+  await expect(admitted).toContainText('up to 1 day to retire');
+
+  // Removing an app updates its state to Removed.
   await page.getByRole('button', { name: 'Remove Focus timer' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('can no longer send to your account');
-  // The demo backend has no revocation yet (another branch adds it), so
-  // this checks the request the dashboard makes and that the dialog closes.
-  const revoked = page.waitForRequest((r) => r.method() === 'POST' && /\/v1\/devices\/c_focustimer\w+\/revoke$/.test(r.url()));
-  await dialog.getByRole('button', { name: 'Remove it' }).click();
-  await revoked;
+  await expect(dialog).toContainText('stream keys are rotated');
+  await dialog.getByRole('button', { name: 'Remove app' }).click();
   await expect(dialog).toBeHidden();
+  await expect(page.locator('.client-row', { hasText: 'Focus timer' })).toContainText('Removed');
+});
+
+test('proposals inbox shows count, accepts a retirement with timing, and declines with reason', async ({ page }) => {
+  await open(page, 'today');
+  const nav = page.getByRole('navigation', { name: 'Screens' });
+  const navLink = nav.getByRole('link', { name: /^Proposals/ });
+  await expect(navLink).toContainText('2');
+  await navLink.click();
+
+  await expect(page.getByRole('heading', { name: 'Proposals', level: 1 })).toBeVisible();
+  const retireRow = page.locator('.proposal', { hasText: 'Video budget' });
+  await expect(retireRow).toContainText('Claude (coach)');
+  await expect(retireRow).toContainText('You have stayed under the video budget for a week.');
+
+  // Accept the retirement proposal and check the resulting retirement timing.
+  await retireRow.getByRole('button', { name: 'Accept…' }).click();
+  const acceptDialog = page.getByRole('dialog');
+  await expect(acceptDialog).toContainText('Video budget');
+  await acceptDialog.getByRole('button', { name: 'Accept proposal' }).click();
+  await expect(acceptDialog).toBeHidden();
+  await expect(page.getByRole('status')).toContainText('Retirement started for Video budget');
+  await expect(page.getByRole('status')).toContainText('in 24 hours');
+  await expect(navLink).toContainText('1');
+
+  // Decline the add-allow proposal with a reason.
+  const addRow = page.locator('.proposal', { hasText: 'Weekend morning reading' });
+  await expect(addRow).toContainText('Allow news.ycombinator.com');
+  await addRow.getByRole('button', { name: 'Decline…' }).click();
+  const declineDialog = page.getByRole('dialog');
+  await declineDialog.getByLabel('Reason (optional)').fill('Keep weekends quiet too');
+  await declineDialog.getByRole('button', { name: 'Decline proposal' }).click();
+  await expect(declineDialog).toBeHidden();
+  await expect(page.getByRole('status')).toContainText('Keep weekends quiet too');
+  await expect(page.getByRole('heading', { name: 'No open proposals' })).toBeVisible();
+  await expect(navLink).not.toContainText('1');
+});
+
+test('removed device state explains rules still apply and lets the device rejoin', async ({ page }) => {
+  const port = Number(process.env.MAST_E2E_PORT ?? 47312) + 1;
+  const child = await startDemo(port, ['--revoked']);
+  try {
+    await page.goto(`http://127.0.0.1:${port}/?token=${TOKEN}#/today`);
+    await page.locator('main h1').first().waitFor();
+    const banner = page.locator('.banner');
+    await expect(banner).toContainText('This device was removed from the account.');
+    await expect(banner).toContainText('Existing rules still apply here');
+
+    await banner.getByRole('link', { name: 'Devices' }).click();
+    await expect(page.getByRole('heading', { name: 'Rejoin the account' })).toBeVisible();
+    await expect(page.getByText('mast pair start --relay')).toBeVisible();
+    await expect(page.getByText('this device was removed from the account', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Connect a device, app or agent' })).toHaveCount(0);
+
+    // Starting pairing rejoins the account cleanly.
+    await page.getByRole('button', { name: 'Show a pairing code' }).click();
+    await expect(page.locator('.pairing-code')).toContainText('WXYZ-2345');
+    await expect(banner).toBeHidden({ timeout: 10_000 });
+    await expect(page.getByRole('heading', { name: 'Connect a device, app or agent' })).toBeVisible();
+  } finally {
+    child.kill('SIGTERM');
+  }
 });
 
 test('every screen is reachable from the keyboard', async ({ page }) => {
   await open(page, 'today');
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
-  for (const name of ['Today', 'History', 'Rules', 'Activity', 'Categories', 'Devices']) {
+  for (const name of [/^Today$/, /^History$/, /^Rules$/, /^Proposals/, /^Activity$/, /^Categories$/, /^Devices$/]) {
     await page.keyboard.press('Tab');
     await expect(page.getByRole('navigation', { name: 'Screens' }).getByRole('link', { name })).toBeFocused();
   }
