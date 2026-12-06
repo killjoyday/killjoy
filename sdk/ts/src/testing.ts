@@ -303,6 +303,7 @@ export class TestDevice {
       grant,
       roots: info.roots,
       account_secret: this.secret.toB64(),
+      ...(own === null ? {} : { ext_stream: own }),
     });
     await this.relay.putPairingResponse(pairing.id(), response);
     return { client, kind: request.kind, name: request.name, grant: granted, stream: own };

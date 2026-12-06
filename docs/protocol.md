@@ -24,6 +24,8 @@ This is the contract between devices, clients and the relay. `docs/spec.md` says
 
 A client id is derived from its key, so an id can't be claimed by another key.
 
+Where an id's form matters, readers check it. Every id joined into a signing input with line feeds (an envelope's `id`, `stream` and `sender`, and its `slot`) must have its exact form, or the envelope doesn't parse. In a signed grant, `client` must be derived from `sign_key`, `issuer` from the key that verifies the signature, and `account` must be the expected account. Every other id (a grant's `person` and the keys of its `streams`, the ids inside event bodies) is only compared with others and never joined into anything signed, so one in the wrong form matches nothing; the Rust model doesn't check those when it reads them. The relay checks the form of every id it stores, and the local API checks ids in its paths.
+
 ## Keys
 
 Every client (device, app or agent) has:
@@ -63,7 +65,9 @@ Each stream epoch has an X25519 key pair. A device announces the public key with
 
 carried as `payload_b64 + "." + sig_b64`, where the signature is Ed25519 over `"mast/streamkey/v1\n" + payload_b64` by the issuer, who must hold a valid device grant with `issue: true`. Clients verify this before encrypting to the key, so the relay can't substitute its own.
 
-The private key is wrapped to each reader with HPKE: `info = "mast/keywrap/v1"`, `aad = stream + "\n" + epoch + "\n" + reader client id`, plaintext = the 32-byte private key.
+A record is judged at the client's current time when the client loads it (see "When now is" under Grants), not at its registration, which the relay doesn't list: its issuer must hold a valid device grant with `issue: true` then. A client encrypts to the newest epoch whose record passed. The SDK judges every record again on each refresh, so it stops encrypting to an epoch once its issuer is revoked or expires; the node keeps an epoch it has accepted until a newer one is announced, which the device that revokes another does at once by rotating. Reading is not limited this way: a reader keeps using the private keys wrapped to it for older epochs, since a wrong key can only stop it reading and every event is checked against its sender's grant anyway. The SDK also requires the record of such an epoch to be signed by a client of the account and to match the unwrapped key.
+
+The private key is wrapped to each reader with HPKE: `info = "mast/keywrap/v1"`, `aad = stream + "\n" + epoch + "\n" + reader client id`, plaintext = the 32-byte X25519 private key in its clamped form (RFC 7748: the low three bits of the first byte cleared, the top bit of the last byte cleared and the bit below it set). Clamping doesn't change the key, but it fixes its bytes, so every implementation wraps the same plaintext; `testdata/vectors/stream_key.json` has an example.
 
 Rotating a stream key means announcing epoch N+1 and wrapping it to the remaining readers.
 
@@ -151,6 +155,8 @@ Precisely, whether a client holds a valid grant at time T is decided from the re
 - If several of a client's grants are valid at T, the most recently registered one applies.
 - A grant's `client` must equal the id derived from its `sign_key`, and its `account` must be the account it is registered to.
 
+**When now is.** An event is judged at its `received` time. Anything a client judges "now" (its own grant, which clients are valid, a stream key record before encrypting to it) is judged at its estimate of the relay's clock, but no earlier than the newest `registered_at` among the grants it has listed. The relay's clock has passed every registration, so an estimate a few milliseconds slow must not make a grant registered a moment ago look not yet valid.
+
 ## Request authentication
 
 Every relay request except `GET /v1/time` and the pairing mailbox carries:
@@ -200,7 +206,7 @@ A new device has no grant, so pairing goes through a short-lived mailbox address
 1. The new device makes a random 10-byte pairing secret `S` and shows it as 16 base32 characters.
 2. `pairing id = base32(SHA-256("mast/pairing/v1\n" + S)[0..10])`, hashing the 10 raw bytes of `S`, and `key = HKDF-SHA256(S, info = "mast/pairing/v1")`.
 3. The new device `PUT /pairings/{id}/request` with `{ "box": "b64" }`. A box is a 12-byte random nonce followed by ChaCha20-Poly1305 ciphertext under `key`, with no associated data. The plaintext is `{ "sign_key", "enc_key", "name", "kind" }`.
-4. An existing device is given `S`, reads `GET /pairings/{id}/request`, issues a grant, registers it, wraps the stream keys, and `PUT /pairings/{id}/response` with a box holding `{ "relay", "account", "person", "grant", "roots", "account_secret" }`.
+4. An existing device is given `S`, reads `GET /pairings/{id}/request`, issues a grant, registers it, wraps the stream keys, and `PUT /pairings/{id}/response` with a box holding `{ "relay", "account", "person", "grant", "roots", "account_secret", "ext_stream" }`. `ext_stream` is present only for an app or agent: it is the `ext` stream the device made for the new client's own events, which the grant lets it append to. A device makes its own `ext` stream when it joins.
 5. The new device polls `GET /pairings/{id}/response`.
 
 A mailbox lives for 10 minutes from its first write. Each side can be written once: writing the same box again succeeds, a different one is a `conflict`. `GET` returns `{ "box" }`, or `not_found` until that side is written. The relay learns nothing but the timing.

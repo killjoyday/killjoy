@@ -1,0 +1,299 @@
+// A real device node admits the SDK. This starts `mastd` (with its scripted
+// test platform, so no desktop is observed or enforced on) on a socket and
+// data directory of its own, creates an account on the test relay with the
+// `mast` command, and admits an SDK agent and an SDK app with
+// `mast pair accept`. Each check is made from both sides: what the SDK can
+// do, and what the node made of it.
+//
+// Build the binaries with
+// `rcargo --pull mastd --pull mast build -p mastd -p mast-cli` at the
+// repository root; these tests fail with that instruction if they are
+// missing.
+
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import {
+  type EventSubscription,
+  MastClient,
+  type MastError,
+  MemoryStorage,
+  NotAllowedError,
+  RelayClient,
+  RelayError,
+  Rule,
+  STREAM_KEY,
+  newEventId,
+  newRuleId,
+  parseEncKey,
+  parseSigned,
+  sealEvent,
+} from "../../src/index.ts";
+import { repoRoot } from "../../vitest.shared.ts";
+import { RELAY, SIGNUP_TOKEN, until } from "../support/env.ts";
+
+const MASTD = join(repoRoot, "target/debug/mastd");
+const MAST = join(repoRoot, "target/debug/mast");
+const HOUR = 3_600_000;
+const GAME = "org.example.game";
+const CHESS = "org.example.chess";
+
+let dir = "";
+let socketDir = "";
+let socket = "";
+let mastd: ChildProcess | undefined;
+let log = "";
+
+/** Runs `mast --json <args>` against the test's node and returns what it printed. */
+async function mast<T = any>(...args: string[]): Promise<T> {
+  try {
+    const { stdout } = await promisify(execFile)(MAST, ["--socket", socket, "--json", ...args], { timeout: 60_000 });
+    return JSON.parse(stdout) as T;
+  } catch (error) {
+    const stderr = (error as { stderr?: string }).stderr ?? "";
+    throw new Error(`mast ${args.join(" ")} failed: ${stderr.trim() || error}\nmastd log:\n${log.slice(-4_000)}`);
+  }
+}
+
+beforeAll(async () => {
+  for (const binary of [MASTD, MAST]) {
+    if (!existsSync(binary)) {
+      throw new Error(
+        `${binary} is missing: run \`rcargo --pull mastd --pull mast build -p mastd -p mast-cli\` at the repository root`,
+      );
+    }
+  }
+  dir = await mkdtemp(join(import.meta.dirname, "../../.scratch-mastd-"));
+  // A Unix socket path is limited to about 100 bytes, so the socket goes in
+  // the runtime directory when there is one.
+  socketDir = process.env.XDG_RUNTIME_DIR ? await mkdtemp(join(process.env.XDG_RUNTIME_DIR, "mast-sdk-")) : dir;
+  socket = join(socketDir, "mast.sock");
+  // Never the person's own configuration or service.
+  const env: NodeJS.ProcessEnv = { ...process.env, XDG_CONFIG_HOME: join(dir, "config") };
+  for (const name of ["MAST_CONFIG", "MAST_LOG", "MAST_SOCKET", "MAST_DATA_DIR", "MAST_DRY_RUN"]) delete env[name];
+  mastd = spawn(
+    MASTD,
+    [
+      "--data-dir", join(dir, "data"),
+      "--socket", socket,
+      "--test-platform", join(dir, "platform"),
+      "--device-name", "laptop",
+      "--zone", "Etc/UTC",
+      "-v",
+    ],
+    { env, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  mastd.stdout?.on("data", (chunk) => (log += chunk));
+  mastd.stderr?.on("data", (chunk) => (log += chunk));
+  await until(
+    async () => {
+      if (mastd?.exitCode !== null) throw new Error(`mastd exited:\n${log}`);
+      return existsSync(socket) && (await mast("status").then(() => true, () => false));
+    },
+    "mastd to answer",
+    30_000,
+  );
+  await mast("account", "create", "--relay", RELAY, "--signup-token", SIGNUP_TOKEN, "--device-name", "laptop");
+});
+
+afterAll(async () => {
+  if (mastd && mastd.exitCode === null) {
+    const exited = new Promise((resolve) => mastd!.once("exit", resolve));
+    mastd.kill("SIGTERM");
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+    if (mastd.exitCode === null) mastd.kill("SIGKILL");
+  }
+  await rm(dir, { recursive: true, force: true });
+  if (socketDir !== dir) await rm(socketDir, { recursive: true, force: true });
+});
+
+/** Pairs a new SDK client and has the node admit it with `mast pair accept <code> <flags>`. */
+async function admit(kind: "app" | "agent", name: string, ...flags: string[]) {
+  const client = await MastClient.open({ storage: new MemoryStorage() });
+  const { code } = await client.startPairing({ relay: RELAY, name, kind });
+  const accepted = await mast("pair", "accept", code, "--kind", kind, ...flags, "-y");
+  await client.waitForAdmission({ pollMs: 50 });
+  return { client, accepted };
+}
+
+async function collect<T>(events: AsyncIterable<T>): Promise<T[]> {
+  const all: T[] = [];
+  for await (const event of events) all.push(event);
+  return all;
+}
+
+const block = (name: string, app: string, delayMs: number) => ({
+  name,
+  target: { any: [{ app }] },
+  action: [{ do: "block" as const }],
+  retire: { delay_ms: delayMs },
+});
+
+/** Whether the node blocks `app` right now. */
+const blocked = async (app: string) => !(await mast<{ allowed: boolean }>("decide", "--app", app)).allowed;
+
+describe("a real device node admits the SDK", () => {
+  let agent: MastClient;
+  let app: MastClient;
+  let account = "";
+  let person = "";
+
+  test("an agent and an app are admitted with the grants the node gave them", async () => {
+    const status = await mast("status");
+    account = status.account.account;
+    person = status.person;
+
+    const admitted = await admit(
+      "agent",
+      "Usage agent",
+      "--read", "summary,rules",
+      "--write", "rules",
+      "--rule-cap", "add-block:24h",
+    );
+    agent = admitted.client;
+    expect(admitted.accepted).toMatchObject({ device: agent.clientId, kind: "agent", name: "Usage agent" });
+    const access = agent.access();
+    expect(access).toMatchObject({ account, kind: "agent", person, rules: { addBlock: { maxRetireMs: 24 * HOUR }, addAllow: false, retire: false } });
+    // The node named the agent's own stream in its answer.
+    expect(access.ownStream).toMatch(/^s_/);
+    expect(access.streams.find((s) => s.own)).toMatchObject({ class: "ext", append: true });
+    expect(access.problems).toEqual([]);
+
+    ({ client: app } = await admit("app", "Workout log"));
+    expect(app.access()).toMatchObject({ kind: "app", rules: { addBlock: null, addAllow: false, retire: false } });
+    expect(app.access().ownStream).toMatch(/^s_/);
+    expect(app.access().ownStream).not.toBe(access.ownStream);
+    expect(app.access().streams.filter((s) => s.read)).toEqual([]);
+
+    // The node lists both, with what it granted.
+    const { devices } = await mast<{ devices: { id: string; kind: string; valid: boolean; grant: unknown }[] }>("devices");
+    expect(devices.find((d) => d.id === agent.clientId)).toMatchObject({
+      kind: "agent",
+      valid: true,
+      grant: { read: ["summary", "rules"], rules: { add_block: { max_retire_ms: 24 * HOUR } } },
+    });
+    expect(devices.find((d) => d.id === app.clientId)).toMatchObject({ kind: "app", valid: true, grant: { write: ["ext"] } });
+  });
+
+  test("the agent reads only the streams it was granted", async () => {
+    const readable = agent.access().streams.filter((s) => s.read);
+    expect(readable.map((s) => s.class).sort()).toEqual(["rules", "summary"]);
+    // Each has a key wrapped to it.
+    for (const stream of readable) expect(stream.readableEpochs.length).toBeGreaterThan(0);
+
+    // The SDK refuses to ask for anything else...
+    for (const streams of [["state"], ["detail"]]) {
+      expect(await collect(agent.events({ streams })).catch((e: unknown) => e)).toBeInstanceOf(NotAllowedError);
+    }
+    // ...the relay refuses it when asked anyway...
+    const relay = new RelayClient({ baseUrl: RELAY, identity: agent.identity });
+    const state = agent.streamId("state");
+    const refused = await relay.fetchEvents(account, { streams: [state] }).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(RelayError);
+    expect((refused as RelayError).relayCode).toBe("forbidden");
+    // ...and no key of the node's state or detail streams was wrapped to it.
+    const device = (await mast("status")).device as string;
+    for (const stream of [state, agent.streamId("detail", device)]) {
+      const wrapped = await relay.getWrappedKey(account, stream, 1).catch((e: unknown) => e);
+      expect(wrapped, stream).toBeInstanceOf(RelayError);
+    }
+    // Reading everything yields only events from the streams it may read,
+    // although the node has written heartbeats and its directory to `state`.
+    const events = await collect(agent.events());
+    expect(new Set(events.map((e) => e.streamClass)).size).toBeLessThanOrEqual(2);
+    for (const event of events) expect(["summary", "rules"]).toContain(event.streamClass);
+  });
+
+  test("the node enforces the agent's block within its cap, and drops one over it", async () => {
+    expect(await blocked(GAME)).toBe(false);
+    const { rule } = await agent.addBlock(block("No games", GAME, 12 * HOUR));
+    await until(() => blocked(GAME), "the node to block the game", 30_000);
+    const { rules } = await mast<{ rules: { rule: { id: string }; in_force: boolean }[] }>("rules");
+    expect(rules.find((r) => r.rule.id === rule.id)).toMatchObject({ in_force: true });
+    // The agent reads its own rule back from the rules stream.
+    const read = await collect(agent.events({ streams: ["rules"], types: ["core/rule"] }));
+    expect(read.map((e) => e.data)).toContainEqual(rule);
+
+    // The SDK won't send a block over the cap...
+    const error = await agent.addBlock(block("All week", CHESS, 7 * 24 * HOUR)).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NotAllowedError);
+    // ...so send one by hand, as a client that ignored its grant would. The
+    // relay takes it (it can't read rules); the node drops it and counts it.
+    const dropped = (await mast("status")).dropped as number;
+    const relay = new RelayClient({ baseUrl: RELAY, identity: agent.identity });
+    const rulesStream = agent.streamId("rules");
+    const record = (await relay.listStreams(account)).filter((r) => r.stream === rulesStream).at(-1)!;
+    const key = parseSigned(STREAM_KEY, record.record, account).payload;
+    const over = Rule.parse({ ...block("All week", CHESS, 7 * 24 * HOUR), kind: "block", id: newRuleId(), owner: person, subject: person });
+    const now = Date.now();
+    const envelope = sealEvent({
+      sender: agent.identity,
+      stream: rulesStream,
+      epoch: key.epoch,
+      streamKey: parseEncKey(key.enc_key),
+      id: newEventId(now),
+      body: { type: "core/rule", time: now, data: over },
+    });
+    expect((await relay.appendEvents(account, [envelope])).accepted).toHaveLength(1);
+    await until(async () => (await mast("status")).dropped > dropped, "the node to drop the block over the cap", 30_000);
+    expect((await mast("status")).dropped).toBe(dropped + 1);
+    expect((await mast<{ rules: { rule: { id: string } }[] }>("rules")).rules.map((r) => r.rule.id)).not.toContain(over.id);
+    expect(await blocked(CHESS)).toBe(false);
+  });
+
+  test("the app's own event reaches the node, untrusted", async () => {
+    const published = await app.publish("app.workout/finished", { minutes: 35, kind: "run" });
+    expect(published.stream).toBe(app.access().ownStream);
+    const found = await until(async () => {
+      const { events } = await mast<{ events: any[] }>("events", "--class", "ext", "--sender", app.clientId);
+      return events.find((e) => e.id === published.id);
+    }, "the app's event on the node", 30_000);
+    expect(found).toMatchObject({
+      stream: published.stream,
+      stream_class: "ext",
+      type: "app.workout/finished",
+      data: { minutes: 35, kind: "run" },
+      trusted: false,
+    });
+  });
+
+  test("the agent's proposal shows on the node, and accepting it has the effect proposed", async () => {
+    const proposed = await agent.propose({ add: { kind: "block", ...block("Chess in the week", CHESS, 7 * 24 * HOUR) }, reason: "You asked me to." });
+    expect(proposed.stream).toBe(agent.access().ownStream);
+    // A proposal changes nothing by itself.
+    const proposal = await until(async () => {
+      const { proposals } = await mast<{ proposals: any[] }>("proposals");
+      return proposals.find((p) => p.event === proposed.id);
+    }, "the proposal on the node", 30_000);
+    expect(proposal).toMatchObject({ sender: agent.clientId, sender_kind: "agent", reason: "You asked me to.", add: { name: "Chess in the week" } });
+    expect(await blocked(CHESS)).toBe(false);
+
+    await mast("proposal", "accept", proposed.id);
+    await until(() => blocked(CHESS), "the accepted proposal to block chess", 30_000);
+    const { rules } = await mast<{ rules: { rule: { name?: string; retire: { delay_ms: number } }; in_force: boolean }[] }>("rules");
+    expect(rules.find((r) => r.rule.name === "Chess in the week")).toMatchObject({ in_force: true, rule: { retire: { delay_ms: 7 * 24 * HOUR } } });
+    expect((await mast<{ proposals: any[] }>("proposals")).proposals.map((p) => p.event)).not.toContain(proposed.id);
+  });
+
+  test("revoking the agent on the node ends it, as a typed error", async () => {
+    const ended: Promise<MastError | undefined> = new Promise((resolve) => {
+      const subscription: EventSubscription = agent.subscribe({ onEvent: () => {}, onEnd: resolve });
+      void subscription;
+    });
+    // Let the subscription connect before the revocation.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await mast("device", "revoke", agent.clientId);
+
+    expect((await ended)?.code).toBe("revoked");
+    expect(((await agent.refresh().catch((e: unknown) => e)) as MastError).code).toBe("revoked");
+    expect(((await agent.publish("app.agent/ping").catch((e: unknown) => e)) as MastError).code).toBe("revoked");
+    const { devices } = await mast<{ devices: { id: string; valid: boolean }[] }>("devices");
+    expect(devices.find((d) => d.id === agent.clientId)).toMatchObject({ valid: false });
+    // The app is untouched.
+    await app.refresh();
+    expect((await app.publish("app.workout/finished", { minutes: 5 })).stream).toBe(app.access().ownStream);
+  });
+});

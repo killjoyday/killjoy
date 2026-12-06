@@ -12,7 +12,21 @@ import { type Infer, U32_MAX, integer, object, optional, pattern, string } from 
 /** Domain separator for event signatures and the HPKE `info` for event bodies. */
 export const EVENT_CONTEXT = "mast/event/v1";
 
-/** An event as the relay sees it. The body is encrypted. */
+/** The longest slot, in characters. */
+export const MAX_SLOT_LEN = 64;
+
+/**
+ * A slot is 1 to 64 base64url characters. An empty one is refused because it
+ * signs the same as no slot at all.
+ */
+export const SLOT = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * An event as the relay sees it. The body is encrypted. Parsing checks the
+ * form of `id`, `stream`, `sender` and `slot`: the signing input joins them
+ * with line feeds, so a field that could hold one would let one signature
+ * stand for two different envelopes.
+ */
 export const Envelope = object("Envelope", {
   id: pattern(EVENT_ID, "an event id"),
   stream: pattern(STREAM_ID, "a stream id"),
@@ -20,7 +34,7 @@ export const Envelope = object("Envelope", {
   /** Which version of the stream key encrypted the body. */
   epoch: integer(0, U32_MAX),
   /** For one stream and sender, a newer event with the same slot replaces the older one. */
-  slot: optional(string()),
+  slot: optional(pattern(SLOT, "1 to 64 base64url characters")),
   /** base64url of the HPKE output (`enc || ciphertext`). */
   body: string(),
   /** base64url of the sender's Ed25519 signature. */

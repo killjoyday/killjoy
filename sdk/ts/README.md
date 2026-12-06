@@ -81,7 +81,7 @@ await client.propose({
 });
 ```
 
-If the grant has rule capabilities, add a block directly:
+If the grant has rule capabilities, add a block directly (`addAllow` and `retire` work the same way when the grant allows them):
 
 ```ts
 import { NotAllowedError } from "@mast/client";
@@ -149,7 +149,7 @@ pnpm typecheck        # the core is checked without Node's types, so a Node-only
 pnpm test             # unit tests in Node, including every file in testdata/vectors
 pnpm test:browser     # the same in Chromium (first: pnpm exec playwright install chromium)
 pnpm test:workerd     # unit and relay-backed tests inside workerd
-pnpm test:live        # relay-backed tests in Node and Chromium, the examples, and Rust interop
+pnpm test:live        # relay-backed tests in Node and Chromium, the examples, Rust interop and a real node
 pnpm build            # dist/
 pnpm size             # bundle size
 ```
@@ -157,5 +157,11 @@ pnpm size             # bundle size
 The relay-backed tests use a relay at `http://127.0.0.1:8794` and start one from `relay/` if nothing answers there (set up `relay/` as in the five-minute start). `MAST_TEST_RELAY` and `MAST_TEST_SIGNUP_TOKEN` point them elsewhere.
 
 The Rust interop tests need the `mast-interop` binary: `rcargo --pull mast-interop build -p mast-interop` at the repository root.
+
+`test/interop/mastd.test.ts` has a real device node admit the SDK. It starts `mastd` with its scripted test platform (nothing on the desktop is observed or enforced), on a socket under `$XDG_RUNTIME_DIR` and a data directory under `.scratch-mastd-*`, both removed afterwards, and never reads your own Mast configuration. Through the `mast` command it creates an account on the test relay, admits an agent with `mast pair accept <code> --kind agent --read summary,rules --write rules --rule-cap add-block:24h` and an app with `--kind app`, and checks from both sides: the agent reads only the streams it was granted, its block within the cap is enforced (`mast decide`) and one over the cap is dropped (`mast status` counts it), the app's event arrives untrusted (`mast events`), a proposal shows in `mast proposals` and `mast proposal accept` makes the change, and `mast device revoke` ends the agent with a `revoked` error. It needs the `mastd` and `mast` binaries: `rcargo --pull mastd --pull mast build -p mastd -p mast-cli` at the repository root. To run it alone against a relay already started on port 8794:
+
+```sh
+pnpm exec vitest run --config vitest.live.config.ts test/interop/mastd.test.ts
+```
 
 The event and rule types in `src/model.ts` are checked against the Rust model through `testdata/vectors/model.json`, which the Rust core generates with one sample of every type and every enum variant. `test/unit/model.test.ts` fails if a field or variant exists on one side only.

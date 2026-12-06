@@ -5,8 +5,8 @@
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { b64, base32, concat, fromB64, fromBase32, fromUtf8, hkdf32, randomBytes, sha256, utf8 } from "./encoding.ts";
 import { MastError, malformed } from "./errors.ts";
-import { ACCOUNT_ID, PERSON_ID } from "./ids.ts";
-import { type Infer, type Schema, array, object, pattern, string } from "./schema.ts";
+import { ACCOUNT_ID, PERSON_ID, STREAM_ID } from "./ids.ts";
+import { type Infer, type Schema, array, object, optional, pattern, string } from "./schema.ts";
 import { ClientKind } from "./signed.ts";
 
 export const PAIRING_CONTEXT = "mast/pairing/v1";
@@ -38,6 +38,11 @@ export const PairingResponse = object("PairingResponse", {
   roots: array(string()),
   /** base64url of the 32-byte account secret. */
   account_secret: string(),
+  /**
+   * For an app or agent, the `ext` stream its own events go to, which its
+   * grant lets it append to. The answer to a device has none.
+   */
+  ext_stream: optional(pattern(STREAM_ID, "a stream id")),
 });
 export type PairingResponse = Infer<typeof PairingResponse>;
 
@@ -115,7 +120,7 @@ export class PairingSecret {
     return b64(concat(nonce, ciphertext));
   }
 
-  #open<T>(schema: Schema<T>, sealed: string): T {
+  #open<T>(schema: Schema<T, unknown>, sealed: string): T {
     const bytes = fromB64(sealed);
     let plaintext: Uint8Array;
     try {

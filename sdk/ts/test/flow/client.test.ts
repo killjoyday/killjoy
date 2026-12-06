@@ -10,8 +10,17 @@ import {
   MemoryStorage,
   NotAllowedError,
   type SkippedEvent,
+  EncKeyPair,
+  GRANT,
+  Identity,
+  RelayClient,
+  STREAM_KEY,
   isEvent,
+  newEventId,
   newRuleId,
+  sealEvent,
+  signPayload,
+  wrapStreamKey,
 } from "../../src/index.ts";
 import { TestDevice } from "../../src/testing.ts";
 import { RELAY, SIGNUP_TOKEN, until } from "../support/env.ts";
@@ -325,6 +334,49 @@ describe("writing", () => {
     const error = await failure(agent.addBlock(block(HOUR)));
     expect((error as NotAllowedError).needs).toContain("append on rules stream");
   });
+
+  test("adding an allow and starting a retirement need their own rights", async () => {
+    const device = await newDevice();
+    const blocker = await join(device, "agent", {
+      read: ["rules"],
+      append: ["rules"],
+      rules: { add_block: { max_retire_ms: null } },
+    });
+    const { rule } = await blocker.addBlock(block(HOUR));
+    const { action: _, ...rest } = block(HOUR);
+    const allow = { ...rest, name: "Video at lunch" };
+    // add_block alone gives neither.
+    let error = await failure(blocker.addAllow(allow));
+    expect(error).toBeInstanceOf(NotAllowedError);
+    expect((error as NotAllowedError).needs).toBe("the rule capability add_allow");
+    error = await failure(blocker.retire(rule.id));
+    expect((error as NotAllowedError).needs).toBe("the rule capability retire");
+
+    const helper = await join(device, "agent", {
+      read: ["rules"],
+      append: ["rules"],
+      rules: { add_allow: true, retire: true },
+    });
+    expect(helper.access().rules).toEqual({ addBlock: null, addAllow: true, retire: true });
+    const added = await helper.addAllow(allow);
+    expect(added.rule).toMatchObject({ kind: "allow", owner: device.person, name: "Video at lunch" });
+    expect(added.event.stream).toBe(device.streamId("rules"));
+    const retired = await helper.retire(rule.id);
+    expect(retired.stream).toBe(device.streamId("rules"));
+    expect((await failure(helper.retire("not a rule"))).code).toBe("invalid_argument");
+    expect((await failure(helper.addAllow({ ...allow, owner: "p_aaaaaaaaaaaaaaaaaaaaaaaaaa" }))).code).toBe("not_allowed");
+    // A device reads both as the helper's.
+    const read = (await device.events()).filter((e) => e.sender === helper.clientId);
+    expect(read.map((e) => [e.body.type, e.body.data])).toEqual([
+      ["core/rule", added.rule],
+      ["core/retire", { rule: rule.id }],
+    ]);
+
+    // The rights without append on the rules stream are reported as that.
+    const unwired = await join(device, "agent", { rules: { add_allow: true, retire: true } });
+    expect(((await failure(unwired.addAllow(allow))) as NotAllowedError).needs).toContain("append on rules stream");
+    expect(((await failure(unwired.retire(rule.id))) as NotAllowedError).needs).toContain("append on rules stream");
+  });
 });
 
 describe("following", () => {
@@ -374,6 +426,71 @@ describe("following", () => {
     await client.publish("app.agent/two");
     await loop;
     expect(seen).toEqual(["app.agent/one", "app.agent/two"]);
+  });
+
+  test("an epoch announced by a device revoked since stays readable, but is not encrypted to", async () => {
+    const device = await newDevice();
+    const client = await join(device, "agent", { read: ["summary"] });
+    const summary = device.streamId("summary");
+
+    // A second device joins, announces a new epoch of the summary stream
+    // (5, clear of the epochs the test device will use), wraps it to the
+    // agent and writes to it.
+    const phone = Identity.generate();
+    const grant = signPayload(device.identity, GRANT, {
+      v: 1,
+      account: device.account,
+      client: phone.client,
+      sign_key: phone.signKeyB64,
+      enc_key: phone.encKeyB64,
+      kind: "device",
+      person: device.person,
+      name: "phone",
+      streams: { "*": ["append", "read"] },
+      rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true },
+      issue: true,
+      issued_at: device.relay.now(),
+      expires_at: null,
+      issuer: device.client,
+    });
+    await device.relay.registerGrant(device.account, grant);
+    const relay = new RelayClient({ baseUrl: RELAY, identity: phone });
+    const key = EncKeyPair.generate();
+    const record = signPayload(phone, STREAM_KEY, {
+      v: 1,
+      account: device.account,
+      stream: summary,
+      epoch: 5,
+      enc_key: key.publicKeyB64,
+      issued_at: relay.now(),
+      issuer: phone.client,
+    });
+    await relay.putStreamKey(device.account, summary, 5, record);
+    await relay.putWrappedKey(device.account, summary, 5, client.clientId, wrapStreamKey(key, summary, 5, client.clientId, client.identity.encKey));
+    const now = relay.now();
+    const envelope = sealEvent({
+      sender: phone,
+      stream: summary,
+      epoch: 5,
+      streamKey: key.publicKey,
+      id: newEventId(now),
+      slotKey: "total",
+      body: { type: "core/total", time: now, data: { day: "2026-12-06", category: "video", seconds: 300 } },
+    });
+    expect((await relay.appendEvents(device.account, [envelope])).accepted).toHaveLength(1);
+
+    // The phone is revoked, and the test device rotates the summary key to
+    // epoch 2. What the phone sent before stands, so the agent still reads
+    // it, but encrypts only to the test device's epoch.
+    await device.revoke(phone.client);
+    const access = await client.refresh();
+    expect(access.streams.find((s) => s.stream === summary)).toMatchObject({ epoch: 2, readableEpochs: [1, 2, 5] });
+    expect(access.problems).toEqual([]);
+    const read = await collect(client.events({ streams: ["summary"] }));
+    expect(read.map((event) => [event.sender, event.data])).toContainEqual([
+      phone.client,
+      { day: "2026-12-06", category: "video", seconds: 300 },
+    ]);
   });
 
   test("publishing after a rotation uses the new key", async () => {

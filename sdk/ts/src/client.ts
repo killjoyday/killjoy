@@ -7,7 +7,7 @@ import { b64, equalBytes, fromB64 } from "./encoding.ts";
 import { MastError, NotAllowedError, RELAY_ERROR_STATUS, RelayError, isRelayErrorCode } from "./errors.ts";
 import { type Envelope, openEvent, sealEvent } from "./event.ts";
 import { GrantSet } from "./grants.ts";
-import { ACCOUNT_ID, PERSON_ID, STREAM_ID, newEventId, newRuleId } from "./ids.ts";
+import { ACCOUNT_ID, PERSON_ID, RULE_ID, STREAM_ID, newEventId, newRuleId } from "./ids.ts";
 import { AccountSecret, type EncKeyPair, Identity, type StreamClass, parseEncKey } from "./keys.ts";
 import {
   APP_EVENT_TYPE,
@@ -15,15 +15,26 @@ import {
   type CoreEventData,
   type CoreEventType,
   Proposal,
+  Retire,
   Rule,
   type RuleInput,
   isCoreEventType,
+  mayHaveSlot,
   validateRule,
 } from "./model.ts";
 import { PAIRING_TTL_MS, PairingSecret } from "./pairing.ts";
 import { type FetchLike, RelayClient, type RelaySubscription, type WebSocketLike } from "./relay.ts";
-import { array, type Infer, object, pattern, string } from "./schema.ts";
-import { type ClientKind, GRANT, type GrantPayload, type StreamOp, grantAllows, parseSigned } from "./signed.ts";
+import { array, type Infer, object, optional, pattern, string } from "./schema.ts";
+import {
+  type ClientKind,
+  GRANT,
+  type GrantPayload,
+  STREAM_KEY,
+  type StreamOp,
+  grantAllows,
+  parseSigned,
+  verifySigned,
+} from "./signed.ts";
 import type { Storage } from "./storage.ts";
 import { unwrapStreamKey } from "./stream-key.ts";
 
@@ -48,6 +59,8 @@ const StoredAccount = object("StoredAccount", {
   person: pattern(PERSON_ID, "a person id"),
   roots: array(string()),
   account_secret: string(),
+  /** The `ext` stream this client's own events go to, as the pairing answer named it. */
+  ext_stream: optional(pattern(STREAM_ID, "a stream id")),
 });
 type StoredAccount = Infer<typeof StoredAccount>;
 
@@ -243,6 +256,8 @@ export interface Published {
 export type NewRule = Omit<RuleInput, "id" | "owner" | "subject"> & { id?: string; owner?: string; subject?: string };
 /** A block to add: a `NewRule` whose kind is always `block`. */
 export type NewBlock = Omit<NewRule, "kind">;
+/** An allow to add: a `NewRule` whose kind is always `allow`. */
+export type NewAllow = Omit<NewRule, "kind">;
 
 export interface ProposalInput {
   /** A rule the person could add. */
@@ -466,6 +481,9 @@ export class MastClient {
       throw new MastError("client_mismatch", "the pairing response carries a grant for another client");
     }
     if (response.roots.length === 0) throw new MastError("malformed", "the pairing response names no root keys");
+    if (response.ext_stream !== undefined && !grantAllows(grant, response.ext_stream, "append")) {
+      throw new MastError("malformed", "the pairing response names a stream of its own that the grant can't append to");
+    }
     const stored: StoredAccount = {
       // The relay this client reached the mailbox on is the one it keeps using.
       relay: relay.baseUrl,
@@ -473,6 +491,7 @@ export class MastClient {
       person: response.person,
       roots: response.roots,
       account_secret: response.account_secret,
+      ...(response.ext_stream === undefined ? {} : { ext_stream: response.ext_stream }),
     };
     const joined = this.#attach(stored);
     try {
@@ -581,8 +600,17 @@ export class MastClient {
         encKey = parseEncKey(payload.enc_key);
         entry.verified.set(epoch, encKey);
       } catch (error) {
-        problems.push(`key record of ${stream} epoch ${epoch} did not verify: ${message(error)}`);
-        continue;
+        // Not to encrypt to. An epoch announced by a device revoked since
+        // still holds what was sent to it while the device was valid, so a
+        // reader keeps using it if the record is the signed word of one of
+        // the account's clients. A wrong key could only stop it reading:
+        // every event is checked against its sender's grant anyway.
+        const signedBy = grantAllows(grant, stream, "read") ? this.#signedRecord(grants, record, stream, epoch) : undefined;
+        if (!signedBy) {
+          problems.push(`key record of ${stream} epoch ${epoch} did not verify: ${message(error)}`);
+          continue;
+        }
+        encKey = signedBy;
       }
       if (!grantAllows(grant, stream, "read")) continue;
       const known = joined.streams.get(stream)?.keys.get(epoch);
@@ -622,6 +650,19 @@ export class MastClient {
     return this.access();
   }
 
+  /** The public key in a stream key record signed by any client of the account, or `undefined`. */
+  #signedRecord(grants: GrantSet, record: string, stream: string, epoch: number): Uint8Array | undefined {
+    try {
+      const signed = parseSigned(STREAM_KEY, record, grants.account);
+      const issuerKey = grants.signKey(signed.payload.issuer);
+      if (!issuerKey || signed.payload.stream !== stream || signed.payload.epoch !== epoch) return undefined;
+      verifySigned(STREAM_KEY, signed, issuerKey);
+      return parseEncKey(signed.payload.enc_key);
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Turns the relay's refusal of this client into the `revoked` error. */
   #refused(error: unknown): unknown {
     if (error instanceof RelayError && error.relayCode === "unauthenticated") {
@@ -635,12 +676,10 @@ export class MastClient {
   }
 
   #ownStream(joined: Joined): string | null {
-    // A client's own stream is the one stream outside the core that its
-    // grant lets it append to. A device-like grant (`*`) has none.
-    const own = Object.entries(joined.grant.streams)
-      .filter(([stream, ops]) => STREAM_ID.test(stream) && ops.includes("append") && !joined.core.has(stream))
-      .map(([stream]) => stream);
-    return own.length === 1 ? own[0]! : null;
+    // The stream the pairing answer named, while the grant still lets this
+    // client append to it.
+    const own = joined.stored.ext_stream;
+    return own !== undefined && grantAllows(joined.grant, own, "append") ? own : null;
   }
 
   /** What this client's grant allows, as of the last load. */
@@ -763,6 +802,10 @@ export class MastClient {
     } catch (error) {
       const reason = error instanceof MastError && error.code === "malformed" ? "malformed" : "decrypt";
       return skip(reason, message(error));
+    }
+    if (envelope.slot !== undefined && !mayHaveSlot(body.type)) {
+      // Whoever sent it could delete it again by reusing the slot.
+      return skip("malformed", `a ${body.type} event may not carry a slot`);
     }
     let data = body.data;
     if (isCoreEventType(body.type)) {
@@ -969,6 +1012,9 @@ export class MastClient {
     if (!grantAllows(joined.grant, stream, "append")) {
       throw new NotAllowedError(`append on ${kind} stream ${stream}`, this.#has(joined));
     }
+    if (options.slot !== undefined && !mayHaveSlot(type)) {
+      throw new MastError("invalid_argument", `a ${type} event may not carry a slot: devices would refuse it`);
+    }
     const verified = joined.streams.get(stream)?.verified;
     if (!verified || verified.size === 0) {
       throw new MastError("no_stream_key", `no verified key is known for stream ${stream}, so nothing can be encrypted to it`);
@@ -1066,18 +1112,33 @@ export class MastClient {
    * instead of being sent and silently ignored. Use `propose` for those.
    */
   async addBlock(block: NewBlock, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<{ rule: Rule; event: Published }> {
+    return this.#addRule({ ...block, kind: "block" }, options);
+  }
+
+  /**
+   * Adds an allow, if the grant has `rules.add_allow`. Devices count it only
+   * when its owner is the grant's person, and only from the moment the relay
+   * stamped it: an allow loosens a block on that block's own terms, so its
+   * wait is measured from the allow's `received`. Without the right this
+   * refuses with `NotAllowedError`; `propose` asks the person instead.
+   */
+  async addAllow(allow: NewAllow, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<{ rule: Rule; event: Published }> {
+    return this.#addRule({ ...allow, kind: "allow" }, options);
+  }
+
+  async #addRule(input: NewRule, options: Omit<PublishOptions, "stream" | "slot">): Promise<{ rule: Rule; event: Published }> {
     const joined = await this.#fresh();
     const { grant } = joined;
     const has = this.#has(joined);
     const cap = grant.rules?.add_block;
-    if (!cap) throw new NotAllowedError("the rule capability add_block", has);
-    const stream = joined.secret.streamId("rules");
-    if (!grantAllows(grant, stream, "append")) throw new NotAllowedError(`append on rules stream ${stream}`, has);
-    const rule = this.#rule(joined, { ...block, kind: "block" });
+    if (input.kind === "block" && !cap) throw new NotAllowedError("the rule capability add_block", has);
+    if (input.kind === "allow" && !grant.rules?.add_allow) throw new NotAllowedError("the rule capability add_allow", has);
+    const stream = this.#rulesStream(joined, has);
+    const rule = this.#rule(joined, input);
     if (rule.owner !== grant.person) {
       throw new NotAllowedError(`to add a rule owned by ${rule.owner}`, `rules owned by its own person, ${grant.person}`);
     }
-    if (cap.max_retire_ms !== null) {
+    if (rule.kind === "block" && cap && cap.max_retire_ms !== null) {
       const { delay_ms, not_before, approver } = rule.retire;
       const limit = `blocks that can be retired within ${duration(cap.max_retire_ms)}`;
       if (delay_ms > cap.max_retire_ms) throw new NotAllowedError(`a block with a retirement delay of ${duration(delay_ms)}`, limit);
@@ -1086,6 +1147,30 @@ export class MastClient {
     }
     const event = await this.#append(joined, stream, "core/rule", rule, options);
     return { rule, event };
+  }
+
+  /**
+   * Starts retiring a rule, if the grant has `rules.retire`. This files a
+   * `core/retire`; the rule ends only on its own terms, such as after its
+   * delay counted from when the relay received this event. Devices act on
+   * it only when the rule's owner is this client's person. Without the
+   * right this refuses with `NotAllowedError`; `propose({ retire })` asks
+   * the person instead.
+   */
+  async retire(ruleId: string, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<Published> {
+    if (!RULE_ID.test(ruleId)) throw new MastError("invalid_argument", `not a rule id: ${ruleId}`);
+    const joined = await this.#fresh();
+    const has = this.#has(joined);
+    if (!joined.grant.rules?.retire) throw new NotAllowedError("the rule capability retire", has);
+    const stream = this.#rulesStream(joined, has);
+    return this.#append(joined, stream, "core/retire", Retire.parse({ rule: ruleId }, "retire"), options);
+  }
+
+  /** The rules stream, which adding or retiring a rule needs append on. */
+  #rulesStream(joined: Joined, has: string): string {
+    const stream = joined.secret.streamId("rules");
+    if (!grantAllows(joined.grant, stream, "append")) throw new NotAllowedError(`append on rules stream ${stream}`, has);
+    return stream;
   }
 }
 

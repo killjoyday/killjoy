@@ -6,7 +6,9 @@
 import { describe, expect, it } from "vitest";
 import {
   AccountSecret,
+  CORE_EVENTS,
   EncKeyPair,
+  Envelope,
   GRANT,
   GrantSet,
   Identity,
@@ -22,8 +24,10 @@ import {
   eventAad,
   eventSigningInput,
   fromB64,
+  fromUtf8,
   hkdf32,
   keywrapAad,
+  mayHaveSlot,
   openEvent,
   parseSigned,
   requestSigningInput,
@@ -183,6 +187,26 @@ describe.each([
   });
 });
 
+describe("event.json cases", () => {
+  it("refuses every malformed envelope", () => {
+    expect(event.malformed_envelopes.length).toBeGreaterThan(0);
+    Envelope.parse(event.envelope);
+    for (const { label, envelope } of event.malformed_envelopes) {
+      expect(() => Envelope.parse(envelope), label).toThrow();
+    }
+  });
+
+  it("agrees on which types may carry a slot", () => {
+    for (const { type, may_have_slot } of event.slot_types) expect(mayHaveSlot(type), type).toBe(may_have_slot);
+  });
+
+  it("carries a valid heartbeat", () => {
+    const body = JSON.parse(event.plaintext);
+    expect(body.type).toBe("core/heartbeat");
+    expect(CORE_EVENTS["core/heartbeat"].parse(body.data)).toEqual(body.data);
+  });
+});
+
 describe("grants.json", () => {
   const clients = grants.clients as Record<string, VectorClient>;
   const byClient = new Map(Object.values(clients).map((c) => [c.client, identityOf(c)]));
@@ -195,7 +219,7 @@ describe("grants.json", () => {
   it("verifies and reproduces every grant and revocation", () => {
     for (const grant of grants.grants) {
       const payload = checkSigned(GRANT, grant, grants.account, byClient.get(grant.payload.issuer)!);
-      expect(payload.client).toBe(clients[grant.label]!.client);
+      expect(payload.client).toBe(clients[grant.client]!.client);
     }
     for (const revocation of grants.revocations) {
       checkSigned(REVOCATION, revocation, grants.account, byClient.get(revocation.payload.issuer)!);
@@ -206,9 +230,29 @@ describe("grants.json", () => {
     const set = new GrantSet(grants.account, grants.roots);
     for (const grant of grants.grants) set.addGrant(grant.value, grant.registered_at);
     for (const revocation of grants.revocations) set.addRevocation(revocation.value, revocation.registered_at);
+    const byLabel = new Map(grants.grants.map((grant) => [grant.label, grant.payload_b64]));
     expect(grants.checks.length).toBeGreaterThan(0);
     for (const check of grants.checks) {
-      expect(set.grantAt(check.client, check.at) !== undefined, `${check.label} at ${check.at}`).toBe(check.valid);
+      const applies = set.grantAt(check.client, check.at);
+      const label = `${check.label} at ${check.at}`;
+      expect(applies !== undefined, label).toBe(check.valid);
+      // The grant that applies is the one the vector names, byte for byte.
+      const expected = check.grant === null ? undefined : JSON.parse(fromUtf8(fromB64(byLabel.get(check.grant)!)));
+      expect(applies, label).toEqual(expected);
+    }
+  });
+
+  it("refuses every malformed grant", () => {
+    expect(grants.malformed_grants.length).toBeGreaterThan(0);
+    for (const grant of grants.malformed_grants) {
+      // The signature is fine; the grant itself is not.
+      expect(verifySignatureB64(fromB64(grant.signer_key), utf8(grant.signing_input), grant.sig), grant.label).toBe(true);
+      expect(() => parseSigned(GRANT, grant.value, grants.account), grant.label).toThrowError(
+        "only a device grant with every right may have issue",
+      );
+      const set = new GrantSet(grants.account, grants.roots);
+      set.addGrant(grants.grants[0]!.value, grants.grants[0]!.registered_at);
+      expect(() => set.addGrant(grant.value, 0), grant.label).toThrowError(/malformed|every right/);
     }
   });
 });
@@ -338,9 +382,9 @@ describe("every vector file", () => {
       Object.values(map).forEach(walk);
     };
     walk(ALL_VECTORS);
-    // Two events, four grants, one revocation, two header requests, two
-    // WebSocket requests and one stream key record: the count the Rust
-    // generator asserts.
-    expect(count).toBe(12);
+    // Two events, thirteen grants, three revocations, four malformed
+    // grants, two header requests, two WebSocket requests and one stream
+    // key record: the count the Rust generator asserts.
+    expect(count).toBe(27);
   });
 });

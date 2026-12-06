@@ -42,16 +42,20 @@ interface Revocation {
  *
  * - A client's grant at time T is the most recently registered of its grants
  *   that is valid at T. A grant registered after T is not valid at T.
- * - A root grant is valid if its key is one of the roots.
+ * - A root grant is valid if its key is one of the roots. A root holds its
+ *   root grant and no other.
  * - Any other grant is valid if its issuer held a valid device grant with
  *   `issue: true` when the grant was registered, so grants a device issued
  *   stay valid after that device is revoked or expires.
+ * - Only a root grant may issue a grant for another person. Any other device
+ *   issues for its own person only.
  * - A grant is not valid at or after its `expires_at`, nor once its client
  *   has been revoked.
- * - A revocation takes effect at its `revoked_at` or its `registered_at`,
- *   whichever is earlier. It counts if its issuer held a valid issuing device
- *   grant when it was registered, judged with only the revocations registered
- *   before it.
+ * - A revocation takes effect when the relay registered it and never
+ *   earlier, whatever its `revoked_at` says: what a client sent while its
+ *   grant was valid stays valid. It counts if its issuer held a valid issuing
+ *   device grant when it was registered, judged with only the revocations
+ *   registered before it. Only a root may revoke a root.
  * - A chain is at most MAX_CHAIN grants long.
  */
 export class GrantSet {
@@ -115,9 +119,12 @@ export class GrantSet {
     return this.#grants.findLast((grant) => grant.payload.client === client)?.payload;
   }
 
-  /** The latest `registered_at` among the grants and revocations added. */
+  /**
+   * The latest `registered_at` among the grants added. The relay's clock has
+   * passed it, so a client judges "now" no earlier than this.
+   */
   latestRegistration(): number {
-    return Math.max(0, ...this.#grants.map((g) => g.registeredAt), ...this.#revocations.map((r) => r.registeredAt));
+    return Math.max(0, ...this.#grants.map((g) => g.registeredAt));
   }
 
   /** The grant `client` holds at time `at`, or `undefined` if it holds none. */
@@ -168,9 +175,23 @@ export class GrantSet {
       const { payload, registeredAt } = grant;
       if (payload.client !== client || registeredAt > at) continue;
       if (payload.expires_at !== null && at >= payload.expires_at) continue;
-      const chainValid = isRootGrant(payload)
-        ? this.#roots.some((root) => equalBytes(root, grant.key))
-        : this.#issuerCouldIssue(payload.issuer, registeredAt, knownBefore, depth + 1);
+      let chainValid: boolean;
+      if (isRootGrant(payload)) {
+        chainValid = this.#isRootKey(grant.key);
+      } else if (this.#isRootKey(grant.key)) {
+        // A root holds its root grant and no other. Otherwise any device
+        // could register a narrower grant for the root, and as the newest
+        // it would apply.
+        chainValid = false;
+      } else {
+        const issuer = this.#validAt(payload.issuer, registeredAt, knownBefore, depth + 1);
+        // Only a root grant may issue for another person, so a device can't
+        // make a client that speaks as someone else.
+        chainValid =
+          issuer !== undefined &&
+          canIssue(issuer.payload) &&
+          (isRootGrant(issuer.payload) || issuer.payload.person === payload.person);
+      }
       if (!chainValid) continue;
       // Of equal registration times the later one in the list wins, as the
       // relay lists grants in registration order.
@@ -179,9 +200,13 @@ export class GrantSet {
     return best;
   }
 
-  #issuerCouldIssue(issuer: string, at: number, knownBefore: number | undefined, depth: number): boolean {
-    const grant = this.#validAt(issuer, at, knownBefore, depth);
-    return grant !== undefined && canIssue(grant.payload);
+  #isRootKey(key: Uint8Array): boolean {
+    return this.#roots.some((root) => equalBytes(root, key));
+  }
+
+  #isRootClient(client: string): boolean {
+    const key = this.signKey(client);
+    return key !== undefined && this.#isRootKey(key);
   }
 
   /**
@@ -195,9 +220,15 @@ export class GrantSet {
       if (knownBefore !== undefined && registeredAt >= knownBefore) continue;
       // Judging the issuer only by earlier revocations ends the recursion,
       // and stops two devices from revoking each other into a loop.
-      if (!this.#issuerCouldIssue(payload.issuer, registeredAt, registeredAt, 1)) continue;
-      const from = Math.min(payload.revoked_at, registeredAt);
-      if (earliest === undefined || from < earliest) earliest = from;
+      const issuer = this.#validAt(payload.issuer, registeredAt, registeredAt, 1);
+      if (!issuer || !canIssue(issuer.payload)) continue;
+      // Only a root may revoke a root, so a stolen device can't take the
+      // account from its owner.
+      if (this.#isRootClient(client) && !this.#isRootKey(issuer.key)) continue;
+      // `revoked_at` is the issuer's claim and decides nothing. If it could
+      // move the cut-off back, revoking the device that made a block would
+      // unmake the block.
+      if (earliest === undefined || registeredAt < earliest) earliest = registeredAt;
     }
     return earliest;
   }
