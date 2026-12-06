@@ -848,15 +848,38 @@ fn rules(backend: &FakeBackend, now: TimeMs, today: TimeMs, video_today: i64, so
         .to_body(at.plus(6 * MINUTE)),
         Some(at.plus(6 * MINUTE + 1_000)),
     );
+    let weekend_allow = rule_id("weekendhnallow");
     backend.store_event(
         AGENT,
         StreamClass::Ext,
         Body {
             kind: "core/proposal".into(),
             time: now.minus(26 * HOUR),
-            data: json!({ "retire": video, "reason": "You have stayed under the video budget for a week." }),
+            data: json!({
+                "retire": video,
+                "reason": "You have stayed under the video budget for a week."
+            }),
         },
         Some(now.minus(26 * HOUR).plus(1_000)),
+    );
+    backend.store_event(
+        AGENT,
+        StreamClass::Ext,
+        Body {
+            kind: "core/proposal".into(),
+            time: now.minus(5 * HOUR),
+            data: json!({
+                "add": rule(json!({
+                    "id": weekend_allow,
+                    "kind": "allow",
+                    "name": "Weekend morning reading",
+                    "target": { "any": [{ "domain": "news.ycombinator.com" }] },
+                    "when": { "schedule": { "days": [6, 7], "start": 8 * 60, "end": 11 * 60 } }
+                })),
+                "reason": "You only browse Hacker News briefly on weekend mornings; this lets it through without changing your weekday blocks."
+            }),
+        },
+        Some(now.minus(5 * HOUR).plus(1_000)),
     );
 }
 

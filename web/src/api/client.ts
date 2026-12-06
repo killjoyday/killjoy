@@ -9,6 +9,7 @@ import type {
   AccountCreated,
   CreateAccount,
   Decision,
+  DeclineProposal,
   DeviceRevoked,
   Devices,
   ErrorBody,
@@ -21,6 +22,8 @@ import type {
   PairingPreview,
   PairingStarted,
   PairingState,
+  ProposalAccepted,
+  Proposals,
   Recorded,
   RetireStarted,
   RuleAdded,
@@ -186,6 +189,10 @@ export class Api {
   cancelRetirement = (event: string) => this.post<Recorded>(`/retirements/${encodeURIComponent(event)}/cancel`);
   changeMapping = (mapping: Mapping) => this.post<Recorded>('/mappings', mapping);
   decide = (q: { app?: string; domain?: string }) => this.get<Decision>('/decide', q);
+  proposals = () => this.get<Proposals>('/proposals');
+  acceptProposal = (event: string) => this.post<ProposalAccepted>(`/proposals/${encodeURIComponent(event)}/accept`);
+  declineProposal = (event: string, body?: DeclineProposal) =>
+    this.post<Recorded>(`/proposals/${encodeURIComponent(event)}/decline`, body ?? {});
 
   /**
    * Every usage interval in `[from, to)`, however many. The API returns at

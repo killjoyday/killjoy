@@ -442,6 +442,36 @@ export interface RetireStarted {
 }
 
 // ---------------------------------------------------------------------------
+// Proposals
+
+export interface ProposalItem {
+  event: EventId;
+  sender: ClientId;
+  sender_name?: string;
+  sender_kind?: ClientKind;
+  time: TimeMs;
+  received?: TimeMs;
+  add?: Rule;
+  retire?: RuleId;
+  reason?: string;
+}
+
+export interface Proposals {
+  proposals: ProposalItem[];
+}
+
+export interface ProposalAccepted {
+  proposal: EventId;
+  event: EventId;
+  added?: RuleAdded;
+  retired?: RetireStarted;
+}
+
+export interface DeclineProposal {
+  reason?: string;
+}
+
+// ---------------------------------------------------------------------------
 // Templates (mast_api::template)
 
 export interface Terms {

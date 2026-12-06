@@ -97,6 +97,7 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
         .unwrap();
     let demo_rules = runtime.block_on(async { demo.rules().await.unwrap() });
     let demo_devices = runtime.block_on(async { demo.devices().await.unwrap() });
+    let demo_proposals = runtime.block_on(async { demo.proposals().await.unwrap() });
 
     let mut rules = serde_json::to_value(&demo_rules).unwrap();
     rules["rules"].as_array_mut().unwrap().push(json!({
@@ -324,6 +325,26 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             parse::<RetireStarted>(
                 json!({ "event": "01JDEMAAAAAAAAAAAAAAAAAAAH", "at": NOW.0, "needs_approval": false }),
             ),
+        ),
+        (
+            "proposals",
+            "Proposals",
+            serde_json::to_value(&demo_proposals).unwrap(),
+        ),
+        (
+            "proposalAccepted",
+            "ProposalAccepted",
+            parse::<ProposalAccepted>(json!({
+                "proposal": "01JDEMAAAAAAAAAAAAAAAAAAAI",
+                "event": "01JDEMAAAAAAAAAAAAAAAAAAAJ",
+                "added": { "rule": everything_rule(), "event": "01JDEMAAAAAAAAAAAAAAAAAAAG" },
+                "retired": { "event": "01JDEMAAAAAAAAAAAAAAAAAAAH", "at": NOW.0 + 86_400_000, "needs_approval": false }
+            })),
+        ),
+        (
+            "declineProposal",
+            "DeclineProposal",
+            parse::<DeclineProposal>(json!({ "reason": "Keep the limit for now" })),
         ),
         (
             "decision",

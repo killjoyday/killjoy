@@ -214,11 +214,24 @@ textarea:focus-visible {
 }
 
 .nav a {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 5px 10px;
   margin-left: -10px;
   border-radius: var(--radius);
   color: var(--text-2);
+}
+
+.nav-count {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 .nav a:hover {
@@ -1718,6 +1731,51 @@ summary.label {
 
 .indent {
   padding-left: 22px;
+}
+
+/* proposals */
+
+.proposal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 24px;
+  align-items: start;
+}
+
+.proposal .title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.proposal-reason {
+  color: var(--text);
+  max-width: 64ch;
+}
+
+.proposal-change {
+  padding-left: 12px;
+  border-left: 2px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.proposal .controls {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .proposal {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .proposal .controls {
+    margin-top: 6px;
+  }
 }
 
 @media (max-width: 640px) {

@@ -1517,6 +1517,286 @@ export const retireStarted: T.RetireStarted = {
   "needs_approval": false
 };
 
+export const proposals: T.Proposals = {
+  "proposals": [
+    {
+      "event": "000000000000000001000001Y3",
+      "reason": "You have stayed under the video budget for a week.",
+      "received": 1796406401000,
+      "retire": "r_videobudgetaaaaaaaaaaaaaaa",
+      "sender": "c_agentaaaaaaaaaaaaaaaaaaaaa",
+      "sender_kind": "agent",
+      "sender_name": "Claude (coach)",
+      "time": 1796406400000
+    },
+    {
+      "add": {
+        "id": "r_weekendhnallowaaaaaaaaaaaa",
+        "kind": "allow",
+        "min_version": 1,
+        "name": "Weekend morning reading",
+        "on_silence": {
+          "after_ms": 900000,
+          "policy": "ignore"
+        },
+        "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "retire": {
+          "delay_ms": 0
+        },
+        "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target": {
+          "any": [
+            {
+              "domain": "news.ycombinator.com"
+            }
+          ]
+        },
+        "time": {
+          "day_resets": 240,
+          "zone": "device"
+        },
+        "when": {
+          "schedule": {
+            "days": [
+              6,
+              7
+            ],
+            "end": 660,
+            "start": 480
+          }
+        }
+      },
+      "event": "000000000000000001000001Y4",
+      "reason": "You only browse Hacker News briefly on weekend mornings; this lets it through without changing your weekday blocks.",
+      "received": 1796482001000,
+      "sender": "c_agentaaaaaaaaaaaaaaaaaaaaa",
+      "sender_kind": "agent",
+      "sender_name": "Claude (coach)",
+      "time": 1796482000000
+    }
+  ]
+};
+
+export const proposalAccepted: T.ProposalAccepted = {
+  "added": {
+    "event": "01JDEMAAAAAAAAAAAAAAAAAAAG",
+    "rule": {
+      "action": [
+        {
+          "do": "inform"
+        },
+        {
+          "do": "wait",
+          "seconds": 30
+        },
+        {
+          "do": "intent"
+        },
+        {
+          "do": "task",
+          "kind": "math"
+        },
+        {
+          "do": "grayscale"
+        },
+        {
+          "do": "slow_network",
+          "kbps": 150
+        },
+        {
+          "do": "hide_section"
+        },
+        {
+          "do": "hold_notifications"
+        },
+        {
+          "close": true,
+          "do": "block"
+        },
+        {
+          "allow": [
+            {
+              "service": "phone"
+            }
+          ],
+          "do": "lock_out",
+          "screen_off": true
+        }
+      ],
+      "id": "r_everythingaaaaaaaaaaaaaaa",
+      "kind": "block",
+      "min_version": 1,
+      "name": "Everything",
+      "on_silence": {
+        "after_ms": 900000,
+        "policy": "count_as_usage"
+      },
+      "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "retire": {
+        "approver": "p_partneraaaaaaaaaaaaaaaaaa",
+        "delay_ms": 86400000,
+        "not_before": 1796507200000
+      },
+      "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "target": {
+        "all_except": [
+          {
+            "category": "essential"
+          },
+          {
+            "service": "maps"
+          },
+          {
+            "app": "com.android.dialer"
+          },
+          {
+            "domain": "example.org"
+          },
+          {
+            "section": {
+              "section": "shorts",
+              "service": "youtube"
+            }
+          },
+          {
+            "device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "local": {
+              "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "token": "opaque"
+            }
+          }
+        ]
+      },
+      "time": {
+        "day_resets": 240,
+        "zone": "Europe/Lisbon"
+      },
+      "unless": {
+        "grants_ms": 1800000,
+        "when": {
+          "aggregate": {
+            "cmp": "at_least",
+            "scope": "shared",
+            "source": {
+              "events": {
+                "matching": {
+                  "kind": "scan"
+                },
+                "type": "core/attestation"
+              }
+            },
+            "value": 1.0,
+            "window": "day"
+          }
+        }
+      },
+      "when": {
+        "all": [
+          "always",
+          {
+            "any": [
+              {
+                "aggregate": {
+                  "cmp": "over",
+                  "scope": "shared",
+                  "source": "target_seconds",
+                  "value": 60.0,
+                  "window": "day"
+                }
+              },
+              {
+                "aggregate": {
+                  "cmp": "at_least",
+                  "scope": "local",
+                  "source": "target_opens",
+                  "value": 3.0,
+                  "window": "week"
+                }
+              },
+              {
+                "aggregate": {
+                  "cmp": "under",
+                  "scope": "shared",
+                  "source": "target_items",
+                  "value": 15.0,
+                  "window": "hour"
+                }
+              },
+              {
+                "aggregate": {
+                  "cmp": "over",
+                  "scope": "shared",
+                  "source": "target_seconds",
+                  "value": 900.0,
+                  "window": "session"
+                }
+              },
+              {
+                "aggregate": {
+                  "cmp": "at_least",
+                  "scope": "shared",
+                  "source": {
+                    "events": {
+                      "field": "km",
+                      "from": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+                      "matching": {
+                        "kind": "outdoor"
+                      },
+                      "type": "app.strava/run"
+                    }
+                  },
+                  "value": 5.0,
+                  "window": {
+                    "rolling_ms": 600000
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "not": {
+              "context": {
+                "is": "work",
+                "key": "location"
+              }
+            }
+          },
+          {
+            "schedule": {
+              "days": [
+                1,
+                2,
+                3
+              ],
+              "end": 390,
+              "start": 1320
+            }
+          },
+          {
+            "between": {
+              "from": 1796500000000,
+              "to": 1796503600000
+            }
+          }
+        ]
+      }
+    }
+  },
+  "event": "01JDEMAAAAAAAAAAAAAAAAAAAJ",
+  "proposal": "01JDEMAAAAAAAAAAAAAAAAAAAI",
+  "retired": {
+    "at": 1796586400000,
+    "event": "01JDEMAAAAAAAAAAAAAAAAAAAH",
+    "needs_approval": false
+  }
+};
+
+export const declineProposal: T.DeclineProposal = {
+  "reason": "Keep the limit for now"
+};
+
 export const decision: T.Decision = {
   "activity": {
     "app": "firefox",

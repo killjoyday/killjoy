@@ -6,15 +6,17 @@ import { Activity } from './screens/Activity';
 import { Categories } from './screens/Categories';
 import { Devices } from './screens/Devices';
 import { History } from './screens/History';
+import { Proposals } from './screens/Proposals';
 import { RuleDetail, Rules } from './screens/Rules';
 import { NewRule } from './screens/NewRule';
 import { Today } from './screens/Today';
-import { connection, now, status } from './state/store';
+import { connection, now, proposals, status } from './state/store';
 
 const SCREENS: [string, string][] = [
   ['today', 'Today'],
   ['history', 'History'],
   ['rules', 'Rules'],
+  ['proposals', 'Proposals'],
   ['activity', 'Activity'],
   ['categories', 'Categories'],
   ['devices', 'Devices'],
@@ -30,6 +32,8 @@ function Screen() {
       if (second === 'new') return <NewRule template={third ?? null} />;
       if (second) return <RuleDetail id={second} />;
       return <Rules />;
+    case 'proposals':
+      return <Proposals />;
     case 'activity':
       return <Activity />;
     case 'categories':
@@ -107,13 +111,21 @@ export function App() {
           Mast<small>Screen time, by your rules</small>
         </div>
         <ul>
-          {SCREENS.map(([key, name]) => (
-            <li key={key}>
-              <a href={href(key)} aria-current={active === key ? 'page' : undefined}>
-                {name}
-              </a>
-            </li>
-          ))}
+          {SCREENS.map(([key, name]) => {
+            const count = key === 'proposals' ? (proposals.value?.length ?? 0) : 0;
+            return (
+              <li key={key}>
+                <a href={href(key)} aria-current={active === key ? 'page' : undefined}>
+                  <span>{name}</span>
+                  {count > 0 && (
+                    <span class="nav-count num" aria-label={`${count} open`}>
+                      {count}
+                    </span>
+                  )}
+                </a>
+              </li>
+            );
+          })}
         </ul>
         <Foot />
       </nav>
