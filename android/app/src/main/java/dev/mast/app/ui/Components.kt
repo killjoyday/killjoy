@@ -50,6 +50,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -255,10 +257,12 @@ private fun StepButton(sign: String, description: String, enabled: Boolean, onCl
             .size(48.dp)
             .clip(shape)
             .border(1.dp, colors.line, shape)
-            .clickable(enabled = enabled, onClickLabel = description, role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, onClickLabel = description, role = Role.Button, onClick = onClick)
+            // TalkBack says "Less" or "More", not the sign.
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Text(sign, style = MastType.title, color = if (enabled) colors.ink else colors.line)
+        Text(sign, style = MastType.title, color = if (enabled) colors.ink else colors.line, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
