@@ -8,6 +8,7 @@
 // client doesn't need HPKE.
 
 export type Fetch = (request: Request) => Promise<Response>;
+type Bytes = Uint8Array<ArrayBuffer>;
 
 // --- Encodings ---------------------------------------------------------------
 
@@ -34,10 +35,10 @@ export function base32(bytes: Uint8Array): string {
 const encoder = new TextEncoder();
 
 export async function sha256b64(bytes: Uint8Array): Promise<string> {
-  return b64(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+  return b64(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes))));
 }
 
-export function randomBytes(n: number): Uint8Array {
+export function randomBytes(n: number): Bytes {
   return crypto.getRandomValues(new Uint8Array(n));
 }
 
@@ -62,14 +63,19 @@ export function ulid(time = Date.now()): string {
 // --- Identities ----------------------------------------------------------------
 
 export class Identity {
-  private constructor(
-    readonly client: string,
-    /** base64url Ed25519 public key. */
-    readonly signKey: string,
-    /** base64url X25519 public key. Random bytes here: the relay only stores it. */
-    readonly encKey: string,
-    private readonly privateKey: CryptoKey,
-  ) {}
+  readonly client: string;
+  /** base64url Ed25519 public key. */
+  readonly signKey: string;
+  /** base64url X25519 public key. Random bytes here: the relay only stores it. */
+  readonly encKey: string;
+  private readonly privateKey: CryptoKey;
+
+  private constructor(client: string, signKey: string, encKey: string, privateKey: CryptoKey) {
+    this.client = client;
+    this.signKey = signKey;
+    this.encKey = encKey;
+    this.privateKey = privateKey;
+  }
 
   static async generate(): Promise<Identity> {
     const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
@@ -161,7 +167,7 @@ export interface Envelope {
 
 export async function signEvent(
   sender: Identity,
-  e: { stream: string; epoch?: number; slot?: string; body?: Uint8Array; id?: string },
+  e: { stream: string; epoch?: number; slot?: string; body?: Bytes; id?: string },
 ): Promise<Envelope> {
   const id = e.id ?? ulid();
   const epoch = e.epoch ?? 1;
@@ -186,12 +192,16 @@ export interface Reply<T = any> {
 }
 
 export class RelayClient {
-  constructor(
-    /** Base URL, such as https://mast-relay.example.workers.dev */
-    readonly base: string,
-    readonly identity: Identity,
-    readonly fetchFn: Fetch = (r) => fetch(r),
-  ) {}
+  /** Base URL, such as https://mast-relay.example.workers.dev */
+  readonly base: string;
+  readonly identity: Identity;
+  readonly fetchFn: Fetch;
+
+  constructor(base: string, identity: Identity, fetchFn: Fetch = (r) => fetch(r)) {
+    this.base = base;
+    this.identity = identity;
+    this.fetchFn = fetchFn;
+  }
 
   /** Headers that authenticate one request. */
   async authHeaders(method: string, pathAndQuery: string, body: Uint8Array, time = Date.now()): Promise<Record<string, string>> {
@@ -205,7 +215,7 @@ export class RelayClient {
 
   /** Sends a signed request. `pathAndQuery` starts with /v1. */
   async send(method: string, pathAndQuery: string, json?: unknown, opts: { time?: number } = {}): Promise<Response> {
-    const body = json === undefined ? new Uint8Array() : encoder.encode(JSON.stringify(json));
+    const body = json === undefined ? new Uint8Array() : new Uint8Array(encoder.encode(JSON.stringify(json)));
     const headers = await this.authHeaders(method, pathAndQuery, body, opts.time);
     if (json !== undefined) headers["content-type"] = "application/json";
     return this.fetchFn(

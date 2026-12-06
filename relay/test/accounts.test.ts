@@ -224,6 +224,9 @@ describe("revocations", () => {
     const app = await addClient(t, device, {});
     const lateSubject = await Identity.generate();
     const lateGrant = await signGrant(device.identity, lateSubject, { account: t.account, person: t.person, kind: "app", streams: {} });
+    // A grant registered in the same millisecond as its issuer's revocation
+    // counts as registered after it. The test clock only moves on timers.
+    await sleep(2);
 
     const revocation = await signRevocation(t.root, t.account, device.identity.client);
     const reply = await t.client.revoke(t.account, revocation);

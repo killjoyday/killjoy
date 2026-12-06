@@ -21,11 +21,11 @@ const STATUS: Record<ErrorCode, number> = {
 
 /** Thrown anywhere in request handling; turned into the protocol's error shape. */
 export class HttpError extends Error {
-  constructor(
-    readonly code: ErrorCode,
-    message: string,
-  ) {
+  readonly code: ErrorCode;
+
+  constructor(code: ErrorCode, message: string) {
     super(message);
+    this.code = code;
   }
 }
 

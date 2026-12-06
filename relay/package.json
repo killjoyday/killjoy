@@ -6,8 +6,9 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "vitest run",
-    "typecheck": "wrangler types --check && tsc --noEmit -p . && tsc --noEmit -p test",
-    "types": "wrangler types"
+    "typecheck": "wrangler types --check && tsc -p . && tsc -p test && tsc -p scripts",
+    "types": "wrangler types",
+    "smoke": "node scripts/smoke.ts"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.3",
