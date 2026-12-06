@@ -28,6 +28,7 @@ async fn main() -> std::io::Result<()> {
     let mut token = DEMO_TOKEN.to_owned();
     let mut pinned_now: Option<TimeMs> = None;
     let mut revoked = false;
+    let mut missing_rules = false;
     let mut standalone = false;
     let mut relay_error: Option<String> = None;
     let mut args = std::env::args().skip(1);
@@ -53,6 +54,7 @@ async fn main() -> std::io::Result<()> {
                 pinned_now = Some(demo::parse_now(&value).map_err(std::io::Error::other)?);
             }
             "--revoked" => revoked = true,
+            "--missing-rules" => missing_rules = true,
             "--standalone" => standalone = true,
             "--relay-error" => {
                 relay_error = Some(
@@ -62,7 +64,7 @@ async fn main() -> std::io::Result<()> {
             }
             _ => {
                 eprintln!(
-                    "usage: dashboard-demo [--port N] [--token T] [--now MS|RFC3339] [--revoked] [--standalone] [--relay-error MSG]"
+                    "usage: dashboard-demo [--port N] [--token T] [--now MS|RFC3339] [--revoked] [--missing-rules] [--standalone] [--relay-error MSG]"
                 );
                 std::process::exit(2);
             }
@@ -77,6 +79,11 @@ async fn main() -> std::io::Result<()> {
     }
     if revoked {
         demo::set_revoked(&backend, at);
+    }
+    if missing_rules {
+        // Pixel 8 says it sent rules that never reached this device, so
+        // everything here is blocked.
+        backend.set_missing(mast_api::testing::OTHER_DEVICE, false);
     }
     if standalone {
         // No account, and Mast's clock an hour and a half behind the

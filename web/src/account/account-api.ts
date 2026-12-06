@@ -18,6 +18,7 @@ import type {
   NewRule,
   Proposals,
   Recorded,
+  Releases,
   RetireStarted,
   Rule,
   RuleAdded,
@@ -147,6 +148,8 @@ export class AccountApi extends Api {
       this.#wake = setTimeout(() => this.session.tick(), next - now + 250);
     }
   }
+  /** What this browser is missing and the releases of it, to read. */
+  override releases = async (): Promise<Releases> => core(() => this.session.core.releases(this.#at()));
   override explainRule = async (id: string): Promise<RuleExplanation> =>
     core(() => this.session.core.explain_rule(id, this.#at()));
   override usageSummary = async (from: TimeMs, to: TimeMs, group_by: GroupBy = 'category', active = false): Promise<UsageSummary> =>
@@ -289,4 +292,8 @@ export class AccountApi extends Api {
   override acceptProposal = onlyDevices;
   override declineProposal = onlyDevices;
   override revokeDevice = onlyDevices;
+  // Giving up a device's missing rules, or keeping them, is for a device:
+  // the web app only shows where it stands.
+  override releaseDevice = onlyDevices;
+  override cancelRelease = onlyDevices;
 }

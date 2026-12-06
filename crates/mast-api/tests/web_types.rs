@@ -299,6 +299,42 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             parse::<DeviceRevoked>(json!({ "device": testing::OTHER_DEVICE, "revoked_at": NOW.0 })),
         ),
         (
+            "releases",
+            "Releases",
+            parse::<Releases>(json!({
+                "missing": [
+                    {
+                        "device": testing::OTHER_DEVICE, "name": "Pixel 8", "person": testing::PERSON,
+                        "revoked": true, "pruned": true, "blocking": true, "released_at": NOW.0 + 604_800_000
+                    },
+                    {
+                        "device": "c_tabletaaaaaaaaaaaaaaaaaaa", "name": "", "person": testing::PERSON,
+                        "revoked": false, "blocking": false
+                    }
+                ],
+                "releases": [
+                    {
+                        "event": "01JDEMAAAAAAAAAAAAAAAAAAAR", "device": testing::OTHER_DEVICE,
+                        "device_name": "Pixel 8", "by": testing::DEVICE, "by_name": "laptop",
+                        "requested": NOW.0, "at": NOW.0 + 604_800_000, "counts_here": true,
+                        "cancelled": true, "can_cancel": true
+                    },
+                    {
+                        "event": "01JDEMAAAAAAAAAAAAAAAAAAAS", "device": testing::OTHER_DEVICE,
+                        "device_name": "", "by": testing::DEVICE, "by_name": "", "counts_here": false
+                    }
+                ]
+            })),
+        ),
+        (
+            "releaseStarted",
+            "ReleaseStarted",
+            parse::<ReleaseStarted>(json!({
+                "event": "01JDEMAAAAAAAAAAAAAAAAAAAR", "device": testing::OTHER_DEVICE,
+                "revoked_at": NOW.0, "at": NOW.0 + 604_800_000
+            })),
+        ),
+        (
             "usageSummary",
             "UsageSummary",
             parse::<UsageSummary>(json!({

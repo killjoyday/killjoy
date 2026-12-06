@@ -328,6 +328,10 @@ main {
   color: var(--text);
 }
 
+.banner p + p {
+  margin-top: 6px;
+}
+
 .banner strong {
   color: var(--danger);
   font-weight: 600;

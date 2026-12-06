@@ -12,6 +12,7 @@ import { Bars, DayTimeline, type TimelineLane } from '../ui/charts';
 import { Empty, ErrorState, Loading, Segmented } from '../ui/common';
 import { categoryName, serviceName } from '../lib/catalog';
 import { DetailNote } from '../ui/rights';
+import { MissingRulesNotice } from '../ui/missing';
 
 /** This person's devices. Other people in the account have their own day. */
 function myDevices() {
@@ -133,6 +134,7 @@ export function Today() {
         </div>
         {deviceList.length > 1 && <Segmented label="Device" value={device} options={deviceOptions} onChange={setDevice} />}
       </header>
+      <MissingRulesNotice />
       <DetailNote />
 
       {day.error && !data ? (

@@ -20,6 +20,9 @@ struct World {
     device: Identity,
     web: Identity,
     person: PersonId,
+    /// The person key and the root device's grant, to admit another device
+    /// of the person; only [`World::new`] keeps them.
+    admit: Option<(PersonKey, GrantPayload)>,
     secret: AccountSecret,
     core: Core,
     seq: u64,
@@ -126,6 +129,7 @@ impl World {
             device,
             web,
             person,
+            admit: Some((person_key, root)),
             secret,
             core,
             seq: 0,
@@ -737,6 +741,7 @@ fn an_account_made_with_version_1_grants_upgrades_without_losing_a_block() {
         secret,
         core,
         seq: 0,
+        admit: None,
     };
     let block = w.block("org.example.game", 2 * HOUR);
     let from_laptop = w.event(
@@ -914,6 +919,7 @@ impl Upgraded {
             secret: self.secret.clone(),
             core,
             seq: 0,
+            admit: None,
         }
     }
 
@@ -1121,6 +1127,7 @@ fn a_withheld_first_version_2_grant_moves_the_consent_cut_off_for_good() {
             secret: secret.clone(),
             core: Core::new(&setup.to_string()).unwrap(),
             seq: 0,
+            admit: None,
         }
     };
     // The partner's block on this person's game, received at 6000: after
@@ -1219,4 +1226,84 @@ fn a_proposal_from_a_removed_client_is_no_longer_listed() {
     });
     w.core.set_grants(&revoked.to_string(), 9_000.0).unwrap();
     assert_eq!(listed(&w), 0);
+}
+
+/// Giving up a revoked device's missing rules (`docs/protocol.md`), as the
+/// web app reads it: another device of the person is missing a block, the
+/// root device revokes it and releases it, and the web app shows the block
+/// on everything until the week is up and lifts it then.
+#[test]
+fn the_web_app_follows_a_release_of_a_lost_devices_missing_rules() {
+    const WEEK: i64 = mast_model::RELEASE_DELAY_MS;
+    let mut w = World::new();
+    let lost = Identity::generate();
+    let grant = GrantPayload {
+        client: lost.client_id().clone(),
+        sign_key: lost.sign_key().to_b64(),
+        enc_key: lost.enc_key().to_b64(),
+        issued_at: TimeMs(2_500),
+        ..w.admit.as_ref().unwrap().1.clone()
+    };
+    let listed = json!({
+        "grants": [{ "grant": sign_grant(&w.device, &grant, Some(&w.admit.as_ref().unwrap().0)), "registered_at": 2_500 }],
+        "revocations": [],
+    });
+    assert!(w.core.set_grants(&listed.to_string(), 3_000.0).unwrap());
+    // Its heartbeat counts a rules event that never reached the relay.
+    let log = mast_crypto::rules_log(&[(new_event_id(TimeMs(3_500)), TimeMs(3_500))]);
+    let beat = w.event(
+        &lost,
+        StreamClass::State,
+        "core/heartbeat",
+        4_000,
+        4_000,
+        json!({ "version": 1, "clock": 4_000, "platform": "test", "rules": log }),
+    );
+    w.ingest(vec![beat]);
+    let missing: Vec<ClientId> = serde_json::from_str(&w.core.rules_missing().unwrap()).unwrap();
+    assert_eq!(&missing, &[lost.client_id().clone()]);
+
+    let revocation = mast_model::RevocationPayload {
+        v: 1,
+        account: w.core.roster.account().clone(),
+        client: lost.client_id().clone(),
+        revoked_at: TimeMs(5_000),
+        issuer: w.device.client_id().clone(),
+    };
+    let listed = json!({
+        "grants": [],
+        "revocations": [{ "revocation": sign_payload(&w.device, &revocation), "registered_at": 5_000 }],
+    });
+    w.core.set_grants(&listed.to_string(), 5_500.0).unwrap();
+    let device = w.device.clone();
+    let release = w.event(
+        &device,
+        StreamClass::Rules,
+        "core/release",
+        6_000,
+        6_000,
+        json!({ "client": lost.client_id(), "rules": mast_crypto::rules_log(&[]) }),
+    );
+    let release_id = release["id"].as_str().unwrap().to_owned();
+    w.ingest(vec![release]);
+
+    let releases = |w: &World, now: i64| -> Value {
+        let at = json!({ "now": now, "last_heard": now }).to_string();
+        serde_json::from_str(&w.core.releases(&at).unwrap()).unwrap()
+    };
+    let view = releases(&w, 7_000);
+    assert_eq!(view["missing"][0]["blocking"], true);
+    assert_eq!(view["missing"][0]["released_at"], 6_000 + WEEK);
+    assert_eq!(view["releases"][0]["event"], release_id.as_str());
+    assert_eq!(view["releases"][0]["counts_here"], true);
+
+    let everything = |w: &mut World, now: i64| {
+        let id = mast_engine::missing_rule_id(lost.client_id()).to_string();
+        w.rules(now)
+            .iter()
+            .any(|r| r["rule"]["id"] == id.as_str() && r["in_force"] == true)
+    };
+    assert!(everything(&mut w, 6_000 + WEEK - 1));
+    assert!(!everything(&mut w, 6_000 + WEEK));
+    assert_eq!(releases(&w, 6_000 + WEEK)["missing"][0]["blocking"], false);
 }
