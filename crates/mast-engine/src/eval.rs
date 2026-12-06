@@ -26,6 +26,9 @@ use crate::index::{first_id, Delta, Index, MappingRec};
 use crate::store::{ActOwned, Stored};
 use crate::time;
 
+/// The event type whose `events` sources count only a person's own acts.
+const ATTESTATION: &str = "core/attestation";
+
 /// A rule that counts, as evaluation reads it.
 #[derive(Debug)]
 pub(crate) struct RuleEntry {
@@ -1536,6 +1539,9 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                     .facts
                     .person(&e.sender)
                     .is_some_and(|p| *p == self.r.rule.owner || *p == self.r.rule.subject),
+            })
+            .filter(|(e, _)| {
+                kind.as_str() != ATTESTATION || env.facts.is_own_act(e, &self.r.rule.subject)
             })
             .filter(|(e, _)| {
                 matching.iter().all(|(key, value)| {

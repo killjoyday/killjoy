@@ -22,6 +22,7 @@ import { api, clientName, connection, ctx, currentNow, now, refreshRules, rules,
 import { Confirm, Empty, Loading } from '../ui/common';
 import { proposals, retireProblem } from '../state/rights';
 import { RulesNote, perDeviceGap } from '../ui/rights';
+import { wayNow, wayText, wayUse } from '../lib/ways';
 
 type Bucket = 'waiting' | 'now' | 'standing' | 'retired';
 
@@ -182,6 +183,7 @@ function RuleRow({ state }: { state: RuleState }) {
         {prog && ` · ${prog.inline}`}
         {!prog && perDeviceGap(state, true) && ` · ${perDeviceGap(state, true)}`}
       </p>
+      {!retired && state.way_through && (state.in_force || state.lifted) && <WayThrough state={state} compact />}
       {awaitsMe(state, c) ? (
         <div class="controls">
           <a class="button small" href={href('proposals')}>
@@ -197,6 +199,81 @@ function RuleRow({ state }: { state: RuleState }) {
         )
       )}
     </li>
+  );
+}
+
+/**
+ * A block's way through, where it stands, and on a device the means to use
+ * it, in the words of the phone's block screen. The web app shows it but
+ * can't use it: a use counts only from a device of the person.
+ */
+function WayThrough({ state, compact = false }: { state: RuleState; compact?: boolean }) {
+  const c = ctx.value;
+  const way = state.way_through!;
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const device = !webApp.value;
+  const at = wayNow(way, c.zone, c.now, device);
+  const use = wayUse(way.way);
+  const offline = connection.value === 'offline';
+  const name = state.rule.name || 'this rule';
+
+  const act = async () => {
+    if (!use) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.useWay(state.rule.id, use);
+      setOpen(false);
+      void refreshRules();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const body = (
+    <>
+      {at.lines.map((line, i) => (
+        <p key={i} class={i ? 'muted small' : compact ? 'state' : ''}>
+          {line}
+        </p>
+      ))}
+      {!device && !at.spent && way.way.how.kind !== 'tag' && <p class="muted small">It can be used on a device of yours, not here.</p>}
+      {at.action && (
+        <div class="controls">
+          <button class="button small" type="button" disabled={offline} onClick={() => (setError(null), setOpen(true))}>
+            {at.action}…
+          </button>
+        </div>
+      )}
+      <Confirm
+        open={open}
+        title={`${at.action ?? 'Use the way through'} for ${name}?`}
+        confirm={at.action ?? 'Use it'}
+        busy={busy}
+        error={error}
+        onConfirm={act}
+        onClose={() => setOpen(false)}
+      >
+        <p>{wayText(way.way)}</p>
+        <p class="muted">It counts on every device, and the relay stamps the time, so changing a clock doesn’t change it.</p>
+      </Confirm>
+    </>
+  );
+  if (compact) return <div class="way-through">{body}</div>;
+  return (
+    <div class="section">
+      <div class="section-head">
+        <h2>A way through</h2>
+      </div>
+      <div class="stack">
+        {!(state.in_force || state.lifted) && <p>{wayText(way.way)}</p>}
+        {(state.in_force || state.lifted) && body}
+      </div>
+    </div>
   );
 }
 
@@ -360,12 +437,13 @@ export function RuleDetail({ id }: { id: string }) {
       <div class="cols-wide">
         <section>
           <div class="reading">
-            {ruleParagraph(rule, c).map((p, i) => (
+            {ruleParagraph(rule, c, state.way_through?.way).map((p, i) => (
               <p key={i} class={i ? 'secondary' : ''}>
                 {p}
               </p>
             ))}
           </div>
+          {!retired && state.way_through && <WayThrough state={state} />}
           <div class="section">
             <div class="section-head">
               <h2>Removing it</h2>

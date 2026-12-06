@@ -16,10 +16,12 @@ import type {
   Source,
   Target,
   TimeMs,
+  WayThrough,
   Window,
 } from '../api/types';
 import { categoryName, sectionName, serviceName } from './catalog';
 import { days, duration, durationWords, list, minuteClock, number, relative, when } from './format';
+import { wayText } from './ways';
 
 export interface Context {
   /** The zone times are shown in: the device's. */
@@ -335,11 +337,15 @@ export function ruleSentence(rule: Pick<Rule, 'kind' | 'target' | 'when'>, ctx: 
   return `${verb} ${what}${joiner}${whenText}.`;
 }
 
-/** Every sentence describing a rule, in reading order. */
-export function ruleParagraph(rule: Rule, ctx: Context): string[] {
+/**
+ * Every sentence describing a rule, in reading order. `way` is the rule's
+ * way through, when its exit is one, said in the phone's words.
+ */
+export function ruleParagraph(rule: Rule, ctx: Context, way?: WayThrough): string[] {
   const out = [ruleSentence(rule, ctx)];
   if (rule.kind === 'block') out.push(actionsText(rule.action ?? [], ctx));
-  if (rule.unless) out.push(exitText(rule.unless, ctx));
+  if (way) out.push(wayText(way));
+  else if (rule.unless) out.push(exitText(rule.unless, ctx));
   const silence = silenceText(rule.on_silence);
   if (silence) out.push(silence);
   if (usesDays(rule.when) || (rule.unless && usesDays(rule.unless.when))) out.push(timeText(rule));

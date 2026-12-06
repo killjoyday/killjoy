@@ -317,8 +317,27 @@ Every rule the node knows that counts (see "Which events count" in `docs/engine.
   "wins_against": ["r_…"],       // allows only: blocks it currently wins against
   "unreadable": true,            // newer model or unknown zone: applied as a plain block (absent when false)
   "awaiting_acceptance": true,   // its subject isn't its owner and no device of the subject has accepted it: it doesn't count yet (absent when false)
-  "accepted": ms                 // when the subject's acceptance was received, for a rule that needed one (absent otherwise)
+  "accepted": ms,                // when the subject's acceptance was received, for a rule that needed one (absent otherwise)
+  "way_through": { … }           // a block's way through and where it stands (absent when it has none; see below)
 } ] }
+```
+
+`way_through` is present for a live block made with a way through (in the Android app, or any rule whose `unless` is exactly what the app builds):
+
+```jsonc
+{
+  "way": {
+    "how": { "kind": "ask", "wait_minutes": 0 },     // a pass; with a wait, an ask that opens that long after the relay takes it
+        // or { "kind": "tag", "id": "04a2…" }          // the NFC tag, scanned on the phone that made the rule
+        // or { "kind": "earn", "apps": ["…"], "categories": ["reading"], "minutes": 30 }
+    "opens_minutes": 10,                              // how long each use opens the rule
+    "cap": { "count": 2, "per": "day" }              // or "week"; absent with no cap (earned time is once a day)
+  },
+  "used": 1,                     // uses counted in the cap's current day or week, unsent ones included (absent with no cap)
+  "opens_at": ms,                // when a waiting ask opens the rule
+  "earned_seconds": 1200,        // earned time only: what earns it today, on this device (absent on a client that isn't a device of the subject)
+  "waiting_for_relay": "ask"     // or "use": the ask's wait, or the opening, starts once the relay has it
+}
 ```
 
 A rule about someone else counts only once a device of that person accepts it (`docs/protocol.md`, "Accepting a rule about you"). While it waits, `in_force` is false and nothing else is reported for it. Compare `rule.subject` with `person` in `GET /status`: if they are the same, it is waiting for you; otherwise for the subject.
@@ -326,6 +345,12 @@ A rule about someone else counts only once a device of that person accepts it (`
 ### `POST /rules/{id}/accept`
 
 Accept a rule about this device's person that is waiting for acceptance. Takes no body. Sends a `core/attestation` of kind `accept` naming the rule's `core/rule` event to the `rules` stream. A block applies here at once; an allow once the relay has stamped the acceptance. Response `{ "event": "01J…", "rule_event": "01J…" }`: the acceptance, and the rule event it names. `not_found` if no rule with this id is waiting for this device's person. Acceptance can't be withdrawn; only the owner retires the rule, on its terms.
+
+### `POST /rules/{id}/way`
+
+Use a block's way through on this device. Body `{ "use": "pass" }`, `{ "use": "ask" }` or `{ "use": "claim" }` (earned time); it must match the rule's way through. A tag can't be used here: only the Android app reads tags. The node checks the use before recording it, all under one lock: the rule applies and is about this device's person, the cap has room, no ask is already waiting, the last use isn't still waiting for the relay, and, for earned time, this device's own use of what earns it today has reached the rule's minutes. It then records a `core/attestation` of kind `pass` or `earned` naming the rule in the `rules` stream and sends it at once. Response `{ "event": "01J…", "way": { … } }`: the use, and the way through's state after it. The rule opens once the relay has stamped the use (a pass or a claim) or once the wait has passed since then (an ask). `bad_request` with a message to show the person when the check fails (`"None left today."`, `"That isn't earned yet."`, …); `not_found` for a rule that doesn't apply; `forbidden` for a rule about someone else.
+
+Only a device of the rule's subject can open a way through: the engine counts these attestations from nowhere else (`docs/engine.md`, "Which events count"). The MCP server has no tool for it.
 
 ### `POST /rules`
 
@@ -418,7 +443,7 @@ What the engine would do about this activity right now. At least one of `app` an
 
 ### `POST /attestations`
 
-Record that something happened on this device, such as a scanned tag. The body is a `mast_model::Attestation`: `{ "kind", "subject"?, "value"?, "detail"? }`. It is recorded in the `state` stream. Response `{ "event": "01J…" }`.
+Record that something happened on this device, such as a task done or a payment made. The body is a `mast_model::Attestation`: `{ "kind", "subject"?, "value"?, "detail"? }`. It is recorded in the `state` stream. Response `{ "event": "01J…" }`. The kinds `pass`, `scan` and `earned` are refused with `bad_request`: they are the uses of a way through, which go through `POST /rules/{id}/way` so they are checked.
 
 ## Proposals
 
@@ -569,10 +594,12 @@ Response:
 | `mast limit`, `bedtime`, `focus`, `loop`, `earn`, `lock` | `POST /rules/from-template` with `daily_limit`, `bedtime`, `focus_session`, `break_the_loop`, `earn_it`, `lock_now` |
 | `mast rule retire <id>` | `POST /rules/{id}/retire` |
 | `mast rule accept <id>` | `POST /rules/{id}/accept` |
+| `mast rule way <id>` | `GET /rules`: the block's way through and where it stands, in the Android app's words |
+| `mast rule pass <id>`, `ask <id>`, `claim <id>` | `POST /rules/{id}/way` with `pass`, `ask` or `claim` |
 | `mast retirement cancel <event>` | `POST /retirements/{event}/cancel` |
 | `mast map add/remove <member> --category or --service` | `POST /mappings` |
 | `mast decide --app/--domain` | `GET /decide` |
-| `mast attest <kind> [--subject --value --detail]` | `POST /attestations` |
+| `mast attest <kind> [--subject --value --detail]` | `POST /attestations`; refuses `pass`, `scan` and `earned`, pointing to `mast rule pass`, `ask` or `claim` |
 | `mast open [--print]` | Opens the dashboard, signed in (see [Loopback and the dashboard](#loopback-and-the-dashboard)) |
 | `mast mcp [--max-retire-hours N]` | The MCP server below |
 | `mast service install/uninstall/status` | Nothing: manages the systemd user unit for `mastd`; `status` also calls `GET /status`. See `docs/linux.md` |
@@ -589,7 +616,7 @@ Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago)
 | `usage_detail(from, to, device?, app?, service?, category?, limit?, active?, flood?)` | `GET /usage/detail` |
 | `list_events(type?, from, to?, limit?, latest_first?)` | `GET /events` |
 | `add_event(type, time?, data)` | `POST /events`, refusing anything but `app.*` types |
-| `list_rules()` | `GET /rules` |
+| `list_rules()` | `GET /rules`, including each block's `way_through` state, to read only |
 | `add_block(rule)` | `POST /rules`, refusing anything but a block within the limits below |
 | `propose(add?, retire?, mapping?, reason)` | `POST /events` with a `core/proposal`; `add` is filled in like `POST /rules` (new id, this device's person); `mapping` is a `core/mapping` body, checked before it is filed |
 
@@ -598,6 +625,7 @@ Run from a device's own account the MCP server has the device's full rights, so 
 - It adds only blocks. An allow is refused, with a pointer to `propose`.
 - A block's `retire.delay_ms` must be at most the cap: 24 hours unless started with a higher `--max-retire-hours`.
 - A block may not set `retire.not_before` or `retire.approver`, which outlast any cap (the engine treats a capped client the same way), or need a newer `min_version` than the device understands.
+- It can't use a way through: there is no tool for `POST /rules/{id}/way`, and `add_event` won't post the attestations a way through counts.
 - It never starts retirements or cancels them, and `add_event` won't post `core/` types; changes of that kind go through `propose`, which files a `core/proposal` for a person to confirm on a device. The normal waits then apply.
 
 A remote agent with its own key and grant is limited by its grant instead.

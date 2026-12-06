@@ -259,20 +259,23 @@ fn way_through(kind: &str, detail: Option<&str>) -> Rule {
     rule
 }
 
-/// Second review, finding 1 (`docs/security.md`, 2026-12-07): a way through
-/// that is earned by time in other apps is judged only by `Device::ask_exit`,
-/// which checks the earning and then records an `earned` attestation. The
-/// rule counts the attestation from any client of its person, so an app or
-/// agent of the person (here one with no rule rights at all, writing in its
-/// own `ext` stream) opens the block without anything being earned, and so
-/// can a pass. Ignored until the owner decides what may count: the proposed
-/// fix is to count `core/attestation` events in an `events` source only
-/// from devices of the person in the `state` stream, as approvals are
-/// (finding 7 of the first review).
+/// Second review, finding 2 (`docs/security.md`, 2026-12-07): a use of a way
+/// through is the person's own act, so it counts only from a device of the
+/// rule's subject, in the `rules` stream (or in `state`, where uses went
+/// before). An app or agent of the person, here one with no rule rights at
+/// all writing in its own `ext` stream, can neither open the block nor spend
+/// its passes; a device of someone else can't either.
 #[test]
-#[ignore = "second review finding 2: needs the owner's decision on which clients' attestations an events source counts"]
 fn an_app_cannot_open_a_way_through() {
     let detail = r#"{"minutes":30,"apps":["org.example.notes"],"categories":[]}"#;
+    let attest = |kind: &str, detail: Option<&str>, rule: &Rule| {
+        CoreEvent::Attestation(Attestation {
+            kind: kind.into(),
+            subject: Some(rule.id.to_string()),
+            value: None,
+            detail: detail.map(str::to_owned),
+        })
+    };
     for (kind, detail) in [("earned", Some(detail)), ("pass", None)] {
         let mut w = World::new();
         let rule = way_through(kind, detail);
@@ -284,17 +287,39 @@ fn an_app_cannot_open_a_way_through() {
             &focus_app(),
             &ext(&focus_app()),
             Some(claim),
-            CoreEvent::Attestation(Attestation {
-                kind: kind.into(),
-                subject: Some(rule.id.to_string()),
-                value: None,
-                detail: detail.map(str::to_owned),
-            }),
+            attest(kind, detail, &rule),
+        );
+        // A device of the partner, in the shared streams.
+        w.send(
+            &partner_phone(),
+            &rules_stream(),
+            Some(claim),
+            attest(kind, detail, &rule),
+        );
+        // This person's device, in its own `detail` stream.
+        w.send(
+            &laptop(),
+            &common::detail(&laptop()),
+            Some(claim),
+            attest(kind, detail, &rule),
         );
         let exits = w.eval(claim.plus(1_000)).exits_used;
         assert!(
             exits.is_empty(),
-            "an app's {kind} attestation opened the block"
+            "a {kind} attestation that isn't the person's own act opened the block"
         );
+
+        // The same from a device of the person counts, in `rules` as uses
+        // are recorded now and in `state` as they were before.
+        for (n, stream) in [rules_stream(), state_stream()].into_iter().enumerate() {
+            let mut w = World::new();
+            w.rule(&phone(), Some(t()), &rule);
+            w.send(&laptop(), &stream, Some(claim), attest(kind, detail, &rule));
+            assert_eq!(
+                w.eval(claim.plus(1_000)).exits_used,
+                vec![rule.id.clone()],
+                "a device's {kind} in stream {n} didn't count"
+            );
+        }
     }
 }

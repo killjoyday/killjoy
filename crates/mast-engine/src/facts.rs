@@ -8,6 +8,8 @@ use mast_model::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::store::Stored;
+
 /// Facts the engine can't learn from events: who each client is and what its
 /// grant allows, what each stream is, and which client is this device.
 ///
@@ -107,6 +109,24 @@ impl Facts {
             rules_missing: BTreeSet::new(),
             consent_from: start_of_time(),
         }
+    }
+
+    /// Whether an attestation is an act of `person` that an `events` source
+    /// may count: from a device of theirs, in the `rules` stream, or in the
+    /// `state` stream where uses of a way through went before they moved to
+    /// `rules`. An app's or agent's word can't stand in for a person's own
+    /// act, such as using a way through (`docs/security.md`, second review,
+    /// finding 2).
+    pub(crate) fn is_own_act(&self, e: &Stored, person: &PersonId) -> bool {
+        let shared = matches!(
+            self.streams.get(&e.stream).map(|s| s.class),
+            Some(StreamClass::Rules | StreamClass::State)
+        );
+        shared
+            && self
+                .clients
+                .get(&e.sender)
+                .is_some_and(|c| c.kind == ClientKind::Device && c.person == *person)
     }
 
     /// Whether a rule about `subject` owned by `owner`, received at

@@ -549,9 +549,26 @@ async fn rules_retirements_mappings_decisions_and_attestations() {
         })
     ));
 
-    let attested = client
+    // The kinds a way through counts go only through POST /rules/{id}/way.
+    let refused = client
         .attest(&Attestation {
             kind: "scan".into(),
+            subject: Some("desk-tag".into()),
+            value: None,
+            detail: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        refused,
+        ClientError::Api(ApiError {
+            code: ErrorCode::BadRequest,
+            ..
+        })
+    ));
+    let attested = client
+        .attest(&Attestation {
+            kind: "task".into(),
             subject: Some("desk-tag".into()),
             value: None,
             detail: None,

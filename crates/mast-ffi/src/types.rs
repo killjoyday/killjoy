@@ -150,9 +150,23 @@ pub struct ExitState {
     /// The way through has been used and waits on the relay: the rule opens
     /// only once the relay has stamped what this phone recorded, so while it
     /// can't be reached the rule stays shut. Asking again then would only
-    /// start the wait over, and `Device::ask_exit` refuses it.
+    /// start the wait over, and the node refuses it.
     #[uniffi(default = None)]
     pub waiting_for_relay: Option<RelayWait>,
+}
+
+impl From<&mast_node::api::WayState> for ExitState {
+    fn from(state: &mast_node::api::WayState) -> Self {
+        Self {
+            used: state.used,
+            opens_at: state.opens_at.map(|t| t.0),
+            earned_seconds: state.earned_seconds,
+            waiting_for_relay: state.waiting_for_relay.map(|wait| match wait {
+                mast_node::api::RelayWait::Ask => RelayWait::Ask,
+                mast_node::api::RelayWait::Use => RelayWait::Use,
+            }),
+        }
+    }
 }
 
 /// What a used way through waits on the relay for.

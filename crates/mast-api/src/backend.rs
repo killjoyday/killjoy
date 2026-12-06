@@ -8,7 +8,7 @@ use crate::{
     NewEvent, NewRule, PairingAccepted, PairingCancelled, PairingPreview, PairingStarted,
     PairingState, ProposalAccepted, Proposals, Recorded, RetireStarted, RuleAccepted, RuleAdded,
     RuleExplanation, Rules, SetTimeRelay, StartPairing, Status, Template, UsageDetail,
-    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage,
+    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WayUse, WayUsed,
 };
 
 /// Every message the node produces, from the moment of subscribing. Ends
@@ -57,6 +57,11 @@ pub trait Backend: Send + Sync + 'static {
     /// `POST /rules/{id}/accept`: accepts a rule about this device's person
     /// whose owner is someone else.
     async fn accept_rule(&self, rule: RuleId) -> Result<RuleAccepted, ApiError>;
+    /// `POST /rules/{id}/way`: uses the rule's way through, after checking
+    /// it as the rule would count it.
+    async fn use_way(&self, _rule: RuleId, _use: WayUse) -> Result<WayUsed, ApiError> {
+        Err(ApiError::unavailable("ways through not implemented"))
+    }
     /// `POST /rules/{id}/retire`.
     async fn retire_rule(&self, rule: RuleId) -> Result<RetireStarted, ApiError>;
     /// `POST /retirements/{event}/cancel`. `event` is the `core/retire` event.
@@ -65,7 +70,8 @@ pub trait Backend: Send + Sync + 'static {
     async fn change_mapping(&self, mapping: Mapping) -> Result<Recorded, ApiError>;
     /// `GET /decide`.
     async fn decide(&self, query: DecideQuery) -> Result<Decision, ApiError>;
-    /// `POST /attestations`. Recorded in this device's `state` stream.
+    /// `POST /attestations`. Recorded in this device's `state` stream. The
+    /// kinds a way through counts (`Attestation::WAYS_THROUGH`) are refused.
     async fn attest(&self, attestation: Attestation) -> Result<Recorded, ApiError>;
     /// `POST /browser/observation`.
     async fn browser_observation(

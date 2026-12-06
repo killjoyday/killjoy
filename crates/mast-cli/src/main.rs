@@ -130,9 +130,10 @@ pub enum Command {
         #[arg(long)]
         domain: Option<String>,
     },
-    /// Record that something happened on this device, such as a scanned tag.
+    /// Record that something happened on this device, such as a task done.
+    /// Uses of a way through go through `mast rule pass|ask|claim`.
     Attest {
-        /// `scan`, `task`, `approval`, `payment`, or anything a rule names.
+        /// `task`, `approval`, `payment`, or anything a rule names.
         kind: String,
         #[arg(long)]
         subject: Option<String>,
@@ -456,6 +457,14 @@ pub enum RuleCommand {
     Accept { id: String },
     /// Show what a rule's limits count on this device, interval by interval.
     Explain { id: String },
+    /// Show a block's way through and where it stands.
+    Way { id: String },
+    /// Use one of a block's passes. It opens once the relay takes it.
+    Pass { id: String },
+    /// Ask to open a block whose way through is to ask and wait.
+    Ask { id: String },
+    /// Claim time earned on this device that opens a block.
+    Claim { id: String },
 }
 
 #[derive(Debug, Subcommand)]

@@ -1097,6 +1097,44 @@ fn rules(
         },
     );
 
+    // A block with a way through, as the phone app makes one: two passes a
+    // day, one of them used.
+    let passes = rule_id("chesspasses");
+    let pass_uses = json!({ "events": { "type": "core/attestation",
+        "matching": { "kind": "pass", "subject": passes.as_str() } } });
+    backend.insert_rule(
+        rule(json!({
+            "id": passes, "kind": "block", "name": "Chess, with passes",
+            "target": { "any": [{ "service": "chess_com" }, { "service": "lichess" }] },
+            "action": [{ "do": "block" }],
+            "unless": {
+                "when": { "all": [
+                    { "aggregate": { "source": pass_uses, "window": { "rolling_ms": 60_000 }, "scope": "local", "cmp": "at_least", "value": 1.0 } },
+                    { "aggregate": { "source": pass_uses, "window": "day", "scope": "local", "cmp": "under", "value": 3.0 } }
+                ] },
+                "grants_ms": 600_000
+            },
+            "retire": { "delay_ms": 86_400_000 }
+        })),
+        now.minus(5 * DAY),
+        |s| {
+            s.way_through = Some(crate::WayState {
+                way: crate::WayThrough {
+                    how: crate::WayHow::Ask { wait_minutes: 0 },
+                    opens_minutes: 10,
+                    cap: Some(crate::WayCap {
+                        count: 2,
+                        per: crate::WayPer::Day,
+                    }),
+                },
+                used: Some(1),
+                opens_at: None,
+                earned_seconds: None,
+                waiting_for_relay: None,
+            });
+        },
+    );
+
     backend.insert_rule(
         rule(json!({
             "id": future, "kind": "block", "name": "Shared with a newer phone app",

@@ -727,6 +727,8 @@ impl<'a> Ctx<'a> {
             .countable
             .iter()
             .filter(|e| e.kind == kind && self.may_count(r, from.as_ref(), e.sender))
+            // An attestation is a person's own act: only theirs counts.
+            .filter(|e| e.kind != "core/attestation" || e.act_of == Some(&r.rule.subject))
             .filter(|e| start <= e.time && end.is_none_or(|end| e.time < end))
             .filter(|e| {
                 matching

@@ -35,8 +35,8 @@ use crate::{
     InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled,
     PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded,
     RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartPairing,
-    Status, Template, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery,
-    PREFIX,
+    Status, Template, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay,
+    WatchQuery, WayUsed, PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -89,6 +89,7 @@ pub(crate) fn router_with_shutdown(
         .route("/rules/from-template", post(add_from_template))
         .route("/rules/{id}/retire", post(retire_rule))
         .route("/rules/{id}/accept", post(accept_rule))
+        .route("/rules/{id}/way", post(use_way))
         .route("/rules/{id}/explain", get(explain_rule))
         .route("/retirements/{event}/cancel", post(cancel_retirement))
         .route("/mappings", post(change_mapping))
@@ -332,6 +333,15 @@ async fn accept_rule(
 ) -> ApiResult<RuleAccepted> {
     let id = RuleId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
     s.backend.accept_rule(id).await.map(Json)
+}
+
+async fn use_way(
+    State(s): State<AppState>,
+    id: Result<UrlPath<String>, PathRejection>,
+    input: Result<Json<UseWay>, JsonRejection>,
+) -> ApiResult<WayUsed> {
+    let id = RuleId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    s.backend.use_way(id, body(input)?.use_).await.map(Json)
 }
 
 async fn retire_rule(

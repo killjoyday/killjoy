@@ -232,19 +232,33 @@ person can flip in a second (Wi-Fi, charging, a focus mode) are not offered.
   earned time used offline.
 - **Scan a tag.** An NFC tag or card kept somewhere out of the way. Its id is
   read twice when the rule is made, and only the phone that made the rule can
-  open it. Tag reading is not tested on hardware: the emulator has no NFC.
+  open it. A tag is a speed bump, not a lock: its id is in the rule, and a
+  writable tag can be given any id, so it makes opening the rule take a walk,
+  nothing more. The editor says so when a tag is chosen. Other platforms show
+  such a rule's state but can't scan. Tag reading is not tested on hardware:
+  the emulator has no NFC.
 - **Earn it.** So much time in a chosen app or kind of app on this phone in
   the rule's day earns the set time, once a day. The earned time waits on the
   block screen until it is asked for. The rule model can only count use of a
-  rule's own target, so the core judges the earning when it is asked for,
-  from the same derived usage the day's figures show (categories match as
-  paths, so `education` takes in `education/languages`), and records a claim.
+  rule's own target, so the node judges the earning when it is asked for,
+  from this phone's share of the same derived usage the day's figures show
+  (categories match as paths, so `education` takes in `education/languages`),
+  and only then records a claim. Nothing else can record one: the local API's
+  generic attestation call refuses the kinds ways through use.
 
-Each use is recorded as a `core/attestation` event (`pass`, with the rule as
-its subject; `scan`, with the tag; or `earned`, with the rule as its subject
-and what earned it as its `detail`), and the rule's `unless` condition counts
-those events. So the core, not the app, decides whether the rule
-opens, and a cap counts uses on every device of the account. With an account
+Each use is recorded as a `core/attestation` event in the account's `rules`
+stream (`pass`, with the rule as its subject; `scan`, with the tag; or
+`earned`, with the rule as its subject and what earned it as its `detail`),
+and the rule's `unless` condition counts those events, only from a device of
+the rule's subject. So the core, not the app, decides whether the rule
+opens, a cap counts uses on every device of the account, and no app, agent or
+browser can open it. The block screen calls `Device::ask_exit` and
+`Device::scan_tag`, which are thin callers of the node's `use_way` and
+`scan_tag`: the node checks the use (the cap, a waiting ask, the tag and the
+phone, what was earned) and records it, the same path the desktop dashboard
+and `mast rule pass|ask|claim` take (`docs/node.md`, "Ways through"). Uses
+this app recorded before December 2026 went to the `state` stream; they still
+count. With an account
 and no connection a use isn't stamped by the relay, so the rule stays shut
 until the phone is back online.
 

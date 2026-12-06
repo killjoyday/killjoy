@@ -27,6 +27,7 @@ use crate::{
     Recorded, RetireStarted, Retirement, RuleAccepted, RuleAdded, RuleExplanation, RuleState,
     Rules, SetTimeRelay, StartPairing, Status, StoredEvent, Template, UsageDetail,
     UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage, WatchStream,
+    WayHow, WayUse, WayUsed,
 };
 
 pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -293,6 +294,7 @@ impl FakeBackend {
             unreadable: false,
             awaiting_acceptance: rule.owner != rule.subject,
             accepted: None,
+            way_through: None,
         });
         self.notify(WatchMessage::Rules);
         Ok(RuleAdded {
@@ -389,6 +391,7 @@ impl FakeBackend {
             unreadable: false,
             awaiting_acceptance: false,
             accepted: None,
+            way_through: None,
         };
         state(&mut rule_state);
         let mut inner = self.lock();
@@ -1058,6 +1061,79 @@ impl Backend for FakeBackend {
         self.add(rule)
     }
 
+    /// Uses a rule's way through as the node would, without the node's
+    /// checks of time and earning: the use must be the rule's kind and the
+    /// cap must have room. A pass or a claim opens the rule at once for its
+    /// time; an ask waits.
+    async fn use_way(&self, id: RuleId, use_: WayUse) -> Result<WayUsed, ApiError> {
+        let inner = self.called("use_way");
+        let way = inner
+            .rules
+            .iter()
+            .find(|r| r.rule.id == id && r.retired.is_none())
+            .ok_or_else(|| ApiError::not_found("That rule no longer applies."))?
+            .way_through
+            .clone()
+            .ok_or_else(|| ApiError::bad_request("This rule has no way through."))?;
+        drop(inner);
+        if WayUse::of(&way.way.how) != Some(use_) {
+            return Err(ApiError::bad_request("This rule doesn't open that way."));
+        }
+        if way.opens_at.is_some() {
+            return Err(ApiError::conflict("You've already asked."));
+        }
+        let cap = match way.way.how {
+            WayHow::Earn { .. } => Some(1),
+            _ => way.way.cap.map(|cap| cap.count),
+        };
+        if cap.is_some_and(|cap| way.used.unwrap_or(0) >= cap) {
+            return Err(ApiError::conflict("None left."));
+        }
+        let at = self.now();
+        let event = self.record(
+            StreamClass::Rules,
+            CoreEvent::Attestation(Attestation {
+                kind: match use_ {
+                    WayUse::Claim => Attestation::EARNED,
+                    _ => Attestation::PASS,
+                }
+                .into(),
+                subject: Some(id.to_string()),
+                value: None,
+                detail: None,
+            })
+            .to_body(at),
+        );
+        let mut inner = self.lock();
+        let state = inner
+            .rules
+            .iter_mut()
+            .find(|r| r.rule.id == id)
+            .ok_or_else(|| ApiError::not_found("That rule no longer applies."))?;
+        let mut way = way;
+        if cap.is_some() {
+            way.used = Some(way.used.unwrap_or(0) + 1);
+        }
+        let opens = TimeMs::MINUTE * i64::from(way.way.opens_minutes);
+        match way.way.how {
+            WayHow::Ask { wait_minutes } if wait_minutes > 0 => {
+                way.opens_at = Some(at.plus(TimeMs::MINUTE * i64::from(wait_minutes)));
+            }
+            _ => {
+                state.in_force = false;
+                state.lifted = true;
+                state.lifted_until = Some(at.plus(opens));
+            }
+        }
+        state.way_through = Some(way.clone());
+        drop(inner);
+        self.notify(WatchMessage::Rules);
+        Ok(WayUsed {
+            event: event.id,
+            way,
+        })
+    }
+
     async fn accept_rule(&self, id: RuleId) -> Result<RuleAccepted, ApiError> {
         let inner = self.called("accept_rule");
         let person = PersonId::new_unchecked(PERSON);
@@ -1193,6 +1269,11 @@ impl Backend for FakeBackend {
 
     async fn attest(&self, attestation: Attestation) -> Result<Recorded, ApiError> {
         drop(self.called("attest"));
+        if Attestation::WAYS_THROUGH.contains(&attestation.kind.as_str()) {
+            return Err(ApiError::bad_request(
+                "the use of a way through goes through POST /rules/{id}/way",
+            ));
+        }
         let event = self.record(
             StreamClass::State,
             CoreEvent::Attestation(attestation).to_body(self.now()),

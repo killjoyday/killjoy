@@ -50,7 +50,7 @@ stream id = "s_" + base32(HMAC-SHA256(account_secret, "mast/stream/v1\n" + class
 | Class | `owner` | Carries |
 |---|---|---|
 | `summary` | empty | `core/total` |
-| `rules` | empty | `core/rule`, `core/retire`, `core/cancel`, `core/mapping`, and `core/attestation` of kind `accept` (see "Accepting a rule about you") |
+| `rules` | empty | `core/rule`, `core/retire`, `core/cancel`, `core/mapping`, and `core/attestation` of kinds `accept` (see "Accepting a rule about you") and `pass`, `scan` and `earned` (see "Using a way through") |
 | `state` | empty | `core/contribution`, `core/heartbeat`, `core/capabilities`, `core/attestation`, `core/snapshot`, `core/directory` |
 | `detail` | client id of the device | `core/foreground`, `core/presence`, `core/usage`, `core/session`, `core/notification`, `core/context`, `core/receipt`, `core/report` |
 | `ext` | none: the id is random | Whatever the connected app or agent adds, including `core/proposal` and `core/attestation` |
@@ -163,9 +163,23 @@ The acceptance is a `core/attestation` in the `rules` stream:
 
 **Only the owner retires.** Accepting can't be withdrawn: withdrawing would be a way out of a block with no delay. The subject's way out of an accepted rule is the owner's retirement, on the rule's own terms. Owner and approver mean what they did; the only change is that the subject's acceptance is now needed before the rule counts. An owner who retires a rule nobody has accepted withdraws the request.
 
-**In the rules log.** Withholding an acceptance keeps a rule from counting, which is the looser side, so acceptances go in the `rules` stream and its log counts them like rules. A device that is missing one blocks everything until it catches up (see "Rules log"). Other attestations sent to the `rules` stream count in the log too, and change nothing else. A device running a version from before this doesn't count attestations, so once any device has sent an acceptance, it holds a shorter log than that device's heartbeat names and blocks everything until it is updated: stricter, never looser.
+**In the rules log.** Withholding an acceptance keeps a rule from counting, which is the looser side, so acceptances go in the `rules` stream and its log counts them like rules. A device that is missing one blocks everything until it catches up (see "Rules log"). Other attestations sent to the `rules` stream count in the log too: the uses of a way through (below) for what they open, the rest for nothing else. A device running a version from before this doesn't count attestations, so once any device has sent an acceptance, it holds a shorter log than that device's heartbeat names and blocks everything until it is updated: stricter, never looser.
 
 **Not decided here.** Who may bind a child without the child's consent: a root can't make a client for the child, so that consent can't be manufactured, and the account would have to say who stands in for whom. A rule's subject is one person; if a subject that covers several people is ever added, each of them accepts for themselves.
+
+### Using a way through
+
+A block can have a way through: an `unless` with `grants_ms` over `core/attestation` events naming the rule, which the Android app builds and `mast-view` reads back (`docs/node.md`, "Ways through"). A use is a `core/attestation` from a `device` of the rule's subject, in the `rules` stream:
+
+```jsonc
+{ "kind": "pass",   "subject": "r_…" }                     // a pass, or an ask that opens after a wait
+{ "kind": "scan",   "subject": "<tag id>" }                 // the NFC tag, from the phone the rule names
+{ "kind": "earned", "subject": "r_…", "detail": "<what earns it>" }  // earned time, once a day
+```
+
+**Only from the person's own device.** Engines count `core/attestation` events in an `events` source (these kinds, or any other a rule names) only from a `device` client of the rule's subject, in the `rules` stream or the `state` stream, where uses were recorded before December 2026. An app, an agent or a browser can't open a way through, whatever stream it writes to. Nodes check a use before recording it (the cap, the wait, the tag, what was earned) and the local API's generic attestation path refuses these kinds.
+
+**In the rules log.** A use goes in `rules` so the log counts it, and a relay can't hide one device's uses from another to stretch a cap across them. Devices never prune attestations from `rules`.
 
 ## Grants
 

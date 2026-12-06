@@ -585,9 +585,16 @@ fn mappings_decisions_and_attestations() {
     assert_eq!(json(&assert)["allowed"], true);
     server.mast().arg("decide").assert().failure();
 
+    // A use of a way through isn't a plain attestation.
     let assert = server
         .mast()
-        .args(["attest", "scan", "--subject", "desk-tag"])
+        .args(["attest", "earned", "--subject", "r_x"])
+        .assert()
+        .failure();
+    assert!(stderr(&assert).contains("mast rule claim"));
+    let assert = server
+        .mast()
+        .args(["attest", "task", "--subject", "desk-tag"])
         .assert()
         .success();
     assert!(stdout(&assert).starts_with("Recorded attestation "));
@@ -1125,4 +1132,82 @@ fn a_reader_that_goes_away_is_not_an_error() {
     let err = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{err}");
     assert!(!err.contains("panicked"), "{err}");
+}
+
+#[test]
+fn a_blocks_way_through_is_shown_and_used() {
+    use mast_api::{WayCap, WayHow, WayPer, WayState, WayThrough};
+    use mast_model::{Rule, RuleId};
+    let server = Server::start();
+    let rule: Rule = serde_json::from_value(serde_json::json!({
+        "id": "r_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "kind": "block",
+        "name": "Video",
+        "owner": mast_api::testing::PERSON,
+        "subject": mast_api::testing::PERSON,
+        "target": { "any": [{ "category": "video" }] },
+        "action": [{ "do": "block" }],
+    }))
+    .unwrap();
+    let id = RuleId::new_unchecked("r_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+    let now = server.backend.now();
+    server.backend.insert_rule(rule, now, |state| {
+        state.way_through = Some(WayState {
+            way: WayThrough {
+                how: WayHow::Ask { wait_minutes: 0 },
+                opens_minutes: 10,
+                cap: Some(WayCap {
+                    count: 2,
+                    per: WayPer::Day,
+                }),
+            },
+            used: Some(0),
+            opens_at: None,
+            earned_seconds: None,
+            waiting_for_relay: None,
+        });
+    });
+
+    let assert = server.mast().arg("rules").assert().success();
+    let out = stdout(&assert);
+    assert!(
+        out.contains(&format!(
+            "{id} way through: 2 passes a day open it for 10 minutes each."
+        )),
+        "{out}"
+    );
+    assert!(out.contains("2 of 2 passes left today."), "{out}");
+    let assert = server
+        .mast()
+        .args(["rule", "way", id.as_str()])
+        .assert()
+        .success();
+    assert!(
+        stdout(&assert).contains(&format!("Use one with: mast rule pass {id}")),
+        "{}",
+        stdout(&assert)
+    );
+
+    // Saying it is something else is refused.
+    server
+        .mast()
+        .args(["rule", "claim", id.as_str()])
+        .assert()
+        .failure();
+    let assert = server
+        .mast()
+        .args(["rule", "pass", id.as_str()])
+        .assert()
+        .success();
+    assert!(
+        stdout(&assert).contains("1 of 2 passes left today."),
+        "{}",
+        stdout(&assert)
+    );
+    let assert = server
+        .mast()
+        .args(["--json", "rule", "way", id.as_str()])
+        .assert()
+        .success();
+    assert_eq!(json(&assert)["used"], 1);
 }

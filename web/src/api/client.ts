@@ -29,6 +29,8 @@ import type {
   Recorded,
   RetireStarted,
   RuleAccepted,
+  WayUse,
+  WayUsed,
   RuleAdded,
   RuleExplanation,
   Rules,
@@ -214,6 +216,8 @@ export class Api {
   retireRule = (id: string) => this.post<RetireStarted>(`/rules/${encodeURIComponent(id)}/retire`);
   /** Accepts a rule someone else made about this device's person. */
   acceptRule = (id: string) => this.post<RuleAccepted>(`/rules/${encodeURIComponent(id)}/accept`);
+  /** Uses a block's way through; the device checks it first. */
+  useWay = (id: string, use: WayUse) => this.post<WayUsed>(`/rules/${encodeURIComponent(id)}/way`, { use });
   cancelRetirement = (event: string) => this.post<Recorded>(`/retirements/${encodeURIComponent(event)}/cancel`);
   changeMapping = (mapping: Mapping) => this.post<Recorded>('/mappings', mapping);
   decide = (q: { app?: string; domain?: string }) => this.get<Decision>('/decide', q);

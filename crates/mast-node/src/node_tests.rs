@@ -920,13 +920,26 @@ async fn app_events_and_attestations_are_stored() {
         .unwrap();
     f.node
         .add_attestation(Attestation {
-            kind: "scan".into(),
+            kind: "task".into(),
             subject: Some("desk".into()),
             value: None,
             detail: None,
         })
         .await
         .unwrap();
+    // The kinds a way through counts go only through its checked calls.
+    for kind in ["pass", "scan", "earned"] {
+        let refused = f
+            .node
+            .add_attestation(Attestation {
+                kind: kind.into(),
+                subject: Some("desk".into()),
+                value: None,
+                detail: None,
+            })
+            .await;
+        assert!(matches!(refused, Err(NodeError::BadRequest(_))), "{kind}");
+    }
     f.node.flush_outbox().await.unwrap();
     let stored = f
         .node
@@ -4545,67 +4558,35 @@ async fn a_proposal_with_a_mapping_that_names_nothing_is_refused() {
     assert!(refused.is_err());
 }
 
-/// Second review, finding 1 (`docs/security.md`, 2026-12-07). A way
-/// through earned by time in another app (`mast-ffi`, `ExitHow::Earn`) is
-/// checked only by `Device::ask_exit`, which looks at the use and then
-/// records an `earned` attestation; the rule counts the attestation. The
-/// local API's `POST /attestations` records the same attestation with no
-/// check, so the bound person opens the block once a day without earning
-/// anything. The rule here is the one `exit_from_draft` builds for "30
-/// minutes of notes earns 20 minutes", with the claim's `detail` as
-/// `earn_detail` writes it. Ignored until the owner decides where earning is
-/// checked; see the review for the options.
-#[tokio::test]
-#[ignore = "second review finding 1: earning is checked by the app, not the rule; needs the owner's decision"]
-async fn an_earned_way_through_cannot_be_claimed_without_earning_it() {
-    use mast_model::{Aggregate, Cmp, Condition, Exit, Scope, Source, Window};
-    let f = fixture();
-    let id = "r_aaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let detail = r#"{"minutes":30,"apps":["org.example.notes"],"categories":[]}"#;
-    let claims = Source::Events {
-        kind: "core/attestation".into(),
-        from: None,
-        field: None,
-        matching: [
-            ("kind".to_owned(), "earned".to_owned()),
-            ("subject".to_owned(), id.to_owned()),
-            ("detail".to_owned(), detail.to_owned()),
-        ]
-        .into(),
-    };
-    let exit = Exit {
-        when: Condition::All(vec![
-            Condition::Aggregate(Aggregate {
-                source: claims.clone(),
-                window: Window::RollingMs(60_000),
-                scope: Scope::Local,
-                cmp: Cmp::AtLeast,
-                value: 1.0,
-            }),
-            Condition::Aggregate(Aggregate {
-                source: claims,
-                window: Window::Day,
-                scope: Scope::Local,
-                cmp: Cmp::Under,
-                value: 2.0,
-            }),
-        ]),
-        grants_ms: Some(20 * 60_000),
-    };
-    f.node
-        .add_rule(rule(serde_json::json!({
-            "id": id,
-            "kind": "block",
-            "target": { "any": [{ "app": YOUTUBE }] },
-            "action": [{ "do": "block" }],
-            "retire": { "delay_ms": TimeMs::DAY },
-            "unless": serde_json::to_value(&exit).unwrap(),
-        })))
-        .await
-        .unwrap();
-    f.pass(MINUTE).await;
-    let allowed = || async {
-        f.node
+// ---- ways through -------------------------------------------------------
+
+const WAY_RULE: &str = "r_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+const NOTES: &str = "org.example.notes";
+
+impl Fixture {
+    /// Adds a block on YouTube with `way` as its way through, built as the
+    /// Android app and the node build it.
+    async fn way_through(&self, way: mast_api::WayThrough) -> RuleId {
+        let id = RuleId::new_unchecked(WAY_RULE);
+        let me = self.node.device().unwrap();
+        let exit = mast_view::ways::exit_of(&way, &id, Some(&me)).unwrap();
+        self.node
+            .add_rule(rule(serde_json::json!({
+                "id": WAY_RULE,
+                "kind": "block",
+                "target": { "any": [{ "app": YOUTUBE }] },
+                "action": [{ "do": "block" }],
+                "retire": { "delay_ms": TimeMs::DAY },
+                "unless": serde_json::to_value(&exit).unwrap(),
+            })))
+            .await
+            .unwrap();
+        self.pass(MINUTE).await;
+        id
+    }
+
+    async fn youtube_allowed(&self) -> bool {
+        self.node
             .decide(DecideQuery {
                 app: Some(YOUTUBE.into()),
                 domain: None,
@@ -4613,22 +4594,248 @@ async fn an_earned_way_through_cannot_be_claimed_without_earning_it() {
             .await
             .unwrap()
             .allowed
-    };
-    assert!(!allowed().await);
+    }
 
-    // No notes were used. The claim goes in through the local API.
-    f.node
+    async fn way_state(&self, id: &RuleId) -> mast_api::WayState {
+        let rules = self.node.rules().await.unwrap().rules;
+        let state = rules.into_iter().find(|r| &r.rule.id == id).unwrap();
+        state.way_through.unwrap()
+    }
+}
+
+fn earn_notes() -> mast_api::WayThrough {
+    mast_api::WayThrough {
+        how: mast_api::WayHow::Earn {
+            apps: vec![NOTES.into()],
+            categories: Vec::new(),
+            minutes: 30,
+        },
+        opens_minutes: 20,
+        cap: None,
+    }
+}
+
+/// Second review, finding 1 (`docs/security.md`, 2026-12-07): earned time
+/// was checked only by the Android app, and `POST /attestations` recorded
+/// the same claim with no check. Now the generic path refuses the kinds a
+/// way through counts, and the node checks a claim against this device's
+/// derived usage before recording it.
+#[tokio::test]
+async fn an_earned_way_through_cannot_be_claimed_without_earning_it() {
+    let f = fixture();
+    let id = f.way_through(earn_notes()).await;
+    assert!(!f.youtube_allowed().await);
+
+    // No notes were used. The claim through the local API is refused.
+    let detail = mast_view::ways::earn_detail(&[NOTES.into()], &[], 30);
+    let refused = f
+        .node
         .add_attestation(Attestation {
             kind: "earned".into(),
-            subject: Some(id.into()),
+            subject: Some(WAY_RULE.into()),
             value: None,
-            detail: Some(detail.into()),
+            detail: Some(detail),
         })
-        .await
-        .unwrap();
+        .await;
+    assert!(matches!(refused, Err(NodeError::BadRequest(_))));
+    // So is one through the checked path.
+    let refused = f.node.use_way(id.clone(), WayUse::Claim).await;
+    assert!(
+        matches!(&refused, Err(NodeError::Conflict(m)) if m == "That isn't earned yet."),
+        "{refused:?}"
+    );
     f.pass(30_000).await;
     assert!(
-        !allowed().await,
+        !f.youtube_allowed().await,
         "a claim of nothing earned opened the block"
     );
+
+    // Half an hour of notes earns it, once.
+    f.front(NOTES).await;
+    f.pass(31 * MINUTE).await;
+    let earned = f.way_state(&id).await.earned_seconds.unwrap();
+    assert!(earned >= 30 * 60, "earned {earned}");
+    f.node.use_way(id.clone(), WayUse::Claim).await.unwrap();
+    f.pass(15_000).await;
+    assert!(f.youtube_allowed().await);
+    f.pass(21 * MINUTE).await;
+    assert!(!f.youtube_allowed().await);
+    let refused = f.node.use_way(id, WayUse::Claim).await;
+    assert!(
+        matches!(&refused, Err(NodeError::Conflict(m)) if m == "Today's has been used."),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn passes_are_counted_against_their_cap() {
+    let f = fixture();
+    let id = f
+        .way_through(mast_api::WayThrough {
+            how: mast_api::WayHow::Ask { wait_minutes: 0 },
+            opens_minutes: 10,
+            cap: Some(mast_api::WayCap {
+                count: 2,
+                per: mast_api::WayPer::Day,
+            }),
+        })
+        .await;
+    assert_eq!(f.way_state(&id).await.used, Some(0));
+
+    // Saying it is something else is refused, so nothing is spent by mistake.
+    assert!(matches!(
+        f.node.use_way(id.clone(), WayUse::Ask).await,
+        Err(NodeError::BadRequest(_))
+    ));
+    assert!(matches!(
+        f.node.scan_tag(id.clone(), "04a1b2c3").await,
+        Err(NodeError::BadRequest(_))
+    ));
+
+    for _ in 0..2 {
+        let used = f.node.use_way(id.clone(), WayUse::Pass).await.unwrap();
+        f.pass(15_000).await;
+        assert!(f.youtube_allowed().await);
+        f.pass(11 * MINUTE).await;
+        assert!(!f.youtube_allowed().await);
+        // The use is the device's own act, in the rules log.
+        let event = f
+            .node
+            .events(EventsQuery {
+                kind: Some("core/attestation".into()),
+                ..EventsQuery::default()
+            })
+            .await
+            .unwrap()
+            .events
+            .into_iter()
+            .find(|e| e.id == used.event)
+            .unwrap();
+        assert_eq!(event.stream_class, StreamClass::Rules);
+    }
+    assert_eq!(f.way_state(&id).await.used, Some(2));
+    let refused = f.node.use_way(id, WayUse::Pass).await;
+    assert!(
+        matches!(&refused, Err(NodeError::Conflict(m)) if m == "None left today."),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_ask_opens_after_its_wait() {
+    let f = fixture();
+    let id = f
+        .way_through(mast_api::WayThrough {
+            how: mast_api::WayHow::Ask { wait_minutes: 5 },
+            opens_minutes: 10,
+            cap: None,
+        })
+        .await;
+    let asked = f.node.use_way(id.clone(), WayUse::Ask).await.unwrap();
+    f.pass(15_000).await;
+    let opens_at = f.way_state(&id).await.opens_at;
+    assert!(opens_at.is_some(), "{:?}", asked.way);
+    assert!(!f.youtube_allowed().await);
+    // Asking again would start the wait over.
+    let refused = f.node.use_way(id.clone(), WayUse::Ask).await;
+    assert!(
+        matches!(&refused, Err(NodeError::Conflict(m)) if m == "You've already asked."),
+        "{refused:?}"
+    );
+    f.pass(5 * MINUTE).await;
+    assert!(f.youtube_allowed().await);
+}
+
+#[tokio::test]
+async fn only_the_rules_tag_opens_it() {
+    let f = fixture();
+    let id = f
+        .way_through(mast_api::WayThrough {
+            how: mast_api::WayHow::Tag {
+                id: "04a1b2c3".into(),
+            },
+            opens_minutes: 10,
+            cap: None,
+        })
+        .await;
+    assert!(matches!(
+        f.node.use_way(id.clone(), WayUse::Pass).await,
+        Err(NodeError::BadRequest(_))
+    ));
+    assert!(matches!(
+        f.node.scan_tag(id.clone(), "ffffffff").await,
+        Err(NodeError::BadRequest(_))
+    ));
+    assert!(!f.youtube_allowed().await);
+    f.node.scan_tag(id, "04a1b2c3").await.unwrap();
+    f.pass(15_000).await;
+    assert!(f.youtube_allowed().await);
+}
+
+/// Uses the Android app recorded before ways through moved into the node
+/// went in the `state` stream. They still count, against the cap too.
+#[tokio::test]
+async fn uses_recorded_in_state_before_still_count() {
+    let f = fixture();
+    let id = f
+        .way_through(mast_api::WayThrough {
+            how: mast_api::WayHow::Ask { wait_minutes: 0 },
+            opens_minutes: 10,
+            cap: Some(mast_api::WayCap {
+                count: 1,
+                per: mast_api::WayPer::Day,
+            }),
+        })
+        .await;
+    {
+        let mut st = f.node.state().unwrap();
+        let now = st.now();
+        st.record_core(
+            To::State,
+            CoreEvent::Attestation(Attestation {
+                kind: "pass".into(),
+                subject: Some(WAY_RULE.into()),
+                value: None,
+                detail: None,
+            }),
+            now,
+            None,
+        )
+        .unwrap();
+    }
+    f.node.evaluate().await.unwrap();
+    f.pass(15_000).await;
+    assert!(f.youtube_allowed().await);
+    assert_eq!(f.way_state(&id).await.used, Some(1));
+    let refused = f.node.use_way(id, WayUse::Pass).await;
+    assert!(
+        matches!(refused, Err(NodeError::Conflict(_))),
+        "{refused:?}"
+    );
+}
+
+/// A use is in the `rules` stream, which every device's rules log counts,
+/// so the store keeps it however old it gets.
+#[tokio::test]
+async fn uses_are_kept_past_history() {
+    let f = fixture();
+    let id = f
+        .way_through(mast_api::WayThrough {
+            how: mast_api::WayHow::Ask { wait_minutes: 0 },
+            opens_minutes: 10,
+            cap: Some(mast_api::WayCap {
+                count: 1,
+                per: mast_api::WayPer::Day,
+            }),
+        })
+        .await;
+    let used = f.node.use_way(id, WayUse::Pass).await.unwrap();
+    f.pass(15_000).await;
+    for _ in 0..2 {
+        f.clock.advance(100 * TimeMs::DAY);
+        f.node.tick().await.unwrap();
+        f.node.prune().await.unwrap();
+    }
+    let st = f.node.state().unwrap();
+    assert!(st.store.get_event(&used.event).unwrap().is_some());
 }

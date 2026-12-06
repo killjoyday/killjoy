@@ -359,7 +359,9 @@ enum Op {
         sender: u8,
         kind: u8,
         data: u8,
-        own_stream: bool,
+        /// Where it goes: mostly the sender's own `ext` stream, sometimes a
+        /// shared stream, the sender's `detail` stream or one nobody knows.
+        place: u8,
         recv: Recv,
     },
     /// The relay stamps an event made earlier.
@@ -697,7 +699,7 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(what, sender, recv)| Op::Approve { what, sender, recv }),
         // Mostly the partner's phone, since most rules about someone else
         // are mine about my partner; then my own devices; then anyone.
-        4 => (
+        6 => (
             any::<u8>(),
             prop_oneof![3 => Just(3u8), 2 => 0..3u8, 1 => 0..SENDERS as u8],
             prop::bool::weighted(0.9),
@@ -741,9 +743,9 @@ fn op() -> impl Strategy<Value = Op> {
         ),
         2 => (d(), 0..RULE_IDS, recv())
             .prop_map(|(device, rule, recv)| Op::ExitReceipt { device, rule, recv }),
-        4 => (s(), 0..KINDS.len() as u8, 0..6u8, prop::bool::weighted(0.9), recv()).prop_map(
-            |(sender, kind, data, own_stream, recv)| Op::AppEvent {
-                sender, kind, data, own_stream, recv
+        4 => (s(), 0..KINDS.len() as u8, 0..6u8, 0..10u8, recv()).prop_map(
+            |(sender, kind, data, place, recv)| Op::AppEvent {
+                sender, kind, data, place, recv
             }
         ),
         3 => (any::<u8>(), prop::sample::select(vec![0, 1_000, 10 * MIN]))
@@ -1378,14 +1380,16 @@ impl Play {
                 sender: who,
                 kind,
                 data,
-                own_stream,
+                place,
                 recv,
             } => {
                 let sender = sender(*who);
                 let kind = KINDS[*kind as usize % KINDS.len()];
                 let data = match (kind, data) {
                     ("core/attestation", n) => {
-                        json!({ "kind": "scan", "subject": "door", "value": f64::from(*n) })
+                        let tag = if n % 2 == 0 { "a" } else { "b" };
+                        json!({ "kind": "scan", "subject": "door", "value": f64::from(*n),
+                                "minutes": n, "tag": tag })
                     }
                     ("core/usage", n) => json!({ "seconds": u32::from(*n) * 60, "tag": "a" }),
                     (_, 0) => json!({ "minutes": 30, "tag": "a" }),
@@ -1397,10 +1401,12 @@ impl Play {
                 };
                 let event = Decoded {
                     id: self.id(),
-                    stream: if *own_stream {
-                        ext(&sender)
-                    } else {
-                        stream("nowhere")
+                    stream: match place {
+                        6 => stream("nowhere"),
+                        7 => rules_stream(),
+                        8 => state_stream(),
+                        9 => detail(&sender),
+                        _ => ext(&sender),
                     },
                     sender,
                     seq: None,

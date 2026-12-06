@@ -29,6 +29,7 @@ mast-model.workspace = true
 mast-node.workspace = true
 mast-platform.workspace = true
 mast-store.workspace = true
+mast-view.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 serde.workspace = true

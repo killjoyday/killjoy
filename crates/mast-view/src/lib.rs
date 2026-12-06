@@ -15,6 +15,7 @@ pub mod labels;
 pub mod roster;
 pub mod usage;
 pub mod view;
+pub mod ways;
 
 pub use history::{History, MemoryHistory, Query};
 pub use labels::{Labeler, Labels};

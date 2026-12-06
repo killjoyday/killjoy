@@ -106,6 +106,10 @@ impl Backend for Node {
         Ok(Node::accept_rule(self, rule).await?)
     }
 
+    async fn use_way(&self, rule: RuleId, use_: WayUse) -> Result<WayUsed, ApiError> {
+        Ok(Node::use_way(self, rule, use_).await?)
+    }
+
     async fn retire_rule(&self, rule: RuleId) -> Result<RetireStarted, ApiError> {
         Ok(Node::retire_rule(self, rule).await?)
     }

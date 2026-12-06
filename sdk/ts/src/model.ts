@@ -453,7 +453,11 @@ export type Capabilities = Infer<typeof Capabilities>;
 
 /** A signed statement that something happened. */
 export const Attestation = object("Attestation", {
-  /** `scan`, `task`, `approval`, `payment`, `accept` (a device accepting a rule about its person, with the rule event id as `subject`), or anything a rule names. */
+  /**
+   * `task`, `approval`, `payment`, `accept` (a device accepting a rule about its person, with the rule event id as `subject`),
+   * the uses of a way through (`pass`, `scan`, `earned`), or anything a rule names. Rules count attestations only from a
+   * device of their subject, so one an app or agent sends opens nothing.
+   */
   kind: string(),
   subject: optional(string()),
   value: optional(number()),

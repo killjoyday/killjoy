@@ -273,6 +273,194 @@ impl Table {
     }
 }
 
+/// A length of time in words: `10 minutes`, `1 hour`, `1 hour 30 minutes`.
+pub fn spoken(ms: i64) -> String {
+    let seconds = ms / 1000;
+    let unit = |count: i64, name: &str| {
+        if count == 1 {
+            format!("1 {name}")
+        } else {
+            format!("{count} {name}s")
+        }
+    };
+    match seconds {
+        s if s < 60 => unit(s, "second"),
+        s if s % 86_400 == 0 => unit(s / 86_400, "day"),
+        s if s % 3600 == 0 => unit(s / 3600, "hour"),
+        s if s < 3600 => unit(s / 60, "minute"),
+        s => format!(
+            "{} {}",
+            unit(s / 3600, "hour"),
+            unit(s % 3600 / 60, "minute")
+        ),
+    }
+}
+
+fn times(count: u32) -> String {
+    if count == 1 {
+        "once".into()
+    } else {
+        format!("{count} times")
+    }
+}
+
+fn cap_per(per: mast_api::WayPer) -> &'static str {
+    match per {
+        mast_api::WayPer::Day => "a day",
+        mast_api::WayPer::Week => "a week",
+    }
+}
+
+/// A rule's way through as a sentence, in the Android app's words.
+pub fn way(way: &mast_api::WayThrough) -> String {
+    use mast_api::WayHow;
+    let opens = spoken(i64::from(way.opens_minutes) * TimeMs::MINUTE);
+    let capped = way
+        .cap
+        .map(|cap| format!(", up to {} {}", times(cap.count), cap_per(cap.per)))
+        .unwrap_or_default();
+    match &way.how {
+        WayHow::Ask { wait_minutes } if *wait_minutes > 0 => format!(
+            "Asking opens it for {opens} once you've waited {}{capped}.",
+            spoken(i64::from(*wait_minutes) * TimeMs::MINUTE)
+        ),
+        WayHow::Ask { .. } => match way.cap {
+            None => format!("Asking opens it for {opens}."),
+            Some(cap) if cap.count == 1 => {
+                format!("1 pass {} opens it for {opens}.", cap_per(cap.per))
+            }
+            Some(cap) => format!(
+                "{} passes {} open it for {opens} each.",
+                cap.count,
+                cap_per(cap.per)
+            ),
+        },
+        WayHow::Tag { .. } => format!("Scanning your tag opens it for {opens}{capped}."),
+        WayHow::Earn {
+            apps,
+            categories,
+            minutes,
+        } => {
+            let by: Vec<&str> = apps.iter().chain(categories).map(String::as_str).collect();
+            let by = match by.as_slice() {
+                [] => "something you choose".to_owned(),
+                [one] => (*one).to_owned(),
+                [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+            };
+            format!(
+                "{} of {by} earns {opens} of it, once a day.",
+                capitalize(&spoken(i64::from(*minutes) * TimeMs::MINUTE))
+            )
+        }
+    }
+}
+
+/// Where a way through stands, in the Android block screen's words, and the
+/// command that uses it, if one can now.
+pub fn way_state(
+    state: &mast_api::WayState,
+    rule: &mast_model::RuleId,
+    now: TimeMs,
+) -> Vec<String> {
+    use mast_api::{RelayWait, WayHow};
+    let way = &state.way;
+    let opens = spoken(i64::from(way.opens_minutes) * TimeMs::MINUTE);
+    let left = state
+        .used
+        .zip(way.cap)
+        .map(|(used, cap)| cap.count.saturating_sub(used));
+    let window = match way.cap.map(|cap| cap.per) {
+        Some(mast_api::WayPer::Week) => "this week",
+        _ => "today",
+    };
+    let reach = "once this device reaches the relay";
+    if let Some(wait) = state.waiting_for_relay {
+        return vec![match (&way.how, wait) {
+            (WayHow::Ask { wait_minutes: 0 }, _) => {
+                format!("You've used a pass. It opens for {opens} {reach}.")
+            }
+            (WayHow::Ask { wait_minutes }, RelayWait::Ask) => format!(
+                "You've asked. The {} wait starts {reach}, and then it opens for {opens}.",
+                spoken(i64::from(*wait_minutes) * TimeMs::MINUTE)
+            ),
+            (WayHow::Ask { .. }, RelayWait::Use) => {
+                format!("You've asked and the wait is over. It opens for {opens} {reach}.")
+            }
+            (WayHow::Tag { .. }, _) => {
+                format!("Your tag has been read. It opens for {opens} {reach}.")
+            }
+            (WayHow::Earn { .. }, _) => {
+                format!("You've asked for your earned time. It opens for {opens} {reach}.")
+            }
+        }];
+    }
+    match &way.how {
+        WayHow::Ask { wait_minutes } => {
+            let passes = *wait_minutes == 0;
+            if let Some(at) = state.opens_at {
+                return vec![format!("You asked. It opens at {}, for {opens}.", time(at))];
+            }
+            if left == Some(0) {
+                return vec![if passes {
+                    format!("No passes left {window}.")
+                } else {
+                    format!("You've asked as often as this rule allows {window}.")
+                }];
+            }
+            if passes {
+                let count = way.cap.map_or(0, |cap| cap.count);
+                vec![
+                    format!(
+                        "{} of {count} {} left {window}. A pass opens it for {opens}.",
+                        left.unwrap_or(count),
+                        if count == 1 { "pass" } else { "passes" }
+                    ),
+                    format!("Use one with: mast rule pass {rule}"),
+                ]
+            } else {
+                let wait = i64::from(*wait_minutes) * TimeMs::MINUTE;
+                let note = left
+                    .map(|left| format!(" You can ask {} more {window}.", times(left)))
+                    .unwrap_or_default();
+                vec![
+                    format!(
+                        "Ask now and it opens at {}, for {opens}.{note}",
+                        time(now.plus(wait))
+                    ),
+                    format!("Ask with: mast rule ask {rule}"),
+                ]
+            }
+        }
+        WayHow::Tag { .. } => {
+            vec![
+                "This rule opens with an NFC tag, which only the phone that made it can scan."
+                    .into(),
+            ]
+        }
+        WayHow::Earn { minutes, .. } => {
+            let needed = u64::from(*minutes) * 60;
+            let earned = state.earned_seconds.map(u64::from);
+            if state.used.unwrap_or(0) > 0 {
+                vec!["Today's earned time has been used.".into()]
+            } else if earned.is_some_and(|e| e >= needed) {
+                vec![
+                    format!("You've earned {opens} of it today. It starts when you say."),
+                    format!("Use it with: mast rule claim {rule}"),
+                ]
+            } else {
+                let mut lines = vec![self::way(way)];
+                if let Some(earned) = earned {
+                    lines.push(format!(
+                        "{} so far today on this device.",
+                        duration_secs(earned / 60 * 60)
+                    ));
+                }
+                lines
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
