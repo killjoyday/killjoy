@@ -1,0 +1,129 @@
+import { useEffect } from 'preact/hooks';
+import { forgetToken } from './api/client';
+import { relative } from './lib/format';
+import { href, route } from './lib/route';
+import { Activity } from './screens/Activity';
+import { Categories } from './screens/Categories';
+import { Devices } from './screens/Devices';
+import { History } from './screens/History';
+import { RuleDetail, Rules } from './screens/Rules';
+import { NewRule } from './screens/NewRule';
+import { Today } from './screens/Today';
+import { connection, now, status } from './state/store';
+
+const SCREENS: [string, string][] = [
+  ['today', 'Today'],
+  ['history', 'History'],
+  ['rules', 'Rules'],
+  ['activity', 'Activity'],
+  ['categories', 'Categories'],
+  ['devices', 'Devices'],
+];
+
+function Screen() {
+  const { parts } = route.value;
+  const [first = 'today', second, third] = parts;
+  switch (first) {
+    case 'history':
+      return <History />;
+    case 'rules':
+      if (second === 'new') return <NewRule template={third ?? null} />;
+      if (second) return <RuleDetail id={second} />;
+      return <Rules />;
+    case 'activity':
+      return <Activity />;
+    case 'categories':
+      return <Categories />;
+    case 'devices':
+      return <Devices />;
+    default:
+      return <Today />;
+  }
+}
+
+function Foot() {
+  const s = status.value;
+  const c = connection.value;
+  const live = c === 'ok';
+  return (
+    <div class="foot" aria-live="polite">
+      <div>
+        <span class={`dot ${live ? 'live' : c === 'offline' ? 'down' : ''}`} aria-hidden="true" />
+        {live ? 'Live' : c === 'offline' ? 'Service not running' : 'Connecting'}
+      </div>
+      {s && (
+        <div>
+          {s.device_name}
+          {s.account ? (s.account.connected ? ', synced' : ', relay unreachable') : ', standalone'}
+        </div>
+      )}
+      {s?.account?.last_heard && !s.account.connected && <div>Last heard {relative(s.account.last_heard, now.value)}</div>}
+      {s && s.outbox > 0 && <div>{s.outbox} waiting to send</div>}
+    </div>
+  );
+}
+
+function NoToken({ refused }: { refused: boolean }) {
+  return (
+    <div class="full-state">
+      <div>
+        <h1>{refused ? 'This page’s key was refused' : 'Open the dashboard from your terminal'}</h1>
+        <p>
+          The dashboard needs the key the Mast service keeps on this computer, so that other websites can’t read your
+          data or change your rules. {refused ? 'The key this tab had is no longer valid. ' : ''}Run this, and it opens a
+          signed-in tab:
+        </p>
+        <pre class="command">mast open</pre>
+        <p>The key lasts for this tab only. Closing the tab signs it out.</p>
+      </div>
+    </div>
+  );
+}
+
+export function App() {
+  const c = connection.value;
+  const parts = route.value.parts;
+  const active = parts[0] ?? 'today';
+
+  useEffect(() => {
+    const name = SCREENS.find(([k]) => k === active)?.[1] ?? 'Today';
+    document.title = `${name} · Mast`;
+  }, [active]);
+
+  if (c === 'no-token' || c === 'unauthorized') {
+    if (c === 'unauthorized') forgetToken();
+    return <NoToken refused={c === 'unauthorized'} />;
+  }
+
+  return (
+    <div class="shell">
+      <a class="skip" href="#main" onClick={(e) => (e.preventDefault(), document.getElementById('main')?.focus())}>
+        Skip to content
+      </a>
+      <nav class="nav" aria-label="Screens">
+        <div class="brand">
+          Mast<small>Screen time, by your rules</small>
+        </div>
+        <ul>
+          {SCREENS.map(([key, name]) => (
+            <li key={key}>
+              <a href={href(key)} aria-current={active === key ? 'page' : undefined}>
+                {name}
+              </a>
+            </li>
+          ))}
+        </ul>
+        <Foot />
+      </nav>
+      <main id="main" tabIndex={-1}>
+        {c === 'offline' && (
+          <div class="banner" role="alert">
+            <strong>The Mast service isn’t running.</strong> What you see may be out of date, and changes can’t be made.
+            This page reconnects by itself when the service starts again (<code>systemctl --user start mastd</code>).
+          </div>
+        )}
+        {c === 'starting' && !status.value ? <p class="loading">Connecting to the Mast service…</p> : <Screen />}
+      </main>
+    </div>
+  );
+}

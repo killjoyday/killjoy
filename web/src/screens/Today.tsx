@@ -1,0 +1,500 @@
+import { useMemo, useState } from 'preact/hooks';
+import type { GroupBy, Interval, RuleState, StoredEvent, TimeMs } from '../api/types';
+import { conditionText, matcherText, ruleName, stateText } from '../lib/describe';
+import { clock, count, date, duration, list, relative, when } from '../lib/format';
+import { upcoming } from '../lib/next';
+import { href } from '../lib/route';
+import { addDays, dayStart } from '../lib/time';
+import { groupIntervals, groupKey, groupName, intervalTitle } from '../lib/usage';
+import { useDebounced, useLoad, useStoredState, useWatch } from '../state/hooks';
+import { api, clientName, ctx, current, devices, now, rules, zone } from '../state/store';
+import { Bars, DayTimeline, type TimelineLane } from '../ui/charts';
+import { Empty, ErrorState, Loading, Segmented } from '../ui/common';
+import { categoryName, serviceName } from '../lib/catalog';
+
+interface DayData {
+  from: TimeMs;
+  to: TimeMs;
+  intervals: Interval[];
+  sessions: StoredEvent[];
+  notifications: StoredEvent[];
+}
+
+interface Week {
+  /** Average seconds per group from the start of each of the last 7 days to the same time of day. */
+  byNow: Map<string | null, number>;
+  totalByNow: number;
+  totalFullDay: number;
+  opensByNow: number;
+  notificationsByNow: number;
+}
+
+async function loadDay(from: TimeMs, to: TimeMs): Promise<DayData> {
+  const [intervals, sessions, notifications] = await Promise.all([
+    api.allIntervals({ from, to }),
+    api.allEvents({ type: 'core/session', from, to }),
+    api.allEvents({ type: 'core/notification', from, to }),
+  ]);
+  return { from, to, intervals, sessions, notifications };
+}
+
+async function loadWeek(today: TimeMs, elapsed: number, by: GroupBy, tz: string): Promise<Week> {
+  const starts = Array.from({ length: 7 }, (_, i) => addDays(today, -(i + 1), tz));
+  const weekFrom = starts[6]!;
+  const [partial, full, sessions, notifications] = await Promise.all([
+    Promise.all(starts.map((s) => api.usageSummary(s, s + elapsed, by))),
+    Promise.all(starts.map((s) => api.usageSummary(s, addDays(s, 1, tz), 'category'))),
+    api.allEvents({ type: 'core/session', from: weekFrom, to: today }),
+    api.allEvents({ type: 'core/notification', from: weekFrom, to: today }),
+  ]);
+  const byNow = new Map<string | null, number>();
+  for (const day of partial) for (const g of day.groups) byNow.set(g.key, (byNow.get(g.key) ?? 0) + g.seconds / 7);
+  const sinceStart = (e: StoredEvent) => {
+    const start = dayStart(e.time, tz);
+    return e.time - start <= elapsed;
+  };
+  return {
+    byNow,
+    totalByNow: partial.reduce((a, d) => a + d.total_seconds, 0) / 7,
+    totalFullDay: full.reduce((a, d) => a + d.total_seconds, 0) / 7,
+    opensByNow: sessions.filter((e) => (e.data as { kind?: string }).kind === 'open' && sinceStart(e)).length / 7,
+    notificationsByNow: notifications.filter(sinceStart).length / 7,
+  };
+}
+
+function Comparison({ today, usual, unit }: { today: number; usual: number; unit: 'time' | 'count' }) {
+  if (usual <= 0 && today <= 0) return <span class="note">Nothing yet, as usual.</span>;
+  const diff = today - usual;
+  if (unit === 'time') {
+    if (Math.abs(diff) < 5 * 60) return <span class="note">About usual for this time of day</span>;
+    return (
+      <span class="note">
+        {duration(Math.abs(diff))} {diff > 0 ? 'more' : 'less'} than usual by now
+      </span>
+    );
+  }
+  if (Math.abs(diff) < Math.max(2, usual * 0.1)) return <span class="note">About usual for this time of day</span>;
+  return (
+    <span class="note">
+      {count(Math.abs(diff))} {diff > 0 ? 'more' : 'fewer'} than usual by now
+    </span>
+  );
+}
+
+export function Today() {
+  const tz = zone.value;
+  const t = now.value;
+  const today = dayStart(t, tz);
+  const [by, setBy] = useStoredState<GroupBy>('today.by', 'category');
+  const [device, setDevice] = useStoredState<string>('today.device', 'all');
+  const [selected, setSelected] = useState<string | null>(null);
+
+  // Reload when the day changes, not on every tick of the clock.
+  const day = useLoad(() => loadDay(today, addDays(today, 1, tz)), [today, tz]);
+  const elapsed = Math.max(60_000, t - today);
+  // The comparison moves slowly; refresh it every quarter hour of the day.
+  const quarter = Math.floor(elapsed / (15 * 60_000));
+  const week = useLoad(() => loadWeek(today, elapsed, by, tz), [today, tz, by, quarter]);
+
+  const reloadDay = useDebounced(day.reload, 1500);
+  useWatch((m) => {
+    if (m.kind === 'event' && ['core/usage', 'core/session', 'core/notification'].includes(m.event.type) && m.event.time >= today) reloadDay();
+  });
+
+  const deviceList = (devices.value ?? []).filter((d) => d.kind === 'device');
+  const forDevice = <T extends { device?: string; sender?: string }>(items: T[]) =>
+    device === 'all' ? items : items.filter((i) => (i.device ?? i.sender) === device);
+
+  const data = day.data;
+  const intervals = data ? forDevice(data.intervals) : [];
+  const sessions = data ? forDevice(data.sessions) : [];
+  const notifications = data ? forDevice(data.notifications) : [];
+  const total = intervals.reduce((a, i) => a + i.seconds, 0);
+  const opens = sessions.filter((e) => (e.data as { kind?: string }).kind === 'open');
+  const groups = useMemo(() => groupIntervals(intervals, by), [intervals, by]);
+
+  const deviceOptions: [string, string][] = [['all', 'All devices'], ...deviceList.map((d) => [d.id, d.name] as [string, string])];
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Today</h1>
+          <p>{date(t, tz, t)}</p>
+        </div>
+        {deviceList.length > 1 && <Segmented label="Device" value={device} options={deviceOptions} onChange={setDevice} />}
+      </header>
+
+      {day.error && !data ? (
+        <ErrorState error={day.error} retry={day.reload} what="today’s usage" />
+      ) : !data ? (
+        <Loading what="Loading today" />
+      ) : (
+        <>
+          <section class="section" aria-label="Totals">
+            <div class="figures">
+              <div class="figure">
+                <div class="value">{duration(total)}</div>
+                <div class="label">Screen time{device === 'all' ? ' across devices' : ` on ${clientName(device)}`}</div>
+                {week.data && device === 'all' && <Comparison today={total} usual={week.data.totalByNow} unit="time" />}
+              </div>
+              <div class="figure">
+                <div class="value small-value">{count(opens.length)}</div>
+                <div class="label">Opens</div>
+                {week.data && device === 'all' && <Comparison today={opens.length} usual={week.data.opensByNow} unit="count" />}
+              </div>
+              <div class="figure">
+                <div class="value small-value">{count(notifications.length)}</div>
+                <div class="label">Notifications</div>
+                {week.data && device === 'all' && <Comparison today={notifications.length} usual={week.data.notificationsByNow} unit="count" />}
+              </div>
+              {week.data && device === 'all' && (
+                <div class="figure">
+                  <div class="value small-value">{duration(week.data.totalFullDay)}</div>
+                  <div class="label">Daily average, last 7 days</div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <div class="cols-wide section">
+            <section aria-labelledby="where-h">
+              <div class="section-head">
+                <h2 id="where-h">Where the time went</h2>
+                <Segmented
+                  label="Group by"
+                  value={by}
+                  options={[
+                    ['category', 'Category'],
+                    ['service', 'Service'],
+                    ['app', 'App'],
+                  ]}
+                  onChange={(v) => {
+                    setBy(v);
+                    setSelected(null);
+                  }}
+                />
+              </div>
+              {groups.length === 0 ? (
+                <Empty title="Nothing recorded yet today">
+                  <p>Time appears here as you use {device === 'all' ? 'your devices' : clientName(device)}.</p>
+                </Empty>
+              ) : (
+                <>
+                  <Bars
+                    label={`Time today by ${by}`}
+                    rows={groups.slice(0, 12).map((g) => ({
+                      key: String(g.key),
+                      name: groupName(g.key, by),
+                      text: groupName(g.key, by),
+                      seconds: g.seconds,
+                      mark: device === 'all' ? week.data?.byNow.get(g.key) ?? 0 : undefined,
+                    }))}
+                    selected={selected}
+                    onSelect={setSelected}
+                    markLabel={device === 'all' ? 'Usual by now' : undefined}
+                  />
+                  {groups.length > 12 && (
+                    <p class="help" style={{ marginTop: '6px' }}>
+                      And {groups.length - 12} more, {duration(groups.slice(12).reduce((a, g) => a + g.seconds, 0))} in all.{' '}
+                      <a href={href('history', { by, range: '1' })}>See all in History</a>
+                    </p>
+                  )}
+                  {device === 'all' && (
+                    <div class="legend" aria-hidden="true">
+                      <span>
+                        <span class="key" />
+                        Today so far
+                      </span>
+                      <span>
+                        <span class="key markkey" />
+                        Usual by this time (average of the last 7 days)
+                      </span>
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+            <NowPanel />
+          </div>
+
+          <section class="section" aria-labelledby="day-h">
+            <div class="section-head">
+              <h2 id="day-h">The day</h2>
+              <p>
+                {selected ? `${groupName(selected === 'null' ? null : selected, by)} highlighted. ` : 'Choose a row above to highlight it. '}
+                Ticks below each line: opens (short) and notifications (faint).
+              </p>
+            </div>
+            <Timeline data={{ ...data, intervals, sessions, notifications }} by={by} selected={selected} device={device} />
+          </section>
+
+          {device === 'all' && deviceList.length > 0 && (
+            <section class="section" aria-labelledby="devices-h">
+              <div class="section-head">
+                <h2 id="devices-h">By device</h2>
+              </div>
+              <DeviceTable data={data} />
+            </section>
+          )}
+
+          <section class="section" aria-labelledby="notif-h">
+            <div class="section-head">
+              <h2 id="notif-h">Opens and notifications</h2>
+              <p>What pulled you in today</p>
+            </div>
+            <Pulls sessions={sessions} notifications={notifications} />
+          </section>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Timeline({ data, by, selected, device }: { data: DayData; by: GroupBy; selected: string | null; device: string }) {
+  const tz = zone.value;
+  const deviceIds = device === 'all' ? [...new Set([...data.intervals.map((i) => i.device), ...(devices.value ?? []).filter((d) => d.kind === 'device').map((d) => d.id)])] : [device];
+  const lanes: TimelineLane[] = deviceIds.map((id) => ({
+    key: id,
+    label: clientName(id).replace(' (this device)', ''),
+    spans: data.intervals
+      .filter((i) => i.device === id)
+      .map((i) => ({
+        key: i.event,
+        start: i.start,
+        end: i.start + i.seconds * 1000,
+        title: intervalTitle(i),
+        detail: `${clock(i.start, tz)}–${clock(i.start + i.seconds * 1000, tz)}, ${duration(i.seconds)}${i.category ? `, ${categoryName(i.category).toLowerCase()}` : ''}`,
+        on: selected !== null && String(groupKey(i, by)) === selected,
+      })),
+    ticks: [
+      ...data.sessions.filter((e) => e.sender === id && (e.data as { kind?: string }).kind === 'open').map((e) => ({ at: e.time, kind: 'open' as const })),
+      ...data.notifications.filter((e) => e.sender === id).map((e) => ({ at: e.time, kind: 'notification' as const })),
+    ],
+  }));
+  if (data.intervals.length === 0) return <p class="faint">No activity yet today.</p>;
+  return (
+    <>
+      <DayTimeline lanes={lanes} from={data.from} to={data.to} now={now.value} zone={tz} label={`Timeline of today’s activity on ${list(lanes.map((l) => l.label))}`} />
+      <details style={{ marginTop: '12px' }}>
+        <summary>Every interval today as a list</summary>
+        <IntervalTable intervals={data.intervals} />
+      </details>
+    </>
+  );
+}
+
+export function IntervalTable({ intervals, showDate = false }: { intervals: Interval[]; showDate?: boolean }) {
+  const tz = zone.value;
+  const [limit, setLimit] = useState(200);
+  const shown = intervals.slice(-limit).reverse();
+  return (
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>{showDate ? 'When' : 'Start'}</th>
+            <th class="r">Length</th>
+            <th>What</th>
+            <th>Category</th>
+            <th>Device</th>
+          </tr>
+        </thead>
+        <tbody>
+          {shown.map((i) => (
+            <tr key={i.event}>
+              <td class="num">{showDate ? when(i.start, tz, now.value) : clock(i.start, tz)}</td>
+              <td class="r num">{duration(i.seconds)}</td>
+              <td>
+                {intervalTitle(i)}
+                {i.title && <div class="faint small">{i.title}</div>}
+              </td>
+              <td>{i.category ? categoryName(i.category) : <span class="faint">none</span>}</td>
+              <td>{clientName(i.device).replace(' (this device)', '')}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {intervals.length > limit && (
+        <p style={{ marginTop: '10px' }}>
+          <button class="button" type="button" onClick={() => setLimit(limit + 500)}>
+            Show more ({count(intervals.length - limit)} earlier)
+          </button>
+        </p>
+      )}
+    </div>
+  );
+}
+
+function DeviceTable({ data }: { data: DayData }) {
+  const total = data.intervals.reduce((a, i) => a + i.seconds, 0);
+  const list_ = (devices.value ?? []).filter((d) => d.kind === 'device');
+  return (
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Device</th>
+            <th class="r">Time</th>
+            <th class="r">Share</th>
+            <th class="r">Opens</th>
+            <th class="r">Notifications</th>
+            <th>Last heard</th>
+          </tr>
+        </thead>
+        <tbody>
+          {list_.map((d) => {
+            const seconds = data.intervals.filter((i) => i.device === d.id).reduce((a, i) => a + i.seconds, 0);
+            const opens = data.sessions.filter((e) => e.sender === d.id && (e.data as { kind?: string }).kind === 'open').length;
+            const notes = data.notifications.filter((e) => e.sender === d.id).length;
+            return (
+              <tr key={d.id}>
+                <td>
+                  {d.name}
+                  {d.this_device && <span class="faint"> · this device</span>}
+                </td>
+                <td class="r num">{duration(seconds)}</td>
+                <td class="r num">{total ? `${Math.round((seconds / total) * 100)}%` : '–'}</td>
+                <td class="r num">{count(opens)}</td>
+                <td class="r num">{count(notes)}</td>
+                <td>{d.last_heartbeat ? relative(d.last_heartbeat, now.value) : <span class="faint">never</span>}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Pulls({ sessions, notifications }: { sessions: StoredEvent[]; notifications: StoredEvent[] }) {
+  const opens = sessions.filter((e) => (e.data as { kind?: string }).kind === 'open');
+  const fromNotification = opens.filter((e) => (e.data as { cause?: string }).cause === 'notification').length;
+  const byApp = new Map<string, number>();
+  for (const n of notifications) {
+    const d = n.data as { app: string; service?: string };
+    const key = d.service ? serviceName(d.service) : d.app;
+    byApp.set(key, (byApp.get(key) ?? 0) + 1);
+  }
+  const top = [...byApp.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const unlocks = sessions.filter((e) => (e.data as { kind?: string }).kind === 'unlock').length;
+  if (opens.length === 0 && notifications.length === 0) return <p class="faint">No opens or notifications recorded yet today.</p>;
+  return (
+    <div class="cols">
+      <div>
+        <p>
+          {count(opens.length)} opens{unlocks ? ` after ${count(unlocks)} unlocks` : ''}.{' '}
+          {opens.length > 0 && (
+            <>
+              {count(fromNotification)} ({Math.round((fromNotification / opens.length) * 100)}%) started from a notification.
+            </>
+          )}
+        </p>
+      </div>
+      <div>
+        {top.length > 0 && (
+          <ul class="list tight">
+            {top.map(([name, n]) => (
+              <li key={name} class="spread">
+                <span>{name}</span>
+                <span class="num muted">
+                  {count(n)} notification{n === 1 ? '' : 's'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function NowPanel() {
+  const all = rules.value;
+  const c = ctx.value;
+  const t = now.value;
+  const tz = zone.value;
+  const live = current.value;
+  const inForce = (all ?? []).filter((r) => r.rule.kind === 'block' && r.retired === undefined && (r.in_force || r.unreadable) && !r.lifted);
+  const lifted = (all ?? []).filter((r) => r.rule.kind === 'block' && r.lifted && r.retired === undefined);
+  const next = all ? upcoming(all, t, tz).slice(0, 6) : [];
+  return (
+    <section aria-labelledby="now-h">
+      <div class="section-head">
+        <h2 id="now-h">Right now</h2>
+        <a class="small" href={href('rules')}>
+          All rules
+        </a>
+      </div>
+      {live && (
+        <p style={{ marginBottom: '14px' }}>
+          In front: <strong>{live.activity.service ? serviceName(live.activity.service) : live.activity.domain ?? live.activity.app ?? 'unknown'}</strong>
+          {live.activity.domain && live.activity.service ? <span class="muted"> ({live.activity.domain})</span> : null}.{' '}
+          {live.decision.allowed ? (
+            <span class="muted">Nothing restricts it.</span>
+          ) : (
+            <span>Restricted by {list(live.decision.restrictions.map((r) => ruleName(r.rule, c)))}.</span>
+          )}
+        </p>
+      )}
+      {!all ? (
+        <Loading what="Loading rules" />
+      ) : inForce.length === 0 && lifted.length === 0 ? (
+        <p class="muted">No block applies right now.</p>
+      ) : (
+        <ul class="list">
+          {inForce.map((r) => (
+            <BlockNow key={r.rule.id} state={r} />
+          ))}
+          {lifted.map((r) => (
+            <li key={r.rule.id}>
+              <a href={href(`rules/${r.rule.id}`)}>{r.rule.name || 'Unnamed rule'}</a>
+              <div class="small muted">{stateText(r, c).label}. It would otherwise apply to {matcherSummary(r)}.</div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <h3 style={{ marginTop: '24px', marginBottom: '6px' }}>Coming up</h3>
+      {next.length === 0 ? (
+        <p class="muted small">Nothing scheduled to change in the next day.</p>
+      ) : (
+        <ul class="list tight">
+          {next.map((n, i) => (
+            <li key={i} class="spread">
+              <span>
+                <a href={href(`rules/${n.rule.rule.id}`)}>{n.rule.rule.name || 'Unnamed rule'}</a> {n.what}
+              </span>
+              <span class="num muted small" title={when(n.at, tz, t)}>
+                {clock(n.at, tz)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function matcherSummary(r: RuleState): string {
+  const t = r.rule.target;
+  if ('any' in t) return list(t.any.map((m) => matcherText(m, ctx.value))) || 'nothing';
+  return t.all_except.length ? `everything except ${list(t.all_except.map((m) => matcherText(m, ctx.value)))}` : 'everything';
+}
+
+function BlockNow({ state }: { state: RuleState }) {
+  const c = ctx.value;
+  const why = state.unreadable ? 'This device can’t read it fully, so it applies as a plain block.' : `Because: ${conditionText(state.rule.when ?? 'always', c)}.`;
+  return (
+    <li>
+      <div class="spread">
+        <a href={href(`rules/${state.rule.id}`)}>
+          <strong style={{ fontWeight: 550 }}>{state.rule.name || 'Unnamed rule'}</strong>
+        </a>
+        <span class="tag active">in force</span>
+      </div>
+      <div class="small">Restricts {matcherSummary(state)}.</div>
+      <div class="small muted">{why}</div>
+      {state.retiring?.[0]?.at !== undefined && <div class="small muted">Retiring {relative(state.retiring[0].at, now.value)}.</div>}
+    </li>
+  );
+}

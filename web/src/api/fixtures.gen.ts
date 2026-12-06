@@ -1524,3 +1524,294 @@ export const lockNow: T.Template = {
   "template": "lock_now"
 };
 
+/** `now` for the template rules below. */
+export const templateNow: TimeMs = 1796500000000;
+
+export const dailyLimitRule: T.Rule = {
+  "action": [
+    {
+      "close": false,
+      "do": "block"
+    }
+  ],
+  "id": "r_templateaaaaaaaaaaaaaaaaa",
+  "kind": "block",
+  "min_version": 1,
+  "name": "Daily limit",
+  "on_silence": {
+    "after_ms": 900000,
+    "policy": "ignore"
+  },
+  "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "retire": {
+    "approver": "p_partneraaaaaaaaaaaaaaaaaa",
+    "delay_ms": 86400000,
+    "not_before": 1796500000000
+  },
+  "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "target": {
+    "any": [
+      {
+        "category": "video"
+      }
+    ]
+  },
+  "time": {
+    "day_resets": 0,
+    "zone": "device"
+  },
+  "when": {
+    "aggregate": {
+      "cmp": "over",
+      "scope": "shared",
+      "source": "target_seconds",
+      "value": 2700.0,
+      "window": "day"
+    }
+  }
+};
+
+export const bedtimeRule: T.Rule = {
+  "action": [
+    {
+      "allow": [
+        {
+          "service": "phone"
+        }
+      ],
+      "do": "lock_out",
+      "screen_off": false
+    },
+    {
+      "close": true,
+      "do": "block"
+    }
+  ],
+  "id": "r_templateaaaaaaaaaaaaaaaaa",
+  "kind": "block",
+  "min_version": 1,
+  "name": "Bedtime",
+  "on_silence": {
+    "after_ms": 900000,
+    "policy": "ignore"
+  },
+  "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "retire": {
+    "approver": "p_partneraaaaaaaaaaaaaaaaaa",
+    "delay_ms": 86400000,
+    "not_before": 1796500000000
+  },
+  "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "target": {
+    "all_except": []
+  },
+  "time": {
+    "day_resets": 0,
+    "zone": "device"
+  },
+  "when": {
+    "schedule": {
+      "days": [
+        1,
+        2
+      ],
+      "end": 390,
+      "start": 1380
+    }
+  }
+};
+
+export const focusSessionRule: T.Rule = {
+  "action": [
+    {
+      "close": true,
+      "do": "block"
+    }
+  ],
+  "id": "r_templateaaaaaaaaaaaaaaaaa",
+  "kind": "block",
+  "min_version": 1,
+  "name": "Focus session",
+  "on_silence": {
+    "after_ms": 900000,
+    "policy": "ignore"
+  },
+  "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "retire": {
+    "approver": "p_partneraaaaaaaaaaaaaaaaaa",
+    "delay_ms": 86400000,
+    "not_before": 1796503000000
+  },
+  "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "target": {
+    "any": [
+      {
+        "category": "video"
+      }
+    ]
+  },
+  "time": {
+    "day_resets": 0,
+    "zone": "device"
+  },
+  "when": {
+    "between": {
+      "from": 1796500000000,
+      "to": 1796503000000
+    }
+  }
+};
+
+export const breakTheLoopRule: T.Rule = {
+  "action": [
+    {
+      "do": "wait",
+      "seconds": 30
+    }
+  ],
+  "id": "r_templateaaaaaaaaaaaaaaaaa",
+  "kind": "block",
+  "min_version": 1,
+  "name": "Break the loop",
+  "on_silence": {
+    "after_ms": 900000,
+    "policy": "ignore"
+  },
+  "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "retire": {
+    "approver": "p_partneraaaaaaaaaaaaaaaaaa",
+    "delay_ms": 86400000,
+    "not_before": 1796500000000
+  },
+  "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "target": {
+    "any": [
+      {
+        "category": "video"
+      }
+    ]
+  },
+  "time": {
+    "day_resets": 0,
+    "zone": "device"
+  },
+  "when": {
+    "aggregate": {
+      "cmp": "at_least",
+      "scope": "local",
+      "source": "target_opens",
+      "value": 4.0,
+      "window": {
+        "rolling_ms": 600000
+      }
+    }
+  }
+};
+
+export const earnItRule: T.Rule = {
+  "action": [
+    {
+      "close": false,
+      "do": "block"
+    }
+  ],
+  "id": "r_templateaaaaaaaaaaaaaaaaa",
+  "kind": "block",
+  "min_version": 1,
+  "name": "Earn it",
+  "on_silence": {
+    "after_ms": 900000,
+    "policy": "ignore"
+  },
+  "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "retire": {
+    "approver": "p_partneraaaaaaaaaaaaaaaaaa",
+    "delay_ms": 86400000,
+    "not_before": 1796500000000
+  },
+  "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "target": {
+    "any": [
+      {
+        "category": "video"
+      }
+    ]
+  },
+  "time": {
+    "day_resets": 0,
+    "zone": "device"
+  },
+  "unless": {
+    "grants_ms": 1800000,
+    "when": {
+      "aggregate": {
+        "cmp": "at_least",
+        "scope": "shared",
+        "source": {
+          "events": {
+            "field": "minutes",
+            "type": "app.focus/session"
+          }
+        },
+        "value": 50.0,
+        "window": "day"
+      }
+    }
+  },
+  "when": {
+    "aggregate": {
+      "cmp": "over",
+      "scope": "shared",
+      "source": "target_seconds",
+      "value": 1800.0,
+      "window": "day"
+    }
+  }
+};
+
+export const lockNowRule: T.Rule = {
+  "action": [
+    {
+      "allow": [
+        {
+          "category": "essential"
+        }
+      ],
+      "do": "lock_out",
+      "screen_off": false
+    },
+    {
+      "close": true,
+      "do": "block"
+    }
+  ],
+  "id": "r_templateaaaaaaaaaaaaaaaaa",
+  "kind": "block",
+  "min_version": 1,
+  "name": "Lock now",
+  "on_silence": {
+    "after_ms": 900000,
+    "policy": "ignore"
+  },
+  "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "retire": {
+    "approver": "p_partneraaaaaaaaaaaaaaaaaa",
+    "delay_ms": 86400000,
+    "not_before": 1796507200000
+  },
+  "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "target": {
+    "all_except": []
+  },
+  "time": {
+    "day_resets": 0,
+    "zone": "device"
+  },
+  "when": {
+    "between": {
+      "from": 1796500000000,
+      "to": 1796507200000
+    }
+  }
+};
+
