@@ -26,6 +26,7 @@ import type {
   Proposals,
   Recorded,
   RetireStarted,
+  RuleAccepted,
   RuleAdded,
   RuleExplanation,
   Rules,
@@ -206,6 +207,8 @@ export class Api {
   addFromTemplate = (template: Template) => this.post<RuleAdded>('/rules/from-template', template);
   explainRule = (id: string) => this.get<RuleExplanation>(`/rules/${encodeURIComponent(id)}/explain`);
   retireRule = (id: string) => this.post<RetireStarted>(`/rules/${encodeURIComponent(id)}/retire`);
+  /** Accepts a rule someone else made about this device's person. */
+  acceptRule = (id: string) => this.post<RuleAccepted>(`/rules/${encodeURIComponent(id)}/accept`);
   cancelRetirement = (event: string) => this.post<Recorded>(`/retirements/${encodeURIComponent(event)}/cancel`);
   changeMapping = (mapping: Mapping) => this.post<Recorded>('/mappings', mapping);
   decide = (q: { app?: string; domain?: string }) => this.get<Decision>('/decide', q);

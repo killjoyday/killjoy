@@ -1030,7 +1030,6 @@ impl Backend for FakeBackend {
         if let Some(rule) = inner.rules.iter_mut().find(|r| r.rule.id == id) {
             rule.awaiting_acceptance = false;
             rule.accepted = Some(event.received.unwrap_or(at_now));
-            rule.received = rule.accepted;
         }
         drop(inner);
         self.notify(WatchMessage::Rules);

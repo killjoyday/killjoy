@@ -1108,6 +1108,11 @@ fn rules(
         "retire": { "delay_ms": 86_400_000 }
     }));
     dinner.owner = PersonId::new_unchecked(PARTNER);
+    backend.add_device(PARTNER_PHONE, "Sam’s phone");
+    backend.update_device(PARTNER_PHONE, |d| {
+        d.person = PersonId::new_unchecked(PARTNER);
+        d.last_heartbeat = Some(now.minus(40 * MINUTE));
+    });
     backend.insert_rule(dinner, now.minus(3 * HOUR), |s| {
         s.sender = Some(ClientId::new_unchecked(PARTNER_PHONE));
         s.in_force = false;

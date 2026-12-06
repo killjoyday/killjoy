@@ -6,6 +6,7 @@ import { Api, ApiError, takeToken } from '../api/client';
 import type { Decision, Activity, DeviceInfo, ProposalItem, RuleState, Status, WatchMessage, TimeMs } from '../api/types';
 import { watch } from '../api/watch';
 import type { Context } from '../lib/describe';
+import { list } from '../lib/format';
 import { browserZone } from '../lib/time';
 
 export type Connection = 'starting' | 'ok' | 'offline' | 'unauthorized' | 'no-token';
@@ -49,7 +50,18 @@ export const ctx = computed<Context>(() => ({
     (devices.value ?? []).map((d) => [d.id, d.this_device ? `${d.name} (${webApp.value ? 'this browser' : 'this device'})` : d.name]),
   ),
   rules: Object.fromEntries((rules.value ?? []).map((r) => [r.rule.id, r.rule.name || 'unnamed rule'])),
+  people: peopleNames(devices.value ?? [], status.value?.person),
 }));
+
+/** Calls each other person by their devices: "the person on Sam’s phone". */
+function peopleNames(list_: DeviceInfo[], me: string | undefined): Record<string, string> {
+  const names = new Map<string, string[]>();
+  for (const d of list_) {
+    if (d.person === me || d.kind !== 'device') continue;
+    names.set(d.person, [...(names.get(d.person) ?? []), d.name]);
+  }
+  return Object.fromEntries([...names].map(([id, n]) => [id, `the person on ${list(n)}`]));
+}
 
 export function clientName(id: string): string {
   return ctx.value.clients?.[id] ?? `${id.slice(0, 10)}…`;

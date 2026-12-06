@@ -7,11 +7,17 @@ import { href } from '../lib/route';
 import { addDays, dayStart } from '../lib/time';
 import { basisNote, groupIntervals, groupKey, groupName, intervalSeconds, intervalTitle, USAGE_TYPES } from '../lib/usage';
 import { useDebounced, useLoad, useStoredState, useWatch } from '../state/hooks';
-import { api, clientName, ctx, current, devices, now, rules, zone } from '../state/store';
+import { api, clientName, ctx, current, devices, now, rules, status, zone } from '../state/store';
 import { Bars, DayTimeline, type TimelineLane } from '../ui/charts';
 import { Empty, ErrorState, Loading, Segmented } from '../ui/common';
 import { categoryName, serviceName } from '../lib/catalog';
 import { DetailNote } from '../ui/rights';
+
+/** This person's devices. Other people in the account have their own day. */
+function myDevices() {
+  const me = status.value?.person;
+  return (devices.value ?? []).filter((d) => d.kind === 'device' && (me === undefined || d.person === me));
+}
 
 interface DayData {
   from: TimeMs;
@@ -104,7 +110,7 @@ export function Today() {
     if (m.kind === 'event' && [...USAGE_TYPES, 'core/session', 'core/notification'].includes(m.event.type) && m.event.time >= today) reloadDay();
   });
 
-  const deviceList = (devices.value ?? []).filter((d) => d.kind === 'device');
+  const deviceList = myDevices();
   const forDevice = <T extends { device?: string; sender?: string }>(items: T[]) =>
     device === 'all' ? items : items.filter((i) => (i.device ?? i.sender) === device);
 
@@ -257,7 +263,7 @@ export function Today() {
 
 function Timeline({ data, by, selected, device }: { data: DayData; by: GroupBy; selected: string | null; device: string }) {
   const tz = zone.value;
-  const deviceIds = device === 'all' ? [...new Set([...data.intervals.map((i) => i.device), ...(devices.value ?? []).filter((d) => d.kind === 'device').map((d) => d.id)])] : [device];
+  const deviceIds = device === 'all' ? [...new Set([...data.intervals.map((i) => i.device), ...myDevices().map((d) => d.id)])] : [device];
   const lanes: TimelineLane[] = deviceIds.map((id) => ({
     key: id,
     label: clientName(id).replace(' (this device)', ''),
@@ -333,7 +339,7 @@ export function IntervalTable({ intervals, showDate = false }: { intervals: Inte
 
 function DeviceTable({ data }: { data: DayData }) {
   const total = data.intervals.reduce((a, i) => a + intervalSeconds(i), 0);
-  const list_ = (devices.value ?? []).filter((d) => d.kind === 'device');
+  const list_ = myDevices();
   return (
     <div class="table-wrap">
       <table>

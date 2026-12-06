@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
 import type { ProposalItem, RuleState } from '../api/types';
-import { retireConsequence, retireText, ruleName, ruleParagraph, ruleSentence } from '../lib/describe';
+import { acceptText, awaitsMe, personName, retireConsequence, retireText, ruleName, ruleParagraph, ruleSentence } from '../lib/describe';
 import { clock, date, relative } from '../lib/format';
 import { describeAcceptedProposal, proposalKindLabel } from '../lib/proposals';
 import { href } from '../lib/route';
@@ -46,6 +46,28 @@ export function Proposals() {
   const [error, setError] = useState<string | null>(null);
 
   const findRule = (id: string): RuleState | undefined => allRules.find((r) => r.rule.id === id);
+  const waiting = allRules.filter((r) => awaitsMe(r, c));
+  const [acceptingRule, setAcceptingRule] = useState<RuleState | null>(null);
+
+  const confirmAcceptRule = async () => {
+    if (!acceptingRule) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.acceptRule(acceptingRule.rule.id);
+      setOutcome({
+        heading: `Accepted ${acceptingRule.rule.name || 'the rule'}`,
+        lines: ['It counts from now on, on all your devices.'],
+        ruleLink: { id: acceptingRule.rule.id, label: `View ${acceptingRule.rule.name || 'the rule'}` },
+      });
+      setAcceptingRule(null);
+      await refreshRules();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const confirmAccept = async () => {
     if (!accepting) return;
@@ -134,6 +156,33 @@ export function Proposals() {
         </div>
       )}
 
+      {waiting.length > 0 && (
+        <section class="section">
+          <div class="section-head">
+            <h2>Rules waiting for you</h2>
+            <p>Someone else made these rules about you. None of them counts until you accept it.</p>
+          </div>
+          <ul class="list">
+            {waiting.map((state) => (
+              <WaitingRuleRow
+                key={state.rule.id}
+                state={state}
+                onAccept={() => {
+                  setError(null);
+                  setAcceptingRule(state);
+                }}
+              />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {waiting.length > 0 && (
+        <div class="section section-head">
+          <h2>Proposals</h2>
+          <p>Changes suggested by apps and agents</p>
+        </div>
+      )}
       {err && !list_ ? (
         <div class="state" role="alert">
           <h2>Can’t load proposals</h2>
@@ -204,6 +253,27 @@ export function Proposals() {
               ? `Starts retiring ${acceptTargetRule.rule.name || 'the rule'}: ${retireConsequence(acceptTargetRule.rule, { ...c, now: currentNow() })}`
               : `Starts retiring ${ruleName(accepting.retire, c)} on its normal retirement terms.`}
           </p>
+        )}
+      </Confirm>
+
+      <Confirm
+        open={acceptingRule !== null}
+        title={`Accept ${acceptingRule?.rule.name || 'this rule'}?`}
+        confirm="Accept rule"
+        busy={busy}
+        error={error}
+        onConfirm={confirmAcceptRule}
+        onClose={() => setAcceptingRule(null)}
+      >
+        {acceptingRule && (
+          <>
+            <p>{ruleSentence(acceptingRule.rule, c)}</p>
+            {acceptText(acceptingRule, c).map((line, i) => (
+              <p key={i} class={i ? 'muted' : ''}>
+                {line}
+              </p>
+            ))}
+          </>
         )}
       </Confirm>
 
@@ -309,6 +379,47 @@ function ProposalRow({
           </button>
           <button type="button" class="button quiet small" disabled={offline} onClick={onDecline}>
             Decline…
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function WaitingRuleRow({ state, onAccept }: { state: RuleState; onAccept: () => void }) {
+  const c = ctx.value;
+  const t = now.value;
+  const tz = zone.value;
+  const offline = connection.value === 'offline';
+  const rule = state.rule;
+  return (
+    <li class="proposal">
+      <div class="proposal-body stack">
+        <div class="title">
+          <h3>{rule.name || 'Unnamed rule'}</h3>
+          <span class="tag">{rule.kind}</span>
+          <span class="muted small">from {personName(rule.owner, c)}</span>
+          {state.received !== undefined && (
+            <time class="faint small" title={`${date(state.received, tz, t)} ${clock(state.received, tz)}`}>
+              {relative(state.received, t)}
+            </time>
+          )}
+        </div>
+        <div class="proposal-change">
+          {ruleParagraph(rule, c).map((p, i) => (
+            <p key={i} class={i ? 'muted small' : ''}>
+              {p}
+            </p>
+          ))}
+          <p class="faint small">Only {personName(rule.owner, c)} can retire it once you accept.</p>
+        </div>
+      </div>
+      {webApp.value ? (
+        <p class="controls muted small">Accept it on one of your devices.</p>
+      ) : (
+        <div class="controls">
+          <button type="button" class="button small" disabled={offline} onClick={onAccept}>
+            Accept…
           </button>
         </div>
       )}
