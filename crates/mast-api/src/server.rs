@@ -50,7 +50,7 @@ pub fn router(backend: Arc<dyn Backend>) -> Router {
     router_with_shutdown(backend, Arc::new(sender), shutdown)
 }
 
-fn router_with_shutdown(
+pub(crate) fn router_with_shutdown(
     backend: Arc<dyn Backend>,
     sender: Arc<watch::Sender<bool>>,
     shutdown: watch::Receiver<bool>,

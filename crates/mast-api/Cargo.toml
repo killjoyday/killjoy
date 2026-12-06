@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 default = []
 # The axum server over a `Backend`, and `serve_unix`.
-server = ["dep:axum", "dep:tokio", "tokio/net", "tokio/fs", "tokio/rt"]
+server = ["dep:axum", "dep:tokio", "dep:getrandom", "tokio/net", "tokio/fs", "tokio/rt"]
 # The client over the Unix socket.
 client = [
     "dep:hyper",
@@ -37,6 +37,7 @@ hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 serde_urlencoded = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Turns the features on for this crate's own tests.

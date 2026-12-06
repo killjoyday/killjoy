@@ -604,3 +604,37 @@ fn watch_prints_messages_as_they_arrive() {
     }
     let _ = std::io::stdout().flush();
 }
+
+#[test]
+fn open_prints_the_dashboard_url_with_the_token() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("open-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("mast.sock");
+
+    let missing = assert_cmd::Command::new(env!("CARGO_BIN_EXE_mast"))
+        .args(["--socket", socket.to_str().unwrap(), "open", "--print"])
+        .assert()
+        .failure();
+    assert!(
+        stderr(&missing).contains("isn't being served"),
+        "{}",
+        stderr(&missing)
+    );
+
+    std::fs::write(
+        mast_api::loopback::address_path(&socket),
+        "127.0.0.1:47310\n",
+    )
+    .unwrap();
+    std::fs::write(mast_api::loopback::token_path(&socket), "t".repeat(64)).unwrap();
+    let printed = assert_cmd::Command::new(env!("CARGO_BIN_EXE_mast"))
+        .args(["--socket", socket.to_str().unwrap(), "open", "--print"])
+        .assert()
+        .success();
+    assert_eq!(
+        stdout(&printed).trim(),
+        format!("http://127.0.0.1:47310/?token={}", "t".repeat(64))
+    );
+}

@@ -4,6 +4,7 @@
 mod commands;
 mod format;
 mod mcp;
+mod open;
 mod parse;
 
 use std::path::PathBuf;
@@ -115,6 +116,12 @@ pub enum Command {
         value: Option<f64>,
         #[arg(long)]
         detail: Option<String>,
+    },
+    /// Open the dashboard in the browser, signed in with the loopback token.
+    Open {
+        /// Only print the URL.
+        #[arg(long)]
+        print: bool,
     },
     /// Run the MCP server on stdin and stdout.
     Mcp {

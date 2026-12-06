@@ -238,6 +238,7 @@ pub async fn run(cli: Cli) -> Result<()> {
                 .await?;
             out.emit(&recorded, |r| println!("Recorded attestation {}.", r.event))
         }
+        Command::Open { print } => crate::open::open(client.socket(), print),
         Command::Mcp { max_retire_hours } => {
             let max_retire_ms = max_retire_hours
                 .checked_mul(3_600_000)
