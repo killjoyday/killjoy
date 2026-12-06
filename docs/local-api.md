@@ -49,11 +49,14 @@ A failed request gets the HTTP status below and the body:
   "account": {                     // absent when standalone
     "account": "a_…", "relay": "https://…", "connected": true, "last_heard": 1796499990000
   },
-  "outbox": 0                      // events made here and not yet accepted by the relay
+  "outbox": 0,                     // events made here and not yet accepted by the relay
+  "rejected": 0,                   // events the relay refused for good (counted since the service started)
+  "dropped": 0,                    // incoming events that failed checks and were not stored
+  "relay_error": "…"               // the latest error talking to the relay; absent once it works again
 }
 ```
 
-`capabilities` is a `mast_model::Capabilities`.
+`capabilities` is a `mast_model::Capabilities`. A revoked device sees its uploads refused: `relay_error` then says the relay no longer accepts it.
 
 ### `POST /account`
 
@@ -90,16 +93,23 @@ The account's clients, including apps and agents (told apart by `kind`):
   "id": "c_…", "kind": "device",          // device, app or agent
   "name": "laptop", "person": "p_…",
   "this_device": true,                    // the device serving the API
+  "valid": true,                          // false once its grant was revoked
   "last_heartbeat": ms,                   // received time of its latest heartbeat; absent if none
   "capabilities": { … }                   // its latest core/capabilities; absent if none
 } ] }
 ```
 
+### `POST /devices/{id}/revoke`
+
+On a device already on the account: revoke another client's grant, as `docs/protocol.md` describes, so the relay stops accepting its events and new stream keys are not shared with it. Takes no body. Response `{ "device": "c_…", "revoked_at": ms }`. `bad_request` for this device's own id (revoke it from another device), `not_found` for a client the account doesn't have, `unavailable` without an account or relay.
+
+This is not offered through MCP: an agent can't remove a device.
+
 ## Usage and events
 
 ### `GET /usage/summary?from&to&group_by`
 
-Seconds of use from `core/usage` intervals whose start (the body `time`) is in `[from, to)`, across all devices this one has data for. `from` and `to` are required; `group_by` is `category` (default), `service`, `app` or `device`. Grouping by `app` uses the domain for intervals without an app.
+Seconds of use in `[from, to)` from `core/usage` intervals, across all devices this one has data for. An interval that only partly overlaps the window counts for the overlapping part. `from` and `to` are required; `group_by` is `category` (default), `service`, `app` or `device`. Grouping by `app` uses the domain for intervals without an app.
 
 ```jsonc
 {
@@ -115,12 +125,12 @@ Seconds of use from `core/usage` intervals whose start (the body `time`) is in `
 
 ### `GET /usage/detail?from&to&device&app&service&category&limit`
 
-Individual foreground intervals starting in `[from, to)`, filtered by exact matches, oldest first. `limit` (default 1000) keeps the latest ones.
+Individual foreground intervals overlapping `[from, to)`, each clipped to the window (its `start` and `seconds` describe the part inside), filtered by exact matches, oldest first. `limit` (default 1000) keeps the latest ones.
 
 ```jsonc
 { "intervals": [ {
   "event": "01J…", "device": "c_…",
-  "start": ms,                 // by the device's clock
+  "start": ms,                 // by the device's clock, no earlier than `from`
   "seconds": 300, "app": "…", "domain": "…", "service": "…", "category": "…", "section": "…", "title": "…", …
 } ] }
 ```
@@ -199,14 +209,14 @@ Add a rule. The body is a `mast_model::Rule` in which `id`, `owner` and `subject
 
 Body `{ "template": "<name>", "params": { … } }`. Each template builds an ordinary rule through `mast_engine::templates`, owned by and covering this device's person, and the response is as for `POST /rules`.
 
-Every template's params also take `time` (a `RuleTime`: `{ "zone": "device" | IANA name, "day_resets": minute }`, default device zone and 04:00) and `retire` (`RetireTerms`: `{ "delay_ms", "not_before"?, "approver"? }`, default no delay). Targets are `mast_model::Target` (`{ "any": [matchers] }` or `{ "all_except": [matchers] }`), matchers are `mast_model::Matcher` (`{ "category": "video" }`, `{ "app": "…" }`, …), and actions are `mast_model::Action` (`{ "do": "block" }`, …).
+Every template's params also take `time` (a `RuleTime`: `{ "zone": "device" | IANA name, "day_resets": minute }`, default device zone and 04:00), `name` (shown in listings and in the notice when something is blocked; default none) and `retire` (`RetireTerms`: `{ "delay_ms", "not_before"?, "approver"? }`). Without `retire`, the commitments (`daily_limit`, `bedtime`, `break_the_loop`, `earn_it`) take 24 hours to retire, so a rule set in a calm moment can't be undone on impulse; give `{ "delay_ms": 0 }` for none. Focus sessions and locks are never retirable before they end, whatever `retire` says. Targets are `mast_model::Target` (`{ "any": [matchers] }` or `{ "all_except": [matchers] }`), matchers are `mast_model::Matcher` (`{ "category": "video" }`, `{ "app": "…" }`, …), and actions are `mast_model::Action` (`{ "do": "block" }`, …).
 
 | `template` | `params` | Builds |
 |---|---|---|
-| `daily_limit` | `target`, `limit_seconds`, `action` (default `[{ "do": "block" }]`) | A block when the target's shared daily seconds exceed the limit. |
+| `daily_limit` | `target`, `limit_seconds`, `action` (default `[{ "do": "block", "close": true }]`) | A block when the target's shared daily seconds exceed the limit. |
 | `bedtime` | `start`, `end` (minutes of the day; an end before the start runs past midnight), `days` (ISO weekdays 1–7, default every day), `allow` (matchers still usable) | A lock-out of everything except `allow` on that schedule. |
 | `focus_session` | `target`, `duration_ms`, `from` (default now) | A block of the target from `from` for `duration_ms`, not retirable before it ends. |
-| `break_the_loop` | `target`, `opens`, `within_ms`, `action` (default block) | A block once the target was opened `opens` times within `within_ms` on one device. |
+| `break_the_loop` | `target`, `opens`, `within_ms`, `action` (default block and close) | A block once the target was opened `opens` times within `within_ms` on one device. |
 | `earn_it` | `target`, `limit_seconds`, `earned` (a `mast_model::Source`, usually `{ "events": { "type": "app.focus/session", "field": "minutes" } }`), `at_least`, `grants_ms` | A daily limit that lifts for `grants_ms` once `earned` reaches `at_least` today. |
 | `lock_now` | `duration_ms`, `allow` | A lock-out of everything except `allow` from now for `duration_ms`, not retirable before it ends. |
 
@@ -267,6 +277,7 @@ Record that something happened on this device, such as a scanned tag. The body i
 | `mast pair start --relay --device-name` | `POST /pairing/start`, then polls `GET /pairing` each second until done, failed or expired |
 | `mast pair accept <code>` | `POST /pairing/accept` |
 | `mast devices` | `GET /devices` |
+| `mast device revoke <id>` | `POST /devices/{id}/revoke` |
 | `mast usage [--from --to --by]` | `GET /usage/summary`, default from the start of today to now, by category |
 | `mast usage detail [--from --to --device --app --service --category --limit]` | `GET /usage/detail` |
 | `mast events [--type --class --sender --from --to --limit --latest]` | `GET /events` |
@@ -281,8 +292,9 @@ Record that something happened on this device, such as a scanned tag. The body i
 | `mast decide --app/--domain` | `GET /decide` |
 | `mast attest <kind> [--subject --value --detail]` | `POST /attestations` |
 | `mast mcp [--max-retire-hours N]` | The MCP server below |
+| `mast service install/uninstall/status` | Nothing: manages the systemd user unit for `mastd`; `status` also calls `GET /status`. See `docs/linux.md` |
 
-Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago), `HH:MM` (today), `YYYY-MM-DD`, `YYYY-MM-DD HH:MM` or milliseconds. Durations are like `90s`, `45m`, `1h20m`, `2d`. Matchers are `category:video`, `service:youtube`, `app:…`, `domain:…`, `section:youtube/shorts` or `device:c_…`. Actions are `block`, `block-close`, `inform`, `intent`, `grayscale`, `hide-section`, `hold-notifications`, `lock-out`, `wait:30s`, `slow:150` (kbps) or `task:math`. Template commands take `--target` (repeatable), `--all-except` or `--everything`, plus `--retire-delay`, `--zone` and `--day-resets`.
+Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago), `HH:MM` (today), `YYYY-MM-DD`, `YYYY-MM-DD HH:MM` or milliseconds. Durations are like `90s`, `45m`, `1h20m`, `2d`. Matchers are `category:video`, `service:youtube`, `app:…`, `domain:…`, `section:youtube/shorts` or `device:c_…`. Actions are `block`, `block-close`, `inform`, `intent`, `grayscale`, `hide-section`, `hold-notifications`, `lock-out`, `wait:30s`, `slow:150` (kbps) or `task:math`. Template commands take `--target` (repeatable), `--all-except` or `--everything`, plus `--retire-delay` (default as for the templates above), `--name`, `--zone` and `--day-resets`. `mast limit` and `mast loop` default to `block-close`.
 
 ## MCP
 
@@ -311,4 +323,4 @@ Live events use the MCP Events extension once the Rust SDK supports it (`rmcp` 3
 
 ## Implementing the API
 
-The node implements `mast_api::Backend`, one async method per endpoint plus `watch`, and serves it with `mast_api::server::serve_unix(path, backend, shutdown)`. The server checks request shapes before calling the backend (`NewEvent::check`, `DecideQuery::check`, ids in paths, `to` not before `from`) and applies the `/watch` type filter itself. The backend fills in a new rule's defaults with `NewRule::into_rule` and builds templates with `Template::into_rule`, so every implementation does both the same way. `mast_api::testing::FakeBackend` is an in-memory backend for tests of the server and its clients; it doesn't run the engine.
+The node (`crates/mast-node`) implements `mast_api::Backend`, one async method per endpoint plus `watch`, and `mastd` serves it with `mast_api::server::serve_unix(path, backend, shutdown)`. The server checks request shapes before calling the backend (`NewEvent::check`, `DecideQuery::check`, ids in paths, `to` not before `from`) and applies the `/watch` type filter itself. The backend fills in a new rule's defaults with `NewRule::into_rule` and builds templates with `Template::into_rule`, so every implementation does both the same way. `mast_api::testing::FakeBackend` is an in-memory backend for tests of the server and its clients; it doesn't run the engine.

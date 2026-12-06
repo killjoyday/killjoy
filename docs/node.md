@@ -46,7 +46,7 @@ Setup is serialised, and a node keeps its identity, account, keys, cursor and ru
 
 ## API
 
-`Node` is a cheap-to-clone `Send + Sync` handle. Every operation of [the local API](local-api.md) is one async method; requests and responses are the plain serde types in `mast_node::api`. Errors are `NodeError`, whose `code()` is the local API error code (`bad_request`, `not_found`, `conflict`, `unavailable`, `relay`, `internal`).
+`Node` is a cheap-to-clone `Send + Sync` handle. Every operation of [the local API](local-api.md) is one async method taking and returning the `mast-api` types (re-exported as `mast_node::api`), and `Node` implements `mast_api::Backend` with them (`crates/mast-node/src/backend.rs`), which is how `mastd` serves it. Errors are `NodeError`; `code()` gives the local API error code (`bad_request`, `forbidden`, `not_found`, `conflict`, `unavailable`, `internal`), and `NodeError` converts to `mast_api::ApiError` with that code. A relay error maps to the nearest code: a refused credential is `forbidden`, a network failure `unavailable`.
 
 ```rust
 // Lifecycle
@@ -57,30 +57,30 @@ Node::run(&self) -> Result<()>            // until shutdown; flushes the tracker
 Node::shutdown(&self)
 
 // Status and setup
-Node::status(&self) -> Result<Status>                                   // GET /status
-Node::create_account(&self, CreateAccount) -> Result<AccountStatus>     // POST /account
-Node::start_pairing(&self, StartPairing) -> Result<PairingStarted>      // POST /pairing/start
-Node::pairing_state(&self) -> Result<PairingStatus>                     // GET /pairing
-Node::accept_pairing(&self, AcceptPairing) -> Result<Admitted>          // POST /pairing/accept
-Node::devices(&self) -> Result<Vec<DeviceInfo>>                         // GET /devices
-Node::revoke_device(&self, RevokeDevice) -> Result<()>                  // not in local-api.md yet
+Node::status(&self) -> Result<Status>                                     // GET /status
+Node::create_account(&self, CreateAccount) -> Result<AccountCreated>      // POST /account
+Node::start_pairing(&self, StartPairing) -> Result<PairingStarted>        // POST /pairing/start
+Node::pairing_state(&self) -> Result<PairingState>                        // GET /pairing
+Node::accept_pairing(&self, AcceptPairing) -> Result<PairingAccepted>     // POST /pairing/accept
+Node::devices(&self) -> Result<Devices>                                   // GET /devices
+Node::revoke_device(&self, ClientId, Option<TimeMs>) -> Result<DeviceRevoked>  // POST /devices/{id}/revoke (None: now)
 
 // Usage and events
-Node::usage_summary(&self, UsageSummaryQuery) -> Result<Vec<UsageGroup>>      // GET /usage/summary
-Node::usage_detail(&self, UsageDetailQuery) -> Result<Vec<UsageInterval>>     // GET /usage/detail
-Node::query_events(&self, EventsQuery) -> Result<Vec<EventView>>              // GET /events
-Node::add_event(&self, AddEvent) -> Result<EventView>                         // POST /events
-Node::watch(&self) -> broadcast::Receiver<WatchEvent>                         // GET /watch
+Node::usage_summary(&self, UsageSummaryQuery) -> Result<UsageSummary>     // GET /usage/summary
+Node::usage_detail(&self, UsageDetailQuery) -> Result<UsageDetail>        // GET /usage/detail
+Node::query_events(&self, EventsQuery) -> Result<Events>                  // GET /events
+Node::add_event(&self, NewEvent) -> Result<Recorded>                      // POST /events
+Node::watch(&self) -> broadcast::Receiver<WatchMessage>                   // GET /watch
 
 // Rules
-Node::rules(&self) -> Result<Vec<RuleView>>                                   // GET /rules
-Node::add_rule(&self, NewRule) -> Result<RuleView>                            // POST /rules
-Node::add_rule_from_template(&self, TemplateRequest) -> Result<RuleView>      // POST /rules/from-template
-Node::retire_rule(&self, RuleId) -> Result<Retirement>                        // POST /rules/{id}/retire
-Node::cancel_retirement(&self, EventId) -> Result<EventView>                  // POST /retirements/{event}/cancel
-Node::change_mapping(&self, MappingChange) -> Result<EventView>               // POST /mappings
-Node::decide(&self, DecideQuery) -> Result<DecisionView>                      // GET /decide
-Node::add_attestation(&self, AddAttestation) -> Result<EventView>             // POST /attestations
+Node::rules(&self) -> Result<Rules>                                       // GET /rules
+Node::add_rule(&self, NewRule) -> Result<RuleAdded>                       // POST /rules
+Node::add_rule_from_template(&self, Template) -> Result<RuleAdded>        // POST /rules/from-template
+Node::retire_rule(&self, RuleId) -> Result<RetireStarted>                 // POST /rules/{id}/retire
+Node::cancel_retirement(&self, EventId) -> Result<Recorded>               // POST /retirements/{event}/cancel
+Node::change_mapping(&self, Mapping) -> Result<Recorded>                  // POST /mappings
+Node::decide(&self, DecideQuery) -> Result<Decision>                      // GET /decide
+Node::add_attestation(&self, Attestation) -> Result<Recorded>             // POST /attestations
 
 // For drivers, tests and diagnostics
 Node::observe(&self, Observation) -> Result<()>   // what run does with each observation
@@ -94,13 +94,13 @@ Node::facts(&self) -> Result<Facts>
 
 Details the local API leaves open:
 
-- **Rules.** `add_rule` fills a missing `id`, `owner` or `subject` (this device's person) and refuses an owner other than this device's person, since nothing would honour it. The rule is sent at once, so an allow's delay starts counting. `rules` lists a rule this device made that the relay hasn't received yet with `received: null`; an allow isn't in force until it has been received.
-- **Templates.** `params` takes the template's own fields plus optional `name`, `time` and `retire`. `daily_limit`, `bedtime`, `break_the_loop` and `earn_it` default to a 24-hour retirement delay; `focus_session` and `lock_now` can't retire before they end. `daily_limit` and `break_the_loop` default to `block` with `close`.
-- **Retirement.** `retire_rule` returns `takes_effect_at` counted from now, `null` when an approval is also needed.
+- **Rules.** `add_rule` fills a missing `id`, `owner` or `subject` (this device's person) and refuses an owner other than this device's person, since nothing would honour it. Rules, retirements, cancellations and mappings are sent at once rather than at the next flush, so an allow's delay starts counting and other devices hear promptly. `rules` lists a rule this device made that the relay hasn't received yet without `received`; an allow isn't in force until it has been received.
+- **Retirement state.** The engine knows only whether a rule is retired, so the node works out each pending retirement from the store: a `core/retire` from the rule's owner that hasn't been cancelled takes effect at its `received` time plus the rule's delay, no earlier than `not_before`, and, with an approver, no earlier than the approver's approval (an approval attestation whose subject is the retire event). `retire_rule` reports that time estimated from now, or none while an approval is missing.
 - **Usage.** Totals and intervals come from each device's own `detail` stream and are clipped to `[from, to)`.
-- **App events** must have a type `app.<name>/<type>`. They go to this device's `ext` stream, which is listed in its `core/directory`.
+- **App events** go to this device's `ext` stream, which is listed in its `core/directory`. `core/proposal` events go there too, after `NewEvent::check`.
 - **Attestations** go to the `state` stream.
-- **Watch** sends `{ "kind": "event", "event" }` for each stored event, `{ "kind": "decision", "decision" }` when the decision about the app in front changes, and `{ "kind": "rules", "at" }` when rules or the blocks in force change.
+- **Watch** sends `WatchMessage`s: each stored event, a `decision` when what is enforced on the app in front changes, and `rules` when rules or the blocks in force change. A slow subscriber that falls behind skips what it missed.
+- **When a block ends.** Each app directive carries `until`, the time the block is expected to stop restricting if nothing else changes, so the platform can tell the person ("until 04:00"). The node finds it by stepping a copy of the engine through its `next_change` times, up to a week ahead; none means until further notice, such as a block that lasts until it is retired.
 
 ## Testing
 
