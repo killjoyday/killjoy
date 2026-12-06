@@ -9,10 +9,12 @@
 use std::collections::BTreeMap;
 
 use mast_model::{
-    Action, Aggregate, ClientId, Cmp, Condition, Exit, Matcher, PersonId, RetireTerms, Rule,
-    RuleId, RuleKind, RuleTime, Schedule, Scope, Silence, Source, Target, TimeMs, Window, Zone,
+    Action, Aggregate, ClientId, Cmp, Condition, Matcher, PersonId, RetireTerms, Rule, RuleId,
+    RuleKind, RuleTime, Schedule, Scope, Silence, Source, Target, TimeMs, Window, Zone,
     MODEL_VERSION,
 };
+use mast_node::api::{WayCap, WayHow, WayPer, WayThrough};
+use mast_view::ways::{exit_of, way_of};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RuleDraft {
@@ -117,18 +119,20 @@ pub struct DraftExit {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ExitHow {
     /// Asking on the block screen. The rule opens `wait_minutes` later. An
-    /// ask recorded during the wait would start the wait again, so
-    /// `Device::ask_exit` refuses one. With no wait, a cap is required:
+    /// ask recorded during the wait would start the wait again, so the node
+    /// refuses one. With no wait, a cap is required:
     /// otherwise asking would open the rule every time.
     Ask { wait_minutes: u32 },
     /// Scanning the NFC tag with this id on the device that made the rule.
+    /// The id is shown in the rule and a writable tag can be given it, so a
+    /// tag is a speed bump, something to go and fetch, not a lock.
     Tag { id: String },
     /// Using any one of `apps` or `categories` for `minutes` in the rule's
-    /// day, on this device. Once that is done, asking on the block screen
-    /// opens the rule, once in that day: the earned time waits until it is
-    /// wanted. The core checks the use when it is asked for, from the same
-    /// derived usage the day's figures show, and records a claim the rule
-    /// counts.
+    /// day, on the device that claims it. Once that is done, asking on the
+    /// block screen opens the rule, once in that day: the earned time waits
+    /// until it is wanted. The node checks the use when it is claimed
+    /// (`Node::use_way`), from the same derived usage the day's figures
+    /// show, and records a claim the rule counts.
     Earn {
         apps: Vec<String>,
         categories: Vec<String>,
@@ -147,23 +151,6 @@ pub enum CapPer {
     Day,
     Week,
 }
-
-/// The attestation an ask records: `kind` is this and `subject` the rule's id.
-pub const PASS: &str = "pass";
-/// The attestation a scanned tag records: `subject` is the tag's id.
-pub const SCAN: &str = "scan";
-/// The attestation that claims earned time: `subject` is the rule's id and
-/// `detail` is [`earn_detail`], what earned it.
-pub const EARNED: &str = "earned";
-const ATTESTATION: &str = "core/attestation";
-
-/// How long after an ask or a scan the exit can still fire. It fires when
-/// the node next evaluates, which is at once on a phone that is awake.
-const TRIGGER_MS: u64 = 60_000;
-/// How long a waited-for ask stays good once its wait is over. A phone that
-/// was asleep through the end of the wait opens the rule when it wakes, if
-/// that is within this long.
-pub const ASK_GOOD_FOR_MS: u64 = 3_600_000;
 
 /// Builds the rule a draft describes. `now` is where a one-off rule starts,
 /// and `device` is the device adding it.
@@ -263,7 +250,7 @@ pub fn rule_from_draft(
         {
             return Err("Only a block or a lock can have a way through.".into())
         }
-        Some(exit) => Some(exit_from_draft(exit, &id, Some(device))?),
+        Some(exit) => Some(exit_of(&exit.into(), &id, Some(device))?),
     };
 
     let rule = Rule {
@@ -340,244 +327,62 @@ fn aggregate(limit: Limit, here_only: bool, device: &ClientId) -> Result<Aggrega
     })
 }
 
-fn attested(kind: &str, subject: &str, from: Option<&ClientId>) -> Source {
-    Source::Events {
-        kind: ATTESTATION.into(),
-        from: from.cloned(),
-        field: None,
-        matching: BTreeMap::from([
-            ("kind".into(), kind.to_owned()),
-            ("subject".into(), subject.to_owned()),
-        ]),
-    }
-}
-
-fn happened(source: &Source, within_ms: u64) -> Condition {
-    Condition::Aggregate(Aggregate {
-        source: source.clone(),
-        window: Window::RollingMs(within_ms),
-        scope: Scope::Local,
-        cmp: Cmp::AtLeast,
-        value: 1.0,
-    })
-}
-
-/// What earns a rule's way through, as a claim of it states it. The rule
-/// model can only count use of a rule's own target, so earned time is
-/// judged by the core when it is claimed (`Device::ask_exit`, from the
-/// derived usage every screen shows) and the rule counts the claims. The
-/// claim names what earned it, so the rule reads back as the same draft and
-/// a claim made under different terms doesn't count.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct EarnSpec {
-    minutes: u32,
-    apps: Vec<String>,
-    categories: Vec<String>,
-}
-
-/// The `detail` of a claim of earned time: JSON, in a fixed field order.
-pub(crate) fn earn_detail(apps: &[String], categories: &[String], minutes: u32) -> String {
-    let spec = EarnSpec {
-        minutes,
-        apps: apps.to_vec(),
-        categories: categories.to_vec(),
-    };
-    // Serialising a struct of strings and a number can't fail.
-    serde_json::to_string(&spec).unwrap_or_default()
-}
-
-/// Builds a rule's exit. `scanner` is the device whose scans count for a tag.
-/// The cap an exit is held to. Earned time is used once a day whatever the
-/// draft says; any other exit has the cap it was given, if any.
-pub(crate) fn cap_of(exit: &DraftExit) -> Option<ExitCap> {
-    match exit.how {
-        ExitHow::Earn { .. } => Some(ExitCap {
-            count: 1,
-            per: CapPer::Day,
-        }),
-        _ => exit.cap,
-    }
-}
-
-fn exit_from_draft(
-    exit: &DraftExit,
-    rule: &RuleId,
-    scanner: Option<&ClientId>,
-) -> Result<Exit, String> {
-    if exit.opens_minutes == 0 {
-        return Err("Say how long it opens for.".into());
-    }
-    if exit.cap.is_some_and(|cap| cap.count == 0) {
-        return Err("A cap of none would mean it never opens.".into());
-    }
-    let (mut parts, uses) = match &exit.how {
-        ExitHow::Ask { wait_minutes: 0 } => {
-            if exit.cap.is_none() {
-                return Err(
-                    "With no wait and no cap, asking would open it every time. Add one.".into(),
-                );
-            }
-            let asks = attested(PASS, rule.as_str(), None);
-            (vec![happened(&asks, TRIGGER_MS)], Some(asks))
-        }
-        ExitHow::Ask { wait_minutes } => {
-            let wait = u64::from(*wait_minutes) * 60_000;
-            let asks = attested(PASS, rule.as_str(), None);
-            let waited = vec![
-                happened(&asks, wait + ASK_GOOD_FOR_MS),
-                Condition::Not(Box::new(happened(&asks, wait))),
-            ];
-            (waited, Some(asks))
-        }
-        ExitHow::Tag { id } => {
-            if id.is_empty() {
-                return Err("Scan the tag first.".into());
-            }
-            let Some(scanner) = scanner else {
-                return Err("A tag is scanned by one device.".into());
-            };
-            let scans = attested(SCAN, id, Some(scanner));
-            (vec![happened(&scans, TRIGGER_MS)], Some(scans))
-        }
-        ExitHow::Earn {
-            apps,
-            categories,
-            minutes,
-        } => {
-            if *minutes == 0 {
-                return Err("Say how much use earns it.".into());
-            }
-            if exit.cap.is_some() {
-                return Err("Earned time opens once a day and takes no other cap.".into());
-            }
-            if apps.is_empty() && categories.is_empty() {
-                return Err("Choose what earns it.".into());
-            }
-            let claims = Source::Events {
-                kind: ATTESTATION.into(),
-                from: None,
-                field: None,
-                matching: BTreeMap::from([
-                    ("kind".into(), EARNED.to_owned()),
-                    ("subject".into(), rule.to_string()),
-                    ("detail".into(), earn_detail(apps, categories, *minutes)),
-                ]),
-            };
-            (vec![happened(&claims, TRIGGER_MS)], Some(claims))
-        }
-    };
-    if let (Some(cap), Some(uses)) = (cap_of(exit), uses) {
-        parts.push(Condition::Aggregate(Aggregate {
-            source: uses,
-            window: match cap.per {
-                CapPer::Day => Window::Day,
-                CapPer::Week => Window::Week,
+impl From<WayThrough> for DraftExit {
+    fn from(way: WayThrough) -> Self {
+        Self {
+            how: match way.how {
+                WayHow::Ask { wait_minutes } => ExitHow::Ask { wait_minutes },
+                WayHow::Tag { id } => ExitHow::Tag { id },
+                WayHow::Earn {
+                    apps,
+                    categories,
+                    minutes,
+                } => ExitHow::Earn {
+                    apps,
+                    categories,
+                    minutes,
+                },
             },
-            scope: Scope::Local,
-            // The use that opens it is counted too, so the last one allowed
-            // brings the count to `count`.
-            cmp: Cmp::Under,
-            value: f64::from(cap.count) + 1.0,
-        }));
-    }
-    Ok(Exit {
-        when: match parts.len() {
-            1 => parts.remove(0),
-            _ => Condition::All(parts),
-        },
-        grants_ms: Some(u64::from(exit.opens_minutes) * 60_000),
-    })
-}
-
-/// Reads an exit [`exit_from_draft`] built. `None` for any other exit.
-fn read_exit(exit: &Exit, rule: &RuleId) -> Option<DraftExit> {
-    let opens_minutes = u32::try_from(exit.grants_ms? / 60_000).ok()?;
-    let parts: Vec<&Condition> = match &exit.when {
-        Condition::All(parts) => parts.iter().collect(),
-        other => vec![other],
-    };
-    let mut how = None;
-    let mut scanner = None;
-    let mut wait_minutes = 0;
-    let mut cap = None;
-    for part in parts {
-        match part {
-            Condition::Not(inner) => {
-                if let Condition::Aggregate(Aggregate {
-                    window: Window::RollingMs(wait),
-                    ..
-                }) = &**inner
-                {
-                    wait_minutes = u32::try_from(wait / 60_000).ok()?;
-                }
-            }
-            Condition::Aggregate(Aggregate {
-                window, cmp, value, ..
-            }) if *cmp == Cmp::Under => {
-                cap = Some(ExitCap {
-                    // Whole numbers; `as` saturates on anything else.
-                    count: (value - 1.0).round() as u32,
-                    per: match window {
-                        Window::Week => CapPer::Week,
-                        _ => CapPer::Day,
-                    },
-                });
-            }
-            Condition::Aggregate(Aggregate {
-                source:
-                    Source::Events {
-                        kind,
-                        from,
-                        matching,
-                        ..
-                    },
-                ..
-            }) if kind == ATTESTATION => {
-                let subject = matching.get("subject")?;
-                match matching.get("kind").map(String::as_str) {
-                    Some(PASS) => {
-                        how.get_or_insert(ExitHow::Ask { wait_minutes: 0 });
-                    }
-                    Some(EARNED) => {
-                        let spec: EarnSpec = serde_json::from_str(matching.get("detail")?).ok()?;
-                        how = Some(ExitHow::Earn {
-                            apps: spec.apps,
-                            categories: spec.categories,
-                            minutes: spec.minutes,
-                        });
-                    }
-                    Some(SCAN) => {
-                        how = Some(ExitHow::Tag {
-                            id: subject.clone(),
-                        });
-                        scanner = from.clone();
-                    }
-                    _ => return None,
-                }
-            }
-            _ => return None,
+            opens_minutes: way.opens_minutes,
+            cap: way.cap.map(|cap| ExitCap {
+                count: cap.count,
+                per: match cap.per {
+                    WayPer::Day => CapPer::Day,
+                    WayPer::Week => CapPer::Week,
+                },
+            }),
         }
     }
-    let how = match how? {
-        ExitHow::Ask { .. } => ExitHow::Ask { wait_minutes },
-        other => other,
-    };
-    // Earned time's once a day is part of what it is, not a cap of the draft's.
-    if matches!(how, ExitHow::Earn { .. }) {
-        cap = None;
+}
+
+impl From<&DraftExit> for WayThrough {
+    fn from(exit: &DraftExit) -> Self {
+        Self {
+            how: match &exit.how {
+                ExitHow::Ask { wait_minutes } => WayHow::Ask {
+                    wait_minutes: *wait_minutes,
+                },
+                ExitHow::Tag { id } => WayHow::Tag { id: id.clone() },
+                ExitHow::Earn {
+                    apps,
+                    categories,
+                    minutes,
+                } => WayHow::Earn {
+                    apps: apps.clone(),
+                    categories: categories.clone(),
+                    minutes: *minutes,
+                },
+            },
+            opens_minutes: exit.opens_minutes,
+            cap: exit.cap.map(|cap| WayCap {
+                count: cap.count,
+                per: match cap.per {
+                    CapPer::Day => WayPer::Day,
+                    CapPer::Week => WayPer::Week,
+                },
+            }),
+        }
     }
-    let draft = DraftExit {
-        how,
-        opens_minutes,
-        cap,
-    };
-    // The parts were read loosely. Building the exit again and comparing
-    // makes sure the draft says everything the exit does.
-    (exit_from_draft(&draft, rule, scanner.as_ref())
-        .ok()
-        .as_ref()
-        == Some(exit))
-    .then_some(draft)
 }
 
 /// Reads a rule as a draft. The flag is true when the rule holds something
@@ -591,10 +396,7 @@ pub fn draft_from_rule(rule: &Rule) -> (RuleDraft, bool) {
         || rule.time.zone != Zone::default()
         || rule.on_silence != Silence::default();
 
-    let exit = rule
-        .unless
-        .as_ref()
-        .and_then(|exit| read_exit(exit, &rule.id));
+    let exit = way_of(rule).map(DraftExit::from);
     custom |= rule.unless.is_some() && exit.is_none();
 
     let (matchers, everything_except) = match &rule.target {
@@ -967,7 +769,7 @@ mod tests {
 
         // An exit this editor didn't write.
         let mut rule = build(&blocked()).unwrap();
-        rule.unless = Some(Exit {
+        rule.unless = Some(mast_model::Exit {
             when: Condition::Always,
             grants_ms: None,
         });

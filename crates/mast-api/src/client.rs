@@ -21,8 +21,8 @@ use crate::{
     JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled, PairingPreview,
     PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded, RetireStarted,
     RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartPairing, Status, Template,
-    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WatchQuery,
-    PREFIX,
+    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay, WatchMessage,
+    WatchQuery, WayUse, WayUsed, PREFIX,
 };
 
 /// Environment variable that overrides the default socket path.
@@ -300,6 +300,11 @@ impl Client {
 
     pub async fn accept_rule(&self, rule: &RuleId) -> Result<RuleAccepted, ClientError> {
         self.post(&format!("/rules/{rule}/accept"), &serde_json::json!({}))
+            .await
+    }
+
+    pub async fn use_way(&self, rule: &RuleId, use_: WayUse) -> Result<WayUsed, ClientError> {
+        self.post(&format!("/rules/{rule}/way"), &UseWay { use_ })
             .await
     }
 

@@ -781,10 +781,17 @@ impl State {
                 }
             }
 
+            // Every event in the `rules` stream counts in its sender's rules
+            // log, which other devices check against what they hold, so the
+            // uses of ways through recorded there are never deleted.
+            let rules_stream = self.account.stream(StreamClass::Rules, None);
             for meta in deferred_attestations {
-                let keep_for_proposal = self
-                    .store
-                    .get_event(&meta.id)?
+                let event = self.store.get_event(&meta.id)?;
+                if event.as_ref().is_some_and(|e| e.stream == rules_stream) {
+                    to_mark.push(meta.id);
+                    continue;
+                }
+                let keep_for_proposal = event
                     .and_then(|e| match CoreEvent::from_body(&e.body) {
                         Ok(Some(CoreEvent::Attestation(a)))
                             if matches!(

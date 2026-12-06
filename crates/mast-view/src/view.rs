@@ -42,8 +42,22 @@ pub struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    fn me(&self) -> &ClientId {
+    pub(crate) fn me(&self) -> &ClientId {
         &self.roster.me
+    }
+
+    /// Whether an attestation is `person`'s own act, as the engine counts
+    /// one in an `events` source: from a device of theirs, in the `rules` or
+    /// `state` stream.
+    pub fn is_own_act(&self, event: &Decoded, person: &mast_model::PersonId) -> bool {
+        matches!(
+            self.facts.streams.get(&event.stream).map(|s| s.class),
+            Some(StreamClass::Rules | StreamClass::State)
+        ) && self
+            .facts
+            .clients
+            .get(&event.sender)
+            .is_some_and(|c| c.kind == ClientKind::Device && c.person == *person)
     }
 
     /// The event as the local API shows it. `None` for an event in a stream
@@ -813,6 +827,12 @@ impl Reader<'_> {
             } else {
                 None
             };
+            let way_through = match crate::ways::way_of(&r.rule) {
+                Some(way) if retired.is_none() && !waiting => {
+                    Some(self.way_state(&r.rule, way, now.time)?)
+                }
+                _ => None,
+            };
             let sender = sender_by_event.get(&r.event).cloned();
             // Of several events waiting under one rule id, the first is listed.
             if waiting && by_id.contains_key(&r.rule.id) {
@@ -823,6 +843,7 @@ impl Reader<'_> {
                 RuleState {
                     awaiting_acceptance: waiting,
                     accepted: r.accepted,
+                    way_through,
                     in_force,
                     in_force_until,
                     next_start,
@@ -878,6 +899,7 @@ impl Reader<'_> {
                             unreadable: false,
                             awaiting_acceptance: waiting,
                             accepted: None,
+                            way_through: None,
                         },
                     );
                 }
@@ -967,7 +989,7 @@ impl Reader<'_> {
             else {
                 return Ok(None);
             };
-            self.events_value(limit, win_start, win_end)?
+            self.events_value(rule, limit, win_start, win_end)?
         } else {
             // What the engine counts, as `GET /rules/{id}/explain` shows it.
             let Some(explained) = engine
@@ -1043,6 +1065,7 @@ impl Reader<'_> {
     /// What an aggregate over events counts in `[win_start, win_end)`.
     fn events_value(
         &self,
+        rule: &Rule,
         limit: &Aggregate,
         win_start: TimeMs,
         win_end: TimeMs,
@@ -1067,6 +1090,9 @@ impl Reader<'_> {
                         continue;
                     }
                     if !self.facts.clients.contains_key(&event.sender) {
+                        continue;
+                    }
+                    if kind == "core/attestation" && !self.is_own_act(&event, &rule.subject) {
                         continue;
                     }
                     if !matching.is_empty() {

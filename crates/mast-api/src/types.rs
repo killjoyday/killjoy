@@ -888,6 +888,136 @@ pub struct RuleState {
     /// acceptance was received (now, while this device hasn't sent it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted: Option<TimeMs>,
+    /// A block's way through, if its `unless` is one a way through builds,
+    /// and where it stands. Absent for a retired rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way_through: Option<WayState>,
+}
+
+// ---------------------------------------------------------------------------
+// Ways through
+
+/// A way through a block: something the person does that opens it for a
+/// while. It is chosen when the rule is made and is part of the rule's
+/// `unless` (`docs/node.md`, "Ways through"). Each use is a
+/// `core/attestation` the rule counts, so a cap holds on every device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayThrough {
+    pub how: WayHow,
+    /// How long the rule stays open each time.
+    pub opens_minutes: u32,
+    /// The most times it can be used in each day or week. Earned time is
+    /// once a day and has none here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<WayCap>,
+}
+
+/// How a way through is used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WayHow {
+    /// Asking. With no wait it is a pass, and has a cap; with a wait the rule
+    /// opens that long after the relay took the ask.
+    Ask { wait_minutes: u32 },
+    /// Scanning the NFC tag with this id on the device that made the rule.
+    /// Only the Android app reads tags.
+    Tag { id: String },
+    /// Using any of `apps` or `categories` for `minutes` in the rule's day,
+    /// on the device that claims it, earns one opening that day.
+    Earn {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        apps: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        categories: Vec<String>,
+        minutes: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayCap {
+    pub count: u32,
+    pub per: WayPer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WayPer {
+    Day,
+    Week,
+}
+
+/// Where a rule's way through stands. The engine decides whether the rule
+/// opens; these are the numbers behind that, for a person to read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayState {
+    pub way: WayThrough,
+    /// Uses counted against the cap in its current day or week, including
+    /// any this device hasn't sent. Absent with no cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<u32>,
+    /// When a waiting ask opens the rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens_at: Option<TimeMs>,
+    /// Earned time only: seconds of what earns it in the rule's day so far,
+    /// on this device. Absent where the reader isn't a device of the rule's
+    /// subject, such as the web app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earned_seconds: Option<u32>,
+    /// What, if anything, waits on the relay before the rule can open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_relay: Option<RelayWait>,
+}
+
+/// What a way through waits on the relay for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayWait {
+    /// The ask hasn't reached the relay, so its wait hasn't begun.
+    Ask,
+    /// The use, or the receipt that records the rule opening, hasn't reached
+    /// the relay, and the rule opens only once it has.
+    Use,
+}
+
+/// `POST /rules/{id}/way`: what the caller means to do, which must be what
+/// the rule's way through is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UseWay {
+    #[serde(rename = "use")]
+    pub use_: WayUse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WayUse {
+    /// Use a pass: an ask with no wait.
+    Pass,
+    /// Ask, and wait for the rule to open.
+    Ask,
+    /// Claim earned time.
+    Claim,
+}
+
+impl WayUse {
+    /// The use that a way through takes. `None` for a tag, which only the
+    /// Android app can scan.
+    pub fn of(how: &WayHow) -> Option<Self> {
+        match how {
+            WayHow::Ask { wait_minutes: 0 } => Some(Self::Pass),
+            WayHow::Ask { .. } => Some(Self::Ask),
+            WayHow::Earn { .. } => Some(Self::Claim),
+            WayHow::Tag { .. } => None,
+        }
+    }
+}
+
+/// Response to `POST /rules/{id}/way`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayUsed {
+    /// The `core/attestation` that records the use.
+    pub event: EventId,
+    /// The way through after the use.
+    pub way: WayState,
 }
 
 /// Current progress toward a rule's first aggregate condition in its current window.

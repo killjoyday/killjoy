@@ -1565,6 +1565,7 @@ dependencies = [
  "mast-node",
  "mast-platform",
  "mast-store",
+ "mast-view",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

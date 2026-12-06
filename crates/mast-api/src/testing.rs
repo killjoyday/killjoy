@@ -293,6 +293,7 @@ impl FakeBackend {
             unreadable: false,
             awaiting_acceptance: rule.owner != rule.subject,
             accepted: None,
+            way_through: None,
         });
         self.notify(WatchMessage::Rules);
         Ok(RuleAdded {
@@ -389,6 +390,7 @@ impl FakeBackend {
             unreadable: false,
             awaiting_acceptance: false,
             accepted: None,
+            way_through: None,
         };
         state(&mut rule_state);
         let mut inner = self.lock();

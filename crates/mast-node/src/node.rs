@@ -3032,19 +3032,7 @@ impl Node {
     /// `received` time; an allow isn't in force until it has one.
     pub async fn rules(&self) -> Result<Rules> {
         let mut guard = self.state()?;
-        let now = guard.engine_now();
-        let st = &mut *guard;
-        let history = StoreHistory(&st.store);
-        let reader = Reader {
-            history: &history,
-            roster: &st.account.roster,
-            facts: &st.facts,
-            labeler: &st.labeler,
-            zone: &st.zone,
-            name: &st.account.settings.device_name,
-            open: st.open_events(),
-        };
-        Ok(reader.rules(&mut st.engine, &now)?)
+        rules_of(&mut guard)
     }
 
     // ---- writing ----------------------------------------------------------
@@ -3280,7 +3268,15 @@ impl Node {
 
     /// `POST /attestations`: records that something happened on this device,
     /// in the `state` stream.
+    /// The kinds a way through counts are refused: they are recorded only
+    /// by [`Node::use_way`] and [`Node::scan_tag`], which check them.
     pub async fn add_attestation(&self, attestation: Attestation) -> Result<Recorded> {
+        if Attestation::WAYS_THROUGH.contains(&attestation.kind.as_str()) {
+            return Err(NodeError::BadRequest(format!(
+                "a {:?} attestation is the use of a way through: use POST /rules/{{id}}/way",
+                attestation.kind
+            )));
+        }
         let event = {
             let mut st = self.state()?;
             let now = st.now();
@@ -3657,6 +3653,25 @@ fn tamper(detail: String) -> Receipt {
 #[path = "retention.rs"]
 mod retention;
 
+#[path = "ways.rs"]
+mod ways;
+
 #[cfg(test)]
 #[path = "node_tests.rs"]
 mod tests;
+
+/// Every rule with its state, as `GET /rules` lists them.
+pub(crate) fn rules_of(st: &mut State) -> Result<Rules> {
+    let now = st.engine_now();
+    let history = StoreHistory(&st.store);
+    let reader = Reader {
+        history: &history,
+        roster: &st.account.roster,
+        facts: &st.facts,
+        labeler: &st.labeler,
+        zone: &st.zone,
+        name: &st.account.settings.device_name,
+        open: st.open_events(),
+    };
+    Ok(reader.rules(&mut st.engine, &now)?)
+}
