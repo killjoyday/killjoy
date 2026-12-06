@@ -2,6 +2,7 @@
 //! checks, the dashboard's files, and the token and address files.
 
 use std::net::SocketAddr;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -381,6 +382,7 @@ async fn refuses_addresses_other_than_127_0_0_1() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn token_file_is_private_stable_and_replaced_when_exposed() {
     let dir = scratch("token-file");
