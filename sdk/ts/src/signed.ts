@@ -126,6 +126,27 @@ export function canIssue(grant: GrantPayload): boolean {
   return grant.issue && grant.kind === "device";
 }
 
+/**
+ * Whether this is a device grant with every right: both operations on every
+ * stream and every rule capability without a cap. Only such a grant may
+ * carry `issue`, so a grant can never be wider than the grant of the device
+ * that issued it.
+ */
+export function hasEveryRight(grant: GrantPayload): boolean {
+  const all = grant.streams[ALL_STREAMS] ?? [];
+  const rules = grant.rules;
+  return (
+    grant.kind === "device" &&
+    all.includes("append") &&
+    all.includes("read") &&
+    rules !== undefined &&
+    rules.add_allow &&
+    rules.retire &&
+    rules.add_block !== undefined &&
+    rules.add_block.max_retire_ms === null
+  );
+}
+
 interface Common {
   v: number;
   account: string;
@@ -142,10 +163,16 @@ export interface SignedKind<T extends Common, In = T> {
 export const GRANT: SignedKind<GrantPayload, GrantPayloadInput> = {
   context: GRANT_CONTEXT,
   schema: GrantPayload,
-  /** The client id must be derived from `sign_key`, and `enc_key` must be 32 bytes. */
+  /**
+   * The client id must be derived from `sign_key`, `enc_key` must be 32
+   * bytes, and only a device grant with every right may carry `issue`.
+   */
   check(payload) {
     checkClient(parseSignKey(payload.sign_key), payload.client);
     parseEncKey(payload.enc_key);
+    if (payload.issue && !hasEveryRight(payload)) {
+      throw malformed("grant", "only a device grant with every right may have issue");
+    }
     for (const stream of Object.keys(payload.streams)) {
       if (stream !== ALL_STREAMS && !STREAM_ID.test(stream)) {
         throw malformed("grant", `"${stream}" is not a stream id or *`);

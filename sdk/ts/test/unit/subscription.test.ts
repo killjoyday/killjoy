@@ -36,7 +36,12 @@ class FakeSocket implements WebSocketLike {
   }
 
   events(...seqs: number[]): void {
-    this.emit("message", { data: JSON.stringify({ t: "events", events: seqs.map(envelope) }) });
+    this.emit("message", { data: JSON.stringify({ t: "events", events: seqs.map((seq) => envelope(seq)) }) });
+  }
+
+  stamped(...stamps: [seq: number, received: number][]): void {
+    const events = stamps.map(([seq, received]) => envelope(seq, received));
+    this.emit("message", { data: JSON.stringify({ t: "events", events }) });
   }
 
   get after(): number {
@@ -44,7 +49,7 @@ class FakeSocket implements WebSocketLike {
   }
 }
 
-const envelope = (seq: number): Envelope => ({
+const envelope = (seq: number, received = 1): Envelope => ({
   id: "01JEF0000000000000000000" + String(seq).padStart(2, "0"),
   stream: "s_aaaaaaaaaaaaaaaaaaaaaaaaaa",
   sender: "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -52,7 +57,7 @@ const envelope = (seq: number): Envelope => ({
   body: "AAAA",
   sig: "AAAA",
   seq,
-  received: 1,
+  received,
 });
 
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -89,7 +94,7 @@ describe("subscription", () => {
     expect(sockets[0]!.closed).toBe(true);
   });
 
-  test("resumes after the last delivered event and never repeats one", async () => {
+  test("resumes after the last delivered event", async () => {
     const { relay, sockets } = setup();
     const seen: number[] = [];
     const retries: number[] = [];
@@ -101,7 +106,7 @@ describe("subscription", () => {
     });
     sockets[0]!.hello();
     sockets[0]!.events(1, 2);
-    sockets[0]!.events(2, 3);
+    sockets[0]!.events(3);
     // A malformed envelope costs only itself.
     sockets[0]!.emit("message", { data: JSON.stringify({ t: "events", events: [{ nonsense: true }, envelope(4)] }) });
     sockets[0]!.emit("message", { data: "not json" });
@@ -112,9 +117,8 @@ describe("subscription", () => {
     await tick(20);
     expect(sockets).toHaveLength(2);
     expect(sockets[1]!.after).toBe(4);
-    // The relay replays from before; what was delivered is not delivered again.
     sockets[1]!.hello();
-    sockets[1]!.events(3, 4, 5);
+    sockets[1]!.events(5);
     expect(seen).toEqual([1, 2, 3, 4, 5]);
     // A late message from the old socket is ignored.
     sockets[0]!.events(9);
@@ -122,6 +126,64 @@ describe("subscription", () => {
     expect(retries).toHaveLength(1);
     subscription.close();
     expect(await subscription.ended).toBeUndefined();
+  });
+
+  test("refuses a batch whose stamps are implausible, and resumes before it", async () => {
+    const { relay, sockets } = setup();
+    const seen: number[] = [];
+    const errors: string[] = [];
+    const subscription = relay.subscribe(account, {
+      onEvents: (events) => seen.push(...events.map((event) => event.seq!)),
+      onDisconnect: (error) => errors.push(error.message),
+      initialBackoffMs: 1,
+    });
+    const now = Date.now();
+    sockets[0]!.hello();
+    sockets[0]!.stamped([1, now - 1_000], [2, now]);
+    // An event repeated: seq must rise strictly. Nothing of the batch counts.
+    sockets[0]!.stamped([3, now], [2, now]);
+    expect(seen).toEqual([1, 2]);
+    expect(errors[0]).toMatch(/seq 2, not after 3/);
+    while (sockets.length < 2) await tick(2);
+    expect(sockets[1]!.after).toBe(2);
+
+    // `received` falling, even across a reconnect.
+    sockets[1]!.hello();
+    sockets[1]!.stamped([3, now - 1]);
+    expect(errors[1]).toMatch(/stamped earlier/);
+    while (sockets.length < 3) await tick(2);
+
+    // A `received` more than five minutes ahead of this clock.
+    sockets[2]!.hello();
+    sockets[2]!.stamped([3, now + 6 * 60_000]);
+    expect(errors[2]).toMatch(/in the future/);
+    while (sockets.length < 4) await tick(2);
+    sockets[3]!.hello();
+    sockets[3]!.stamped([3, now + 60_000]);
+    expect(seen).toEqual([1, 2, 3]);
+    subscription.close();
+  });
+
+  test("connects again at once when the relay closes with 4008 after a large backlog", async () => {
+    const { relay, sockets } = setup();
+    const seen: number[] = [];
+    const retries: number[] = [];
+    const subscription = relay.subscribe(account, {
+      onEvents: (events) => seen.push(...events.map((event) => event.seq!)),
+      onDisconnect: (_error, retryInMs) => retries.push(retryInMs),
+      initialBackoffMs: 10_000,
+    });
+    sockets[0]!.hello(3);
+    sockets[0]!.events(1, 2);
+    sockets[0]!.emit("close", { code: 4008, reason: "more backlog" });
+    while (sockets.length < 2) await tick(1);
+    expect(sockets[1]!.after).toBe(2);
+    sockets[1]!.hello(3);
+    sockets[1]!.events(3);
+    expect(seen).toEqual([1, 2, 3]);
+    // Not a failure: no backoff, nothing reported.
+    expect(retries).toEqual([]);
+    subscription.close();
   });
 
   test("backs off further each time, up to the limit, and starts over after a good connection", async () => {
@@ -195,5 +257,26 @@ describe("subscription", () => {
     busy.sockets[0]!.emit("error");
     while (busy.sockets.length < 2) await tick(2);
     third.close();
+  });
+});
+
+describe("reads and appends", () => {
+  test("refuse stamps a relay could use to move a delay", async () => {
+    const now = Date.now();
+    const page = (...stamps: [number, number][]) => () =>
+      Response.json({ events: stamps.map(([seq, received]) => envelope(seq, received)), next: 9, more: false });
+    const read = (respond: () => Response, after = 0) => setup(respond).relay.fetchEvents(account, { after });
+
+    expect((await read(page([1, now - 5], [2, now]))).events).toHaveLength(2);
+    await expect(read(page([1, now]), 1)).rejects.toThrowError(/seq 1, not after 1/);
+    await expect(read(page([2, now], [3, now - 1]))).rejects.toThrowError(/stamped earlier/);
+    await expect(read(page([1, now + 6 * 60_000]))).rejects.toThrowError(/in the future/);
+
+    const appended = (received: number) => () =>
+      Response.json({ accepted: [{ id: envelope(1).id, seq: 1, received }], rejected: [] });
+    await setup(appended(now)).relay.appendEvents(account, [envelope(1)]);
+    await expect(setup(appended(now + 6 * 60_000)).relay.appendEvents(account, [envelope(1)])).rejects.toThrowError(
+      /in the future/,
+    );
   });
 });

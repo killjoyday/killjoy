@@ -453,6 +453,28 @@ export function isCoreEventType(type: string): type is CoreEventType {
   return Object.hasOwn(CORE_EVENTS, type);
 }
 
+/** The core types a device publishes through a slot, where a newer event replaces the older one. */
+export const REPLACED_CORE_TYPES: readonly CoreEventType[] = [
+  "core/total",
+  "core/contribution",
+  "core/heartbeat",
+  "core/capabilities",
+  "core/snapshot",
+  "core/directory",
+];
+
+/**
+ * Whether an event of this type may carry a slot. Rules, retirements,
+ * cancellations, mappings, receipts and every other appended core type may
+ * not: if they could, their sender could take one back by sending a second
+ * event in the same slot, which would lift a block with no delay. Types
+ * outside `core/` may use slots freely. A `core/` type this version doesn't
+ * know is treated as appended.
+ */
+export function mayHaveSlot(type: string): boolean {
+  return !type.startsWith("core/") || (REPLACED_CORE_TYPES as readonly string[]).includes(type);
+}
+
 /** The readable content of an event: `{ "type", "time", "data" }`. */
 export const Body = object("Body", {
   /** Namespaced type: `core/…` or `app.<name>/…`. */

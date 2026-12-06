@@ -122,6 +122,56 @@ export interface RelaySubscription {
 /** The relay closes a subscription with this code when the client has no valid grant. */
 export const CLOSE_NO_GRANT = 4003;
 
+/**
+ * The relay closes a subscription with this code after sending a large
+ * backlog. The client connects again right away, after the last `seq` it
+ * received.
+ */
+export const CLOSE_RESUME = 4008;
+
+/** How far ahead of the local clock a relay's `received` may be: the relay's own limit on a request's time. */
+export const MAX_STAMP_AHEAD_MS = 5 * 60_000;
+
+/** The last `seq` and `received` a client has accepted from the relay. */
+export interface Stamps {
+  after: number;
+  /** The newest `received`, or `undefined` before the first event. */
+  newest: number | undefined;
+}
+
+/**
+ * Checks the relay's stamps on events it delivered, oldest first: each has
+ * `seq` and `received`, `seq` rises strictly from `stamps.after`, `received`
+ * never falls, and no `received` is more than five minutes ahead of the
+ * local clock. Returns the stamps after the last event, or throws
+ * `invalid_response`. Without these checks a relay could put a block off by
+ * stamping it far ahead, or let an allow skip a block's delay by stamping it
+ * in the past.
+ */
+export function checkStamps(events: readonly Envelope[], stamps: Stamps, localNow: number): Stamps {
+  let { after, newest } = stamps;
+  for (const event of events) {
+    const { seq, received } = event;
+    if (seq === undefined || received === undefined) {
+      throw new MastError("invalid_response", `event ${event.id} has no seq or received`);
+    }
+    if (seq <= after) throw new MastError("invalid_response", `event ${event.id} has seq ${seq}, not after ${after}`);
+    if (newest !== undefined && received < newest) {
+      throw new MastError("invalid_response", `event ${event.id} (seq ${seq}) is stamped earlier than the event before it`);
+    }
+    checkNotAhead(event.id, received, localNow);
+    after = seq;
+    newest = received;
+  }
+  return { after, newest };
+}
+
+function checkNotAhead(id: string, received: number, localNow: number): void {
+  if (received - localNow > MAX_STAMP_AHEAD_MS) {
+    throw new MastError("invalid_response", `event ${id} is stamped ${Math.round((received - localNow) / 1000)} s in the future`);
+  }
+}
+
 interface SendOptions {
   body?: unknown;
   /** Sign the request. False only for the clock and the pairing mailbox. */
@@ -258,7 +308,12 @@ export class RelayClient {
 
   /** `POST /accounts/{a}/events`: appends up to 256 events. Check `rejected`. */
   async appendEvents(account: string, events: Envelope[]): Promise<AppendResponse> {
-    return this.#send("POST", `/v1/accounts/${account}/events`, AppendResponse, { body: { events } });
+    const response = await this.#send("POST", `/v1/accounts/${account}/events`, AppendResponse, { body: { events } });
+    // A relay that stamps an event ahead could keep it from counting, on the
+    // client that made it too.
+    const now = this.#localNow();
+    for (const { id, received } of response.accepted) checkNotAhead(id, received, now);
+    return response;
   }
 
   /**
@@ -273,7 +328,9 @@ export class RelayClient {
     const query = [`after=${params.after ?? 0}`];
     if (params.limit !== undefined) query.push(`limit=${params.limit}`);
     for (const stream of params.streams ?? []) query.push(`stream=${encodeURIComponent(stream)}`);
-    return this.#send("GET", `/v1/accounts/${account}/events?${query.join("&")}`, EventsPage);
+    const page = await this.#send("GET", `/v1/accounts/${account}/events?${query.join("&")}`, EventsPage);
+    checkStamps(page.events, { after: params.after ?? 0, newest: undefined }, this.#localNow());
+    return page;
   }
 
   /**
@@ -283,6 +340,11 @@ export class RelayClient {
    */
   subscribe(account: string, options: RelaySubscribeOptions): RelaySubscription {
     return new Subscription(this, account, options, this.#webSocket);
+  }
+
+  /** The local clock, which the relay's stamps are checked against. */
+  localNow(): number {
+    return this.#localNow();
   }
 
   /** The `ws:` or `wss:` URL of a signed subscribe request. */
@@ -364,7 +426,7 @@ class Subscription implements RelaySubscription {
   readonly #pingMs: number;
   readonly #initialBackoffMs: number;
   readonly #maxBackoffMs: number;
-  #after: number;
+  #stamps: Stamps;
   #backoffMs: number;
   #socket: WebSocketLike | undefined;
   #timers = new Set<ReturnType<typeof setTimeout>>();
@@ -377,7 +439,7 @@ class Subscription implements RelaySubscription {
     this.#account = account;
     this.#options = options;
     this.#open = open;
-    this.#after = options.after ?? 0;
+    this.#stamps = { after: options.after ?? 0, newest: undefined };
     this.#pingMs = Math.max(options.pingIntervalMs ?? 30_000, 10);
     this.#initialBackoffMs = options.initialBackoffMs ?? 500;
     this.#maxBackoffMs = options.maxBackoffMs ?? 60_000;
@@ -387,7 +449,7 @@ class Subscription implements RelaySubscription {
   }
 
   get after(): number {
-    return this.#after;
+    return this.#stamps.after;
   }
 
   close(): void {
@@ -419,7 +481,7 @@ class Subscription implements RelaySubscription {
   #connect(): void {
     let socket: WebSocketLike;
     try {
-      socket = this.#open(this.#relay.subscribeUrl(this.#account, this.#after));
+      socket = this.#open(this.#relay.subscribeUrl(this.#account, this.#stamps.after));
     } catch (error) {
       this.#dropped(undefined, new MastError("transport", `could not open a WebSocket: ${error}`), false);
       return;
@@ -468,14 +530,21 @@ class Subscription implements RelaySubscription {
         const events: Envelope[] = [];
         for (const raw of message.events) {
           try {
-            const envelope = Envelope.parse(raw);
-            // Resuming must never deliver an event twice or go backwards.
-            if (envelope.seq === undefined || envelope.seq <= this.#after) continue;
-            this.#after = envelope.seq;
-            events.push(envelope);
+            events.push(Envelope.parse(raw));
           } catch {
             // One malformed envelope doesn't cost the rest of the batch.
           }
+        }
+        try {
+          // Resuming must never deliver an event twice or go backwards, and
+          // the relay's clock must be plausible. The stamps carry over
+          // reconnects, so `received` can't fall across them either.
+          this.#stamps = checkStamps(events, this.#stamps, this.#relay.localNow());
+        } catch (error) {
+          // Nothing of a batch that fails is delivered. The connection is
+          // replaced and resumes after the last event that passed.
+          this.#dropped(socket, error as MastError, greeted);
+          return;
         }
         if (events.length > 0) this.#options.onEvents(events);
       }
@@ -487,6 +556,12 @@ class Subscription implements RelaySubscription {
       }
       if (event.code === CLOSE_NO_GRANT) {
         this.#stop(new MastError("revoked", "the relay closed the subscription: this client no longer has a valid grant"));
+        return;
+      }
+      if (event.code === CLOSE_RESUME && socket === this.#socket && !this.#stopped) {
+        // More backlog remains: connect again at once, after the last event.
+        this.#socket = undefined;
+        this.#later(0, () => this.#connect());
         return;
       }
       const detail = event.code === undefined ? "connection failed" : `closed with code ${event.code}`;

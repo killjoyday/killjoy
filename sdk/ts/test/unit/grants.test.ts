@@ -16,9 +16,20 @@ import {
   newEventId,
   newExtStreamId,
   newPersonId,
+  parseSigned,
   sealEvent,
   signPayload,
+  b64,
+  utf8,
+  signedInput,
 } from "../../src/protocol.ts";
+
+/** Signs a payload as it is, without the checks `signPayload` makes, to test what a reader refuses. */
+function signPayloadUnchecked(issuer: Identity, payload: GrantPayloadInput): string {
+  const checked = GRANT.schema.parse(payload);
+  const payloadB64 = b64(utf8(JSON.stringify(checked)));
+  return `${payloadB64}.${issuer.signB64(signedInput(GRANT.context, payloadB64))}`;
+}
 
 class Account {
   readonly id = newAccountId();
@@ -40,6 +51,8 @@ class Account {
       kind,
       person: this.person,
       streams: { "*": ["append", "read"] },
+      // Only a device grant with every right may issue.
+      ...(kind === "device" ? { rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true } } : {}),
       issue: kind === "device",
       issued_at: 0,
       issuer: issuer.client,
@@ -108,10 +121,54 @@ describe("GrantSet", () => {
     expect(account.valid(plain, 30)).toBe(true);
     expect(account.valid(fromPlain, 30)).toBe(false);
 
-    // An app whose grant claims `issue` still may not.
+    // An agent grant that claims `issue` isn't a grant at all.
     const pushy = Identity.generate();
-    account.add(account.root, { ...account.payload(pushy, account.root, "app"), issue: true }, 10);
-    expect(account.valid(account.grant(pushy, "app", 20), 30)).toBe(false);
+    expect(code(() => account.add(account.root, { ...account.payload(pushy, account.root, "agent"), issue: true }, 10))).toBe(
+      "malformed",
+    );
+  });
+
+  it("only a device grant with every right may issue", () => {
+    const account = new Account();
+    const device = Identity.generate();
+    const full = account.payload(device, account.root, "device");
+    const parse = (payload: GrantPayloadInput) => parseSigned(GRANT, signPayloadUnchecked(account.root, payload), account.id);
+    expect(parse(full).payload.issue).toBe(true);
+    // Each of these would let a narrower grant hand out wider ones.
+    const narrower: GrantPayloadInput[] = [
+      { ...full, kind: "agent" },
+      { ...full, streams: { "*": ["append"] } },
+      { ...full, rules: { add_block: { max_retire_ms: 1 }, add_allow: true, retire: true } },
+      { ...full, rules: { add_allow: true, retire: true } },
+      { ...full, rules: undefined },
+    ];
+    for (const payload of narrower) {
+      expect(code(() => parse(payload))).toBe("malformed");
+      // Without `issue` the same grant is fine.
+      expect(parse({ ...payload, issue: false }).payload.issue).toBe(false);
+    }
+  });
+
+  it("only the root may issue for another person", () => {
+    const account = new Account();
+    const device = account.grant(account.root, "device", 1);
+    const partner = newPersonId();
+
+    // A device makes itself a client that claims to be the partner.
+    const forged = Identity.generate();
+    account.add(device, { ...account.payload(forged, device, "device"), person: partner }, 2);
+    expect(account.valid(forged, 2)).toBe(false);
+
+    // The root grant is where people are added to the account.
+    const partnerPhone = Identity.generate();
+    account.add(account.root, { ...account.payload(partnerPhone, account.root, "device"), person: partner }, 3);
+    expect(account.valid(partnerPhone, 3)).toBe(true);
+
+    // The partner's phone issues for the partner, and for nobody else.
+    const partnerApp = Identity.generate();
+    account.add(partnerPhone, { ...account.payload(partnerApp, partnerPhone, "app"), person: partner }, 4);
+    expect(account.valid(partnerApp, 4)).toBe(true);
+    expect(account.valid(account.grant(partnerPhone, "app", 5), 5)).toBe(false);
   });
 
   it("grants expire", () => {
@@ -157,21 +214,40 @@ describe("GrantSet", () => {
     expect(account.valid(same, 100)).toBe(false);
   });
 
-  it("a revocation takes effect by its registration at the latest, and earlier if backdated", () => {
+  it("a revocation takes effect when it is registered", () => {
     const account = new Account();
     const device = account.grant(account.root, "device", 10);
-    // A `revoked_at` in the future can't delay it.
+    // A later `revoked_at` doesn't put it off.
     account.revoke(account.root, device, 1_000, 30);
     expect(account.valid(device, 29)).toBe(true);
     expect(account.valid(device, 30)).toBe(false);
+  });
 
-    const other = account.grant(account.root, "device", 10);
-    const between = account.grant(other, "app", 20);
-    // A backdated `revoked_at` also cuts off grants registered since then.
-    account.revoke(account.root, other, 15, 30);
-    expect(account.valid(other, 15)).toBe(false);
-    expect(account.valid(other, 14)).toBe(true);
-    expect(account.valid(between, 100)).toBe(false);
+  it("a backdated revocation does not reach into the past", () => {
+    const account = new Account();
+    const device = account.grant(account.root, "device", 10);
+    const between = account.grant(device, "app", 20);
+    // `revoked_at` before the app was admitted decides nothing: what the
+    // device did while it was valid stands.
+    account.revoke(account.root, device, 15, 30);
+    expect(account.valid(device, 15)).toBe(true);
+    expect(account.valid(device, 29)).toBe(true);
+    expect(account.valid(device, 30)).toBe(false);
+    expect(account.valid(between, 100)).toBe(true);
+  });
+
+  it("only a root may revoke or re-grant a root", () => {
+    const account = new Account();
+    const device = account.grant(account.root, "device", 1);
+    // A device that may issue can't revoke the root.
+    account.revoke(device, account.root, 2, 2);
+    expect(account.valid(account.root, 3)).toBe(true);
+    // Nor can it replace the root's grant with a narrower one.
+    account.add(device, { ...account.payload(account.root, device, "device"), rules: undefined, issue: false }, 4);
+    expect(account.set.grantAt(account.root.client, 5)?.issue).toBe(true);
+    // The root can still revoke the device.
+    account.revoke(account.root, device, 6, 6);
+    expect(account.valid(device, 6)).toBe(false);
   });
 
   it("revocations from clients that may not issue are ignored", () => {

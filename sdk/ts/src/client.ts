@@ -18,6 +18,7 @@ import {
   Rule,
   type RuleInput,
   isCoreEventType,
+  mayHaveSlot,
   validateRule,
 } from "./model.ts";
 import { PAIRING_TTL_MS, PairingSecret } from "./pairing.ts";
@@ -764,6 +765,10 @@ export class MastClient {
       const reason = error instanceof MastError && error.code === "malformed" ? "malformed" : "decrypt";
       return skip(reason, message(error));
     }
+    if (envelope.slot !== undefined && !mayHaveSlot(body.type)) {
+      // Whoever sent it could delete it again by reusing the slot.
+      return skip("malformed", `a ${body.type} event may not carry a slot`);
+    }
     let data = body.data;
     if (isCoreEventType(body.type)) {
       try {
@@ -968,6 +973,9 @@ export class MastClient {
     const kind = this.#classOf(joined, stream).class;
     if (!grantAllows(joined.grant, stream, "append")) {
       throw new NotAllowedError(`append on ${kind} stream ${stream}`, this.#has(joined));
+    }
+    if (options.slot !== undefined && !mayHaveSlot(type)) {
+      throw new MastError("invalid_argument", `a ${type} event may not carry a slot: devices would refuse it`);
     }
     const verified = joined.streams.get(stream)?.verified;
     if (!verified || verified.size === 0) {
