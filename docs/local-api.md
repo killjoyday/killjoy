@@ -268,7 +268,7 @@ Any stored events, decoded.
 
 ### `POST /events`
 
-Add an event to this client's `ext` stream. Body `{ "type", "time"?, "data" }`; `time` defaults to now. The type must be `app.<name>/<event>`, where both parts are lowercase letters, digits, `-`, `_` or `.`, or `core/proposal` with data that parses as a `mast_model::Proposal` naming a rule to add, one to retire, or both (a rule to add must be valid). Any other `core/` type is `bad_request`. Response `{ "event": "01J…" }`.
+Add an event to this client's `ext` stream. Body `{ "type", "time"?, "data" }`; `time` defaults to now. The type must be `app.<name>/<event>`, where both parts are lowercase letters, digits, `-`, `_` or `.`, or `core/proposal` with data that parses as a `mast_model::Proposal` naming a rule to add, one to retire, a mapping, or any of these (a rule to add must be valid, and a mapping's member must be an app, domain, service or section with non-empty names). Any other `core/` type is `bad_request`. Response `{ "event": "01J…" }`.
 
 ### `GET /watch?type`
 
@@ -422,11 +422,11 @@ Record that something happened on this device, such as a scanned tag. The body i
 
 ## Proposals
 
-Apps and agents file `core/proposal` events in their `ext` stream to suggest adding a rule, retiring one, or both. A person reviews and answers them on a device; answers are recorded as `core/attestation` events in `state` (`kind: "proposal_accepted"` or `"proposal_declined"`, `subject: "<proposal event id>"`) so all devices share the same inbox state.
+Apps and agents file `core/proposal` events in their `ext` stream to suggest adding a rule, retiring one, changing a category or service (a mapping), or any of these. A person reviews and answers them on a device; answers are recorded as `core/attestation` events in `state` (`kind: "proposal_accepted"` or `"proposal_declined"`, `subject: "<proposal event id>"`) so all devices share the same inbox state.
 
 ### `GET /proposals`
 
-Open `core/proposal` events that have not yet been accepted or declined by a device, oldest first. The `mast_model::Proposal` fields (`add`, `retire`, `reason`) are flattened onto each item:
+Open `core/proposal` events that have not yet been accepted or declined by a device, oldest first. The `mast_model::Proposal` fields (`add`, `retire`, `mapping`, `reason`) are flattened onto each item:
 
 ```jsonc
 { "proposals": [ {
@@ -438,20 +438,29 @@ Open `core/proposal` events that have not yet been accepted or declined by a dev
   "received": ms,                         // absent while unsent
   "add": { … },                           // optional Rule to add
   "retire": "r_…",                        // optional RuleId to retire
+  "mapping": { "op": "add", "member": { "domain": "nebula.tv" }, "label": { "category": "video" } },  // optional
+  "mapping_effect": {                     // present when mapping is
+    "service": "…", "category": "video",  // the member's labels as people see them now (apps and domains only)
+    "brings_under": [ { "id": "r_…", "name": "Video budget", "delay_ms": 86400000 } ],
+    "takes_out_of": []
+  },
   "reason": "…"                           // optional explanation (absent when empty)
 } ] }
 ```
 
+`mapping_effect` says what the mapping would do if a device accepted it now: the blocks that would start to cover the member (`brings_under`, at once on acceptance) and those that would stop (`takes_out_of`, each after its own retirement delay, which `delay_ms` gives). Blocks that are retired, awaiting someone's acceptance, need an approver or can't be retired don't appear under `takes_out_of`. It is worked out as `docs/node.md`, "Proposed mappings", describes.
+
 ### `POST /proposals/{event}/accept`
 
-Accept an open proposal. Takes no body. Performs the proposed `add` (with this device's rights and person as owner/subject) and/or `retire` (with the rule's normal retirement delay and approval terms), and records a `proposal_accepted` attestation in `state`. Response:
+Accept an open proposal. Takes no body. Performs the proposed `add` (with this device's rights and person as owner/subject), `retire` (with the rule's normal retirement delay and approval terms) and `mapping` (as this device's own `core/mapping`, which counts against every block on the normal terms), and records a `proposal_accepted` attestation in `state`. Response:
 
 ```jsonc
 {
   "proposal": "01J…",
   "event": "01J…",                        // core/attestation recording acceptance
   "added": { "rule": { … }, "event": "01J…" },          // present when proposal.add was set
-  "retired": { "event": "01J…", "at": ms, "needs_approval": false }  // present when proposal.retire was set
+  "retired": { "event": "01J…", "at": ms, "needs_approval": false },  // present when proposal.retire was set
+  "mapped": { "event": "01J…" }                         // present when proposal.mapping was set
 }
 ```
 
@@ -582,7 +591,7 @@ Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago)
 | `add_event(type, time?, data)` | `POST /events`, refusing anything but `app.*` types |
 | `list_rules()` | `GET /rules` |
 | `add_block(rule)` | `POST /rules`, refusing anything but a block within the limits below |
-| `propose(add?, retire?, reason)` | `POST /events` with a `core/proposal`; `add` is filled in like `POST /rules` (new id, this device's person) |
+| `propose(add?, retire?, mapping?, reason)` | `POST /events` with a `core/proposal`; `add` is filled in like `POST /rules` (new id, this device's person); `mapping` is a `core/mapping` body, checked before it is filed |
 
 Run from a device's own account the MCP server has the device's full rights, so the server itself enforces the agent limits in the spec:
 

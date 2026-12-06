@@ -247,6 +247,16 @@ export class AccountApi extends Api {
     }
   };
 
+  /** Asks the person, on a device, to put something under a label or take it out. */
+  proposeMapping = async (mapping: Mapping, reason?: string): Promise<Recorded> => {
+    try {
+      const published = await this.session.client.propose({ mapping, ...(reason ? { reason } : {}) });
+      return { event: published.id };
+    } catch (error) {
+      throw refused(error);
+    }
+  };
+
   /** Takes in an event this browser just sent, so screens show it at once. */
   #written(published: Published, type: string, data: unknown, time: TimeMs): void {
     const access = this.session.access();

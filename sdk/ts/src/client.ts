@@ -303,6 +303,8 @@ export interface ProposalInput {
   add?: NewRule;
   /** The id of a rule the person could retire. */
   retire?: string;
+  /** Something the person could put under a category or service, or take out of one. */
+  mapping?: Mapping;
   /** Why, in words the person will read when deciding. */
   reason?: string;
 }
@@ -1150,20 +1152,25 @@ export class MastClient {
   }
 
   /**
-   * Files a `core/proposal`: a rule the person could add, or one they could
-   * retire, with a reason. It changes nothing by itself. A device shows it to
-   * the person, and if they confirm, the device makes the change with its own
-   * authority. This is how a client asks for anything its grant doesn't allow.
+   * Files a `core/proposal`: a rule the person could add, one they could
+   * retire, or something they could put under a category or service or take
+   * out of one, with a reason. It changes nothing by itself. A device shows
+   * it to the person, and if they confirm, the device makes the change with
+   * its own authority: an accepted mapping is the device's own, and counts
+   * against every block from then on. This is how a client asks for anything
+   * its grant doesn't allow.
    */
   async propose(proposal: ProposalInput, options: PublishOptions = {}): Promise<Published> {
-    if (proposal.add === undefined && proposal.retire === undefined) {
-      throw new MastError("invalid_argument", "a proposal needs a rule to add or the id of one to retire");
+    if (proposal.add === undefined && proposal.retire === undefined && proposal.mapping === undefined) {
+      throw new MastError("invalid_argument", "a proposal needs a rule to add, the id of one to retire, or a mapping");
     }
+    const mapping = proposal.mapping === undefined ? undefined : parseMapping(proposal.mapping);
     const joined = await this.#fresh();
     const data = Proposal.parse(
       {
         ...(proposal.add === undefined ? {} : { add: this.#rule(joined, proposal.add) }),
         ...(proposal.retire === undefined ? {} : { retire: proposal.retire }),
+        ...(mapping === undefined ? {} : { mapping }),
         ...(proposal.reason === undefined ? {} : { reason: proposal.reason }),
       },
       "proposal",
@@ -1253,16 +1260,12 @@ export class MastClient {
    * Devices show an addition from a client that may add blocks, and a
    * removal from one that may add allows, as for rules: taking something out
    * of a category loosens every block on it. Anything less is refused here.
-   * A capped client's addition is shown, but rules count it only within the
-   * cap.
+   * A capped client's addition is shown, and rules count it only against
+   * blocks within the cap (blocks it could have added itself). To ask for
+   * more, `propose({ mapping })`.
    */
   async changeMapping(mapping: Mapping, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<Published> {
-    let parsed: Mapping;
-    try {
-      parsed = Mapping.parse(mapping, "mapping");
-    } catch (error) {
-      throw new MastError("invalid_argument", `invalid mapping: ${message(error)}`, { cause: error });
-    }
+    const parsed = parseMapping(mapping);
     const joined = await this.#fresh();
     const has = this.#has(joined);
     const rules = joined.grant.rules;
@@ -1284,6 +1287,30 @@ export class MastClient {
     if (!grantAllows(joined.grant, stream, "append")) throw new NotAllowedError(`append on rules stream ${stream}`, has);
     return stream;
   }
+}
+
+/**
+ * A mapping as devices take it: its member is an app, a domain, a service or
+ * a section of one, and no name is empty. Anything else names nothing.
+ */
+function parseMapping(mapping: Mapping): Mapping {
+  let parsed: Mapping;
+  try {
+    parsed = Mapping.parse(mapping, "mapping");
+  } catch (error) {
+    throw new MastError("invalid_argument", `invalid mapping: ${message(error)}`, { cause: error });
+  }
+  const m = parsed.member;
+  const names =
+    "app" in m ? [m.app] : "domain" in m ? [m.domain] : "service" in m ? [m.service] : "section" in m ? [m.section.service, m.section.section] : null;
+  if (names === null) {
+    throw new MastError("invalid_argument", "invalid mapping: the member must be an app, a domain, a service or a section");
+  }
+  const label = "category" in parsed.label ? parsed.label.category : parsed.label.service;
+  if ([...names, label].some((n) => n.trim() === "")) {
+    throw new MastError("invalid_argument", "invalid mapping: a name is empty");
+  }
+  return parsed;
 }
 
 function message(error: unknown): string {

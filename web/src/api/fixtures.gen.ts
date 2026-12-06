@@ -1880,6 +1880,39 @@ export const proposals: T.Proposals = {
       "sender_kind": "agent",
       "sender_name": "Claude (coach)",
       "time": 1796482000000
+    },
+    {
+      "event": "000000000000000001000001Y7",
+      "mapping": {
+        "label": {
+          "category": "video"
+        },
+        "member": {
+          "domain": "nebula.tv"
+        },
+        "op": "add"
+      },
+      "mapping_effect": {
+        "brings_under": [
+          {
+            "delay_ms": 86400000,
+            "id": "r_videobudgetaaaaaaaaaaaaaaa",
+            "name": "Video budget"
+          },
+          {
+            "delay_ms": 0,
+            "id": "r_focusnowaaaaaaaaaaaaaaaaaa",
+            "name": "Focus session"
+          }
+        ],
+        "takes_out_of": []
+      },
+      "reason": "nebula.tv is a video site you started watching this week.",
+      "received": 1796492801000,
+      "sender": "c_agentaaaaaaaaaaaaaaaaaaaaa",
+      "sender_kind": "agent",
+      "sender_name": "Claude (coach)",
+      "time": 1796492800000
     }
   ]
 };
@@ -2092,6 +2125,9 @@ export const proposalAccepted: T.ProposalAccepted = {
     }
   },
   "event": "01JDEMAAAAAAAAAAAAAAAAAAAJ",
+  "mapped": {
+    "event": "01JDEMAAAAAAAAAAAAAAAAAAAK"
+  },
   "proposal": "01JDEMAAAAAAAAAAAAAAAAAAAI",
   "retired": {
     "at": 1796586400000,

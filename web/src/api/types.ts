@@ -537,7 +537,29 @@ export interface ProposalItem {
   received?: TimeMs;
   add?: Rule;
   retire?: RuleId;
+  /** Something to put under a category or service, or take out of one. */
+  mapping?: Mapping;
   reason?: string;
+  /** For a proposal with a `mapping`: what it would do, worked out by the device. */
+  mapping_effect?: MappingEffect;
+}
+
+/** What a proposed mapping would do if a device accepted it now. */
+export interface MappingEffect {
+  /** The member's service as people see it now (apps and domains only). */
+  service?: string;
+  /** The member's category as people see it now (apps and domains only). */
+  category?: string;
+  /** Blocks it would bring the member under, from acceptance. */
+  brings_under: NamedRule[];
+  /** Blocks it would take the member out of, each after its own delay. */
+  takes_out_of: NamedRule[];
+}
+
+export interface NamedRule {
+  id: RuleId;
+  name: string;
+  delay_ms: number;
 }
 
 export interface Proposals {
@@ -549,6 +571,7 @@ export interface ProposalAccepted {
   event: EventId;
   added?: RuleAdded;
   retired?: RetireStarted;
+  mapped?: Recorded;
 }
 
 export interface DeclineProposal {

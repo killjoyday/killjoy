@@ -416,7 +416,8 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
                 "proposal": "01JDEMAAAAAAAAAAAAAAAAAAAI",
                 "event": "01JDEMAAAAAAAAAAAAAAAAAAAJ",
                 "added": { "rule": everything_rule(), "event": "01JDEMAAAAAAAAAAAAAAAAAAAG" },
-                "retired": { "event": "01JDEMAAAAAAAAAAAAAAAAAAAH", "at": NOW.0 + 86_400_000, "needs_approval": false }
+                "retired": { "event": "01JDEMAAAAAAAAAAAAAAAAAAAH", "at": NOW.0 + 86_400_000, "needs_approval": false },
+                "mapped": { "event": "01JDEMAAAAAAAAAAAAAAAAAAAK" }
             })),
         ),
         (

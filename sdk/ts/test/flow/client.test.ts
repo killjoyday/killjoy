@@ -281,6 +281,14 @@ describe("writing", () => {
     await agent.propose({ retire, reason: "It never triggers." });
     expect((await device.events()).filter((event) => event.body.type === "core/proposal")).toHaveLength(2);
     expect((await failure(agent.propose({ reason: "nothing" }))).code).toBe("invalid_argument");
+    // A mapping can be proposed too, and must name something a mapping can.
+    const game = { op: "add" as const, member: { app: "org.example.game" }, label: { category: "games" } };
+    const mapped = await agent.propose({ mapping: game, reason: "This new app is a game." });
+    const filed = (await collect(agent.events({ streams: ["own"], types: ["core/proposal"] }))).find((e) => e.id === mapped.id);
+    expect(filed?.data).toEqual({ mapping: game, reason: "This new app is a game." });
+    const nothing = { op: "add" as const, member: { category: "video" }, label: { category: "games" } };
+    expect((await failure(agent.propose({ mapping: nothing }))).code).toBe("invalid_argument");
+    expect((await failure(agent.propose({ mapping: { ...game, label: { category: " " } } }))).code).toBe("invalid_argument");
     // A proposal is checked like the rule it would become.
     expect((await failure(agent.propose({ add: { kind: "block", target: { any: [] } } }))).code).toBe("invalid_argument");
   });

@@ -8,4 +8,6 @@ pub enum ModelError {
     Malformed { what: &'static str, detail: String },
     #[error("invalid rule: {0}")]
     InvalidRule(String),
+    #[error("invalid mapping: {0}")]
+    InvalidMapping(String),
 }

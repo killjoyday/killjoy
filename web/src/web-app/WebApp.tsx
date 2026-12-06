@@ -198,7 +198,13 @@ function RightsList({ r, names }: { r: Rights; names: Record<string, string> }) 
   } else not.push('add blocks');
   (r.addAllow ? may : not).push('add allows');
   (r.retire ? may : not).push('start retiring a rule, which still waits out the rule’s own delay');
-  (r.mapAdd ? may : not).push('add apps and sites to categories');
+  if (r.mapAdd) {
+    may.push(
+      r.addBlock?.maxRetireMs == null
+        ? 'add apps and sites to categories'
+        : `add apps and sites to categories, which counts only for blocks that can be retired within ${durationWords(r.addBlock.maxRetireMs)}`,
+    );
+  } else not.push('add apps and sites to categories');
   (r.mapRemove ? may : not).push('take apps and sites out of categories');
   if (!r.appendRules && (r.addBlock || r.addAllow || r.retire)) not.push('send rule changes at all: its grant has no access to the rules stream');
   if (r.propose) may.push('ask a device for anything else, which the person then accepts or declines there');

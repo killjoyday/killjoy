@@ -274,12 +274,12 @@ test('proposals inbox shows count, accepts a retirement with timing, and decline
   await open(page, 'today');
   const nav = page.getByRole('navigation', { name: 'Screens' });
   const navLink = nav.getByRole('link', { name: /^Proposals/ });
-  // Two proposals and one rule waiting for this person to accept it.
-  await expect(navLink).toContainText('3');
+  // Three proposals and one rule waiting for this person to accept it.
+  await expect(navLink).toContainText('4');
   await navLink.click();
 
   await expect(page.getByRole('heading', { name: 'Proposals', level: 1 })).toBeVisible();
-  const retireRow = page.locator('.proposal', { hasText: 'Video budget' });
+  const retireRow = page.locator('.proposal', { hasText: 'You have stayed under the video budget' });
   await expect(retireRow).toContainText('Claude (coach)');
   await expect(retireRow).toContainText('You have stayed under the video budget for a week.');
 
@@ -291,7 +291,7 @@ test('proposals inbox shows count, accepts a retirement with timing, and decline
   await expect(acceptDialog).toBeHidden();
   await expect(page.getByRole('status')).toContainText('Retirement started for Video budget');
   await expect(page.getByRole('status')).toContainText('in 24 hours');
-  await expect(navLink).toContainText('2');
+  await expect(navLink).toContainText('3');
 
   // Decline the add-allow proposal with a reason.
   const addRow = page.locator('.proposal', { hasText: 'Weekend morning reading' });
@@ -302,6 +302,20 @@ test('proposals inbox shows count, accepts a retirement with timing, and decline
   await declineDialog.getByRole('button', { name: 'Decline proposal' }).click();
   await expect(declineDialog).toBeHidden();
   await expect(page.getByRole('status')).toContainText('Keep weekends quiet too');
+  await expect(navLink).toContainText('2');
+
+  // Accept the proposal to put a site under a category: it says which blocks
+  // the site would come under first.
+  const mapRow = page.locator('.proposal', { hasText: 'nebula.tv' });
+  await expect(mapRow).toContainText('Add to a category');
+  await expect(mapRow).toContainText('Put nebula.tv under Video.');
+  await expect(mapRow).toContainText(/It would come under “Video budget”, “Focus session”.* as soon as you accept\./);
+  await mapRow.getByRole('button', { name: 'Accept…' }).click();
+  const mapDialog = page.getByRole('dialog');
+  await expect(mapDialog).toContainText('Put nebula.tv under Video.');
+  await mapDialog.getByRole('button', { name: 'Accept proposal' }).click();
+  await expect(mapDialog).toBeHidden();
+  await expect(page.getByRole('status')).toContainText('Put nebula.tv under Video. Blocks that now cover it apply at once.');
   await expect(page.getByRole('heading', { name: 'No open proposals' })).toBeVisible();
   await expect(navLink).toContainText('1');
 });

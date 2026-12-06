@@ -198,8 +198,12 @@ test('every screen agrees with the device', async () => {
   await expect(catNav.locator('ul.label-sub a', { hasText: 'Messaging' })).toBeVisible();
   await catNav.getByRole('link', { name: /^Social/ }).click();
   await expect(page.locator('.members').getByText('YouTube Shorts', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Remove YouTube Shorts from Social' })).toBeDisabled();
   await expect(page.getByRole('note')).toContainText('right to add allows');
+  // Without the right, removing becomes a request to a device.
+  await page.getByRole('button', { name: 'Remove YouTube Shorts from Social' }).click();
+  await expect(page.getByRole('dialog')).toContainText('right to add allows');
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Ask a device' })).toBeVisible();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   await page.getByRole('radio', { name: 'Section' }).check();
   await page.getByRole('combobox', { name: 'Service', exact: true }).selectOption('instagram');
   await page.getByRole('combobox', { name: 'Section', exact: true }).selectOption('reels');

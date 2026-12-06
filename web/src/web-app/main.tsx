@@ -45,6 +45,7 @@ Session.open().then(
     const api = new AccountApi(s);
     proposals.rule = (rule) => api.proposeRule(rule);
     proposals.retire = (id) => api.proposeRetire(id);
+    proposals.mapping = (mapping) => api.proposeMapping(mapping);
     useBackend(api, following(s));
     // The screens start once the account's events are in.
     phase.subscribe((p) => {

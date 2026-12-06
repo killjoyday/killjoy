@@ -45,7 +45,7 @@ What the browser may write is decided by its grant, which the SDK checks before 
 | Start or cancel a retirement | `rules.retire` | Rules |
 | Add to a category or service | `rules.add_block` (a capped client's addition is shown, and counts only for rules within its cap) | Categories |
 | Take something out of one | `rules.add_allow` (taking out can loosen any block on the category) | Categories |
-| Ask for any of these | a stream of its own (every app has one) | Builder and templates ("Ask a device to add it"), Rules ("Ask a device") |
+| Ask for any of these | a stream of its own (every app has one) | Builder and templates ("Ask a device to add it"), Rules ("Ask a device"), Categories ("Ask a device") |
 | Accept or decline a proposal | a device: only a device's answer counts | Proposals lists them, read-only |
 | Accept a rule someone else made about the person | a device of that person: only a device's acceptance counts | Proposals lists it under "Rules waiting for you" and says to accept it on a device |
 | Admit or remove devices, apps or agents | a device: only a device grant may issue grants, and the browser's is an app's | Devices lists every client with what it may do, without the controls |
@@ -54,7 +54,7 @@ Each screen shows the limit before the person tries. The builder disables "Revie
 
 **A retirement started in the browser still waits out the rule's own delay.** The browser files a `core/retire`, and every device counts the delay from when the relay received it, as for a retirement from a device. The end-to-end test checks this against a real device. The browser can't cancel a retirement it lacks the right to start.
 
-A proposal can add a rule or retire one. It can't carry a category change, because the protocol's proposal has no mapping. Categories are changed on a device, or by a browser with a grant that allows it.
+A proposal can add a rule, retire one or change a category. Where the browser's grant doesn't allow a category change (taking something out needs `add_allow`), Categories offers "Ask a device" instead. The Proposals screen says in words what a proposed mapping would do: what the thing counts as now, and which blocks it would come under at once or leave after their delays. A browser whose `add_block` is capped may add to a category, and Categories says that such an addition counts only for blocks that can be retired within the cap.
 
 ### Live
 

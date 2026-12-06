@@ -3,7 +3,7 @@ import { ApiError } from '../api/client';
 import type { ProposalItem, RuleState } from '../api/types';
 import { acceptText, awaitsMe, personName, retireConsequence, retireText, ruleName, ruleParagraph, ruleSentence } from '../lib/describe';
 import { clock, date, relative } from '../lib/format';
-import { describeAcceptedProposal, proposalKindLabel } from '../lib/proposals';
+import { describeAcceptedProposal, mappingEffectLines, mappingSentence, proposalKindLabel } from '../lib/proposals';
 import { href } from '../lib/route';
 import {
   api,
@@ -199,8 +199,8 @@ export function Proposals() {
         <Empty title="No open proposals">
           <p>
             {webApp.value
-              ? 'When an app or agent suggests adding a rule or removing an existing one, it appears here, and you confirm or decline it on a device.'
-              : 'When an app or agent suggests adding a rule or removing an existing one, it appears here for you to confirm or decline.'}
+              ? 'When an app or agent suggests adding a rule, removing one, or putting something in a category, it appears here, and you confirm or decline it on a device.'
+              : 'When an app or agent suggests adding a rule, removing one, or putting something in a category, it appears here for you to confirm or decline.'}
           </p>
         </Empty>
       ) : (
@@ -254,6 +254,16 @@ export function Proposals() {
               : `Starts retiring ${ruleName(accepting.retire, c)} on its normal retirement terms.`}
           </p>
         )}
+        {accepting?.mapping && (
+          <>
+            <p>{mappingSentence(accepting.mapping, c)} This changes it for everyone on the account, as a change you made here.</p>
+            {mappingEffectLines(accepting.mapping, accepting.mapping_effect, c).map((line, i) => (
+              <p key={i} class="muted small">
+                {line}
+              </p>
+            ))}
+          </>
+        )}
       </Confirm>
 
       <Confirm
@@ -287,7 +297,7 @@ export function Proposals() {
         onClose={() => setDeclining(null)}
       >
         <p>
-          No rule changes will be made. Your decision is recorded so this proposal leaves the inbox on all your devices.
+          No rule or category changes will be made. Your decision is recorded so this proposal leaves the inbox on all your devices.
         </p>
         <Field label="Reason (optional)" help="Recorded with the decline so the sender can see why.">
           <input
@@ -368,6 +378,17 @@ function ProposalRow({
             ) : (
               <p class="muted small">Rule {item.retire}</p>
             )}
+          </div>
+        )}
+
+        {item.mapping && (
+          <div class="proposal-change">
+            <p>{mappingSentence(item.mapping, c)}</p>
+            {mappingEffectLines(item.mapping, item.mapping_effect, c).map((line, i) => (
+              <p key={i} class="muted small">
+                {line}
+              </p>
+            ))}
           </div>
         )}
       </div>

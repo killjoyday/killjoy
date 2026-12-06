@@ -1046,6 +1046,22 @@ impl Node {
                         .iter()
                         .any(|r| &r.rule == rule)
                 },
+                |rule, matcher, domain| {
+                    let labels = st.labeler.own(None, Some(domain));
+                    let act = mast_engine::Activity {
+                        domain: Some(domain.to_owned()),
+                        service: labels.service,
+                        category: labels.category,
+                        ..mast_engine::Activity::default()
+                    };
+                    st.engine.lock_out_lets_through(
+                        &facts,
+                        &now,
+                        rule,
+                        std::slice::from_ref(matcher),
+                        &act,
+                    )
+                },
                 |rule| {
                     let mut out = Vec::new();
                     for rs in &all_rules {
@@ -3151,6 +3167,7 @@ impl Node {
 
     /// `POST /mappings`: adds or removes a member under a category or service.
     pub async fn change_mapping(&self, mapping: Mapping) -> Result<Recorded> {
+        mapping.validate()?;
         let event = {
             let mut st = self.state()?;
             let now = st.now();
@@ -3201,14 +3218,18 @@ impl Node {
     pub async fn proposals(&self) -> Result<Proposals> {
         let st = self.state()?;
         let history = StoreHistory(&st.store);
-        Ok(st.reader(&history).proposals(st.now())?)
+        Ok(st
+            .reader(&history)
+            .proposals(&st.engine, &st.engine_now())?)
     }
 
-    /// `POST /proposals/{event}/accept`: performs the proposed rule add and/or
-    /// retirement with this device's own rights and normal timing, and records
-    /// a `proposal_accepted` attestation in the `state` stream.
+    /// `POST /proposals/{event}/accept`: performs the proposed rule add,
+    /// retirement and mapping with this device's own rights and normal
+    /// timing, and records a `proposal_accepted` attestation in the `state`
+    /// stream. The mapping is this device's own `core/mapping`, so it counts
+    /// from when the relay receives it, as one made here would.
     pub async fn accept_proposal(&self, event_id: EventId) -> Result<ProposalAccepted> {
-        let (rule_to_add, rule_to_retire) = {
+        let (rule_to_add, rule_to_retire, mapping) = {
             let st = self.state()?;
             let proposal = load_open_proposal(&st, &event_id)?;
             let now = st.engine_now();
@@ -3258,7 +3279,10 @@ impl Node {
                     )));
                 }
             }
-            (rule_to_add, proposal.retire)
+            if let Some(mapping) = &proposal.mapping {
+                mapping.validate()?;
+            }
+            (rule_to_add, proposal.retire, proposal.mapping)
         };
 
         let added = match rule_to_add {
@@ -3267,6 +3291,10 @@ impl Node {
         };
         let retired = match rule_to_retire {
             Some(rule_id) => Some(self.retire_rule(rule_id).await?),
+            None => None,
+        };
+        let mapped = match mapping {
+            Some(mapping) => Some(self.change_mapping(mapping).await?),
             None => None,
         };
         let att_event = {
@@ -3278,6 +3306,9 @@ impl Node {
             }
             if let Some(r) = &retired {
                 parts.push(format!("retire {}", r.event));
+            }
+            if let Some(m) = &mapped {
+                parts.push(format!("mapping {}", m.event));
             }
             st.record_core(
                 To::State,
@@ -3297,6 +3328,7 @@ impl Node {
             event: att_event.id,
             added,
             retired,
+            mapped,
         })
     }
 
@@ -3502,11 +3534,7 @@ fn load_open_proposal(st: &State, event_id: &EventId) -> Result<mast_model::Prop
         )));
     }
     match CoreEvent::from_body(&event.body)? {
-        Some(CoreEvent::Proposal(proposal))
-            if proposal.add.is_some() || proposal.retire.is_some() =>
-        {
-            Ok(proposal)
-        }
+        Some(CoreEvent::Proposal(proposal)) if !proposal.is_empty() => Ok(proposal),
         _ => Err(NodeError::NotFound(format!("no proposal {event_id}"))),
     }
 }

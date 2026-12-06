@@ -157,6 +157,13 @@ pub(crate) fn plan(
     out
 }
 
+/// Which way [`standing`] reads a list of matchers a block lets through.
+#[derive(Clone, Copy)]
+enum Through<'r> {
+    Except(&'r RuleId),
+    LockOut(&'r RuleId),
+}
+
 /// Builds the list of restrictions in force for [`mast_platform::Enforcer::hold`],
 /// one entry per block, before blocks are merged, using the first action the
 /// platform supports.
@@ -176,6 +183,7 @@ pub(crate) fn standing(
     supported: &BTreeSet<String>,
     domains_of_label: impl Fn(&Matcher) -> Vec<String>,
     restricts_domain: impl Fn(&RuleId, &str) -> bool,
+    lock_out_lets_through: impl Fn(&RuleId, &Matcher, &str) -> bool,
     winning_allow_matchers: impl Fn(&RuleId) -> Vec<Matcher>,
 ) -> Vec<Standing> {
     let restricting: BTreeSet<&RuleId> = front
@@ -183,20 +191,29 @@ pub(crate) fn standing(
         .unwrap_or_default();
     let mut out = Vec::new();
 
-    let expand_allow = |matchers: &[Matcher], filter_rule: Option<&RuleId>| -> Vec<Matcher> {
+    // What a block lets through, as domains: its exceptions and winning
+    // allows (`Through::Except`, kept only where the engine says the block
+    // doesn't restrict them), or the `allow` of its `lock_out` action
+    // (`Through::LockOut`, whose labels the engine reads as the block's
+    // exceptions, so a mapping adding to them waits like an allow).
+    let expand_allow = |matchers: &[Matcher], through: Through<'_>| -> Vec<Matcher> {
+        let lets_through = |matcher: &Matcher, domain: &str| match through {
+            Through::Except(rule) => !restricts_domain(rule, domain),
+            // The rule's own words.
+            Through::LockOut(_) if matches!(matcher, Matcher::Domain(_)) => true,
+            Through::LockOut(rule) => lock_out_lets_through(rule, matcher, domain),
+        };
         let mut expanded = Vec::new();
         for matcher in matchers {
             match matcher {
                 Matcher::Domain(domain) => {
-                    if filter_rule.is_none_or(|rule| !restricts_domain(rule, domain))
-                        && !expanded.contains(matcher)
-                    {
+                    if lets_through(matcher, domain) && !expanded.contains(matcher) {
                         expanded.push(matcher.clone());
                     }
                 }
                 Matcher::Service(_) | Matcher::Category(_) => {
                     for domain in domains_of_label(matcher) {
-                        if filter_rule.is_none_or(|rule| !restricts_domain(rule, &domain)) {
+                        if lets_through(matcher, &domain) {
                             let dm = Matcher::Domain(domain);
                             if !expanded.contains(&dm) {
                                 expanded.push(dm);
@@ -251,8 +268,11 @@ pub(crate) fn standing(
                 }
             }
             (Action::Block { .. }, Target::AllExcept(except)) => {
-                let mut allow = expand_allow(except, Some(&block.rule));
-                for m in expand_allow(&winning_allow_matchers(&block.rule), Some(&block.rule)) {
+                let mut allow = expand_allow(except, Through::Except(&block.rule));
+                for m in expand_allow(
+                    &winning_allow_matchers(&block.rule),
+                    Through::Except(&block.rule),
+                ) {
                     if !allow.contains(&m) {
                         allow.push(m);
                     }
@@ -269,15 +289,19 @@ pub(crate) fn standing(
             }
             (Action::LockOut { allow, screen_off }, Target::AllExcept(except)) => {
                 // `allow` on the action itself isn't evaluated by `engine.decide`,
-                // so keep all of its domains; filter `except` and winning allows
-                // through `decide` so unmatured loosening mappings can't sneak in.
-                let mut combined = expand_allow(allow, None);
-                for m in expand_allow(except, Some(&block.rule)) {
+                // so its labels go through `lock_out_lets_through`; `except` and
+                // winning allows through `decide`, so unmatured loosening
+                // mappings can't sneak in either way.
+                let mut combined = expand_allow(allow, Through::LockOut(&block.rule));
+                for m in expand_allow(except, Through::Except(&block.rule)) {
                     if !combined.contains(&m) {
                         combined.push(m);
                     }
                 }
-                for m in expand_allow(&winning_allow_matchers(&block.rule), Some(&block.rule)) {
+                for m in expand_allow(
+                    &winning_allow_matchers(&block.rule),
+                    Through::Except(&block.rule),
+                ) {
                     if !combined.contains(&m) {
                         combined.push(m);
                     }
@@ -301,7 +325,7 @@ pub(crate) fn standing(
             }
             (Action::LockOut { allow, screen_off }, Target::Any(_)) => {
                 if restricting.contains(&block.rule) {
-                    let combined = expand_allow(allow, None);
+                    let combined = expand_allow(allow, Through::LockOut(&block.rule));
                     out.push(Standing {
                         rule: block.rule.clone(),
                         state: DeviceState::LockOut {
@@ -838,6 +862,7 @@ mod tests {
             &can,
             labels,
             |_, d| d != "youtu.be",
+            |_, _, _| true,
             |_| Vec::new(),
         );
         assert_eq!(
@@ -868,6 +893,7 @@ mod tests {
             &can,
             labels,
             |_, _| false,
+            |_, _, _| true,
             |_| Vec::new(),
         );
         assert_eq!(
@@ -888,13 +914,26 @@ mod tests {
             rule: rule("c"),
             target: Target::AllExcept(vec![Matcher::Domain("b.example.org".into())]),
             action: vec![Action::LockOut {
-                allow: vec![Matcher::Domain("a.example.org".into())],
+                allow: vec![
+                    Matcher::Domain("a.example.org".into()),
+                    Matcher::Service("youtube".into()),
+                ],
                 screen_off: true,
             }],
             unreadable: false,
             holds_until: until,
         };
-        let out = standing(&[b_lock], None, &can, labels, |_, _| false, |_| Vec::new());
+        // The action's own domains stand; its labels' domains only where the
+        // engine says the lock-out lets them through.
+        let out = standing(
+            &[b_lock],
+            None,
+            &can,
+            labels,
+            |_, _| false,
+            |_, _, d| d == "youtu.be",
+            |_| Vec::new(),
+        );
         assert_eq!(
             out,
             vec![Standing {
@@ -903,6 +942,7 @@ mod tests {
                     active: true,
                     allow: vec![
                         Matcher::Domain("a.example.org".into()),
+                        Matcher::Domain("youtu.be".into()),
                         Matcher::Domain("b.example.org".into()),
                     ],
                     screen_off: true,
@@ -919,7 +959,15 @@ mod tests {
             unreadable: false,
             holds_until: until,
         };
-        let out = standing(&[b_slow], None, &can, labels, |_, _| true, |_| Vec::new());
+        let out = standing(
+            &[b_slow],
+            None,
+            &can,
+            labels,
+            |_, _| true,
+            |_, _, _| true,
+            |_| Vec::new(),
+        );
         assert_eq!(
             out,
             vec![Standing {
@@ -948,7 +996,16 @@ mod tests {
             holds_until: until,
         };
         let both = [b_any_slow, b_any_lock];
-        assert!(standing(&both, None, &can, labels, |_, _| true, |_| Vec::new()).is_empty());
+        assert!(standing(
+            &both,
+            None,
+            &can,
+            labels,
+            |_, _| true,
+            |_, _, _| true,
+            |_| Vec::new()
+        )
+        .is_empty());
         let front = restricted_by(&["e", "f"], Vec::new());
         let out = standing(
             &both,
@@ -956,6 +1013,7 @@ mod tests {
             &can,
             labels,
             |_, _| true,
+            |_, _, _| true,
             |_| Vec::new(),
         );
         assert_eq!(

@@ -4,7 +4,7 @@
 // screens can say what is out of reach before the person tries.
 
 import { signal } from '@preact/signals';
-import type { ClientId, NewRule, RetireTerms, RuleKind, Template } from '../api/types';
+import type { ClientId, Mapping, NewRule, RetireTerms, RuleKind, Template } from '../api/types';
 import { durationWords } from '../lib/format';
 
 export interface Rights {
@@ -80,10 +80,23 @@ export function mapProblem(op?: 'add' | 'remove'): string | null {
 }
 
 /**
+ * When this page may add to categories only under a cap: what that means.
+ * A capped addition counts only for blocks the browser could add itself.
+ */
+export function mapCapNote(): string | null {
+  const r = rights.value;
+  if (!r || !r.mapAdd || !r.appendRules) return null;
+  const cap = r.addBlock?.maxRetireMs;
+  if (cap === null || cap === undefined) return null;
+  return `An addition from this browser counts only for blocks that can be retired within ${durationWords(cap)}; blocks with longer terms ignore it unless a device makes the same change.`;
+}
+
+/**
  * Asking the person, on a device, for what the grant doesn't allow. Set by
  * the web app when its grant gives it a stream to file proposals in.
  */
 export const proposals: {
   rule: ((rule: NewRule | Template) => Promise<unknown>) | null;
   retire: ((id: string) => Promise<unknown>) | null;
-} = { rule: null, retire: null };
+  mapping: ((mapping: Mapping) => Promise<unknown>) | null;
+} = { rule: null, retire: null, mapping: null };

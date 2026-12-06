@@ -3953,3 +3953,370 @@ async fn the_run_loop_keeps_time_with_the_relay() {
     assert!(!requests.lock().unwrap().is_empty());
     assert!(f.node.status().await.unwrap().now >= START.plus(TimeMs::HOUR));
 }
+
+/// An agent or app admitted on this device with `rules` rights, which can
+/// seal events as if the relay had stamped them now.
+struct TestClient {
+    identity: mast_crypto::Identity,
+    ext: mast_model::StreamId,
+    seq: std::cell::Cell<u64>,
+}
+
+impl TestClient {
+    /// Registers a grant for a new agent with `rules` rights, as a synced
+    /// account would hold it, and gives it an `ext` stream.
+    fn admit(f: &Fixture, rules: mast_model::RuleCaps) -> Self {
+        use mast_model::{GrantPayload, StreamOp};
+        let identity = mast_crypto::Identity::generate();
+        let ext = mast_crypto::new_ext_stream_id();
+        let mut st = f.node.state().unwrap();
+        let now = st.now();
+        let rules_stream = st.account.stream(StreamClass::Rules, None);
+        let mut streams = BTreeMap::new();
+        streams.insert(
+            rules_stream.to_string(),
+            vec![StreamOp::Read, StreamOp::Append],
+        );
+        streams.insert(ext.to_string(), vec![StreamOp::Append]);
+        let payload = GrantPayload {
+            v: mast_model::GRANT_VERSION,
+            account: st.account.id.clone(),
+            client: identity.client_id().clone(),
+            sign_key: identity.sign_key().to_b64(),
+            enc_key: identity.enc_key().to_b64(),
+            kind: ClientKind::Agent,
+            person: st.account.person.clone(),
+            person_key: st.account.person_key().unwrap(),
+            streams,
+            rules: Some(rules),
+            issue: false,
+            issued_at: now,
+            expires_at: None,
+            issuer: st.me().clone(),
+        };
+        let stored = mast_store::StoredGrant {
+            grant: mast_crypto::sign_payload(&st.account.identity, &payload),
+            registered_at: now,
+        };
+        st.store
+            .put_grants_and_revocations(std::slice::from_ref(&stored), &[])
+            .unwrap();
+        st.account.add_grants(&[stored]).unwrap();
+        let me = st.me().clone();
+        st.account.note_directory(
+            &me,
+            &[mast_model::DirectoryEntry {
+                stream: ext.clone(),
+                class: StreamClass::Ext,
+                owner: Some(identity.client_id().clone()),
+                name: "coach".into(),
+            }],
+        );
+        let ext_key = st.account.new_key(ext.clone(), 1, now);
+        Account::save_key(&st.store, &ext_key).unwrap();
+        st.refresh_facts();
+        Self {
+            identity,
+            ext,
+            seq: std::cell::Cell::new(1_000),
+        }
+    }
+
+    /// Seals `event` into the `rules` stream, or into this client's `ext`
+    /// stream, stamped as received at `received`.
+    fn send(
+        &self,
+        f: &Fixture,
+        rules: bool,
+        event: Body,
+        received: TimeMs,
+    ) -> mast_model::Envelope {
+        let st = f.node.state().unwrap();
+        let stream = if rules {
+            st.account.stream(StreamClass::Rules, None)
+        } else {
+            self.ext.clone()
+        };
+        let (epoch, public) = st.account.public[&stream].clone();
+        let seq = self.seq.get() + 1;
+        self.seq.set(seq);
+        let mut env = mast_crypto::seal_event(
+            &self.identity,
+            &stream,
+            epoch,
+            &public,
+            mast_crypto::new_event_id(received),
+            None,
+            &event,
+        )
+        .unwrap();
+        env.seq = Some(seq);
+        env.received = Some(received);
+        env
+    }
+}
+
+fn capped_at(max_retire_ms: u64) -> mast_model::RuleCaps {
+    mast_model::RuleCaps {
+        add_block: Some(mast_model::AddBlockCap {
+            max_retire_ms: Some(max_retire_ms),
+        }),
+        add_allow: false,
+        retire: false,
+    }
+}
+
+async fn restricted_by(f: &Fixture, domain: &str) -> Vec<RuleId> {
+    f.node
+        .decide(DecideQuery {
+            app: None,
+            domain: Some(domain.into()),
+        })
+        .await
+        .unwrap()
+        .restrictions
+        .into_iter()
+        .map(|r| r.rule)
+        .collect()
+}
+
+async fn games_block(f: &Fixture, name: &str, delay_ms: i64) -> RuleId {
+    let added = f
+        .node
+        .add_rule(rule(serde_json::json!({
+            "kind": "block",
+            "name": name,
+            "target": { "any": [{ "category": "games" }] },
+            "action": [{ "do": "block" }],
+            "retire": { "delay_ms": delay_ms },
+        })))
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+    added.rule.id
+}
+
+/// Decision F on a device: a capped agent's add to a category is kept, and
+/// counts against blocks it could have added itself, and only those, in
+/// what the device decides and in the domains it hands the guard. People see
+/// the label at once.
+#[tokio::test]
+async fn a_capped_agents_mapping_counts_against_blocks_within_its_cap() {
+    let f = fixture();
+    f.platform
+        .set_hold_outcome(Some(mast_platform::Outcome::enforced_with("network")));
+    let hour = games_block(&f, "Games, an hour to retire", TimeMs::HOUR).await;
+    let week = games_block(&f, "Games, a week to retire", 7 * TimeMs::DAY).await;
+    let agent = TestClient::admit(&f, capped_at(TimeMs::DAY as u64));
+
+    let now = f.node.status().await.unwrap().now;
+    let mapping = CoreEvent::Mapping(Mapping {
+        op: MappingOp::Add,
+        member: Matcher::Domain("chess.example.org".into()),
+        label: mast_model::Label::Category("games".into()),
+    });
+    f.node
+        .receive(vec![agent.send(&f, true, mapping.to_body(now), now)])
+        .await
+        .unwrap();
+    assert_eq!(
+        f.node.status().await.unwrap().dropped,
+        0,
+        "the mapping is kept"
+    );
+    assert_eq!(
+        restricted_by(&f, "chess.example.org").await,
+        vec![hour.clone()]
+    );
+    let mut both = vec![hour.clone(), week.clone()];
+    both.sort();
+    let mut steam = restricted_by(&f, "steampowered.com").await;
+    steam.sort();
+    assert_eq!(steam, both);
+
+    f.platform.clear();
+    f.pass(15_000).await;
+    let (_, standing) = f.platform.holds().last().cloned().unwrap();
+    let domains_of = |rule: &RuleId| match &standing.iter().find(|s| &s.rule == rule).unwrap().state
+    {
+        DeviceState::BlockDomains { matchers } => matchers.clone(),
+        other => panic!("expected BlockDomains, got {other:?}"),
+    };
+    let chess = Matcher::Domain("chess.example.org".into());
+    assert!(domains_of(&hour).contains(&chess));
+    assert!(!domains_of(&week).contains(&chess));
+    assert!(domains_of(&week).contains(&Matcher::Domain("steampowered.com".into())));
+
+    // People see the agent's label.
+    let detail = f
+        .node
+        .state()
+        .unwrap()
+        .labeler
+        .labels(None, Some("chess.example.org"), None);
+    assert_eq!(detail.category.as_deref(), Some("games"));
+
+    // A removal needs `add_allow`, which the agent lacks: dropped.
+    let removal = CoreEvent::Mapping(Mapping {
+        op: MappingOp::Remove,
+        member: Matcher::Domain("steampowered.com".into()),
+        label: mast_model::Label::Category("games".into()),
+    });
+    f.node
+        .receive(vec![agent.send(&f, true, removal.to_body(now), now)])
+        .await
+        .unwrap();
+    assert_eq!(f.node.status().await.unwrap().dropped, 1);
+}
+
+/// A lock-out lets through what its `allow` names. A mapping that adds to
+/// one of those labels after the block widens it, so the device hands the
+/// guard the new domain only after the block's delay, as for an allow.
+#[tokio::test]
+async fn a_mapping_widens_what_a_lock_out_lets_through_only_after_its_delay() {
+    let f = fixture();
+    f.platform
+        .set_hold_outcome(Some(mast_platform::Outcome::enforced_with("network")));
+    let lock = f
+        .node
+        .add_rule(rule(serde_json::json!({
+            "kind": "block",
+            "name": "Mail only",
+            "target": { "all_except": [] },
+            "action": [{ "do": "lock_out", "allow": [{ "category": "mail" }] }],
+            "retire": { "delay_ms": TimeMs::HOUR },
+        })))
+        .await
+        .unwrap()
+        .rule
+        .id;
+    f.node.flush_outbox().await.unwrap();
+    // A mapping received no later than the block would count at once.
+    f.pass(MINUTE).await;
+    f.node
+        .change_mapping(Mapping {
+            op: MappingOp::Add,
+            member: Matcher::Domain("reddit.com".into()),
+            label: mast_model::Label::Category("mail".into()),
+        })
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+
+    let allowed = |f: &Fixture| {
+        let (_, standing) = f.platform.holds().last().cloned().unwrap();
+        match &standing.iter().find(|s| s.rule == lock).unwrap().state {
+            DeviceState::LockOut { allow, .. } => allow.clone(),
+            other => panic!("expected LockOut, got {other:?}"),
+        }
+    };
+    f.pass(15_000).await;
+    let reddit = Matcher::Domain("reddit.com".into());
+    assert!(allowed(&f).contains(&Matcher::Domain("mail.google.com".into())));
+    assert!(!allowed(&f).contains(&reddit), "not before the delay");
+    f.pass(TimeMs::HOUR).await;
+    assert!(allowed(&f).contains(&reddit), "after the delay");
+}
+
+/// An agent proposes putting a site under a category; the inbox says which
+/// blocks that brings it under, and once a device accepts, the device's own
+/// mapping counts at once against every block, beyond the agent's cap. A
+/// proposed removal lists the blocks it would take the site out of.
+#[tokio::test]
+async fn a_proposed_mapping_shows_its_effect_and_counts_once_accepted() {
+    let f = fixture();
+    let week = games_block(&f, "Games, a week to retire", 7 * TimeMs::DAY).await;
+    // A removal received no later than the block would count at once.
+    f.pass(MINUTE).await;
+    let agent = TestClient::admit(&f, capped_at(TimeMs::DAY as u64));
+    let now = f.node.status().await.unwrap().now;
+    let propose = |op: MappingOp, domain: &str| {
+        let proposal = mast_model::Proposal {
+            add: None,
+            retire: None,
+            mapping: Some(Mapping {
+                op,
+                member: Matcher::Domain(domain.into()),
+                label: mast_model::Label::Category("games".into()),
+            }),
+            reason: "It's a game".into(),
+        };
+        agent.send(&f, false, CoreEvent::Proposal(proposal).to_body(now), now)
+    };
+    f.node
+        .receive(vec![propose(MappingOp::Add, "chess.example.org")])
+        .await
+        .unwrap();
+    let inbox = f.node.proposals().await.unwrap().proposals;
+    assert_eq!(inbox.len(), 1);
+    let effect = inbox[0].mapping_effect.as_ref().unwrap();
+    assert_eq!(effect.category, None, "not under anything yet");
+    assert_eq!(
+        effect
+            .brings_under
+            .iter()
+            .map(|r| &r.id)
+            .collect::<Vec<_>>(),
+        vec![&week]
+    );
+    assert!(effect.takes_out_of.is_empty());
+    assert!(restricted_by(&f, "chess.example.org").await.is_empty());
+
+    let accepted = f
+        .node
+        .accept_proposal(inbox[0].event.clone())
+        .await
+        .unwrap();
+    assert!(accepted.mapped.is_some());
+    assert!(accepted.added.is_none() && accepted.retired.is_none());
+    f.node.flush_outbox().await.unwrap();
+    assert_eq!(
+        restricted_by(&f, "chess.example.org").await,
+        vec![week.clone()]
+    );
+    assert!(f.node.proposals().await.unwrap().proposals.is_empty());
+
+    // Taking a catalogue site out of the category waits out the week.
+    f.node
+        .receive(vec![propose(MappingOp::Remove, "steampowered.com")])
+        .await
+        .unwrap();
+    let inbox = f.node.proposals().await.unwrap().proposals;
+    let effect = inbox[0].mapping_effect.as_ref().unwrap();
+    assert_eq!(effect.category.as_deref(), Some("games"));
+    assert!(effect.brings_under.is_empty());
+    assert_eq!(
+        effect
+            .takes_out_of
+            .iter()
+            .map(|r| (&r.id, r.delay_ms))
+            .collect::<Vec<_>>(),
+        vec![(&week, 7 * TimeMs::DAY as u64)]
+    );
+    f.node
+        .accept_proposal(inbox[0].event.clone())
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+    assert_eq!(
+        restricted_by(&f, "steampowered.com").await,
+        vec![week.clone()]
+    );
+}
+
+#[tokio::test]
+async fn a_proposal_with_a_mapping_that_names_nothing_is_refused() {
+    let f = fixture();
+    let refused = f
+        .node
+        .add_event(mast_api::NewEvent {
+            kind: "core/proposal".into(),
+            time: None,
+            data: serde_json::json!({
+                "mapping": { "op": "add", "member": { "category": "video" }, "label": { "category": "games" } },
+                "reason": "x",
+            }),
+        })
+        .await;
+    assert!(refused.is_err());
+}

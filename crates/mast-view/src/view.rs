@@ -7,20 +7,20 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mast_api::{
     AggregateExplanation, CountedPiece, DeviceContribution, DeviceInfo, Devices, Events,
-    EventsQuery, GroupBy, Interval, Order, ProposalItem, Proposals, Retirement, RuleExplanation,
-    RuleProgress, RuleState, Rules, StoredEvent, UsageDetail, UsageDetailQuery, UsageGroup,
-    UsageSummary, UsageSummaryQuery,
+    EventsQuery, GroupBy, Interval, MappingEffect, NamedRule, Order, ProposalItem, Proposals,
+    Retirement, RuleExplanation, RuleProgress, RuleState, Rules, StoredEvent, UsageDetail,
+    UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery,
 };
-use mast_engine::{Engine, Facts, Now};
+use mast_engine::{Activity, Engine, Facts, Now};
 use mast_model::observe::Interval as ObservedInterval;
 use mast_model::summary;
 use mast_model::{
-    Aggregate, ClientId, ClientKind, Condition, CoreEvent, Decoded, EventId, Rule, RuleId,
-    RuleKind, RuleTime, Scope, SessionKind, Source, StreamClass, TimeMs, Window,
+    Aggregate, ClientId, ClientKind, Condition, CoreEvent, Decoded, EventId, Mapping, Matcher,
+    Rule, RuleId, RuleKind, RuleTime, Scope, SessionKind, Source, StreamClass, TimeMs, Window,
 };
 
 use crate::history::{History, Query};
-use crate::labels::Labeler;
+use crate::labels::{Labeler, Labels};
 use crate::roster::Roster;
 use crate::usage::{self, Used};
 use crate::ViewError;
@@ -416,10 +416,11 @@ impl Reader<'_> {
         Ok(answered)
     }
 
-    /// `GET /proposals`: proposals no device has answered yet, oldest first.
-    pub fn proposals(&self, now: TimeMs) -> Result<Proposals, ViewError> {
+    /// `GET /proposals`: proposals no device has answered yet, oldest first,
+    /// with what each proposed mapping would do to `engine`'s rules.
+    pub fn proposals(&self, engine: &Engine, now: &Now) -> Result<Proposals, ViewError> {
         let answered = self.answered_proposals()?;
-        let clients = self.roster.clients(now);
+        let clients = self.roster.clients(now.time);
         let mut items = Vec::new();
         for event in self
             .history
@@ -431,7 +432,7 @@ impl Reader<'_> {
             let Ok(Some(CoreEvent::Proposal(proposal))) = CoreEvent::from_body(&event.body) else {
                 continue;
             };
-            if proposal.add.is_none() && proposal.retire.is_none() {
+            if proposal.is_empty() {
                 continue;
             }
             let sender_info = clients.get(&event.sender);
@@ -443,10 +444,149 @@ impl Reader<'_> {
                 sender_kind: sender_info.map(|(g, _)| g.kind),
                 time: event.body.time,
                 received: event.received,
+                mapping_effect: proposal
+                    .mapping
+                    .as_ref()
+                    .map(|m| self.mapping_effect(engine, now, m)),
                 proposal,
             });
         }
         Ok(Proposals { proposals: items })
+    }
+
+    /// What `mapping` would do if a device of the account made it now, as
+    /// accepting a proposal does: which blocks the engine would count the
+    /// member towards that it doesn't now, and which it would stop counting
+    /// it towards once their terms allow.
+    ///
+    /// Both are read at a time far enough ahead that every loosening change
+    /// has waited out its block's delay, on a copy of the engine with the
+    /// mapping and one without, so changes already waiting don't show as
+    /// this one's. Only blocks that haven't retired are listed.
+    pub fn mapping_effect(&self, engine: &Engine, now: &Now, mapping: &Mapping) -> MappingEffect {
+        let (labels, activity) = self.member_activity(&mapping.member);
+        let mut effect = MappingEffect {
+            service: labels.service,
+            category: labels.category,
+            ..MappingEffect::default()
+        };
+        let Some(activity) = activity else {
+            return effect;
+        };
+        // A device's own mapping, as the accepting device would make it.
+        let devices = || {
+            self.facts
+                .clients
+                .iter()
+                .filter(|(_, c)| c.kind == ClientKind::Device)
+                .map(|(id, _)| id)
+        };
+        let Some(device) = devices()
+            .find(|id| *id == self.me())
+            .or_else(|| devices().next())
+        else {
+            return effect;
+        };
+        let blocks: Vec<mast_engine::RuleState> = engine
+            .rules(self.facts, now)
+            .into_iter()
+            .filter(|r| r.rule.kind == RuleKind::Block && !r.retired && !r.awaiting_acceptance)
+            .collect();
+        let delay = |r: &Rule| i64::try_from(r.retire.delay_ms).unwrap_or(i64::MAX);
+        let ahead = blocks
+            .iter()
+            .map(|r| {
+                let after_delay = now.time.plus(delay(&r.rule));
+                r.rule
+                    .retire
+                    .not_before
+                    .map_or(after_delay, |t| t.max(after_delay))
+            })
+            .max()
+            .unwrap_or(now.time)
+            .plus(1);
+        let later = Now {
+            time: ahead,
+            ..now.clone()
+        };
+        let mut with = engine.clone();
+        with.apply(&Decoded {
+            // After every real event id, so it is the latest at its time.
+            id: EventId::new_unchecked("7ZZZZZZZZZZZZZZZZZZZZZZZZZ"),
+            stream: self.roster.stream(StreamClass::Rules, None),
+            sender: device.clone(),
+            seq: None,
+            received: Some(now.time),
+            body: CoreEvent::Mapping(mapping.clone()).to_body(now.time),
+        });
+        let me = &self.facts.this_device;
+        for r in blocks {
+            let before =
+                engine.rule_matches_activity(self.facts, &later, &r.rule.id, me, &activity);
+            let after = with.rule_matches_activity(self.facts, &later, &r.rule.id, me, &activity);
+            let named = || NamedRule {
+                id: r.rule.id.clone(),
+                name: r.rule.name.clone(),
+                delay_ms: r.rule.retire.delay_ms,
+            };
+            match (before, after) {
+                (false, true) => effect.brings_under.push(named()),
+                (true, false) => effect.takes_out_of.push(named()),
+                _ => {}
+            }
+        }
+        effect
+    }
+
+    /// The labels people see on a mapping's member now (for an app or a
+    /// domain), and the activity the engine would match it as, labelled
+    /// from the catalogue as every activity it decides about is.
+    fn member_activity(&self, member: &Matcher) -> (Labels, Option<Activity>) {
+        let catalog = mast_catalog::Catalog::builtin();
+        let of_service = |service: &str| catalog.category_of_service(service).map(str::to_owned);
+        match member {
+            Matcher::App(app) => {
+                let own = self.labeler.own(Some(app), None);
+                let activity = Activity {
+                    app: Some(app.clone()),
+                    service: own.service,
+                    category: own.category,
+                    ..Activity::default()
+                };
+                (self.labeler.labels(Some(app), None, None), Some(activity))
+            }
+            Matcher::Domain(domain) => {
+                let own = self.labeler.own(None, Some(domain));
+                let activity = Activity {
+                    domain: Some(domain.clone()),
+                    service: own.service,
+                    category: own.category,
+                    ..Activity::default()
+                };
+                (
+                    self.labeler.labels(None, Some(domain), None),
+                    Some(activity),
+                )
+            }
+            Matcher::Service(service) => {
+                let activity = Activity {
+                    service: Some(service.clone()),
+                    category: of_service(service),
+                    ..Activity::default()
+                };
+                (Labels::default(), Some(activity))
+            }
+            Matcher::Section { service, section } => {
+                let activity = Activity {
+                    service: Some(service.clone()),
+                    category: of_service(service),
+                    section: Some(section.clone()),
+                    ..Activity::default()
+                };
+                (Labels::default(), Some(activity))
+            }
+            _ => (Labels::default(), None),
+        }
     }
 
     /// `GET /events`: stored events, decoded. Events in streams this client

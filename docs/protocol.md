@@ -98,6 +98,8 @@ Rotating a stream key means announcing epoch N+1 and wrapping it to the remainin
 
 Body types are listed in `docs/spec.md` and defined in `crates/mast-model/src/event.rs`. A type only ever gains optional fields.
 
+**Proposals.** A `core/proposal` names a rule to `add`, one to `retire`, a `mapping` to make (a `core/mapping` body), or any of these, with an optional `reason`. A proposal naming none of them is malformed. It changes nothing by itself: a device that accepts it makes the change as its own events.
+
 **Observation intervals.** `core/foreground` and `core/presence` describe `[time, time + duration_ms)` on the sending device's clock. A device merges heartbeats into intervals before sealing them (`docs/node.md`, "Observation"), so an interval is one event however many reports made it; none is longer than an hour, and a device's intervals of one type don't overlap.
 
 ```jsonc
