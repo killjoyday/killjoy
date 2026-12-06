@@ -45,9 +45,13 @@
     // Per-client append ceiling inside Account DO: 1000 events per 60 s.
     "APPEND_RATE_EVENTS": "1000",
     "APPEND_RATE_WINDOW_MS": "60000",
-    // Stored event envelope byte quotas inside Account DO: 64 MiB / client, 256 MiB / account.
+    // Stored event envelope byte quotas inside Account DO (docs/relay.md): 256 MiB / account, of
+    // which apps and agents together may hold 32 MiB and devices the other 224 MiB, so nothing an
+    // app or agent does can stop a device sending. 64 MiB / device, 8 MiB / app or agent.
     "MAX_CLIENT_BYTES": "67108864",
     "MAX_ACCOUNT_BYTES": "268435456",
+    "MAX_LIMITED_CLIENT_BYTES": "8388608",
+    "MAX_LIMITED_BYTES": "33554432",
     // A prune deletes only events the relay stamped at least this long ago: 90 days, as long
     // as devices keep their own history. Raising it is safe; lowering it is for local tests.
     "PRUNE_MIN_AGE_MS": "7776000000"
@@ -102,6 +106,8 @@
         "APPEND_RATE_WINDOW_MS": "60000",
         "MAX_CLIENT_BYTES": "67108864",
         "MAX_ACCOUNT_BYTES": "268435456",
+        "MAX_LIMITED_CLIENT_BYTES": "8388608",
+        "MAX_LIMITED_BYTES": "33554432",
         "PRUNE_MIN_AGE_MS": "7776000000"
       },
       "secrets": { "required": ["SIGNUP_TOKEN"] }

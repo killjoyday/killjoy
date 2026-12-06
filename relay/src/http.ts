@@ -21,24 +21,39 @@ const STATUS: Record<ErrorCode, number> = {
   quota_exceeded: 507,
 };
 
+/**
+ * Which stored-bytes limit a `quota_exceeded` answer is about
+ * (docs/relay.md, "Limits and defaults"): the client's own, the share the
+ * account's apps and agents hold together, or the share its devices hold.
+ */
+export type QuotaScope = "client" | "limited" | "devices";
+
 /** Thrown anywhere in request handling; turned into the protocol's error shape. */
 export class HttpError extends Error {
   readonly code: ErrorCode;
   readonly retryAfterSeconds: number | undefined;
+  readonly quota: QuotaScope | undefined;
 
-  constructor(code: ErrorCode, message: string, retryAfterSeconds?: number) {
+  constructor(code: ErrorCode, message: string, retryAfterSeconds?: number, quota?: QuotaScope) {
     super(message);
     this.code = code;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.quota = quota;
   }
 }
 
-export function errorResponse(code: ErrorCode, message: string, retryAfterSeconds?: number): Response {
+export function errorResponse(
+  code: ErrorCode,
+  message: string,
+  retryAfterSeconds?: number,
+  quota?: QuotaScope,
+): Response {
   const headers: Record<string, string> = {};
   if (retryAfterSeconds !== undefined) {
     headers["retry-after"] = String(Math.max(1, Math.ceil(retryAfterSeconds)));
   }
-  return Response.json({ error: { code, message } }, { status: STATUS[code], headers });
+  const error = quota === undefined ? { code, message } : { code, message, quota };
+  return Response.json({ error }, { status: STATUS[code], headers });
 }
 
 /**
@@ -55,7 +70,7 @@ export async function handleErrors(fn: () => Promise<Response>): Promise<Respons
   try {
     return await fn();
   } catch (err) {
-    if (err instanceof HttpError) return errorResponse(err.code, err.message, err.retryAfterSeconds);
+    if (err instanceof HttpError) return errorResponse(err.code, err.message, err.retryAfterSeconds, err.quota);
     console.error(JSON.stringify({ msg: "unhandled error", error: redactErrorForLog(err) }));
     throw err;
   }

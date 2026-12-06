@@ -372,6 +372,7 @@ async fn a_prune_of_another_stream_blocks_everything_for_good() {
                 stream: stream.clone(),
                 before: 100,
                 issued_at: registered,
+                issuer: None,
             },
         ),
         registered_at: registered,
@@ -432,4 +433,220 @@ async fn a_prune_of_another_stream_blocks_everything_for_good() {
             .unwrap()
             .allowed
     );
+}
+
+/// Adds `grant` for `subject` to the account as if the relay had listed it
+/// at `at`, issued by this device.
+fn add_listed_grant(
+    st: &mut crate::state::State,
+    subject: &Identity,
+    kind: ClientKind,
+    streams: std::collections::BTreeMap<String, Vec<mast_model::StreamOp>>,
+    at: TimeMs,
+) {
+    let device = kind == ClientKind::Device;
+    let grant = sign_payload(
+        &st.account.identity,
+        &GrantPayload {
+            v: mast_model::GRANT_VERSION,
+            account: st.account.id.clone(),
+            client: subject.client_id().clone(),
+            sign_key: subject.sign_key().to_b64(),
+            enc_key: subject.enc_key().to_b64(),
+            kind,
+            person: st.account.person.clone(),
+            person_key: st.account.person_key().unwrap(),
+            streams,
+            rules: device.then(device_rule_caps),
+            issue: device,
+            issued_at: at,
+            expires_at: None,
+            issuer: st.me().clone(),
+        },
+    );
+    let grant = StoredGrant {
+        grant,
+        registered_at: at,
+    };
+    st.store
+        .put_grants_and_revocations(std::slice::from_ref(&grant), &[])
+        .unwrap();
+    st.account.add_grants(&[grant]).unwrap();
+}
+
+/// Revokes `subject` from this device, as the relay would list it at `at`.
+fn add_listed_revocation(st: &mut crate::state::State, subject: &Identity, at: TimeMs) {
+    let revocation = mast_store::StoredRevocation {
+        revocation: sign_payload(
+            &st.account.identity,
+            &mast_model::RevocationPayload {
+                v: 1,
+                account: st.account.id.clone(),
+                client: subject.client_id().clone(),
+                revoked_at: at,
+                issuer: st.me().clone(),
+            },
+        ),
+        registered_at: at,
+    };
+    st.store
+        .put_grants_and_revocations(&[], std::slice::from_ref(&revocation))
+        .unwrap();
+    st.account.add_revocations(&[revocation]).unwrap();
+}
+
+/// Second review, finding 3: once an app is revoked, a device clears its own
+/// `ext` stream on the relay, once, and other devices take the record in
+/// without counting anyone as missing rules. A record that names anything
+/// else makes its signer count as missing rules, as a misused prune does.
+#[tokio::test]
+async fn a_revoked_apps_own_stream_is_cleared_once() {
+    use mast_model::StreamOp;
+    let mut f = fixture();
+    let app = Identity::generate();
+    let old_app = Identity::generate();
+    let other = Identity::generate();
+    let (ext, rules, me) = {
+        let mut st = f.node.state().unwrap();
+        let ext = mast_crypto::ext_stream_for(&st.account.id, app.client_id());
+        let rules = st.account.stream(StreamClass::Rules, None);
+        let ops = vec![StreamOp::Append, StreamOp::Read];
+        add_listed_grant(
+            &mut st,
+            &app,
+            ClientKind::App,
+            [
+                (ext.to_string(), ops.clone()),
+                (rules.to_string(), ops.clone()),
+            ]
+            .into(),
+            START,
+        );
+        // An app from before ext ids were derived: its stream is random.
+        add_listed_grant(
+            &mut st,
+            &old_app,
+            ClientKind::App,
+            [(mast_crypto::new_ext_stream_id().to_string(), ops)].into(),
+            START,
+        );
+        add_listed_grant(&mut st, &other, ClientKind::Device, device_streams(), START);
+        st.refresh_facts();
+        (ext, rules, st.me().clone())
+    };
+
+    let (relay, requests) = stub_relay(201, FREED).await;
+    f.reopen_at(relay);
+    // Nothing to clear while the apps hold their grants.
+    assert!(f.node.clear_revoked_streams().await.unwrap().is_empty());
+    {
+        let mut st = f.node.state().unwrap();
+        add_listed_revocation(&mut st, &app, START.plus(MINUTE));
+        add_listed_revocation(&mut st, &old_app, START.plus(MINUTE));
+        st.refresh_facts();
+    }
+    let freed = f.node.clear_revoked_streams().await.unwrap();
+    assert_eq!(freed.len(), 1);
+    assert_eq!(&freed[0].0, app.client_id());
+    let sent = prunes_sent(&requests);
+    assert_eq!(sent.len(), 1);
+    let account = {
+        let st = f.node.state().unwrap();
+        let record = Signed::<PrunePayload>::parse(&sent[0], &st.account.id).unwrap();
+        record.verify(st.account.identity.sign_key()).unwrap();
+        assert_eq!(record.payload.client, *app.client_id());
+        assert_eq!(record.payload.stream, ext);
+        assert_eq!(record.payload.issuer.as_ref(), Some(&me));
+        assert_eq!(record.payload.before, CLEAR_ALL);
+        st.account.id.clone()
+    };
+    // Done once: not again, and not after a restart.
+    assert!(f.node.clear_revoked_streams().await.unwrap().is_empty());
+    let reopened = open_in(f.dir.path(), &f.clock, &f.platform);
+    assert!(reopened.clear_revoked_streams().await.unwrap().is_empty());
+    assert_eq!(prunes_sent(&requests).len(), 1);
+
+    // The listed record counts nobody as missing rules.
+    let registered = START.plus(2 * MINUTE);
+    {
+        let mut st = f.node.state().unwrap();
+        let listed = RegisteredPrune {
+            prune: sent[0].clone(),
+            registered_at: registered,
+        };
+        assert!(!st.note_prunes(&[listed]).unwrap());
+        st.refresh_facts();
+        assert!(st.facts.rules_missing.is_empty());
+    }
+    // One from another device naming the rules stream counts that device.
+    let clear = |stream: &mast_model::StreamId| RegisteredPrune {
+        prune: sign_payload(
+            &other,
+            &PrunePayload {
+                v: 1,
+                account: account.clone(),
+                client: app.client_id().clone(),
+                stream: stream.clone(),
+                before: CLEAR_ALL,
+                issued_at: registered,
+                issuer: Some(other.client_id().clone()),
+            },
+        ),
+        registered_at: registered,
+    };
+    let mut st = f.node.state().unwrap();
+    assert!(!st.note_prunes(&[clear(&ext)]).unwrap());
+    assert!(st.note_prunes(&[clear(&rules)]).unwrap());
+    st.refresh_facts();
+    assert!(st.facts.rules_missing.contains(other.client_id()));
+    assert!(!st.facts.rules_missing.contains(app.client_id()));
+}
+
+/// Second review, finding 4: the device saves the cut-off for version 1
+/// grants once it knows it and pins it on every load; a version 2 grant
+/// listed before it doesn't move it and is recorded as tampering.
+#[tokio::test]
+async fn the_cut_off_for_version_1_grants_is_pinned_and_disputes_are_tamper_receipts() {
+    let f = fixture();
+    let pinned = {
+        let st = f.node.state().unwrap();
+        let first = st
+            .account
+            .roster
+            .grants
+            .first_v2()
+            .expect("the root's grant is version 2");
+        assert_eq!(
+            st.store.kv_get_json::<TimeMs>("node/first_v2").unwrap(),
+            Some(first)
+        );
+        first
+    };
+    let tablet = Identity::generate();
+    {
+        let mut st = f.node.state().unwrap();
+        add_listed_grant(
+            &mut st,
+            &tablet,
+            ClientKind::Device,
+            device_streams(),
+            pinned.plus(-MINUTE),
+        );
+        st.note_grant_order().unwrap();
+        assert_eq!(st.account.roster.grants.first_v2(), Some(pinned));
+    }
+    let reopened = open_in(f.dir.path(), &f.clock, &f.platform);
+    let st = reopened.state().unwrap();
+    assert_eq!(st.account.roster.grants.first_v2(), Some(pinned));
+    let receipts = st
+        .store
+        .query_events(&mast_store::EventQuery::new().kind("core/receipt"))
+        .unwrap();
+    let notes: Vec<_> = receipts
+        .iter()
+        .filter(|r| r.body.data["kind"] == "tamper")
+        .filter_map(|r| r.body.data["detail"].as_str())
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("not followed"));
 }

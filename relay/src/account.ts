@@ -21,6 +21,7 @@ import {
   STREAM_ID,
   type StreamOp,
   canIssue,
+  extStreamFor,
   grantAllows,
   grantChainValid,
   issuingGrantAt,
@@ -682,6 +683,29 @@ export class Account extends DurableObject<Env> {
     this.sql.exec(PRUNE_SCHEMA.trim());
   }
 
+  /**
+   * Whether `client` counts towards the share of apps and agents: it has a
+   * grant of another kind than `device`. Any such grant counts, so a client
+   * re-issued as a device later still counts as what it was.
+   */
+  private isLimited(client: string): boolean {
+    return (
+      this.sql
+        .exec("SELECT 1 FROM grants WHERE client = ? AND json_extract(payload, '$.kind') != 'device' LIMIT 1", client)
+        .toArray().length > 0
+    );
+  }
+
+  /** What the account's apps and agents store together. Call after `ensureQuotaCounters`. */
+  private limitedBytes(): number {
+    return this.sql
+      .exec<{ bytes: number }>(
+        `SELECT COALESCE(SUM(bytes), 0) AS bytes FROM client_usage WHERE sender IN
+           (SELECT client FROM grants WHERE json_extract(payload, '$.kind') != 'device')`,
+      )
+      .one().bytes;
+  }
+
   /** What the client and the account have stored, as the quotas count it. */
   private storedBytes(client: string): { client_bytes: number; account_bytes: number } {
     const account_bytes = this.ensureQuotaCounters(this.meta!.seq);
@@ -692,18 +716,35 @@ export class Account extends DurableObject<Env> {
   }
 
   /**
-   * Registers a prune record and deletes what it asks for: the caller's own
-   * events in one stream below `before`, among those received at least
-   * `pruneMinAgeMs` ago, and the caller's `replaced` rows as old. The relay
-   * can't tell which stream is which, so devices check the stream named
-   * against the account secret (docs/protocol.md, "Pruning").
+   * Registers a prune record and deletes what it asks for (docs/protocol.md,
+   * "Pruning"). Without `issuer`, the caller's own events in one stream below
+   * `before`, among those received at least `pruneMinAgeMs` ago, and the
+   * caller's `replaced` rows as old: the relay can't tell which stream is
+   * which, so devices check the stream named against the account secret.
+   * With `issuer`, a revoked app's or agent's events in its own `ext` stream,
+   * whatever their age: that stream's id is derived from the client, so the
+   * relay checks it itself.
    */
   private async registerPrune(caller: Caller, body: Record<string, unknown>): Promise<Response> {
     const prune = parsePrune(body.prune);
     const p = prune.payload;
+    const clearing = p.issuer !== undefined;
     if (p.account !== this.meta!.account) throw new HttpError("bad_request", "prune is for another account");
-    if (p.client !== caller.client) throw new HttpError("forbidden", "a client may prune only its own events");
+    if ((p.issuer ?? p.client) !== caller.client) {
+      throw new HttpError("forbidden", "a client may prune only its own events, or clear as the record's issuer");
+    }
     if (!canIssue(caller.grant)) throw new HttpError("forbidden", "only a device that may issue may prune");
+    if (clearing) {
+      if (!this.isRevoked(p.client, Date.now())) {
+        throw new HttpError("forbidden", "only a revoked client's stream may be cleared");
+      }
+      if (!this.onlyLimited(p.client)) {
+        throw new HttpError("forbidden", "only an app's or agent's stream may be cleared");
+      }
+      if (p.stream !== (await extStreamFor(p.account, p.client))) {
+        throw new HttpError("forbidden", "a clearing record may name only the client's own ext stream");
+      }
+    }
     this.ensurePruneSchema();
     const existing = this.sql
       .exec<{ registered_at: number }>("SELECT registered_at FROM prunes WHERE value = ?", prune.value)
@@ -726,11 +767,16 @@ export class Account extends DurableObject<Env> {
     let answer!: Record<string, number>;
     this.ctx.storage.transactionSync(() => {
       const meta = this.meta!;
-      if (p.before < 1 || p.before > meta.seq + 1) {
+      // A clearing record may reach past the head: its client is revoked
+      // and can't add more, so a device can ask for everything without
+      // knowing the head.
+      if (p.before < 1 || (!clearing && p.before > meta.seq + 1)) {
         throw new HttpError("bad_request", "prune before must be between 1 and one past the newest seq");
       }
       const now = Date.now();
-      const cutoff = now - limits.pruneMinAgeMs;
+      // Nothing a block depends on lives in a revoked client's own `ext`
+      // stream, so clearing it has no age floor.
+      const cutoff = clearing ? Number.MAX_SAFE_INTEGER : now - limits.pruneMinAgeMs;
       let accountBytes = this.ensureQuotaCounters(meta.seq);
       const gone = this.sql
         .exec<{ events: number; bytes: number }>(
@@ -759,8 +805,9 @@ export class Account extends DurableObject<Env> {
         accountBytes -= gone.bytes;
         this.sql.exec("UPDATE quota_state SET total_bytes = ? WHERE id = 1", accountBytes);
       }
-      const tombstones = this.sql.exec("DELETE FROM replaced WHERE sender = ? AND received <= ?", p.client, cutoff)
-        .rowsWritten;
+      const tombstones = clearing
+        ? this.sql.exec("DELETE FROM replaced WHERE sender = ? AND stream = ?", p.client, p.stream).rowsWritten
+        : this.sql.exec("DELETE FROM replaced WHERE sender = ? AND received <= ?", p.client, cutoff).rowsWritten;
       this.sql.exec(
         `INSERT INTO prunes (client, stream, value, registered_at) VALUES (?, ?, ?, ?)
          ON CONFLICT (client, stream) DO UPDATE SET value = excluded.value, registered_at = excluded.registered_at`,
@@ -782,6 +829,18 @@ export class Account extends DurableObject<Env> {
       };
     });
     return Response.json(answer, { status: 201 });
+  }
+
+  /** Whether `client` has grants and every one of them is an app's or an agent's. */
+  private onlyLimited(client: string): boolean {
+    const row = this.sql
+      .exec<{ grants: number; devices: number }>(
+        `SELECT COUNT(*) AS grants, COALESCE(SUM(json_extract(payload, '$.kind') = 'device'), 0) AS devices
+         FROM grants WHERE client = ?`,
+        client,
+      )
+      .one();
+    return row.grants > 0 && row.devices === 0;
   }
 
   private async append(caller: Caller, body: Record<string, unknown>): Promise<Response> {
@@ -831,9 +890,17 @@ export class Account extends DurableObject<Env> {
     const fresh: Array<{ stream: string; json: string }> = [];
     // Work on a copy of meta, so a failed transaction leaves memory and storage in step.
     const meta = { ...this.meta! };
+    // Apps and agents hold one share of the account and devices the rest, so
+    // nothing an app or agent stores can stop a device sending
+    // (docs/relay.md, "Limits and defaults").
+    const limited = this.isLimited(caller.client);
+    const maxClient = limited ? limits.maxLimitedClientBytes : limits.maxClientBytes;
+    const limitedShare = Math.min(limits.maxLimitedBytes, limits.maxAccountBytes);
+    const deviceShare = limits.maxAccountBytes - limitedShare;
     this.ctx.storage.transactionSync(() => {
       const now = Math.max(Date.now(), meta.last_received);
       let accountBytes = this.ensureQuotaCounters(meta.seq);
+      let limitedBytes = this.limitedBytes();
       const clientRow = this.sql
         .exec<{ bytes: number; events: number }>(
           "SELECT bytes, events FROM client_usage WHERE sender = ?",
@@ -884,11 +951,32 @@ export class Account extends DurableObject<Env> {
         // Only net growth is checked against quotas, so slot replacements that
         // don't grow storage (heartbeats, contributions) still work when full.
         if (delta > 0) {
-          if (clientBytes + delta > limits.maxClientBytes) {
-            throw new HttpError("quota_exceeded", `client storage quota exceeded (${limits.maxClientBytes} bytes)`);
+          if (clientBytes + delta > maxClient) {
+            throw new HttpError(
+              "quota_exceeded",
+              limited
+                ? `this app or agent has used its storage on the relay (${maxClient} bytes)`
+                : `this device has used its storage on the relay (${maxClient} bytes)`,
+              undefined,
+              "client",
+            );
           }
-          if (accountBytes + delta > limits.maxAccountBytes) {
-            throw new HttpError("quota_exceeded", `account storage quota exceeded (${limits.maxAccountBytes} bytes)`);
+          if (limited && limitedBytes + delta > limitedShare) {
+            throw new HttpError(
+              "quota_exceeded",
+              `the account's apps and agents have used their share of its storage (${limitedShare} bytes); ` +
+                "revoking apps and agents that are no longer used frees it, and devices are not affected",
+              undefined,
+              "limited",
+            );
+          }
+          if (!limited && accountBytes - limitedBytes + delta > deviceShare) {
+            throw new HttpError(
+              "quota_exceeded",
+              `the account's devices have used their share of its storage (${deviceShare} bytes)`,
+              undefined,
+              "devices",
+            );
           }
         }
         if (old) {
@@ -915,6 +1003,7 @@ export class Account extends DurableObject<Env> {
         );
         clientBytes += delta;
         accountBytes += delta;
+        if (limited) limitedBytes += delta;
         if (!old) clientEvents += 1;
         usageChanged = true;
         accepted.push({ id: e.id, seq, received: now });

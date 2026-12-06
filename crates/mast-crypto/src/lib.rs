@@ -28,8 +28,10 @@ mod vectors;
 pub use encoding::{b64, base32, from_b64, from_base32, sha256, sha256_b64};
 pub use error::CryptoError;
 pub use event::{decode_event, open_event, seal_event, verify_event};
-pub use grants::{GrantSet, MAX_CHAIN};
-pub use ids::{new_account_id, new_event_id, new_ext_stream_id, new_person_id, new_rule_id};
+pub use grants::{CutOffDispute, GrantSet, MAX_CHAIN};
+pub use ids::{
+    ext_stream_for, new_account_id, new_event_id, new_ext_stream_id, new_person_id, new_rule_id,
+};
 pub use keys::{AccountSecret, EncKeyPair, EncPublicKey, Identity, PersonKey, SignPublicKey};
 pub use pairing::PairingSecret;
 pub use request::{

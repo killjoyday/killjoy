@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use mast_crypto::{
-    new_event_id, new_rule_id, open_event, seal_event, unwrap_stream_key, AccountSecret,
-    EncPublicKey, GrantSet, Identity, PairingSecret, SignPublicKey, Signed,
+    ext_stream_for, new_event_id, new_rule_id, open_event, seal_event, unwrap_stream_key,
+    AccountSecret, EncPublicKey, GrantSet, Identity, PairingSecret, SignPublicKey, Signed,
 };
 use mast_model::{
     Action, AddBlockCap, Attestation, Body, ClientKind, CoreEvent, GrantPayload, Label, Mapping,
@@ -1635,6 +1635,26 @@ async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
         other => bail!("expected relay to reject revoked agent, got {other:?}"),
     }
     ok("agent revoked and refused by relay");
+
+    // Second review, finding 3: the agent's own stream is derived from its
+    // client id, and A cleared it on the relay when it revoked the agent. B
+    // takes A's clearing record in: it counts nobody as missing rules, and
+    // finds nothing left to clear (it would clear the stream itself if no
+    // valid record were listed).
+    if agent_ext_stream != ext_stream_for(&resp.account, agent_id.client_id()) {
+        bail!("the agent's ext stream is not the one derived from its client id");
+    }
+    if !a.node.clear_revoked_streams().await?.is_empty() {
+        bail!("A had not cleared the revoked agent's stream when it revoked it");
+    }
+    b.node.refresh_account().await?;
+    if !b.node.facts()?.rules_missing.is_empty() {
+        bail!("B treats a device as missing rules after A cleared the agent's stream");
+    }
+    if !b.node.clear_revoked_streams().await?.is_empty() {
+        bail!("B found the revoked agent's stream not cleared");
+    }
+    ok("A cleared the revoked agent's own stream; B checked the record");
     Ok(())
 }
 

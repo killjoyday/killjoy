@@ -78,8 +78,14 @@ export class GrantSet {
   readonly #roots: Uint8Array[];
   readonly #grants: Grant[] = [];
   readonly #revocations: Revocation[] = [];
-  /** When the account's first version 2 grant was registered. Version 1 grants registered from then on are not valid. */
+  /**
+   * When the account's first version 2 grant was registered. Version 1 grants
+   * registered from then on are not valid. Once known it never moves: see
+   * `addGrant`.
+   */
   #firstV2: number | undefined;
+  /** Listings that contradicted the registration order this set already held. */
+  #disputes: string[] = [];
 
   /** `roots` are the account's root signing keys, as base64url or bytes. */
   constructor(account: string, roots: ReadonlyArray<string | Uint8Array>) {
@@ -88,9 +94,38 @@ export class GrantSet {
   }
 
   /**
+   * Starts from a cut-off learned before (`firstV2`), so that a relay listing
+   * the grants again can move it neither earlier nor later. Call it before
+   * adding any grant.
+   */
+  pinFirstV2(firstV2: number): void {
+    this.#firstV2 = firstV2;
+  }
+
+  /** The cut-off for version 1 grants, once known. */
+  firstV2(): number | undefined {
+    return this.#firstV2;
+  }
+
+  /** What listings contradicted the order this set held since the last call; none was followed. */
+  takeDisputes(): string[] {
+    const disputes = this.#disputes;
+    this.#disputes = [];
+    return disputes;
+  }
+
+  /**
    * Adds a grant as the relay lists it. Add grants in registration order: a
    * grant's issuer must already have one, because the signature is checked
    * here against the issuer's key.
+   *
+   * The account's first version 2 grant sets the cut-off for version 1 grants
+   * once, and later listings don't move it: what this set has once accepted
+   * stays accepted. A first version 2 grant listed before a version 1 grant
+   * already held as valid sets it just after that grant instead, so a relay
+   * can't make version 1 grants invalid by backdating it; one listed when the
+   * cut-off is known leaves it where it is (docs/protocol.md, "Grant version
+   * 1"). Both are recorded as disputes.
    */
   addGrant(value: string, registeredAt: number): GrantPayload {
     const signed = parseSigned(GRANT, value, this.account);
@@ -101,11 +136,40 @@ export class GrantSet {
       throw new MastError("unknown_issuer", `issuer ${signed.payload.issuer} has no registered grant`);
     }
     verifySigned(GRANT, signed, issuerKey);
+    const client = signed.payload.client;
     if (signed.payload.v !== 1) {
-      this.#firstV2 = this.#firstV2 === undefined ? registeredAt : Math.min(this.#firstV2, registeredAt);
+      if (this.#firstV2 === undefined) {
+        const floor = this.#newestValidV1();
+        const cutOff = floor === undefined ? registeredAt : Math.max(floor + 1, registeredAt);
+        if (cutOff !== registeredAt) {
+          this.#disputes.push(
+            `the relay listed ${client}'s version 2 grant as registered at ${registeredAt}, before version 1 grants already held; cut-off kept at ${cutOff}`,
+          );
+        }
+        this.#firstV2 = cutOff;
+      } else if (registeredAt < this.#firstV2) {
+        this.#disputes.push(
+          `the relay listed ${client}'s version 2 grant as registered at ${registeredAt}, before the cut-off ${this.#firstV2}; not followed`,
+        );
+      }
+    } else if (this.#firstV2 !== undefined && registeredAt >= this.#firstV2) {
+      this.#disputes.push(
+        `the relay listed ${client}'s version 1 grant as registered at ${registeredAt}, after the first version 2 grant (${this.#firstV2}); it doesn't count`,
+      );
     }
     this.#grants.push({ payload: signed.payload, key, registeredAt, personSigned: signed.personSigned });
     return signed.payload;
+  }
+
+  /** When the newest version 1 grant this set holds as valid was registered. */
+  #newestValidV1(): number | undefined {
+    let newest: number | undefined;
+    for (const grant of this.#grants) {
+      if (grant.payload.v !== 1) continue;
+      if (this.#validAt(grant.payload.client, grant.registeredAt, undefined, 1)?.registeredAt !== grant.registeredAt) continue;
+      newest = newest === undefined ? grant.registeredAt : Math.max(newest, grant.registeredAt);
+    }
+    return newest;
   }
 
   /** Adds a revocation as the relay lists it. Its issuer must already have a grant. */

@@ -25,6 +25,9 @@ use crate::error::{NodeError, Result};
 
 /// The key in the store's key-value table holding [`Settings`].
 const SETTINGS_KEY: &str = "node/settings";
+/// The cut-off for version 1 grants (`GrantSet::first_v2`) once this device
+/// has learned it. Pinned on every load (`docs/protocol.md`, "Grant version 1").
+const FIRST_V2_KEY: &str = "node/first_v2";
 
 /// Node settings that aren't secret and aren't part of [`AccountInfo`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,7 +270,15 @@ impl Account {
             info.grant,
             settings,
         )?;
+        // The cut-off for version 1 grants this device learned before, so the
+        // relay can't move it by listing the grants differently now.
+        if let Some(first_v2) = store.kv_get_json::<TimeMs>(FIRST_V2_KEY)? {
+            account.roster.grants.pin_first_v2(first_v2);
+        }
         account.add_grants(&store.list_grants()?)?;
+        // Disputes in what was stored were recorded when they were listed.
+        account.roster.grants.take_disputes();
+        account.save_first_v2(store)?;
         account.add_revocations(&store.list_revocations()?)?;
         for key in store.list_stream_keys(None)? {
             if let Some(bytes) = store.get_stream_private_key(&key.stream, key.epoch)? {
@@ -298,7 +309,7 @@ impl Account {
             roots: self.roots.clone(),
         })?;
         store.kv_set_json(SETTINGS_KEY, &self.settings)?;
-        Ok(())
+        self.save_first_v2(store)
     }
 
     /// The id of a core stream.
@@ -355,6 +366,17 @@ impl Account {
     pub fn save_key(store: &Store, key: &OwnKey) -> Result<()> {
         store.put_stream_key(&key.stream, key.epoch, &key.record)?;
         store.set_stream_private_key(&key.stream, key.epoch, key.pair.to_bytes().as_ref())?;
+        Ok(())
+    }
+
+    /// Saves the cut-off for version 1 grants once this device knows it, so
+    /// that it is pinned from then on (`GrantSet::add_grant`).
+    pub fn save_first_v2(&self, store: &Store) -> Result<()> {
+        if let Some(first_v2) = self.roster.grants.first_v2() {
+            if store.kv_get_json::<TimeMs>(FIRST_V2_KEY)?.is_none() {
+                store.kv_set_json(FIRST_V2_KEY, &first_v2)?;
+            }
+        }
         Ok(())
     }
 

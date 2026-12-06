@@ -145,14 +145,20 @@ pub struct RevocationPayload {
     pub issuer: ClientId,
 }
 
-/// Asks the relay to delete `client`'s own events in `stream` whose `seq` is
-/// below `before`, among those received at least [`PRUNE_MIN_AGE_MS`] before
-/// the relay registers it. Signed by `client` (`docs/protocol.md`, "Pruning").
+/// Asks the relay to delete `client`'s events in `stream` whose `seq` is
+/// below `before` (`docs/protocol.md`, "Pruning").
+///
+/// Without `issuer`, `client` asks for its own events, among those received
+/// at least [`PRUNE_MIN_AGE_MS`] before the relay registers it, and signs the
+/// record. With `issuer`, a device that may issue clears a revoked app's or
+/// agent's events in that client's own `ext` stream, whatever their age, and
+/// signs it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrunePayload {
     pub v: u32,
     pub account: AccountId,
-    /// The client whose events go, which also signs the record.
+    /// The client whose events go. It signs the record unless `issuer` is
+    /// given.
     pub client: ClientId,
     pub stream: StreamId,
     pub before: u64,
@@ -160,6 +166,17 @@ pub struct PrunePayload {
     /// five minutes from its own clock, so a record can't be kept and
     /// registered later.
     pub issued_at: TimeMs,
+    /// The device that signs a record clearing another client's `ext`
+    /// stream. Absent when `client` prunes its own events; never `client`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<ClientId>,
+}
+
+impl PrunePayload {
+    /// The client that signs the record.
+    pub fn signer(&self) -> &ClientId {
+        self.issuer.as_ref().unwrap_or(&self.client)
+    }
 }
 
 /// Announces the public key of one stream epoch.

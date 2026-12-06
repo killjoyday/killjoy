@@ -272,6 +272,61 @@ describe("GrantSet", () => {
     expect(set.grantAt(agent.client, 30)).toBeDefined();
   });
 
+  describe("the cut-off for version 1 grants (second review, finding 4)", () => {
+    const id = newAccountId();
+    const root = Identity.generate();
+    const owner = "p_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const v1 = (subject: Identity): GrantPayloadInput => ({
+      v: 1,
+      account: id,
+      client: subject.client,
+      sign_key: subject.signKeyB64,
+      enc_key: subject.encKeyB64,
+      kind: "device",
+      person: owner,
+      streams: { "*": ["append", "read"] },
+      rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true },
+      issue: true,
+      issued_at: 0,
+      issuer: root.client,
+    });
+    const rootGrant = signGrant(root, v1(root));
+
+    it("a backdated first version 2 grant doesn't cut off version 1 grants already held", () => {
+      const set = new GrantSet(id, [root.signKey]);
+      set.addGrant(rootGrant, 0);
+      const phone = Identity.generate();
+      set.addGrant(signGrant(root, v1(phone)), 10);
+      const laptop = Identity.generate();
+      set.addGrant(signGrant(root, { ...v1(laptop), v: 2 }), 5);
+      expect(set.grantAt(phone.client, 40)).toBeDefined();
+      expect(set.firstV2()).toBe(11);
+      expect(set.takeDisputes()).toHaveLength(1);
+      expect(set.takeDisputes()).toHaveLength(0);
+    });
+
+    it("a pinned cut-off doesn't move later, so an invented version 1 grant doesn't count", () => {
+      const laptop = Identity.generate();
+      const first = signGrant(root, { ...v1(laptop), v: 2 });
+      const invented = Identity.generate();
+      const pinned = new GrantSet(id, [root.signKey]);
+      pinned.pinFirstV2(30);
+      pinned.addGrant(rootGrant, 0);
+      pinned.addGrant(signGrant(root, v1(invented)), 40);
+      pinned.addGrant(first, 50);
+      expect(pinned.firstV2()).toBe(30);
+      expect(pinned.grantAt(invented.client, 60)).toBeUndefined();
+      expect(pinned.takeDisputes()).toHaveLength(1);
+      // Unpinned, as on a client joining now, the relay's order goes.
+      const fresh = new GrantSet(id, [root.signKey]);
+      fresh.addGrant(rootGrant, 0);
+      fresh.addGrant(signGrant(root, v1(invented)), 40);
+      fresh.addGrant(first, 50);
+      expect(fresh.firstV2()).toBe(50);
+      expect(fresh.grantAt(invented.client, 60)).toBeDefined();
+    });
+  });
+
   it("person keys and names are checked by version", () => {
     const account = new Account();
     const app = Identity.generate();

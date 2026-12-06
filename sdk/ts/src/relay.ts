@@ -451,13 +451,15 @@ export class RelayClient {
     }
     if (!response.ok) {
       const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"), this.#localNow());
-      const error = (parsed as { error?: { code?: unknown; message?: unknown } } | undefined)?.error;
+      const error = (parsed as { error?: { code?: unknown; message?: unknown; quota?: unknown } } | undefined)?.error;
       if (isRelayErrorCode(error?.code)) {
+        const quota = error.quota === "client" || error.quota === "limited" || error.quota === "devices" ? error.quota : undefined;
         throw new RelayError(
           error.code,
           response.status,
           typeof error.message === "string" ? error.message : "",
           retryAfterMs,
+          quota,
         );
       }
       throw new RelayError(null, response.status, `unexpected response to ${method} ${path}`, retryAfterMs);

@@ -55,15 +55,22 @@ export interface RevocationPayload {
   issuer: string;
 }
 
-/** A device's request to delete its own events in one stream below `before`. */
+/**
+ * A device's request to delete events in one stream below `before`: its own,
+ * or, with `issuer`, those of a revoked app or agent in that client's own
+ * `ext` stream (docs/protocol.md, "Pruning" and "Clearing a revoked client's
+ * stream").
+ */
 export interface PrunePayload {
   v: 1;
   account: string;
-  /** The client whose events go; it also signs the record. */
+  /** The client whose events go. It signs the record unless `issuer` is given. */
   client: string;
   stream: string;
   before: number;
   issued_at: number;
+  /** The device that signs a record clearing another client's `ext` stream. */
+  issuer?: string;
 }
 
 export interface StreamKeyPayload {
@@ -93,6 +100,16 @@ export function grantAllows(grant: GrantPayload, stream: string, op: StreamOp): 
 /** `c_` + base32(SHA-256(signing public key)[0..16]). */
 export async function clientIdFor(signKey: Uint8Array): Promise<string> {
   return "c_" + base32encode((await sha256(signKey)).slice(0, 16));
+}
+
+/**
+ * The `ext` stream of an app or agent: `s_` + base32(SHA-256("mast/ext/v1\n"
+ * + account + "\n" + client)[0..16]). Derived from the client, so the relay
+ * can tell the one stream a clearing record may name, without learning the
+ * class of any other stream.
+ */
+export async function extStreamFor(account: string, client: string): Promise<string> {
+  return "s_" + base32encode((await sha256(utf8.encode(`mast/ext/v1\n${account}\n${client}`))).slice(0, 16));
 }
 
 /** `p_` + base32(SHA-256(person public key)[0..16]). */
@@ -490,6 +507,11 @@ export function parsePrune(value: unknown): Signed<PrunePayload> {
     before: uint(o, "before", what),
     issued_at: uint(o, "issued_at", what),
   };
+  if (o.issuer !== undefined) {
+    payload.issuer = str(o, "issuer", what, CLIENT_ID);
+    // A record for one's own events has no issuer, so each has one form.
+    if (payload.issuer === payload.client) bad(what, "issuer");
+  }
   return signed(value as string, "mast/prune/v1", payloadB64, sig, payload);
 }
 

@@ -17,6 +17,8 @@ export const DEFAULT_LIMITS = {
   appendRateWindowMs: 60_000,
   maxClientBytes: 64 * 1024 * 1024,
   maxAccountBytes: 256 * 1024 * 1024,
+  maxLimitedClientBytes: 8 * 1024 * 1024,
+  maxLimitedBytes: 32 * 1024 * 1024,
   pruneMinAgeMs: PRUNE_MIN_AGE_MS,
 } as const;
 
@@ -29,8 +31,17 @@ export interface EdgeLimitPeriods {
 export interface AccountLimits {
   appendRateEvents: number;
   appendRateWindowMs: number;
+  /** What one device may store. */
   maxClientBytes: number;
+  /** What the account may store: its devices' share plus its apps' and agents' share. */
   maxAccountBytes: number;
+  /** What one app or agent may store. */
+  maxLimitedClientBytes: number;
+  /**
+   * What the account's apps and agents may store together. Devices share the
+   * rest of `maxAccountBytes`, which nothing an app or agent does can fill.
+   */
+  maxLimitedBytes: number;
   /** The youngest event, by `received`, a prune may delete. */
   pruneMinAgeMs: number;
 }
@@ -57,6 +68,8 @@ export function accountLimits(env: Partial<Record<string, unknown>>): AccountLim
     appendRateWindowMs: parsePositiveInt(env.APPEND_RATE_WINDOW_MS, DEFAULT_LIMITS.appendRateWindowMs),
     maxClientBytes: parsePositiveInt(env.MAX_CLIENT_BYTES, DEFAULT_LIMITS.maxClientBytes),
     maxAccountBytes: parsePositiveInt(env.MAX_ACCOUNT_BYTES, DEFAULT_LIMITS.maxAccountBytes),
+    maxLimitedClientBytes: parsePositiveInt(env.MAX_LIMITED_CLIENT_BYTES, DEFAULT_LIMITS.maxLimitedClientBytes),
+    maxLimitedBytes: parsePositiveInt(env.MAX_LIMITED_BYTES, DEFAULT_LIMITS.maxLimitedBytes),
     pruneMinAgeMs: parsePositiveInt(env.PRUNE_MIN_AGE_MS, DEFAULT_LIMITS.pruneMinAgeMs),
   };
 }

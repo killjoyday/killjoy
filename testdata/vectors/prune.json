@@ -1,11 +1,32 @@
 {
   "account": "a_hn52xv7rywl7bblfhygosmh3he",
+  "clear": {
+    "payload": {
+      "account": "a_hn52xv7rywl7bblfhygosmh3he",
+      "before": 2048,
+      "client": "c_tnyjqzs3l27aqplberpe4yjcmi",
+      "issued_at": 1796100120000,
+      "issuer": "c_gghazvp7f3qxwkellwp4lgycqi",
+      "stream": "s_veidwuz4x47sybcthj3obyqhpe",
+      "v": 1
+    },
+    "payload_b64": "eyJ2IjoxLCJhY2NvdW50IjoiYV9objUyeHY3cnl3bDdiYmxmaHlnb3NtaDNoZSIsImNsaWVudCI6ImNfdG55anF6czNsMjdhcXBsYmVycGU0eWpjbWkiLCJzdHJlYW0iOiJzX3ZlaWR3dXo0eDQ3c3liY3RoajNvYnlxaHBlIiwiYmVmb3JlIjoyMDQ4LCJpc3N1ZWRfYXQiOjE3OTYxMDAxMjAwMDAsImlzc3VlciI6ImNfZ2doYXp2cDdmM3F4d2tlbGx3cDRsZ3ljcWkifQ",
+    "sig": "xvdyniCowkHFyep1UYN8aM_XjpwTMsIlfSk14gB36t2PYVVTmRTGZmo_cXBBzL7748od0ajCO-Etr6g-K3YKBA",
+    "signer_key": "pB_Psw62IKTFDzUeeS6u3K2txK2eZaCEt9GRtPeM_No",
+    "signing_input": "mast/prune/v1\neyJ2IjoxLCJhY2NvdW50IjoiYV9objUyeHY3cnl3bDdiYmxmaHlnb3NtaDNoZSIsImNsaWVudCI6ImNfdG55anF6czNsMjdhcXBsYmVycGU0eWpjbWkiLCJzdHJlYW0iOiJzX3ZlaWR3dXo0eDQ3c3liY3RoajNvYnlxaHBlIiwiYmVmb3JlIjoyMDQ4LCJpc3N1ZWRfYXQiOjE3OTYxMDAxMjAwMDAsImlzc3VlciI6ImNfZ2doYXp2cDdmM3F4d2tlbGx3cDRsZ3ljcWkifQ",
+    "value": "eyJ2IjoxLCJhY2NvdW50IjoiYV9objUyeHY3cnl3bDdiYmxmaHlnb3NtaDNoZSIsImNsaWVudCI6ImNfdG55anF6czNsMjdhcXBsYmVycGU0eWpjbWkiLCJzdHJlYW0iOiJzX3ZlaWR3dXo0eDQ3c3liY3RoajNvYnlxaHBlIiwiYmVmb3JlIjoyMDQ4LCJpc3N1ZWRfYXQiOjE3OTYxMDAxMjAwMDAsImlzc3VlciI6ImNfZ2doYXp2cDdmM3F4d2tlbGx3cDRsZ3ljcWkifQ.xvdyniCowkHFyep1UYN8aM_XjpwTMsIlfSk14gB36t2PYVVTmRTGZmo_cXBBzL7748od0ajCO-Etr6g-K3YKBA"
+  },
   "client": {
     "client": "c_gghazvp7f3qxwkellwp4lgycqi",
     "enc_key": "rPKOIMvTQj_zBMxwNjWi3dmMgMH2dmq2uM5gUR8FzW4",
     "enc_secret": "JTCj54dHP11PSP9D5rAwwWFs2IqYZAHnNb79K9evvjM",
     "sign_key": "pB_Psw62IKTFDzUeeS6u3K2txK2eZaCEt9GRtPeM_No",
     "sign_seed": "90ao0sjECTVnerMl7HRwTGt0OI_3Ak6yi0XtdqBQhmY"
+  },
+  "ext_stream": {
+    "client": "c_tnyjqzs3l27aqplberpe4yjcmi",
+    "input": "mast/ext/v1\na_hn52xv7rywl7bblfhygosmh3he\nc_tnyjqzs3l27aqplberpe4yjcmi",
+    "stream": "s_veidwuz4x47sybcthj3obyqhpe"
   },
   "record": {
     "payload": {
