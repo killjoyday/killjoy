@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'preact/hooks';
 import type { GroupBy, Interval, RuleState, StoredEvent, TimeMs } from '../api/types';
-import { conditionText, matcherText, ruleName, stateText } from '../lib/describe';
+import { conditionText, matcherText, progressText, ruleName, senderName, stateText } from '../lib/describe';
 import { clock, count, date, duration, list, relative, when } from '../lib/format';
 import { upcoming } from '../lib/next';
 import { href } from '../lib/route';
@@ -420,7 +420,7 @@ function NowPanel() {
   const live = current.value;
   const inForce = (all ?? []).filter((r) => r.rule.kind === 'block' && r.retired === undefined && (r.in_force || r.unreadable) && !r.lifted);
   const lifted = (all ?? []).filter((r) => r.rule.kind === 'block' && r.lifted && r.retired === undefined);
-  const next = all ? upcoming(all, t, tz).slice(0, 6) : [];
+  const next = all ? upcoming(all, t).slice(0, 6) : [];
   return (
     <section aria-labelledby="now-h">
       <div class="section-head">
@@ -449,12 +449,16 @@ function NowPanel() {
           {inForce.map((r) => (
             <BlockNow key={r.rule.id} state={r} />
           ))}
-          {lifted.map((r) => (
-            <li key={r.rule.id}>
-              <a href={href(`rules/${r.rule.id}`)}>{r.rule.name || 'Unnamed rule'}</a>
-              <div class="small muted">{stateText(r, c).label}. It would otherwise apply to {matcherSummary(r)}.</div>
-            </li>
-          ))}
+          {lifted.map((r) => {
+            const prog = r.progress ? progressText(r.rule, r.progress, c) : null;
+            return (
+              <li key={r.rule.id}>
+                <a href={href(`rules/${r.rule.id}`)}>{r.rule.name || 'Unnamed rule'}</a>
+                <div class="small muted">{stateText(r, c).label}. It would otherwise apply to {matcherSummary(r)}.</div>
+                {prog && <div class="small faint num">{prog.inline}</div>}
+              </li>
+            );
+          })}
         </ul>
       )}
       <h3 style={{ marginTop: '24px', marginBottom: '6px' }}>Coming up</h3>
@@ -486,7 +490,11 @@ function matcherSummary(r: RuleState): string {
 
 function BlockNow({ state }: { state: RuleState }) {
   const c = ctx.value;
+  const tz = zone.value;
+  const t = now.value;
   const why = state.unreadable ? 'This device can’t read it fully, so it applies as a plain block.' : `Because: ${conditionText(state.rule.when ?? 'always', c)}.`;
+  const prog = state.progress ? progressText(state.rule, state.progress, c) : null;
+  const by = senderName(state.sender, c);
   return (
     <li>
       <div class="spread">
@@ -495,9 +503,16 @@ function BlockNow({ state }: { state: RuleState }) {
         </a>
         <span class="tag active">in force</span>
       </div>
-      <div class="small">Restricts {matcherSummary(state)}.</div>
+      <div class="small">
+        Restricts {matcherSummary(state)}.
+        {state.in_force_until !== undefined && (
+          <span class="muted"> Until {when(state.in_force_until, tz, t)}.</span>
+        )}
+      </div>
       <div class="small muted">{why}</div>
-      {state.retiring?.[0]?.at !== undefined && <div class="small muted">Retiring {relative(state.retiring[0].at, now.value)}.</div>}
+      {prog && <div class="small faint num">{prog.inline}</div>}
+      {by && <div class="small faint">Added by {by}</div>}
+      {state.retiring?.[0]?.at !== undefined && <div class="small muted">Retiring {relative(state.retiring[0].at, t)}.</div>}
     </li>
   );
 }

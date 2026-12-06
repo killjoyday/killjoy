@@ -233,13 +233,34 @@ export type PairingState =
   | { state: 'done'; account: AccountId; person: PersonId }
   | { state: 'failed'; reason: string };
 
+export interface InspectPairing {
+  code: string;
+}
+
+export interface PairingPreview {
+  client: ClientId;
+  name: string;
+  kind: ClientKind;
+}
+
+export interface GrantSpec {
+  read?: StreamClass[];
+  write?: StreamClass[];
+  rules?: RuleCaps;
+  expires_at?: TimeMs;
+}
+
 export interface AcceptPairing {
   code: string;
+  kind?: ClientKind;
+  grant?: GrantSpec;
 }
 
 export interface PairingAccepted {
   device: ClientId;
   name: string;
+  kind?: ClientKind;
+  grant?: GrantSummary;
 }
 
 export type ClientKind = 'device' | 'app' | 'agent';
@@ -279,6 +300,11 @@ export interface GrantSummary {
 
 export interface Devices {
   devices: DeviceInfo[];
+}
+
+export interface DeviceRevoked {
+  device: ClientId;
+  revoked_at: TimeMs;
 }
 
 // ---------------------------------------------------------------------------
@@ -456,6 +482,36 @@ export interface RetireStarted {
   event: EventId;
   at?: TimeMs;
   needs_approval: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Proposals
+
+export interface ProposalItem {
+  event: EventId;
+  sender: ClientId;
+  sender_name?: string;
+  sender_kind?: ClientKind;
+  time: TimeMs;
+  received?: TimeMs;
+  add?: Rule;
+  retire?: RuleId;
+  reason?: string;
+}
+
+export interface Proposals {
+  proposals: ProposalItem[];
+}
+
+export interface ProposalAccepted {
+  proposal: EventId;
+  event: EventId;
+  added?: RuleAdded;
+  retired?: RetireStarted;
+}
+
+export interface DeclineProposal {
+  reason?: string;
 }
 
 // ---------------------------------------------------------------------------

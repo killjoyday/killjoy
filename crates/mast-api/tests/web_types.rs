@@ -18,7 +18,7 @@
 
 use mast_api::testing;
 use mast_api::*;
-use mast_model::{Attestation, Mapping, TimeMs};
+use mast_model::{AddBlockCap, Attestation, ClientKind, Mapping, RuleCaps, StreamClass, TimeMs};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -97,6 +97,7 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
         .unwrap();
     let demo_rules = runtime.block_on(async { demo.rules().await.unwrap() });
     let demo_devices = runtime.block_on(async { demo.devices().await.unwrap() });
+    let demo_proposals = runtime.block_on(async { demo.proposals().await.unwrap() });
 
     let mut rules = serde_json::to_value(&demo_rules).unwrap();
     rules["rules"].as_array_mut().unwrap().push(json!({
@@ -134,7 +135,20 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
                 "capabilities": { "platform": "linux", "observe": ["foreground"], "enforce": ["block", "lock_out"] },
                 "zone": "Australia/Melbourne", "now": NOW.0, "clock_offset_ms": -12,
                 "account": { "account": "a_aaaaaaaaaaaaaaaaaaaaaaaaaa", "relay": "https://relay.example", "connected": true, "last_heard": NOW.0 },
-                "outbox": 3
+                "outbox": 3, "rejected": 1, "dropped": 2, "relay_error": "connection timed out"
+            })),
+        ),
+        (
+            "statusRevoked",
+            "Status",
+            parse::<Status>(json!({
+                "version": "0.1.0", "model_version": 1, "device": testing::DEVICE, "device_name": "laptop",
+                "person": testing::PERSON,
+                "capabilities": { "platform": "linux", "observe": ["foreground"], "enforce": ["block", "lock_out"] },
+                "zone": "Australia/Melbourne", "now": NOW.0, "clock_offset_ms": 0,
+                "account": { "account": "a_aaaaaaaaaaaaaaaaaaaaaaaaaa", "relay": "https://relay.example", "connected": false, "last_heard": NOW.0 - 600_000, "revoked": true },
+                "outbox": 0, "rejected": 0, "dropped": 0,
+                "relay_error": "this device was removed from the account"
             })),
         ),
         (
@@ -183,9 +197,45 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             parse::<PairingState>(json!({ "state": "failed", "reason": "expired" })),
         ),
         (
+            "inspectPairing",
+            "InspectPairing",
+            parse::<InspectPairing>(json!({ "code": "AGNT-5678" })),
+        ),
+        (
+            "pairingPreview",
+            "PairingPreview",
+            parse::<PairingPreview>(
+                json!({ "client": testing::AGENT_CLIENT, "name": "coach", "kind": "agent" }),
+            ),
+        ),
+        (
+            "grantSpec",
+            "GrantSpec",
+            parse::<GrantSpec>(json!({
+                "read": ["summary", "rules"],
+                "write": ["ext", "rules"],
+                "rules": { "add_block": { "max_retire_ms": 86_400_000 }, "add_allow": false, "retire": false },
+                "expires_at": NOW.0 + 30 * TimeMs::DAY
+            })),
+        ),
+        (
             "acceptPairing",
             "AcceptPairing",
             parse::<AcceptPairing>(json!({ "code": "WXYZ-2345" })),
+        ),
+        (
+            "acceptPairingAgent",
+            "AcceptPairing",
+            parse::<AcceptPairing>(json!({
+                "code": "AGNT-5678",
+                "kind": "agent",
+                "grant": {
+                    "read": ["summary", "rules"],
+                    "write": ["ext", "rules"],
+                    "rules": { "add_block": { "max_retire_ms": 86_400_000 }, "add_allow": false, "retire": false },
+                    "expires_at": NOW.0 + 30 * TimeMs::DAY
+                }
+            })),
         ),
         (
             "pairingAccepted",
@@ -193,9 +243,29 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             parse::<PairingAccepted>(json!({ "device": testing::OTHER_DEVICE, "name": "phone" })),
         ),
         (
+            "pairingAcceptedAgent",
+            "PairingAccepted",
+            parse::<PairingAccepted>(json!({
+                "device": testing::AGENT_CLIENT,
+                "name": "coach",
+                "kind": "agent",
+                "grant": {
+                    "read": ["summary", "rules"],
+                    "write": ["rules", "ext"],
+                    "rules": { "add_block": { "max_retire_ms": 86_400_000 }, "add_allow": false, "retire": false },
+                    "expires_at": NOW.0 + 30 * TimeMs::DAY
+                }
+            })),
+        ),
+        (
             "devices",
             "Devices",
             serde_json::to_value(&demo_devices).unwrap(),
+        ),
+        (
+            "deviceRevoked",
+            "DeviceRevoked",
+            parse::<DeviceRevoked>(json!({ "device": testing::OTHER_DEVICE, "revoked_at": NOW.0 })),
         ),
         (
             "usageSummary",
@@ -290,6 +360,26 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             parse::<RetireStarted>(
                 json!({ "event": "01JDEMAAAAAAAAAAAAAAAAAAAH", "at": NOW.0, "needs_approval": false }),
             ),
+        ),
+        (
+            "proposals",
+            "Proposals",
+            serde_json::to_value(&demo_proposals).unwrap(),
+        ),
+        (
+            "proposalAccepted",
+            "ProposalAccepted",
+            parse::<ProposalAccepted>(json!({
+                "proposal": "01JDEMAAAAAAAAAAAAAAAAAAAI",
+                "event": "01JDEMAAAAAAAAAAAAAAAAAAAJ",
+                "added": { "rule": everything_rule(), "event": "01JDEMAAAAAAAAAAAAAAAAAAAG" },
+                "retired": { "event": "01JDEMAAAAAAAAAAAAAAAAAAAH", "at": NOW.0 + 86_400_000, "needs_approval": false }
+            })),
+        ),
+        (
+            "declineProposal",
+            "DeclineProposal",
+            parse::<DeclineProposal>(json!({ "reason": "Keep the limit for now" })),
         ),
         (
             "decision",
@@ -400,6 +490,149 @@ fn template_rules() -> Vec<(String, Value)> {
         .collect()
 }
 
+/// Grant readings generated by Rust so the dashboard's live preview and client
+/// list match the service's wording across every grant shape.
+fn grant_descriptions() -> Vec<Value> {
+    let cases: Vec<(ClientKind, GrantSummary)> = vec![
+        (
+            ClientKind::Device,
+            GrantSummary {
+                read: vec![
+                    StreamClass::Summary,
+                    StreamClass::Rules,
+                    StreamClass::State,
+                    StreamClass::Detail,
+                    StreamClass::Ext,
+                ],
+                write: vec![
+                    StreamClass::Summary,
+                    StreamClass::Rules,
+                    StreamClass::State,
+                    StreamClass::Detail,
+                    StreamClass::Ext,
+                ],
+                rules: Some(RuleCaps {
+                    add_block: Some(AddBlockCap {
+                        max_retire_ms: None,
+                    }),
+                    add_allow: true,
+                    retire: true,
+                }),
+                issue: true,
+                expires_at: None,
+            },
+        ),
+        (
+            ClientKind::App,
+            GrantSummary::from_spec(&GrantSpec::default()),
+        ),
+        (
+            ClientKind::App,
+            GrantSummary::from_spec(&GrantSpec {
+                read: vec![StreamClass::Summary],
+                ..GrantSpec::default()
+            }),
+        ),
+        (
+            ClientKind::Agent,
+            GrantSummary::from_spec(&GrantSpec {
+                read: vec![StreamClass::Summary, StreamClass::Rules],
+                ..GrantSpec::default()
+            }),
+        ),
+        (
+            ClientKind::Agent,
+            GrantSummary::from_spec(&GrantSpec {
+                read: vec![StreamClass::Summary, StreamClass::Rules],
+                write: vec![StreamClass::Rules, StreamClass::Ext],
+                rules: Some(RuleCaps {
+                    add_block: Some(AddBlockCap {
+                        max_retire_ms: Some(86_400_000),
+                    }),
+                    add_allow: false,
+                    retire: false,
+                }),
+                expires_at: Some(TimeMs(NOW.0 + 30 * TimeMs::DAY)),
+            }),
+        ),
+        (
+            ClientKind::Agent,
+            GrantSummary::from_spec(&GrantSpec {
+                read: vec![StreamClass::Summary, StreamClass::Rules],
+                write: vec![StreamClass::Rules],
+                rules: Some(RuleCaps {
+                    add_block: Some(AddBlockCap {
+                        max_retire_ms: Some(0),
+                    }),
+                    add_allow: false,
+                    retire: false,
+                }),
+                expires_at: None,
+            }),
+        ),
+        (
+            ClientKind::Agent,
+            GrantSummary::from_spec(&GrantSpec {
+                read: vec![
+                    StreamClass::Summary,
+                    StreamClass::Rules,
+                    StreamClass::Detail,
+                ],
+                write: vec![StreamClass::Rules, StreamClass::Ext],
+                rules: Some(RuleCaps {
+                    add_block: Some(AddBlockCap {
+                        max_retire_ms: None,
+                    }),
+                    add_allow: false,
+                    retire: true,
+                }),
+                expires_at: None,
+            }),
+        ),
+        (
+            ClientKind::Agent,
+            GrantSummary::from_spec(&GrantSpec {
+                read: vec![StreamClass::Rules],
+                write: vec![],
+                rules: Some(RuleCaps {
+                    add_block: None,
+                    add_allow: false,
+                    retire: true,
+                }),
+                expires_at: None,
+            }),
+        ),
+        (
+            ClientKind::Agent,
+            GrantSummary::from_spec(&GrantSpec {
+                read: vec![
+                    StreamClass::Summary,
+                    StreamClass::Rules,
+                    StreamClass::Detail,
+                    StreamClass::State,
+                    StreamClass::Ext,
+                ],
+                write: vec![StreamClass::Rules, StreamClass::Ext],
+                rules: Some(RuleCaps {
+                    add_block: Some(AddBlockCap {
+                        max_retire_ms: None,
+                    }),
+                    add_allow: true,
+                    retire: true,
+                }),
+                expires_at: None,
+            }),
+        ),
+    ];
+    cases
+        .into_iter()
+        .map(|(kind, grant)| {
+            let text = grant.describe_capabilities(kind);
+            json!({ "kind": kind, "grant": grant, "text": text })
+        })
+        .collect()
+}
+
 fn render() -> String {
     let mut out = String::from(
         "// Generated by crates/mast-api/tests/web_types.rs. Do not edit.\n\
@@ -425,6 +658,10 @@ fn render() -> String {
         let json = serde_json::to_string_pretty(&value).unwrap();
         out.push_str(&format!("export const {name}: T.Rule = {json};\n\n"));
     }
+    let grant_json = serde_json::to_string_pretty(&grant_descriptions()).unwrap();
+    out.push_str(&format!(
+        "/** Plain-language grant readings from Rust, for parity tests. */\nexport const grantDescriptions: {{ kind: T.ClientKind; grant: T.GrantSummary; text: string }}[] = {grant_json};\n"
+    ));
     out
 }
 

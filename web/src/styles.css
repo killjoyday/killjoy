@@ -214,11 +214,24 @@ textarea:focus-visible {
 }
 
 .nav a {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 5px 10px;
   margin-left: -10px;
   border-radius: var(--radius);
   color: var(--text-2);
+}
+
+.nav-count {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 .nav a:hover {
@@ -238,6 +251,31 @@ textarea:focus-visible {
   font-size: 12px;
   color: var(--text-3);
   line-height: 1.6;
+}
+
+.nav .foot a.foot-link {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+}
+
+.nav .foot a.foot-link:hover {
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.nav .foot a.foot-link.warn {
+  color: var(--warn);
+}
+
+.foot-error {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dot {
@@ -861,7 +899,8 @@ pre.command {
   padding: 10px 12px;
   border-radius: var(--radius);
   font-size: 13px;
-  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   margin: 12px 0 0;
 }
 
@@ -1161,6 +1200,27 @@ svg.chart g:focus {
 
 .statement h3 {
   margin-bottom: 4px;
+}
+
+.progress-box {
+  padding-top: 4px;
+}
+
+.progress-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--fill-2);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--bar);
+  border-radius: 3px;
+}
+
+.progress-fill.over {
+  background: var(--accent);
 }
 
 /* builder */
@@ -1609,18 +1669,172 @@ summary.label {
 
 /* devices */
 
-table.devices td:nth-child(2) {
-  white-space: nowrap;
+.client-group + .client-group {
+  margin-top: 24px;
 }
 
-table.devices td:last-child {
-  text-align: right;
+.client-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 20px;
 }
 
-table.devices tr.group th {
-  padding-top: 18px;
+.client-row .title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.client-row .title h4 {
+  font-size: 15px;
   font-weight: 600;
-  border-bottom: 0;
+}
+
+.client-row .access {
+  color: var(--text-2);
+  grid-column: 1;
+}
+
+.client-row .meta {
+  grid-column: 1;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.client-row .controls {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.client-row.inactive .title h4,
+.client-row.inactive .access {
+  color: var(--text-3);
+}
+
+.admit-panel {
+  max-width: 680px;
+  padding-top: 4px;
+}
+
+.preset-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--rule);
+}
+
+.preset {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--rule);
+  cursor: pointer;
+}
+
+.preset:hover {
+  background: var(--shade);
+}
+
+.preset.chosen {
+  background: var(--fill);
+}
+
+.preset input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.preset > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.preset strong {
+  font-weight: 550;
+}
+
+.admit-details {
+  padding: 14px 0 6px 14px;
+  border-left: 2px solid var(--rule);
+}
+
+.check-block {
+  display: flex;
+  align-items: flex-start;
+}
+
+.check-block input {
+  margin-top: 4px;
+  flex-shrink: 0;
+}
+
+.indent {
+  padding-left: 22px;
+}
+
+/* proposals */
+
+.proposal {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 24px;
+  align-items: start;
+}
+
+.proposal .title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.proposal-reason {
+  color: var(--text);
+  max-width: 64ch;
+}
+
+.proposal-change {
+  padding-left: 12px;
+  border-left: 2px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.proposal .controls {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .proposal {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .proposal .controls {
+    margin-top: 6px;
+  }
+}
+
+@media (max-width: 640px) {
+  .client-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .client-row .controls {
+    grid-column: 1;
+    grid-row: auto;
+    margin-top: 6px;
+  }
+  .client-row .controls .button.quiet {
+    margin-left: -8px;
+  }
 }
 
 @media (max-width: 640px) {

@@ -12,7 +12,7 @@ pnpm test           # unit tests (vitest)
 pnpm build          # writes build/, which the Rust build embeds
 ```
 
-The demo server is the real loopback transport with a `FakeBackend` holding two weeks of usage, two devices, an app, an agent and rules in every state:
+The demo server is the real loopback transport with a `FakeBackend` holding two weeks of usage, two devices, an app, an agent with a narrow grant, open proposals (an allow and a retirement), waiting pairing requests (`WXYZ-2345` for a device, `APPP-3456` for an app, `AGNT-5678` for an agent) and rules in every state. Pass `--revoked` to preview the removed-device state, or `--relay-error "<msg>"` for a relay error:
 
 ```sh
 pnpm build
@@ -35,7 +35,7 @@ rcargo --pull tmp/api-fixtures.gen.ts test -p mast-api --test web_types -- --ign
 command cp target/tmp/api-fixtures.gen.ts web/src/api/fixtures.gen.ts
 ```
 
-The same fixtures carry Rust's output for each template, which `src/lib/templates.test.ts` compares with the preview the template forms show.
+The same fixtures carry Rust's output for each template (`src/lib/templates.test.ts`) and for plain-word client access readings (`src/lib/grants.test.ts`), so TypeScript stays aligned with the service.
 
 ## End-to-end tests and screenshots
 
@@ -49,7 +49,7 @@ Both need the demo binary built as above and a Playwright Chromium (`npx playwri
 ## Layout
 
 - `src/api/`: types, the client (`client.ts`) and the `/watch` stream (`watch.ts`, fetch-based so it can send the token).
-- `src/state/`: signals for connection, status, rules and devices, refreshed by `/watch` messages rather than polling.
-- `src/lib/`: formatting, time zones, the catalogue, rules in plain words (`describe.ts`), the builder's draft model (`builder.ts`) and template previews.
+- `src/state/`: signals for connection, status, rules, devices and open proposals, refreshed by `/watch` messages rather than polling.
+- `src/lib/`: formatting, time zones, the catalogue, rules in plain words (`describe.ts`), client access readings and admit presets (`grants.ts`), proposal outcomes (`proposals.ts`), the builder's draft model (`builder.ts`) and template previews.
 - `src/ui/`: shared controls and the inline-SVG charts.
 - `src/screens/`: one file per screen.

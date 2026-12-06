@@ -1,11 +1,43 @@
 import { useEffect, useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
-import type { Capabilities, DeviceInfo, PairingState } from '../api/types';
-import { clock, date, durationWords, list, relative } from '../lib/format';
+import type { Capabilities, ClientKind, DeviceInfo, PairingPreview, PairingState, StreamClass } from '../api/types';
+import { clock, count, date, durationWords, list, relative } from '../lib/format';
+import {
+  defaultDraft,
+  describeGrant,
+  draftToSpec,
+  type ExpiryPreset,
+  type GrantDraft,
+  hasRuleRights,
+  inactiveReason,
+  matchingPreset,
+  normalizeGrantSpec,
+  presetsFor,
+  STREAM_CLASS_ORDER,
+  validateGrantDraft,
+} from '../lib/grants';
 import { api, connection, devices, devicesError, now, refreshDevices, refreshStatus, status, zone } from '../state/store';
-import { Confirm, Empty, Field, Loading } from '../ui/common';
+import { Confirm, DurationInput, Empty, Field, Loading, Segmented } from '../ui/common';
 
-const KIND_NAMES = { device: 'Device', app: 'App', agent: 'Agent' } as const;
+const KIND_NAMES: Record<ClientKind, string> = { device: 'Device', app: 'App', agent: 'Agent' };
+const KIND_GROUPS: Record<ClientKind, string> = { device: 'Devices', app: 'Apps', agent: 'Agents' };
+
+const READ_CLASS_OPTIONS: [StreamClass, string, string][] = [
+  ['summary', 'Daily totals', 'Totals per category and service'],
+  ['rules', 'Rules and mappings', 'Active rules, limits and categories'],
+  ['detail', 'Detailed usage', 'Individual apps, websites, opens and notifications'],
+  ['state', 'Device status', 'Heartbeats, device capabilities and approvals'],
+  ['ext', 'App and agent events', 'Events and proposals sent by connected apps and agents'],
+];
+
+const EXPIRY_OPTIONS: [ExpiryPreset, string][] = [
+  ['never', 'Never'],
+  ['24h', '24 hours'],
+  ['7d', '7 days'],
+  ['30d', '30 days'],
+  ['90d', '90 days'],
+  ['custom', 'Custom'],
+];
 
 /** A heartbeat older than this reads as "quiet". Devices send one every few minutes. */
 const QUIET_MS = 15 * 60_000;
@@ -37,10 +69,17 @@ export function Devices() {
         <>
           <ThisDevice />
           {s.account ? (
-            <>
-              <AddDevice />
-              <DeviceList />
-            </>
+            s.account.revoked ? (
+              <>
+                <Rejoin relay={s.account.relay} deviceName={s.device_name} />
+                <DeviceList readOnly />
+              </>
+            ) : (
+              <>
+                <AdmitClient />
+                <DeviceList />
+              </>
+            )
           ) : (
             <Setup />
           )}
@@ -66,11 +105,19 @@ function ThisDevice() {
         <dt>Account</dt>
         <dd>
           {s.account ? (
-            <>
-              {s.account.connected ? 'Synced through ' : 'Can’t reach '}
-              <code>{s.account.relay}</code>
-              {s.account.last_heard && !s.account.connected && `, last heard ${relative(s.account.last_heard, now.value)}`}
-            </>
+            s.account.revoked ? (
+              <>
+                <span class="danger-text">Removed from the account</span> on <code>{s.account.relay}</code>
+                {s.account.last_heard && `, last heard ${relative(s.account.last_heard, now.value)}`}. Existing rules
+                still apply here, but nothing syncs until this device rejoins.
+              </>
+            ) : (
+              <>
+                {s.account.connected ? 'Synced through ' : 'Can’t reach '}
+                <code>{s.account.relay}</code>
+                {s.account.last_heard && !s.account.connected && `, last heard ${relative(s.account.last_heard, now.value)}`}
+              </>
+            )
           ) : (
             'None. This device runs on its own: its rules apply here only.'
           )}
@@ -78,7 +125,33 @@ function ThisDevice() {
         {s.outbox > 0 && (
           <>
             <dt>Waiting to send</dt>
-            <dd>{s.outbox} events, sent when the relay is reachable</dd>
+            <dd class="num">
+              {count(s.outbox)} {s.outbox === 1 ? 'event' : 'events'}, sent when the relay is reachable
+            </dd>
+          </>
+        )}
+        {s.rejected > 0 && (
+          <>
+            <dt>Refused by relay</dt>
+            <dd class="warn num">
+              {count(s.rejected)} {s.rejected === 1 ? 'event' : 'events'} refused by the relay since this service
+              started
+            </dd>
+          </>
+        )}
+        {s.dropped > 0 && (
+          <>
+            <dt>Dropped incoming</dt>
+            <dd class="muted num">
+              {count(s.dropped)} incoming {s.dropped === 1 ? 'event' : 'events'} failed checks and{' '}
+              {s.dropped === 1 ? 'was' : 'were'} ignored
+            </dd>
+          </>
+        )}
+        {s.relay_error && (
+          <>
+            <dt>Relay error</dt>
+            <dd class="warn">{s.relay_error}</dd>
           </>
         )}
         <dt>Clock</dt>
@@ -178,9 +251,31 @@ function Create() {
   );
 }
 
-function Join() {
+function Rejoin({ relay, deviceName }: { relay: string; deviceName: string }) {
+  return (
+    <section class="section" aria-labelledby="rejoin-account">
+      <div class="section-head">
+        <h2 id="rejoin-account">Rejoin the account</h2>
+      </div>
+      <div class="stack measure" style={{ marginBottom: '16px' }}>
+        <p class="muted">
+          This device was removed from the account. Rules already on it still apply, and it can’t sync, admit other
+          clients or remove them until it rejoins.
+        </p>
+        <p class="muted">
+          Start a new pairing below and enter the code on another device in your account. You can also rejoin from a
+          terminal:
+        </p>
+        <pre class="command">{`mast pair start --relay ${relay} --device-name ${deviceName}`}</pre>
+      </div>
+      <Join initialRelay={relay} rejoin />
+    </section>
+  );
+}
+
+function Join({ initialRelay = '', rejoin = false }: { initialRelay?: string; rejoin?: boolean }) {
   const s = status.value!;
-  const [relay, setRelay] = useState('');
+  const [relay, setRelay] = useState(initialRelay);
   const [name, setName] = useState(s.device_name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -257,8 +352,11 @@ function Join() {
           Pairing didn’t finish: {pairing.reason}. Try again with a new code.
         </p>
       )}
-      <p class="muted">This shows a code. Enter it on a device already in the account to let this one in.</p>
-      <Field label="Relay address" help="The same relay your other devices use. Its Devices screen shows it.">
+      {!rejoin && <p class="muted">This shows a code. Enter it on a device already in the account to let this one in.</p>}
+      <Field
+        label="Relay address"
+        help={rejoin ? 'The relay this device belonged to.' : 'The same relay your other devices use. Its Devices screen shows it.'}
+      >
         <input type="url" required placeholder="https://relay.example" value={relay} onInput={(e) => setRelay(e.currentTarget.value)} />
       </Field>
       <Field label="Name for this device">
@@ -278,86 +376,360 @@ function Join() {
   );
 }
 
-// ----------------------------------------------------- accept a new device
+// ----------------------------------------------------- admit a new client
 
-function AddDevice() {
+function AdmitClient() {
   const [code, setCode] = useState('');
-  const [confirm, setConfirm] = useState(false);
+  const [inspectedCode, setInspectedCode] = useState('');
+  const [preview, setPreview] = useState<PairingPreview | null>(null);
+  const [draft, setDraft] = useState<GrantDraft>(() => defaultDraft('agent'));
+  const [showDetails, setShowDetails] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<string | null>(null);
   const clean = code.trim().toUpperCase();
+  const offline = connection.value === 'offline';
 
-  const accept = async () => {
+  const inspect = async () => {
+    if (!clean) return;
     setBusy(true);
     setError(null);
+    setAdded(null);
     try {
-      const done = await api.acceptPairing({ code: clean });
-      setAdded(done.name);
-      setCode('');
-      setConfirm(false);
-      await refreshDevices();
+      const found = await api.inspectPairing({ code: clean });
+      setPreview(found);
+      setInspectedCode(clean);
+      if (found.kind !== 'device') {
+        setDraft(defaultDraft(found.kind));
+        setShowDetails(false);
+      }
     } catch (e) {
-      setError(e instanceof ApiError && e.kind === 'not_found' ? 'No device is waiting with that code. Check it, or get a new one on the other device.' : message(e));
+      setError(
+        e instanceof ApiError && e.kind === 'not_found'
+          ? 'No device, app or agent is waiting with that code. Check it, or ask for a new one.'
+          : message(e),
+      );
     } finally {
       setBusy(false);
     }
   };
 
+  const reset = () => {
+    setPreview(null);
+    setInspectedCode('');
+    setError(null);
+  };
+
+  const t = status.value?.now ?? now.value;
+  const tz = zone.value;
+  const limitedKind = preview && preview.kind !== 'device' ? preview.kind : null;
+  const draftError = limitedKind ? validateGrantDraft(draft) : null;
+  const spec = limitedKind ? draftToSpec(draft, t) : undefined;
+  const previewStatement =
+    preview &&
+    (preview.kind === 'device'
+      ? 'Full device access. It gets the account’s keys, so it can read and add to everything, add and remove rules, and admit other clients. Does not expire.'
+      : describeGrant(preview.kind, normalizeGrantSpec(spec!), tz, t, true));
+
+  const admit = async () => {
+    if (!preview || draftError) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const nowMs = status.value?.now ?? Date.now();
+      const body =
+        preview.kind === 'device'
+          ? { code: inspectedCode, kind: 'device' as const }
+          : { code: inspectedCode, kind: preview.kind, grant: draftToSpec(draft, nowMs) };
+      const done = await api.acceptPairing(body);
+      const kind = done.kind ?? preview.kind;
+      const summary = done.grant ? ` ${describeGrant(kind, done.grant, tz, nowMs)}` : '';
+      setAdded(`Admitted ${done.name} (${KIND_NAMES[kind].toLowerCase()}).${summary}`);
+      setCode('');
+      setPreview(null);
+      setInspectedCode('');
+      await refreshDevices();
+    } catch (e) {
+      setError(
+        e instanceof ApiError && e.kind === 'not_found'
+          ? 'That pairing code is no longer waiting. Ask for a new one and try again.'
+          : message(e),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleRead = (cls: StreamClass) => {
+    const has = draft.read.includes(cls);
+    const next = has ? draft.read.filter((c) => c !== cls) : [...draft.read, cls];
+    setDraft({ ...draft, read: STREAM_CLASS_ORDER.filter((c) => next.includes(c)) });
+  };
+
+  const activePreset = limitedKind ? matchingPreset(limitedKind, draft) : null;
+  const rulesEnabled = hasRuleRights(draft);
+
   return (
-    <section class="section" aria-labelledby="add-device">
+    <section class="section" aria-labelledby="add-client">
       <div class="section-head">
-        <h2 id="add-device">Add a device</h2>
+        <h2 id="add-client">Connect a device, app or agent</h2>
       </div>
-      <p class="muted measure">
-        Install Mast on the new device and choose to join an account. It shows a code; enter it here.
-      </p>
-      <form
-        class="row"
-        style={{ marginTop: '12px', alignItems: 'flex-end' }}
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (clean) {
-            setError(null);
-            setConfirm(true);
-          }
-        }}
-      >
-        <Field label="Pairing code">
-          <input
-            type="text"
-            class="mono"
-            autocomplete="off"
-            autocapitalize="characters"
-            spellcheck={false}
-            placeholder="WXYZ-2345"
-            value={code}
-            onInput={(e) => setCode(e.currentTarget.value)}
-          />
-        </Field>
-        <button type="submit" class="button" disabled={!clean || connection.value === 'offline'}>
-          Add…
-        </button>
-      </form>
+      {!preview ? (
+        <>
+          <p class="muted measure">
+            Start pairing on the new device, app or agent to get a code, then enter it here to see who is asking and
+            choose what it can access.
+          </p>
+          <form
+            class="row"
+            style={{ marginTop: '12px', alignItems: 'flex-end' }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void inspect();
+            }}
+          >
+            <Field label="Pairing code">
+              <input
+                type="text"
+                class="mono"
+                autocomplete="off"
+                autocapitalize="characters"
+                spellcheck={false}
+                placeholder="WXYZ-2345"
+                value={code}
+                onInput={(e) => setCode(e.currentTarget.value)}
+              />
+            </Field>
+            <button type="submit" class="button" disabled={!clean || busy || offline}>
+              {busy ? 'Checking…' : 'Check code'}
+            </button>
+          </form>
+          {error && (
+            <p class="error-text" role="alert" style={{ marginTop: '8px' }}>
+              {error}
+            </p>
+          )}
+        </>
+      ) : (
+        <div class="admit-panel stack" aria-live="polite">
+          <div class="spread">
+            <div class="row" style={{ gap: '8px' }}>
+              <h3>{preview.name}</h3>
+              <span class="tag active">{KIND_NAMES[preview.kind].toLowerCase()}</span>
+              <span class="faint mono small">{preview.client}</span>
+            </div>
+            <button type="button" class="button quiet small" onClick={reset} disabled={busy}>
+              Use another code
+            </button>
+          </div>
+          <p class="muted small measure">
+            Code <code>{inspectedCode}</code>. Only go ahead if you can see this code on the{' '}
+            {KIND_NAMES[preview.kind].toLowerCase()} you’re connecting right now.
+          </p>
+
+          {limitedKind && (
+            <>
+              <fieldset class="stack">
+                <legend class="field-label">Choose access</legend>
+                <div class="preset-list">
+                  {presetsFor(limitedKind).map((p) => {
+                    const checked = activePreset === p.id;
+                    return (
+                      <label key={p.id} class={`preset${checked ? ' chosen' : ''}`}>
+                        <input
+                          type="radio"
+                          name="grant-preset"
+                          checked={checked}
+                          onChange={() => setDraft({ ...p.draft, read: [...p.draft.read] })}
+                        />
+                        <span>
+                          <strong>{p.label}</strong>
+                          <span class="muted small">{p.summary}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                  <label class={`preset${activePreset === 'custom' ? ' chosen' : ''}`}>
+                    <input
+                      type="radio"
+                      name="grant-preset"
+                      checked={activePreset === 'custom'}
+                      onChange={() => setShowDetails(true)}
+                    />
+                    <span>
+                      <strong>Custom</strong>
+                      <span class="muted small">Pick individual data, rule rights and expiry below.</span>
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <div>
+                <button
+                  type="button"
+                  class="link-button small"
+                  aria-expanded={showDetails}
+                  onClick={() => setShowDetails(!showDetails)}
+                >
+                  {showDetails ? 'Hide access details' : 'Adjust access details…'}
+                </button>
+              </div>
+
+              {showDetails && (
+                <div class="admit-details stack">
+                  <fieldset class="stack">
+                    <legend class="field-label">Can read</legend>
+                    {READ_CLASS_OPTIONS.map(([cls, label, help]) => (
+                      <label key={cls} class="check check-block">
+                        <input type="checkbox" checked={draft.read.includes(cls)} onChange={() => toggleRead(cls)} />
+                        <span>
+                          {label} <span class="faint small">— {help}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </fieldset>
+
+                  <fieldset class="stack">
+                    <legend class="field-label">Can add</legend>
+                    <label class="check check-block">
+                      <input type="checkbox" checked disabled />
+                      <span>
+                        Its own events and proposals <span class="faint small">— always included for apps and agents</span>
+                      </span>
+                    </label>
+                    <label class="check check-block">
+                      <input
+                        type="checkbox"
+                        checked={rulesEnabled || draft.writeRules}
+                        disabled={rulesEnabled}
+                        onChange={(e) => setDraft({ ...draft, writeRules: e.currentTarget.checked })}
+                      />
+                      <span>
+                        Rules stream{' '}
+                        <span class="faint small">
+                          — {rulesEnabled ? 'included automatically while any rule right is selected' : 'needed to send rule events'}
+                        </span>
+                      </span>
+                    </label>
+                  </fieldset>
+
+                  <fieldset class="stack">
+                    <legend class="field-label">Rule rights</legend>
+                    <label class="check check-block">
+                      <input
+                        type="checkbox"
+                        checked={draft.addBlock}
+                        onChange={(e) => setDraft({ ...draft, addBlock: e.currentTarget.checked })}
+                      />
+                      <span>Add blocks</span>
+                    </label>
+                    {draft.addBlock && (
+                      <div class="indent stack">
+                        <Segmented
+                          label="Block retirement delay cap"
+                          value={draft.blockCapMode}
+                          options={[
+                            ['capped', 'Cap retirement delay'],
+                            ['uncapped', 'No cap'],
+                          ]}
+                          onChange={(v) => setDraft({ ...draft, blockCapMode: v })}
+                        />
+                        {draft.blockCapMode === 'capped' && (
+                          <Field
+                            label="Longest retirement delay"
+                            help="Blocks this client adds must be retirable within this delay (and can’t set a fixed end date or approver)."
+                          >
+                            <DurationInput
+                              label="Longest retirement delay"
+                              value={draft.blockCapMs}
+                              onChange={(ms) => setDraft({ ...draft, blockCapMs: ms })}
+                              units={['minutes', 'hours', 'days']}
+                            />
+                          </Field>
+                        )}
+                      </div>
+                    )}
+                    <label class="check check-block">
+                      <input
+                        type="checkbox"
+                        checked={draft.addAllow}
+                        onChange={(e) => setDraft({ ...draft, addAllow: e.currentTarget.checked })}
+                      />
+                      <span>
+                        Add allows <span class="faint small">— usually left off; it can propose allows instead</span>
+                      </span>
+                    </label>
+                    <label class="check check-block">
+                      <input
+                        type="checkbox"
+                        checked={draft.retire}
+                        onChange={(e) => setDraft({ ...draft, retire: e.currentTarget.checked })}
+                      />
+                      <span>
+                        Start removing rules{' '}
+                        <span class="faint small">— usually left off; normal retirement delays still apply</span>
+                      </span>
+                    </label>
+                  </fieldset>
+
+                  <div class="stack">
+                    <Segmented
+                      label="Access expires"
+                      hideLabel={false}
+                      value={draft.expiry}
+                      options={EXPIRY_OPTIONS}
+                      onChange={(v) => setDraft({ ...draft, expiry: v })}
+                    />
+                    {draft.expiry === 'custom' && (
+                      <Field label="Expires after">
+                        <DurationInput
+                          label="Expires after"
+                          value={draft.customExpiryMs}
+                          min={1}
+                          onChange={(ms) => setDraft({ ...draft, customExpiryMs: ms })}
+                          units={['hours', 'days']}
+                        />
+                      </Field>
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          <div class="statement measure">
+            <h3>What {preview.name} will be allowed to do</h3>
+            <p>{previewStatement}</p>
+          </div>
+
+          {(draftError || error) && (
+            <p class="error-text" role="alert">
+              {draftError ?? error}
+            </p>
+          )}
+
+          <div class="row">
+            <button type="button" class="button primary" disabled={busy || !!draftError || offline} onClick={() => void admit()}>
+              {busy ? 'Admitting…' : `Admit ${KIND_NAMES[preview.kind].toLowerCase()}`}
+            </button>
+            <button type="button" class="button" disabled={busy} onClick={reset}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       {added && (
-        <p role="status" style={{ marginTop: '8px' }}>
-          {added} joined the account.
+        <p role="status" style={{ marginTop: '10px' }} class="measure">
+          {added}
         </p>
       )}
-      <Confirm open={confirm} title="Let this device in?" confirm="Add the device" busy={busy} error={error} onConfirm={accept} onClose={() => setConfirm(false)}>
-        <p>
-          The device showing <code>{clean}</code> joins your account. It gets the account’s keys, so it can read your
-          usage and rules and add rules of its own.
-        </p>
-        <p>Only go ahead if you can see that code on a device you own right now.</p>
-      </Confirm>
     </section>
   );
 }
 
 // ------------------------------------------------------------ device list
 
-function DeviceList() {
+function DeviceList({ readOnly = false }: { readOnly?: boolean }) {
   const list_ = devices.value;
   const err = devicesError.value;
   const [revoking, setRevoking] = useState<DeviceInfo | null>(null);
@@ -383,9 +755,9 @@ function DeviceList() {
     await refreshDevices();
   };
 
-  const groups: [string, DeviceInfo[]][] = list_
+  const groups: [ClientKind, DeviceInfo[]][] = list_
     ? (['device', 'app', 'agent'] as const)
-        .map((k): [string, DeviceInfo[]] => [k, list_.filter((d) => d.kind === k)])
+        .map((k): [ClientKind, DeviceInfo[]] => [k, list_.filter((d) => d.kind === k)])
         .filter(([, ds]) => ds.length > 0)
     : [];
 
@@ -393,47 +765,32 @@ function DeviceList() {
     <section class="section" aria-labelledby="device-list">
       <div class="section-head">
         <h2 id="device-list">On this account</h2>
+        <p>{readOnly ? 'Last known clients before this device was removed' : 'What each device, app or agent has access to'}</p>
       </div>
       {err ? (
-        <p class="error-text">Couldn’t load the device list: {err}</p>
+        <p class="error-text">Couldn’t load the client list: {err}</p>
       ) : !list_ ? (
-        <Loading what="Loading devices" />
+        <Loading what="Loading clients" />
       ) : list_.length === 0 ? (
-        <Empty title="No devices yet" />
+        <Empty title="No clients yet" />
       ) : (
-        <div class="table-wrap">
-          <table class="devices">
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col">Last heard</th>
-                <th scope="col" class="hide-narrow">
-                  Can do
-                </th>
-                <th scope="col">
-                  <span class="visually-hidden">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            {groups.map(([kind, ds]) => (
-              <tbody key={kind}>
-                <tr class="group">
-                  <th scope="rowgroup" colSpan={4}>
-                    {KIND_NAMES[kind as keyof typeof KIND_NAMES]}s
-                  </th>
-                </tr>
+        <div>
+          {groups.map(([kind, ds]) => (
+            <div key={kind} class="client-group">
+              <h3 class="label">{KIND_GROUPS[kind]}</h3>
+              <ul class="list">
                 {ds.map((d) => (
-                  <DeviceRow key={d.id} d={d} onRevoke={() => (setError(null), setRevoking(d))} />
+                  <ClientRow key={d.id} d={d} readOnly={readOnly} onRevoke={() => (setError(null), setRevoking(d))} />
                 ))}
-              </tbody>
-            ))}
-          </table>
+              </ul>
+            </div>
+          ))}
         </div>
       )}
       <Confirm
         open={revoking !== null}
         title={`Remove ${revoking?.name ?? ''}?`}
-        confirm="Remove it"
+        confirm={revoking ? `Remove ${KIND_NAMES[revoking.kind].toLowerCase()}` : 'Remove it'}
         danger
         busy={busy}
         error={error}
@@ -443,18 +800,23 @@ function DeviceList() {
         {revoking?.kind === 'device' ? (
           <>
             <p>
-              {revoking.name} is cut off from the account. The relay stops accepting its events and it stops receiving
-              yours. What it sent before stays.
+              {revoking.name} is cut off from the account. The relay stops accepting its events and stream keys are
+              rotated so it can’t read anything new. What it sent before stays.
             </p>
             <p>
               Its usage stops counting toward your limits, so this can loosen rules. Do it for a device you’ve lost or
               no longer use. Adding it back means pairing again.
             </p>
           </>
+        ) : revoking?.kind === 'agent' ? (
+          <p>
+            {revoking.name} is cut off from the account at once. It can’t add new events or blocks, and stream keys are
+            rotated so it can’t read anything new. Rules it already added stay in force until you retire them.
+          </p>
         ) : (
           <p>
-            {revoking?.name} can no longer send to your account. Anything it sent before stays, including receipts that
-            already lifted a rule.
+            {revoking?.name} is cut off from the account at once. It can’t add new events, and stream keys are rotated
+            so it can’t read anything new. Anything it already sent stays, including events that already lifted a rule.
           </p>
         )}
       </Confirm>
@@ -462,27 +824,70 @@ function DeviceList() {
   );
 }
 
-function DeviceRow({ d, onRevoke }: { d: DeviceInfo; onRevoke: () => void }) {
+function ClientRow({ d, readOnly = false, onRevoke }: { d: DeviceInfo; readOnly?: boolean; onRevoke: () => void }) {
   const t = now.value;
-  const quiet = d.kind === 'device' && !d.this_device && (!d.last_heartbeat || t - d.last_heartbeat > QUIET_MS);
+  const tz = zone.value;
+  const inactive = inactiveReason(d, t);
+  const quiet = d.valid && d.kind === 'device' && !d.this_device && (!d.last_heartbeat || t - d.last_heartbeat > QUIET_MS);
+  const accessText = d.grant
+    ? describeGrant(d.kind, d.grant, tz, t)
+    : d.kind === 'device'
+      ? 'Device access.'
+      : 'Access details not reported.';
+
   return (
-    <tr>
-      <td>
-        {d.name}
-        {d.this_device && <span class="faint"> · this device</span>}
-      </td>
-      <td class={quiet ? 'warn' : ''}>
-        {d.this_device ? 'Now' : d.last_heartbeat ? <time title={date(d.last_heartbeat, zone.value, t) + ' ' + clock(d.last_heartbeat, zone.value)}>{relative(d.last_heartbeat, t)}</time> : d.kind === 'device' ? 'Never' : '—'}
-        {quiet && d.last_heartbeat && <span class="visually-hidden"> (quiet)</span>}
-      </td>
-      <td class="hide-narrow muted">{d.capabilities ? capabilityText(d.capabilities) : d.kind === 'device' ? 'Not reported' : '—'}</td>
-      <td class="num">
-        {!d.this_device && (
-          <button type="button" class="button quiet small" onClick={onRevoke} aria-label={`Remove ${d.name}`}>
+    <li class={`client-row${inactive ? ' inactive' : ''}`}>
+      <div class="title">
+        <h4>{d.name}</h4>
+        <span class="tag">{KIND_NAMES[d.kind].toLowerCase()}</span>
+        {d.this_device && <span class="faint small">this device</span>}
+        {inactive && <span class="state-word quiet">{inactive === 'expired' ? 'Expired' : 'Removed'}</span>}
+        {quiet && <span class="state-word warning">Quiet</span>}
+      </div>
+      <p class="access">{accessText}</p>
+      {(d.kind === 'device' || d.last_heartbeat !== undefined) && (
+        <p class="meta">
+          {d.kind === 'device' && (
+            <span class={quiet ? 'warn' : ''}>
+              {d.this_device ? (
+                'Last heard now'
+              ) : d.last_heartbeat !== undefined ? (
+                <>
+                  Last heard{' '}
+                  <time title={`${date(d.last_heartbeat, tz, t)} ${clock(d.last_heartbeat, tz)}`}>
+                    {relative(d.last_heartbeat, t)}
+                  </time>
+                </>
+              ) : (
+                'Never heard from'
+              )}
+            </span>
+          )}
+          {d.kind === 'device' && d.capabilities && ` · ${capabilityText(d.capabilities)}`}
+          {d.kind === 'device' && !d.capabilities && ' · Capabilities not reported'}
+          {d.kind !== 'device' && d.last_heartbeat !== undefined && (
+            <>
+              Last heard{' '}
+              <time title={`${date(d.last_heartbeat, tz, t)} ${clock(d.last_heartbeat, tz)}`}>
+                {relative(d.last_heartbeat, t)}
+              </time>
+            </>
+          )}
+        </p>
+      )}
+      {!readOnly && !d.this_device && d.valid && (
+        <div class="controls">
+          <button
+            type="button"
+            class="button quiet small"
+            disabled={connection.value === 'offline'}
+            onClick={onRevoke}
+            aria-label={`Remove ${d.name}`}
+          >
             Remove…
           </button>
-        )}
-      </td>
-    </tr>
+        </div>
+      )}
+    </li>
   );
 }

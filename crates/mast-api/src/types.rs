@@ -169,6 +169,179 @@ pub struct GrantSummary {
     pub expires_at: Option<TimeMs>,
 }
 
+const STREAM_CLASS_ORDER: [StreamClass; 5] = [
+    StreamClass::Summary,
+    StreamClass::Rules,
+    StreamClass::Detail,
+    StreamClass::State,
+    StreamClass::Ext,
+];
+
+fn canonical_classes(classes: &[StreamClass]) -> Vec<StreamClass> {
+    STREAM_CLASS_ORDER
+        .iter()
+        .copied()
+        .filter(|c| classes.contains(c))
+        .collect()
+}
+
+fn stream_class_words(class: StreamClass) -> &'static str {
+    match class {
+        StreamClass::Summary => "daily totals",
+        StreamClass::Rules => "rules",
+        StreamClass::Detail => "detailed usage",
+        StreamClass::State => "device status",
+        StreamClass::Ext => "app and agent events",
+    }
+}
+
+fn join_words(items: &[String], word: &str) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [head @ .., last] => format!("{} {word} {last}", head.join(", ")),
+    }
+}
+
+fn duration_words_ms(ms: u64) -> String {
+    let total = ms.saturating_add(500) / 1000;
+    if total == 0 {
+        return "no time".into();
+    }
+    const UNITS: [(u64, &str); 5] = [
+        (7 * 86_400, "week"),
+        (86_400, "day"),
+        (3_600, "hour"),
+        (60, "minute"),
+        (1, "second"),
+    ];
+    let mut out = Vec::new();
+    let mut rest = total;
+    for (size, word) in UNITS {
+        if size == 7 * 86_400 && total % size != 0 {
+            continue;
+        }
+        if rest >= size {
+            let n = rest / size;
+            out.push(format!("{n} {word}{}", if n == 1 { "" } else { "s" }));
+            rest -= n * size;
+            if out.len() == 2 {
+                break;
+            }
+        } else if out.len() == 1 {
+            break;
+        }
+    }
+    out.join(" ")
+}
+
+impl GrantSummary {
+    /// Normalizes a limited-client [`GrantSpec`] into the effective
+    /// [`GrantSummary`] the node will issue (always writable on `ext`, and on
+    /// `rules` whenever any rule capability is enabled).
+    pub fn from_spec(spec: &GrantSpec) -> Self {
+        let read = canonical_classes(&spec.read);
+        let mut write = spec.write.clone();
+        if !write.contains(&StreamClass::Ext) {
+            write.push(StreamClass::Ext);
+        }
+        let has_rule_caps = spec
+            .rules
+            .as_ref()
+            .is_some_and(|r| r.add_block.is_some() || r.add_allow || r.retire);
+        if has_rule_caps && !write.contains(&StreamClass::Rules) {
+            write.push(StreamClass::Rules);
+        }
+        let write = canonical_classes(&write);
+        let rules = has_rule_caps.then(|| spec.rules.clone()).flatten();
+        Self {
+            read,
+            write,
+            rules,
+            issue: false,
+            expires_at: spec.expires_at,
+        }
+    }
+
+    /// Plain-language reading of what this grant allows, excluding expiry
+    /// (which callers format in the local time zone). Shared with the
+    /// dashboard and verified by `tests/web_types.rs`.
+    pub fn describe_capabilities(&self, kind: ClientKind) -> String {
+        if kind == ClientKind::Device && self.issue {
+            return "Full device access.".into();
+        }
+        let mut sentences = Vec::new();
+
+        let read_classes = canonical_classes(&self.read);
+        if read_classes.is_empty() {
+            sentences.push("Can\u{2019}t read your data.".into());
+        } else {
+            let names: Vec<String> = read_classes
+                .into_iter()
+                .map(|c| stream_class_words(c).to_owned())
+                .collect();
+            sentences.push(format!("Can read {}.", join_words(&names, "and")));
+        }
+
+        let can_ext = self.write.contains(&StreamClass::Ext);
+        let rules = self.rules.as_ref();
+        let add_block = rules.and_then(|r| r.add_block.as_ref());
+        let add_allow = rules.is_some_and(|r| r.add_allow);
+        let retire = rules.is_some_and(|r| r.retire);
+        let has_any_rule_right = add_block.is_some() || add_allow || retire;
+
+        if !has_any_rule_right {
+            if can_ext {
+                sentences.push("Can add its own events and propose changes.".into());
+            } else {
+                sentences.push("Can\u{2019}t add events.".into());
+            }
+            sentences.push("Can\u{2019}t change rules directly.".into());
+        } else {
+            let mut can = Vec::new();
+            if can_ext {
+                can.push("add its own events".into());
+                can.push("propose changes".into());
+            }
+            if let Some(block) = add_block {
+                let text = match block.max_retire_ms {
+                    Some(0) => "add blocks with no retirement delay".into(),
+                    Some(ms) => format!("add blocks (up to {} to retire)", duration_words_ms(ms)),
+                    None => "add blocks with any retirement delay".into(),
+                };
+                can.push(text);
+            }
+            if add_allow {
+                can.push("add allows".into());
+            }
+            if retire {
+                can.push("start removing rules".into());
+            }
+            sentences.push(format!("Can {}.", join_words(&can, "and")));
+
+            let mut cant = Vec::new();
+            if add_block.is_none() {
+                cant.push("add blocks".into());
+            }
+            if !add_allow {
+                cant.push(if add_block.is_none() {
+                    "allows".into()
+                } else {
+                    "add allows".into()
+                });
+            }
+            if !retire {
+                cant.push("start removing rules".into());
+            }
+            if !cant.is_empty() {
+                sentences.push(format!("Can\u{2019}t {}.", join_words(&cant, "or")));
+            }
+        }
+
+        sentences.join(" ")
+    }
+}
+
 /// `POST /pairing/accept`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptPairing {
@@ -906,4 +1079,75 @@ pub struct ProposalAccepted {
 pub struct DeclineProposal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mast_model::AddBlockCap;
+
+    #[test]
+    fn grant_summary_from_spec_normalizes_write_and_order() {
+        let spec = GrantSpec {
+            read: vec![StreamClass::Rules, StreamClass::Summary, StreamClass::Rules],
+            write: vec![],
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap {
+                    max_retire_ms: Some(86_400_000),
+                }),
+                add_allow: false,
+                retire: false,
+            }),
+            expires_at: Some(TimeMs(1_800_000_000_000)),
+        };
+        let summary = GrantSummary::from_spec(&spec);
+        assert_eq!(summary.read, vec![StreamClass::Summary, StreamClass::Rules]);
+        assert_eq!(summary.write, vec![StreamClass::Rules, StreamClass::Ext]);
+        assert!(!summary.issue);
+        assert_eq!(summary.expires_at, Some(TimeMs(1_800_000_000_000)));
+    }
+
+    #[test]
+    fn grant_summary_describes_clients_in_plain_words() {
+        let full = GrantSummary {
+            read: STREAM_CLASS_ORDER.to_vec(),
+            write: STREAM_CLASS_ORDER.to_vec(),
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap {
+                    max_retire_ms: None,
+                }),
+                add_allow: true,
+                retire: true,
+            }),
+            issue: true,
+            expires_at: None,
+        };
+        assert_eq!(
+            full.describe_capabilities(ClientKind::Device),
+            "Full device access."
+        );
+
+        let app = GrantSummary::from_spec(&GrantSpec::default());
+        assert_eq!(
+            app.describe_capabilities(ClientKind::App),
+            "Can\u{2019}t read your data. Can add its own events and propose changes. Can\u{2019}t change rules directly."
+        );
+
+        let coach = GrantSummary::from_spec(&GrantSpec {
+            read: vec![StreamClass::Summary, StreamClass::Rules],
+            write: vec![],
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap {
+                    max_retire_ms: Some(86_400_000),
+                }),
+                add_allow: false,
+                retire: false,
+            }),
+            expires_at: None,
+        });
+        assert_eq!(
+            coach.describe_capabilities(ClientKind::Agent),
+            "Can read daily totals and rules. Can add its own events, propose changes and add blocks (up to 1 day to retire). Can\u{2019}t add allows or start removing rules."
+        );
+    }
 }

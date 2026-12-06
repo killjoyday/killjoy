@@ -384,7 +384,7 @@ Apps and agents file `core/proposal` events in their `ext` stream to suggest add
 
 ### `GET /proposals`
 
-Open `core/proposal` events that have not yet been accepted or declined by a device, oldest first:
+Open `core/proposal` events that have not yet been accepted or declined by a device, oldest first. The `mast_model::Proposal` fields (`add`, `retire`, `reason`) are flattened onto each item:
 
 ```jsonc
 { "proposals": [ {
@@ -394,11 +394,9 @@ Open `core/proposal` events that have not yet been accepted or declined by a dev
   "sender_kind": "agent",                 // device, app or agent; absent if unknown
   "time": ms,                             // proposal body time
   "received": ms,                         // absent while unsent
-  "proposal": {                           // mast_model::Proposal
-    "add": { … },                         // optional Rule to add
-    "retire": "r_…",                      // optional RuleId to retire
-    "reason": "…"                         // optional explanation
-  }
+  "add": { … },                           // optional Rule to add
+  "retire": "r_…",                        // optional RuleId to retire
+  "reason": "…"                           // optional explanation (absent when empty)
 } ] }
 ```
 
@@ -409,7 +407,7 @@ Accept an open proposal. Takes no body. Performs the proposed `add` (with this d
 ```jsonc
 {
   "proposal": "01J…",
-  "attestation": "01J…",                  // core/attestation recording acceptance
+  "event": "01J…",                        // core/attestation recording acceptance
   "added": { "rule": { … }, "event": "01J…" },          // present when proposal.add was set
   "retired": { "event": "01J…", "at": ms, "needs_approval": false }  // present when proposal.retire was set
 }

@@ -3,7 +3,7 @@
 
 import { computed, signal } from '@preact/signals';
 import { Api, ApiError, takeToken } from '../api/client';
-import type { Decision, Activity, DeviceInfo, RuleState, Status, WatchMessage, TimeMs } from '../api/types';
+import type { Decision, Activity, DeviceInfo, ProposalItem, RuleState, Status, WatchMessage, TimeMs } from '../api/types';
 import { watch } from '../api/watch';
 import type { Context } from '../lib/describe';
 import { browserZone } from '../lib/time';
@@ -18,6 +18,8 @@ export const rules = signal<RuleState[] | null>(null);
 export const rulesError = signal<string | null>(null);
 export const devices = signal<DeviceInfo[] | null>(null);
 export const devicesError = signal<string | null>(null);
+export const proposals = signal<ProposalItem[] | null>(null);
+export const proposalsError = signal<string | null>(null);
 /** The latest decision about what is in front, from /watch. */
 export const current = signal<{ activity: Activity; decision: Decision; at: TimeMs } | null>(null);
 /** Goes up on every (re)connection, so screens fetch afresh. */
@@ -83,8 +85,18 @@ export async function refreshDevices(): Promise<void> {
   }
 }
 
+export async function refreshProposals(): Promise<void> {
+  try {
+    proposals.value = (await api.proposals()).proposals;
+    proposalsError.value = null;
+  } catch (e) {
+    if (e instanceof ApiError && e.kind !== 'offline') proposalsError.value = e.message;
+  }
+}
+
 const devicesSoon = debounce(() => void refreshDevices(), 1500);
 const statusSoon = debounce(() => void refreshStatus(), 1500);
+const proposalsSoon = debounce(() => void refreshProposals(), 500);
 
 let started = false;
 
@@ -104,6 +116,7 @@ export function start(): void {
       void refreshStatus();
       void refreshRules();
       void refreshDevices();
+      void refreshProposals();
     },
     onDown: (reason) => {
       connection.value = reason;
@@ -115,6 +128,7 @@ export function start(): void {
         const type = message.event.type;
         if (type === 'core/heartbeat' || type === 'core/capabilities') devicesSoon();
         if (type === 'core/rule' || type === 'core/retire' || type === 'core/cancel') void refreshRules();
+        if (type === 'core/proposal' || type === 'core/attestation') proposalsSoon();
         statusSoon();
       }
       for (const l of listeners) l(message);

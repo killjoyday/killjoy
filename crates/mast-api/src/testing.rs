@@ -29,10 +29,12 @@ use crate::{
 pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const OTHER_DEVICE: &str = "c_bbbbbbbbbbbbbbbbbbbbbbbbbb";
 pub const AGENT_CLIENT: &str = "c_cccccccccccccccccccccccccc";
+pub const APP_CLIENT: &str = "c_dddddddddddddddddddddddddd";
 pub const PERSON: &str = "p_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const ACCOUNT: &str = "a_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const PAIRING_CODE: &str = "WXYZ-2345";
 pub const AGENT_PAIRING_CODE: &str = "AGNT-5678";
+pub const APP_PAIRING_CODE: &str = "APPP-3456";
 
 const STREAM: &str = "s_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -51,9 +53,14 @@ struct Inner {
     account: Option<AccountStatus>,
     pairing: Option<PairingState>,
     pairing_polls: u32,
+    waiting_pairings: BTreeMap<String, PairingPreview>,
     devices: Vec<DeviceInfo>,
     events: Vec<StoredEvent>,
     rules: Vec<RuleState>,
+    outbox: u64,
+    rejected: u64,
+    dropped: u64,
+    relay_error: Option<String>,
     calls: Calls,
     browser_observations: Vec<BrowserObservation>,
     browser_heartbeats: Vec<BrowserHeartbeat>,
@@ -131,6 +138,31 @@ impl FakeBackend {
             capabilities: Some(capabilities()),
             grant: Some(full_device_grant()),
         };
+        let mut waiting_pairings = BTreeMap::new();
+        waiting_pairings.insert(
+            PAIRING_CODE.into(),
+            PairingPreview {
+                client: ClientId::new_unchecked(OTHER_DEVICE),
+                name: "phone".into(),
+                kind: ClientKind::Device,
+            },
+        );
+        waiting_pairings.insert(
+            APP_PAIRING_CODE.into(),
+            PairingPreview {
+                client: ClientId::new_unchecked(APP_CLIENT),
+                name: "Strava".into(),
+                kind: ClientKind::App,
+            },
+        );
+        waiting_pairings.insert(
+            AGENT_PAIRING_CODE.into(),
+            PairingPreview {
+                client: ClientId::new_unchecked(AGENT_CLIENT),
+                name: "coach".into(),
+                kind: ClientKind::Agent,
+            },
+        );
         Self {
             inner: Arc::new(Mutex::new(Inner {
                 // Starts high so fake event ids sort after any a test writes by hand.
@@ -138,9 +170,14 @@ impl FakeBackend {
                 account: None,
                 pairing: None,
                 pairing_polls: 0,
+                waiting_pairings,
                 devices: vec![this],
                 events: Vec::new(),
                 rules: Vec::new(),
+                outbox: 0,
+                rejected: 0,
+                dropped: 0,
+                relay_error: None,
                 calls: Calls::new(),
                 browser_observations: Vec::new(),
                 browser_heartbeats: Vec::new(),
@@ -350,6 +387,31 @@ impl FakeBackend {
     pub fn set_account(&self, account: Option<AccountStatus>) {
         self.lock().account = account;
     }
+
+    /// Sets the `outbox`, `rejected` and `dropped` counters returned by `GET /status`.
+    pub fn set_status_counts(&self, outbox: u64, rejected: u64, dropped: u64) {
+        let mut inner = self.lock();
+        inner.outbox = outbox;
+        inner.rejected = rejected;
+        inner.dropped = dropped;
+    }
+
+    /// Sets the `relay_error` returned by `GET /status`.
+    pub fn set_relay_error(&self, error: Option<String>) {
+        self.lock().relay_error = error;
+    }
+
+    /// Registers or replaces a waiting pairing request for `code`.
+    pub fn set_waiting_pairing(&self, code: &str, client: &str, name: &str, kind: ClientKind) {
+        self.lock().waiting_pairings.insert(
+            code.trim().to_ascii_uppercase(),
+            PairingPreview {
+                client: ClientId::new_unchecked(client),
+                name: name.into(),
+                kind,
+            },
+        );
+    }
 }
 
 fn capabilities() -> Capabilities {
@@ -405,10 +467,10 @@ impl Backend for FakeBackend {
             now: now(),
             clock_offset_ms: 12,
             account: inner.account.clone(),
-            outbox: 0,
-            rejected: 0,
-            dropped: 0,
-            relay_error: None,
+            outbox: inner.outbox,
+            rejected: inner.rejected,
+            dropped: inner.dropped,
+            relay_error: inner.relay_error.clone(),
         })
     }
 
@@ -436,7 +498,7 @@ impl Backend for FakeBackend {
 
     async fn start_pairing(&self, _request: StartPairing) -> Result<PairingStarted, ApiError> {
         let mut inner = self.called("start_pairing");
-        if inner.account.is_some() {
+        if inner.account.as_ref().is_some_and(|a| !a.revoked) {
             return Err(ApiError::conflict("this device already has an account"));
         }
         let expires_at = now().plus(10 * TimeMs::MINUTE);
@@ -466,13 +528,22 @@ impl Backend for FakeBackend {
                     person: PersonId::new_unchecked(PERSON),
                 };
                 inner.pairing = Some(done.clone());
+                let relay = inner
+                    .account
+                    .as_ref()
+                    .map(|a| a.relay.clone())
+                    .unwrap_or_else(|| "https://relay.example".into());
                 inner.account = Some(AccountStatus {
                     account: AccountId::new_unchecked(ACCOUNT),
-                    relay: "https://relay.example".into(),
+                    relay,
                     connected: true,
                     last_heard: Some(now()),
                     revoked: false,
                 });
+                inner.relay_error = None;
+                if let Some(me) = inner.devices.iter_mut().find(|d| d.this_device) {
+                    me.valid = true;
+                }
                 done
             }
             state => state,
@@ -485,45 +556,32 @@ impl Backend for FakeBackend {
         if inner.account.is_none() {
             return Err(ApiError::unavailable("this device has no account"));
         }
-        drop(inner);
-        if request.code == PAIRING_CODE {
-            Ok(PairingPreview {
-                client: ClientId::new_unchecked(OTHER_DEVICE),
-                name: "phone".into(),
-                kind: ClientKind::Device,
-            })
-        } else if request.code == AGENT_PAIRING_CODE {
-            Ok(PairingPreview {
-                client: ClientId::new_unchecked(AGENT_CLIENT),
-                name: "coach".into(),
-                kind: ClientKind::Agent,
-            })
-        } else {
-            Err(ApiError::not_found("no client is waiting with that code"))
-        }
+        let code = request.code.trim().to_ascii_uppercase();
+        inner
+            .waiting_pairings
+            .get(&code)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no client is waiting with that code"))
     }
 
     async fn accept_pairing(&self, request: AcceptPairing) -> Result<PairingAccepted, ApiError> {
-        let inner = self.called("accept_pairing");
-        if inner.account.is_none() {
-            return Err(ApiError::unavailable("this device has no account"));
-        }
-        drop(inner);
-        let (client_id, name, claimed_kind) = if request.code == PAIRING_CODE {
-            (
-                ClientId::new_unchecked(OTHER_DEVICE),
-                "phone".to_owned(),
-                ClientKind::Device,
-            )
-        } else if request.code == AGENT_PAIRING_CODE {
-            (
-                ClientId::new_unchecked(AGENT_CLIENT),
-                "coach".to_owned(),
-                ClientKind::Agent,
-            )
-        } else {
-            return Err(ApiError::not_found("no device is waiting with that code"));
+        let code = request.code.trim().to_ascii_uppercase();
+        let preview = {
+            let inner = self.called("accept_pairing");
+            if inner.account.is_none() {
+                return Err(ApiError::unavailable("this device has no account"));
+            }
+            inner
+                .waiting_pairings
+                .get(&code)
+                .cloned()
+                .ok_or_else(|| ApiError::not_found("no client is waiting with that code"))?
         };
+        let PairingPreview {
+            client: client_id,
+            name,
+            kind: claimed_kind,
+        } = preview;
         let kind = request.kind.unwrap_or(ClientKind::Device);
         if kind != claimed_kind {
             return Err(ApiError::bad_request(format!(
@@ -539,27 +597,23 @@ impl Backend for FakeBackend {
             full_device_grant()
         } else {
             let spec = request.grant.unwrap_or_default();
-            let mut write = spec.write;
-            if !write.contains(&StreamClass::Ext) {
-                write.push(StreamClass::Ext);
+            for class in &spec.write {
+                if !matches!(class, StreamClass::Ext | StreamClass::Rules) {
+                    return Err(ApiError::bad_request(format!(
+                        "apps and agents may only write to ext or rules streams, not {class:?}"
+                    )));
+                }
             }
-            if spec
-                .rules
-                .as_ref()
-                .is_some_and(|r| r.add_block.is_some() || r.add_allow || r.retire)
-                && !write.contains(&StreamClass::Rules)
-            {
-                write.push(StreamClass::Rules);
+            if let Some(exp) = spec.expires_at {
+                if exp <= now() {
+                    return Err(ApiError::bad_request("grant expiry must be in the future"));
+                }
             }
-            GrantSummary {
-                read: spec.read,
-                write,
-                rules: spec.rules,
-                issue: false,
-                expires_at: spec.expires_at,
-            }
+            GrantSummary::from_spec(&spec)
         };
-        self.lock().devices.push(DeviceInfo {
+        let mut inner = self.lock();
+        inner.waiting_pairings.remove(&code);
+        let info = DeviceInfo {
             id: client_id.clone(),
             kind,
             name: name.clone(),
@@ -569,7 +623,12 @@ impl Backend for FakeBackend {
             last_heartbeat: None,
             capabilities: None,
             grant: Some(grant_summary.clone()),
-        });
+        };
+        if let Some(existing) = inner.devices.iter_mut().find(|d| d.id == client_id) {
+            *existing = info;
+        } else {
+            inner.devices.push(info);
+        }
         Ok(PairingAccepted {
             device: client_id,
             name,

@@ -9,15 +9,21 @@ import type {
   AccountCreated,
   CreateAccount,
   Decision,
+  DeclineProposal,
+  DeviceRevoked,
   Devices,
   ErrorBody,
   ErrorCode,
   Events,
+  InspectPairing,
   Mapping,
   NewRule,
   PairingAccepted,
+  PairingPreview,
   PairingStarted,
   PairingState,
+  ProposalAccepted,
+  Proposals,
   Recorded,
   RetireStarted,
   RuleAdded,
@@ -184,10 +190,10 @@ export class Api {
   createAccount = (body: CreateAccount) => this.post<AccountCreated>('/account', body);
   startPairing = (body: StartPairing) => this.post<PairingStarted>('/pairing/start', body);
   pairing = () => this.get<PairingState>('/pairing');
+  inspectPairing = (body: InspectPairing) => this.post<PairingPreview>('/pairing/inspect', body);
   acceptPairing = (body: AcceptPairing) => this.post<PairingAccepted>('/pairing/accept', body);
   devices = () => this.get<Devices>('/devices');
-  /** `POST /devices/{id}/revoke`, being added to the service separately. */
-  revokeDevice = (id: ClientId) => this.post<Recorded>(`/devices/${encodeURIComponent(id)}/revoke`);
+  revokeDevice = (id: ClientId) => this.post<DeviceRevoked>(`/devices/${encodeURIComponent(id)}/revoke`);
   /** With `active`, only time the person was active (see `docs/local-api.md`). */
   usageSummary = (from: TimeMs, to: TimeMs, group_by: GroupBy = 'category', active = false) =>
     this.get<UsageSummary>('/usage/summary', { from, to, group_by, active: flag(active) });
@@ -203,6 +209,10 @@ export class Api {
   cancelRetirement = (event: string) => this.post<Recorded>(`/retirements/${encodeURIComponent(event)}/cancel`);
   changeMapping = (mapping: Mapping) => this.post<Recorded>('/mappings', mapping);
   decide = (q: { app?: string; domain?: string }) => this.get<Decision>('/decide', q);
+  proposals = () => this.get<Proposals>('/proposals');
+  acceptProposal = (event: string) => this.post<ProposalAccepted>(`/proposals/${encodeURIComponent(event)}/accept`);
+  declineProposal = (event: string, body?: DeclineProposal) =>
+    this.post<Recorded>(`/proposals/${encodeURIComponent(event)}/decline`, body ?? {});
 
   /**
    * Every usage interval in `[from, to)`, however many. The API returns at
