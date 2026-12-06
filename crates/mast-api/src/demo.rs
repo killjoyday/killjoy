@@ -336,6 +336,7 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
         relay: "https://mast-relay.example.workers.dev".into(),
         connected: true,
         last_heard: Some(now.minus(4_000)),
+        revoked: false,
     }));
     backend.add_device(OTHER_DEVICE, "Pixel 8");
     backend.update_device(OTHER_DEVICE, |d| {

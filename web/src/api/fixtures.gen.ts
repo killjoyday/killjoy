@@ -96,6 +96,30 @@ export const devices: T.Devices = {
         ],
         "platform": "linux"
       },
+      "grant": {
+        "issue": true,
+        "read": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ],
+        "rules": {
+          "add_allow": true,
+          "add_block": {
+            "max_retire_ms": null
+          },
+          "retire": true
+        },
+        "write": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ]
+      },
       "id": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
       "kind": "device",
       "last_heartbeat": 1796499960000,
@@ -124,6 +148,30 @@ export const devices: T.Devices = {
         ],
         "platform": "android"
       },
+      "grant": {
+        "issue": true,
+        "read": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ],
+        "rules": {
+          "add_allow": true,
+          "add_block": {
+            "max_retire_ms": null
+          },
+          "retire": true
+        },
+        "write": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ]
+      },
       "id": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
       "kind": "device",
       "last_heartbeat": 1796499808000,
@@ -133,6 +181,30 @@ export const devices: T.Devices = {
       "valid": true
     },
     {
+      "grant": {
+        "issue": true,
+        "read": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ],
+        "rules": {
+          "add_allow": true,
+          "add_block": {
+            "max_retire_ms": null
+          },
+          "retire": true
+        },
+        "write": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ]
+      },
       "id": "c_focustimeraaaaaaaaaaaaaaa",
       "kind": "app",
       "name": "Focus timer",
@@ -141,6 +213,30 @@ export const devices: T.Devices = {
       "valid": true
     },
     {
+      "grant": {
+        "issue": true,
+        "read": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ],
+        "rules": {
+          "add_allow": true,
+          "add_block": {
+            "max_retire_ms": null
+          },
+          "retire": true
+        },
+        "write": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ]
+      },
       "id": "c_agentaaaaaaaaaaaaaaaaaaaa",
       "kind": "agent",
       "name": "Claude (coach)",

@@ -185,6 +185,8 @@ export interface AccountStatus {
   relay: string;
   connected: boolean;
   last_heard?: TimeMs;
+  /** True once the relay has confirmed this device was removed from the account. */
+  revoked?: boolean;
 }
 
 export interface Status {
@@ -251,6 +253,28 @@ export interface DeviceInfo {
   valid: boolean;
   last_heartbeat?: TimeMs;
   capabilities?: Capabilities;
+  /** What this client's grant allows. Absent on a daemon that doesn't report it. */
+  grant?: GrantSummary;
+}
+
+export interface AddBlockCap {
+  /** The longest retirement delay a block from this client may carry; null is no cap. */
+  max_retire_ms: number | null;
+}
+
+export interface RuleCaps {
+  add_block?: AddBlockCap;
+  add_allow: boolean;
+  retire: boolean;
+}
+
+export interface GrantSummary {
+  read?: StreamClass[];
+  write?: StreamClass[];
+  rules?: RuleCaps;
+  /** True when the client may admit and remove other clients. */
+  issue?: boolean;
+  expires_at?: TimeMs;
 }
 
 export interface Devices {
