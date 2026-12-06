@@ -37,30 +37,35 @@ Updated as work lands. Newest first.
 - Web: a pinned clock for the demo backend (the midnight e2e failure), a CI job that builds and tests the web app, "What counted" on a rule, nested categories and section mappings on the Categories screen, a sealed cache so a visit fetches only new events, and the web app's e2e suite passing in Firefox as well as Chromium.
 - `mast-node-e2e` spends real time on its shared limit, which interval observation needs, and passes against the deployed relay.
 - Windows: `mast-windows-service` serves the loopback dashboard, the dashboard's token and address files go under `%LOCALAPPDATA%\Mast` (a named pipe has no directory to put them beside), and `mast open` opens a browser on Windows. Cross-built and checked for the Windows target only.
+- Rules about someone else (decision G). A rule whose owner isn't its subject counts only once a device of the subject accepts it, with a `core/attestation` of kind `accept` naming the rule's event. It counts from the later of the rule's and the acceptance's `received` time; only the owner retires it, and an acceptance can't be withdrawn. Rules received before the account's first version 2 grant need no acceptance. Acceptances are in the rules log, so a device on an older build blocks everything until it is updated. Accept through `POST /rules/{id}/accept`, `mast rule accept`, the dashboard's Proposals screen or `mast-ffi`'s `Device::accept_rule`; the web app shows waiting rules but can't accept them. See `docs/protocol.md`, "Accepting a rule about you".
+- A shared limit no longer lags: a device sends its count when its own or another device's brings the total within reach of the limit, when its count crosses it, and when counting stops, otherwise once a minute. With n devices each overshoots by at most (n−1)(5 s + relay delay); `mast-node-e2e` sees well under a second and fails past 7 s. A contribution replaced before it was sent is dropped from the outbox and the engine. See `docs/node.md`.
+- A waiting pairing or invitation can be cancelled (`POST /pairing/cancel`, `mast pair cancel`, the dashboard and Android). Cancelling leaves a withdrawal where the answer would go, so the other device refuses to go on, and revokes the grant if it had just made one.
+- The Android app can add a person from a root, join as a new person, cancel while waiting, and lists devices by whose they are. Built and unit-tested; not yet tried on a device.
+- The web app's cache no longer discards itself on every reload (it still required the sender name that grant version 2 removed).
 
 ## In progress
 
-- Rules about someone else (decision G), on `lane/subject-consent`.
-- Prompt contributions toward shared limits, cancelling a pairing, and Android screens for people, on `lane/node-followups`.
+Nothing.
 
 ## Next
 
+- An app icon: `design/icons/` holds the proposals and `design/icons/lashing.html` the variations on the one preferred so far; none is exported to the apps yet.
+- An Android screen for accepting a rule about you (`Device::accept_rule` is in `mast-ffi`).
 - Sound from native apps, and mappings in proposals.
-- An app icon: `design/icons/` holds the proposals.
-- Rules about someone else (decision G): count one only after a device of its subject attests to it. `docs/security.md` says what it needs from person keys.
-- Android screens for inviting a person and joining as one; cancelling a waiting pairing (`cancel_pairing` in the node).
-- Send a device's count toward a shared limit when an interval ends or the limit is crossed, not only once a minute.
+- Letting devices tell the relay what it may delete (`docs/relay.md`).
+- Who may bind a child (`docs/security.md`, decision G).
 
 ## Known gaps
 
 - The guard was checked live with `mast-guard --dry-run` in a sandbox: leases, the silence lock-out, recovery and tamper receipts. Real nftables and DNS blocking, a changed ruleset, and the guard under systemd have not been run, since the sandbox has no network administration rights or systemd.
 - Only the browser reports sound; desktop apps, Windows and Android don't, so passive video in a native app stops counting when the person goes idle.
 - Fast page changes produce many short foreground intervals when the browser briefly reports no site.
-- Superseded unsent slot events are never dropped from the engine; sending contributions at most once a minute hides it.
-- A device sends its count toward a shared limit at most once a minute, so a limit shared by two devices can be passed by up to a minute on each (57 s in the end-to-end run).
+- A shared limit across three or more devices is covered by node tests on a fake clock, not end to end.
+- A relay that withholds an account's first version 2 grant from a device moves that device's cut-off for needing acceptance later, so older rules about someone else count there unasked. The rules log doesn't catch it and nothing tests it.
+- Android has no screen for accepting a rule about you, and `mast-ffi`'s `accept_rule` is tested on a device's own rule only; acceptance between two people is covered by the node tests and `mast-node-e2e`.
 - Accounts made before grant version 2: clients a root already made for another person stay valid, a relay run by a root could backdate a version 1 grant, and names stay in the version 1 grants the relay already holds. A person who loses every device rejoins as a new person; key recovery is not built.
 - Nothing since the afternoon of 2026-12-06 has run on Windows: the ThinkPad was offline. Its installed service is on that day's build, which keeps its account but can't admit anything under grant version 2. Still to run there: the Windows test programs, the upgrade in place, interval observation, a block, the dashboard and its token file's access list, and pairing under version 2.
-- The Android app's last change (prefilling the name on rejoin) was not seen on a device: the emulator ran out of storage, and the app is not installed on it now.
+- None of the Android app's changes since the Keystore upgrade have been seen on a device: adding a person, joining as one, cancelling, the grouped devices list and the name prefilled on rejoin. The emulator's `/data` is 98% full and the app is not installed on it now.
 - Decision F changes nothing on devices yet: the node still drops every mapping from a capped client, which is stricter.
 - The node's catch-up read after a missing rules event is not tested against a relay that withholds an event and later delivers it.
 - Linux: lock out on KDE and GNOME under Wayland, screen off on real X11 hardware, and the systemd user unit across a real login are covered by unit tests and dry runs only.
