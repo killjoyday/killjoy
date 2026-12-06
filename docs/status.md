@@ -36,12 +36,12 @@ Updated as work lands. Newest first.
 - The Android app has the dashboard's client screens: devices, apps and agents with what each may do in the core's words, admitting an app or agent through presets or per-right details, an Inbox for proposals with a count and a notification, and a removed phone that says so and can rejoin. The Keystore upgrade from an older install was run on an emulator and kept the account and all twelve secrets.
 - Web: a pinned clock for the demo backend (the midnight e2e failure), a CI job that builds and tests the web app, "What counted" on a rule, nested categories and section mappings on the Categories screen, a sealed cache so a visit fetches only new events, and the web app's e2e suite passing in Firefox as well as Chromium.
 - `mast-node-e2e` spends real time on its shared limit, which interval observation needs, and passes against the deployed relay.
+- Windows: `mast-windows-service` serves the loopback dashboard, the dashboard's token and address files go under `%LOCALAPPDATA%\Mast` (a named pipe has no directory to put them beside), and `mast open` opens a browser on Windows. Cross-built and checked for the Windows target only.
 
 ## In progress
 
 - Rules about someone else (decision G), on `lane/subject-consent`.
 - Prompt contributions toward shared limits, cancelling a pairing, and Android screens for people, on `lane/node-followups`.
-- Bringing the Windows service on the ThinkPad up to `main` and grant version 2, on `lane/windows-v2`.
 
 ## Next
 
@@ -59,6 +59,7 @@ Updated as work lands. Newest first.
 - Superseded unsent slot events are never dropped from the engine; sending contributions at most once a minute hides it.
 - A device sends its count toward a shared limit at most once a minute, so a limit shared by two devices can be passed by up to a minute on each (57 s in the end-to-end run).
 - Accounts made before grant version 2: clients a root already made for another person stay valid, a relay run by a root could backdate a version 1 grant, and names stay in the version 1 grants the relay already holds. A person who loses every device rejoins as a new person; key recovery is not built.
+- Nothing since the afternoon of 2026-12-06 has run on Windows: the ThinkPad was offline. Its installed service is on that day's build, which keeps its account but can't admit anything under grant version 2. Still to run there: the Windows test programs, the upgrade in place, interval observation, a block, the dashboard and its token file's access list, and pairing under version 2.
 - The Android app's last change (prefilling the name on rejoin) was not seen on a device: the emulator ran out of storage, and the app is not installed on it now.
 - Decision F changes nothing on devices yet: the node still drops every mapping from a capped client, which is stricter.
 - The node's catch-up read after a missing rules event is not tested against a relay that withholds an event and later delivers it.
