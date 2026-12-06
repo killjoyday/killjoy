@@ -30,20 +30,20 @@ Updated as work lands. Newest first.
 - `mast-guard` is wired in: blocks carry `holds_until`, the node hands the platform its standing restrictions, and `mast-linux` turns them into guard leases that outlive `mastd` being killed. With the guard running, a desktop that can't close windows can still block and lock out through the network. `mast guard install | status | recover | uninstall`, and the systemd unit restarts always. See `docs/linux-guard.md`.
 - The dashboard caught up with the CLI: devices, apps and agents with their access in plain words, admitting an app or agent with a grant, a proposals inbox, the removed-device banner and rejoin flow, rule progress and timing read from the service, and quiet counts of dropped and refused events.
 - The Windows cross-build compiles again (`scripts/windows-build.sh --check`).
-- The web app: the dashboard as static files that join the account as an `app` client and decrypt in the browser. The node's read side is now `mast-view`, shared with the node and compiled to WebAssembly as `mast-web`, so the browser derives usage and rule state with the code a device uses. Strict CSP, SRI, a reproducible build, and an end-to-end suite against a real `mastd`. It is published at `https://mast-web-app.callumalpass.workers.dev` (Worker `mast-web-app`, static files only), built from `eeabc56`; `build.txt` there lists the hash of every file. See `docs/web-app.md`.
+- The web app: the dashboard as static files that join the account as an `app` client and decrypt in the browser. The node's read side is now `mast-view`, shared with the node and compiled to WebAssembly as `mast-web`, so the browser derives usage and rule state with the code a device uses. Strict CSP, SRI, a reproducible build, and an end-to-end suite against a real `mastd`. It is published at `https://mast-web-app.callumalpass.workers.dev` (Worker `mast-web-app`, static files only), built from `da58d3c`; `build.txt` there lists the hash of every file. See `docs/web-app.md`.
 - Relay rate limits and quotas (decision I, `docs/relay.md`), deployed: per address, 120 pairing requests, 10 account creations and 20 failed authentications a minute (requests that authenticate are never counted); per client, 1,000 events a minute and 64 MiB stored, with 256 MiB per account. A limited client gets `429` with `Retry-After`, and one over quota gets `507`; the node and the SDK wait and retry, and never treat either as a revocation or drop what they have to send. The relay no longer logs query strings (decision J).
-
-## In progress
-
-- Person keys, with names moved out of grants (decisions B and H), on `lane/person-keys`.
-- Android screens for apps, agents and proposals, on `lane/android-clients`.
-- Web follow-ups on `lane/web-followups`: a pinned demo clock, a CI job for the web app, "what counted" on a rule, nested categories and section mappings, and not refetching every event on each visit.
+- Person keys and names out of grants (decisions B and H), as grant version 2, deployed. Each person has a key that signs their first device's grant once and is then erased; after that a grant is valid only if a device of its person issued it, or a root did with the person's signature, so a root can no longer make a client for someone else. A root adds a person by invitation (`mast person invite`, `mast pair join`, `mast person admit`). Device names live in the encrypted directory. The relay registers only version 2 grants; version 1 grants registered before an account's first version 2 grant stay valid, so an existing account loses nothing, but every device has to update before it can admit anything. See `docs/protocol.md`.
+- The Android app has the dashboard's client screens: devices, apps and agents with what each may do in the core's words, admitting an app or agent through presets or per-right details, an Inbox for proposals with a count and a notification, and a removed phone that says so and can rejoin. The Keystore upgrade from an older install was run on an emulator and kept the account and all twelve secrets.
+- Web: a pinned clock for the demo backend (the midnight e2e failure), a CI job that builds and tests the web app, "What counted" on a rule, nested categories and section mappings on the Categories screen, a sealed cache so a visit fetches only new events, and the web app's e2e suite passing in Firefox as well as Chromium.
+- `mast-node-e2e` spends real time on its shared limit, which interval observation needs, and passes against the deployed relay.
 
 ## Next
 
 - Sound from native apps, and mappings in proposals.
 - An app icon: `design/icons/` holds the proposals.
-- Rules about someone else (decision G), once person keys land.
+- Rules about someone else (decision G): count one only after a device of its subject attests to it. `docs/security.md` says what it needs from person keys.
+- Android screens for inviting a person and joining as one; cancelling a waiting pairing (`cancel_pairing` in the node).
+- Send a device's count toward a shared limit when an interval ends or the limit is crossed, not only once a minute.
 
 ## Known gaps
 
@@ -51,7 +51,9 @@ Updated as work lands. Newest first.
 - Only the browser reports sound; desktop apps, Windows and Android don't, so passive video in a native app stops counting when the person goes idle.
 - Fast page changes produce many short foreground intervals when the browser briefly reports no site.
 - Superseded unsent slot events are never dropped from the engine; sending contributions at most once a minute hides it.
-- The Android Keystore store is covered by unit tests; its upgrade from an older install has not been run on a device.
+- A device sends its count toward a shared limit at most once a minute, so a limit shared by two devices can be passed by up to a minute on each (57 s in the end-to-end run).
+- Accounts made before grant version 2: clients a root already made for another person stay valid, a relay run by a root could backdate a version 1 grant, and names stay in the version 1 grants the relay already holds. A person who loses every device rejoins as a new person; key recovery is not built.
+- The Android app's last change (prefilling the name on rejoin) was not seen on a device: the emulator ran out of storage, and the app is not installed on it now.
 - Decision F changes nothing on devices yet: the node still drops every mapping from a capped client, which is stricter.
 - The node's catch-up read after a missing rules event is not tested against a relay that withholds an event and later delivers it.
 - Linux: lock out on KDE and GNOME under Wayland, screen off on real X11 hardware, and the systemd user unit across a real login are covered by unit tests and dry runs only.
@@ -59,8 +61,7 @@ Updated as work lands. Newest first.
 - The relay never deletes anything on its own: it can't tell the `rules` stream from the others, so a quota is the only bound on what an account stores. `docs/relay.md` has two designs for letting devices tell it what may go. The per-address limits are counted per Cloudflare location and take a few seconds to bite.
 - Moving a standalone device onto an account keeps its identity but its earlier events stop counting.
 - The dashboard restates rule readings, template building and catalogue membership in TypeScript for display; tests compare them with Rust output, but the service stays the authority.
-- The web app was tested in Chromium against a local relay only: not in Firefox or Safari, and the published page has not joined an account on the deployed relay. In the browser, proposals are read-only, rules counted per device show no progress, and every visit fetches and decrypts all events again.
-- One dashboard e2e test ("today shows time") fails shortly after midnight Melbourne time, because the demo backend has no usage for the new day and no way to pin its clock.
+- The web app is tested in Chromium and Firefox against a local relay: not in Safari, and the published page has not joined an account on the deployed relay. In the browser, proposals are read-only, rules counted per device show no progress, and it keeps a sealed copy of the events it has verified, described in `docs/web-app.md`.
 - No licence is chosen, and the application id `dev.mast.app` is a placeholder.
 
 ## Not started
