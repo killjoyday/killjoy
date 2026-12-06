@@ -3,8 +3,9 @@ use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
 
 use crate::{
     AcceptPairing, AccountCreated, ApiError, BrowserDecision, BrowserHeartbeat,
-    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeviceRevoked,
-    Devices, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted, PairingState,
+    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
+    DeviceRevoked, Devices, Events, EventsQuery, InspectPairing, NewEvent, NewRule,
+    PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
     Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template, UsageDetail,
     UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage,
 };
@@ -75,5 +76,25 @@ pub trait Backend: Send + Sync + 'static {
         _heartbeat: BrowserHeartbeat,
     ) -> Result<BrowserHeartbeatAck, ApiError> {
         Err(ApiError::unavailable("browser endpoint not implemented"))
+    }
+    /// `POST /pairing/inspect`.
+    async fn inspect_pairing(&self, _request: InspectPairing) -> Result<PairingPreview, ApiError> {
+        Err(ApiError::unavailable("inspect pairing not implemented"))
+    }
+    /// `GET /proposals`.
+    async fn proposals(&self) -> Result<Proposals, ApiError> {
+        Err(ApiError::unavailable("proposals endpoint not implemented"))
+    }
+    /// `POST /proposals/{event}/accept`.
+    async fn accept_proposal(&self, _event: EventId) -> Result<ProposalAccepted, ApiError> {
+        Err(ApiError::unavailable("proposals endpoint not implemented"))
+    }
+    /// `POST /proposals/{event}/decline`.
+    async fn decline_proposal(
+        &self,
+        _event: EventId,
+        _request: DeclineProposal,
+    ) -> Result<Recorded, ApiError> {
+        Err(ApiError::unavailable("proposals endpoint not implemented"))
     }
 }

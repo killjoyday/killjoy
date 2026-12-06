@@ -656,11 +656,10 @@ fn parse_ppid_from_stat(stat: &str) -> Option<u32> {
 
 fn read_proc_name(pid: u32) -> Option<String> {
     if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) {
-        if let Some(name) = exe.file_name().and_then(|n| n.to_str()) {
-            let cleaned = name.trim_end_matches(" (deleted)");
-            if !cleaned.is_empty() {
-                return Some(cleaned.to_owned());
-            }
+        let full = exe.to_string_lossy();
+        let cleaned = full.trim_end_matches(" (deleted)").trim();
+        if !cleaned.is_empty() {
+            return Some(cleaned.to_owned());
         }
     }
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
@@ -669,8 +668,12 @@ fn read_proc_name(pid: u32) -> Option<String> {
 }
 
 fn is_shell_wrapper(name: &str) -> bool {
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name);
     matches!(
-        name.to_ascii_lowercase().as_str(),
+        base.to_ascii_lowercase().as_str(),
         "sh" | "bash" | "dash" | "zsh" | "ash" | "fish" | "env"
     )
 }
@@ -684,8 +687,13 @@ pub fn normalize_browser_name(raw: &str) -> String {
         .unwrap_or(raw)
         .trim();
     let lower = base.to_ascii_lowercase();
+    let full_lower = raw.to_ascii_lowercase();
     if lower.starts_with("firefox") {
         "firefox".into()
+    } else if lower == "chrome" && full_lower.contains("chromium") {
+        // Chromium installs (including Playwright's Chromium and some distros)
+        // often ship their binary named `chrome` inside a `chromium*` directory.
+        "chromium".into()
     } else if lower == "chrome" || lower.starts_with("google-chrome") {
         "google-chrome".into()
     } else if lower == "chromium"
@@ -757,6 +765,12 @@ mod tests {
             "google-chrome"
         );
         assert_eq!(normalize_browser_name("chromium-browser"), "chromium");
+        assert_eq!(
+            normalize_browser_name(
+                "/home/user/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome"
+            ),
+            "chromium"
+        );
         assert_eq!(normalize_browser_name("brave"), "brave-browser");
         assert_eq!(normalize_browser_name("zen-bin"), "zen");
         assert_eq!(normalize_browser_name("librewolf"), "librewolf");

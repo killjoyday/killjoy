@@ -1,0 +1,756 @@
+//! Rule evaluation over an [`Index`] at one moment.
+//!
+//! Every comparison against the clock also reports the instant at which its
+//! answer would flip, through [`Ctx::wake`]. The earliest such instant is the
+//! evaluation's `next_change`.
+
+use std::cell::Cell;
+
+use chrono_tz::Tz;
+use mast_model::{
+    Aggregate, ClientId, ClientKind, Cmp, Condition, Label, MappingOp, Matcher, PersonId, Rule,
+    RuleKind, Scope, SilencePolicy, Source, Target, TimeMs, Window,
+};
+
+use super::index::{Act, Index, MappingEntry, RuleEntry};
+use crate::facts::Facts;
+use crate::time;
+
+pub(crate) struct Ctx<'a> {
+    pub facts: &'a Facts,
+    pub now: TimeMs,
+    pub last_heard: Option<TimeMs>,
+    pub ix: Index<'a>,
+    wake: Cell<Option<TimeMs>>,
+}
+
+/// How category and service mappings are read when matching a target.
+///
+/// A mapping change that makes things stricter counts at once. One that makes
+/// things looser counts against the block `against` only after that block's
+/// retirement terms, like an allow. Which operation is the stricter one
+/// depends on where the matcher sits: inside a block's `any` target, adding a
+/// member is stricter; inside an allow's target or an `all_except` list,
+/// removing one is.
+#[derive(Clone, Copy)]
+pub(crate) struct View<'r> {
+    against: &'r RuleEntry,
+    stricter: MappingOp,
+}
+
+impl<'r> View<'r> {
+    /// For matching a block's own target, or counting a rule's aggregates.
+    pub fn block(against: &'r RuleEntry) -> Self {
+        Self {
+            against,
+            stricter: MappingOp::Add,
+        }
+    }
+
+    /// For matching an allow's target when judging it against `against`.
+    pub fn allow(against: &'r RuleEntry) -> Self {
+        Self::block(against).flipped()
+    }
+
+    fn flipped(self) -> Self {
+        Self {
+            against: self.against,
+            stricter: match self.stricter {
+                MappingOp::Add => MappingOp::Remove,
+                MappingOp::Remove => MappingOp::Add,
+            },
+        }
+    }
+}
+
+fn ms(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn domain_matches(domain: &str, pattern: &str) -> bool {
+    domain == pattern
+        || domain
+            .strip_suffix(pattern)
+            .is_some_and(|rest| rest.ends_with('.'))
+}
+
+/// Visits a condition's aggregates in the order contributions number them.
+pub(crate) fn walk_aggregates<'c>(condition: &'c Condition, visit: &mut impl FnMut(&'c Aggregate)) {
+    match condition {
+        Condition::All(parts) | Condition::Any(parts) => {
+            parts.iter().for_each(|p| walk_aggregates(p, visit));
+        }
+        Condition::Not(inner) => walk_aggregates(inner, visit),
+        Condition::Aggregate(aggregate) => visit(aggregate),
+        _ => {}
+    }
+}
+
+/// Every aggregate of a rule, numbered depth-first through `when` then `unless`.
+pub(crate) fn aggregates(rule: &Rule) -> Vec<&Aggregate> {
+    let mut found = Vec::new();
+    walk_aggregates(&rule.when, &mut |a| found.push(a));
+    if let Some(exit) = &rule.unless {
+        walk_aggregates(&exit.when, &mut |a| found.push(a));
+    }
+    found
+}
+
+/// Whether an aggregate is summed across devices through contributions.
+pub(crate) fn is_shared(aggregate: &Aggregate) -> bool {
+    aggregate.scope == Scope::Shared
+        && matches!(aggregate.window, Window::Day | Window::Week | Window::Hour)
+        && !matches!(aggregate.source, Source::Events { .. })
+}
+
+impl<'a> Ctx<'a> {
+    pub fn new(facts: &'a Facts, now: TimeMs, last_heard: Option<TimeMs>, ix: Index<'a>) -> Self {
+        Self {
+            facts,
+            now,
+            last_heard,
+            ix,
+            wake: Cell::new(None),
+        }
+    }
+
+    pub fn next_change(&self) -> Option<TimeMs> {
+        self.wake.get()
+    }
+
+    /// An unsent rule counts as received now, so which event wins a
+    /// contested rule id changes as the clock passes the others' times.
+    pub fn note_contested_ids(&self) {
+        for (unsent, times) in self.ix.claims.values() {
+            for t in times.iter().filter(|_| *unsent) {
+                self.wake(*t);
+                self.wake(t.plus(1));
+            }
+        }
+    }
+
+    /// Notes that an answer may change at `t`.
+    fn wake(&self, t: TimeMs) {
+        if t > self.now && self.wake.get().is_none_or(|w| t < w) {
+            self.wake.set(Some(t));
+        }
+    }
+
+    fn me(&self) -> &'a mast_model::ClientId {
+        &self.facts.this_device
+    }
+
+    pub fn applies_here(&self, r: &RuleEntry) -> bool {
+        self.facts.is_here(&r.rule.subject)
+    }
+
+    // ---- lifecycle ----
+
+    /// When a loosening change received at `received` starts to count
+    /// against block `b`: at once if it is no newer than the block, otherwise
+    /// once it has stood for the block's retirement terms. `subject` is what an
+    /// approval must name. `None` while it can't count yet for want of approval.
+    pub fn loosening_from(&self, received: TimeMs, b: &RuleEntry, subject: &str) -> Option<TimeMs> {
+        if received <= b.received {
+            return Some(received);
+        }
+        self.on_terms(received, b, subject)
+    }
+
+    /// The time `since + delay`, no earlier than `not_before` and the
+    /// approval, if the block names an approver.
+    fn on_terms(&self, since: TimeMs, b: &RuleEntry, subject: &str) -> Option<TimeMs> {
+        if !b.retirable {
+            return None;
+        }
+        let terms = &b.rule.retire;
+        let mut at = since.plus(ms(terms.delay_ms));
+        if let Some(not_before) = terms.not_before {
+            at = at.max(not_before);
+        }
+        if let Some(approver) = &terms.approver {
+            at = at.max(self.approval(subject, approver)?);
+        }
+        Some(at)
+    }
+
+    /// The earliest approval naming `subject` from a client of `person`.
+    fn approval(&self, subject: &str, person: &PersonId) -> Option<TimeMs> {
+        self.ix
+            .approvals
+            .iter()
+            .filter(|a| a.subject == subject && a.person == person)
+            .map(|a| a.received)
+            .min()
+    }
+
+    /// When the rule stops applying, if a retirement that counts exists.
+    pub fn retired_at(&self, r: &RuleEntry) -> Option<TimeMs> {
+        let owner = &r.rule.owner;
+        let at =
+            self.ix
+                .retires
+                .iter()
+                .filter(|x| x.rule == &r.rule.id && x.person == owner && x.can_retire)
+                .filter_map(|x| {
+                    let effect = match r.rule.kind {
+                        RuleKind::Allow => Some(x.received),
+                        RuleKind::Block => self.on_terms(x.received, r, x.event.as_str()),
+                    }?;
+                    let mut cancels = self.ix.cancels.iter().filter(|c| {
+                        c.retire == x.event && c.person == owner && c.received < effect
+                    });
+                    let cancelled = cancels.clone().next().is_some();
+                    if cancelled && cancels.all(|c| c.unsent) {
+                        // Only unsent cancels hold it: the retirement takes
+                        // effect when its time comes.
+                        self.wake(effect);
+                    }
+                    (!cancelled).then_some(effect)
+                })
+                .min();
+        if let Some(at) = at {
+            self.wake(at);
+        }
+        at
+    }
+
+    /// Started and not retired. A block starts when this device holds it,
+    /// whatever its stamp; an allow at its stamp.
+    pub fn live(&self, r: &RuleEntry) -> bool {
+        let started = r.rule.kind == RuleKind::Block || {
+            self.wake(r.received);
+            r.received <= self.now
+        };
+        started && self.retired_at(r).is_none_or(|at| self.now < at)
+    }
+
+    pub fn when_holds(&self, r: &RuleEntry) -> bool {
+        if r.unreadable {
+            return true;
+        }
+        let holds = self.cond(r, &r.rule.when, &mut 0);
+        let enforced =
+            r.rule.on_silence.policy == SilencePolicy::Enforce && !self.silent_since(r).is_empty();
+        holds || enforced
+    }
+
+    /// Whether the exit condition holds now. `None` if the rule has no exit.
+    pub fn exit_holds(&self, r: &RuleEntry) -> Option<bool> {
+        let exit = r.rule.unless.as_ref()?;
+        let mut first = 0;
+        walk_aggregates(&r.rule.when, &mut |_| first += 1);
+        Some(self.cond(r, &exit.when, &mut first))
+    }
+
+    pub fn lifted(&self, r: &RuleEntry) -> bool {
+        let Some(exit) = &r.rule.unless else {
+            return false;
+        };
+        match exit.grants_ms {
+            None => self.exit_holds(r).unwrap_or(false),
+            Some(grants) => self.exit_receipts(r).any(|received| {
+                let Some(start) = received else {
+                    return false;
+                };
+                let end = start.plus(ms(grants));
+                self.wake(start);
+                self.wake(end);
+                start <= self.now && self.now < end
+            }),
+        }
+    }
+
+    /// When a granted exit that lifts the rule now ends. `None` if the rule
+    /// isn't lifted by a granted exit at the moment.
+    pub fn lifted_until(&self, r: &RuleEntry) -> Option<TimeMs> {
+        let grants = r.rule.unless.as_ref()?.grants_ms?;
+        self.exit_receipts(r)
+            .flatten()
+            .map(|start| (start, start.plus(ms(grants))))
+            .filter(|(start, end)| *start <= self.now && self.now < *end)
+            .map(|(_, end)| end)
+            .max()
+    }
+
+    /// `received` of each `exit_used` receipt for the rule from a device of its subject.
+    pub fn exit_receipts<'s>(
+        &'s self,
+        r: &'s RuleEntry,
+    ) -> impl Iterator<Item = Option<TimeMs>> + 's {
+        self.ix
+            .exits
+            .iter()
+            .filter(move |x| x.rule == &r.rule.id && x.person == &r.rule.subject)
+            .map(|x| x.received)
+    }
+
+    pub fn block_in_force(&self, r: &RuleEntry) -> bool {
+        r.rule.kind == RuleKind::Block
+            && self.applies_here(r)
+            && self.live(r)
+            && self.when_holds(r)
+            && !self.lifted(r)
+    }
+
+    pub fn allow_in_force(&self, r: &RuleEntry) -> bool {
+        r.rule.kind == RuleKind::Allow
+            && self.applies_here(r)
+            && self.live(r)
+            && self.cond(r, &r.rule.when, &mut 0)
+    }
+
+    /// Whether allow `a` beats block `b`. Both are assumed to match.
+    pub fn allow_wins(&self, a: &RuleEntry, b: &RuleEntry) -> bool {
+        self.loosening_from(a.received, b, a.rule.id.as_str())
+            .is_some_and(|from| {
+                self.wake(from);
+                from <= self.now
+            })
+    }
+
+    // ---- conditions ----
+
+    /// Evaluates every branch, without short-circuiting, so aggregates are
+    /// numbered consistently and every boundary is reported.
+    fn cond(&self, r: &RuleEntry, c: &Condition, next: &mut u32) -> bool {
+        match c {
+            Condition::Always => true,
+            Condition::All(parts) => parts
+                .iter()
+                .fold(true, |all, p| self.cond(r, p, next) & all),
+            Condition::Any(parts) => parts
+                .iter()
+                .fold(false, |any, p| self.cond(r, p, next) | any),
+            Condition::Not(inner) => !self.cond(r, inner, next),
+            Condition::Aggregate(aggregate) => {
+                let index = *next;
+                *next += 1;
+                self.aggregate(r, aggregate, index)
+            }
+            Condition::Schedule(schedule) => {
+                time::schedule_holds(r.zone, schedule, self.now, |t| self.wake(t))
+            }
+            Condition::Between { from, to } => {
+                self.wake(*from);
+                self.wake(*to);
+                *from <= self.now && self.now < *to
+            }
+            Condition::Context(context) => self
+                .ix
+                .context
+                .get(context.key.as_str())
+                .is_some_and(|(_, value)| *value == context.is),
+        }
+    }
+
+    fn aggregate(&self, r: &RuleEntry, a: &Aggregate, index: u32) -> bool {
+        let compare = |value: f64| match a.cmp {
+            Cmp::Over => value > a.value,
+            Cmp::AtLeast => value >= a.value,
+            Cmp::Under => value < a.value,
+        };
+        let (value, before_silence, silent) = self.aggregate_value(r, a, index);
+        let holds = compare(value);
+        // Silent time grows with the clock: wake at the first millisecond at
+        // which the comparison comes out differently, if that is before the
+        // window ends.
+        if let (false, (_, Some(end))) = (silent.is_empty(), self.window(r, a.window)) {
+            let after = |wait: i64| {
+                let then = self.now.plus(wait);
+                let silence = silent
+                    .iter()
+                    .map(|from| then.since(*from).max(0) as f64 / 1000.0);
+                compare(silence.fold(before_silence, |v, s| v + s))
+            };
+            if let Some(wait) = time::first_change(holds, end.since(self.now), after) {
+                self.wake(self.now.plus(wait));
+            }
+        }
+        holds
+    }
+
+    /// The window an aggregate covers now: `[start, end)`, open-ended for
+    /// sessions and rolling windows.
+    pub fn window(&self, r: &RuleEntry, window: Window) -> (TimeMs, Option<TimeMs>) {
+        let resets = r.rule.time.day_resets;
+        let (start, end) = match window {
+            Window::Day => time::day_window(r.zone, resets, self.now),
+            Window::Week => time::week_window(r.zone, resets, self.now),
+            Window::Hour => time::hour_window(r.zone, self.now),
+            Window::Session => {
+                // An unlock dated ahead of the clock (the clock was set
+                // back) starts a new session when the clock reaches it.
+                let ahead = self.ix.unlocks.iter().copied().filter(|t| *t > self.now);
+                if let Some(next) = ahead.min() {
+                    self.wake(next);
+                }
+                return (self.session_start(), None);
+            }
+            Window::RollingMs(length) => return (self.now.minus(ms(length)), None),
+        };
+        self.wake(end);
+        (start, Some(end))
+    }
+
+    /// The latest unlock of this device, or the beginning of time if none is known.
+    fn session_start(&self) -> TimeMs {
+        self.ix
+            .unlocks
+            .iter()
+            .copied()
+            .filter(|t| *t <= self.now)
+            .max()
+            .unwrap_or(TimeMs(i64::MIN))
+    }
+
+    /// The aggregate's value now, its value before silent devices' time was
+    /// added, and when each silent device's silence inside the window began.
+    pub fn aggregate_value(
+        &self,
+        r: &RuleEntry,
+        a: &Aggregate,
+        index: u32,
+    ) -> (f64, f64, Vec<TimeMs>) {
+        let (start, end) = self.window(r, a.window);
+        let rolling = match a.window {
+            Window::RollingMs(length) => Some(ms(length)),
+            _ => None,
+        };
+        if let Source::Events { .. } = a.source {
+            let value = self.events_value(r, &a.source, start, end, rolling);
+            return (value, value, Vec::new());
+        }
+        let mut value = self.own_value(r, &a.source, start, end, rolling);
+        let mut silent = Vec::new();
+        if is_shared(a) {
+            value += self.contributed(r, index, start);
+        }
+        let before_silence = value;
+        if is_shared(a)
+            && a.source == Source::TargetSeconds
+            && r.rule.on_silence.policy == SilencePolicy::CountAsUsage
+        {
+            for since in self.silent_since(r) {
+                let from = since.max(start);
+                value += self.now.since(from).max(0) as f64 / 1000.0;
+                silent.push(from);
+            }
+        }
+        (value, before_silence, silent)
+    }
+
+    /// This device's own value of a target aggregate.
+    pub fn own_value(
+        &self,
+        r: &RuleEntry,
+        source: &Source,
+        start: TimeMs,
+        end: Option<TimeMs>,
+        rolling: Option<i64>,
+    ) -> f64 {
+        let view = View::block(r);
+        let me = self.me();
+        let inside = |t: TimeMs| start <= t && end.is_none_or(|e| t < e);
+        // A rolling window is `[now - length, now]`, so an instant `t` in it
+        // drops out just after `t + length`.
+        let leaves = |t: TimeMs| {
+            if let Some(length) = rolling {
+                self.wake(t.plus(length).plus(1));
+            }
+        };
+        match source {
+            Source::TargetSeconds => {
+                let mut total_ms: i64 = 0;
+                for u in self.ix.usage.iter().filter(|u| u.sender == me) {
+                    let from = u.start.max(start);
+                    let to = end.map_or(u.end, |e| u.end.min(e));
+                    if to > from && self.matches(&r.rule.target, &u.act, view) {
+                        total_ms = total_ms.saturating_add(to.since(from));
+                        leaves(u.start);
+                        leaves(u.end);
+                    }
+                }
+                total_ms as f64 / 1000.0
+            }
+            Source::TargetItems => self
+                .ix
+                .usage
+                .iter()
+                .filter(|u| u.sender == me && inside(u.start))
+                .filter(|u| self.matches(&r.rule.target, &u.act, view))
+                .map(|u| {
+                    leaves(u.start);
+                    f64::from(u.items)
+                })
+                .sum(),
+            Source::TargetOpens => self
+                .ix
+                .opens
+                .iter()
+                .filter(|o| o.sender == me && inside(o.time))
+                .filter(|o| self.matches(&r.rule.target, &o.act, view))
+                .map(|o| {
+                    leaves(o.time);
+                    1.0
+                })
+                .sum(),
+            Source::Events { .. } => 0.0,
+        }
+    }
+
+    /// Whether an event from `sender` feeds an `events` source of rule `r`:
+    /// the named sender if there is one, otherwise any client of the rule's
+    /// owner or subject. A third person's app can't satisfy, or count
+    /// towards, a rule about someone else.
+    fn may_count(&self, r: &RuleEntry, from: Option<&ClientId>, sender: &ClientId) -> bool {
+        match from {
+            Some(from) => from == sender,
+            None => self
+                .facts
+                .person(sender)
+                .is_some_and(|p| *p == r.rule.owner || *p == r.rule.subject),
+        }
+    }
+
+    /// The sum of other devices' contributions for the window starting at `start`.
+    fn contributed(&self, r: &RuleEntry, index: u32, start: TimeMs) -> f64 {
+        self.ix
+            .contributions
+            .iter()
+            .filter(|((sender, rule, i), _)| {
+                *rule == &r.rule.id
+                    && *i == index
+                    && *sender != self.me()
+                    && self
+                        .facts
+                        .clients
+                        .get(*sender)
+                        .is_some_and(|c| c.kind == ClientKind::Device && c.person == r.rule.subject)
+            })
+            .map(|(_, (_, c))| c)
+            .filter(|c| c.window_start == start && c.value.is_finite())
+            .map(|c| c.value.max(0.0))
+            .sum()
+    }
+
+    fn events_value(
+        &self,
+        r: &RuleEntry,
+        source: &Source,
+        start: TimeMs,
+        end: Option<TimeMs>,
+        rolling: Option<i64>,
+    ) -> f64 {
+        let Source::Events {
+            kind,
+            from,
+            field,
+            matching,
+        } = source
+        else {
+            return 0.0;
+        };
+        self.ix
+            .countable
+            .iter()
+            .filter(|e| e.kind == kind && self.may_count(r, from.as_ref(), e.sender))
+            .filter(|e| start <= e.time && end.is_none_or(|end| e.time < end))
+            .filter(|e| {
+                matching
+                    .iter()
+                    .all(|(key, value)| e.data.get(key).and_then(|v| v.as_str()) == Some(value))
+            })
+            .map(|e| {
+                if let Some(length) = rolling {
+                    self.wake(e.time.plus(length).plus(1));
+                }
+                match field {
+                    Some(field) => e
+                        .data
+                        .get(field)
+                        .and_then(|v| v.as_f64())
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0),
+                    None => 1.0,
+                }
+            })
+            .sum()
+    }
+
+    // ---- silence ----
+
+    /// For each silent device of the rule's subject, when its silence began
+    /// (its last heartbeat, or the beginning of time if it never sent one).
+    /// Empty if this device hasn't itself heard from the relay within the
+    /// rule's silence threshold.
+    pub fn silent_since(&self, r: &RuleEntry) -> Vec<TimeMs> {
+        let after = ms(r.rule.on_silence.after_ms);
+        let Some(heard) = self.last_heard else {
+            return Vec::new();
+        };
+        if self.now.since(heard) > after {
+            return Vec::new();
+        }
+        self.wake(heard.plus(after).plus(1));
+        self.facts
+            .clients
+            .iter()
+            .filter(|(id, c)| {
+                c.kind == ClientKind::Device && c.person == r.rule.subject && *id != self.me()
+            })
+            .filter_map(|(id, _)| match self.ix.heartbeats.get(id) {
+                Some(&last) if self.now.since(last) <= after => {
+                    self.wake(last.plus(after).plus(1));
+                    None
+                }
+                Some(&last) => Some(last),
+                None => Some(TimeMs(i64::MIN)),
+            })
+            .collect()
+    }
+
+    // ---- matching ----
+
+    pub fn matches(&self, target: &Target, act: &Act, view: View) -> bool {
+        match target {
+            Target::Any(matchers) => matchers.iter().any(|m| self.matcher(m, act, view)),
+            Target::AllExcept(matchers) => {
+                let view = view.flipped();
+                !matchers.iter().any(|m| self.matcher(m, act, view))
+            }
+        }
+    }
+
+    fn matcher(&self, m: &Matcher, act: &Act, view: View) -> bool {
+        match m {
+            Matcher::Category(category) => self.in_category(act, category, view),
+            Matcher::Service(service) => self.in_service(act, service, view),
+            Matcher::App(app) => act.app == Some(app.as_str()),
+            Matcher::Domain(domain) => act.domain.is_some_and(|d| domain_matches(d, domain)),
+            Matcher::Section { service, section } => {
+                act.section == Some(section.as_str()) && self.in_service(act, service, view)
+            }
+            Matcher::Device(device) => act.device == device,
+            Matcher::Local { device, token } => {
+                act.device == device && act.local == Some(token.as_str())
+            }
+        }
+    }
+
+    fn in_service(&self, act: &Act, service: &str, view: View) -> bool {
+        let label = Label::Service(service.to_owned());
+        self.in_label(act, &[], &label, act.service, view)
+    }
+
+    fn in_category(&self, act: &Act, category: &str, view: View) -> bool {
+        // The services the activity belongs to: its own label, and any a
+        // mapping names that it is in.
+        let mut services: Vec<&str> = act.service.into_iter().collect();
+        for m in &self.ix.mappings {
+            if let Label::Service(s) = m.label {
+                if !services.contains(&s.as_str()) {
+                    services.push(s);
+                }
+            }
+        }
+        services.retain(|s| self.in_service(act, s, view));
+        let label = Label::Category(category.to_owned());
+        self.in_label(act, &services, &label, act.category, view)
+    }
+
+    /// Whether the activity is under `label`. For each member that identifies
+    /// the activity (its app, its domain, or one of `services`), the latest
+    /// mapping that counts decides: an add puts it under the label, a
+    /// removal takes it out. With no mapping, the event's own label decides.
+    /// Any add wins over the own label; any removal overrides the own label.
+    fn in_label(
+        &self,
+        act: &Act,
+        services: &[&str],
+        label: &Label,
+        own: Option<&str>,
+        view: View,
+    ) -> bool {
+        let mut latest: Vec<(&Matcher, (TimeMs, &mast_model::EventId), MappingOp)> = Vec::new();
+        for m in self.ix.mappings.iter().filter(|m| m.label == label) {
+            let identifies = match m.member {
+                Matcher::App(app) => act.app == Some(app.as_str()),
+                Matcher::Domain(domain) => act.domain.is_some_and(|d| domain_matches(d, domain)),
+                Matcher::Service(service) => services.contains(&service.as_str()),
+                _ => false,
+            };
+            if !identifies {
+                continue;
+            }
+            let Some(order) = self.mapping_counts(m, view) else {
+                continue;
+            };
+            match latest.iter_mut().find(|(member, _, _)| *member == m.member) {
+                Some(slot) if slot.1 >= order => {}
+                Some(slot) => *slot = (m.member, order, m.op),
+                None => latest.push((m.member, order, m.op)),
+            }
+        }
+        let added = latest.iter().any(|(_, _, op)| *op == MappingOp::Add);
+        let removed = latest.iter().any(|(_, _, op)| *op == MappingOp::Remove);
+        let own_label = match label {
+            Label::Category(name) | Label::Service(name) => own == Some(name.as_str()),
+        };
+        added || (own_label && !removed)
+    }
+
+    /// If the mapping counts now under `view`, its place in time order.
+    fn mapping_counts(
+        &self,
+        m: &'a MappingEntry,
+        view: View,
+    ) -> Option<(TimeMs, &'a mast_model::EventId)> {
+        let at = if m.op == view.stricter {
+            if !m
+                .add_block
+                .as_ref()
+                .is_some_and(|cap| view.against.within(cap))
+            {
+                return None;
+            }
+            m.received.unwrap_or(self.now)
+        } else {
+            if !m.add_allow {
+                return None;
+            }
+            let received = m.received?;
+            let from = self.loosening_from(received, view.against, m.event.as_str())?;
+            self.wake(from);
+            if from > self.now {
+                return None;
+            }
+            received
+        };
+        (at <= self.now).then_some((at, m.event))
+    }
+
+    /// Reports when mappings the relay stamped later than now start to
+    /// count; the millisecond after, they also outrank an unsent one.
+    pub fn note_future_mappings(&self) {
+        for received in self.ix.mappings.iter().filter_map(|m| m.received) {
+            self.wake(received);
+            self.wake(received.plus(1));
+        }
+    }
+
+    /// Reports when each loosening mapping would start to count against `b`.
+    pub fn note_mapping_maturity(&self, b: &RuleEntry) {
+        for m in &self.ix.mappings {
+            if let Some(received) = m.received {
+                if let Some(from) = self.loosening_from(received, b, m.event.as_str()) {
+                    self.wake(from);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn device_zone(name: &str) -> Option<Tz> {
+    time::parse_zone(name)
+}

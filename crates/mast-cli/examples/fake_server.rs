@@ -3,15 +3,18 @@
 //!
 //! Usage: `fake_server <socket-path> <state-dump-json-path>`
 
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(unix)]
 use mast_api::server::serve_unix;
 use mast_api::testing::{self, FakeBackend, DEVICE, PERSON};
 use mast_api::{Backend, NewRule};
 use mast_model::{Action, Matcher, PersonId, Rule, RuleId, RuleKind, Target, TimeMs, Usage};
 
+#[cfg(unix)]
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
@@ -144,4 +147,9 @@ fn write_dump(backend: &FakeBackend, path: &PathBuf) {
             let _ = std::fs::rename(&tmp, path);
         }
     }
+}
+
+#[cfg(not(unix))]
+fn main() {
+    eprintln!("fake_server is a Unix-socket demo server; not built on Windows");
 }

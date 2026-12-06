@@ -1,23 +1,29 @@
 package dev.mast.app.core
 
 import android.content.Context
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
 import java.io.File
 import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import uniffi.mast_ffi.Device
+import uniffi.mast_ffi.PlatformCallback
 import uniffi.mast_ffi.modelVersion
 
 /**
- * The Mast core for this device, through the bindings that
- * scripts/android-build-core.sh generates from crates/mast-ffi.
+ * The Mast device node for this phone, reached through the UniFFI bindings
+ * that scripts/android-build-core.sh generates from crates/mast-ffi.
  *
- * Everything that isn't Android lives behind [device]: usage tracking, rule
- * evaluation, storage. The platform code tells it what it sees and asks it
- * what to enforce; the screens ask it what to show. Nothing in this package
- * touches Android UI.
+ * Everything that isn't Android lives behind [device]: storage, keys, usage
+ * tracking, rule evaluation and relay sync. Nothing in this package touches
+ * Android UI.
  */
 object Mast {
+    const val DEFAULT_RELAY = "https://mast-relay.callumalpass.workers.dev"
+
     lateinit var device: Device
         private set
 
@@ -26,19 +32,41 @@ object Mast {
 
     private val changes = MutableStateFlow(0)
 
-    /** Goes up whenever rules change, so screens showing them read again. */
+    /** Goes up whenever rules or account state change, so screens read again. */
     val revision: StateFlow<Int> get() = changes
 
-    fun open(context: Context) {
+    fun open(context: Context, platform: PlatformCallback) {
         val dir = File(context.filesDir, "mast")
-        device = Device.open(dir.path, zone(), System.currentTimeMillis())
+        val secrets = KeystoreSecretStore(context.applicationContext)
+        device = Device.open(dir.path, defaultDeviceName(context), zone(), platform, secrets)
     }
 
     fun rulesChanged() {
-        changes.value += 1
+        changes.update { it + 1 }
     }
 
     fun zoneChanged() = device.setZone(zone())
+
+    fun refreshCapabilities() {
+        if (::device.isInitialized) {
+            try {
+                device.refreshCapabilities()
+            } catch (e: Exception) {
+                Log.w("Mast", "Failed to refresh capabilities", e)
+            }
+        }
+    }
+
+    fun defaultDeviceName(context: Context): String {
+        val global = try {
+            Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+        } catch (_: SecurityException) {
+            null
+        }
+        return global?.trim()?.takeIf { it.isNotEmpty() }
+            ?: Build.MODEL?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Android phone"
+    }
 
     private fun zone(): String = ZoneId.systemDefault().id
 }

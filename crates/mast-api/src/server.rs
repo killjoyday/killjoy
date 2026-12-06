@@ -1,12 +1,21 @@
-//! The HTTP server over a [`Backend`]: an axum router, and [`serve_unix`] to
-//! run it on the local socket.
+//! The HTTP server over a [`Backend`]: an axum router, and [`serve_unix`]
+//! (or, on Windows, [`serve_pipe`]) to run it on the local socket.
 
 use std::convert::Infallible;
+#[cfg(unix)]
 use std::future::Future;
+#[cfg(unix)]
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::Arc;
+
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+pub use pipe::{plain_instances, serve_pipe};
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path as UrlPath, Query, State};
@@ -21,10 +30,11 @@ use tokio::sync::watch;
 
 use crate::{
     AcceptPairing, AccountCreated, ApiError, Backend, BrowserDecision, BrowserHeartbeat,
-    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeviceRevoked,
-    Devices, ErrorBody, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted,
-    PairingState, Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template,
-    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
+    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
+    DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing, NewEvent, NewRule,
+    PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
+    Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template, UsageDetail,
+    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -76,7 +86,11 @@ pub(crate) fn router_with_shutdown(
         .route("/decide", get(decide))
         .route("/attestations", post(attest))
         .route("/browser/observation", post(browser_observation))
-        .route("/browser/heartbeat", post(browser_heartbeat));
+        .route("/browser/heartbeat", post(browser_heartbeat))
+        .route("/pairing/inspect", post(inspect_pairing))
+        .route("/proposals", get(proposals))
+        .route("/proposals/{event}/accept", post(accept_proposal))
+        .route("/proposals/{event}/decline", post(decline_proposal));
     Router::new()
         .nest(PREFIX, api)
         .fallback(|| async { ApiError::not_found("no such endpoint") })
@@ -96,6 +110,7 @@ pub(crate) fn router_with_shutdown(
 /// stale socket left by a previous run, and refuses to start if another
 /// server answers on it or something other than a socket is there. The
 /// socket gets mode 600 and is removed on a clean shutdown.
+#[cfg(unix)]
 pub async fn serve_unix(
     path: impl AsRef<Path>,
     backend: Arc<dyn Backend>,
@@ -103,6 +118,19 @@ pub async fn serve_unix(
 ) -> io::Result<()> {
     let path = path.as_ref();
     let listener = bind_unix(path).await?;
+    serve_unix_listener(listener, path, backend, shutdown).await
+}
+
+/// Serves the API on an already-bound Unix socket listener until `shutdown`
+/// completes, then removes `path`.
+#[cfg(unix)]
+pub async fn serve_unix_listener(
+    listener: tokio::net::UnixListener,
+    path: impl AsRef<Path>,
+    backend: Arc<dyn Backend>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    let path = path.as_ref();
     let (sender, receiver) = watch::channel(false);
     let sender = Arc::new(sender);
     let app = router_with_shutdown(backend, sender.clone(), receiver);
@@ -117,6 +145,7 @@ pub async fn serve_unix(
 }
 
 /// Prepares the directory and binds the socket with mode 600.
+#[cfg(unix)]
 pub async fn bind_unix(path: &Path) -> io::Result<tokio::net::UnixListener> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::DirBuilder::new()
@@ -344,4 +373,40 @@ async fn browser_heartbeat(
     let hb = body(input)?;
     hb.check()?;
     s.backend.browser_heartbeat(hb).await.map(Json)
+}
+
+async fn inspect_pairing(
+    State(s): State<AppState>,
+    input: Result<Json<InspectPairing>, JsonRejection>,
+) -> ApiResult<PairingPreview> {
+    s.backend.inspect_pairing(body(input)?).await.map(Json)
+}
+
+async fn proposals(State(s): State<AppState>) -> ApiResult<Proposals> {
+    s.backend.proposals().await.map(Json)
+}
+
+async fn accept_proposal(
+    State(s): State<AppState>,
+    event: Result<UrlPath<String>, PathRejection>,
+) -> ApiResult<ProposalAccepted> {
+    let event =
+        EventId::parse(path_param(event)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    s.backend.accept_proposal(event).await.map(Json)
+}
+
+async fn decline_proposal(
+    State(s): State<AppState>,
+    event: Result<UrlPath<String>, PathRejection>,
+    raw: axum::body::Bytes,
+) -> ApiResult<Recorded> {
+    let event =
+        EventId::parse(path_param(event)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let request = if raw.iter().all(|b| b.is_ascii_whitespace()) {
+        DeclineProposal::default()
+    } else {
+        serde_json::from_slice(&raw)
+            .map_err(|e| ApiError::bad_request(format!("malformed decline request: {e}")))?
+    };
+    s.backend.decline_proposal(event, request).await.map(Json)
 }

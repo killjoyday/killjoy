@@ -739,7 +739,7 @@ fn relay(dirs: &Dirs, url: &str, token: &str) -> Result<()> {
     let line = pairing.until(Duration::from_secs(20), |l| l.starts_with("Pairing code: "))?;
     let code = line.trim_start_matches("Pairing code: ").trim().to_owned();
     ok(format!("bravo shows {code}"));
-    let accepted = a.json(&["pair", "accept", &code])?;
+    let accepted = a.json(&["pair", "accept", &code, "--yes"])?;
     let bravo = accepted["device"].as_str().context("no device")?.to_owned();
     ok(format!("alpha admitted {bravo}"));
     pairing.until(SYNC, |l| l.starts_with("Paired"))?;

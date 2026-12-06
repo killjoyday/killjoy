@@ -31,21 +31,37 @@ One event sealed to a stream key and signed.
 - `ikm_e`: the HPKE ephemeral input.
 - `body_sha256`: base64url(SHA-256(raw body bytes)), where the raw bytes are `envelope.body` decoded.
 - `signing_input`, `sig`, `signer_key`: the event signature.
-- `envelope`: the envelope as a client sends it (no `seq` or `received`).
+- `envelope`: the envelope as a client sends it (no `seq` or `received`). Its body is a valid `core/heartbeat`.
+- `malformed_envelopes`: `{ label, envelope }`, each `envelope` with one field changed so that it must not parse: an empty slot, a slot longer than 64 characters or with characters outside base64url, and ids that are not in their exact form.
+- `slot_types`: `{ type, may_have_slot }`. Only the replaced core types (`core/total`, `core/contribution`, `core/heartbeat`, `core/capabilities`, `core/snapshot`, `core/directory`) and types outside `core/` may carry a slot; a reader refuses any other event that has one.
+
+### `event_unslotted.json`
+
+An event with no slot, sent by an app to its `ext` stream: the path a connected app or agent takes. The fields are those of `event.json` without `slot_key`, and `aad` ends with the line feed that precedes the empty slot. The sender is the `app` of `grants.json`, and the body is an `app.focus/session` event at epoch 3.
 
 ### `grants.json`
 
-A grant chain on one account, with the expected result of chain checks.
+A grant chain on one account, with the expected result of chain checks. Times are offsets from `T0` (1 December 2026, 04:40 UTC).
 
 - `account`, `roots`: the account and its root signing keys.
-- `clients`: `root`, `device`, `app` and `late_app`.
-- `grants`: signed values plus `label` and `registered_at` (the relay's time), in registration order:
+- `clients`: every client named below, keyed by label.
+- `grants`: signed values plus `label` (the grant's own name), `client` (the label of the client it is for) and `registered_at` (the relay's time), in registration order:
   - `root`: self-issued by the root.
-  - `device`: issued by the root, with `issue: true`.
+  - `device`: issued by the root, with every right and `issue: true`.
   - `app`: issued by the device, append-only on one `ext` stream, expiring after a year.
   - `late_app`: issued by the device. Its `issued_at` is before the device's revocation, but it was registered after it, so it is not valid.
-- `revocations`: signed values plus `label` and `registered_at`. The root revokes the device with `revoked_at` 10 s after `T0`, and the relay registers it half a second later. The registration time is the one that counts: the device is still valid at 10.499 s and not at 10.5 s.
-- `checks`: `{ label, client, at, valid }`: whether the client holds a valid grant at time `at`. The app stays valid after the device that issued it is revoked.
+  - `phone`: another device issued by the root, at 40 s.
+  - `partner_phone`: issued by the root for another person. Valid: the root may add people.
+  - `forged_partner`: issued by `phone` for the other person. Not valid: only a root grant may issue for another person.
+  - `root_regrant`: a narrower grant for the root's own key, issued by `phone`. It never applies: a root holds its root grant and no other.
+  - `tablet`: a device without `issue`. `tablet_app`, which it issued, is not valid.
+  - `phone2`, `phone3`: a chain root → phone → phone2 → phone3, four long and valid. `deep_app`, issued by `phone3`, would make five and is not valid.
+- `revocations`: signed values plus `label` and `registered_at`, in registration order:
+  - `device`: the root revokes the device with `revoked_at` 10 s, registered half a second later. The registration time is the one that counts: the device is still valid at 10.499 s and not at 10.5 s.
+  - `root_by_phone`: `phone` revokes the root. It counts for nothing: only a root may revoke a root.
+  - `tablet`: `phone` revokes the tablet with `revoked_at` `T0`, registered at 47 s. It takes effect at 47 s, not earlier.
+- `malformed_grants`: signed values plus `label`, each with `issue: true` on a grant that lacks some right (an agent, a capped `add_block`, append only, no `rules`). Only a device grant with every right may have `issue`, so a reader refuses each one when parsing it. Their signatures verify.
+- `checks`: `{ label, client, at, valid, grant }`: whether the client holds a valid grant at time `at`, and the `label` of the grant that applies (`null` when none does). The app stays valid after the device that issued it is revoked.
 
 ### `request.json`
 
@@ -82,3 +98,14 @@ Values derived without signing.
 - `client`: a client and its derived id.
 - `slot`: the `sign_seed`, `slot_secret` (HKDF-SHA256 of the seed, no salt, info `mast/slot/v1`), a `logical_key` and the resulting `slot`.
 - `event_id`: a ULID from `time` and 10 bytes of `randomness`.
+
+### `model.json`
+
+One sample of every JSON shape in `crates/mast-model`, so that another implementation's types can be checked against exactly what the Rust model writes. Nothing in it is cryptographic. Every field of every struct is present and every enum variant is used; the generator names each field and matches each enum exhaustively, so it stops compiling when the model gains a field or variant without a sample.
+
+- `bodies`: event bodies `{ type, time, data }`, at least one for every core event type. The `core/rule` bodies cover every target, condition, source, window, action and retirement term.
+- `grants`, `revocations`, `stream_keys`: payloads as they are before signing, for a device, an add-only app and an agent with a rule cap.
+- `pairing_requests`, `pairing_responses`: the plaintext of pairing boxes, for each client kind.
+- `envelopes`: an envelope as the relay returns it, with `slot`, `seq` and `received`. Its body and signature are placeholders.
+
+A reader should accept every sample and write it back unchanged, and should have no field or variant that no sample uses. `sdk/ts/test/unit/model.test.ts` checks both.

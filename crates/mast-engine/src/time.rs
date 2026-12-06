@@ -139,6 +139,24 @@ pub(crate) fn schedule_holds(
     holds
 }
 
+/// The first step in `1..=limit` at which `holds` differs from `now`, for a
+/// comparison that changes at most once as the steps go up.
+pub(crate) fn first_change(now: bool, limit: i64, holds: impl Fn(i64) -> bool) -> Option<i64> {
+    if limit < 1 || holds(limit) == now {
+        return None;
+    }
+    let (mut same, mut changed) = (0, limit);
+    while changed - same > 1 {
+        let middle = same + (changed - same) / 2;
+        if holds(middle) == now {
+            same = middle;
+        } else {
+            changed = middle;
+        }
+    }
+    Some(changed)
+}
+
 fn zone_for(time: &RuleTime, device_zone: &str) -> Result<Tz, EngineError> {
     match &time.zone {
         Zone::Device => {

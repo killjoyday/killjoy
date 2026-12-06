@@ -81,6 +81,7 @@ pub(crate) fn plan(
     blocks: &[ActiveBlock],
     front: Option<(&Foreground, &Decision)>,
     supported: &BTreeSet<String>,
+    delegated_to_browser: &BTreeSet<RuleId>,
 ) -> Plan {
     let mut out = Plan::default();
     let restricting: BTreeSet<&RuleId> = front
@@ -89,6 +90,9 @@ pub(crate) fn plan(
     let front_app = front.and_then(|(fg, _)| fg.app.clone());
 
     for block in blocks {
+        if delegated_to_browser.contains(&block.rule) {
+            continue;
+        }
         let Some(action) = first_supported(&block.action, supported) else {
             out.unenforceable.push(block.rule.clone());
             continue;
@@ -189,6 +193,8 @@ pub(crate) struct Send {
     pub directive: Directive,
     /// The rules the directive acts for. Empty for a lift, which records no receipt.
     pub rules: Vec<RuleId>,
+    /// Optional note appended to recorded receipts (for example, browser silence fallback).
+    pub detail_note: Option<String>,
 }
 
 impl Send {
@@ -199,6 +205,12 @@ impl Send {
             .map(|rule| {
                 let mut receipt = self.directive.to_receipt(outcome);
                 receipt.rule = Some(rule.clone());
+                if let Some(note) = &self.detail_note {
+                    receipt.detail = Some(match receipt.detail {
+                        Some(existing) if !existing.is_empty() => format!("{existing}; {note}"),
+                        _ => note.clone(),
+                    });
+                }
                 receipt
             })
             .collect()
@@ -243,6 +255,7 @@ impl Enforcement {
                         directive: Directive::device(rules[0].clone(), wanted.clone())
                             .with_rule_name(name(&rules[0])),
                         rules: rules.clone(),
+                        detail_note: None,
                     });
                     self.held.insert(kind, (wanted.clone(), rules[0].clone()));
                 }
@@ -250,6 +263,7 @@ impl Enforcement {
                     sends.push(Send {
                         directive: Directive::device(rule.clone(), kind.released()),
                         rules: Vec::new(),
+                        detail_note: None,
                     });
                     self.held.remove(&kind);
                 }
@@ -283,6 +297,7 @@ impl Enforcement {
                         sends.push(Send {
                             directive,
                             rules: vec![rule.clone()],
+                            detail_note: None,
                         });
                     }
                 }
@@ -366,7 +381,12 @@ mod tests {
         )];
         let fg = front("game");
         let decision = restricted_by(&["a"], blocks[0].action.clone());
-        let plan = plan(&blocks, Some((&fg, &decision)), &supported(&["block"]));
+        let plan = plan(
+            &blocks,
+            Some((&fg, &decision)),
+            &supported(&["block"]),
+            &BTreeSet::new(),
+        );
         assert_eq!(plan.app, vec![(rule("a"), Action::Block { close: true })]);
         assert!(plan.device.is_empty());
 
@@ -375,7 +395,7 @@ mod tests {
     }
 
     fn plan_without_support(blocks: &[ActiveBlock]) -> Plan {
-        plan(blocks, None, &supported(&[]))
+        plan(blocks, None, &supported(&[]), &BTreeSet::new())
     }
 
     #[test]
@@ -383,7 +403,12 @@ mod tests {
         let blocks = [block("a", vec![Action::Block { close: false }])];
         let fg = front("notes");
         let allowed = Decision::default();
-        let plan = plan(&blocks, Some((&fg, &allowed)), &supported(&["block"]));
+        let plan = plan(
+            &blocks,
+            Some((&fg, &allowed)),
+            &supported(&["block"]),
+            &BTreeSet::new(),
+        );
         assert!(plan.app.is_empty());
         assert!(plan.unenforceable.is_empty());
     }
@@ -397,12 +422,19 @@ mod tests {
         let can = supported(&["grayscale"]);
         let fg = front("feed");
         let restricted = restricted_by(&["a"], vec![Action::Grayscale]);
-        let on = plan(&blocks, Some((&fg, &restricted)), &can);
+        let on = plan(&blocks, Some((&fg, &restricted)), &can, &BTreeSet::new());
         assert!(on.device.contains_key(&DeviceKind::Grayscale));
         let other = front("notes");
-        let off = plan(&blocks, Some((&other, &Decision::default())), &can);
+        let off = plan(
+            &blocks,
+            Some((&other, &Decision::default())),
+            &can,
+            &BTreeSet::new(),
+        );
         assert!(off.device.is_empty());
-        assert!(plan(&blocks, None, &can).device.is_empty());
+        assert!(plan(&blocks, None, &can, &BTreeSet::new())
+            .device
+            .is_empty());
     }
 
     #[test]
@@ -420,7 +452,7 @@ mod tests {
         let caps = supported(&["lock_out"]);
         let fg = front("dialer");
         let decision = restricted_by(&["a", "b"], blocks[0].action.clone());
-        let wanted = plan(&blocks, Some((&fg, &decision)), &caps);
+        let wanted = plan(&blocks, Some((&fg, &decision)), &caps, &BTreeSet::new());
         let (state, rules) = &wanted.device[&DeviceKind::LockOut];
         assert_eq!(rules, &vec![rule("a"), rule("b")]);
         assert_eq!(
@@ -465,6 +497,7 @@ mod tests {
             &blocks,
             Some((&fg, &Decision::default())),
             &supported(&["lock_out"]),
+            &BTreeSet::new(),
         );
         assert_eq!(
             wanted.device[&DeviceKind::LockOut].0,
@@ -484,7 +517,12 @@ mod tests {
         ];
         let fg = front("game");
         let decision = restricted_by(&["a", "b"], vec![Action::Block { close: true }]);
-        let wanted = plan(&blocks, Some((&fg, &decision)), &supported(&["block"]));
+        let wanted = plan(
+            &blocks,
+            Some((&fg, &decision)),
+            &supported(&["block"]),
+            &BTreeSet::new(),
+        );
         let mut enforcement = Enforcement::default();
         let names = BTreeMap::new();
         let (sends, receipts) = enforcement.update(&wanted, Some((1, &fg)), &names);

@@ -5,8 +5,8 @@
 //! named array, so fields can be added later without breaking clients.
 
 use mast_model::{
-    Body, Capabilities, ClientId, ClientKind, Decoded, EventId, PersonId, Proposal, Rule, RuleId,
-    StreamClass, StreamId, TimeMs, Usage,
+    Body, Capabilities, ClientId, ClientKind, Decoded, EventId, PersonId, Proposal, Rule, RuleCaps,
+    RuleId, StreamClass, StreamId, TimeMs, Usage,
 };
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +66,10 @@ pub struct AccountStatus {
     /// When this device last heard from the relay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_heard: Option<TimeMs>,
+    /// True once the relay has confirmed this device's grant was revoked and
+    /// it was removed from the account. Rules already held keep being enforced.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revoked: bool,
 }
 
 /// `POST /account`.
@@ -118,17 +122,75 @@ pub enum PairingState {
     },
 }
 
+/// `POST /pairing/inspect`: inspect a waiting pairing request before admitting it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectPairing {
+    pub code: String,
+}
+
+/// Response to `POST /pairing/inspect`: what the waiting client claims to be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingPreview {
+    pub client: ClientId,
+    pub name: String,
+    pub kind: ClientKind,
+}
+
+/// Grant limits requested when admitting an `app` or `agent` client.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantSpec {
+    /// Stream classes the client may read: `summary`, `rules`, `state`, `detail`, `ext`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<StreamClass>,
+    /// Stream classes the client may append to (`ext` and/or `rules`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub write: Vec<StreamClass>,
+    /// Rule capabilities (`add_block` with cap; `add_allow` and `retire` default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<RuleCaps>,
+    /// When the grant expires, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<TimeMs>,
+}
+
+/// Summary of what a client's grant allows, shown in `GET /devices` and
+/// `POST /pairing/accept`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantSummary {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<StreamClass>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub write: Vec<StreamClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<RuleCaps>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub issue: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<TimeMs>,
+}
+
 /// `POST /pairing/accept`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptPairing {
     pub code: String,
+    /// Client kind to admit (defaults to `device` when absent; must match the
+    /// pairing request's claimed kind).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ClientKind>,
+    /// Limited grant options when admitting an `app` or `agent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<GrantSpec>,
 }
 
-/// Response to `POST /pairing/accept`: the device that was admitted.
+/// Response to `POST /pairing/accept`: the client that was admitted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingAccepted {
     pub device: ClientId,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ClientKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<GrantSummary>,
 }
 
 /// `GET /devices`.
@@ -156,6 +218,9 @@ pub struct DeviceInfo {
     /// Its latest `core/capabilities`, if it has published any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Capabilities>,
+    /// Summary of what this client's grant allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<GrantSummary>,
 }
 
 /// Response to `POST /devices/{id}/revoke`.
@@ -485,12 +550,27 @@ pub struct RuleState {
     pub rule: Rule,
     /// The `core/rule` event that carries it.
     pub event: EventId,
+    /// The client that added this rule, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<ClientId>,
     /// When the relay accepted it. `None` while unsent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received: Option<TimeMs>,
     /// A block: it applies now (its `when` holds, it isn't lifted and it isn't
     /// retired). An allow: it stands (it isn't retired), whatever it wins against.
     pub in_force: bool,
+    /// When a block currently in force is expected to stop applying if nothing
+    /// else changes (end of schedule, window reset, one-off end, or pending
+    /// retirement). Absent when not in force or until further notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_force_until: Option<TimeMs>,
+    /// When a block that is not currently in force next starts applying (for
+    /// example the next window of a schedule or a future one-off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_start: Option<TimeMs>,
+    /// Current progress toward the rule's first aggregate condition, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<RuleProgress>,
     /// The exit holds now, so the block doesn't apply.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lifted: bool,
@@ -511,6 +591,31 @@ pub struct RuleState {
     /// plain block of its target.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unreadable: bool,
+}
+
+/// Current progress toward a rule's first aggregate condition in its current window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleProgress {
+    /// Current total in the aggregate's unit (seconds, opens, items, or event value).
+    pub value: f64,
+    /// The aggregate's threshold (`Aggregate::value`).
+    pub limit: f64,
+    /// True when the aggregate combines contributions across devices.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+    /// Per-device breakdown for shared aggregates, largest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_device: Vec<DeviceContribution>,
+}
+
+/// One device's contribution to a shared aggregate in its current window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceContribution {
+    pub device: ClientId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub this_device: bool,
+    pub value: f64,
 }
 
 /// A pending `core/retire`.
@@ -638,4 +743,58 @@ impl Decision {
             restrictions: decision.restrictions,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Proposals
+
+/// `GET /proposals`: open `core/proposal` events awaiting confirmation.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Proposals {
+    pub proposals: Vec<ProposalItem>,
+}
+
+/// One open proposal in the inbox.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProposalItem {
+    /// The `core/proposal` event id.
+    pub event: EventId,
+    /// The client that proposed this change.
+    pub sender: ClientId,
+    /// The sender's display name, when known from grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
+    /// The sender's client kind, when known from grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_kind: Option<ClientKind>,
+    /// When the proposal was created (body `time`).
+    pub time: TimeMs,
+    /// When the relay accepted it. `None` while unsent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<TimeMs>,
+    /// The proposed rule addition, retirement, and reason.
+    #[serde(flatten)]
+    pub proposal: Proposal,
+}
+
+/// Response to `POST /proposals/{event}/accept`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProposalAccepted {
+    /// The `core/proposal` event that was accepted.
+    pub proposal: EventId,
+    /// The `core/attestation` event recording the acceptance.
+    pub event: EventId,
+    /// The rule added, if the proposal included `add`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<RuleAdded>,
+    /// The retirement started, if the proposal included `retire`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<RetireStarted>,
+}
+
+/// Optional body for `POST /proposals/{event}/decline`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclineProposal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }

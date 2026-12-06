@@ -18,11 +18,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use mast_model::{Action, Attestation, Matcher, RuleTime, Target, TimeMs};
+use mast_crypto::{
+    new_event_id, new_rule_id, open_event, seal_event, unwrap_stream_key, AccountSecret,
+    EncPublicKey, GrantSet, Identity, PairingSecret, SignPublicKey, Signed,
+};
+use mast_model::{
+    Action, AddBlockCap, Attestation, Body, ClientKind, CoreEvent, GrantPayload, Label, Mapping,
+    MappingOp, Matcher, PairingRequest, Retire, RuleCaps, RuleTime, StreamClass, StreamId,
+    StreamOp, Target, TimeMs, ALL_STREAMS,
+};
 use mast_node::api::*;
 use mast_node::testing::FakePlatform;
 use mast_node::{Node, NodeConfig};
 use mast_platform::DirectiveKind;
+use mast_sync::{FetchEventsParams, RelayClient, RelayErrorCode};
 use tokio::task::JoinHandle;
 
 const YOUTUBE: &str = "com.google.android.youtube";
@@ -148,7 +157,11 @@ async fn pair(relay: &str, existing: &Device, new: &Device) -> Result<PairingAcc
     ok(format!("{} shows code {}", new.name, started.code));
     let admitted = existing
         .node
-        .accept_pairing(AcceptPairing { code: started.code })
+        .accept_pairing(AcceptPairing {
+            code: started.code,
+            kind: None,
+            grant: None,
+        })
         .await?;
     ok(format!("{} admitted {}", existing.name, admitted.device));
     wait_for(&format!("{} joins the account", new.name), SYNC, || async {
@@ -336,10 +349,12 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         block.rule.id
     ));
 
-    step("pair C, then revoke it from before its last events");
+    step("pair C, then revoke it: what it sent before stands, nothing after is taken");
     let c_id = pair(relay, &a, &c).await?.device;
+    // A time from before C's event. The revocation claims it, and the claim
+    // must decide nothing: a revocation that reached back could take a
+    // device's blocks with it.
     let before = c.now().await?;
-    // Let the revocation time fall clearly before what C sends next.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let sent = c
         .node
@@ -371,16 +386,16 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     })
     .await?;
     a.node.revoke_device(c_id.clone(), Some(before)).await?;
-    ok("A revoked C from before the attestation");
-    wait_for("A and B dropped C's attestation", SYNC, || async {
-        Ok(!has_c_event(&a).await? && !has_c_event(&b).await?)
-    })
-    .await?;
+    ok("A revoked C, claiming a time before the attestation");
     wait_for("A and B list C as no longer valid", SYNC, || async {
         let invalid = |devices: Devices| devices.devices.iter().any(|d| d.id == c_id && !d.valid);
         Ok(invalid(a.node.devices().await?) && invalid(b.node.devices().await?))
     })
     .await?;
+    if !(has_c_event(&a).await? && has_c_event(&b).await?) {
+        bail!("the revocation reached back and dropped what C sent before it");
+    }
+    ok("A and B kept what C sent before the revocation was registered");
     let late = c
         .node
         .add_attestation(Attestation {
@@ -419,6 +434,47 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         }
     }
     ok("neither A nor B has C's later event");
+
+    step("revoked C reports removal, keeps enforcing existing rules, and can rejoin");
+    wait_for(
+        "C marks itself revoked and stops retrying",
+        SYNC,
+        || async {
+            let status = c.node.status().await?;
+            Ok(status
+                .account
+                .is_some_and(|acct| acct.revoked && !acct.connected)
+                && status.relay_error.as_deref()
+                    == Some("this device was removed from the account"))
+        },
+    )
+    .await?;
+    if c.allowed(YOUTUBE).await? {
+        bail!("revoked C stopped enforcing existing youtube block");
+    }
+    ok("revoked C still fails closed on existing rules");
+    let rejoined = pair(relay, &a, &c).await?;
+    if rejoined.device == c_id {
+        bail!("rejoined C kept its revoked client id");
+    }
+    wait_for(
+        "rejoined C clears revoked state and reconnects",
+        SYNC,
+        || async {
+            let status = c.node.status().await?;
+            Ok(status
+                .account
+                .is_some_and(|acct| !acct.revoked && acct.connected))
+        },
+    )
+    .await?;
+    ok(format!(
+        "C rejoined with fresh client id {}",
+        rejoined.device
+    ));
+
+    step("headless agent pairs with limited grant, respects caps, sends untrusted ext + proposal, and can be revoked");
+    agent_scenario(relay, &a, &b).await?;
 
     step("B restarts and resumes with the same identity, account and rules");
     let b_id = b.node.device()?;
@@ -459,6 +515,496 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     for device in [a, b, c] {
         device.stop().await?;
     }
+    Ok(())
+}
+
+/// Runs a headless agent client built directly on `mast-crypto` and
+/// `mast-sync` (matching `docs/protocol.md`) against devices A and B:
+/// 1. Pairs via mailbox, inspected and admitted by A with limited grant
+///    (`read: summary,rules`, `add_block <= 24h`, `expires: 30d`).
+/// 2. Verifies key-wrapping isolation (can unwrap `summary` & `rules`, cannot
+///    fetch wrapped keys or events for A's `detail` stream).
+/// 3. Appends a block within cap (enforced on A and B) and 4 violations
+///    (block over cap, allow, retirement, mapping change — all dropped & counted).
+/// 4. Appends an `app.coach/checkin` event (`trusted: false`) and a
+///    `core/proposal` to its `ext` stream; A accepts the proposal via the
+///    proposals inbox, starting retirement with normal timing and clearing it
+///    from both A's and B's inboxes.
+/// 5. A revokes the agent; relay rejects further appends from it.
+async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
+    let agent_id = Identity::generate();
+    let agent_client = RelayClient::new(relay, Arc::new(agent_id.clone()))?;
+    let secret = PairingSecret::generate();
+    let req = PairingRequest {
+        sign_key: agent_id.sign_key().to_b64(),
+        enc_key: agent_id.enc_key().to_b64(),
+        name: "coach-agent".into(),
+        kind: ClientKind::Agent,
+    };
+    agent_client
+        .put_pairing_request(&secret.id(), &secret.seal_request(&req))
+        .await?;
+    let code = secret.code().to_string();
+
+    // Device A inspects the request before accepting.
+    let preview = a
+        .node
+        .inspect_pairing(InspectPairing { code: code.clone() })
+        .await?;
+    if preview.kind != ClientKind::Agent
+        || preview.name != "coach-agent"
+        || preview.client != *agent_id.client_id()
+    {
+        bail!("unexpected pairing preview: {preview:?}");
+    }
+    ok(format!(
+        "A inspected waiting agent {:?} ({})",
+        preview.name, preview.client
+    ));
+
+    // Trying to admit an agent as a device must be refused.
+    if a.node
+        .accept_pairing(AcceptPairing {
+            code: code.clone(),
+            kind: None,
+            grant: None,
+        })
+        .await
+        .is_ok()
+    {
+        bail!("A admitted an agent request as a full device");
+    }
+
+    let now = a.now().await?;
+    let admitted = a
+        .node
+        .accept_pairing(AcceptPairing {
+            code,
+            kind: Some(ClientKind::Agent),
+            grant: Some(GrantSpec {
+                read: vec![StreamClass::Summary, StreamClass::Rules],
+                write: vec![],
+                rules: Some(RuleCaps {
+                    add_block: Some(AddBlockCap {
+                        max_retire_ms: Some(24 * 3_600_000),
+                    }),
+                    add_allow: false,
+                    retire: false,
+                }),
+                expires_at: Some(now.plus(30 * TimeMs::DAY)),
+            }),
+        })
+        .await?;
+    if admitted.kind != Some(ClientKind::Agent) || admitted.device != *agent_id.client_id() {
+        bail!("unexpected admitted response: {admitted:?}");
+    }
+    ok(format!("A admitted agent {}", admitted.device));
+
+    // Agent retrieves and verifies its pairing response.
+    let boxed = agent_client.get_pairing_response(&secret.id()).await?;
+    let resp = secret.open_response(&boxed.data)?;
+    let account_secret = AccountSecret::from_b64(&resp.account_secret)?;
+    let signed_grant = Signed::<GrantPayload>::parse(&resp.grant, &resp.account)?;
+    let grant = signed_grant.payload;
+    if grant.kind != ClientKind::Agent || grant.issue {
+        bail!("agent received invalid grant kind or issue=true");
+    }
+
+    let summary_stream = account_secret.stream_id(StreamClass::Summary, None);
+    let rules_stream = account_secret.stream_id(StreamClass::Rules, None);
+    let a_detail_stream = account_secret.stream_id(StreamClass::Detail, Some(&a.node.device()?));
+
+    // Locate the agent's own `ext` stream from its grant (appendable stream other than `rules`).
+    let agent_ext_stream = grant
+        .streams
+        .iter()
+        .filter(|(s, ops)| s.as_str() != ALL_STREAMS && ops.contains(&StreamOp::Append))
+        .filter_map(|(s, _)| StreamId::parse(s).ok())
+        .find(|s| *s != rules_stream)
+        .context("agent grant missing its own ext stream")?;
+
+    // Verify grants + stream keys and unwrap only the streams granted for reading.
+    let listed_grants = agent_client.get_grants(&resp.account).await?;
+    let roots: Vec<SignPublicKey> = resp
+        .roots
+        .iter()
+        .map(|r| SignPublicKey::from_b64(r))
+        .collect::<Result<_, _>>()?;
+    let mut grant_set = GrantSet::new(resp.account.clone(), roots);
+    let mut sorted_grants = listed_grants.grants.clone();
+    sorted_grants.sort_by_key(|g| g.registered_at);
+    for g in &sorted_grants {
+        let _ = grant_set.add_grant(&g.grant, g.registered_at);
+    }
+    let streams = agent_client.list_streams(&resp.account).await?.streams;
+    let relay_now = agent_client.get_time().await?.now;
+    let check_at = sorted_grants
+        .iter()
+        .map(|g| g.registered_at)
+        .max()
+        .unwrap_or(relay_now)
+        .max(relay_now);
+
+    let mut rules_pub: Option<(u32, EncPublicKey)> = None;
+    let mut ext_pub: Option<(u32, EncPublicKey)> = None;
+    let mut rules_privs = std::collections::BTreeMap::new();
+    for s in &streams {
+        let verified = grant_set
+            .verify_stream_key(&s.record, check_at)
+            .with_context(|| format!("verify stream key for {} epoch {}", s.stream, s.epoch))?;
+        let pk = EncPublicKey::from_b64(&verified.enc_key)?;
+        if s.stream == rules_stream {
+            if rules_pub.as_ref().is_none_or(|(e, _)| s.epoch > *e) {
+                rules_pub = Some((s.epoch, pk));
+            }
+            let wrapped = agent_client
+                .get_wrapped_key(&resp.account, &s.stream, s.epoch, agent_id.client_id())
+                .await?;
+            rules_privs.insert(
+                s.epoch,
+                unwrap_stream_key(&agent_id, &wrapped.wrapped, &s.stream, s.epoch)?,
+            );
+        } else if s.stream == summary_stream {
+            let wrapped = agent_client
+                .get_wrapped_key(&resp.account, &s.stream, s.epoch, agent_id.client_id())
+                .await?;
+            let _ = unwrap_stream_key(&agent_id, &wrapped.wrapped, &s.stream, s.epoch)?;
+        } else if s.stream == agent_ext_stream && ext_pub.as_ref().is_none_or(|(e, _)| s.epoch > *e)
+        {
+            ext_pub = Some((s.epoch, pk));
+        }
+    }
+    let (rules_epoch, rules_key) = rules_pub.context("agent did not see rules stream key")?;
+    let (ext_epoch, ext_key) = ext_pub.context("agent did not see its ext stream key")?;
+    if rules_privs.is_empty() {
+        bail!("agent could not unwrap any rules private key");
+    }
+
+    // Agent can decrypt existing rules, and CANNOT fetch A's detail stream or its wrapped key.
+    let existing_rules = agent_client
+        .fetch_events(
+            &resp.account,
+            &FetchEventsParams {
+                after: 0,
+                limit: Some(10),
+                streams: vec![rules_stream.clone()],
+            },
+        )
+        .await?;
+    if existing_rules.events.is_empty() {
+        bail!("agent could not read existing rules stream");
+    }
+    let first_rule = &existing_rules.events[0];
+    let first_rule_key = rules_privs
+        .get(&first_rule.epoch)
+        .with_context(|| format!("missing rules private key for epoch {}", first_rule.epoch))?;
+    let _ = open_event(first_rule, first_rule_key)?;
+    match agent_client
+        .fetch_events(
+            &resp.account,
+            &FetchEventsParams {
+                after: 0,
+                limit: Some(10),
+                streams: vec![a_detail_stream.clone()],
+            },
+        )
+        .await
+    {
+        Err(err) if err.relay_code() == Some(RelayErrorCode::Forbidden) => {}
+        other => bail!("expected forbidden reading A's detail stream, got {other:?}"),
+    }
+    match agent_client
+        .get_wrapped_key(&resp.account, &a_detail_stream, 1, agent_id.client_id())
+        .await
+    {
+        Err(err) if err.relay_code() == Some(RelayErrorCode::NotFound) => {}
+        other => bail!("expected no wrapped key for A's detail stream, got {other:?}"),
+    }
+    ok("agent unwrapped summary & rules keys and was denied detail stream");
+
+    // Record baseline `dropped` counts on A and B.
+    let a_dropped_before = a.node.status().await?.dropped;
+    let b_dropped_before = b.node.status().await?.dropped;
+
+    // 1. Valid block within cap (1h <= 24h) on a test domain.
+    let agent_rule_id = new_rule_id();
+    let blocked_domain = "agent-blocked.example";
+    let t = agent_client.get_time().await?.now;
+    let ok_block = seal_event(
+        &agent_id,
+        &rules_stream,
+        rules_epoch,
+        &rules_key,
+        new_event_id(t),
+        None,
+        &Body {
+            kind: "core/rule".into(),
+            time: t,
+            data: serde_json::json!({
+                "id": agent_rule_id,
+                "kind": "block",
+                "owner": resp.person,
+                "subject": resp.person,
+                "name": "Coach block",
+                "target": { "any": [{ "domain": blocked_domain }] },
+                "action": [{ "do": "block" }],
+                "retire": { "delay_ms": 3_600_000 },
+            }),
+        },
+    )?;
+
+    // 2. Four cap violations: block over cap (48h), allow, retirement, mapping change.
+    let over_cap_domain = "agent-overcap.example";
+    let over_cap = seal_event(
+        &agent_id,
+        &rules_stream,
+        rules_epoch,
+        &rules_key,
+        new_event_id(t.plus(1)),
+        None,
+        &Body {
+            kind: "core/rule".into(),
+            time: t,
+            data: serde_json::json!({
+                "id": new_rule_id(),
+                "kind": "block",
+                "owner": resp.person,
+                "subject": resp.person,
+                "name": "Too long",
+                "target": { "any": [{ "domain": over_cap_domain }] },
+                "action": [{ "do": "block" }],
+                "retire": { "delay_ms": 48 * 3_600_000 },
+            }),
+        },
+    )?;
+    let bad_allow = seal_event(
+        &agent_id,
+        &rules_stream,
+        rules_epoch,
+        &rules_key,
+        new_event_id(t.plus(2)),
+        None,
+        &Body {
+            kind: "core/rule".into(),
+            time: t,
+            data: serde_json::json!({
+                "id": new_rule_id(),
+                "kind": "allow",
+                "owner": resp.person,
+                "subject": resp.person,
+                "name": "Unauthorized allow",
+                "target": { "any": [{ "domain": blocked_domain }] },
+            }),
+        },
+    )?;
+    let bad_retire = seal_event(
+        &agent_id,
+        &rules_stream,
+        rules_epoch,
+        &rules_key,
+        new_event_id(t.plus(3)),
+        None,
+        &CoreEvent::Retire(Retire {
+            rule: agent_rule_id.clone(),
+        })
+        .to_body(t),
+    )?;
+    let bad_mapping = seal_event(
+        &agent_id,
+        &rules_stream,
+        rules_epoch,
+        &rules_key,
+        new_event_id(t.plus(4)),
+        None,
+        &CoreEvent::Mapping(Mapping {
+            op: MappingOp::Add,
+            member: Matcher::Domain(over_cap_domain.into()),
+            label: Label::Category("video".into()),
+        })
+        .to_body(t),
+    )?;
+
+    // 3. Untrusted ext event + core/proposal in the agent's own ext stream.
+    let ext_id = new_event_id(t.plus(5));
+    let ext_env = seal_event(
+        &agent_id,
+        &agent_ext_stream,
+        ext_epoch,
+        &ext_key,
+        ext_id.clone(),
+        None,
+        &Body {
+            kind: "app.coach/checkin".into(),
+            time: t,
+            data: serde_json::json!({ "mood": "focused" }),
+        },
+    )?;
+    let prop_id = new_event_id(t.plus(6));
+    let prop_env = seal_event(
+        &agent_id,
+        &agent_ext_stream,
+        ext_epoch,
+        &ext_key,
+        prop_id.clone(),
+        None,
+        &Body {
+            kind: "core/proposal".into(),
+            time: t,
+            data: serde_json::json!({
+                "retire": agent_rule_id,
+                "reason": "Agent suggests retiring block after check-in",
+            }),
+        },
+    )?;
+
+    let append_res = agent_client
+        .append_events(
+            &resp.account,
+            &[
+                ok_block,
+                over_cap,
+                bad_allow,
+                bad_retire,
+                bad_mapping,
+                ext_env,
+                prop_env,
+            ],
+        )
+        .await?;
+    if append_res.accepted.len() != 7 || !append_res.rejected.is_empty() {
+        bail!("agent append failed: {append_res:?}");
+    }
+    ok("agent appended valid block, 4 cap violations, ext event and proposal");
+
+    // Verify A and B enforce the valid block, ignore & count all 4 violations,
+    // mark the ext event untrusted, and show the proposal in the inbox.
+    let domain_allowed = |device: &Device, domain: &'static str| {
+        let node = device.node.clone();
+        async move {
+            Ok::<_, anyhow::Error>(
+                node.decide(DecideQuery {
+                    app: None,
+                    domain: Some(domain.into()),
+                })
+                .await?
+                .allowed,
+            )
+        }
+    };
+    wait_for(
+        "A and B enforce agent's valid block and drop all 4 violations",
+        SYNC,
+        || async {
+            let a_st = a.node.status().await?;
+            let b_st = b.node.status().await?;
+            Ok(!domain_allowed(a, blocked_domain).await?
+                && !domain_allowed(b, blocked_domain).await?
+                && domain_allowed(a, over_cap_domain).await?
+                && domain_allowed(b, over_cap_domain).await?
+                && a_st.dropped >= a_dropped_before + 4
+                && b_st.dropped >= b_dropped_before + 4)
+        },
+    )
+    .await?;
+
+    wait_for(
+        "A and B receive agent's ext event (untrusted) and proposal",
+        SYNC,
+        || async {
+            let check = |device: &Device| {
+                let ext_id = ext_id.clone();
+                let prop_id = prop_id.clone();
+                let node = device.node.clone();
+                async move {
+                    let evs = node
+                        .query_events(EventsQuery {
+                            kind: Some("app.coach/checkin".into()),
+                            ..Default::default()
+                        })
+                        .await?
+                        .events;
+                    let has_ext = evs.iter().any(|e| e.id == ext_id && !e.trusted);
+                    let props = node.proposals().await?.proposals;
+                    let has_prop = props.iter().any(|p| p.event == prop_id);
+                    Ok::<_, anyhow::Error>(has_ext && has_prop)
+                }
+            };
+            Ok(check(a).await? && check(b).await?)
+        },
+    )
+    .await?;
+
+    // A accepts the proposal -> retirement starts with normal 1h delay & clears from both inboxes.
+    let accepted = a.node.accept_proposal(prop_id.clone()).await?;
+    let retired = accepted
+        .retired
+        .context("accepting retire proposal did not start retirement")?;
+    if retired.at.is_none() {
+        bail!("expected timed retirement for 1h block");
+    }
+    wait_for(
+        "proposal clears from A and B inboxes and pending retirement syncs",
+        SYNC,
+        || async {
+            let a_open = a
+                .node
+                .proposals()
+                .await?
+                .proposals
+                .iter()
+                .any(|p| p.event == prop_id);
+            let b_open = b
+                .node
+                .proposals()
+                .await?
+                .proposals
+                .iter()
+                .any(|p| p.event == prop_id);
+            let b_retiring = b
+                .node
+                .rules()
+                .await?
+                .rules
+                .iter()
+                .any(|r| r.rule.id == agent_rule_id && !r.retiring.is_empty());
+            Ok(!a_open && !b_open && b_retiring)
+        },
+    )
+    .await?;
+
+    // Devices list shows the agent with kind + grant summary; revocation stops it.
+    let a_devices = a.node.devices().await?.devices;
+    let agent_info = a_devices
+        .iter()
+        .find(|d| d.id == *agent_id.client_id())
+        .context("agent missing from GET /devices")?;
+    if agent_info.kind != ClientKind::Agent || !agent_info.valid || agent_info.grant.is_none() {
+        bail!("unexpected agent device info: {agent_info:?}");
+    }
+    a.node
+        .revoke_device(agent_id.client_id().clone(), None)
+        .await?;
+    let after_revoke = seal_event(
+        &agent_id,
+        &agent_ext_stream,
+        ext_epoch,
+        &ext_key,
+        new_event_id(t.plus(10)),
+        None,
+        &Body {
+            kind: "app.coach/checkin".into(),
+            time: t,
+            data: serde_json::json!({ "after": true }),
+        },
+    )?;
+    match agent_client
+        .append_events(&resp.account, &[after_revoke])
+        .await
+    {
+        Err(err) if err.relay_code() == Some(RelayErrorCode::Unauthenticated) => {}
+        other => bail!("expected relay to reject revoked agent, got {other:?}"),
+    }
+    ok("agent revoked and refused by relay");
     Ok(())
 }
 

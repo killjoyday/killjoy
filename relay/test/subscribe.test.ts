@@ -167,4 +167,20 @@ describe("subscribe", () => {
     const t = await newAccount();
     expect((await t.client.call("GET", `/v1/accounts/${t.account}/subscribe`)).status).toBe(400);
   });
+
+  it("answers the client's close frame, so the client sees its own close code", async () => {
+    const t = await newAccount();
+    const sub = await subscribe(t.client, t.account);
+    expect((await sub.next()).t).toBe("hello");
+    const closed = new Promise<{ code: number; reason: string }>((resolve) =>
+      sub.ws.addEventListener("close", (event) => resolve({ code: event.code, reason: event.reason })),
+    );
+    sub.ws.close(1000, "done");
+    const result = await Promise.race([closed, sleep(2000).then(() => null)]);
+    expect(result).toEqual({ code: 1000, reason: "done" });
+    // The socket is gone from the object, so nothing is sent to it again.
+    await runInDurableObject(env.ACCOUNT.getByName(t.account), (_account: Account, state) => {
+      expect(state.getWebSockets()).toHaveLength(0);
+    });
+  });
 });

@@ -96,6 +96,30 @@ export const devices: T.Devices = {
         ],
         "platform": "linux"
       },
+      "grant": {
+        "issue": true,
+        "read": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ],
+        "rules": {
+          "add_allow": true,
+          "add_block": {
+            "max_retire_ms": null
+          },
+          "retire": true
+        },
+        "write": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ]
+      },
       "id": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
       "kind": "device",
       "last_heartbeat": 1796499960000,
@@ -124,6 +148,30 @@ export const devices: T.Devices = {
         ],
         "platform": "android"
       },
+      "grant": {
+        "issue": true,
+        "read": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ],
+        "rules": {
+          "add_allow": true,
+          "add_block": {
+            "max_retire_ms": null
+          },
+          "retire": true
+        },
+        "write": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ]
+      },
       "id": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
       "kind": "device",
       "last_heartbeat": 1796499808000,
@@ -133,6 +181,30 @@ export const devices: T.Devices = {
       "valid": true
     },
     {
+      "grant": {
+        "issue": true,
+        "read": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ],
+        "rules": {
+          "add_allow": true,
+          "add_block": {
+            "max_retire_ms": null
+          },
+          "retire": true
+        },
+        "write": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ]
+      },
       "id": "c_focustimeraaaaaaaaaaaaaaa",
       "kind": "app",
       "name": "Focus timer",
@@ -141,6 +213,30 @@ export const devices: T.Devices = {
       "valid": true
     },
     {
+      "grant": {
+        "issue": true,
+        "read": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ],
+        "rules": {
+          "add_allow": true,
+          "add_block": {
+            "max_retire_ms": null
+          },
+          "retire": true
+        },
+        "write": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ]
+      },
       "id": "c_agentaaaaaaaaaaaaaaaaaaaa",
       "kind": "agent",
       "name": "Claude (coach)",
@@ -343,7 +439,8 @@ export const rules: T.Rules = {
             "start": 1380
           }
         }
-      }
+      },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
       "event": "000000000000000001000001XT",
@@ -410,7 +507,8 @@ export const rules: T.Rules = {
             "window": "day"
           }
         }
-      }
+      },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
       "event": "000000000000000001000001XX",
@@ -460,7 +558,8 @@ export const rules: T.Rules = {
             "to": 1796501800000
           }
         }
-      }
+      },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
       "event": "000000000000000001000001Y0",
@@ -499,6 +598,7 @@ export const rules: T.Rules = {
         },
         "when": "always"
       },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
       "unreadable": true
     },
     {
@@ -549,7 +649,8 @@ export const rules: T.Rules = {
             "window": "week"
           }
         }
-      }
+      },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
       "event": "000000000000000001000001XW",
@@ -586,7 +687,8 @@ export const rules: T.Rules = {
             "start": 720
           }
         }
-      }
+      },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
       "event": "000000000000000001000001XY",
@@ -636,7 +738,8 @@ export const rules: T.Rules = {
             "to": 1796064400000
           }
         }
-      }
+      },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
       "event": "000000000000000001000001XP",
@@ -675,6 +778,7 @@ export const rules: T.Rules = {
         },
         "when": "always"
       },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
       "wins_against": [
         "r_bedtimeaaaaaaaaaaaaaaaaaaa",
         "r_focusnowaaaaaaaaaaaaaaaaaa"
@@ -749,7 +853,8 @@ export const rules: T.Rules = {
             }
           }
         }
-      }
+      },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
       "event": "000000000000000001000001XQ",
@@ -799,7 +904,8 @@ export const rules: T.Rules = {
             "window": "day"
           }
         }
-      }
+      },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
       "event": "000000000000000001000001XV",
@@ -891,13 +997,35 @@ export const rules: T.Rules = {
             }
           ]
         }
-      }
+      },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
       "event": "01JDEMAAAAAAAAAAAAAAAAAAAB",
       "in_force": true,
+      "in_force_until": 1796503600000,
       "lifted": true,
       "lifted_until": 1796500060000,
+      "next_start": 1796507200000,
+      "progress": {
+        "by_device": [
+          {
+            "device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "name": "laptop",
+            "this_device": true,
+            "value": 900.0
+          },
+          {
+            "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "name": "phone",
+            "this_device": false,
+            "value": 300.0
+          }
+        ],
+        "limit": 2700.0,
+        "shared": true,
+        "value": 1200.0
+      },
       "received": 1796500000000,
       "retired": 1796590000000,
       "retiring": [
@@ -1111,6 +1239,7 @@ export const rules: T.Rules = {
           ]
         }
       },
+      "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
       "unreadable": true,
       "wins_against": [
         "r_otheraaaaaaaaaaaaaaaaaaaaa"

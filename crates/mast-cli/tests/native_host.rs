@@ -1,6 +1,10 @@
 //! Integration tests for `mast native-host` and `mast browser` against the
 //! real `mast-api` server with `FakeBackend` on a temporary short socket path.
 
+// The CLI's integration harness serves the local API over a Unix socket;
+// on Windows the CLI is exercised over its named pipe (see mast-windows).
+#![cfg(unix)]
+
 mod common;
 
 use std::io::{Read, Write};

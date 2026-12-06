@@ -30,6 +30,13 @@ pub struct Args {
     /// Observe the desktop but only log what would be enforced.
     #[arg(long, env = "MAST_DRY_RUN")]
     pub dry_run: bool,
+    /// Port on 127.0.0.1 for the web dashboard and loopback API. Default 47310;
+    /// 0 picks a free port.
+    #[arg(long, env = "MAST_DASHBOARD_PORT", value_name = "PORT")]
+    pub dashboard_port: Option<u16>,
+    /// Disable the loopback web dashboard server.
+    #[arg(long, env = "MAST_NO_DASHBOARD")]
+    pub no_dashboard: bool,
     /// Log more: -v for each directive and relay state change, -vv for
     /// everything. $MAST_LOG takes a tracing filter instead.
     #[arg(short, long, action = clap::ArgAction::Count)]
@@ -50,6 +57,8 @@ pub struct File {
     pub device_name: Option<String>,
     pub zone: Option<String>,
     pub dry_run: Option<bool>,
+    pub dashboard: Option<bool>,
+    pub dashboard_port: Option<u16>,
 }
 
 /// How the service talks to the desktop.
@@ -73,6 +82,8 @@ pub struct Config {
     /// rules that follow the device's zone as unreadable, which is stricter.
     pub zone: Option<String>,
     pub platform: PlatformChoice,
+    /// Port on 127.0.0.1 for the dashboard, or `None` when disabled.
+    pub dashboard_port: Option<u16>,
     /// Where the settings came from, for the log.
     pub file: Option<PathBuf>,
 }
@@ -165,12 +176,25 @@ impl Config {
             None if args.dry_run || file.dry_run == Some(true) => PlatformChoice::DryRun,
             None => PlatformChoice::Desktop,
         };
+        let dashboard_port = if args.no_dashboard {
+            None
+        } else if let Some(port) = args.dashboard_port {
+            Some(port)
+        } else if file.dashboard == Some(false) {
+            None
+        } else {
+            Some(
+                file.dashboard_port
+                    .unwrap_or(mast_api::loopback::DEFAULT_PORT),
+            )
+        };
         Ok(Self {
             data_dir: absolute(data_dir)?,
             socket: absolute(socket)?,
             device_name: device_name.trim().to_owned(),
             zone,
             platform,
+            dashboard_port,
             file: file_path,
         })
     }
@@ -250,7 +274,54 @@ mod tests {
         assert_eq!(config.device_name, "desk");
         assert_eq!(config.zone.as_deref(), Some("Australia/Melbourne"));
         assert_eq!(config.platform, PlatformChoice::Desktop);
+        assert_eq!(
+            config.dashboard_port,
+            Some(mast_api::loopback::DEFAULT_PORT)
+        );
         assert_eq!(config.file, None);
+    }
+
+    #[test]
+    fn dashboard_port_and_disable_follow_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("config/mast")).unwrap();
+        std::fs::write(
+            dir.path().join("config/mast/config.toml"),
+            "dashboard = false\ndashboard_port = 48000\n",
+        )
+        .unwrap();
+
+        let from_file = Config::resolve(&Args::default(), &env(dir.path())).unwrap();
+        assert_eq!(from_file.dashboard_port, None);
+
+        let flag_port = Config::resolve(
+            &Args {
+                dashboard_port: Some(49000),
+                ..Args::default()
+            },
+            &env(dir.path()),
+        )
+        .unwrap();
+        assert_eq!(flag_port.dashboard_port, Some(49000));
+
+        std::fs::write(
+            dir.path().join("config/mast/config.toml"),
+            "dashboard_port = 48000\n",
+        )
+        .unwrap();
+        let file_port = Config::resolve(&Args::default(), &env(dir.path())).unwrap();
+        assert_eq!(file_port.dashboard_port, Some(48000));
+
+        let disabled = Config::resolve(
+            &Args {
+                no_dashboard: true,
+                dashboard_port: Some(49000),
+                ..Args::default()
+            },
+            &env(dir.path()),
+        )
+        .unwrap();
+        assert_eq!(disabled.dashboard_port, None);
     }
 
     #[test]

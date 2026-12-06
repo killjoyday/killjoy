@@ -1,4 +1,5 @@
-//! A typed client for the local API over its Unix socket.
+//! A typed client for the local API over its Unix socket or, on Windows,
+//! its named pipe.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,11 +16,11 @@ use thiserror::Error;
 
 use crate::{
     AcceptPairing, AccountCreated, ApiError, BrowserDecision, BrowserHeartbeat,
-    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeviceRevoked,
-    Devices, ErrorBody, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted,
-    PairingState, Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template,
-    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WatchQuery,
-    PREFIX,
+    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
+    DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing, NewEvent, NewRule,
+    PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
+    Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template, UsageDetail,
+    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WatchQuery, PREFIX,
 };
 
 /// Environment variable that overrides the default socket path.
@@ -35,7 +36,14 @@ pub enum ClientError {
     Http(String),
     #[error("unexpected response from the Mast service: {0}")]
     Decode(String),
-    #[error("no socket path: set XDG_RUNTIME_DIR or {SOCKET_ENV}, or pass --socket")]
+    #[cfg_attr(
+        unix,
+        error("no socket path: set XDG_RUNTIME_DIR or {SOCKET_ENV}, or pass --socket")
+    )]
+    #[cfg_attr(
+        windows,
+        error("no pipe name: set USERNAME or {SOCKET_ENV}, or pass --socket")
+    )]
     NoSocketPath,
 }
 
@@ -50,6 +58,7 @@ fn connect_message(socket: &Path, source: &io::Error) -> String {
 }
 
 /// `$MAST_SOCKET` if set, otherwise `$XDG_RUNTIME_DIR/mast/mast.sock`.
+#[cfg(unix)]
 pub fn default_socket_path() -> Result<PathBuf, ClientError> {
     if let Some(path) = std::env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(path));
@@ -57,6 +66,20 @@ pub fn default_socket_path() -> Result<PathBuf, ClientError> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|p| !p.is_empty())
         .map(|dir| PathBuf::from(dir).join("mast").join("mast.sock"))
+        .ok_or(ClientError::NoSocketPath)
+}
+
+/// `%MAST_SOCKET%` if set, otherwise this user's named pipe
+/// ([`crate::pipe::pipe_name`] of `%USERNAME%`).
+#[cfg(windows)]
+pub fn default_socket_path() -> Result<PathBuf, ClientError> {
+    if let Some(path) = std::env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    std::env::var("USERNAME")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .map(|name| PathBuf::from(crate::pipe::pipe_name(&name)))
         .ok_or(ClientError::NoSocketPath)
 }
 
@@ -91,12 +114,14 @@ impl Client {
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<Response<Incoming>, ClientError> {
-        let stream = tokio::net::UnixStream::connect(&self.socket)
-            .await
-            .map_err(|source| ClientError::Connect {
-                socket: self.socket.clone(),
-                source,
-            })?;
+        #[cfg(unix)]
+        let connecting = tokio::net::UnixStream::connect(&self.socket);
+        #[cfg(windows)]
+        let connecting = crate::pipe::connect(&self.socket);
+        let stream = connecting.await.map_err(|source| ClientError::Connect {
+            socket: self.socket.clone(),
+            source,
+        })?;
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .map_err(|e| ClientError::Http(e.to_string()))?;
@@ -190,6 +215,13 @@ impl Client {
         self.get("/pairing").await
     }
 
+    pub async fn inspect_pairing(
+        &self,
+        request: &InspectPairing,
+    ) -> Result<PairingPreview, ClientError> {
+        self.post("/pairing/inspect", request).await
+    }
+
     pub async fn accept_pairing(
         &self,
         request: &AcceptPairing,
@@ -274,6 +306,27 @@ impl Client {
         heartbeat: &BrowserHeartbeat,
     ) -> Result<BrowserHeartbeatAck, ClientError> {
         self.post("/browser/heartbeat", heartbeat).await
+    }
+
+    pub async fn proposals(&self) -> Result<Proposals, ClientError> {
+        self.get("/proposals").await
+    }
+
+    pub async fn accept_proposal(&self, event: &EventId) -> Result<ProposalAccepted, ClientError> {
+        self.post(
+            &format!("/proposals/{event}/accept"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    pub async fn decline_proposal(
+        &self,
+        event: &EventId,
+        request: &DeclineProposal,
+    ) -> Result<Recorded, ClientError> {
+        self.post(&format!("/proposals/{event}/decline"), request)
+            .await
     }
 
     /// Opens `GET /watch`. Returns once the server has accepted the

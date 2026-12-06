@@ -316,20 +316,6 @@ fn read_limit(aggregate: &Aggregate) -> Option<Limit> {
     }
 }
 
-/// The first aggregate of a rule's `when`, which is the one a draft's limit
-/// becomes and the one contributions number 0.
-pub fn first_limit(rule: &Rule) -> Option<&Aggregate> {
-    fn find(condition: &Condition) -> Option<&Aggregate> {
-        match condition {
-            Condition::Aggregate(aggregate) => Some(aggregate),
-            Condition::All(parts) | Condition::Any(parts) => parts.iter().find_map(find),
-            Condition::Not(inner) => find(inner),
-            _ => None,
-        }
-    }
-    find(&rule.when)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,6 +3,7 @@
 //! until SIGTERM or SIGINT. See `docs/linux.md`.
 
 mod config;
+mod dashboard;
 mod platform;
 
 use std::fs::File;
@@ -106,8 +107,9 @@ async fn run(args: Args) -> Result<()> {
     // The server binds the socket at once, and refuses if another server
     // answers there; that ends the service below.
     let (stop_tx, stop) = watch::channel(false);
-    let server = tokio::spawn(mast_api::server::serve_unix(
+    let server = tokio::spawn(dashboard::serve(
         config.socket.clone(),
+        config.dashboard_port,
         Arc::new(node.clone()),
         wait_for(stop.clone()),
     ));
@@ -203,24 +205,15 @@ async fn open_platform(choice: &PlatformChoice) -> Result<Arc<dyn Platform>> {
             Arc::new(platform::Scripted::new(dir.clone())?)
         }
         PlatformChoice::Desktop | PlatformChoice::DryRun => {
-            let mut linux = LinuxPlatform::detect().await;
-            if *linux.backend() == BackendKind::None {
-                // The environment is read once, so waiting wouldn't help.
-                // Under systemd this usually means the service started
-                // before the compositor imported its environment; exiting
-                // lets Restart=on-failure try again.
-                anyhow::bail!(
-                    "no graphical session: neither WAYLAND_DISPLAY nor DISPLAY is set. \
-                     Run mastd from the desktop session, or have the compositor run \
-                     `systemctl --user import-environment WAYLAND_DISPLAY DISPLAY \
-                     HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP`"
-                );
-            }
+            let mut linux = detect_linux_platform().await?;
             if *choice == PlatformChoice::DryRun {
                 linux = linux.into_dry_run().0;
                 tracing::info!("dry run: enforcement is logged, not carried out");
             }
             tracing::info!("desktop: {}", linux.backend_summary());
+            for gap in linux.capability_gaps() {
+                tracing::warn!(code = %gap.code, "{}", gap.detail);
+            }
             if linux.capabilities().enforce.is_empty() {
                 tracing::warn!(
                     "this desktop ({}) lets Mast enforce nothing; rules are recorded as unenforced",
@@ -230,6 +223,44 @@ async fn open_platform(choice: &PlatformChoice) -> Result<Arc<dyn Platform>> {
             Arc::new(linux)
         }
     })
+}
+
+async fn detect_linux_platform() -> Result<LinuxPlatform> {
+    let linux = LinuxPlatform::detect().await;
+    if *linux.backend() != BackendKind::None {
+        return Ok(linux);
+    }
+
+    // When launched by systemd (e.g. via default.target on a compositor that
+    // does not activate graphical-session.target), wait cleanly until the
+    // compositor exports its environment or creates its runtime socket instead
+    // of failing and burning restart cycles.
+    if std::env::var_os("INVOCATION_ID").is_none() {
+        anyhow::bail!(
+            "no graphical session: neither WAYLAND_DISPLAY nor DISPLAY is set. \
+             Run mastd from the desktop session, or have the compositor run \
+             `systemctl --user import-environment WAYLAND_DISPLAY DISPLAY \
+             HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP`"
+        );
+    }
+
+    tracing::info!(
+        "waiting for a graphical session environment (WAYLAND_DISPLAY, DISPLAY, or compositor socket)"
+    );
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    loop {
+        tokio::select! {
+            _ = terminate.recv() => anyhow::bail!("stopped while waiting for a graphical session"),
+            _ = interrupt.recv() => anyhow::bail!("stopped while waiting for a graphical session"),
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
+        let linux = LinuxPlatform::detect().await;
+        if *linux.backend() != BackendKind::None {
+            tracing::info!("graphical session detected: {}", linux.backend_summary());
+            return Ok(linux);
+        }
+    }
 }
 
 /// Logs changes in the relay connection, which otherwise only show in

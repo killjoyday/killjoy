@@ -16,7 +16,7 @@ url='https://github.com/OWNER/mast'
 # Mast has not chosen a licence yet; update before publishing.
 license=('LicenseRef-undecided')
 depends=('glibc' 'gcc-libs')
-makedepends=('cargo' 'git')
+makedepends=('cargo' 'git' 'nodejs' 'pnpm')
 optdepends=(
   'systemd: manage mastd as a user service'
   'hyprland: active window observation and monitor enforcement on Hyprland'
@@ -42,12 +42,15 @@ prepare() {
   cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc --print host-tuple 2>/dev/null || rustc -vV | sed -n 's/host: //p')"
+  pnpm --dir web install --frozen-lockfile
 }
 
 build() {
   cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
+  # Build the web dashboard first so `crates/mast-api/build.rs` embeds `web/build` into `mastd`.
+  pnpm --dir web build
   cargo build --frozen --release --bin mast --bin mastd
 }
 

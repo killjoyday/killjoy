@@ -119,7 +119,7 @@ fun Onboarding(nav: Nav) {
             )
             Gap(20.dp)
             Text(
-                "A rule starts the moment you add it, and takes as long to remove as you said it should. Everything stays on this phone.",
+                "A rule starts the moment you add it, and takes as long to remove as you said it should. Everything stays on this phone until you link your other devices.",
                 style = MastType.body,
                 color = colors.fog,
             )

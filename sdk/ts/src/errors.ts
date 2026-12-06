@@ -1,0 +1,112 @@
+// Every error the SDK throws is a MastError with a stable `code`, so callers
+// can branch on what went wrong without parsing messages.
+
+export type MastErrorCode =
+  /** A value from outside doesn't have the form the protocol gives it. */
+  | "malformed"
+  /** A signed payload has a version this SDK doesn't know. */
+  | "unsupported_version"
+  | "bad_signature"
+  /** A client id is not the one derived from the signing key next to it. */
+  | "client_mismatch"
+  /** A signed value belongs to another account. */
+  | "wrong_account"
+  /** A grant or revocation names an issuer that has no registered grant. */
+  | "unknown_issuer"
+  /** Some other client holds no valid grant for what it did. */
+  | "not_authorized"
+  | "encrypt"
+  | "decrypt"
+  /** This client's own grant does not allow what was asked. See NotAllowedError. */
+  | "not_allowed"
+  /** No verified key is known for the stream, so nothing can be encrypted to it. */
+  | "no_stream_key"
+  /** The client has not joined an account yet. */
+  | "not_joined"
+  /** The relay no longer accepts this client: its grant was revoked or expired. */
+  | "revoked"
+  /** The pairing mailbox expired before a device answered. */
+  | "pairing_expired"
+  /** The caller passed something the SDK can't use. */
+  | "invalid_argument"
+  /** The relay answered with an error. See RelayError. */
+  | "relay"
+  /** The network failed. Safe to retry. */
+  | "transport"
+  /** The relay answered with something that isn't the protocol. */
+  | "invalid_response"
+  | "aborted";
+
+export class MastError extends Error {
+  readonly code: MastErrorCode;
+
+  constructor(code: MastErrorCode, message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "MastError";
+    this.code = code;
+  }
+}
+
+/** The error codes of the relay API, as `docs/protocol.md` lists them. */
+export type RelayErrorCode =
+  | "bad_request"
+  | "unauthenticated"
+  | "forbidden"
+  | "not_found"
+  | "conflict"
+  | "too_large"
+  | "rate_limited";
+
+export const RELAY_ERROR_STATUS: Readonly<Record<RelayErrorCode, number>> = {
+  bad_request: 400,
+  unauthenticated: 401,
+  forbidden: 403,
+  not_found: 404,
+  conflict: 409,
+  too_large: 413,
+  rate_limited: 429,
+};
+
+export function isRelayErrorCode(value: unknown): value is RelayErrorCode {
+  return typeof value === "string" && Object.hasOwn(RELAY_ERROR_STATUS, value);
+}
+
+/** An error response from the relay: `{ "error": { "code", "message" } }`. */
+export class RelayError extends MastError {
+  /** `null` when the response wasn't in the protocol's error shape. */
+  readonly relayCode: RelayErrorCode | null;
+  readonly status: number;
+
+  constructor(relayCode: RelayErrorCode | null, status: number, message: string) {
+    super("relay", `relay answered ${relayCode ?? `HTTP ${status}`}: ${message}`);
+    this.name = "RelayError";
+    this.relayCode = relayCode;
+    this.status = status;
+  }
+
+  /** Whether trying again later could work. */
+  get retryable(): boolean {
+    return this.relayCode === "rate_limited" || this.status >= 500;
+  }
+}
+
+/**
+ * This client's grant does not allow an operation. `needs` says what would
+ * have been required and `has` what the grant allows instead, so the message
+ * can be shown to the person who admitted the client.
+ */
+export class NotAllowedError extends MastError {
+  readonly needs: string;
+  readonly has: string;
+
+  constructor(needs: string, has: string) {
+    super("not_allowed", `this client's grant does not allow it: needs ${needs}; the grant allows ${has}`);
+    this.name = "NotAllowedError";
+    this.needs = needs;
+    this.has = has;
+  }
+}
+
+export function malformed(what: string, detail: string): MastError {
+  return new MastError("malformed", `malformed ${what}: ${detail}`);
+}

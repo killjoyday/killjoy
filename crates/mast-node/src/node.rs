@@ -8,29 +8,36 @@ use std::time::{Duration, Instant};
 
 use mast_api::*;
 use mast_crypto::{
-    new_rule_id, sign_payload, wrap_stream_key, EncPublicKey, Identity, PairingSecret,
-    SignPublicKey,
+    new_ext_stream_id, new_rule_id, sign_payload, wrap_stream_key, EncPublicKey, Identity,
+    PairingSecret, SignPublicKey,
 };
-use mast_engine::{Engine, Facts};
+use mast_engine::{ActiveBlock, Engine, Facts, Restriction};
 use mast_model::{
-    AccountId, Attestation, Body, Cancel, ClientId, ClientKind, CoreEvent, EventId, GrantPayload,
-    Mapping, PairingRequest, PairingResponse, Receipt, ReceiptKind, Retire, RevocationPayload,
-    Rule, RuleId, RuleKind, StreamClass, TimeMs, Usage, MODEL_VERSION,
+    AccountId, Attestation, Body, Cancel, ClientId, ClientKind, CoreEvent, Decoded, EventId,
+    GrantPayload, Mapping, PairingRequest, PairingResponse, Receipt, ReceiptKind, Report, Retire,
+    RevocationPayload, Rule, RuleId, RuleKind, SilencePolicy, StreamClass, TimeMs, Usage,
+    MODEL_VERSION,
 };
 use mast_platform::{Observation, ObservationKind, ObservationStream, Platform};
 use mast_store::{
-    DeliveredEvent, EventQuery, Order as StoreOrder, RejectedEvent, Store, StoredGrant,
-    StoredRevocation, StoredStreamKey,
+    DeliveredEvent, EventQuery, Order as StoreOrder, RejectedEvent, SecretStore, Store,
+    StoredGrant, StoredRevocation, StoredStreamKey,
 };
-use mast_sync::{RelayClient, RelayErrorCode, SubscribeConfig, SubscribeMessage, SyncError};
+use mast_sync::{
+    FetchEventsParams, RelayClient, RelayErrorCode, SubscribeConfig, SubscribeMessage, SyncError,
+};
 use tokio::sync::{broadcast, watch, Notify};
 
 use crate::account::{device_rule_caps, device_streams, Account};
-use crate::clock::{Clock, Jump, SystemClock, TimeKeeper};
+use crate::browser;
+use crate::clock::{Clock, Jump, SavedTime, SystemClock, TimeKeeper, JUMP_LIMIT_MS};
 use crate::enforce::{self, Enforcement};
 use crate::error::{NodeError, Result};
 use crate::labels::Labeler;
-use crate::state::{Accept, Published, State, To, HIGH_WATER_KEY, OFFSET_KEY};
+use crate::state::{
+    one_off_end, Accept, PruneReport, Published, State, To, CLOCK_KEY, PRUNED_AT_KEY, REVOKED_KEY,
+    REVOKED_MESSAGE,
+};
 use crate::tracker::{self, Signal, Tracker};
 
 /// How often the run loop ticks when nothing else wakes it.
@@ -39,9 +46,11 @@ const TICK: Duration = Duration::from_secs(15);
 const HEARTBEAT_MS: i64 = 5 * TimeMs::MINUTE;
 /// How often grants and stream keys are fetched again without a reason.
 const REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
-/// How often the engine is rebuilt from the store, which drops events
-/// replaced through their slots.
-const REBUILD_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How often the node prunes the engine and trims old history from the store.
+const PRUNE_EVERY_MS: i64 = TimeMs::DAY;
+/// How long after open before the first automatic prune runs, giving initial
+/// sync and clock estimation a chance to settle.
+const INITIAL_PRUNE_DELAY_MS: i64 = 30 * TimeMs::SECOND;
 /// The relay accepts at most this many events per append.
 const BATCH: usize = 256;
 /// How long a pairing mailbox lives on the relay.
@@ -59,6 +68,10 @@ pub struct NodeConfig {
     pub zone: String,
     pub platform: Arc<dyn Platform>,
     pub clock: Arc<dyn Clock>,
+    /// Optional storage for sensitive key bytes (device identity key, account
+    /// secret, stream private keys). When `None`, keys are kept in the SQLite
+    /// store's `secrets` table.
+    pub secrets: Option<Arc<dyn SecretStore>>,
 }
 
 impl NodeConfig {
@@ -74,11 +87,21 @@ impl NodeConfig {
             zone: zone.into(),
             platform,
             clock: Arc::new(SystemClock::new()),
+            secrets: None,
         }
     }
 
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Stores device private keys, the account secret and stream private keys
+    /// in `secrets` (for example an OS keystore) instead of SQLite. Any
+    /// secrets already present in SQLite's `secrets` table are migrated over
+    /// on open and deleted from SQLite.
+    pub fn with_secrets(mut self, secrets: Arc<dyn SecretStore>) -> Self {
+        self.secrets = Some(secrets);
         self
     }
 }
@@ -104,17 +127,22 @@ struct Inner {
     /// The pairing this device started, if any.
     pairing: Mutex<Option<PairingState>>,
     next_change: Mutex<Option<TimeMs>>,
+    run_lock: tokio::sync::Mutex<()>,
     send_lock: tokio::sync::Mutex<()>,
     refresh_lock: tokio::sync::Mutex<()>,
     setup_lock: tokio::sync::Mutex<()>,
 }
+
+/// Digest of rule states watched for transitions (entering/leaving force,
+/// lifts, retirements, allows winning against blocks).
+type RulesDigest = Vec<(RuleId, bool, bool, bool, Vec<RuleId>)>;
 
 /// What enforcement remembers between evaluations.
 #[derive(Default)]
 struct Enforcer {
     enforcement: Enforcement,
     decision: Option<Decision>,
-    blocks: Vec<RuleId>,
+    rules_digest: Option<RulesDigest>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
@@ -127,25 +155,35 @@ fn not_found(error: &SyncError) -> bool {
     error.relay_code() == Some(RelayErrorCode::NotFound)
 }
 
+async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
+    let _ = rx.wait_for(|&stopped| stopped).await;
+}
+
 impl Node {
     /// Opens the node in `config.data_dir`, creating a standalone identity on
     /// first use. Reopening resumes with the same identity, account, keys,
     /// cursor and rules; the engine is rebuilt by replaying the store.
     pub fn open(config: NodeConfig) -> Result<Node> {
         std::fs::create_dir_all(&config.data_dir)?;
-        let store = Store::open(config.data_dir.join("node.db"))?;
+        let db_path = config.data_dir.join("node.db");
+        let store = match config.secrets {
+            Some(secrets) => {
+                let store = Store::open_with_secrets(db_path, secrets)?;
+                store.migrate_sqlite_secrets()?;
+                store
+            }
+            None => Store::open(db_path)?,
+        };
         let clock = config.clock.clone();
-        let high: Option<TimeMs> = store.kv_get_json(HIGH_WATER_KEY)?;
-        let offset: Option<i64> = store.kv_get_json(OFFSET_KEY)?;
-        let wall = clock.now();
-        let account = match Account::load(&store, wall)? {
+        let saved: Option<SavedTime> = store.kv_get_json(CLOCK_KEY)?;
+        let now = TimeKeeper::new(clock.as_ref(), true, saved).now(clock.as_ref());
+        let account = match Account::load(&store, now)? {
             Some(account) => account,
             None => {
                 let identity = match store.get_identity_key()? {
                     Some(bytes) => Identity::from_bytes(&bytes)?,
                     None => Identity::generate(),
                 };
-                let now = high.map_or(wall, |h| h.max(wall));
                 let (account, keys) =
                     Account::generate(identity, config.device_name.clone(), None, now)?;
                 for key in &keys {
@@ -156,7 +194,7 @@ impl Node {
                 account
             }
         };
-        let time = TimeKeeper::new(clock.as_ref(), account.standalone(), offset, high);
+        let time = TimeKeeper::new(clock.as_ref(), account.standalone(), saved);
         let (events, _) = broadcast::channel(1024);
         let outbox = Arc::new(Notify::new());
         let capabilities = config.platform.capabilities();
@@ -167,7 +205,11 @@ impl Node {
             )),
             None => None,
         };
-        let facts = account.facts(time.now(clock.as_ref()));
+        let revoked: bool =
+            store.kv_get_json(REVOKED_KEY)?.unwrap_or(false) && !account.standalone();
+        let pruned_at: Option<TimeMs> = store.kv_get_json(PRUNED_AT_KEY)?;
+        let opened_at = time.now(clock.as_ref());
+        let facts = account.facts(opened_at);
         let mut state = State {
             store,
             clock: clock.clone(),
@@ -181,11 +223,19 @@ impl Node {
             capabilities,
             last_heard: None,
             connected: false,
-            relay_error: None,
+            revoked,
+            relay_error: revoked.then(|| REVOKED_MESSAGE.to_owned()),
             dropped: 0,
             published: Published::default(),
+            desktop_foreground: None,
+            desktop_active: true,
             foreground: None,
             foreground_instance: 0,
+            browsers: BTreeMap::new(),
+            silent_usage: Vec::new(),
+            pruned_at,
+            opened_at,
+            pruned_since_open: false,
             events: events.clone(),
             outbox: outbox.clone(),
         };
@@ -204,6 +254,7 @@ impl Node {
                 shutdown: watch::channel(false).0,
                 pairing: Mutex::new(None),
                 next_change: Mutex::new(None),
+                run_lock: tokio::sync::Mutex::new(()),
                 send_lock: tokio::sync::Mutex::new(()),
                 refresh_lock: tokio::sync::Mutex::new(()),
                 setup_lock: tokio::sync::Mutex::new(()),
@@ -220,6 +271,9 @@ impl Node {
     }
 
     fn require_relay(&self) -> Result<(RelayClient, AccountId)> {
+        if self.state()?.revoked {
+            return Err(NodeError::Forbidden(REVOKED_MESSAGE.into()));
+        }
         self.relay()?
             .ok_or_else(|| NodeError::Unavailable("this device has no account".into()))
     }
@@ -230,7 +284,20 @@ impl Node {
     /// evaluates and enforces, sends the outbox, holds the relay
     /// subscription and publishes state. On shutdown the tracker is flushed
     /// and the outbox sent once more.
+    ///
+    /// Safe to call again on the same [`Node`] after a previous run stopped.
     pub async fn run(&self) -> Result<()> {
+        let _run_guard = self.inner.run_lock.lock().await;
+        // Reset `shutdown` whenever this run finishes so the same `Node` can
+        // be started again later without reopening.
+        struct ResetShutdown<'a>(&'a watch::Sender<bool>);
+        impl Drop for ResetShutdown<'_> {
+            fn drop(&mut self) {
+                self.0.send_replace(false);
+            }
+        }
+        let _reset = ResetShutdown(&self.inner.shutdown);
+
         let mut shutdown = self.inner.shutdown.subscribe();
         if *shutdown.borrow() {
             return Ok(());
@@ -238,6 +305,7 @@ impl Node {
         let mut observations: Option<ObservationStream> = Some(self.inner.platform.start().await?);
         {
             let mut st = self.state()?;
+            st.capabilities = self.inner.platform.capabilities();
             st.publish_capabilities()?;
             st.publish_heartbeat()?;
             st.publish_totals()?;
@@ -251,12 +319,11 @@ impl Node {
             async move { node.sync_loop().await }
         });
         self.evaluate().await?;
-        let mut last_rebuild = Instant::now();
 
         loop {
             let pause = self.pause()?;
             tokio::select! {
-                _ = shutdown.changed() => break,
+                _ = wait_shutdown(&mut shutdown) => break,
                 observation = async {
                     match observations.as_mut() {
                         Some(stream) => stream.next().await,
@@ -268,12 +335,6 @@ impl Node {
                 },
                 _ = tokio::time::sleep(pause) => {
                     self.tick().await?;
-                    if last_rebuild.elapsed() >= REBUILD_EVERY {
-                        let mut st = self.state()?;
-                        st.rebuild_engine()?;
-                        st.save_exit_memory()?;
-                        last_rebuild = Instant::now();
-                    }
                 }
                 _ = self.inner.wake.notified() => self.evaluate().await?,
             }
@@ -295,9 +356,160 @@ impl Node {
         Ok(())
     }
 
-    /// Asks [`Node::run`] to stop.
+    /// Asks [`Node::run`] to stop. Once `run` returns, calling `run` again
+    /// starts a fresh run on the same node.
     pub fn shutdown(&self) {
         let _ = self.inner.shutdown.send(true);
+    }
+
+    /// Updates this device's IANA time zone without restarting the node,
+    /// re-evaluating rules immediately in the new zone.
+    pub async fn set_zone(&self, zone: impl Into<String>) -> Result<()> {
+        let zone = zone.into();
+        let changed = {
+            let mut st = self.state()?;
+            if st.zone == zone {
+                false
+            } else {
+                st.zone = zone;
+                true
+            }
+        };
+        if changed {
+            self.evaluate().await?;
+            let _ = self.inner.events.send(WatchMessage::Rules);
+        }
+        Ok(())
+    }
+
+    /// Re-reads the platform's capabilities. If they changed (for example,
+    /// Accessibility was turned on or off on Android), updates the node,
+    /// publishes a fresh `core/capabilities` event, re-evaluates rules and
+    /// flushes the outbox. Returns whether capabilities changed.
+    pub async fn refresh_capabilities(&self) -> Result<bool> {
+        let current = self.inner.platform.capabilities();
+        let changed = {
+            let mut st = self.state()?;
+            if st.capabilities == current {
+                false
+            } else {
+                st.capabilities = current;
+                st.publish_capabilities()?;
+                true
+            }
+        };
+        if changed {
+            self.evaluate().await?;
+            self.send_now().await;
+        }
+        Ok(changed)
+    }
+
+    /// Records a platform-supplied `core/receipt` (such as a tamper or
+    /// friction receipt) in this device's `detail` stream.
+    pub async fn record_receipt(&self, receipt: Receipt, at: Option<TimeMs>) -> Result<Recorded> {
+        let event = {
+            let mut st = self.state()?;
+            let time = at.unwrap_or_else(|| st.now());
+            st.record_core(To::Detail, CoreEvent::Receipt(receipt), time, None)?
+        };
+        self.evaluate().await?;
+        Ok(Recorded { event: event.id })
+    }
+
+    /// Records a `core/report` (such as a stated intent or "worth it?" rating)
+    /// in this device's `detail` stream.
+    pub async fn record_report(&self, report: Report, at: Option<TimeMs>) -> Result<Recorded> {
+        let event = {
+            let mut st = self.state()?;
+            let time = at.unwrap_or_else(|| st.now());
+            st.record_core(To::Detail, CoreEvent::Report(report), time, None)?
+        };
+        Ok(Recorded { event: event.id })
+    }
+
+    /// Imports historical platform observations strictly earlier than `before`
+    /// (for example pre-install Android UsageStats), turning them into
+    /// labelled `core/usage` / `core/session` / `core/notification` events in
+    /// this device's `detail` stream without queuing them to the relay outbox.
+    /// Returns how many events were imported.
+    pub async fn import_observations(
+        &self,
+        observations: Vec<Observation>,
+        before: TimeMs,
+    ) -> Result<usize> {
+        let mut tracker = Tracker::new(State::catalog());
+        let mut tracked = Vec::new();
+        let mut last = None;
+        for obs in observations.into_iter().filter(|o| o.at < before) {
+            let signal = match obs.kind {
+                ObservationKind::Foreground(fg) => {
+                    Signal::Foreground(fg.map(|fg| tracker::Foreground {
+                        app: (!fg.app.is_empty()).then_some(fg.app),
+                        domain: fg.domain,
+                        section: None,
+                        title: fg.title,
+                    }))
+                }
+                ObservationKind::Idle => Signal::Idle,
+                ObservationKind::Active => Signal::Active,
+                ObservationKind::Locked => Signal::Locked,
+                ObservationKind::Unlocked => Signal::Unlocked,
+                ObservationKind::Notification { app } => Signal::Notification { app },
+            };
+            tracked.extend(tracker.on(obs.at, signal));
+            last = Some(obs.at);
+        }
+        if let Some(last) = last {
+            tracked.extend(tracker.stop(last));
+        }
+
+        let imported = {
+            let mut st = self.state()?;
+            let detail = st.account.detail_stream();
+            let me = st.me().clone();
+            let mut count = 0usize;
+            for (time, event) in tracked {
+                let event = match event {
+                    CoreEvent::Usage(mut usage) => {
+                        let labels = st
+                            .labeler
+                            .labels(usage.app.as_deref(), usage.domain.as_deref());
+                        usage.service = labels.service;
+                        usage.category = labels.category;
+                        CoreEvent::Usage(usage)
+                    }
+                    CoreEvent::Session(mut session) => {
+                        let labels = st.labeler.labels(session.app.as_deref(), None);
+                        session.service = labels.service;
+                        session.category = labels.category;
+                        CoreEvent::Session(session)
+                    }
+                    CoreEvent::Notification(mut notification) => {
+                        notification.service =
+                            st.labeler.labels(Some(&notification.app), None).service;
+                        CoreEvent::Notification(notification)
+                    }
+                    other => other,
+                };
+                let decoded = Decoded {
+                    id: mast_crypto::new_event_id(time),
+                    stream: detail.clone(),
+                    sender: me.clone(),
+                    seq: None,
+                    received: Some(time),
+                    body: event.to_body(time),
+                };
+                st.store.put_event(&decoded, None)?;
+                st.engine.apply(&decoded);
+                count += 1;
+            }
+            count
+        };
+        if imported > 0 {
+            self.evaluate().await?;
+        }
+        Ok(imported)
     }
 
     /// How long the run loop may sleep: until the next tick or the engine's
@@ -317,29 +529,51 @@ impl Node {
             let mut st = self.state()?;
             let signal = match observation.kind {
                 ObservationKind::Foreground(fg) => {
-                    let fg = fg.map(|fg| tracker::Foreground {
+                    let prev_browser = st
+                        .desktop_foreground
+                        .as_ref()
+                        .and_then(|f| f.app.as_deref())
+                        .filter(|a| browser::is_browser(State::catalog(), a))
+                        .map(browser::canonical_browser);
+                    let desktop_fg = fg.map(|fg| tracker::Foreground {
                         app: (!fg.app.is_empty()).then_some(fg.app),
                         domain: fg.domain,
                         section: None,
                         title: fg.title,
                     });
-                    let same = match (&st.foreground, &fg) {
-                        (Some(a), Some(b)) => {
-                            a.app == b.app && a.domain == b.domain && a.section == b.section
+                    let next_browser = desktop_fg
+                        .as_ref()
+                        .and_then(|f| f.app.as_deref())
+                        .filter(|a| browser::is_browser(State::catalog(), a))
+                        .map(browser::canonical_browser);
+                    if prev_browser != next_browser {
+                        if let Some(prev) = prev_browser {
+                            if let Some(bstate) = st.browsers.get_mut(&prev) {
+                                bstate.last_silence_receipt = None;
+                            }
                         }
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    if !same {
-                        st.foreground_instance += 1;
                     }
-                    st.foreground = fg.clone();
-                    Signal::Foreground(fg)
+                    st.desktop_foreground = desktop_fg.clone();
+                    let effective = st.enrich_foreground(desktop_fg);
+                    st.set_effective_foreground(effective.clone());
+                    Signal::Foreground(effective)
                 }
-                ObservationKind::Idle => Signal::Idle,
-                ObservationKind::Active => Signal::Active,
-                ObservationKind::Locked => Signal::Locked,
-                ObservationKind::Unlocked => Signal::Unlocked,
+                ObservationKind::Idle => {
+                    st.desktop_active = false;
+                    Signal::Idle
+                }
+                ObservationKind::Active => {
+                    st.desktop_active = true;
+                    Signal::Active
+                }
+                ObservationKind::Locked => {
+                    st.desktop_active = false;
+                    Signal::Locked
+                }
+                ObservationKind::Unlocked => {
+                    st.desktop_active = true;
+                    Signal::Unlocked
+                }
                 ObservationKind::Notification { app } => Signal::Notification { app },
             };
             let events = st.tracker.on(observation.at, signal);
@@ -356,6 +590,37 @@ impl Node {
         let reestimate = {
             let mut st = self.state()?;
             let wall = self.inner.clock.now();
+            // If a focused browser's extension stopped heartbeating or was
+            // disabled, clear its stale domain/section so subsequent time is
+            // tracked under the browser app (and triggers on_silence policies).
+            if st.foreground.as_ref().is_some_and(|f| f.domain.is_some()) {
+                if let Some(desktop_fg) = st.desktop_foreground.clone() {
+                    if desktop_fg.domain.is_none() {
+                        if let Some(app) = desktop_fg.app.as_deref() {
+                            if browser::is_browser(State::catalog(), app) {
+                                let canon = browser::canonical_browser(app);
+                                let bstate = st.browsers.get(&canon);
+                                let now = st.now();
+                                let disabled = bstate
+                                    .and_then(|b| b.last_heartbeat.as_ref())
+                                    .is_some_and(|hb| !hb.enabled);
+                                let stale_obs =
+                                    bstate.and_then(|b| b.last_observation_at).is_none_or(|at| {
+                                        now.since(at) > browser::DEFAULT_BROWSER_SILENCE_MS
+                                    });
+                                if disabled
+                                    || (!browser::heartbeat_healthy(bstate, now) && stale_obs)
+                                {
+                                    st.set_effective_foreground(Some(desktop_fg.clone()));
+                                    let evs =
+                                        st.tracker.on(wall, Signal::Foreground(Some(desktop_fg)));
+                                    st.record_tracked(evs)?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let events = st.tracker.on(wall, Signal::Tick);
             st.record_tracked(events)?;
 
@@ -371,15 +636,14 @@ impl Node {
                     None,
                 )?;
             }
-            if standalone {
-                let now = st.now();
-                let high: Option<TimeMs> = st.store.kv_get_json(HIGH_WATER_KEY)?;
-                if high.is_none_or(|h| h < now) {
-                    st.store.kv_set_json(HIGH_WATER_KEY, &now)?;
-                }
-            }
+            st.save_time()?;
 
             let now = st.now();
+            let current_caps = self.inner.platform.capabilities();
+            if st.capabilities != current_caps {
+                st.capabilities = current_caps;
+                st.publish_capabilities()?;
+            }
             if st
                 .published
                 .heartbeat
@@ -393,6 +657,15 @@ impl Node {
                 .is_none_or(|t| now.since(t) >= HEARTBEAT_MS)
             {
                 st.publish_totals()?;
+            }
+            let should_prune = if !st.pruned_since_open {
+                now.since(st.opened_at) >= INITIAL_PRUNE_DELAY_MS
+            } else {
+                st.pruned_at
+                    .is_none_or(|last| now.since(last) >= PRUNE_EVERY_MS)
+            };
+            if should_prune {
+                st.prune()?;
             }
             reestimate
         };
@@ -430,16 +703,152 @@ impl Node {
             }
             st.publish_contributions(evaluation.contributions.clone())?;
 
-            let front = st.foreground.clone().map(|fg| {
+            let all_rules = st.engine.rules(&facts, &now);
+            let mut front = st.foreground.clone().map(|fg| {
                 let activity = st.activity(&fg);
                 let decision = st.engine.decide(&facts, &now, &activity);
                 (fg, activity, decision)
             });
             let supported: BTreeSet<String> = st.capabilities.enforce.iter().cloned().collect();
+
+            let mut effective_blocks = evaluation.blocks.clone();
+            let mut delegated_to_browser = BTreeSet::new();
+            let mut silence_notes: BTreeMap<RuleId, String> = BTreeMap::new();
+            let mut next_change = evaluation.next_change;
+
+            // When a browser window is in front on the desktop, coordinate
+            // between the browser extension and the desktop platform enforcer.
+            if st.desktop_active {
+                if let Some(desktop_app) = st
+                    .desktop_foreground
+                    .as_ref()
+                    .and_then(|fg| fg.app.clone())
+                    .filter(|a| browser::is_browser(State::catalog(), a))
+                {
+                    let canon = browser::canonical_browser(&desktop_app);
+                    let bstate = st.browsers.get(&canon).cloned();
+                    if let Some(deadline) = browser::next_silence_deadline(
+                        bstate.as_ref(),
+                        now.time,
+                        &all_rules,
+                        &desktop_app,
+                    ) {
+                        next_change = Some(next_change.map_or(deadline, |c| c.min(deadline)));
+                    }
+
+                    let browser_only_fg = tracker::Foreground {
+                        app: Some(desktop_app.clone()),
+                        ..Default::default()
+                    };
+                    let browser_only_act = st.activity(&browser_only_fg);
+                    let browser_only_dec = st.engine.decide(&facts, &now, &browser_only_act);
+                    let app_level_blocks: BTreeSet<RuleId> = browser_only_dec
+                        .restrictions
+                        .iter()
+                        .map(|r| r.rule.clone())
+                        .collect();
+
+                    // If the extension is healthy, let it enforce domain/section
+                    // blocks in the page rather than closing the whole browser.
+                    if browser::heartbeat_healthy(bstate.as_ref(), now.time) {
+                        if let Some((_, _, dec)) = &front {
+                            for res in &dec.restrictions {
+                                if app_level_blocks.contains(&res.rule) {
+                                    continue;
+                                }
+                                let first_usable = res.action.iter().find(|a| {
+                                    supported.contains(a.name()) || browser::browser_can_enforce(a)
+                                });
+                                if let Some(act) = first_usable {
+                                    if !browser::is_device_wide(act)
+                                        && browser::browser_can_enforce(act)
+                                    {
+                                        delegated_to_browser.insert(res.rule.clone());
+                                    }
+                                }
+                            }
+                        }
+                        // Also treat browser-only actions (such as hide_section)
+                        // on browser-reachable active blocks as handled by the
+                        // healthy extension so they aren't receipted as unenforced.
+                        for block in &effective_blocks {
+                            if app_level_blocks.contains(&block.rule) {
+                                continue;
+                            }
+                            if browser::target_reachable_via_browser(&block.target, &desktop_app)
+                                && enforce::first_supported(&block.action, &supported).is_none()
+                                && block.action.iter().any(browser::browser_can_enforce)
+                            {
+                                delegated_to_browser.insert(block.rule.clone());
+                            }
+                        }
+                    }
+
+                    // Apply `on_silence: enforce` for live browser-reachable
+                    // blocks when this focused browser is extension-silent.
+                    let mut triggered_silence: Option<browser::SilenceReason> = None;
+                    for rs in &all_rules {
+                        if rs.rule.kind != RuleKind::Block
+                            || rs.retired
+                            || rs.lifted
+                            || !rs.applies_here
+                            || rs.rule.on_silence.policy != SilencePolicy::Enforce
+                            || !browser::target_reachable_via_browser(&rs.rule.target, &desktop_app)
+                        {
+                            continue;
+                        }
+                        let threshold = browser::silence_threshold_ms(rs.rule.on_silence.after_ms);
+                        if let Some(reason) =
+                            browser::silence_reason(bstate.as_ref(), now.time, threshold)
+                        {
+                            delegated_to_browser.remove(&rs.rule.id);
+                            if !effective_blocks.iter().any(|b| b.rule == rs.rule.id) {
+                                effective_blocks.push(ActiveBlock {
+                                    rule: rs.rule.id.clone(),
+                                    target: rs.rule.target.clone(),
+                                    action: rs.rule.action.clone(),
+                                    unreadable: rs.unreadable,
+                                });
+                            }
+                            if let Some((_, _, dec)) = &mut front {
+                                if !dec.restrictions.iter().any(|r| r.rule == rs.rule.id) {
+                                    dec.restrictions.push(Restriction {
+                                        rule: rs.rule.id.clone(),
+                                        action: rs.rule.action.clone(),
+                                    });
+                                }
+                            }
+                            silence_notes
+                                .insert(rs.rule.id.clone(), reason.description().to_owned());
+                            triggered_silence = Some(reason);
+                        }
+                    }
+                    if let Some(reason) = triggered_silence {
+                        let entry = st.browsers.entry(canon).or_default();
+                        if entry.last_silence_receipt != Some(reason) {
+                            entry.last_silence_receipt = Some(reason);
+                            st.record_core(
+                                To::Detail,
+                                CoreEvent::Receipt(Receipt {
+                                    kind: ReceiptKind::Tamper,
+                                    rule: None,
+                                    action: None,
+                                    app: Some(desktop_app),
+                                    detail: Some(reason.description().to_owned()),
+                                }),
+                                now.time,
+                                None,
+                            )?;
+                        }
+                    }
+                }
+            }
+
             let plan = enforce::plan(
-                &evaluation.blocks,
+                &effective_blocks,
                 front.as_ref().map(|(fg, _, d)| (fg, d)),
                 &supported,
+                &delegated_to_browser,
             );
             let names = if plan.device.is_empty() && plan.app.is_empty() {
                 BTreeMap::new()
@@ -467,6 +876,9 @@ impl Node {
                             .entry(rule.clone())
                             .or_insert_with(|| st.block_ends(&rule, &facts, &now));
                         send.directive = send.directive.with_until(until);
+                        if let Some(note) = silence_notes.get(&rule) {
+                            send.detail_note = Some(note.clone());
+                        }
                     }
                     send
                 })
@@ -482,12 +894,27 @@ impl Node {
                     });
                 }
             }
-            let blocks: Vec<RuleId> = evaluation.blocks.iter().map(|b| b.rule.clone()).collect();
-            if blocks != enforcer.blocks {
-                enforcer.blocks = blocks;
+            let rules_digest: RulesDigest = all_rules
+                .iter()
+                .map(|r| {
+                    (
+                        r.rule.id.clone(),
+                        r.in_force,
+                        r.lifted,
+                        r.retired,
+                        r.wins_against.clone(),
+                    )
+                })
+                .collect();
+            if enforcer
+                .rules_digest
+                .as_ref()
+                .is_some_and(|prev| prev != &rules_digest)
+            {
                 let _ = self.inner.events.send(WatchMessage::Rules);
             }
-            *lock(&self.inner.next_change)? = evaluation.next_change;
+            enforcer.rules_digest = Some(rules_digest);
+            *lock(&self.inner.next_change)? = next_change;
             (sends, now.time)
         };
         for send in sends {
@@ -504,14 +931,24 @@ impl Node {
 
     async fn send_loop(&self) {
         let mut shutdown = self.inner.shutdown.subscribe();
+        let mut account_changed = self.inner.account_changed.subscribe();
         let mut backoff = Duration::from_secs(1);
         loop {
+            if self.state().is_ok_and(|st| st.revoked) {
+                tokio::select! {
+                    _ = wait_shutdown(&mut shutdown) => return,
+                    _ = account_changed.changed() => continue,
+                }
+            }
             let wait = match self.flush_outbox().await {
                 Ok(_) => {
                     backoff = Duration::from_secs(1);
                     Duration::from_secs(30)
                 }
                 Err(error) => {
+                    if self.state().is_ok_and(|st| st.revoked) {
+                        continue;
+                    }
                     if let Ok(mut st) = self.state() {
                         st.relay_error = Some(error.to_string());
                     }
@@ -521,7 +958,8 @@ impl Node {
                 }
             };
             tokio::select! {
-                _ = shutdown.changed() => return,
+                _ = wait_shutdown(&mut shutdown) => return,
+                _ = account_changed.changed() => {}
                 _ = self.inner.outbox.notified() => {}
                 _ = tokio::time::sleep(wait) => {}
             }
@@ -535,6 +973,9 @@ impl Node {
     /// accepted. The send loop calls this; tests may too.
     pub async fn flush_outbox(&self) -> Result<usize> {
         let _guard = self.inner.send_lock.lock().await;
+        if self.state()?.revoked {
+            return Err(NodeError::Forbidden(REVOKED_MESSAGE.into()));
+        }
         let mut total = 0;
         loop {
             let batch = self.state()?.store.take_outbox_batch(BATCH)?;
@@ -544,7 +985,15 @@ impl Node {
             let (accepted, rejected) = match self.relay()? {
                 None => (self.state()?.loopback_stamp(&batch)?, Vec::new()),
                 Some((client, account)) => {
-                    let response = client.append_events(&account, &batch).await?;
+                    let response = match client.append_events(&account, &batch).await {
+                        Ok(response) => response,
+                        Err(error) => {
+                            if self.confirm_revocation(&error).await {
+                                return Err(NodeError::Forbidden(REVOKED_MESSAGE.into()));
+                            }
+                            return Err(error.into());
+                        }
+                    };
                     (
                         response
                             .accepted
@@ -581,22 +1030,81 @@ impl Node {
         Ok(total)
     }
 
+    /// Checks whether an `Unauthenticated` or `Forbidden` relay error means
+    /// this device's grant was revoked. Refreshes grants first; if the relay
+    /// refuses even the grant refresh while our clock is within the relay's
+    /// window, confirms revocation, stops sync loops and keeps enforcing
+    /// existing rules.
+    async fn confirm_revocation(&self, trigger: &SyncError) -> bool {
+        if !matches!(
+            trigger.relay_code(),
+            Some(RelayErrorCode::Unauthenticated | RelayErrorCode::Forbidden)
+        ) {
+            return false;
+        }
+        if self.state().is_ok_and(|st| st.revoked) {
+            return true;
+        }
+        let Some((client, _)) = self.relay().ok().flatten() else {
+            return false;
+        };
+        match self.refresh_account().await {
+            Ok(()) => self.state().is_ok_and(|st| st.revoked),
+            Err(NodeError::Sync(err))
+                if matches!(
+                    err.relay_code(),
+                    Some(RelayErrorCode::Unauthenticated | RelayErrorCode::Forbidden)
+                ) =>
+            {
+                // Distinguish revocation from clock skew (`Mast-Time` > 5m off)
+                // by querying the unauthenticated `/v1/time` endpoint.
+                let Ok(time) = client.get_time().await else {
+                    return false;
+                };
+                let skew = time.now.since(mast_platform::now_ms()).abs();
+                if skew >= 4 * TimeMs::MINUTE {
+                    return false;
+                }
+                if let Ok(mut st) = self.state() {
+                    let _ = st.mark_revoked();
+                }
+                self.inner.account_changed.send_modify(|n| *n += 1);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     // ---- receiving --------------------------------------------------------
 
     async fn sync_loop(&self) {
         let mut shutdown = self.inner.shutdown.subscribe();
         let mut account_changed = self.inner.account_changed.subscribe();
         loop {
+            if self.state().is_ok_and(|st| st.revoked) {
+                tokio::select! {
+                    _ = wait_shutdown(&mut shutdown) => return,
+                    _ = account_changed.changed() => continue,
+                }
+            }
             let relay = self.relay().ok().flatten();
             let Some((client, account)) = relay else {
                 tokio::select! {
-                    _ = shutdown.changed() => return,
+                    _ = wait_shutdown(&mut shutdown) => return,
                     _ = account_changed.changed() => continue,
                 }
             };
             let _ = self.estimate_clock(&client).await;
             if let Err(error) = self.refresh_account().await {
+                if let NodeError::Sync(ref sync_err) = error {
+                    if self.confirm_revocation(sync_err).await {
+                        continue;
+                    }
+                }
                 self.note_error(&error);
+            }
+            if self.state().is_ok_and(|st| st.revoked) {
+                continue;
             }
             let cursor = self.state().map(|st| st.store.get_sync_cursor());
             let Ok(Ok(cursor)) = cursor else {
@@ -609,10 +1117,15 @@ impl Node {
             refresh.tick().await;
             loop {
                 tokio::select! {
-                    _ = shutdown.changed() => return,
+                    _ = wait_shutdown(&mut shutdown) => return,
                     _ = account_changed.changed() => break,
                     _ = refresh.tick() => {
                         if let Err(error) = self.refresh_account().await {
+                            if let NodeError::Sync(ref sync_err) = error {
+                                if self.confirm_revocation(sync_err).await {
+                                    break;
+                                }
+                            }
                             self.note_error(&error);
                         }
                     }
@@ -627,6 +1140,11 @@ impl Node {
                                 // A reconnect: check the clock and the grants again.
                                 let _ = self.estimate_clock(&client).await;
                                 if let Err(error) = self.refresh_account().await {
+                                    if let NodeError::Sync(ref sync_err) = error {
+                                        if self.confirm_revocation(sync_err).await {
+                                            break;
+                                        }
+                                    }
                                     self.note_error(&error);
                                 }
                             }
@@ -638,12 +1156,16 @@ impl Node {
                             }
                         }
                         Some(Err(error)) => {
-                            self.note_error(&NodeError::Sync(error));
                             if let Ok(mut st) = self.state() {
                                 st.connected = false;
                             }
+                            if self.confirm_revocation(&error).await {
+                                break;
+                            }
+                            self.note_error(&NodeError::Sync(error));
                             tokio::select! {
-                                _ = shutdown.changed() => return,
+                                _ = wait_shutdown(&mut shutdown) => return,
+                                _ = account_changed.changed() => break,
                                 _ = tokio::time::sleep(Duration::from_secs(60)) => break,
                             }
                         }
@@ -712,7 +1234,7 @@ impl Node {
             return Ok(());
         };
         let listed = client.get_grants(&account).await?;
-        {
+        let self_revoked = {
             let mut st = self.state()?;
             let grants: Vec<StoredGrant> = listed
                 .grants
@@ -737,6 +1259,17 @@ impl Node {
             if !revoked.is_empty() {
                 st.purge(&revoked)?;
             }
+            let check_at = st.now().max(latest(&grants));
+            let self_invalid =
+                !st.account.standalone() && st.account.grants.grant_at(st.me(), check_at).is_none();
+            if self_invalid {
+                st.mark_revoked()?;
+            }
+            self_invalid
+        };
+        if self_revoked {
+            self.inner.account_changed.send_modify(|n| *n += 1);
+            return Err(NodeError::Forbidden(REVOKED_MESSAGE.into()));
         }
         let streams = client.list_streams(&account).await?;
         let records: Vec<StoredStreamKey> = streams
@@ -751,71 +1284,148 @@ impl Node {
         let (missing, me) = {
             let st = self.state()?;
             st.store.put_stream_keys(&records)?;
-            let missing: Vec<_> = records
+            let missing: Vec<StoredStreamKey> = records
                 .iter()
                 .filter(|r| {
                     !st.account
                         .private
                         .contains_key(&(r.stream.clone(), r.epoch))
                 })
-                .map(|r| (r.stream.clone(), r.epoch))
+                .cloned()
                 .collect();
             (missing, st.me().clone())
         };
-        for (stream, epoch) in missing {
-            match client.get_wrapped_key(&account, &stream, epoch, &me).await {
+        for record in missing {
+            let (stream, epoch) = (&record.stream, record.epoch);
+            match client.get_wrapped_key(&account, stream, epoch, &me).await {
                 Ok(wrapped) => {
                     let mut st = self.state()?;
-                    if let Ok(pair) = st.account.unwrap_key(&stream, epoch, &wrapped.wrapped) {
-                        st.store.set_stream_private_key(
-                            &stream,
-                            epoch,
-                            pair.to_bytes().as_ref(),
-                        )?;
+                    let now = st.now();
+                    if let Ok(pair) = st.account.unwrap_key(&record, &wrapped.wrapped, now) {
+                        st.store
+                            .set_stream_private_key(stream, epoch, pair.to_bytes().as_ref())?;
                     }
                 }
                 Err(error) if not_found(&error) => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        let mut st = self.state()?;
-        let now = st.now();
-        st.account.refresh_public(&records, now);
-        st.refresh_facts();
+        let behind = {
+            let mut st = self.state()?;
+            let now = st.now();
+            st.account.refresh_public(&records, now);
+            st.refresh_facts();
+            !st.facts.rules_missing.is_empty()
+        };
+        if behind {
+            self.catch_up_rules(&client, &account).await?;
+        }
         Ok(())
     }
 
-    /// Measures the relay's clock. An offset that moved more than two minutes
-    /// since the last measurement is recorded as a tamper receipt.
+    /// Reads the `rules` stream again from the start and takes in what this
+    /// device doesn't hold. A device missing another's rules events
+    /// (decision D) may be missing them because the relay held them back, or
+    /// because their key arrived late; this is how it catches up. A relay
+    /// that hands over a backdated copy gains nothing: the sender's rules log
+    /// covers `received`, so the device stays behind.
+    async fn catch_up_rules(&self, client: &RelayClient, account: &AccountId) -> Result<()> {
+        let rules = self.state()?.account.stream(StreamClass::Rules, None);
+        let mut after = 0;
+        loop {
+            let page = client
+                .fetch_events(
+                    account,
+                    &FetchEventsParams {
+                        after,
+                        limit: Some(1000),
+                        streams: vec![rules.clone()],
+                    },
+                )
+                .await?;
+            {
+                let mut st = self.state()?;
+                for envelope in &page.events {
+                    if !st.holds(&envelope.id)? {
+                        if let Accept::Dropped(_) = st.accept(envelope, true) {
+                            st.dropped += 1;
+                        }
+                    }
+                }
+            }
+            if !page.more || page.next <= after {
+                return Ok(());
+            }
+            after = page.next;
+        }
+    }
+
+    /// Measures the relay's clock. The estimate follows it back, and forward
+    /// only as far as the running clock and the time this device couldn't
+    /// count allow (see `clock.rs`). A relay more than two minutes behind
+    /// the estimate, or ahead of it by more than can be followed, is recorded
+    /// as a tamper receipt.
     async fn estimate_clock(&self, client: &RelayClient) -> Result<()> {
-        let before = self.inner.clock.now();
         let started = Instant::now();
         let relay = client.get_time().await?.now;
         let rtt = i64::try_from(started.elapsed().as_millis()).unwrap_or(0);
-        let offset = relay.since(before.plus(rtt / 2));
         let mut st = self.state()?;
-        st.last_heard = Some(relay);
-        if let Some(moved) = st.time.set_offset(offset) {
-            st.record_core(
-                To::Detail,
-                CoreEvent::Receipt(tamper(format!(
-                    "the clock offset from the relay moved by {} s",
-                    moved / 1000
-                ))),
-                relay,
-                None,
-            )?;
+        let measured = st
+            .time
+            .measure(self.inner.clock.as_ref(), relay.plus(rtt / 2));
+        let now = st.now();
+        st.last_heard = Some(now);
+        let note = if measured.refused > JUMP_LIMIT_MS {
+            Some(format!(
+                "the relay's clock is {} s ahead of what this device can count; not followed",
+                measured.refused / 1000
+            ))
+        } else if measured.gap < -JUMP_LIMIT_MS {
+            Some(format!(
+                "the relay's clock is {} s behind this device's estimate",
+                -measured.gap / 1000
+            ))
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            st.record_core(To::Detail, CoreEvent::Receipt(tamper(note)), now, None)?;
         }
-        st.store.kv_set_json(OFFSET_KEY, &offset)?;
+        st.save_time()?;
         Ok(())
     }
 
     // ---- account setup ----------------------------------------------------
 
-    /// Refuses account setup on a device that already has an account, or
-    /// whose standalone rules would be left behind.
-    fn check_can_set_up(&self) -> Result<()> {
+    /// Refuses creating an account on a device that already has an active
+    /// account, or whose unretired blocks would be left behind.
+    fn check_can_create_account(&self) -> Result<()> {
         let st = self.state()?;
+        if !st.account.standalone() && !st.revoked {
+            return Err(NodeError::Conflict(
+                "this device already has an account".into(),
+            ));
+        }
+        if st.has_unretired_blocks() {
+            return Err(NodeError::Conflict(
+                "this device has blocks that haven't retired; moving it onto a new \
+                 account would leave them behind"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuses starting pairing on a device that already has a valid account,
+    /// or a standalone device with unretired blocks. A revoked device may
+    /// start pairing again with a fresh identity (rejoining the same account
+    /// keeps all its rules; joining a different account is refused if it has
+    /// unretired blocks).
+    fn check_can_start_pairing(&self) -> Result<bool> {
+        let st = self.state()?;
+        if st.revoked {
+            return Ok(true);
+        }
         if !st.account.standalone() {
             return Err(NodeError::Conflict(
                 "this device already has an account".into(),
@@ -828,7 +1438,7 @@ impl Node {
                     .into(),
             ));
         }
-        Ok(())
+        Ok(false)
     }
 
     /// `POST /account`: creates an account on a relay with this device as its
@@ -837,7 +1447,7 @@ impl Node {
     /// store but no longer count.
     pub async fn create_account(&self, request: CreateAccount) -> Result<AccountCreated> {
         let _setup = self.inner.setup_lock.lock().await;
-        self.check_can_set_up()?;
+        self.check_can_create_account()?;
         let (identity, name) = self.identity_and_name(&request.device_name)?;
         let client = RelayClient::new(&request.relay, Arc::new(identity.clone()))?;
         let now = client.get_time().await?.now;
@@ -903,6 +1513,25 @@ impl Node {
         let account_id = account.id.clone();
         {
             let mut st = self.state()?;
+            // Clear any stale pending outbox entries from a previous revoked
+            // identity so the new client never tries to send them.
+            if st.revoked {
+                loop {
+                    let stale = st.store.take_outbox_batch(BATCH)?;
+                    if stale.is_empty() {
+                        break;
+                    }
+                    let rejected: Vec<_> = stale
+                        .into_iter()
+                        .map(|e| RejectedEvent {
+                            id: e.id,
+                            code: "revoked".into(),
+                        })
+                        .collect();
+                    st.store.mark_outbox_results(&[], &rejected)?;
+                }
+                st.store.kv_delete(REVOKED_KEY)?;
+            }
             st.store.put_grants_and_revocations(grants, &[])?;
             for key in keys {
                 Account::save_key(&st.store, key)?;
@@ -914,8 +1543,14 @@ impl Node {
             account.save(&st.store)?;
             st.store.set_sync_cursor(0)?;
             st.account = account;
-            st.time.use_relay(None);
+            st.time.use_relay();
             st.published = Published::default();
+            st.revoked = false;
+            st.relay_error = None;
+            st.pruned_at = None;
+            st.pruned_since_open = false;
+            st.opened_at = st.now();
+            st.store.kv_delete(PRUNED_AT_KEY)?;
             st.refresh_facts();
             st.rebuild_engine()?;
             st.connected = false;
@@ -939,14 +1574,22 @@ impl Node {
     /// an existing device to answer; [`Node::pairing_state`] says how it went.
     pub async fn start_pairing(&self, request: StartPairing) -> Result<PairingStarted> {
         let _setup = self.inner.setup_lock.lock().await;
-        self.check_can_set_up()?;
+        let rejoining = self.check_can_start_pairing()?;
         if matches!(
             *lock(&self.inner.pairing)?,
             Some(PairingState::Waiting { .. })
         ) {
             return Err(NodeError::Conflict("a pairing is already waiting".into()));
         }
-        let (identity, name) = self.identity_and_name(&request.device_name)?;
+        let (existing_identity, name) = self.identity_and_name(&request.device_name)?;
+        // A revoked client id is permanently rejected on its old account, so
+        // rejoining generates a fresh key pair and replaces the stored
+        // identity only once the pairing succeeds.
+        let identity = if rejoining {
+            Identity::generate()
+        } else {
+            existing_identity
+        };
         let client = RelayClient::new(&request.relay, Arc::new(identity.clone()))?;
         let secret = PairingSecret::generate();
         let pairing = PairingRequest {
@@ -1014,7 +1657,7 @@ impl Node {
                 ));
             }
             tokio::select! {
-                _ = shutdown.changed() => return Err(NodeError::Internal("shutting down".into())),
+                _ = wait_shutdown(&mut shutdown) => return Err(NodeError::Internal("shutting down".into())),
                 _ = tokio::time::sleep(PAIRING_POLL) => {}
             }
         };
@@ -1033,6 +1676,15 @@ impl Node {
         name: String,
         relay: String,
     ) -> Result<()> {
+        {
+            let st = self.state()?;
+            if st.revoked && st.has_unretired_blocks() && response.account != st.account.id {
+                return Err(NodeError::Conflict(
+                    "this device has unretired blocks; rejoin the same account or wait for them to retire"
+                        .into(),
+                ));
+            }
+        }
         let mut account = Account::joined(identity, &response, name, relay)?;
         let listed = client.get_grants(&account.id).await?;
         let grants: Vec<StoredGrant> = listed
@@ -1081,7 +1733,7 @@ impl Node {
                 .await
             {
                 Ok(wrapped) => {
-                    let _ = account.unwrap_key(&record.stream, record.epoch, &wrapped.wrapped);
+                    let _ = account.unwrap_key(record, &wrapped.wrapped, now);
                 }
                 Err(error) if not_found(&error) => {}
                 Err(error) => return Err(error.into()),
@@ -1118,9 +1770,35 @@ impl Node {
             .ok_or_else(|| NodeError::NotFound("this device hasn't started a pairing".into()))
     }
 
-    /// `POST /pairing/accept`: on an existing device, admits the device
-    /// showing `code`: issues and registers its grant, wraps every stream key
-    /// this device holds to it, and answers the mailbox.
+    /// `POST /pairing/inspect`: reads a waiting pairing request without
+    /// admitting it, so a caller or CLI can show the client's claimed kind
+    /// and name before accepting.
+    pub async fn inspect_pairing(&self, request: InspectPairing) -> Result<PairingPreview> {
+        let (client, _) = self.require_relay()?;
+        let secret = PairingSecret::from_code(&request.code)
+            .map_err(|_| NodeError::bad("that is not a pairing code"))?;
+        let boxed = match client.get_pairing_request(&secret.id()).await {
+            Ok(boxed) => boxed,
+            Err(error) if not_found(&error) => {
+                return Err(NodeError::NotFound(
+                    "no client is waiting with that code".into(),
+                ))
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let pairing = secret.open_request(&boxed.data)?;
+        let sign_key = SignPublicKey::from_b64(&pairing.sign_key)?;
+        Ok(PairingPreview {
+            client: sign_key.client_id(),
+            name: pairing.name,
+            kind: pairing.kind,
+        })
+    }
+
+    /// `POST /pairing/accept`: on an existing device, admits the device, app
+    /// or agent showing `code`: issues and registers its grant, creates and
+    /// announces an `ext` stream key for non-device clients, wraps only the
+    /// stream keys its grant allows it to read, and answers the mailbox.
     pub async fn accept_pairing(&self, request: AcceptPairing) -> Result<PairingAccepted> {
         let (client, account) = self.require_relay()?;
         let secret = PairingSecret::from_code(&request.code)
@@ -1129,43 +1807,115 @@ impl Node {
             Ok(boxed) => boxed,
             Err(error) if not_found(&error) => {
                 return Err(NodeError::NotFound(
-                    "no device is waiting with that code".into(),
+                    "no client is waiting with that code".into(),
                 ))
             }
             Err(error) => return Err(error.into()),
         };
         let pairing = secret.open_request(&boxed.data)?;
-        if pairing.kind != ClientKind::Device {
-            return Err(NodeError::bad("only devices can pair this way"));
+        let kind = request.kind.unwrap_or(ClientKind::Device);
+        if kind != pairing.kind {
+            return Err(NodeError::bad(format!(
+                "pairing request is for {} {:?}, not {}",
+                kind_label(pairing.kind),
+                pairing.name,
+                kind_label(kind),
+            )));
+        }
+        if kind == ClientKind::Device && request.grant.is_some() {
+            return Err(NodeError::bad(
+                "device grants always have full access; omit grant for devices",
+            ));
         }
         let sign_key = SignPublicKey::from_b64(&pairing.sign_key)?;
         let enc_key = EncPublicKey::from_b64(&pairing.enc_key)?;
         let new_client = sign_key.client_id();
-        let (grant, wraps, response) = {
+
+        let (grant, new_ext_key, extra_wraps, client_wraps, response, summary) = {
             let st = self.state()?;
+            let now = st.now();
+            let (streams, rules, issue, expires_at, new_ext_key, extra_wraps) = match kind {
+                ClientKind::Device => (
+                    device_streams(),
+                    Some(device_rule_caps()),
+                    true,
+                    None,
+                    None,
+                    Vec::new(),
+                ),
+                ClientKind::App | ClientKind::Agent => {
+                    let spec = request.grant.unwrap_or_default();
+                    if let Some(exp) = spec.expires_at {
+                        if exp <= now {
+                            return Err(NodeError::bad("grant expiry must be in the future"));
+                        }
+                    }
+                    let ext_stream = new_ext_stream_id();
+                    let streams = st.account.build_limited_streams(&spec, &ext_stream, now)?;
+                    let ext_key = st.account.make_key(ext_stream.clone(), 1, now);
+                    // Wrap the new ext stream key to every valid device (and any
+                    // existing reader with `*` read), plus the new client if its
+                    // grant allows reading its own ext stream.
+                    let mut extra = Vec::new();
+                    for (reader, reader_key) in st.account.readers(&ext_stream, now) {
+                        let wrapped = wrap_stream_key(
+                            &ext_key.pair,
+                            &ext_stream,
+                            ext_key.epoch,
+                            &reader,
+                            &reader_key,
+                        )?;
+                        extra.push((ext_stream.clone(), ext_key.epoch, reader, wrapped));
+                    }
+                    if spec.read.contains(&StreamClass::Ext) {
+                        let wrapped = wrap_stream_key(
+                            &ext_key.pair,
+                            &ext_stream,
+                            ext_key.epoch,
+                            &new_client,
+                            &enc_key,
+                        )?;
+                        extra.push((
+                            ext_stream.clone(),
+                            ext_key.epoch,
+                            new_client.clone(),
+                            wrapped,
+                        ));
+                    }
+                    (
+                        streams,
+                        spec.rules,
+                        false,
+                        spec.expires_at,
+                        Some(ext_key),
+                        extra,
+                    )
+                }
+            };
             let payload = GrantPayload {
                 v: 1,
                 account: account.clone(),
                 client: new_client.clone(),
                 sign_key: pairing.sign_key.clone(),
                 enc_key: pairing.enc_key.clone(),
-                kind: ClientKind::Device,
+                kind,
                 person: st.account.person.clone(),
                 name: pairing.name.clone(),
-                streams: device_streams(),
-                rules: Some(device_rule_caps()),
-                issue: true,
-                issued_at: st.now(),
-                expires_at: None,
+                streams,
+                rules,
+                issue,
+                issued_at: now,
+                expires_at,
                 issuer: st.me().clone(),
             };
             let grant = sign_payload(&st.account.identity, &payload);
-            let wraps: Vec<_> = st
+            let client_wraps: Vec<_> = st
                 .account
-                .wrap_all_to(&new_client, &enc_key)?
+                .wrap_allowed_to(&new_client, &enc_key, &payload)?
                 .into_iter()
                 .filter(|(stream, _, _)| st.facts.streams.contains_key(stream))
                 .collect();
+            let summary = st.account.grant_summary(&payload, now);
             let response = PairingResponse {
                 relay: st.account.settings.relay.clone().unwrap_or_default(),
                 account: account.clone(),
@@ -1173,11 +1923,32 @@ impl Node {
                 grant: grant.clone(),
                 roots: st.account.roots.clone(),
                 account_secret: st.account.secret.to_b64().to_string(),
+                ext_stream: new_ext_key.as_ref().map(|key| key.stream.clone()),
             };
-            (grant, wraps, response)
+            (
+                grant,
+                new_ext_key,
+                extra_wraps,
+                client_wraps,
+                response,
+                summary,
+            )
         };
         client.register_grant(&account, &grant).await?;
-        for (stream, epoch, wrapped) in wraps {
+        if let Some(ext_key) = new_ext_key {
+            client
+                .put_stream_key(&account, &ext_key.stream, ext_key.epoch, &ext_key.record)
+                .await?;
+            let mut st = self.state()?;
+            Account::save_key(&st.store, &ext_key)?;
+            st.account.keep_key(&ext_key);
+        }
+        for (stream, epoch, reader, wrapped) in extra_wraps {
+            client
+                .put_wrapped_key(&account, &stream, epoch, &reader, &wrapped)
+                .await?;
+        }
+        for (stream, epoch, wrapped) in client_wraps {
             client
                 .put_wrapped_key(&account, &stream, epoch, &new_client, &wrapped)
                 .await?;
@@ -1186,9 +1957,18 @@ impl Node {
             .put_pairing_response(&secret.id(), &secret.seal_response(&response))
             .await?;
         self.refresh_account().await?;
+        if kind != ClientKind::Device {
+            {
+                let mut st = self.state()?;
+                st.publish_directory()?;
+            }
+            self.send_now().await;
+        }
         Ok(PairingAccepted {
             device: new_client,
             name: pairing.name,
+            kind: Some(kind),
+            grant: Some(summary),
         })
     }
 
@@ -1290,7 +2070,7 @@ impl Node {
             capabilities: st.capabilities.clone(),
             zone: Some(st.zone.clone()),
             now,
-            clock_offset_ms: st.time.offset().unwrap_or(0),
+            clock_offset_ms: now.since(st.clock.now()),
             account: st
                 .account
                 .settings
@@ -1301,6 +2081,7 @@ impl Node {
                     relay: relay.clone(),
                     connected: st.connected,
                     last_heard: st.last_heard,
+                    revoked: st.revoked,
                 }),
             outbox: st.store.pending_outbox_count()? as u64,
             rejected: st.store.list_rejected_outbox()?.len() as u64,
@@ -1332,20 +2113,24 @@ impl Node {
             .account
             .clients(now)
             .into_iter()
-            .map(|(client, (grant, valid))| DeviceInfo {
-                this_device: &client == st.me(),
-                valid,
-                last_heartbeat: heartbeats.get(&client).and_then(|e| e.received),
-                capabilities: capabilities.get(&client).and_then(|e| {
-                    match CoreEvent::from_body(&e.body) {
-                        Ok(Some(CoreEvent::Capabilities(c))) => Some(c),
-                        _ => None,
-                    }
-                }),
-                id: client,
-                kind: grant.kind,
-                name: grant.name,
-                person: grant.person,
+            .map(|(client, (grant, valid))| {
+                let summary = st.account.grant_summary(&grant, now);
+                DeviceInfo {
+                    this_device: &client == st.me(),
+                    valid,
+                    last_heartbeat: heartbeats.get(&client).and_then(|e| e.received),
+                    capabilities: capabilities.get(&client).and_then(
+                        |e| match CoreEvent::from_body(&e.body) {
+                            Ok(Some(CoreEvent::Capabilities(c))) => Some(c),
+                            _ => None,
+                        },
+                    ),
+                    id: client,
+                    kind: grant.kind,
+                    name: grant.name,
+                    person: grant.person,
+                    grant: Some(summary),
+                }
             })
             .collect();
         Ok(Devices { devices })
@@ -1534,7 +2319,7 @@ impl Node {
     /// this device made that the relay hasn't received yet is listed with no
     /// `received` time; an allow isn't in force until it has one.
     pub async fn rules(&self) -> Result<Rules> {
-        let st = self.state()?;
+        let mut st = self.state()?;
         let now = st.engine_now();
         let rules_stream = st.account.stream(StreamClass::Rules, None);
         let of_kind = |kind: &str| {
@@ -1545,6 +2330,11 @@ impl Node {
                     .oldest_first(),
             )
         };
+        let rule_events = of_kind("core/rule")?;
+        let sender_by_event: BTreeMap<EventId, ClientId> = rule_events
+            .iter()
+            .map(|e| (e.id.clone(), e.sender.clone()))
+            .collect();
         let retires = of_kind("core/retire")?;
         let cancelled: BTreeSet<EventId> = of_kind("core/cancel")?
             .iter()
@@ -1553,19 +2343,60 @@ impl Node {
                 _ => None,
             })
             .collect();
+        // As the engine counts them: from a device, in the `state` stream.
+        let state_stream = st.account.stream(StreamClass::State, None);
         let approvals: Vec<(String, mast_model::PersonId, TimeMs)> = st
             .store
-            .query_events(&EventQuery::new().kind("core/attestation").oldest_first())?
+            .query_events(
+                &EventQuery::new()
+                    .kind("core/attestation")
+                    .stream(state_stream.clone())
+                    .oldest_first(),
+            )?
             .into_iter()
             .filter_map(|e| {
                 let Ok(Some(CoreEvent::Attestation(a))) = CoreEvent::from_body(&e.body) else {
                     return None;
                 };
-                let person = st.facts.clients.get(&e.sender)?.person.clone();
+                let client = st.facts.clients.get(&e.sender)?;
+                if client.kind != ClientKind::Device {
+                    return None;
+                }
+                let person = client.person.clone();
                 (a.kind == "approval")
                     .then(|| Some((a.subject?, person, e.received?)))
                     .flatten()
             })
+            .collect();
+
+        // Contributions for progress reporting: own values directly from the
+        // engine, plus other valid devices' latest contributions from `state`.
+        let facts = st.facts.clone();
+        let evaluation = st.engine.evaluate(&facts, &now);
+        let own_contributions: BTreeMap<(RuleId, u32), (TimeMs, f64)> = evaluation
+            .contributions
+            .into_iter()
+            .map(|c| ((c.rule, c.aggregate), (c.window_start, c.value.max(0.0))))
+            .collect();
+        let mut other_contributions: BTreeMap<(ClientId, RuleId), (TimeMs, f64)> = BTreeMap::new();
+        for ev in st.store.query_events(
+            &EventQuery::new()
+                .kind("core/contribution")
+                .stream(state_stream)
+                .oldest_first(),
+        )? {
+            if let Ok(Some(CoreEvent::Contribution(c))) = CoreEvent::from_body(&ev.body) {
+                if c.aggregate == 0 && c.value.is_finite() {
+                    other_contributions
+                        .insert((ev.sender, c.rule), (c.window_start, c.value.max(0.0)));
+                }
+            }
+        }
+        let clients: BTreeMap<ClientId, (String, bool)> = st
+            .account
+            .clients(now.time)
+            .into_iter()
+            .map(|(id, (grant, valid))| (id, (grant.name, valid)))
             .collect();
 
         // When each retirement takes effect: `None` while it waits for the
@@ -1599,14 +2430,16 @@ impl Node {
         };
 
         let mut by_id: BTreeMap<RuleId, RuleState> = BTreeMap::new();
-        for r in st.engine.rules(&st.facts, &now) {
+        for r in st.engine.rules(&facts, &now) {
             let mut pending = Vec::new();
             let mut retired = None;
             for event in &retires {
                 let counts = matches!(CoreEvent::from_body(&event.body),
                     Ok(Some(CoreEvent::Retire(x))) if x.rule == r.rule.id)
-                    && st.facts.clients.get(&event.sender).map(|c| &c.person)
-                        == Some(&r.rule.owner)
+                    && facts.clients.get(&event.sender).is_some_and(|c| {
+                        c.person == r.rule.owner
+                            && c.rules_at(event.received).is_some_and(|rc| rc.retire)
+                    })
                     && !cancelled.contains(&event.id);
                 if !counts {
                     continue;
@@ -1632,10 +2465,45 @@ impl Node {
             if retired.is_some() {
                 pending.clear();
             }
+            let in_force = r.in_force && retired.is_none();
+            let in_force_until = if in_force && r.rule.kind == RuleKind::Block {
+                let mut until = st.block_ends(&r.rule.id, &facts, &now);
+                if let Some(end) = one_off_end(&r.rule.when).filter(|t| *t > now.time) {
+                    until = Some(until.map_or(end, |u| u.min(end)));
+                }
+                if let Some(retire_at) =
+                    pending.first().and_then(|p| p.at).filter(|t| *t > now.time)
+                {
+                    until = Some(until.map_or(retire_at, |u| u.min(retire_at)));
+                }
+                until
+            } else {
+                None
+            };
+            let next_start = if !in_force && retired.is_none() && r.rule.kind == RuleKind::Block {
+                st.block_next_start(&r.rule, &facts, &now)
+            } else {
+                None
+            };
+            let progress = if retired.is_none() {
+                st.rule_progress(
+                    &r.rule,
+                    now.time,
+                    &own_contributions,
+                    &other_contributions,
+                    &clients,
+                )?
+            } else {
+                None
+            };
+            let sender = sender_by_event.get(&r.event).cloned();
             by_id.insert(
                 r.rule.id.clone(),
                 RuleState {
-                    in_force: r.in_force && retired.is_none(),
+                    in_force,
+                    in_force_until,
+                    next_start,
+                    progress,
                     lifted: r.lifted,
                     lifted_until: r.lifted_until,
                     retiring: pending,
@@ -1643,6 +2511,7 @@ impl Node {
                     wins_against: r.wins_against,
                     unreadable: r.unreadable,
                     event: r.event,
+                    sender,
                     received: Some(r.received),
                     rule: r.rule,
                 },
@@ -1650,7 +2519,7 @@ impl Node {
         }
         // The engine places an allow only once the relay has given it a
         // `received` time, and an unsent block it treats as received now.
-        for event in of_kind("core/rule")? {
+        for event in rule_events {
             if event.received.is_some() {
                 continue;
             }
@@ -1658,15 +2527,24 @@ impl Node {
                 continue;
             };
             match by_id.get_mut(&rule.id) {
-                Some(state) => state.received = None,
+                Some(state) => {
+                    state.received = None;
+                    if state.sender.is_none() {
+                        state.sender = Some(event.sender);
+                    }
+                }
                 None => {
                     by_id.insert(
                         rule.id.clone(),
                         RuleState {
                             rule,
                             event: event.id,
+                            sender: Some(event.sender),
                             received: None,
                             in_force: false,
+                            in_force_until: None,
+                            next_start: None,
+                            progress: None,
                             lifted: false,
                             lifted_until: None,
                             retiring: Vec::new(),
@@ -1866,6 +2744,303 @@ impl Node {
         Ok(Recorded { event: event.id })
     }
 
+    // ---- proposals inbox --------------------------------------------------
+
+    /// `GET /proposals`: lists open `core/proposal` events that have not yet
+    /// been accepted or declined by a device of this account.
+    pub async fn proposals(&self) -> Result<Proposals> {
+        let st = self.state()?;
+        let now = st.now();
+        let answered = answered_proposals(&st)?;
+        let clients = st.account.clients(now);
+        let mut items = Vec::new();
+        for event in st
+            .store
+            .query_events(&EventQuery::new().kind("core/proposal").oldest_first())?
+        {
+            if st.view(&event).is_none() || answered.contains(&event.id) {
+                continue;
+            }
+            let Ok(Some(CoreEvent::Proposal(proposal))) = CoreEvent::from_body(&event.body) else {
+                continue;
+            };
+            if proposal.add.is_none() && proposal.retire.is_none() {
+                continue;
+            }
+            let sender_info = clients.get(&event.sender);
+            items.push(ProposalItem {
+                event: event.id,
+                sender: event.sender,
+                sender_name: sender_info.map(|(g, _)| g.name.clone()),
+                sender_kind: sender_info.map(|(g, _)| g.kind),
+                time: event.body.time,
+                received: event.received,
+                proposal,
+            });
+        }
+        Ok(Proposals { proposals: items })
+    }
+
+    /// `POST /proposals/{event}/accept`: performs the proposed rule add and/or
+    /// retirement with this device's own rights and normal timing, and records
+    /// a `proposal_accepted` attestation in the `state` stream.
+    pub async fn accept_proposal(&self, event_id: EventId) -> Result<ProposalAccepted> {
+        let (rule_to_add, rule_to_retire) = {
+            let st = self.state()?;
+            let proposal = load_open_proposal(&st, &event_id)?;
+            let now = st.engine_now();
+
+            // Pre-validate both halves before mutating anything.
+            let rule_to_add = match proposal.add {
+                None => None,
+                Some(mut rule) => {
+                    rule.owner = st.account.person.clone();
+                    rule.validate()?;
+                    let exists = st
+                        .store
+                        .query_events(
+                            &EventQuery::new()
+                                .kind("core/rule")
+                                .stream(st.account.stream(StreamClass::Rules, None)),
+                        )?
+                        .iter()
+                        .any(|e| {
+                            matches!(CoreEvent::from_body(&e.body),
+                                Ok(Some(CoreEvent::Rule(r))) if r.id == rule.id)
+                        });
+                    if exists {
+                        return Err(NodeError::Conflict(format!(
+                            "rule {} already exists",
+                            rule.id
+                        )));
+                    }
+                    Some(rule)
+                }
+            };
+            if let Some(retire_id) = &proposal.retire {
+                let state = st
+                    .engine
+                    .rules(&st.facts, &now)
+                    .into_iter()
+                    .find(|r| &r.rule.id == retire_id)
+                    .ok_or_else(|| NodeError::NotFound(format!("no rule {retire_id}")))?;
+                if state.rule.owner != st.account.person {
+                    return Err(NodeError::Forbidden(
+                        "only the rule's owner can retire it".into(),
+                    ));
+                }
+                if state.retired {
+                    return Err(NodeError::Conflict(format!(
+                        "rule {retire_id} has already retired"
+                    )));
+                }
+            }
+            (rule_to_add, proposal.retire)
+        };
+
+        let added = match rule_to_add {
+            Some(rule) => Some(self.add_parsed_rule(rule).await?),
+            None => None,
+        };
+        let retired = match rule_to_retire {
+            Some(rule_id) => Some(self.retire_rule(rule_id).await?),
+            None => None,
+        };
+        let att_event = {
+            let mut st = self.state()?;
+            let now = st.now();
+            let mut parts = Vec::new();
+            if let Some(a) = &added {
+                parts.push(format!("added {}", a.rule.id));
+            }
+            if let Some(r) = &retired {
+                parts.push(format!("retire {}", r.event));
+            }
+            st.record_core(
+                To::State,
+                CoreEvent::Attestation(Attestation {
+                    kind: "proposal_accepted".into(),
+                    subject: Some(event_id.to_string()),
+                    value: None,
+                    detail: (!parts.is_empty()).then(|| parts.join(", ")),
+                }),
+                now,
+                None,
+            )?
+        };
+        self.send_now().await;
+        Ok(ProposalAccepted {
+            proposal: event_id,
+            event: att_event.id,
+            added,
+            retired,
+        })
+    }
+
+    /// `POST /proposals/{event}/decline`: marks a proposal declined by
+    /// recording a `proposal_declined` attestation in the `state` stream.
+    pub async fn decline_proposal(
+        &self,
+        event_id: EventId,
+        request: DeclineProposal,
+    ) -> Result<Recorded> {
+        let att_event = {
+            let mut st = self.state()?;
+            let _ = load_open_proposal(&st, &event_id)?;
+            let now = st.now();
+            st.record_core(
+                To::State,
+                CoreEvent::Attestation(Attestation {
+                    kind: "proposal_declined".into(),
+                    subject: Some(event_id.to_string()),
+                    value: None,
+                    detail: request.reason.filter(|r| !r.trim().is_empty()),
+                }),
+                now,
+                None,
+            )?
+        };
+        self.send_now().await;
+        Ok(Recorded {
+            event: att_event.id,
+        })
+    }
+
+    // ---- browser extension ------------------------------------------------
+
+    /// `POST /browser/observation`: records the active site/section inside a
+    /// browser, enriches the tracker while that browser is focused on the
+    /// desktop, and returns the enforcement decision in one round trip.
+    pub async fn browser_observation(
+        &self,
+        observation: BrowserObservation,
+    ) -> Result<BrowserDecision> {
+        observation.check()?;
+        let in_front = {
+            let mut st = self.state()?;
+            let now = st.now();
+            let wall = self.inner.clock.now();
+            let canon = browser::canonical_browser(&observation.browser);
+            {
+                let entry = st.browsers.entry(canon.clone()).or_default();
+                entry.last_observation = Some(observation.clone());
+                entry.last_observation_at = Some(now);
+            }
+            let matching_desktop = st
+                .desktop_foreground
+                .as_ref()
+                .filter(|fg| {
+                    fg.app
+                        .as_deref()
+                        .is_some_and(|app| browser::canonical_browser(app) == canon)
+                })
+                .cloned();
+            if let Some(desktop_fg) = matching_desktop {
+                let title = if observation.incognito {
+                    None
+                } else {
+                    observation.title.clone().or(desktop_fg.title)
+                };
+                let fg = tracker::Foreground {
+                    app: desktop_fg.app,
+                    domain: observation.domain.clone(),
+                    section: observation.section.clone(),
+                    title,
+                };
+                st.set_effective_foreground(Some(fg.clone()));
+                let events = st.tracker.on(wall, Signal::Foreground(Some(fg)));
+                st.record_tracked(events)?;
+                true
+            } else {
+                false
+            }
+        };
+        if in_front {
+            self.evaluate().await?;
+        }
+        let st = self.state()?;
+        let engine_now = st.engine_now();
+        let facts = st.facts.clone();
+        Ok(browser::build_decision(
+            &st.engine,
+            &facts,
+            &engine_now,
+            &st.labeler,
+            &observation,
+            |rule| st.block_ends(rule, &facts, &engine_now),
+        ))
+    }
+
+    /// `POST /browser/heartbeat`: notes that the Mast browser extension is
+    /// running and whether it is enabled and allowed in private windows.
+    pub async fn browser_heartbeat(
+        &self,
+        heartbeat: BrowserHeartbeat,
+    ) -> Result<BrowserHeartbeatAck> {
+        heartbeat.check()?;
+        let now = {
+            let mut st = self.state()?;
+            let now = st.now();
+            let canon = browser::canonical_browser(&heartbeat.browser);
+            let diag = if !heartbeat.enabled {
+                Some(format!(
+                    "browser extension disabled in {}",
+                    heartbeat.browser
+                ))
+            } else if !heartbeat.incognito_allowed {
+                Some(format!(
+                    "browser extension in {} is not permitted in private windows",
+                    heartbeat.browser
+                ))
+            } else {
+                None
+            };
+            let emit_diag = {
+                let entry = st.browsers.entry(canon).or_default();
+                entry.last_heartbeat = Some(heartbeat.clone());
+                entry.last_heartbeat_at = Some(now);
+                if heartbeat.enabled {
+                    entry.last_silence_receipt = None;
+                }
+                if entry.last_diagnostic != diag {
+                    entry.last_diagnostic = diag.clone();
+                    diag
+                } else {
+                    None
+                }
+            };
+            if let Some(detail) = emit_diag {
+                let kind = if !heartbeat.enabled {
+                    ReceiptKind::Tamper
+                } else {
+                    ReceiptKind::Unenforced
+                };
+                st.record_core(
+                    To::Detail,
+                    CoreEvent::Receipt(Receipt {
+                        kind,
+                        rule: None,
+                        action: None,
+                        app: Some(heartbeat.browser.clone()),
+                        detail: Some(detail),
+                    }),
+                    now,
+                    None,
+                )?;
+            }
+            now
+        };
+        self.evaluate().await?;
+        Ok(BrowserHeartbeatAck { now })
+    }
+
+    /// Prunes the rule engine and cleans up old history from the store now.
+    /// [`Node::tick`] calls this automatically shortly after start and once a
+    /// day; drivers and tests may also invoke it directly.
+    pub async fn prune(&self) -> Result<PruneReport> {
+        self.state()?.prune()
+    }
+
     /// This device's client id.
     pub fn device(&self) -> Result<ClientId> {
         Ok(self.state()?.me().clone())
@@ -1874,6 +3049,67 @@ impl Node {
     /// The facts the engine evaluates with, for diagnostics.
     pub fn facts(&self) -> Result<Facts> {
         Ok(self.state()?.facts.clone())
+    }
+}
+
+fn kind_label(kind: ClientKind) -> &'static str {
+    match kind {
+        ClientKind::Device => "device",
+        ClientKind::App => "app",
+        ClientKind::Agent => "agent",
+    }
+}
+
+/// Proposal event ids that a device of this account has already accepted or
+/// declined via a `core/attestation` in the `state` stream.
+pub(crate) fn answered_proposals(st: &State) -> Result<BTreeSet<EventId>> {
+    let state_stream = st.account.stream(StreamClass::State, None);
+    let mut answered = BTreeSet::new();
+    for event in st.store.query_events(
+        &EventQuery::new()
+            .kind("core/attestation")
+            .stream(state_stream)
+            .oldest_first(),
+    )? {
+        if st
+            .facts
+            .clients
+            .get(&event.sender)
+            .is_none_or(|c| c.kind != ClientKind::Device)
+        {
+            continue;
+        }
+        let Ok(Some(CoreEvent::Attestation(a))) = CoreEvent::from_body(&event.body) else {
+            continue;
+        };
+        if !matches!(a.kind.as_str(), "proposal_accepted" | "proposal_declined") {
+            continue;
+        }
+        if let Some(subject) = a.subject.and_then(|s| EventId::parse(s).ok()) {
+            answered.insert(subject);
+        }
+    }
+    Ok(answered)
+}
+
+fn load_open_proposal(st: &State, event_id: &EventId) -> Result<mast_model::Proposal> {
+    let event = st
+        .store
+        .get_event(event_id)?
+        .filter(|e| st.view(e).is_some() && e.body.kind == "core/proposal")
+        .ok_or_else(|| NodeError::NotFound(format!("no proposal {event_id}")))?;
+    if answered_proposals(st)?.contains(event_id) {
+        return Err(NodeError::Conflict(format!(
+            "proposal {event_id} has already been answered"
+        )));
+    }
+    match CoreEvent::from_body(&event.body)? {
+        Some(CoreEvent::Proposal(proposal))
+            if proposal.add.is_some() || proposal.retire.is_some() =>
+        {
+            Ok(proposal)
+        }
+        _ => Err(NodeError::NotFound(format!("no proposal {event_id}"))),
     }
 }
 

@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::StoreError;
 
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 const MIGRATION_V1: &str = r#"
 CREATE TABLE events (
@@ -70,6 +70,20 @@ CREATE TABLE secrets (
 );
 "#;
 
+const MIGRATION_V2: &str = r#"
+ALTER TABLE events ADD COLUMN engine_pruned INTEGER NOT NULL DEFAULT 0;
+
+CREATE INDEX idx_events_engine_replay_seq
+    ON events (seq)
+    WHERE seq IS NOT NULL AND engine_pruned = 0;
+CREATE INDEX idx_events_engine_replay_local
+    ON events (time, id)
+    WHERE seq IS NULL AND engine_pruned = 0;
+CREATE INDEX idx_events_pruned_time
+    ON events (time, id)
+    WHERE engine_pruned = 1;
+"#;
+
 pub fn configure(conn: &Connection) -> Result<(), StoreError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -89,6 +103,12 @@ pub fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
         let tx = conn.transaction()?;
         tx.execute_batch(MIGRATION_V1)?;
         tx.pragma_update(None, "user_version", 1)?;
+        tx.commit()?;
+    }
+    if version < 2 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_V2)?;
+        tx.pragma_update(None, "user_version", 2)?;
         tx.commit()?;
     }
     Ok(())

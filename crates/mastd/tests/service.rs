@@ -2,11 +2,14 @@
 //! the API, refuses a second instance on the same data directory, and shuts
 //! down cleanly on SIGTERM, removing its socket.
 
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use mast_api::client::Client;
+use mast_api::loopback;
 
 /// A short directory: Unix socket paths are limited to about 100 bytes.
 fn short_dir() -> tempfile::TempDir {
@@ -20,7 +23,7 @@ fn short_dir() -> tempfile::TempDir {
         .unwrap()
 }
 
-fn mastd(dir: &Path, socket: &Path) -> Command {
+fn mastd_base(dir: &Path, socket: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mastd"));
     command
         .args(["--data-dir"])
@@ -31,10 +34,18 @@ fn mastd(dir: &Path, socket: &Path) -> Command {
         .arg(dir.join("platform"))
         .args(["--device-name", "test", "--zone", "Etc/UTC"])
         .env_remove("MAST_CONFIG")
+        .env_remove("MAST_DASHBOARD_PORT")
+        .env_remove("MAST_NO_DASHBOARD")
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    command
+}
+
+fn mastd(dir: &Path, socket: &Path) -> Command {
+    let mut command = mastd_base(dir, socket);
+    command.args(["--dashboard-port", "0"]);
     command
 }
 
@@ -114,4 +125,102 @@ fn serves_refuses_a_second_instance_and_stops_cleanly() {
     let restarted = runtime.block_on(client.status()).unwrap();
     assert_eq!(restarted.device, device);
     assert!(terminate(&mut again).success());
+}
+
+fn http_get(addr: &str, path: &str, token: Option<&str>) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if let Some(token) = token {
+        req.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let status = response
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("bad HTTP response: {response}"));
+    (status, response)
+}
+
+#[test]
+fn serves_dashboard_handles_taken_port_and_can_disable() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // 1. Normal dashboard startup on an ephemeral port.
+    let dir = short_dir();
+    let socket = dir.path().join("s");
+    let mut proc = mastd(dir.path(), &socket).spawn().unwrap();
+    wait_until("the socket appears", || socket.exists());
+    let client = Client::new(&socket);
+    let status = runtime.block_on(client.status()).unwrap();
+
+    let addr_path = loopback::address_path(&socket);
+    let token_path = loopback::token_path(&socket);
+    assert!(addr_path.exists(), "loopback-address written");
+    assert!(token_path.exists(), "loopback-token written");
+    let addr = std::fs::read_to_string(&addr_path)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let token = std::fs::read_to_string(&token_path)
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    // Dashboard root responds (200 if web/build is embedded, 503 with instructions otherwise).
+    let (root_code, _) = http_get(&addr, "/", None);
+    assert!(
+        root_code == 200 || root_code == 503,
+        "unexpected dashboard status {root_code}"
+    );
+    // API without token is refused with 401.
+    let (unauth_code, _) = http_get(&addr, "/v1/status", None);
+    assert_eq!(unauth_code, 401);
+    // API with token returns the same device id.
+    let (auth_code, auth_body) = http_get(&addr, "/v1/status", Some(&token));
+    assert_eq!(auth_code, 200);
+    assert!(
+        auth_body.contains(&status.device.to_string()),
+        "{auth_body}"
+    );
+
+    assert!(terminate(&mut proc).success());
+    assert!(
+        !addr_path.exists(),
+        "loopback-address removed on clean shutdown"
+    );
+
+    // 2. Port already taken: mastd still starts and serves the Unix socket.
+    let blocker = TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken_port = blocker.local_addr().unwrap().port();
+    let mut proc = mastd_base(dir.path(), &socket);
+    proc.args(["--dashboard-port", &taken_port.to_string()]);
+    let mut proc = proc.spawn().unwrap();
+    wait_until("the socket appears with taken port", || socket.exists());
+    assert!(runtime.block_on(client.status()).is_ok());
+    assert!(
+        !addr_path.exists(),
+        "no address file when loopback port is taken"
+    );
+    assert!(terminate(&mut proc).success());
+    drop(blocker);
+
+    // 3. --no-dashboard disables the loopback server.
+    let mut proc = mastd_base(dir.path(), &socket);
+    proc.arg("--no-dashboard");
+    let mut proc = proc.spawn().unwrap();
+    wait_until("the socket appears without dashboard", || socket.exists());
+    assert!(runtime.block_on(client.status()).is_ok());
+    assert!(!addr_path.exists(), "no address file when disabled");
+    assert!(terminate(&mut proc).success());
 }

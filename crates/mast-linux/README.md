@@ -4,31 +4,59 @@ Linux implementation of the `mast-platform` observer and enforcer traits.
 
 ## Backend selection
 
-`LinuxPlatform::detect()` inspects the session environment at run time and probes Wayland globals, systemd-logind, and `org.freedesktop.Notifications` to report honest `core/capabilities`:
+`LinuxPlatform::detect()` inspects the session environment (process env, `systemctl --user show-environment`, and live runtime sockets under `$XDG_RUNTIME_DIR`) and probes Wayland globals, X11 extensions, KWin D-Bus scripting, the Mast GNOME Shell extension, `systemd-logind`, session D-Bus `ScreenSaver` services, and `org.freedesktop.Notifications` to report honest `core/capabilities` and `CapabilityGap`s:
 
 | Session | Foreground tracking | Window closing (`block`) | DPMS (`screen_off`) | `grayscale` |
 |---|---|---|---|---|
-| **Hyprland** (`HYPRLAND_INSTANCE_SIGNATURE`) | `.socket2.sock` + `j/activewindow` | `hl.dsp.window.close` / `closewindow` + PID kill escalation | `hl.dsp.dpms` / `dispatch dpms` | `hl.config` / `keyword` `decoration:screen_shader` |
+| **Hyprland** (`HYPRLAND_INSTANCE_SIGNATURE`) | `.socket2.sock` + `j/activewindow` (auto-rediscovers new signature on restart) | `hl.dsp.window.close` / `closewindow` + PID kill escalation | `hl.dsp.dpms` / `dispatch dpms` | `hl.config` / `keyword` `decoration:screen_shader` |
 | **wlroots Wayland** (Sway, River, labwc, etc.) | `zwlr_foreign_toplevel_manager_v1` | `zwlr_foreign_toplevel_handle_v1.close` (no PID exposed) | `zwlr_output_power_manager_v1` | Unsupported |
-| **X11** (`DISPLAY`, without Wayland) | EWMH `_NET_ACTIVE_WINDOW`, `WM_CLASS`, `_NET_WM_NAME` | `_NET_CLOSE_WINDOW` + `_NET_WM_PID` kill escalation | X11 DPMS extension | Unsupported |
-| **GNOME on Wayland** | Unavailable (detected honestly) | Unavailable | Unavailable | Unsupported |
-| **KDE Plasma on Wayland** | Unavailable (detected honestly) | Unavailable | Unavailable | Unsupported |
+| **KDE Plasma Wayland** (`XDG_CURRENT_DESKTOP=KDE` + `WAYLAND_DISPLAY`) | Embedded KWin script (`assets/kwin/observer.js`) via `org.kde.KWin /Scripting` | Embedded KWin script (`assets/kwin/action.js` -> `closeWindow()`, plus `minimize`) + PID kill escalation | Unsupported | Unsupported |
+| **KDE Plasma X11** (`XDG_CURRENT_DESKTOP=KDE` + `DISPLAY`) | Embedded KWin script via `org.kde.KWin /Scripting` (falls back to X11 EWMH if scripting unavailable) | KWin script `closeWindow()` (or `_NET_CLOSE_WINDOW` fallback) + PID kill escalation | X11 DPMS extension (when hardware/server supports it) | Unsupported |
+| **GNOME on Wayland** (`XDG_CURRENT_DESKTOP=*GNOME*` + `WAYLAND_DISPLAY`) | Mast GNOME Shell extension (`mast@mast.dev` -> `dev.mast.GnomeShell`); honestly absent when not installed or disabled | `dev.mast.GnomeShell.CloseWindow` + PID kill escalation (when extension active) | Unsupported | `Clutter.DesaturateEffect` via `dev.mast.GnomeShell.SetGrayscale` (when extension active) |
+| **X11** (`DISPLAY`, without Wayland) | EWMH `_NET_ACTIVE_WINDOW`, `WM_CLASS`, `_GTK_APPLICATION_ID`, `_NET_WM_NAME` | `_NET_CLOSE_WINDOW` + `_NET_WM_PID` kill escalation (skips `DOCK`/`DESKTOP`/`SPLASH`/`NOTIFICATION` shell windows) | X11 DPMS extension (when hardware/server supports it) | Unsupported |
 
-- **App ids** come from Wayland `app_id` (Hyprland `class`) or the X11 `WM_CLASS` class string. Browser domains are left empty here and will be supplied later by the browser extension.
-- **Compositors advertising only `ext-foreign-toplevel-list-v1`** (without `zwlr-foreign-toplevel-manager-v1`) expose open window metadata, not focus state or close requests; `mast-linux` detects this and reports foreground tracking and blocking unavailable rather than faking them.
+- **Compositors advertising only `ext-foreign-toplevel-list-v1`** (without `zwlr-foreign-toplevel-manager-v1`) expose open window metadata, not focus state or close requests; `mast-linux` detects this and reports foreground tracking and blocking unavailable (with a `wayland_no_foreign_toplevel_management` `CapabilityGap`).
+- **Asset placement**:
+  - KWin scripts live under `crates/mast-linux/assets/kwin/` (`observer.js`, `action.js`) and are embedded with `include_str!` because KWin loads scripts dynamically over D-Bus at runtime — zero manual install is required on KDE Plasma.
+  - The GNOME Shell extension lives under `packaging/gnome-shell/mast@mast.dev/` (`metadata.json`, `extension.js`) because GNOME Shell discovers extensions only from `/usr/share/gnome-shell/extensions/<uuid>` or `~/.local/share/gnome-shell/extensions/<uuid>` and requires the user or distro package to install and enable it.
 
-## Idle and lock state
+## App identity normalization (`src/identity.rs`)
 
-- **Idle / Active**: uses Wayland `ext-idle-notify-v1` when advertised by the compositor, falling back to systemd-logind's `IdleHint` property on `org.freedesktop.login1.Session`.
-- **Locked / Unlocked**: observes `LockedHint` and the `Lock`/`Unlock` signals on the user's active systemd-logind session over the system D-Bus.
-- **Lock out**: sweeps and closes windows whose app id is not in the rule's `Matcher::App` allowlist (continuing on a short interval until lifted), calls `org.freedesktop.login1.Session.Lock`, and optionally turns displays off via DPMS.
+All backends resolve raw window hints (`class` / `app_id`, `instance`, `desktop_id`, `title`, and `/proc/<pid>` metadata when available) through `AppIdentityResolver`:
 
-## What GNOME and KDE on Wayland would need
+- **Browsers**: canonicalized consistently across X11, Wayland, Flatpak, and Snap to match `docs/browser.md` (`firefox`, `google-chrome`, `chromium`, `brave-browser`, `zen`, `librewolf`, `microsoft-edge`, `vivaldi`, `opera`).
+- **Desktop entries**: mapped via `.desktop` files (`StartupWMClass`, `Exec`, filename stem) in XDG, Flatpak, and Snap application directories (e.g., X11 `Org.xfce.mousepad` -> `org.xfce.mousepad`; Debian `debian-xterm.desktop` -> `xterm`). Custom `--class` / `-a` overrides are preserved.
+- **Flatpak & Snap**: identified via `.flatpak-info` / `X-Flatpak` / cgroup `app-flatpak-*` and `SNAP_INSTANCE_NAME` / cgroup `snap.*` / `/snap/<name>/` / `<name>_<name>.desktop`.
+- **Electron apps**: generic `"Electron"` classes are disambiguated using `CHROME_DESKTOP`, `.asar` / `resources/app` command-line paths, `--app-id` / `--class`, and executable basenames.
+- **Terminals running a program**: default terminal windows (`foot`, `xterm`, `kitty`, `alacritty`, `konsole`, `gnome-terminal`, etc.) inspect `/proc/<pid>` foreground children (`tpgid`) and resolve interactive TUI programs (e.g., `nvim`, `htop`) while ignoring interactive shells and trivial utilities like `sleep`.
 
-Neither GNOME Shell nor KWin exposes active window identity or arbitrary window closing to unprivileged Wayland clients:
+## Idle, lock state, and recovery
 
-- **GNOME on Wayland**: a GNOME Shell extension running inside the compositor process, observing `global.display.focus_window` (`wm_class`, `title`), exposing a session D-Bus service for focus change signals and close requests (e.g. `win.delete(global.get_current_time())`), and optionally driving a grayscale Clutter shader effect.
-- **KDE Plasma on Wayland**: either a KWin script subscribed to `workspace.windowActivated` and exporting events/close calls over D-Bus, or a privileged client authorized by KWin to bind `org_kde_plasma_window_management` (via `X-KDE-Wayland-Interfaces` in an installed `.desktop` file).
+- **Idle / Active**: prefers Wayland `ext-idle-notify-v1` (Hyprland, wlroots, KWin Wayland), then `org.gnome.Mutter.IdleMonitor` (GNOME), then X11 `MIT-SCREEN-SAVER` (X11 / KDE X11), falling back to `systemd-logind` `IdleHint`.
+- **Locked / Unlocked & `lock_out`**: observes `systemd-logind` (`LockedHint`, `Lock`/`Unlock`) or session D-Bus screensavers (`org.freedesktop.ScreenSaver`, `org.gnome.ScreenSaver`, `org.xfce.ScreenSaver`). `lock_out` sweeps non-allowlisted normal windows on a 500 ms interval, locks the session (trying `logind` then the active D-Bus `ScreenSaver`), and optionally requests DPMS `screen_off`.
+- **Compositor restart & late-start recovery**: every observer task runs its own reconnect loop. On Hyprland, `HyprlandClient` rediscovers a new `HYPRLAND_INSTANCE_SIGNATURE` under `$XDG_RUNTIME_DIR/hypr/` (and `systemctl --user show-environment`) so both observation and enforcement recover automatically after a Hyprland restart. Wayland, X11, KWin (`NameOwnerChanged` on `org.kde.KWin`), and GNOME (`NameOwnerChanged` on `dev.mast.GnomeShell`) all clear foreground to `None` on disconnect and reattach automatically when the compositor or extension returns.
+
+## Live verification log
+
+- **X11 (XFCE on Ubuntu 26.04 sandbox, `Xvfb` + `xfwm4` + `xfce4-notifyd` + `xfce4-screensaver`)**:
+  - Verified `mast-linux-probe` and full `mastd` + `mast` service with temporary `--data-dir` and `--socket`.
+  - Focus + desktop-file app identity (`google-chrome`, `org.xfce.mousepad`, `xterm`) and window titles.
+  - Idle/active transitions via X11 `MIT-SCREEN-SAVER`.
+  - Lock/unlock transitions via `org.xfce.ScreenSaver` (`/org/xfce/ScreenSaver` `ActiveChanged`).
+  - Desktop notifications (`inform` and the "why" notification on `block`, visually confirmed via screenshot).
+  - `block` (`close: false`) on `org.xfce.mousepad` and `block-close` (`close: true`) on `xterm` with `core/receipt` (`enforced`).
+  - `lock-out` sweeping disallowed `xterm` while keeping allowlisted `org.xfce.mousepad` and desktop shell windows (`xfce4-panel`, `xfdesktop`) intact and locking `xfce4-screensaver`.
+  - Honest `unsupported` results for `screen-off` (Xvfb lacks the DPMS extension) and `grayscale` (unsupported on X11).
+  - Display server restart recovery on nested `Xvfb :99` + `xfwm4` (killed and restarted while observing).
+- **KDE Plasma Wayland (`kwin_wayland` 6.6.7 `--virtual` on Ubuntu 26.04 sandbox)**:
+  - Verified `mast-linux-probe` capabilities (`foreground`, `idle` via `ext-idle-notify-v1`; `inform`, `block`), live focus + title tracking on `foot`, KWin script window closing (`closeWindow()`), full `mastd` + `mast` focus-block enforcement with `core/receipt`, and `kwin_wayland` kill/restart recovery automatically reloading the observer script.
+- **KDE Plasma X11 (`kwin_x11` 6.6.4 on nested `Xvfb :98` in Ubuntu 26.04 sandbox)**:
+  - Verified `mast-linux-probe` capabilities (`kde-x11`, `kwin_scripting_available: true`, `x11_screensaver: true`), live focus + title tracking on `xterm`, and KWin script window closing.
+- **GNOME on Wayland (`gnome-shell` 50.1 `--headless --no-x11 --virtual-monitor` on Ubuntu 26.04 sandbox)**:
+  - Verified all three `mast@mast.dev` extension states: `not_installed` (`gnome_extension_not_installed` gap, `block` unsupported), `disabled` (`gnome_extension_disabled` gap, `block` unsupported), and `active` (`foreground`, `idle` via `org.gnome.Mutter.IdleMonitor`; `inform`, `block`, `grayscale`).
+  - Verified live focus + title tracking on `foot`, `block` closing `foot`, `grayscale` (`Clutter.DesaturateEffect`) on/off, full `mastd` + `mast` focus-block enforcement with `core/receipt`, and automatic observer recovery across `gnome-extensions disable` / `enable`.
+- **Hyprland**:
+  - Live-verified previously on Hyprland host for observation, closing, and notifications; pre-ready startup and compositor restart with a new `HYPRLAND_INSTANCE_SIGNATURE` verified via stand-in Unix sockets in `hyprland::tests::recovers_from_pre_ready_start_and_compositor_restart_with_new_signature`.
 
 ## Unsupported actions
 
@@ -51,7 +79,7 @@ To enforce `slow_network` or network blocking safely without running the whole M
 ## Manual testing with `mast-linux-probe`
 
 ```bash
-# Show detected backend, probed services, and mast_model::Capabilities
+# Show detected backend, probed services, capabilities, and any capability gaps
 mast-linux-probe capabilities
 
 # Stream live observations until Ctrl-C (or --max / --timeout)

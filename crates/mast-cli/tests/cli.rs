@@ -1,5 +1,9 @@
 //! Runs the `mast` binary against the real server over the fake backend.
 
+// The CLI's integration harness serves the local API over a Unix socket;
+// on Windows the CLI is exercised over its named pipe (see mast-windows).
+#![cfg(unix)]
+
 mod common;
 
 use std::io::{BufRead, BufReader, Write};
@@ -108,7 +112,7 @@ fn account_pairing_and_devices() {
 
     let assert = server
         .mast()
-        .args(["pair", "accept", PAIRING_CODE])
+        .args(["pair", "accept", PAIRING_CODE, "--yes"])
         .assert()
         .success();
     assert!(stdout(&assert).contains(&format!("Admitted phone ({OTHER_DEVICE})")));
@@ -737,5 +741,175 @@ fn open_prints_the_dashboard_url_with_the_token() {
     assert_eq!(
         stdout(&printed).trim(),
         format!("http://127.0.0.1:47310/?token={}", "t".repeat(64))
+    );
+}
+
+#[test]
+fn pair_accept_agent_shows_statement_prompts_and_prints_grant_in_devices() {
+    use mast_api::testing::{AGENT_CLIENT, AGENT_PAIRING_CODE};
+
+    let server = Server::start();
+    server
+        .mast()
+        .args([
+            "account",
+            "create",
+            "--relay",
+            "https://r.example",
+            "--signup-token",
+            "t",
+            "--device-name",
+            "laptop",
+        ])
+        .assert()
+        .success();
+
+    // Declining the prompt cancels without admitting.
+    let assert = server
+        .mast()
+        .args([
+            "pair",
+            "accept",
+            AGENT_PAIRING_CODE,
+            "--kind",
+            "agent",
+            "--read",
+            "summary,rules",
+            "--rule-cap",
+            "add-block:24h",
+            "--expires",
+            "30d",
+        ])
+        .write_stdin("n\n")
+        .assert()
+        .failure();
+    let err = stderr(&assert);
+    assert!(
+        err.contains("Pairing request from agent \"coach\""),
+        "{err}"
+    );
+    assert!(err.contains("summary, rules"), "{err}");
+    assert!(err.contains("add-block<=1d"), "{err}");
+    assert!(err.contains("cancelled"), "{err}");
+
+    // Confirming with `y` admits the agent.
+    let assert = server
+        .mast()
+        .args([
+            "pair",
+            "accept",
+            AGENT_PAIRING_CODE,
+            "--kind",
+            "agent",
+            "--read",
+            "summary,rules",
+            "--rule-cap",
+            "add-block:24h",
+            "--expires",
+            "30d",
+        ])
+        .write_stdin("y\n")
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains(&format!("Admitted coach ({AGENT_CLIENT})")));
+
+    // `mast devices` shows kind and grant summary.
+    let assert = server.mast().arg("devices").assert().success();
+    let out = stdout(&assert);
+    assert!(out.contains("coach"), "{out}");
+    assert!(out.contains("agent"), "{out}");
+    assert!(out.contains("read:summary,rules"), "{out}");
+    assert!(out.contains("add-block<=1d"), "{out}");
+}
+
+#[test]
+fn proposals_cli_lists_accepts_and_declines() {
+    let server = Server::start();
+    assert!(
+        stdout(&server.mast().arg("proposals").assert().success()).contains("No open proposals.")
+    );
+
+    // Add a block so we can propose retiring it.
+    let block = json(
+        &server
+            .mast()
+            .args([
+                "--json",
+                "limit",
+                "--target",
+                "category:games",
+                "--per-day",
+                "30m",
+            ])
+            .assert()
+            .success(),
+    );
+    let block_id = block["rule"]["id"].as_str().unwrap();
+
+    let p1 = json(
+        &server
+            .mast()
+            .args([
+                "--json",
+                "event",
+                "add",
+                "core/proposal",
+                "--data",
+                &serde_json::json!({
+                    "retire": block_id,
+                    "reason": "Pause games limit",
+                })
+                .to_string(),
+            ])
+            .assert()
+            .success(),
+    );
+    let p1_id = p1["event"].as_str().unwrap();
+
+    let p2 = json(
+        &server
+            .mast()
+            .args([
+                "--json",
+                "event",
+                "add",
+                "core/proposal",
+                "--data",
+                &serde_json::json!({
+                    "retire": block_id,
+                    "reason": "Duplicate suggestion",
+                })
+                .to_string(),
+            ])
+            .assert()
+            .success(),
+    );
+    let p2_id = p2["event"].as_str().unwrap();
+
+    let listed = stdout(&server.mast().arg("proposals").assert().success());
+    assert!(listed.contains(p1_id), "{listed}");
+    assert!(listed.contains("Pause games limit"), "{listed}");
+
+    let declined = stdout(
+        &server
+            .mast()
+            .args(["proposal", "decline", p2_id, "--reason", "not needed"])
+            .assert()
+            .success(),
+    );
+    assert!(declined.contains(&format!("Declined proposal {p2_id}.")));
+
+    let accepted = stdout(
+        &server
+            .mast()
+            .args(["proposal", "accept", p1_id])
+            .assert()
+            .success(),
+    );
+    assert!(accepted.contains(&format!("Accepted proposal {p1_id}.")));
+    assert!(accepted.contains("Retirement starts;"));
+
+    assert!(
+        stdout(&server.mast().arg("proposals").assert().success()).contains("No open proposals.")
     );
 }

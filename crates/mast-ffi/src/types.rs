@@ -1,0 +1,315 @@
+//! Types that cross the UniFFI boundary between Rust and Kotlin/Swift.
+
+use mast_node::api::ErrorCode;
+use mast_node::NodeError;
+
+use crate::draft::{DraftAction, RuleDraft};
+
+/// Errors returned by [`crate::Device`]. Flat, so Kotlin sees the message
+/// directly on each subclass of `DeviceException`.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum DeviceError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
+    Forbidden(String),
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("Mast couldn't read or write its data: {0}")]
+    Storage(String),
+}
+
+impl From<std::io::Error> for DeviceError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Storage(error.to_string())
+    }
+}
+
+impl From<mast_store::StoreError> for DeviceError {
+    fn from(error: mast_store::StoreError) -> Self {
+        Self::Storage(error.to_string())
+    }
+}
+
+impl From<NodeError> for DeviceError {
+    fn from(error: NodeError) -> Self {
+        let message = error.to_string();
+        match error.code() {
+            ErrorCode::BadRequest => Self::Invalid(message),
+            ErrorCode::Forbidden => Self::Forbidden(message),
+            ErrorCode::NotFound => Self::NotFound(message),
+            ErrorCode::Conflict => Self::Conflict(message),
+            ErrorCode::Unavailable => Self::Unavailable(message),
+            ErrorCode::Internal => Self::Storage(message),
+        }
+    }
+}
+
+/// One block that restricts an app right now.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Restriction {
+    pub rule_id: String,
+    pub rule_name: String,
+    /// In order of preference: use the first one the platform can enforce.
+    pub actions: Vec<DraftAction>,
+    /// When the rule stops being in force, if that can be known ahead.
+    pub until: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct Progress {
+    /// Seconds or opens so far in the limit's window (across devices when shared).
+    pub value: f64,
+    pub limit: f64,
+}
+
+/// One device's share of a day's or rule's usage.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeviceUsage {
+    pub device_id: String,
+    pub device_name: String,
+    pub this_device: bool,
+    pub seconds: u32,
+}
+
+/// A rule and where it stands now.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct RuleView {
+    pub id: String,
+    pub draft: RuleDraft,
+    /// The rule holds something `draft` can't express.
+    pub custom: bool,
+    pub json: String,
+    pub added_at: i64,
+    pub in_force: bool,
+    /// While in force: when it stops, if that can be known ahead.
+    pub in_force_until: Option<i64>,
+    /// For a scheduled rule not in force: when its next window starts.
+    pub next_start: Option<i64>,
+    pub progress: Option<Progress>,
+    /// Removal has been asked for and takes effect at this time.
+    pub retiring_at: Option<i64>,
+    /// The client that added this rule, if known.
+    pub sender_id: Option<String>,
+    /// The name of the device that added this rule, if known.
+    pub sender_name: Option<String>,
+    /// True when this device added the rule.
+    pub from_this_device: bool,
+    /// True when the rule's limit counts across devices.
+    pub shared: bool,
+    /// Per-device usage contributing to a shared limit, largest first.
+    pub contributions: Vec<DeviceUsage>,
+    /// True when this rule was added locally and hasn't reached the relay yet.
+    pub pending_sync: bool,
+    /// True when a removal request is waiting to reach the relay.
+    pub retiring_pending_sync: bool,
+    /// True when removal also waits for an approver.
+    pub retiring_needs_approval: bool,
+    /// True when an exit condition currently lifts the block.
+    pub lifted: bool,
+    /// When a granted exit's lift ends, if applicable.
+    pub lifted_until: Option<i64>,
+    /// True when the rule needs a newer model or unknown time zone.
+    pub unreadable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppStats {
+    pub app: String,
+    pub service: Option<String>,
+    pub category: Option<String>,
+    pub seconds: u32,
+    pub opens: u32,
+    pub notifications: u32,
+    /// Per-device breakdown when more than one device contributed.
+    pub by_device: Vec<DeviceUsage>,
+}
+
+/// One of the device's days, which run from 04:00 to 04:00.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DayStats {
+    pub start: i64,
+    pub end: i64,
+    /// Total seconds across all devices in the filter (all devices by default).
+    pub total_seconds: u32,
+    /// Total seconds on this device alone.
+    pub this_device_seconds: u32,
+    pub unlocks: u32,
+    pub notifications: u32,
+    /// Seconds of use in each hour of the day, from `start`.
+    pub hours: Vec<u32>,
+    /// Most used first.
+    pub apps: Vec<AppStats>,
+    /// Seconds per device for this day, largest first.
+    pub devices: Vec<DeviceUsage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct DayTotal {
+    pub start: i64,
+    pub seconds: u32,
+}
+
+/// Usage for one app (and its catalogue service across devices) on its detail page.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppUsageSummary {
+    pub app: String,
+    pub service: Option<String>,
+    pub category: Option<String>,
+    pub today_seconds: u32,
+    pub this_device_today_seconds: u32,
+    pub opens: u32,
+    pub notifications: u32,
+    pub by_device: Vec<DeviceUsage>,
+    pub week: Vec<DayTotal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ObservationKind {
+    /// `None` when nothing trackable is in front, such as the home screen.
+    Foreground {
+        app: Option<String>,
+    },
+    Locked,
+    Unlocked,
+}
+
+/// Something the platform saw in the past, for [`crate::Device::import`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Observation {
+    pub at: i64,
+    pub kind: ObservationKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ReceiptOutcome {
+    /// An action was applied.
+    Enforced,
+    /// The person tried to use something that was blocked.
+    Attempt,
+    /// The device could enforce none of the rule's actions.
+    Unenforced,
+    /// The service or its permissions were interfered with.
+    Tamper,
+}
+
+// --- Node status, account, pairing, devices and events ---------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccountStatusView {
+    pub account_id: String,
+    pub relay: String,
+    pub connected: bool,
+    pub last_heard: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeviceStatus {
+    pub version: String,
+    pub model_version: u32,
+    pub device_id: String,
+    pub device_name: String,
+    pub person_id: String,
+    pub zone: Option<String>,
+    pub now: i64,
+    pub clock_offset_ms: i64,
+    /// Absent when running standalone.
+    pub account: Option<AccountStatusView>,
+    pub outbox: u64,
+    pub rejected: u64,
+    pub dropped: u64,
+    pub relay_error: Option<String>,
+    /// True when this device's grant has been revoked on the account.
+    pub removed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccountCreatedView {
+    pub account_id: String,
+    pub person_id: String,
+    pub device_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PairingStartedView {
+    pub code: String,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PairingStateView {
+    None,
+    Waiting {
+        code: String,
+        expires_at: i64,
+    },
+    Done {
+        account_id: String,
+        person_id: String,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PairingAcceptedView {
+    pub device_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeviceCapabilitiesView {
+    pub platform: String,
+    pub observe: Vec<String>,
+    pub enforce: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeviceInfoView {
+    pub id: String,
+    /// `"device"`, `"app"` or `"agent"`.
+    pub kind: String,
+    pub name: String,
+    pub person_id: String,
+    pub this_device: bool,
+    pub valid: bool,
+    pub last_heartbeat: Option<i64>,
+    pub capabilities: Option<DeviceCapabilitiesView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeviceRevokedView {
+    pub device_id: String,
+    pub revoked_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EventView {
+    pub id: String,
+    pub stream: String,
+    pub stream_class: String,
+    pub sender: String,
+    pub seq: Option<u64>,
+    pub received: Option<i64>,
+    pub kind: String,
+    pub time: i64,
+    pub data_json: String,
+    pub trusted: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct EventsFilter {
+    pub kind: Option<String>,
+    pub stream_class: Option<String>,
+    pub sender: Option<String>,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub limit: Option<u32>,
+    pub newest_first: bool,
+}

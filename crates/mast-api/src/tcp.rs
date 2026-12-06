@@ -171,6 +171,76 @@ impl LoopbackOptions {
     }
 }
 
+/// A bound loopback TCP server ready to serve the API and dashboard.
+///
+/// Binding separately from serving lets a daemon check whether the port is
+/// available (and write `options.address_file`) before accepting requests.
+pub struct LoopbackServer {
+    listener: tokio::net::TcpListener,
+    bound: SocketAddr,
+    options: LoopbackOptions,
+}
+
+impl LoopbackServer {
+    /// Binds `addr` (which must be on `127.0.0.1`) and writes
+    /// `options.address_file` if configured. Port 0 picks a free port.
+    pub async fn bind(addr: SocketAddr, options: LoopbackOptions) -> io::Result<Self> {
+        if addr.ip() != Ipv4Addr::LOCALHOST {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "the loopback server binds only 127.0.0.1, not {}",
+                    addr.ip()
+                ),
+            ));
+        }
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        let bound = listener.local_addr()?;
+        if let Some(path) = &options.address_file {
+            write_private(path, &bound.to_string())?;
+        }
+        Ok(Self {
+            listener,
+            bound,
+            options,
+        })
+    }
+
+    /// The bound address (useful when port 0 was requested).
+    pub fn local_addr(&self) -> SocketAddr {
+        self.bound
+    }
+
+    /// Serves the API and the dashboard until `shutdown` completes, then
+    /// removes `options.address_file` if it was set.
+    pub async fn serve(
+        self,
+        backend: Arc<dyn Backend>,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> io::Result<()> {
+        let address_file = self.options.address_file.clone();
+        let (sender, receiver) = watch::channel(false);
+        let sender = Arc::new(sender);
+        let app = loopback_router_with_shutdown(
+            backend,
+            self.options,
+            self.bound.port(),
+            sender.clone(),
+            receiver,
+        );
+        let result = axum::serve(self.listener, app)
+            .with_graceful_shutdown(async move {
+                shutdown.await;
+                sender.send_replace(true);
+            })
+            .await;
+        if let Some(path) = address_file {
+            let _ = std::fs::remove_file(path);
+        }
+        result
+    }
+}
+
 /// Serves the API and the dashboard on `addr` until `shutdown` completes.
 ///
 /// `addr` must be on `127.0.0.1`; anything else is refused with
@@ -182,35 +252,10 @@ pub async fn serve_tcp(
     options: LoopbackOptions,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    if addr.ip() != Ipv4Addr::LOCALHOST {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "the loopback server binds only 127.0.0.1, not {}",
-                addr.ip()
-            ),
-        ));
-    }
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    let bound = listener.local_addr()?;
-    if let Some(path) = &options.address_file {
-        write_private(path, &bound.to_string())?;
-    }
-    let address_file = options.address_file.clone();
-    let (sender, receiver) = watch::channel(false);
-    let sender = Arc::new(sender);
-    let app =
-        loopback_router_with_shutdown(backend, options, bound.port(), sender.clone(), receiver);
-    let result = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            sender.send_replace(true);
-        })
-        .await;
-    if let Some(path) = address_file {
-        let _ = std::fs::remove_file(path);
-    }
-    result
+    LoopbackServer::bind(addr, options)
+        .await?
+        .serve(backend, shutdown)
+        .await
 }
 
 /// The loopback router for a server listening on `port`, without a shutdown

@@ -1,17 +1,29 @@
-//! UniFFI bindings over the Mast core, for the Android app (and later iOS).
+//! UniFFI bindings over the Mast device node, for the Android app (and later iOS).
 //!
-//! [`Device`] is what an app talks to: a standalone device running the real
-//! engine, tracker and catalogue (see `device.rs`). [`RuleDraft`] is a rule
-//! as a rule editor sees it (see `draft.rs`).
+//! [`Device`] wraps [`mast_node::Node`], an owned Tokio runtime and a callback
+//! bridge for the host platform's observer and enforcer (see `device.rs` and
+//! `platform.rs`). [`RuleDraft`] is a rule as a rule editor sees it (see
+//! `draft.rs`).
 
 mod device;
 mod draft;
+mod migrate;
+mod platform;
+mod secrets;
+mod types;
 
-pub use device::{
-    AppStats, DayStats, DayTotal, Device, DeviceError, Observation, ObservationKind, Progress,
-    ReceiptOutcome, Restriction, RuleView,
-};
+pub use device::Device;
 pub use draft::{DraftAction, DraftSchedule, Limit, Per, RuleDraft};
+pub use platform::{
+    ApplyOutcome, PlatformCallback, PlatformCapabilities, PlatformDirective, PlatformDirectiveKind,
+};
+pub use secrets::{SecretStoreCallback, SecretStoreError};
+pub use types::{
+    AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
+    DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
+    DeviceUsage, EventView, EventsFilter, Observation, ObservationKind, PairingAcceptedView,
+    PairingStartedView, PairingStateView, Progress, ReceiptOutcome, Restriction, RuleView,
+};
 
 use mast_model::{PersonId, Rule, RuleId};
 

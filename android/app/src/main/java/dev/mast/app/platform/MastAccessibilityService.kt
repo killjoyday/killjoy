@@ -23,6 +23,7 @@ class MastAccessibilityService : AccessibilityService() {
         keyboards = getSystemService(InputMethodManager::class.java)
             .enabledInputMethodList.map { it.packageName }.toSet()
         MastService.start(this)
+        Thread { Mast.refreshCapabilities() }.start()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -35,9 +36,11 @@ class MastAccessibilityService : AccessibilityService() {
         current = app
         ServiceState.foreground = app
         ServiceState.foregroundSince = now
+        // Notify the enforcer first (so home runs any pending block screen and held locks enforce),
+        // then feed the node, which evaluates and sends app directives through AndroidPlatform.
+        MastApp.enforcer.foregroundChanged(app, now)
         // The home screen isn't use of anything.
         Mast.device.foreground(app.takeUnless { it in Apps.homePackages(this) }, now)
-        MastApp.enforcer.foregroundChanged(app, now)
     }
 
     override fun onInterrupt() {}
@@ -45,6 +48,7 @@ class MastAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         instance = null
         ServiceState.accessibilityConnected = false
+        Thread { Mast.refreshCapabilities() }.start()
         super.onDestroy()
     }
 

@@ -2,19 +2,39 @@
 
 On a Linux desktop Mast is two programs:
 
-- **`mastd`**, the service: the device node (`docs/node.md`) on the Linux platform (`crates/mast-linux`), serving the local API (`docs/local-api.md`) on a Unix socket.
+- **`mastd`**, the service: the device node (`docs/node.md`) on the Linux platform (`crates/mast-linux`), serving the local API (`docs/local-api.md`) on a Unix socket and the web dashboard on `127.0.0.1:47310`.
 - **`mast`**, the command: a client of that socket, the MCP server for agents (`mast mcp`), and `mast service` for running `mastd` under systemd.
 
 ## Install
 
-Nothing is packaged yet. Build both and put them on your `PATH`:
+Nothing is packaged yet. Build the web dashboard first (so `mastd` embeds it), then build both binaries and put them on your `PATH`:
 
 ```sh
+(cd web && pnpm install --frozen-lockfile && pnpm build)
 cargo build --release -p mastd -p mast-cli
 install -m 755 target/release/mastd target/release/mast ~/.local/bin/
 ```
 
 Then run the service under systemd (below) or by hand (`mastd`, from a terminal in your desktop session).
+
+### GNOME on Wayland extension
+
+GNOME Shell does not expose focused windows or window closing to ordinary Wayland clients. Install and enable the bundled extension (`packaging/gnome-shell/mast@mast.dev`):
+
+```sh
+mkdir -p ~/.local/share/gnome-shell/extensions/mast@mast.dev
+cp packaging/gnome-shell/mast@mast.dev/* ~/.local/share/gnome-shell/extensions/mast@mast.dev/
+# Log out and back in (or restart GNOME Shell) if GNOME has not seen the new directory yet, then:
+gnome-extensions enable mast@mast.dev
+```
+
+Packagers can install `packaging/gnome-shell/mast@mast.dev/` to `/usr/share/gnome-shell/extensions/mast@mast.dev/`.
+
+If the extension is missing or disabled, Mast does not fake capabilities: it omits `foreground`, `block`, `lock_out`, and `grayscale` from `capabilities`, emits a machine-readable `CapabilityGap` (`gnome_extension_not_installed` or `gnome_extension_disabled`), records blocked rules as `unenforced`, and automatically reconnects as soon as the extension is enabled.
+
+### KDE Plasma (Wayland and X11)
+
+No manual install is required on KDE Plasma. `mastd` embeds its small KWin scripts (`crates/mast-linux/assets/kwin/`) and loads them dynamically over KWin's session D-Bus scripting interface (`org.kde.KWin /Scripting`), automatically reloading them if KWin restarts.
 
 ## Running
 
@@ -23,8 +43,8 @@ Then run the service under systemd (below) or by hand (`mastd`, from a terminal 
 On start it:
 
 1. Works out its settings (next section) and takes a lock on its data directory. A second `mastd` on the same data directory, or on a socket another one answers on, refuses to start.
-2. Finds the desktop from the environment (Hyprland, another wlroots compositor, X11, …). It exits with an error if there is no `WAYLAND_DISPLAY` or `DISPLAY`, because it reads the environment only once and couldn't observe anything later.
-3. Opens the node and serves the API. If observing the desktop fails, for example because the compositor isn't up yet, it keeps retrying with a backoff of 2 to 60 seconds.
+2. Finds the desktop from the process environment, `systemctl --user show-environment`, and live runtime sockets under `$XDG_RUNTIME_DIR` (Hyprland, wlroots, KDE Plasma Wayland/X11, GNOME Wayland, or X11). When run by hand with no graphical session, it exits with an error. When started under systemd (`INVOCATION_ID` set) before the compositor has exported its environment, it waits cleanly (still answering SIGTERM/SIGINT immediately) until the graphical session appears.
+3. Opens the node and serves the API. Every backend recovers automatically if the compositor or display server starts late or restarts (including Hyprland restarting with a new `HYPRLAND_INSTANCE_SIGNATURE`, X11/wlroots socket disconnects, KWin restarting on D-Bus, and the GNOME extension being toggled or GNOME Shell restarting).
 
 A new service is standalone: it records usage and enforces its own rules without an account. To sync devices, create an account on one (`mast account create --relay … --signup-token … --device-name …`) and pair the others (`mast pair start` on the new one, `mast pair accept <code>` on one already on the account).
 
@@ -42,6 +62,8 @@ Each setting comes from the first of: a command-line flag, an environment variab
 | `--device-name NAME` | `MAST_DEVICE_NAME` | `device_name` | the host name |
 | `--zone ZONE` | `MAST_ZONE` | `zone` | the system zone (`TZ`, then `/etc/localtime`) |
 | `--dry-run` | `MAST_DRY_RUN` | `dry_run` | off |
+| `--dashboard-port PORT` | `MAST_DASHBOARD_PORT` | `dashboard_port` | `47310` (`0` picks a free port) |
+| `--no-dashboard` | `MAST_NO_DASHBOARD` | `dashboard = false` | dashboard enabled |
 
 The config file is optional; a file named with `--config` must exist. Unknown keys are an error. For example:
 
@@ -54,6 +76,8 @@ dry_run = true
 
 `mast` finds the socket the same way: `--socket`, then `MAST_SOCKET`, then `$XDG_RUNTIME_DIR/mast/mast.sock`. If you move the service's socket, set `MAST_SOCKET` for `mast` too.
 
+The loopback web dashboard is secondary: if its port is already in use on `127.0.0.1`, `mastd` logs a warning, clears any stale `loopback-address` file, and keeps running and enforcing over the Unix socket. Use `mast open` to open the dashboard signed in with its bearer token.
+
 The zone matters for rules that follow the device's zone, such as a daily limit resetting at 04:00. If it can't be found, or isn't a zone `mastd` knows, those rules are applied as plain blocks, which is stricter.
 
 The data directory holds the device's keys and its whole event store. Back it up if you back up anything, and don't share it between machines.
@@ -62,19 +86,19 @@ The data directory holds the device's keys and its whole event store. Back it up
 
 ```sh
 mast service install     # write, enable and start the user unit
-mast service status      # installed? enabled? running? answering on its socket?
+mast service status      # installed? target? enabled? running? answering on its socket?
 mast service uninstall   # stop, disable and remove the unit; the data directory is kept
 ```
 
-`install` writes `~/.config/systemd/user/mastd.service` (or `--unit-dir`) from `packaging/systemd/mastd.service`, with `ExecStart` pointing at the `mastd` next to `mast`, on your `PATH`, or given with `--mastd`. It then runs `systemctl --user daemon-reload`, `enable` and `restart`. Running it again after upgrading picks up the new binary. `--no-systemctl` only writes the file. Packagers can install `packaging/systemd/mastd.service` to `/usr/lib/systemd/user/` with `mastd` in `/usr/bin`.
+`install` writes `~/.config/systemd/user/mastd.service` (or `--unit-dir`) from `packaging/systemd/mastd.service`, with `ExecStart` pointing at the `mastd` next to `mast`, on your `PATH`, or given with `--mastd`. It then runs `systemctl --user daemon-reload`, clears any old target symlink, `enable`s, and `restart`s the unit. Running it again after upgrading picks up the new binary (and migrates the target if your desktop changed). `--no-systemctl` only writes the file. Packagers can install `packaging/systemd/mastd.service` to `/usr/lib/systemd/user/` with `mastd` in `/usr/bin`.
 
-The unit:
+How the unit handles `graphical-session.target`:
 
-- Is wanted by `default.target`, so it starts with your user manager. It doesn't depend on `graphical-session.target`, which many compositors started without a session manager never activate.
-- Restarts on failure every 10 seconds, without a limit. If it starts before your compositor has put its environment into the user manager, `mastd` exits and is restarted until the environment is there.
-- Is hardened in ways that leave the Wayland, X11 and D-Bus sockets and the API socket alone: no new privileges, a system call filter, no realtime scheduling, no namespaces, no writable executable memory, and `UMask=0077`. It doesn't make the file system read-only, so a data directory or socket configured elsewhere still works.
+- **Desktops that activate `graphical-session.target`** (GNOME, KDE Plasma, UWSM-managed Hyprland/Sway, Sway/Hyprland session targets): `packaging/systemd/mastd.service` sets `After=graphical-session.target`, `PartOf=graphical-session.target`, and `WantedBy=graphical-session.target`. `mastd` starts once the session has imported its environment into `systemd --user` and stops cleanly on logout; it does not start on headless SSH logins.
+- **Compositors that never activate `graphical-session.target`** (bare Hyprland, bare Sway, bare XFCE without systemd session integration): `mast service install` checks `systemctl --user is-active graphical-session.target`. When inactive, it installs `~/.config/systemd/user/mastd.service` with `WantedBy=default.target` (while keeping `After=` and `PartOf=graphical-session.target`) and imports the current shell's graphical environment if `systemd --user` does not have it yet. On future logins, `mastd` waits cleanly until the compositor imports its environment or opens its runtime socket instead of crash-looping.
+- **Hardening**: no new privileges, a system call filter, no realtime scheduling, no namespaces, no writable executable memory, and `UMask=0077`, while leaving Wayland, X11, D-Bus, and API sockets accessible.
 
-The compositor must export its environment to the user manager. Many do this already. If `mast service status` shows the service restarting with "no graphical session", add this to your compositor's startup:
+On compositors that don't import their environment into `systemd --user` automatically, add this to your compositor's startup so `mastd` sees the right desktop variables immediately on login:
 
 ```sh
 systemctl --user import-environment WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP
@@ -82,23 +106,26 @@ systemctl --user import-environment WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SI
 
 On Hyprland that is an `exec-once` line, or `dbus-update-activation-environment --systemd --all`, which does the same.
 
-## What is enforced where
+## Capabilities by desktop
 
 `mast status` lists what this device observes and enforces, and `mast devices` shows the same for every device. A rule whose actions this device can't carry out is recorded as `unenforced` rather than silently ignored.
 
-| Desktop | Sees which app is in front | Block (close the app) | Lock out | Grayscale | Inform |
-|---|---|---|---|---|---|
-| Hyprland | yes, through its IPC socket | yes | yes, with logind | yes (a screen shader) | yes |
-| Other wlroots compositors (Sway, river, …) advertising `wlr-foreign-toplevel-management` | yes | yes | yes, with logind | no | yes |
-| Wayland compositors with only `ext-foreign-toplevel-list` | no | no | no | no | yes |
-| GNOME and KDE on Wayland | no: they don't let ordinary clients see other windows | no | no | no | yes |
-| X11 (any window manager with EWMH) | yes | yes | yes, with logind | no | yes |
+| Desktop | Observed | Enforced | Verified live (where) |
+|---|---|---|---|
+| **Hyprland** | `foreground` (`.socket2.sock` + `j/activewindow`), `idle` (`ext-idle-notify-v1` / logind), `session` (logind / ScreenSaver) | `inform`, `block` / `block-close` (IPC + PID kill), `lock_out` (with logind/ScreenSaver), `screen_off` (IPC DPMS), `grayscale` (GLSL screen shader) | Focus, titles, block, inform verified live on Hyprland host; `lock_out`/`screen_off`/`grayscale` verified by dry-run + unit tests; pre-ready start and new-signature restart recovery verified with stand-in Unix sockets (`hyprland::tests`) |
+| **wlroots Wayland** (Sway, river, labwc, … with `zwlr_foreign_toplevel_manager_v1`) | `foreground`, `idle` (`ext-idle-notify-v1` / logind), `session` (logind / ScreenSaver) | `inform`, `block` (toplevel close; no PID exposed for kill escalation), `lock_out` (with logind/ScreenSaver), `screen_off` (`zwlr_output_power_manager_v1`) — **no `grayscale`** | Focus and close verified previously on wlroots compositor; DPMS and recovery covered by unit/dry-run tests |
+| **Wayland (`ext-foreign-toplevel-list` only)** | `idle`, `session` (no `foreground` — protocol is read-only) | `inform` only (`CapabilityGap`: `wayland_no_foreign_toplevel_management`) | Verified by unit tests |
+| **KDE Plasma on Wayland** (`kwin_wayland`) | `foreground` (embedded KWin script over D-Bus), `idle` (`ext-idle-notify-v1` / logind), `session` (logind / `org.freedesktop.ScreenSaver`) | `inform`, `block` / `block-close` (KWin `closeWindow()` + PID kill; minimize helper also available), `lock_out` (with logind / `org.freedesktop.ScreenSaver`) — **no `screen_off` or `grayscale`** | **Verified live** on Ubuntu 26.04 sandbox (`kwin_wayland` 6.6.7 `--virtual`): capabilities, focus + titles, `ext-idle-notify-v1`, probe `block`, full `mastd` + `mast` focus-block enforcement + `core/receipt`, and `kwin_wayland` kill/restart recovery. `lock_out` on KDE Wayland verified by dry-run (sandbox has no logind/kscreenlocker). |
+| **KDE Plasma on X11** (`kwin_x11`) | `foreground` (KWin script over D-Bus; X11 EWMH fallback), `idle` (X11 `MIT-SCREEN-SAVER` / logind), `session` (logind / `org.freedesktop.ScreenSaver`) | `inform`, `block` / `block-close` (KWin `closeWindow()` + PID kill), `lock_out` (with logind / ScreenSaver), `screen_off` (X11 DPMS when server supports it) — **no `grayscale`** | **Verified live** on Ubuntu 26.04 sandbox (`kwin_x11` 6.6.4 on `Xvfb :98`): capabilities (`kde-x11`, `x11_screensaver`), focus + titles, and KWin `block`. |
+| **GNOME on Wayland** (with `mast@mast.dev` extension enabled) | `foreground` (`dev.mast.GnomeShell`), `idle` (`org.gnome.Mutter.IdleMonitor` / logind), `session` (logind / `org.gnome.ScreenSaver`) | `inform`, `block` / `block-close` (`win.delete()` + PID kill), `lock_out` (with logind / `org.gnome.ScreenSaver`), `grayscale` (`Clutter.DesaturateEffect`) — **no `screen_off`** | **Verified live** on Ubuntu 26.04 sandbox (`gnome-shell` 50.1 `--headless --no-x11 --virtual-monitor`): capabilities, `Mutter.IdleMonitor` idle, focus + titles, probe `block` and `grayscale` on/off, full `mastd` + `mast` focus-block enforcement + `core/receipt`, and automatic recovery across `gnome-extensions disable`/`enable`. `lock_out` verified by dry-run (sandbox has no logind). |
+| **GNOME on Wayland** (extension not installed or disabled) | `idle` (`org.gnome.Mutter.IdleMonitor` / logind), `session` (logind / `org.gnome.ScreenSaver`) — **no `foreground`** | `inform` only (`CapabilityGap`: `gnome_extension_not_installed` or `gnome_extension_disabled`) | **Verified live** on Ubuntu 26.04 sandbox (`gnome-shell` 50.1) for both `not_installed` and `disabled` states: honest capability omission, gap codes, and `unenforced` block receipt. |
+| **X11** (XFCE, i3, Openbox, GNOME X11, any EWMH WM) | `foreground` (EWMH `_NET_ACTIVE_WINDOW`, `WM_CLASS`, `_GTK_APPLICATION_ID`, `_NET_WM_NAME`), `idle` (X11 `MIT-SCREEN-SAVER` / logind), `session` (logind / `org.xfce.ScreenSaver` / `org.freedesktop.ScreenSaver` / `org.gnome.ScreenSaver`) | `inform`, `block` / `block-close` (`_NET_CLOSE_WINDOW` + `_NET_WM_PID` kill), `lock_out` (allowlist sweep skipping dock/desktop windows + logind/ScreenSaver lock), `screen_off` (X11 DPMS when server supports it) — **no `grayscale`** | **Verified live** on Ubuntu 26.04 XFCE sandbox (`Xvfb` + `xfwm4` + `xfce4-notifyd` + `xfce4-screensaver`): capabilities, focus + desktop-file identity (`google-chrome`, `org.xfce.mousepad`, `xterm`), titles, `MIT-SCREEN-SAVER` idle/active, `xfce4-screensaver` lock/unlock, `inform` and visual block "why" notifications, `block` and `block-close` via `mastd` + `mast` + `core/receipt`, real `lock_out` allowlist sweep + screensaver lock, honest `unsupported` DPMS on Xvfb and `grayscale` on X11, and nested `Xvfb :99` restart recovery. Hardware X11 DPMS untested (Xvfb lacks DPMS). |
 
-- **Idle and lock** come from the Wayland `ext-idle-notify` protocol where the compositor offers it, and from systemd-logind otherwise. Time away from the device isn't counted as use.
-- **Block** closes the app's windows each time it comes to the front, so it can be reopened but not used. Block-and-close (`block-close`, the default for `mast limit` and `mast loop`) also signals the app's processes to quit.
-- **Lock out** locks the session through logind and keeps closing anything outside the rule's allowlist while it holds.
-- **Inform** and blocked notices use the desktop notification service over D-Bus (`org.freedesktop.Notifications`, such as dunst or mako).
-- **Not on Linux yet:** `wait`, `slow_network`, `hold_notifications`, `intent`, tasks and hiding sections. Sites in a browser need the browser extension, which isn't built.
+- **App identity**: window classes/app ids are normalized consistently across all backends using Freedesktop `.desktop` entries, Flatpak/Snap metadata, Electron disambiguation (`CHROME_DESKTOP` / `.asar` path), terminal foreground TUI detection, and canonical browser ids matching `docs/browser.md` (`firefox`, `google-chrome`, `chromium`, `brave-browser`, `zen`, `librewolf`, `microsoft-edge`).
+- **Block** closes the app's windows each time it comes to the front, so it can be reopened but not used. Block-and-close (`block-close`, the default for `mast focus`, `mast limit`, and `mast loop`) also signals the app's processes to quit.
+- **Lock out** sweeps and closes normal application windows outside the rule's allowlist while locking the session via `systemd-logind` or the running session D-Bus `ScreenSaver` (`org.freedesktop.ScreenSaver`, `org.gnome.ScreenSaver`, `org.xfce.ScreenSaver`).
+- **Inform** and blocked notices use the desktop notification service over D-Bus (`org.freedesktop.Notifications`, such as `dunst`, `mako`, `xfce4-notifyd`, GNOME Shell, or Plasma notifications).
+- **Not on Linux yet:** `wait`, `slow_network`, `hold_notifications`, `intent`, tasks and hiding sections (browser sites and sections are handled by the browser extension in `docs/browser.md`).
 
 When something is blocked, you get a notification naming the rule and when it ends, for example *"Mast closed Firefox: rule "Video" is in force until 04:00"*, or *"until it is retired"* for a block that lasts until then. Reopening the same app within a minute closes it again without another notification.
 
@@ -108,11 +135,15 @@ When something is blocked, you get a notification naming the rule and when it en
 
 **"another mastd is already running on …".** Only one service may use a data directory. Stop the other one (`systemctl --user stop mastd`), or give this one its own `--data-dir`.
 
-**"no graphical session".** `mastd` was started without `WAYLAND_DISPLAY` or `DISPLAY`. Under systemd, import the compositor's environment as shown above.
+**"no graphical session".** `mastd` was run by hand without `WAYLAND_DISPLAY` or `DISPLAY`. Under systemd, import the compositor's environment as shown above (or let `mast service install` handle it).
 
-**Nothing is observed (`Observes` doesn't list `foreground`).** Your desktop doesn't let Mast see which window is in front; see the table above. On Hyprland, check that `HYPRLAND_INSTANCE_SIGNATURE` is in `systemctl --user show-environment`.
+**Nothing is observed (`Observes` doesn't list `foreground`).** Check `mast-linux-probe capabilities` for `capability_gaps`:
+- On **GNOME Wayland**, install and enable `mast@mast.dev` (`gnome-extensions enable mast@mast.dev`).
+- On **KDE Plasma**, verify `org.kde.KWin` is running on the session D-Bus (`qdbus6 org.kde.KWin /Scripting`).
+- On **wlroots**, verify the compositor advertises `zwlr_foreign_toplevel_manager_v1` (not only read-only `ext_foreign_toplevel_list_v1`).
+- On **Hyprland**, check that `HYPRLAND_INSTANCE_SIGNATURE` is in `systemctl --user show-environment` or `$XDG_RUNTIME_DIR/hypr/` exists.
 
-**After restarting the compositor nothing is enforced.** `mastd` keeps the compositor's socket from when it started; a restarted Hyprland has a new one. Restart the service: `systemctl --user restart mastd`. Logging out and in again restarts it with the user manager.
+**After restarting the compositor.** `mastd` recovers automatically: Hyprland rediscovers the new `HYPRLAND_INSTANCE_SIGNATURE` under `$XDG_RUNTIME_DIR/hypr/`, KWin reloads its observer script when `org.kde.KWin` returns on D-Bus, GNOME reconnects when `dev.mast.GnomeShell` returns, and X11/wlroots reconnect to the display socket.
 
 **No notifications.** Check that a notification daemon is running (`busctl --user status org.freedesktop.Notifications`). Blocks are still enforced without one.
 
@@ -122,6 +153,7 @@ When something is blocked, you get a notification naming the rule and when it en
 
 ## Tests
 
+- `rcargo test -p mast-linux` runs unit tests covering backend detection, capability reporting and gaps, app identity normalization (browsers, desktop entries, Flatpak, Snap, Electron, terminals), KWin/GNOME payload parsing, dry-run enforcement, and Hyprland pre-ready startup + new-signature restart recovery against stand-in Unix sockets.
 - `rcargo test -p mastd` runs the unit tests and `crates/mastd/tests/service.rs`, which starts the real `mastd` on a scripted platform. It checks that the service serves the API, refuses a second instance, stops cleanly on SIGTERM and keeps its identity across a restart.
 - `mastd-e2e` is a binary that runs real services through the `mast` binary, with the hidden `--test-platform` flag standing in for the desktop. It covers status, usage and a daily limit, lock now, retiring and cancelling, events and watch, and the MCP server. Its `relay` mode runs two services against a relay: account creation, pairing, a rule from one enforced on the other, device listing and revocation.
 
