@@ -82,6 +82,9 @@ struct MockRelayState {
     signup_token: Mutex<Option<String>>,
     rate_limit_next: AtomicBool,
     clock_offset_ms: AtomicI64,
+    /// Added to the `received` stamped on appended events, to play a relay
+    /// that lies about when it received them.
+    stamp_offset_ms: AtomicI64,
     time_delay_ms: AtomicU64,
     pings_received: AtomicU32,
     subscribe_afters: Mutex<Vec<u64>>,
@@ -101,6 +104,7 @@ impl MockRelayState {
             signup_token: Mutex::new(None),
             rate_limit_next: AtomicBool::new(false),
             clock_offset_ms: AtomicI64::new(0),
+            stamp_offset_ms: AtomicI64::new(0),
             time_delay_ms: AtomicU64::new(0),
             pings_received: AtomicU32::new(0),
             subscribe_afters: Mutex::new(Vec::new()),
@@ -584,7 +588,9 @@ async fn handle_append_events(
             }
             data.next_seq += 1;
             let seq = data.next_seq;
-            let received = state.relay_now();
+            let received = state
+                .relay_now()
+                .plus(state.stamp_offset_ms.load(Ordering::Relaxed));
             env.seq = Some(seq);
             env.received = Some(received);
             data.event_seqs.insert(env.id.clone(), (seq, received));
@@ -1381,6 +1387,107 @@ async fn subscribe_resuming_reconnects_and_resumes_from_last_seq() {
     // Verify the relay received after=0 first, then after=2 on resume.
     let afters = state.subscribe_afters.lock().unwrap().clone();
     assert_eq!(afters, vec![0, 2]);
+}
+
+#[tokio::test]
+async fn a_relay_that_stamps_an_event_in_the_future_is_refused() {
+    let state = MockRelayState::new();
+    let signer = test_identity(8);
+    state.register_client(&signer);
+    let base_url = start_mock_relay(Arc::clone(&state)).await;
+    let client = RelayClient::new(&base_url, signer.clone()).unwrap();
+    let account = make_account();
+    let s1 = make_stream('a');
+    client
+        .create_account(&account, "rg.sig", None)
+        .await
+        .unwrap();
+
+    // A block counts from its `received` time. A relay that answers with a
+    // time a year ahead would switch the block off on the device that made it.
+    state
+        .stamp_offset_ms
+        .store(365 * TimeMs::DAY, Ordering::Relaxed);
+    let block = make_envelope(make_event_id(1), &s1, signer.client_id());
+    let err = client
+        .append_events(&account, std::slice::from_ref(&block))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncError::InvalidResponse(_)), "{err:?}");
+
+    // The same stamp is refused when it comes with the event.
+    let err = client
+        .fetch_events(&account, &FetchEventsParams::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncError::InvalidResponse(_)), "{err:?}");
+    let mut sub = client
+        .subscribe(&account, 0, Duration::from_secs(10))
+        .await
+        .unwrap();
+    let hello = sub.next().await.unwrap().unwrap();
+    assert!(matches!(hello, SubscribeMessage::Hello { .. }));
+    let err = sub.next().await.unwrap().unwrap_err();
+    assert!(matches!(err, SyncError::InvalidResponse(_)), "{err:?}");
+
+    // A stamp within the skew the relay allows a request is fine.
+    state
+        .stamp_offset_ms
+        .store(TimeMs::MINUTE, Ordering::Relaxed);
+    let later = make_envelope(make_event_id(2), &s1, signer.client_id());
+    client.append_events(&account, &[later]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_relay_that_stamps_events_out_of_order_is_refused() {
+    let state = MockRelayState::new();
+    let signer = test_identity(9);
+    state.register_client(&signer);
+    let base_url = start_mock_relay(Arc::clone(&state)).await;
+    let client = RelayClient::new(&base_url, signer.clone()).unwrap();
+    let account = make_account();
+    let s1 = make_stream('a');
+    client
+        .create_account(&account, "rg.sig", None)
+        .await
+        .unwrap();
+
+    // The second event (say an allow) is stamped a day before the first, so
+    // that a day's delay would count as already served.
+    let first = make_envelope(make_event_id(1), &s1, signer.client_id());
+    client.append_events(&account, &[first]).await.unwrap();
+    state.stamp_offset_ms.store(-TimeMs::DAY, Ordering::Relaxed);
+    let backdated = make_envelope(make_event_id(2), &s1, signer.client_id());
+    client.append_events(&account, &[backdated]).await.unwrap();
+
+    let err = client
+        .fetch_events(&account, &FetchEventsParams::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, SyncError::InvalidResponse(_)), "{err:?}");
+
+    let mut sub = client
+        .subscribe(&account, 0, Duration::from_secs(10))
+        .await
+        .unwrap();
+    let hello = sub.next().await.unwrap().unwrap();
+    assert!(matches!(hello, SubscribeMessage::Hello { .. }));
+    let err = sub.next().await.unwrap().unwrap_err();
+    assert!(matches!(err, SyncError::InvalidResponse(_)), "{err:?}");
+
+    // From after the first event there is nothing to compare the backdated
+    // one with on the wire; the store's floor catches that case.
+    let page = client
+        .fetch_events(
+            &account,
+            &FetchEventsParams {
+                after: 1,
+                ..FetchEventsParams::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
 }
 
 #[tokio::test]

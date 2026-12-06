@@ -15,7 +15,7 @@ mod sign;
 mod stream;
 mod time;
 
-pub use envelope::{Body, Decoded, Envelope, EVENT_CONTEXT};
+pub use envelope::{Body, Decoded, Envelope, EVENT_CONTEXT, MAX_SLOT_LEN};
 pub use error::ModelError;
 pub use event::*;
 pub use grant::*;

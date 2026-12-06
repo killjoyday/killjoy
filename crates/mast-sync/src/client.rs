@@ -12,9 +12,9 @@ use crate::{
     error::error_from_http,
     subscribe::{connect_subscription, ResumingSubscription, Subscription},
     types::{
-        AccountResponse, AppendResponse, ClockOffset, FetchEventsParams, FetchEventsResponse,
-        GrantsResponse, PairingBoxResponse, StreamsResponse, SubscribeConfig, TimeResponse,
-        WrappedKeyResponse,
+        check_not_future, check_stamps, AccountResponse, AppendResponse, ClockOffset,
+        FetchEventsParams, FetchEventsResponse, GrantsResponse, PairingBoxResponse,
+        StreamsResponse, SubscribeConfig, TimeResponse, WrappedKeyResponse,
     },
     SyncError,
 };
@@ -296,8 +296,17 @@ impl RelayClient {
         let url = join_api_url(&self.base_url, &format!("v1/accounts/{account}/events"))?;
         let body = serde_json::to_vec(&Body { events })
             .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        self.send_json_response(Method::POST, url, Some(body), true)
-            .await
+        let response: AppendResponse = self
+            .send_json_response(Method::POST, url, Some(body), true)
+            .await?;
+        // A block counts from its `received` time, so a relay that answered
+        // with a time far ahead would switch the block off on the device that
+        // made it. See `check_stamps`.
+        let now = local_now_ms();
+        for accepted in &response.accepted {
+            check_not_future(&accepted.id, accepted.received, now)?;
+        }
+        Ok(response)
     }
 
     /// `GET /v1/accounts/{a}/events?after={seq}&limit={n}&stream={s}`
@@ -317,7 +326,11 @@ impl RelayClient {
                 pairs.append_pair("stream", stream.as_str());
             }
         }
-        self.send_json_response(Method::GET, url, None, true).await
+        let response: FetchEventsResponse = self
+            .send_json_response(Method::GET, url, None, true)
+            .await?;
+        check_stamps(&response.events, params.after, None, local_now_ms())?;
+        Ok(response)
     }
 
     // --- WebSocket subscribe ---

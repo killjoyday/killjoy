@@ -69,6 +69,28 @@ core_events! {
     Directory(Directory) => "core/directory",
 }
 
+/// The core types a device publishes through a slot, where a newer event
+/// replaces the older one. Every other core type is appended and must stand.
+const REPLACED_CORE_TYPES: [&str; 6] = [
+    "core/total",
+    "core/contribution",
+    "core/heartbeat",
+    "core/capabilities",
+    "core/snapshot",
+    "core/directory",
+];
+
+/// Whether an event of this type may carry a slot. Rules, retirements,
+/// cancellations, mappings, receipts and every other appended core type may
+/// not: if they could, their sender could take one back by sending a second
+/// event in the same slot, which would lift a block with no delay. Types
+/// outside `core/` (an app's own events) may use slots freely; nothing in
+/// them can change a rule. A `core/` type this build doesn't know is treated
+/// as appended.
+pub fn may_have_slot(kind: &str) -> bool {
+    !kind.starts_with("core/") || REPLACED_CORE_TYPES.contains(&kind)
+}
+
 /// A foreground interval on the sending device.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
@@ -343,6 +365,25 @@ mod tests {
         assert_eq!(body.data["seconds"], 300);
         assert!(body.data.get("title").is_none());
         assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(event));
+    }
+
+    #[test]
+    fn only_replaced_types_may_have_a_slot() {
+        for kind in ["core/heartbeat", "core/contribution", "core/total"] {
+            assert!(may_have_slot(kind), "{kind}");
+        }
+        for kind in [
+            "core/rule",
+            "core/retire",
+            "core/cancel",
+            "core/mapping",
+            "core/receipt",
+            "core/attestation",
+            "core/something-newer",
+        ] {
+            assert!(!may_have_slot(kind), "{kind}");
+        }
+        assert!(may_have_slot("app.strava/run"));
     }
 
     #[test]
