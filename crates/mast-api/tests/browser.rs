@@ -1,6 +1,8 @@
 //! Roundtrip tests for the browser extension local API endpoints
 //! (`POST /v1/browser/observation` and `POST /v1/browser/heartbeat`).
 
+#![cfg(unix)]
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;

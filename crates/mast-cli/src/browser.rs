@@ -1,6 +1,7 @@
 //! `mast browser install / uninstall / status`: manages per-user native
 //! messaging host manifests for Firefox and Chromium-family browsers on Linux.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -362,6 +363,7 @@ pub fn install(
     let script = build_wrapper_script(&mast_binary, socket.as_deref());
     std::fs::write(&wrapper_path, script)
         .with_context(|| format!("writing {}", wrapper_path.display()))?;
+    #[cfg(unix)]
     std::fs::set_permissions(&wrapper_path, std::fs::Permissions::from_mode(0o755))
         .with_context(|| format!("chmod {}", wrapper_path.display()))?;
 
