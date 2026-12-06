@@ -651,6 +651,12 @@ impl Account {
     /// of its events by the grant in force when the relay received it. The
     /// grant in force can change only when one of its grants is registered
     /// or expires, or when it is revoked, so those are the moments listed.
+    ///
+    /// The first grant reaches back to the start of time. The relay accepts
+    /// nothing from a client before its first grant is registered, so this
+    /// decides nothing for what the relay sends. It lets this device's own
+    /// earlier events count: those of a standalone install migrated into a
+    /// new account, which keep their original stamps.
     fn rules_history(&self, client: &ClientId) -> Vec<RulesFrom> {
         let mut moments: Vec<TimeMs> = self
             .grant_list
@@ -676,6 +682,9 @@ impl Account {
             if history.last().is_none_or(|last| last.rules != rules) {
                 history.push(RulesFrom { from, rules });
             }
+        }
+        if let Some(first) = history.first_mut() {
+            first.from = TimeMs(i64::MIN);
         }
         history
     }
@@ -890,6 +899,19 @@ mod security_tests {
             rights_at_3000, may_block,
             "the engine is told the agent has no rule rights, so its block from 3 000 stops counting"
         );
+    }
+
+    /// A device's own events from before its first grant, such as those of a
+    /// standalone install migrated into an account, count by that grant.
+    #[test]
+    fn the_first_grant_covers_earlier_events() {
+        let root = Identity::generate();
+        let (account, _) =
+            Account::generate(root.clone(), "root".into(), None, TimeMs(1_000)).unwrap();
+        let facts = account.facts(TimeMs(5_000));
+        let me = &facts.clients[root.client_id()];
+        assert!(me.rules_at(Some(TimeMs(0))).is_some());
+        assert_eq!(me.rules_at(Some(TimeMs(0))), me.rules_at(None));
     }
 
     /// A client's kind and person are fixed by its first grant. A later grant
