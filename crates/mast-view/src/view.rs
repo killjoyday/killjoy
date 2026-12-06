@@ -212,9 +212,9 @@ impl Reader<'_> {
             let end = a.window_end.unwrap_or(now.time);
             // The summaries' pieces come from the same intervals by the same
             // rule, so they carry the labels and basis of the engine's.
-            let used: BTreeMap<(EventId, TimeMs), Used> = self
-                .used_in(a.window_start, end, false)?
-                .into_iter()
+            let all_used = self.used_in(a.window_start, end, false)?;
+            let used: BTreeMap<(EventId, TimeMs), &Used> = all_used
+                .iter()
                 .filter(|u| u.device == me)
                 .map(|u| ((u.event.clone(), u.start), u))
                 .collect();
@@ -222,6 +222,7 @@ impl Reader<'_> {
             for c in a.counted {
                 let mut piece = CountedPiece {
                     event: c.event.clone(),
+                    device: None,
                     start: c.start,
                     end: c.end,
                     items: c.items,
@@ -248,6 +249,107 @@ impl Reader<'_> {
                 }
                 counted.push(piece);
             }
+            let contrib_devices: BTreeSet<ClientId> = a
+                .contributions
+                .iter()
+                .map(|(device, _)| device.clone())
+                .collect();
+            let mut other_counted = Vec::new();
+            if !contrib_devices.is_empty() {
+                match a.source {
+                    Source::TargetSeconds | Source::TargetItems => {
+                        let items_only = a.source == Source::TargetItems;
+                        for u in &all_used {
+                            if !contrib_devices.contains(&u.device) {
+                                continue;
+                            }
+                            if items_only && u.usage.items.unwrap_or(0) == 0 {
+                                continue;
+                            }
+                            let own_labels = self
+                                .labeler
+                                .own(u.usage.app.as_deref(), u.usage.domain.as_deref());
+                            let activity = mast_engine::Activity {
+                                app: u.usage.app.clone(),
+                                domain: u.usage.domain.clone(),
+                                service: own_labels.service.or_else(|| u.usage.service.clone()),
+                                category: own_labels.category.or_else(|| u.usage.category.clone()),
+                                section: u.usage.section.clone(),
+                                local: None,
+                            };
+                            if engine
+                                .rule_matches_activity(self.facts, now, &rule, &u.device, &activity)
+                            {
+                                other_counted.push(CountedPiece {
+                                    event: u.event.clone(),
+                                    device: Some(u.device.clone()),
+                                    start: u.start,
+                                    end: u.end,
+                                    items: u.usage.items.unwrap_or(0),
+                                    basis: u.basis,
+                                    app: u.usage.app.clone(),
+                                    domain: u.usage.domain.clone(),
+                                    service: u.usage.service.clone(),
+                                    category: u.usage.category.clone(),
+                                    section: u.usage.section.clone(),
+                                });
+                            }
+                        }
+                    }
+                    Source::TargetOpens => {
+                        for event in self.history.query(
+                            &Query::new()
+                                .kind("core/session")
+                                .from(a.window_start)
+                                .to(end)
+                                .oldest_first(),
+                        )? {
+                            if !contrib_devices.contains(&event.sender) {
+                                continue;
+                            }
+                            let Ok(Some(CoreEvent::Session(s))) = CoreEvent::from_body(&event.body)
+                            else {
+                                continue;
+                            };
+                            if s.kind != SessionKind::Open {
+                                continue;
+                            }
+                            let own_labels = self.labeler.own(s.app.as_deref(), None);
+                            let activity = mast_engine::Activity {
+                                app: s.app.clone(),
+                                domain: None,
+                                service: own_labels.service.or_else(|| s.service.clone()),
+                                category: own_labels.category.or_else(|| s.category.clone()),
+                                section: None,
+                                local: None,
+                            };
+                            if engine.rule_matches_activity(
+                                self.facts,
+                                now,
+                                &rule,
+                                &event.sender,
+                                &activity,
+                            ) {
+                                let labels = self.labeler.labels(s.app.as_deref(), None, None);
+                                other_counted.push(CountedPiece {
+                                    event: event.id.clone(),
+                                    device: Some(event.sender.clone()),
+                                    start: event.body.time,
+                                    end: event.body.time,
+                                    items: 0,
+                                    basis: None,
+                                    app: s.app,
+                                    domain: None,
+                                    service: labels.service.or(s.service),
+                                    category: labels.category.or(s.category),
+                                    section: None,
+                                });
+                            }
+                        }
+                    }
+                    Source::Events { .. } => {}
+                }
+            }
             let contributions: Vec<DeviceContribution> = a
                 .contributions
                 .into_iter()
@@ -268,6 +370,7 @@ impl Reader<'_> {
                 own: a.own,
                 contributions,
                 counted,
+                other_counted,
             });
         }
         Ok(Some(RuleExplanation {

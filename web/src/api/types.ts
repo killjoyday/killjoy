@@ -430,10 +430,12 @@ export interface AggregateExplanation {
   own: number;
   contributions?: DeviceContribution[];
   counted: CountedPiece[];
+  other_counted?: CountedPiece[];
 }
 
 export interface CountedPiece {
   event: EventId;
+  device?: ClientId;
   start: TimeMs;
   end: TimeMs;
   items?: number;

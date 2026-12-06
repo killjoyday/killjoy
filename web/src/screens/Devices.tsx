@@ -16,7 +16,7 @@ import {
   STREAM_CLASS_ORDER,
   validateGrantDraft,
 } from '../lib/grants';
-import { api, connection, devices, devicesError, now, refreshDevices, refreshStatus, status, webApp, zone } from '../state/store';
+import { api, connection, currentNow, devices, devicesError, now, refreshDevices, refreshStatus, status, webApp, zone } from '../state/store';
 import { href } from '../lib/route';
 import { Confirm, DurationInput, Empty, Field, Loading, Segmented } from '../ui/common';
 
@@ -451,7 +451,7 @@ function AdmitClient() {
     setBusy(true);
     setError(null);
     try {
-      const nowMs = status.value?.now ?? Date.now();
+      const nowMs = status.value?.now ?? currentNow();
       const body =
         preview.kind === 'device'
           ? { code: inspectedCode, kind: 'device' as const }

@@ -408,6 +408,18 @@ export const ruleExplanation: T.RuleExplanation = {
       ],
       "index": 0,
       "limit": 2700.0,
+      "other_counted": [
+        {
+          "app": "com.google.android.youtube",
+          "basis": "audible",
+          "category": "video",
+          "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "end": 1796500000000,
+          "event": "01JDEMAAAAAAAAAAAAAAAAAAAF",
+          "service": "youtube",
+          "start": 1796499700000
+        }
+      ],
       "own": 900.0,
       "source": "target_seconds",
       "value": 1200.0,

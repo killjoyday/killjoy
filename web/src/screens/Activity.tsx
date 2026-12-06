@@ -5,7 +5,7 @@ import { clock, date } from '../lib/format';
 import { route, setQuery } from '../lib/route';
 import { dayStart } from '../lib/time';
 import { useLoad, useWatch } from '../state/hooks';
-import { api, clientName, ctx, devices, now, zone } from '../state/store';
+import { api, clientName, ctx, currentNow, devices, now, zone } from '../state/store';
 import { Empty, ErrorState, Field, Loading, useId } from '../ui/common';
 import { DetailNote } from '../ui/rights';
 
@@ -51,7 +51,7 @@ export function Activity() {
     setHeld([]);
     setOlder([]);
     setMore('idle');
-    const r = await api.events({ ...filters, to: Date.now() + 60_000, limit: PAGE, order: 'desc' });
+    const r = await api.events({ ...filters, to: currentNow() + 60_000, limit: PAGE, order: 'desc' });
     if (r.events.length < PAGE) setMore('done');
     return r.events;
   }, [key]);

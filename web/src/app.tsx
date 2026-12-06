@@ -211,7 +211,7 @@ export function App({ shell }: { shell?: Shell } = {}) {
               </div>
             )}
             {shell?.notice?.()}
-            {c === 'starting' && !status.value ? <p class="loading">Connecting to the Mast service…</p> : <Screen shell={shell} />}
+            {!status.value ? <p class="loading">Connecting to the Mast service…</p> : <Screen shell={shell} />}
           </>
         )}
       </main>

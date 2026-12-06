@@ -407,3 +407,88 @@ fn a_revocation_ends_what_the_client_sent_after_it() {
     assert!(w.core.set_grants(&listed.to_string(), 10_000.0).unwrap());
     assert!(w.rules(10_000).is_empty());
 }
+
+#[test]
+fn explain_rule_lists_other_devices_detail_pieces() {
+    let mut w = World::new();
+    let device = w.device.clone();
+    let rule_id = "r_videolimit00000000000000";
+    let rule = json!({
+        "id": rule_id,
+        "owner": w.person,
+        "subject": w.person,
+        "kind": "block",
+        "name": "Video hour",
+        "target": { "any": [{ "category": "video" }] },
+        "when": {
+            "aggregate": {
+                "source": "target_seconds",
+                "window": "day",
+                "scope": "shared",
+                "cmp": "over",
+                "value": 3600.0
+            }
+        },
+        "action": [{ "do": "block" }],
+        "time": { "zone": "UTC", "day_resets": 0 },
+        "retire": { "delay_ms": 0 }
+    });
+    let rule_ev = w.event(&device, StreamClass::Rules, "core/rule", 1_000, 1_000, rule);
+    let front = w.event(
+        &device,
+        StreamClass::Detail,
+        "core/foreground",
+        2 * HOUR,
+        2 * HOUR + 15 * 60_000,
+        json!({
+            "duration_ms": 15 * 60_000,
+            "app": "org.mozilla.firefox",
+            "domain": "youtube.com",
+            "audible": true
+        }),
+    );
+    let active = w.event(
+        &device,
+        StreamClass::Detail,
+        "core/presence",
+        2 * HOUR,
+        2 * HOUR + 10 * 60_000,
+        json!({ "duration_ms": 10 * 60_000, "state": "active" }),
+    );
+    let idle = w.event(
+        &device,
+        StreamClass::Detail,
+        "core/presence",
+        2 * HOUR + 10 * 60_000,
+        2 * HOUR + 15 * 60_000,
+        json!({ "duration_ms": 5 * 60_000, "state": "idle" }),
+    );
+    let contrib = w.event(
+        &device,
+        StreamClass::State,
+        "core/contribution",
+        2 * HOUR + 15 * 60_000,
+        2 * HOUR + 15 * 60_000,
+        json!({
+            "rule": rule_id,
+            "aggregate": 0,
+            "window_start": 0,
+            "value": 900.0
+        }),
+    );
+    w.ingest(vec![rule_ev, front, active, idle, contrib]);
+
+    let at = json!({ "now": 3 * HOUR }).to_string();
+    let explained: Value =
+        serde_json::from_str(&w.core.explain_rule(rule_id, &at).unwrap()).unwrap();
+    let agg = &explained["aggregates"][0];
+    assert_eq!(agg["value"], 900.0);
+    assert_eq!(agg["own"], 0.0);
+    assert_eq!(agg["counted"].as_array().unwrap().len(), 0);
+    let other = agg["other_counted"].as_array().unwrap();
+    assert_eq!(other.len(), 2);
+    assert_eq!(other[0]["device"], device.client_id().as_str());
+    assert_eq!(other[0]["basis"], "active");
+    assert_eq!(other[0]["domain"], "youtube.com");
+    assert_eq!(other[1]["basis"], "audible");
+}

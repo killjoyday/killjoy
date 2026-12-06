@@ -33,6 +33,10 @@ test("sealed storage keeps values across connections and stores only ciphertext"
   const reopened = new SealedIndexedDbStorage(name);
   expect(await reopened.get("a")).toBe("secret value");
   expect(await reopened.get("b")).toBeUndefined();
+  expect(await reopened.keys()).toEqual(["a"]);
+  await reopened.set("cache/1", "one");
+  await reopened.set("cache/2", "two");
+  expect(await reopened.keys("cache/")).toEqual(["cache/1", "cache/2"]);
   await reopened.destroy();
 });
 

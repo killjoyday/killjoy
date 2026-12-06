@@ -52,6 +52,7 @@ test.beforeAll(async ({ browser }) => {
   await device.start();
   await device.mast('account', 'create', '--relay', RELAY, '--signup-token', SIGNUP_TOKEN, '--device-name', 'laptop');
   // Some time on the laptop before the browser joins: a game, then chess.
+  device.observe('active');
   device.observe({ foreground: { app: GAME } });
   await new Promise((resolve) => setTimeout(resolve, 2500));
   device.observe({ foreground: { app: CHESS } });
@@ -69,14 +70,59 @@ test('joins with a pairing code a device accepts', async () => {
   await expect(page.getByText(RELAY)).toBeVisible();
   await admit(...RECOMMENDED);
   await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
-  // The identity is kept: a reload goes straight back in.
+  // The identity and sealed event cache are kept: a reload resumes from the
+  // cached cursor (after > 0) instead of fetching from 0 again.
+  const eventFetches: string[] = [];
+  const track = (r: { url(): string }) => {
+    if (/\/v1\/accounts\/[^/]+\/events\?/.test(r.url())) eventFetches.push(r.url());
+  };
+  page.on('request', track);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
+  expect(eventFetches.length).toBeGreaterThan(0);
+  expect(eventFetches.every((u) => Number(new URL(u).searchParams.get('after')) > 0)).toBe(true);
+
+  // Corrupting the sealed cache falls back cleanly to a full fetch (after=0).
+  eventFetches.length = 0;
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open('mast-web-app');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('values', 'readwrite');
+      tx.objectStore('values').put('sealed/v1.corrupt.payload', 'mast/cache/v1/meta');
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => reject(tx.error);
+    });
+  });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
+  page.off('request', track);
+  expect(eventFetches.some((u) => new URL(u).searchParams.get('after') === '0')).toBe(true);
   expect(problems).toEqual([]);
 });
 
 
 test('every screen agrees with the device', async () => {
+  // Finish the foreground and active presence intervals before adding the
+  // limit so the device has closed and sent both and publishes a non-zero
+  // contribution for Chess hour right away.
+  device.observe({ foreground: null });
+  device.observe('idle');
+  await until(async () => {
+    const { events } = await device.mast<{ events: { data: { app?: string } }[] }>('events', '--type', 'core/foreground');
+    return events.some((e) => e.data.app === CHESS);
+  }, 'the device to finish the interval');
+  await until(async () => {
+    const { events } = await device.mast<{ events: { data: { state?: string } }[] }>('events', '--type', 'core/presence');
+    return events.some((e) => e.data.state === 'active');
+  }, 'the device to finish the active presence interval');
+
   await device.addRule({
     name: 'No game',
     kind: 'block',
@@ -85,6 +131,7 @@ test('every screen agrees with the device', async () => {
     retire: { delay_ms: 3_600_000 },
   });
   await device.mast('limit', '--target', `app:${CHESS}`, '--per-day', '1h', '--name', 'Chess hour');
+  await until(async () => (await device.mast<{ outbox: number }>('status')).outbox === 0, 'the device to send rules and contribution');
 
   // Rules: the same rules, in the same states.
   await page.goto('/#/rules');
@@ -95,14 +142,7 @@ test('every screen agrees with the device', async () => {
   const decision = await device.blocks(GAME);
   expect(decision).toBe(true);
 
-  // Today: the same time spent. Nothing in front first, so the device has
-  // finished and sent every interval: one still growing isn't on the relay.
-  device.observe({ foreground: null });
-  await until(async () => {
-    const { events } = await device.mast<{ events: { data: { app?: string } }[] }>('events', '--type', 'core/foreground');
-    return events.some((e) => e.data.app === CHESS);
-  }, 'the device to finish the interval');
-  await until(async () => (await device.mast<{ outbox: number }>('status')).outbox === 0, 'the device to send it');
+  // Today: the same time spent.
   await page.goto('/#/today');
   await expect(page.getByRole('note')).toContainText('once the device sends it');
   // Today adds up the intervals with their fractions of a second, as the
@@ -112,6 +152,20 @@ test('every screen agrees with the device', async () => {
   expect(seconds).toBeGreaterThan(0);
   await expect(page.locator('.figure', { hasText: 'Screen time across devices' })).toContainText(duration(seconds));
   await expect(page.getByRole('region', { name: 'Right now' })).toContainText('No game');
+
+  // Rule detail: "What counted" lists the pieces counted by the limit and
+  // agrees with the progress shown above it.
+  await page.goto('/#/rules');
+  await page.getByRole('link', { name: 'Chess hour' }).click();
+  await expect(page.getByRole('heading', { name: 'Chess hour', level: 1 })).toBeVisible();
+  const explain = page.locator('section.explain');
+  await expect(explain.getByRole('heading', { name: 'What counted' })).toBeVisible();
+  await expect(explain).toContainText('laptop');
+  await expect(explain).toContainText(CHESS);
+  await expect(explain.locator('.explain-basis', { hasText: 'active' }).first()).toBeVisible();
+  const progressSummary = await page.locator('.progress-box .spread .num').first().innerText();
+  const usedAmount = progressSummary.replace(/ of .*$/, '');
+  await expect(explain.locator('.explain-total')).toContainText(usedAmount);
 
   // Devices: the laptop, and this browser among the apps, each with what it
   // may do. Nothing to admit or remove here: only a device may.
@@ -133,6 +187,23 @@ test('every screen agrees with the device', async () => {
   await expect(page.getByRole('heading', { name: 'Each day' })).toBeVisible();
   await page.goto('/#/activity');
   await expect(page.locator('.log').getByText(/No game/).first()).toBeVisible();
+
+  // Categories: nested tree, a section mapping made on the device appears
+  // under Sections, the Section picker is enabled with add_block, and removing
+  // stays disabled without add_allow.
+  await device.mast('map', 'add', 'section:youtube/shorts', '--category', 'social');
+  await until(async () => (await device.mast<{ outbox: number }>('status')).outbox === 0, 'the device to send the mapping');
+  await page.goto('/#/categories');
+  const catNav = page.getByRole('navigation', { name: 'Categories and services' });
+  await expect(catNav.locator('ul.label-sub a', { hasText: 'Messaging' })).toBeVisible();
+  await catNav.getByRole('link', { name: /^Social/ }).click();
+  await expect(page.locator('.members').getByText('YouTube Shorts', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove YouTube Shorts from Social' })).toBeDisabled();
+  await expect(page.getByRole('note')).toContainText('right to add allows');
+  await page.getByRole('radio', { name: 'Section' }).check();
+  await page.getByRole('combobox', { name: 'Service', exact: true }).selectOption('instagram');
+  await page.getByRole('combobox', { name: 'Section', exact: true }).selectOption('reels');
+  await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
   expect(problems).toEqual([]);
 });
 
@@ -222,11 +293,13 @@ test('usage in the browser agrees with `mast usage` for interval-recorded time',
   // interval is finished and sent: the browser can't see one still growing.
   const NOTES = 'org.example.notes';
   const MAPS = 'org.example.maps';
+  device.observe('active');
   device.observe({ foreground: { app: NOTES } });
   await new Promise((resolve) => setTimeout(resolve, 3000));
   device.observe({ foreground: { app: MAPS } });
   await new Promise((resolve) => setTimeout(resolve, 2000));
   device.observe({ foreground: null });
+  device.observe('idle');
   // The device recorded intervals (core/foreground), not core/usage.
   const recorded = await until(async () => {
     const { events } = await device.mast<{ events: { data: { app?: string } }[] }>('events', '--type', 'core/foreground', '--limit', '1000');
@@ -299,6 +372,23 @@ test('removing the browser on a device ends its access', async () => {
   expect(client).toBeTruthy();
   await device.mast('device', 'revoke', client!);
   await expect(page.getByRole('heading', { name: 'This browser was removed from your account' })).toBeVisible({ timeout: 60_000 });
+  // Cached events are dropped on revocation.
+  const remainingCacheKeys = await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open('mast-web-app');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    return await new Promise<string[]>((resolve, reject) => {
+      const req = db.transaction('values', 'readonly').objectStore('values').getAllKeys();
+      req.onsuccess = () => {
+        db.close();
+        resolve((req.result as string[]).filter((k) => typeof k === 'string' && k.startsWith('mast/cache/')));
+      };
+      req.onerror = () => reject(req.error);
+    });
+  });
+  expect(remainingCacheKeys).toEqual([]);
   await page.getByRole('button', { name: 'Forget this browser and start again' }).click();
   await expect(page.getByRole('heading', { name: 'Mast in this browser' })).toBeVisible();
 });

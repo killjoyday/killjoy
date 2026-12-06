@@ -77,9 +77,71 @@ export function categoryName(id: string): string {
   return parts.length > 1 ? `${last} (${parts.slice(0, -1).join(' / ').toLowerCase()})` : last;
 }
 
+/** The final segment name of a category path: `social/messaging` → `Messaging`. */
+export function categoryShortName(id: string): string {
+  const parts = id.split('/');
+  return humanize(parts[parts.length - 1] ?? id);
+}
+
+/** The parent path of a nested category, or null for a top-level category. */
+export function categoryParent(id: string): string | null {
+  const slash = id.lastIndexOf('/');
+  return slash > 0 ? id.slice(0, slash) : null;
+}
+
 /** Whether category `label` is `parent` or under it. */
 export function categoryCovers(parent: string, label: string): boolean {
   return label === parent || label.startsWith(`${parent}/`);
+}
+
+export interface CategoryNode {
+  path: string;
+  name: string;
+  children: CategoryNode[];
+}
+
+/** Every category from the catalogue plus any custom category paths from mappings, with every ancestor included. */
+export function allCategories(changes: MappingChange[] = []): string[] {
+  const set = new Set<string>(categories);
+  for (const { mapping } of changes) {
+    if ('category' in mapping.label) {
+      const parts = mapping.label.category.split('/').filter(Boolean);
+      for (let i = 0; i < parts.length; i += 1) {
+        set.add(parts.slice(0, i + 1).join('/'));
+      }
+    }
+  }
+  return [...set].sort();
+}
+
+/** Organizes category paths (`social`, `social/messaging`) into a nested tree sorted by display name. */
+export function categoryTree(paths: readonly string[]): CategoryNode[] {
+  const nodes = new Map<string, CategoryNode>();
+  const ensure = (path: string): CategoryNode => {
+    let node = nodes.get(path);
+    if (!node) {
+      node = { path, name: categoryShortName(path), children: [] };
+      nodes.set(path, node);
+      const parent = categoryParent(path);
+      if (parent) ensure(parent).children.push(node);
+    }
+    return node;
+  };
+  for (const p of paths) {
+    if (p) ensure(p);
+  }
+  const sortNodes = (list: CategoryNode[]): CategoryNode[] => {
+    list.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
+    for (const n of list) sortNodes(n.children);
+    return list;
+  };
+  const roots = [...nodes.values()].filter((n) => categoryParent(n.path) === null);
+  return sortNodes(roots);
+}
+
+/** Direct child categories under `parent` in `paths`. */
+export function subcategoriesOf(parent: string, paths: readonly string[]): string[] {
+  return paths.filter((p) => categoryParent(p) === parent).sort((a, b) => categoryShortName(a).localeCompare(categoryShortName(b)));
 }
 
 export function sectionName(service: string, section: string): string {
@@ -101,7 +163,9 @@ export function sectionsOf(service: string): string[] {
   return catalog.sections[service] ?? [];
 }
 
-export const servicesWithSections: string[] = Object.keys(catalog.sections);
+export const servicesWithSections: string[] = Object.keys(catalog.sections).sort((a, b) =>
+  serviceName(a).localeCompare(serviceName(b)),
+);
 
 export function isBrowser(app: string): boolean {
   return catalog.browsers.includes(app);
@@ -133,24 +197,44 @@ export function labelKey(label: Label): string {
   return 'category' in label ? `category:${label.category}` : `service:${label.service}`;
 }
 
-export type MemberKind = 'app' | 'domain' | 'service';
+export type MemberKind = 'app' | 'domain' | 'service' | 'section';
 
-export interface Member {
-  kind: MemberKind;
-  value: string;
-}
+export type Member =
+  | { kind: 'app'; value: string }
+  | { kind: 'domain'; value: string }
+  | { kind: 'service'; value: string }
+  | { kind: 'section'; service: string; section: string; value: string };
 
 export function memberOf(matcher: Matcher): Member | null {
   if ('app' in matcher) return { kind: 'app', value: matcher.app };
   if ('domain' in matcher) return { kind: 'domain', value: matcher.domain };
   if ('service' in matcher) return { kind: 'service', value: matcher.service };
+  if ('section' in matcher) {
+    const { service, section } = matcher.section;
+    return { kind: 'section', service, section, value: `${service}/${section}` };
+  }
   return null;
 }
 
 export function memberMatcher(member: Member): Matcher {
   if (member.kind === 'app') return { app: member.value };
   if (member.kind === 'domain') return { domain: member.value };
+  if (member.kind === 'section') return { section: { service: member.service, section: member.section } };
   return { service: member.value };
+}
+
+/** Latest category mapping for a known section (`service`/`section`), or null if unmapped/removed. */
+export function sectionMappedCategories(service: string, section: string, changes: MappingChange[]): string[] {
+  const active = new Map<string, boolean>();
+  for (const { mapping } of changes) {
+    if (!('category' in mapping.label) || !('section' in mapping.member)) continue;
+    if (mapping.member.section.service !== service || mapping.member.section.section !== section) continue;
+    active.set(mapping.label.category, mapping.op === 'add');
+  }
+  return [...active.entries()]
+    .filter(([, on]) => on)
+    .map(([cat]) => cat)
+    .sort();
 }
 
 export function memberKey(member: Member): string {
@@ -167,7 +251,11 @@ export function mappingChanges(events: StoredEvent[]): MappingChange[] {
   return events
     .filter((e) => e.type === 'core/mapping')
     .map((event) => ({ event, mapping: event.data as Mapping }))
-    .sort((a, b) => (a.event.received ?? a.event.time) - (b.event.received ?? b.event.time));
+    .sort(
+      (a, b) =>
+        (a.event.received ?? a.event.time) - (b.event.received ?? b.event.time) ||
+        a.event.id.localeCompare(b.event.id),
+    );
 }
 
 /**

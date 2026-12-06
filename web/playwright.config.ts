@@ -5,6 +5,7 @@ import { defineConfig, devices } from '@playwright/test';
 // data. Build both first (see README.md); `pnpm e2e` starts the server.
 const port = Number(process.env.MAST_E2E_PORT ?? 47312);
 export const TOKEN = 'demo-token-not-secret-demo-token-not-secret-0000';
+export const DEMO_NOW = process.env.MAST_DEMO_NOW ?? '2026-12-07T15:30:00+11:00';
 
 export default defineConfig({
   testDir: 'e2e',
@@ -19,7 +20,7 @@ export default defineConfig({
     locale: 'en-AU',
   },
   webServer: {
-    command: `${process.env.MAST_DEMO_BIN ?? '../target/debug/examples/dashboard-demo'} --port ${port} --token ${TOKEN}`,
+    command: `${process.env.MAST_DEMO_BIN ?? '../target/debug/examples/dashboard-demo'} --port ${port} --token ${TOKEN} --now ${DEMO_NOW}`,
     url: `http://127.0.0.1:${port}/`,
     reuseExistingServer: false,
     stdout: 'ignore',

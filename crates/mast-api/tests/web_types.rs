@@ -300,6 +300,11 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
                           "items": 4, "basis": "active", "app": "org.mozilla.firefox", "domain": "youtube.com",
                           "service": "youtube", "category": "video", "section": "shorts" },
                         { "event": "01JDEMAAAAAAAAAAAAAAAAAAAE", "start": NOW.0, "end": NOW.0 }
+                    ],
+                    "other_counted": [
+                        { "event": "01JDEMAAAAAAAAAAAAAAAAAAAF", "device": testing::OTHER_DEVICE,
+                          "start": NOW.0 - 300_000, "end": NOW.0, "basis": "audible",
+                          "app": "com.google.android.youtube", "service": "youtube", "category": "video" }
                     ]
                 }, {
                     "index": 3, "source": "target_seconds", "limit": 900.0,

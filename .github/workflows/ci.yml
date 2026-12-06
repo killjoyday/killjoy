@@ -28,10 +28,12 @@ jobs:
       deny: ${{ steps.filter.outputs.deny }}
       relay: ${{ steps.filter.outputs.relay }}
       web: ${{ steps.filter.outputs.web }}
+      web_app: ${{ steps.filter.outputs.web_app }}
       extension: ${{ steps.filter.outputs.extension }}
       sdk_ts: ${{ steps.filter.outputs.sdk_ts }}
       android: ${{ steps.filter.outputs.android }}
       has_web: ${{ steps.present.outputs.web }}
+      has_web_app: ${{ steps.present.outputs.web_app }}
       has_extension: ${{ steps.present.outputs.extension }}
       has_sdk_ts: ${{ steps.present.outputs.sdk_ts }}
       has_android: ${{ steps.present.outputs.android }}
@@ -46,6 +48,7 @@ jobs:
         run: |
           {
             echo "web=$(test -f web/package.json && echo true || echo false)"
+            echo "web_app=$(test -f web/package.json && test -d crates/mast-web && test -f scripts/web-build-app.sh && echo true || echo false)"
             echo "extension=$(test -f extension/package.json && echo true || echo false)"
             echo "sdk_ts=$(test -f sdk/ts/package.json && echo true || echo false)"
             echo "android=$(test -d android && test -d crates/mast-ffi && test -f scripts/android-build-core.sh && echo true || echo false)"
@@ -75,6 +78,16 @@ jobs:
               - '.github/workflows/ci.yml'
             web:
               - 'web/**'
+              - '.github/workflows/ci.yml'
+            web_app:
+              - 'web/**'
+              - 'sdk/ts/**'
+              - 'relay/**'
+              - 'crates/**'
+              - 'scripts/web-build-*.sh'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
               - '.github/workflows/ci.yml'
             extension:
               - 'extension/**'
@@ -263,6 +276,96 @@ jobs:
 
       - name: Build
         run: pnpm run --if-present build
+
+  web-app:
+    name: Web app
+    needs: changes
+    if: >-
+      needs.changes.outputs.has_web_app == 'true' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.web_app == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain and wasm32 target
+        shell: bash
+        run: |
+          rustup show active-toolchain
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c87fa44b360b52f1a60b94373e2c65a9ef2 # v2.9.3
+        with:
+          prefix-key: web-app
+
+      - name: Cache wasm-bindgen-cli 0.2.130
+        id: wasm-bindgen-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install wasm-bindgen-cli 0.2.130
+        if: steps.wasm-bindgen-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo install --locked --root "$HOME/.wasm-bindgen-0.2.130" wasm-bindgen-cli --version 0.2.130
+
+      - name: Add wasm-bindgen to PATH
+        shell: bash
+        run: |
+          echo "$HOME/.wasm-bindgen-0.2.130/bin" >> "$GITHUB_PATH"
+          "$HOME/.wasm-bindgen-0.2.130/bin/wasm-bindgen" --version
+
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            web/pnpm-lock.yaml
+            sdk/ts/pnpm-lock.yaml
+            relay/pnpm-lock.yaml
+
+      - name: Install JavaScript dependencies
+        shell: bash
+        run: |
+          pnpm --dir sdk/ts install --frozen-lockfile
+          pnpm --dir relay install --frozen-lockfile
+          pnpm --dir web install --frozen-lockfile
+
+      - name: Build web app (WASM core and static page)
+        shell: bash
+        env:
+          MAST_RELAYS: http://127.0.0.1:8789
+        run: bash scripts/web-build-app.sh
+
+      - name: Typecheck and unit-test web app
+        shell: bash
+        run: |
+          pnpm --dir web run typecheck:app
+          pnpm --dir web run test
+          cargo test -p mast-web
+
+      - name: Build mastd and mast for e2e
+        shell: bash
+        run: cargo build -p mastd -p mast-cli
+
+      - name: Install Playwright Chromium
+        working-directory: web
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Configure local relay and run web app e2e
+        shell: bash
+        run: |
+          printf 'SIGNUP_TOKEN=test\n' > relay/.dev.vars
+          pnpm --dir web run e2e:app
 
   extension:
     name: Browser extension

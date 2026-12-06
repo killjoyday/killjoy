@@ -338,11 +338,13 @@ What each of the rule's aggregates over its target counts now on this device, pi
     "own": 900,                 // this device: seconds, items or opens
     "contributions": [ { "device": "c_…", "name": "phone", "this_device": false, "value": 300 } ],
     "counted": [ { "event": "01J…", "start": ms, "end": ms, "basis": "active",
-                   "app": "…", "domain": "…", "service": "…", "category": "…", "section": "…", "items": 4 } ]
+                   "app": "…", "domain": "…", "service": "…", "category": "…", "section": "…", "items": 4 } ],
+    "other_counted": [ { "event": "01J…", "device": "c_…", "start": ms, "end": ms, "basis": "audible",
+                         "app": "…", "domain": "…", "service": "…", "category": "…", "section": "…" } ]
   } ] }
 ```
 
-`own` is the sum of `end - start` over `counted` (or of `items`, or the number of opens). `not_found` for a rule that isn't held.
+`own` is the sum of `end - start` over `counted` (or of `items`, or the number of opens). `other_counted` (absent when empty) holds matching pieces from other devices whose `detail` stream this client holds, for shared aggregates; it may differ from `contributions` if another device has an unsynced open interval or its `detail` stream isn't readable. `not_found` for a rule that isn't held.
 
 ### `POST /retirements/{event}/cancel`
 

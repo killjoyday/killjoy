@@ -10,6 +10,7 @@ import {
   clientName,
   connection,
   ctx,
+  currentNow,
   now,
   proposals,
   proposalsError,
@@ -52,7 +53,7 @@ export function Proposals() {
     setError(null);
     try {
       const accepted = await api.acceptProposal(accepting.event);
-      const nowCtx = { ...c, now: Date.now() };
+      const nowCtx = { ...c, now: currentNow() };
       const lines = describeAcceptedProposal(accepted, accepting, nowCtx);
       const link = accepted.added
         ? { id: accepted.added.rule.id, label: `View ${accepted.added.rule.name || 'the new rule'}` }
@@ -200,7 +201,7 @@ export function Proposals() {
         {accepting?.retire && (
           <p>
             {acceptTargetRule
-              ? `Starts retiring ${acceptTargetRule.rule.name || 'the rule'}: ${retireConsequence(acceptTargetRule.rule, { ...c, now: Date.now() })}`
+              ? `Starts retiring ${acceptTargetRule.rule.name || 'the rule'}: ${retireConsequence(acceptTargetRule.rule, { ...c, now: currentNow() })}`
               : `Starts retiring ${ruleName(accepting.retire, c)} on its normal retirement terms.`}
           </p>
         )}

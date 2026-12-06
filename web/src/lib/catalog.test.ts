@@ -1,5 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { blocksUsing, categories, categoryCovers, categoryName, cleanDomain, effectiveMembers, mappingChanges } from './catalog';
+import {
+  allCategories,
+  blocksUsing,
+  categories,
+  categoryCovers,
+  categoryName,
+  categoryParent,
+  categoryShortName,
+  categoryTree,
+  cleanDomain,
+  effectiveMembers,
+  mappingChanges,
+  memberMatcher,
+  memberOf,
+  sectionMappedCategories,
+  sectionsOf,
+} from './catalog';
 import type { RuleState, StoredEvent } from '../api/types';
 
 function state(id: string, kind: 'block' | 'allow', target: RuleState['rule']['target'], extra: Partial<RuleState> = {}): RuleState {
@@ -59,5 +75,46 @@ describe('nested categories', () => {
     expect(members).toContain('instagram');
     const states = [state('a', 'block', { any: [{ category: 'social' }] })];
     expect(blocksUsing({ category: 'social/messaging' }, states).map((s) => s.rule.id)).toEqual(['a']);
+  });
+
+  it('builds a nested tree with children under their parent', () => {
+    const tree = categoryTree(allCategories());
+    const social = tree.find((n) => n.path === 'social');
+    expect(social).toBeDefined();
+    expect(social!.name).toBe('Social');
+    expect(social!.children.map((c) => [c.path, c.name])).toEqual([['social/messaging', 'Messaging']]);
+    expect(tree.some((n) => n.path === 'social/messaging')).toBe(false);
+    expect(categoryParent('social/messaging')).toBe('social');
+    expect(categoryParent('social')).toBeNull();
+    expect(categoryShortName('social/messaging')).toBe('Messaging');
+  });
+
+  it('includes custom nested category paths from mappings in the tree', () => {
+    const changes = mappingChanges([
+      mapping('add', { section: { service: 'youtube', section: 'shorts' } }, { category: 'video/short-form' }, 10),
+    ]);
+    const tree = categoryTree(allCategories(changes));
+    const video = tree.find((n) => n.path === 'video');
+    expect(video?.children.map((c) => c.path)).toEqual(['video/short-form']);
+  });
+});
+
+describe('section mappings', () => {
+  it('round-trips section matchers and tracks adds and removals', () => {
+    const matcher = { section: { service: 'youtube', section: 'shorts' } };
+    const member = memberOf(matcher);
+    expect(member).toEqual({ kind: 'section', service: 'youtube', section: 'shorts', value: 'youtube/shorts' });
+    expect(memberMatcher(member!)).toEqual(matcher);
+
+    const changes = mappingChanges([
+      mapping('add', matcher, { category: 'social' }, 1),
+      mapping('add', { section: { service: 'instagram', section: 'reels' } }, { category: 'video' }, 2),
+      mapping('remove', { section: { service: 'instagram', section: 'reels' } }, { category: 'video' }, 3),
+    ]);
+    expect(effectiveMembers({ category: 'social' }, changes).some((m) => m.kind === 'section' && m.value === 'youtube/shorts')).toBe(true);
+    expect(effectiveMembers({ category: 'video' }, changes).some((m) => m.kind === 'section' && m.value === 'instagram/reels')).toBe(false);
+    expect(sectionMappedCategories('youtube', 'shorts', changes)).toEqual(['social']);
+    expect(sectionMappedCategories('instagram', 'reels', changes)).toEqual([]);
+    expect(sectionsOf('youtube')).toContain('shorts');
   });
 });

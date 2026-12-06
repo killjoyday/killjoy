@@ -1,11 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { expect, test } from '@playwright/test';
-import { TOKEN } from '../playwright.config';
+import { DEMO_NOW, TOKEN } from '../playwright.config';
 import { open, settled } from './screens';
 
 async function startDemo(port: number, extraArgs: string[]): Promise<ChildProcess> {
   const bin = process.env.MAST_DEMO_BIN ?? '../target/debug/examples/dashboard-demo';
-  const child = spawn(bin, ['--port', String(port), '--token', TOKEN, ...extraArgs], {
+  const child = spawn(bin, ['--port', String(port), '--token', TOKEN, '--now', DEMO_NOW, ...extraArgs], {
     stdio: 'ignore',
   });
   const url = `http://127.0.0.1:${port}/`;
@@ -84,11 +84,22 @@ test('rules read in plain words, show richer state, and retiring says how long i
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel the retirement' }).click();
   await expect(loop).not.toContainText('retiring in');
 
-  // Rule detail shows sender and progress from RuleState.
+  // Rule detail shows sender, progress from RuleState and "What counted" breakdown.
   await page.getByRole('link', { name: 'Video budget' }).click();
   await expect(page.getByRole('heading', { name: 'Video budget', level: 1 })).toBeVisible();
   await expect(page.getByText(/added by laptop/)).toBeVisible();
   await expect(page.getByText(/of 45m used/)).toBeVisible();
+
+  const progressSummary = await page.locator('.progress-box .spread .num').first().innerText();
+  const usedAmount = progressSummary.replace(/ of .*$/, '');
+  const explain = page.locator('section.explain');
+  await expect(explain.getByRole('heading', { name: 'What counted' })).toBeVisible();
+  await expect(explain).toContainText('laptop');
+  await expect(explain).toContainText('Pixel 8');
+  await expect(explain).toContainText('YouTube');
+  await expect(explain.locator('.explain-basis', { hasText: 'active' }).first()).toBeVisible();
+  await expect(explain.locator('.explain-basis', { hasText: 'audible' }).first()).toBeVisible();
+  await expect(explain.locator('.explain-total')).toContainText(usedAmount);
 });
 
 test('a nested rule built in the builder is added and listed', async ({ page }) => {
@@ -194,6 +205,29 @@ test('categories show members, take additions and resolve lookups', async ({ pag
   await page.getByRole('button', { name: 'Remove nebula.tv from Video' }).click();
   await expect(page.getByRole('dialog')).toContainText('Video budget: keeps covering it for 1 day');
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+
+  // Nested categories appear indented under their parent.
+  const nav = page.getByRole('navigation', { name: 'Categories and services' });
+  const nestedMessaging = nav.locator('ul.label-sub a', { hasText: 'Messaging' });
+  await expect(nestedMessaging).toBeVisible();
+  await nestedMessaging.click();
+  await expect(page.getByRole('heading', { name: 'Messaging', level: 2 })).toBeVisible();
+  await expect(page.getByText('under Social')).toBeVisible();
+
+  // Adding and removing a known section mapping (YouTube Shorts -> Social).
+  await nav.getByRole('link', { name: /^Social/ }).click();
+  await expect(page.getByRole('heading', { name: 'Social', level: 2 })).toBeVisible();
+  await page.getByRole('radio', { name: 'Section' }).check();
+  await page.getByRole('combobox', { name: 'Service', exact: true }).selectOption('youtube');
+  await page.getByRole('combobox', { name: 'Section', exact: true }).selectOption('shorts');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'YouTube Shorts' })).toContainText('YouTube Shorts now counts as Social');
+  await expect(page.locator('.members').getByText('YouTube Shorts', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Remove YouTube Shorts from Social' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove it' }).click();
+  await expect(page.getByRole('button', { name: 'Remove YouTube Shorts from Social' })).toHaveCount(0);
+  await expect(page.getByText('Removed from Social (1)')).toBeVisible();
 });
 
 test('devices list clients with access readings, admit an agent and remove an app', async ({ page }) => {

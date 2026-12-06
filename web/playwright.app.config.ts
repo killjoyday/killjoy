@@ -24,7 +24,8 @@ export default defineConfig({
     ...devices['Desktop Chrome'],
     viewport: { width: 1280, height: 900 },
     // The device reckons days in UTC; so does the browser, so days agree.
-    timezoneId: 'Etc/UTC',
+    // 'UTC' (rather than 'Etc/UTC') is accepted by both Chromium and Firefox.
+    timezoneId: 'UTC',
     locale: 'en-AU',
   },
   webServer: [
