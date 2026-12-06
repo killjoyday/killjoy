@@ -16,14 +16,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use mast_crypto::{
-    b64, decode_event, new_account_id, new_event_id, new_ext_stream_id, new_person_id, seal_event,
+    b64, decode_event, new_account_id, new_event_id, new_ext_stream_id, seal_event, sign_grant,
     sign_payload, unwrap_stream_key, wrap_stream_key, AccountSecret, CryptoError, EncKeyPair,
-    GrantSet, Identity, PairingSecret, SignPublicKey,
+    GrantSet, Identity, PairingSecret, PersonKey, SignPublicKey,
 };
 use mast_model::{
     AccountId, AddBlockCap, Body, ClientId, ClientKind, Envelope, GrantPayload, PairingRequest,
-    PairingResponse, PersonId, RevocationPayload, RuleCaps, Signer, StreamClass, StreamKeyPayload,
-    StreamOp, TimeMs, ALL_STREAMS,
+    PairingResponse, RevocationPayload, RuleCaps, Signer, StreamClass, StreamKeyPayload, StreamOp,
+    TimeMs, ALL_STREAMS,
 };
 use mast_sync::{
     FetchEventsParams, RelayClient, RelayErrorCode, SubscribeConfig, SubscribeMessage, SyncError,
@@ -83,11 +83,10 @@ fn expect_relay_code<T: std::fmt::Debug>(
 #[allow(clippy::too_many_arguments)]
 fn make_grant(
     account: &AccountId,
-    person: &PersonId,
+    person: &PersonKey,
     issuer: &Identity,
     subject: &Identity,
     kind: ClientKind,
-    name: &str,
     streams: BTreeMap<String, Vec<StreamOp>>,
     rules: Option<RuleCaps>,
     issue: bool,
@@ -95,14 +94,14 @@ fn make_grant(
     expires_at: Option<TimeMs>,
 ) -> String {
     let payload = GrantPayload {
-        v: 1,
+        v: 2,
         account: account.clone(),
         client: subject.client_id().clone(),
         sign_key: subject.sign_key().to_b64(),
         enc_key: subject.enc_key().to_b64(),
         kind,
-        person: person.clone(),
-        name: name.to_owned(),
+        person: person.person_id(),
+        person_key: Some(person.public_key().to_b64()),
         streams,
         rules,
         issue,
@@ -110,7 +109,9 @@ fn make_grant(
         expires_at,
         issuer: issuer.client_id().clone(),
     };
-    sign_payload(issuer, &payload)
+    // Always signed by the person too: a root grant needs it, a grant from a
+    // root for another person needs it, and any other grant may carry it.
+    sign_grant(issuer, &payload, Some(person))
 }
 
 /// The rule rights a grant must carry before it may have `issue`.
@@ -178,7 +179,7 @@ async fn run() -> Result<()> {
     let root = Arc::new(Identity::generate());
     let root_client = RelayClient::new(&relay_url, root.clone())?;
     let account = new_account_id();
-    let person = new_person_id();
+    let person = PersonKey::generate();
     let account_secret = AccountSecret::generate();
 
     // 1. Time and clock offset
@@ -206,7 +207,6 @@ async fn run() -> Result<()> {
         &root,
         &root,
         ClientKind::Device,
-        "Interop Root",
         all_streams_rw(),
         Some(RuleCaps {
             add_block: Some(AddBlockCap {
@@ -310,7 +310,6 @@ async fn run() -> Result<()> {
                 &root,
                 &device2,
                 ClientKind::Device,
-                "Interop Device 2",
                 all_streams_rw(),
                 Some(every_rule_right()),
                 true,
@@ -328,7 +327,6 @@ async fn run() -> Result<()> {
                 &root,
                 &plain_device,
                 ClientKind::Device,
-                "Non-issuing Device",
                 all_streams_rw(),
                 None,
                 false,
@@ -357,7 +355,6 @@ async fn run() -> Result<()> {
                 &device2,
                 &agent,
                 ClientKind::Agent,
-                "Interop Agent",
                 agent_streams,
                 Some(agent_rules.clone()),
                 false,
@@ -390,7 +387,6 @@ async fn run() -> Result<()> {
                 &agent,
                 &rogue,
                 ClientKind::App,
-                "Rogue",
                 BTreeMap::new(),
                 None,
                 false,
@@ -410,7 +406,6 @@ async fn run() -> Result<()> {
                 &plain_device,
                 &rogue,
                 ClientKind::App,
-                "Rogue 2",
                 BTreeMap::new(),
                 None,
                 false,
@@ -441,7 +436,6 @@ async fn run() -> Result<()> {
                 &root,
                 &narrow,
                 ClientKind::Device,
-                "Narrow Issuer",
                 all_streams_rw(),
                 None,
                 true,
@@ -455,7 +449,7 @@ async fn run() -> Result<()> {
             )?;
 
             // Only a root key may issue a grant for another person.
-            let other_person = new_person_id();
+            let other_person = PersonKey::generate();
             let stranger = Identity::generate();
             let other_person_grant = make_grant(
                 &account,
@@ -463,7 +457,6 @@ async fn run() -> Result<()> {
                 &device2,
                 &stranger,
                 ClientKind::Device,
-                "Other Person",
                 all_streams_rw(),
                 None,
                 false,
@@ -506,7 +499,6 @@ async fn run() -> Result<()> {
                 &root,
                 &already_expired_id,
                 ClientKind::App,
-                "Already Expired",
                 BTreeMap::new(),
                 None,
                 false,
@@ -526,7 +518,6 @@ async fn run() -> Result<()> {
                 &root,
                 &short_lived,
                 ClientKind::App,
-                "Short Lived",
                 BTreeMap::new(),
                 None,
                 false,
@@ -563,7 +554,6 @@ async fn run() -> Result<()> {
                 &device2,
                 &d3,
                 ClientKind::Device,
-                "Chain 3",
                 all_streams_rw(),
                 Some(every_rule_right()),
                 true,
@@ -581,7 +571,6 @@ async fn run() -> Result<()> {
                 &d3,
                 &d4,
                 ClientKind::Device,
-                "Chain 4",
                 all_streams_rw(),
                 Some(every_rule_right()),
                 true,
@@ -599,7 +588,6 @@ async fn run() -> Result<()> {
                 &d4,
                 &d5,
                 ClientKind::Device,
-                "Chain 5 Too Long",
                 all_streams_rw(),
                 Some(every_rule_right()),
                 true,
@@ -1363,7 +1351,6 @@ async fn run() -> Result<()> {
                 &device2,
                 &late_app,
                 ClientKind::App,
-                "Late App",
                 BTreeMap::new(),
                 None,
                 false,
@@ -1478,7 +1465,6 @@ async fn run() -> Result<()> {
                 &root,
                 &new_device,
                 ClientKind::Device,
-                &opened_req.name,
                 all_streams_rw(),
                 Some(every_rule_right()),
                 true,
@@ -1490,7 +1476,7 @@ async fn run() -> Result<()> {
             let resp = PairingResponse {
                 relay: relay_url.clone(),
                 account: account.clone(),
-                person: person.clone(),
+                person: person.person_id(),
                 grant: paired_grant,
                 roots: account_info.roots.clone(),
                 account_secret: account_secret.to_b64().to_string(),
