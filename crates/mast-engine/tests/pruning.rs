@@ -217,13 +217,7 @@ fn unsent_events_and_the_current_session_survive() {
         &phone(),
         &detail(&phone()),
         Some(start),
-        CoreEvent::Session(Session {
-            kind: SessionKind::Unlock,
-            app: None,
-            service: None,
-            category: None,
-            cause: SessionCause::Unknown,
-        }),
+        CoreEvent::Session(Session::unlock()),
     );
     let old = w.usage(&phone(), start.plus(HOUR), 15, &youtube());
     let recent = w.usage(&phone(), t().minus(HOUR), 10, &youtube());

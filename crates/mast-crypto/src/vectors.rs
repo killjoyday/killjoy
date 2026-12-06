@@ -11,13 +11,14 @@ use hpke::rand_core::{TryCryptoRng, TryRng};
 use mast_model::{
     signed_input, stream_id_input, AccountId, Action, AddBlockCap, Aggregate, Attestation, Body,
     Cancel, Capabilities, ClientKind, Cmp, Condition, Context, ContextIs, Contribution, CoreEvent,
-    Directory, DirectoryEntry, Envelope, EventId, Exit, Foreground, GrantPayload, Heartbeat, Label,
-    Mapping, MappingOp, Matcher, Notification, PairingRequest, PairingResponse, PersonAdmitted,
-    PersonAnswer, PersonId, PersonInvite, Presence, PresenceState, Proposal, PrunePayload, Receipt,
-    ReceiptKind, Report, Retire, RetireTerms, RevocationPayload, Rule, RuleCaps, RuleId, RuleKind,
-    RuleTime, Schedule, Scope, Session, SessionCause, SessionKind, Silence, SilencePolicy,
-    Snapshot, Source, StreamClass, StreamId, StreamKeyPayload, StreamOp, Target, TimeMs, Total,
-    Usage, Window, Zone, ALL_STREAMS, GRANT_CONTEXT, PERSON_CONTEXT, SLOT_CONTEXT,
+    Directory, DirectoryEntry, Envelope, EventId, Exit, Foreground, Front, GrantPayload, Heartbeat,
+    Label, Mapping, MappingOp, Matcher, Notification, PairingRequest, PairingResponse,
+    PersonAdmitted, PersonAnswer, PersonId, PersonInvite, Presence, PresenceState, Proposal,
+    PrunePayload, Receipt, ReceiptKind, Report, Retire, RetireTerms, RevocationPayload, Rule,
+    RuleCaps, RuleId, RuleKind, RuleTime, Schedule, Scope, Session, SessionCause, SessionKind,
+    Silence, SilencePolicy, Snapshot, Source, StreamClass, StreamId, StreamKeyPayload, StreamOp,
+    Target, TimeMs, Total, Usage, Window, Zone, ALL_STREAMS, GRANT_CONTEXT, PERSON_CONTEXT,
+    SLOT_CONTEXT,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -1614,6 +1615,9 @@ fn model() -> Value {
             app: Some("org.mozilla.firefox".into()),
             service: Some("youtube".into()),
             category: Some("video".into()),
+            domain: None,
+            section: None,
+            from: None,
             cause,
         })
     };
@@ -1671,6 +1675,24 @@ fn model() -> Value {
         session(SessionKind::Open, SessionCause::Link),
         session(SessionKind::Open, SessionCause::Launcher),
         session(SessionKind::Open, SessionCause::Unknown),
+        // An open of one section of a site, from another.
+        CoreEvent::Session(Session::open(
+            Front {
+                app: Some("org.mozilla.firefox".into()),
+                domain: Some("youtube.com".into()),
+                service: Some("youtube".into()),
+                category: Some("video".into()),
+                section: Some("shorts".into()),
+            },
+            Some(Front {
+                app: Some("org.mozilla.firefox".into()),
+                domain: Some("youtube.com".into()),
+                service: Some("youtube".into()),
+                category: Some("video".into()),
+                section: Some("feed".into()),
+            }),
+            SessionCause::Link,
+        )),
         CoreEvent::Notification(Notification {
             app: "org.signal".into(),
             service: Some("signal".into()),

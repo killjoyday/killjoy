@@ -961,21 +961,26 @@ impl Backend for FakeBackend {
                         if s.kind != SessionKind::Open {
                             continue;
                         }
-                        let activity = mast_engine::Activity {
-                            app: s.app.clone(),
-                            domain: None,
-                            service: s.service.clone(),
-                            category: s.category.clone(),
-                            section: None,
-                            local: None,
-                        };
-                        let matched = match &state.rule.target {
-                            Target::Any(ms) => ms.iter().any(|m| matches_activity(m, &activity)),
-                            Target::AllExcept(ms) => {
-                                !ms.iter().any(|m| matches_activity(m, &activity))
+                        // The front moved into the target.
+                        let matches = |front: &mast_model::Front| {
+                            let activity = mast_engine::Activity {
+                                app: front.app.clone(),
+                                domain: front.domain.clone(),
+                                service: front.service.clone(),
+                                category: front.category.clone(),
+                                section: front.section.clone(),
+                                local: None,
+                            };
+                            match &state.rule.target {
+                                Target::Any(ms) => {
+                                    ms.iter().any(|m| matches_activity(m, &activity))
+                                }
+                                Target::AllExcept(ms) => {
+                                    !ms.iter().any(|m| matches_activity(m, &activity))
+                                }
                             }
                         };
-                        if !matched {
+                        if !matches(&s.front()) || s.from.as_ref().is_some_and(matches) {
                             continue;
                         }
                         let is_me = ev.sender == me;
@@ -987,10 +992,10 @@ impl Backend for FakeBackend {
                             items: 0,
                             basis: None,
                             app: s.app,
-                            domain: None,
+                            domain: s.domain,
                             service: s.service,
                             category: s.category,
-                            section: None,
+                            section: s.section,
                         };
                         if is_me {
                             own_whole += 1;

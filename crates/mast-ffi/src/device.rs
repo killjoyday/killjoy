@@ -1237,7 +1237,11 @@ impl Device {
         let mut unlocks = 0u32;
         for ev in sessions {
             if let Ok(Some(CoreEvent::Session(session))) = CoreEvent::from_body(&ev.body) {
+                // An open of an app is one from another app: moving between
+                // sites in a browser doesn't open the browser again.
+                let from_app = session.from.as_ref().and_then(|from| from.app.as_ref());
                 match session.app {
+                    Some(app) if from_app == Some(&app) => {}
                     Some(app) => *opens_by_app.entry(app).or_default() += 1,
                     None => unlocks = unlocks.saturating_add(1),
                 }

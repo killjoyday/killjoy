@@ -32,7 +32,7 @@ The node owns one `Engine` and:
 
 A call costs what the rules and the events inside their windows cost, not the whole history.
 
-- **The index** is built once and updated by each `apply`: the rule, retirement, cancellation, approval and mapping events that pass the checks in "Which events count"; the latest heartbeat per device; contributions by rule, aggregate and device; this device's usage ordered by start, its opens and unlocks ordered by time; the latest context per key; exit receipts per rule; and, for event types some rule's `events` source names, those events ordered by `received`. Mappings have lookup tables by label and by member, so resolving an activity touches only the mappings that could name it. Replacing an unsent event with its stamped copy removes the old entry and adds the new one. A change of facts rebuilds the index.
+- **The index** is built once and updated by each `apply`: the rule, retirement, cancellation, approval and mapping events that pass the checks in "Which events count"; the latest heartbeat per device; contributions by rule, aggregate and device; this device's usage ordered by start, its opens (what each opened and from what) and unlocks ordered by time; the latest context per key; exit receipts per rule; and, for event types some rule's `events` source names, those events ordered by `received`. Mappings have lookup tables by label and by member, so resolving an activity touches only the mappings that could name it. Replacing an unsent event with its stamped copy removes the old entry and adds the new one. A change of facts rebuilds the index.
 - **Each rule keeps its state** (in force, lifted, retired, what it contributes, and its time-invariant `when_bound` for `holds_until`) together with the time until which that state holds. Dynamic parts of `holds_until` (such as `now + retire.delay_ms`, pending retirements, allows and loosening mappings) are combined at evaluation time so cached frames never carry a stale hold deadline. The state is worked out again only when that time comes, when an event the rule depends on arrives (usage, opens and unlocks for a rule with a target aggregate or a session window; context; heartbeats for a rule with a silence policy; its own contributions and exit receipts; the event types it names), when any rule, retirement, cancellation, approval or mapping arrives, or when `last_heard` moves across the rule's silence threshold. A state that depends on an unsent event is good only for the instant it was computed at.
 - **Aggregates are kept as running sums** per rule and window. A new usage event or open is added to the sums it falls in; a sum is started again only when its window moves on. Rolling windows find their events by time range.
 - **Whether an activity matches a rule's target** is remembered per rule and activity, with the time until which the answer holds (a loosening mapping can mature).
@@ -121,7 +121,7 @@ What people read (the node's `GET /usage/summary` and `GET /usage/detail`, the d
 ## Aggregates
 
 - `target_seconds` adds the part of each matching usage piece that falls inside the window: a piece of a `core/foreground` interval (see above) or a `core/usage` event. A piece is placed by the sending device's clock (body `time`, plus the interval's length).
-- `target_opens` counts matching `core/session` events of kind `open`; `target_items` sums `items` of matching usage. Both are placed by body `time`.
+- `target_opens` counts the `core/session` events of kind `open` that move the front into the target: what the open names matches the target, and what it says was in front before (`from`) doesn't. An open without `from` (nothing was in front, or a device recorded it before `from` existed) counts if it matches. `target_items` sums `items` of matching usage. Both are placed by body `time`.
 - **`scope: shared`** with a `day`, `week` or `hour` window: this device's own value plus, for each other device of the rule's subject, its latest `core/contribution` for the rule and aggregate index, counted only if its `window_start` equals the current window's start. Non-finite contributions are ignored and negative ones count as zero.
 - **`scope: local`**, `session` and `rolling_ms` windows use only this device's events and publish no contribution.
 - **`events` sources** count or sum matching events from any stream: from the client `from` names, or, with no `from`, from any client of the rule's owner or subject. Another person's app or agent can't satisfy or count towards a rule that isn't about them or theirs. Within those people, any client counts, including an app writing in its own `ext` stream: that is what the source is for, and the bound person could equally send such events from their own device. A rule that should trust one integration only names it in `from`. **Attestations are the exception:** a `core/attestation` counts only as the person's own act, from a `device` client of the rule's subject, in the account's `rules` stream (or `state`, where the Android app recorded uses of a way through until December 2026), as acceptances are counted. A way through a block (a pass, an ask, a tag, earned time) is an `unless` over these, so no app, agent or browser can open one, and the node checks a use before recording it (`docs/node.md`, "Ways through"). A tag is a speed bump, not a lock: its id is in the rule, and a writable tag can be given any id. They are placed by the relay's `received` time (now for this device's unsent events), not the sender's clock, so an app can't backdate them. Every device sees the same events, so they are never summed through contributions, whatever their scope. A `field` that isn't a finite number counts as zero.
@@ -194,27 +194,50 @@ A rule stops pinning history once its retirement took effect at least `keep_ms` 
 
 `rcargo bench -p mast-engine` (`benches/device.rs`) times each call on a phone with 90 days of history from three devices under 25 rules, for the reference and for the engine before and after a prune, and reports memory. It checks that all three agree before timing anything.
 
-On the shared build machine on 6 December 2026, with 96,945 events (medians; the machine was busier than for earlier runs, so compare columns, not runs):
+On the shared build machine on 7 December 2026, with 96,945 events, every open saying what it was opened from (medians; the machine is shared, so compare columns, not runs):
 
 | Call | Reference | Engine | Engine, pruned |
 | --- | --- | --- | --- |
-| `evaluate`, nothing new | 59 ms | 7.5 µs | 4.3 µs |
-| `evaluate` after a new usage event | 64 ms | 130 µs | 71 µs |
-| `decide` | 52 ms | 6.2 µs | 3.6 µs |
-| `decide` straight after a new usage event | 76 ms | 126 µs | 69 µs |
-| `rules` | 51 ms | 22 µs | 14 µs |
-| `apply`, a new usage event | 11.5 µs | 4.1 µs | 2.0 µs |
-| `revise`, the open foreground interval one tick longer | 15 µs | 5.7 µs | 3.0 µs |
-| `evaluate` after that revise | 138 ms | 119 µs | 67 µs |
-| `decide` after that evaluate | 118 ms | 8.4 µs | 4.8 µs |
-| `snapshot` | 714 ms | 453 ms | 40 ms |
-| `restore` | 1.23 s | 435 ms | 48 ms |
-| first `evaluate` after a restore | 139 ms | 87 ms | 8.6 ms |
-| memory, events and index | 239 MB | 164 MB | 28 MB |
+| `evaluate`, nothing new | 73 ms | 6.3 µs | 6.2 µs |
+| `evaluate` after a new usage event | 66 ms | 75 µs | 72 µs |
+| `decide` | 60 ms | 4.2 µs | 4.1 µs |
+| `decide` straight after a new usage event | 62 ms | 72 µs | 70 µs |
+| `rules` | 60 ms | 14 µs | 14 µs |
+| `apply`, a new usage event | 11 µs | 2.3 µs | 2.0 µs |
+| `revise`, the open foreground interval one tick longer | 10.5 µs | 3.3 µs | 3.0 µs |
+| `evaluate` after that revise | 69 ms | 72 µs | 70 µs |
+| `decide` after that evaluate | 62 ms | 5.6 µs | 5.6 µs |
+| `snapshot` | 508 ms | 244 ms | 36 ms |
+| `restore` | 714 ms | 329 ms | 48 ms |
+| first `evaluate` after a restore | 73 ms | 53 ms | 7.1 ms |
+| memory, events and index | 268 MB | 178 MB | 31 MB |
 
-Growing the open foreground interval every tick costs what a new usage event did once a minute. The first prune took 175 ms and kept 15,276 events (a 4.5 MB snapshot instead of 28 MB); the next day's took 3 ms. Almost all the memory is the events themselves, about 2 KB each, most of it their JSON bodies.
+Growing the open foreground interval every tick costs what a new usage event did once a minute. The first prune took 179 ms and kept 15,276 events (a 4.8 MB snapshot instead of 29 MB); the next day's took 4 ms. Almost all the memory is the events themselves, about 2 KB each, most of it their JSON bodies: the `from` on each open adds about 1 KB to it (178 MB against 164 MB for the same history with opens that don't say). Counting opens by where they came from changed no timing beyond the machine's noise.
 
-## Open
+## Opens
 
-- **Opens on a domain or section target never count.** A `core/session` carries an app, a service and a category but no domain or section, so `target_opens` over a target that names a domain or a section finds nothing. The engine can't repair this from what it is given: guessing opens from usage would count a long visit, which the tracker may split into several intervals, as many opens or as none, depending on a threshold nobody chose. The fix is in the model: give `Session` optional `domain` and `section` fields, as `Usage` has. The node's tracker already knows both when it records an open, and the engine then needs one change, carrying the two fields into the open's activity in `store.rs`. That touches `docs/protocol.md`, `mast-model` and the tracker, so it is left as a proposal here.
-- **Usage in a local selection is never counted.** `Matcher::Local` matches an `Activity` that carries the selection's token on its device, so blocks, allows and exceptions on a local selection work. Usage and session events carry no token, so an aggregate over a target made only of local selections stays at zero. On iOS the system counts such usage itself and reports thresholds, not usage, so this needs a design of its own rather than a field.
+An open of a target is a moment the front moves into it from outside it. A device records a `core/session` open whenever the app, site or section in front changes, naming what came to the front and what was in front before (`docs/protocol.md`, "Opens and unlocks"); the engine counts the opens whose new front matches the target and whose old one doesn't. So:
+
+| What happened | Opens of the browser | of `reddit.com` | of YouTube | of YouTube Shorts |
+| --- | --- | --- | --- | --- |
+| The browser comes up on Reddit | 1 | 1 | | |
+| Another Reddit page; a moment with no site between pages (held, `docs/node.md`) | | | | |
+| Reddit to YouTube's feed | | | 1 | |
+| YouTube's feed to Shorts | | | | 1 |
+| Back to a Reddit tab | | 1 | | |
+| A blank tab, left there | | | | |
+| From the blank tab to Reddit | | 1 | | |
+
+**Why this reading.** A limit on opens is about checking: how often the person goes to the thing. Counting every page load would make a limit of ten opens of a site run out in one visit; counting only app changes would never count a site. The engine could guess opens from foreground intervals, but where one visit ends depends on how the tracker splits intervals, and a reader would need the interval before each one; `from` makes each open stand on its own, so every reader (both engines, `mast-view`, the summaries) counts it with one match more and nothing else.
+
+**A glance counts.** Two seconds on a site is an open of it, and coming back is an open of what you came back to. A glance is exactly the checking an opens limit is for, and counting it is the stricter reading. The only moments not counted are the ones the tracker never reports as a change: a browser naming no site for less than three seconds between pages.
+
+**What changes for opens recorded before.** They have no `from` and are counted as before: once for every target they match. They also have no domain or section, so a limit on opens of a site still doesn't see them; it counts from the first open a device records with this build. Opens recorded from now on aren't counted for a target the front was already in, so a limit on opens of a browser app, or of a service with sections, counts fewer than it would have: moving between sites no longer opens the browser again, and YouTube's feed to Shorts no longer opens YouTube again.
+
+## Not counted: usage in a local selection
+
+`Matcher::Local` names a selection made on one device that nothing else can read: on iOS, apps picked in Apple's picker come back as opaque tokens. Blocks, allows and exceptions on a local selection work (an `Activity` carries the token on its device). An aggregate over a target made only of local selections stays at zero on every device: usage, foreground and session events carry no token.
+
+This is left so on purpose. No device makes local selections today; only an iOS app would, and iOS never hands an app usage of the apps behind a token, so a token field on `core/foreground` would never be filled. What iOS gives instead is a callback when the selection's usage crosses a threshold the app registered (`DeviceActivityMonitor`). A limit on a local selection would be built from that: the iOS node registers the rule's threshold for the selection when the rule arrives, and when the callback fires records an event the engine reads as the aggregate having crossed on that device. That is a design of its own, made when the iOS app is.
+
+What a person sees until then: such a rule is listed and its "what counted" shows nothing counted and a value of zero, so it never fires from Mast's count. Treating it as crossed instead would block the selection at once and for good, which is not stricter in any useful sense; refusing the rule would only make it count nowhere, which is the same thing said louder.

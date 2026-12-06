@@ -1239,6 +1239,87 @@ async fn browser_observation_enriches_focused_browser_and_ignores_background_bro
         .all(|i| i.usage.section.as_deref() == Some("shorts")));
 }
 
+/// "Open Reddit at most three times a day": each time Reddit comes to the
+/// front from something else is an open, a moment with no site between two
+/// pages isn't, and a real blank tab is once the hold runs out.
+#[tokio::test]
+async fn a_limit_on_opens_of_a_site_counts_each_time_it_comes_to_the_front() {
+    let f = fixture();
+    let heartbeat = |at: TimeMs| BrowserHeartbeat {
+        browser: "firefox".into(),
+        enabled: true,
+        incognito_allowed: true,
+        extension_version: Some("0.1.0".into()),
+        at,
+    };
+    let now = f.node.status().await.unwrap().now;
+    f.node.browser_heartbeat(heartbeat(now)).await.unwrap();
+    let limit = f
+        .node
+        .add_rule(rule(serde_json::json!({
+            "kind": "block",
+            "name": "Reddit three times a day",
+            "target": { "any": [{ "domain": "reddit.com" }] },
+            "when": { "aggregate": { "source": "target_opens", "window": "day",
+                                     "scope": "local", "cmp": "at_least", "value": 3.0 } },
+            "action": [{ "do": "block", "close": false }],
+        })))
+        .await
+        .unwrap();
+    f.front("Firefox").await;
+    let visit = |domain: Option<&str>| {
+        let node = &f.node;
+        let domain = domain.map(str::to_owned);
+        async move {
+            let at = node.status().await.unwrap().now;
+            node.browser_heartbeat(heartbeat(at)).await.unwrap();
+            node.browser_observation(BrowserObservation {
+                browser: "firefox".into(),
+                domain,
+                section: None,
+                title: None,
+                at,
+                incognito: false,
+                audible: false,
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let opens = || async {
+        f.node
+            .explain_rule(limit.rule.id.clone())
+            .await
+            .unwrap()
+            .aggregates[0]
+            .own
+    };
+
+    assert!(visit(Some("reddit.com")).await.allowed);
+    f.pass(20_000).await;
+    // The next page: a moment with no site, then Reddit again.
+    visit(None).await;
+    f.clock.advance(400);
+    assert!(visit(Some("reddit.com")).await.allowed);
+    f.pass(20_000).await;
+    assert_eq!(opens().await, 1.0);
+
+    // Away to another site and back.
+    visit(Some("example.org")).await;
+    f.pass(20_000).await;
+    assert!(visit(Some("reddit.com")).await.allowed);
+    f.pass(20_000).await;
+    assert_eq!(opens().await, 2.0);
+
+    // A blank tab for long enough is something else in front.
+    visit(None).await;
+    f.pass(15_000).await;
+    let dec = visit(Some("reddit.com")).await;
+    assert_eq!(opens().await, 3.0);
+    assert!(!dec.allowed, "the third open reaches the limit");
+    assert_eq!(dec.restrictions[0].rule, limit.rule.id);
+}
+
 #[tokio::test]
 async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enforcement() {
     let f = fixture();

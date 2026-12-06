@@ -243,7 +243,10 @@ pub(crate) struct ForegroundEntry<'a> {
 pub(crate) struct OpenEntry<'a> {
     pub sender: &'a ClientId,
     pub time: TimeMs,
+    /// What came to the front.
     pub act: Act<'a>,
+    /// What was in front before it, if known.
+    pub from: Option<Act<'a>>,
 }
 
 /// An event that may feed an `events` aggregate source.
@@ -527,12 +530,21 @@ impl<'a> Index<'a> {
                     act: Act {
                         device: &e.sender,
                         app: session.app.as_deref(),
-                        domain: None,
+                        domain: session.domain.as_deref(),
                         service: session.service.as_deref(),
                         category: session.category.as_deref(),
-                        section: None,
+                        section: session.section.as_deref(),
                         local: None,
                     },
+                    from: session.from.as_ref().map(|from| Act {
+                        device: &e.sender,
+                        app: from.app.as_deref(),
+                        domain: from.domain.as_deref(),
+                        service: from.service.as_deref(),
+                        category: from.category.as_deref(),
+                        section: from.section.as_deref(),
+                        local: None,
+                    }),
                 }),
                 SessionKind::Unlock if mine => self.unlocks.push(e.body.time),
                 SessionKind::Unlock => {}

@@ -232,13 +232,7 @@ fn unlock(w: &mut World, time: TimeMs, received: TimeMs) {
         &detail(&phone()),
         Some(received),
         time,
-        CoreEvent::Session(Session {
-            kind: SessionKind::Unlock,
-            app: None,
-            service: None,
-            category: None,
-            cause: SessionCause::Unknown,
-        }),
+        CoreEvent::Session(Session::unlock()),
     );
     w.push(event);
 }

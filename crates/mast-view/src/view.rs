@@ -15,8 +15,9 @@ use mast_engine::{Activity, Engine, Facts, Now};
 use mast_model::observe::Interval as ObservedInterval;
 use mast_model::summary;
 use mast_model::{
-    Aggregate, ClientId, ClientKind, Condition, CoreEvent, Decoded, EventId, Mapping, Matcher,
-    Rule, RuleId, RuleKind, RuleTime, Scope, SessionKind, Source, StreamClass, TimeMs, Window,
+    Aggregate, ClientId, ClientKind, Condition, CoreEvent, Decoded, EventId, Front, Mapping,
+    Matcher, Rule, RuleId, RuleKind, RuleTime, Scope, SessionKind, Source, StreamClass, TimeMs,
+    Window,
 };
 
 use crate::history::{History, Query};
@@ -262,8 +263,10 @@ impl Reader<'_> {
                 } else if let Some(event) = self.history.get(&c.event)? {
                     if let Ok(Some(CoreEvent::Session(s))) = CoreEvent::from_body(&event.body) {
                         piece.app = s.app;
+                        piece.domain = s.domain;
                         piece.service = s.service;
                         piece.category = s.category;
+                        piece.section = s.section;
                     }
                 }
                 counted.push(piece);
@@ -333,23 +336,36 @@ impl Reader<'_> {
                             if s.kind != SessionKind::Open {
                                 continue;
                             }
-                            let own_labels = self.labeler.own(s.app.as_deref(), None);
-                            let activity = mast_engine::Activity {
-                                app: s.app.clone(),
-                                domain: None,
-                                service: own_labels.service.or_else(|| s.service.clone()),
-                                category: own_labels.category.or_else(|| s.category.clone()),
-                                section: None,
-                                local: None,
+                            // As the engine counts this device's opens: the
+                            // front moved into the target.
+                            let matches = |front: &Front| {
+                                let own_labels = self
+                                    .labeler
+                                    .own(front.app.as_deref(), front.domain.as_deref());
+                                let activity = mast_engine::Activity {
+                                    app: front.app.clone(),
+                                    domain: front.domain.clone(),
+                                    service: own_labels.service.or_else(|| front.service.clone()),
+                                    category: own_labels
+                                        .category
+                                        .or_else(|| front.category.clone()),
+                                    section: front.section.clone(),
+                                    local: None,
+                                };
+                                engine.rule_matches_activity(
+                                    self.facts,
+                                    now,
+                                    &rule,
+                                    &event.sender,
+                                    &activity,
+                                )
                             };
-                            if engine.rule_matches_activity(
-                                self.facts,
-                                now,
-                                &rule,
-                                &event.sender,
-                                &activity,
-                            ) {
-                                let labels = self.labeler.labels(s.app.as_deref(), None, None);
+                            if matches(&s.front()) && !s.from.as_ref().is_some_and(matches) {
+                                let labels = self.labeler.labels(
+                                    s.app.as_deref(),
+                                    s.domain.as_deref(),
+                                    s.section.as_deref(),
+                                );
                                 other_counted.push(CountedPiece {
                                     event: event.id.clone(),
                                     device: Some(event.sender.clone()),
@@ -358,10 +374,10 @@ impl Reader<'_> {
                                     items: 0,
                                     basis: None,
                                     app: s.app,
-                                    domain: None,
+                                    domain: s.domain,
                                     service: labels.service.or(s.service),
                                     category: labels.category.or(s.category),
-                                    section: None,
+                                    section: s.section,
                                 });
                             }
                         }

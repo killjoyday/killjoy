@@ -332,11 +332,29 @@ export type Presence = Infer<typeof Presence>;
 export const SessionKind = enumOf("SessionKind", ["unlock", "open"]);
 export const SessionCause = enumOf("SessionCause", ["notification", "link", "launcher", "unknown"]);
 
+/** What was in front: an app, and the site and section it showed. */
+export const Front = object("Front", {
+  app: optional(string()),
+  domain: optional(string()),
+  service: optional(string()),
+  category: optional(string()),
+  section: optional(string()),
+});
+export type Front = Infer<typeof Front>;
+
+/**
+ * An unlock, or something coming to the front. An open's `from` is what was
+ * in front just before it; a limit on opens counts the moments the front
+ * moves into its target (`docs/engine.md`, "Aggregates").
+ */
 export const Session = object("Session", {
   kind: SessionKind,
   app: optional(string()),
+  domain: optional(string()),
   service: optional(string()),
   category: optional(string()),
+  section: optional(string()),
+  from: optional(Front),
   cause: withDefault(SessionCause, () => "unknown" as const),
 });
 export type Session = Infer<typeof Session>;
