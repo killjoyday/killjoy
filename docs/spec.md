@@ -83,7 +83,8 @@ Mast never logs content: no keystrokes, screenshots, message text or contacts. U
 |---|---|---|
 | `core/rule` | A block or an allow (section 3) | Appended, immutable |
 | `core/retire` | A request to retire a rule | Appended |
-| `core/cancel` | Cancels a pending retirement | Appended |
+| `core/cancel` | Cancels a pending retirement or release | Appended |
+| `core/release` | Gives up a revoked device's rules that devices are missing, a week after the relay receives it (`docs/protocol.md`, "Giving up a revoked device's missing rules") | Appended |
 | `core/mapping` | Adds an app, domain, service or section of a service to a category or service, or removes it | Appended |
 | `core/contribution` | One device's contribution to one shared rule's aggregate for the current window | Replaced |
 | `core/heartbeat` | "This device's service is running", with client version, clock reading and a count and hash of its `rules` events | Replaced |

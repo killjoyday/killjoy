@@ -50,7 +50,7 @@ stream id = "s_" + base32(HMAC-SHA256(account_secret, "mast/stream/v1\n" + class
 | Class | `owner` | Carries |
 |---|---|---|
 | `summary` | empty | `core/total` |
-| `rules` | empty | `core/rule`, `core/retire`, `core/cancel`, `core/mapping`, and `core/attestation` of kinds `accept` (see "Accepting a rule about you") and `pass`, `scan` and `earned` (see "Using a way through") |
+| `rules` | empty | `core/rule`, `core/retire`, `core/cancel`, `core/release` (see "Giving up a revoked device's missing rules"), `core/mapping`, and `core/attestation` of kinds `accept` (see "Accepting a rule about you") and `pass`, `scan` and `earned` (see "Using a way through") |
 | `state` | empty | `core/contribution`, `core/heartbeat`, `core/capabilities`, `core/attestation`, `core/snapshot`, `core/directory` |
 | `detail` | client id of the device | `core/foreground`, `core/presence`, `core/usage`, `core/session`, `core/notification`, `core/context`, `core/receipt`, `core/report` |
 | `ext` | none: see below | Whatever the connected app or agent adds, including `core/proposal` and `core/attestation` |
@@ -138,7 +138,7 @@ A relay could hold back one device's `rules` events from another: a retirement, 
 "rules": { "count": 3, "hash": "b64" }
 ```
 
-`count` is how many `core/rule`, `core/retire`, `core/cancel`, `core/mapping` and `core/attestation` events the sender has in the `rules` stream with a `seq` and `received` from the relay. `hash` is `b64(h(count))` over those events in `seq` order, where `h(0)` is 32 zero bytes and
+`count` is how many `core/rule`, `core/retire`, `core/cancel`, `core/mapping`, `core/attestation` and `core/release` events the sender has in the `rules` stream with a `seq` and `received` from the relay. `hash` is `b64(h(count))` over those events in `seq` order, where `h(0)` is 32 zero bytes and
 
 ```
 h(n) = SHA-256("mast/rules-log/v1\n" || h(n-1) || id(n) || "\n" || decimal received(n))
@@ -146,7 +146,7 @@ h(n) = SHA-256("mast/rules-log/v1\n" || h(n-1) || id(n) || "\n" || decimal recei
 
 A device holds a sender's log when its own copies of that sender's counted events, in `seq` order, number at least `count` and the first `count` of them hash to `hash`. Events it read but refused (for example, a mapping from a client without the capability) count as held. An event it can't decrypt is not held. The log covers `received`, so a relay can't hand over a backdated copy of an event it held back.
 
-A device that doesn't hold the log in a device's latest heartbeat treats that device's rules as unreadable. So does a device that has seen a prune record from that device naming a stream other than its own `detail` stream, or a clearing record from it naming anything but a revoked app's or agent's own `ext` stream (see "Pruning"), for good. Until it catches up, it enforces a block on everything that no allow lifts. It then reads the `rules` stream from the start and stores what it lacks. The relay sees only ciphertext and needs no change for this.
+A device that doesn't hold the log in a device's latest heartbeat treats that device's rules as unreadable. So does a device that has seen a prune record from that device naming a stream other than its own `detail` stream, or a clearing record from it naming anything but a revoked app's or agent's own `ext` stream (see "Pruning"), for good. Until it catches up, or a release of that device's missing rules takes effect (below), it enforces a block on everything that no allow lifts. It then reads the `rules` stream from the start and stores what it lacks. The relay sees only ciphertext and needs no change for this.
 
 ### Accepting a rule about you
 
@@ -172,6 +172,39 @@ The acceptance is a `core/attestation` in the `rules` stream:
 **In the rules log.** Withholding an acceptance keeps a rule from counting, which is the looser side, so acceptances go in the `rules` stream and its log counts them like rules. A device that is missing one blocks everything until it catches up (see "Rules log"). Other attestations sent to the `rules` stream count in the log too: the uses of a way through (below) for what they open, the rest for nothing else. A device running a version from before this doesn't count attestations, so once any device has sent an acceptance, it holds a shorter log than that device's heartbeat names and blocks everything until it is updated: stricter, never looser.
 
 **Not decided here.** Who may bind a child without the child's consent: a root can't make a client for the child, so that consent can't be manufactured, and the account would have to say who stands in for whom. A rule's subject is one person; if a subject that covers several people is ever added, each of them accepts for themselves.
+
+### Giving up a revoked device's missing rules
+
+A device that is missing another device's rules blocks everything (see "Rules log"). Once that device is revoked its events may never come: it was lost, or its last heartbeat or a prune record claimed more than ever reached the relay. A `core/release` in the `rules` stream gives them up:
+
+```jsonc
+// core/release
+{ "client": "c_…",                           // the revoked device X
+  "rules": { "count": 41, "hash": "b64" } }  // the prefix of X's rules log the signer holds
+```
+
+`rules` is the log, as in "Rules log", of X's counted events the signer holds, in `seq` order. A device holds a release when its own copies of X's counted events hold that log, the same test as for a heartbeat.
+
+**When it counts.** On a device D, a release counts if all of these hold:
+
+- the relay has received it (a release loosens, so an unsent one never counts) and D holds it;
+- its sender held a `device` grant that may add rules when the relay received it, and X is a device whose revocation the relay registered at or before that `received` stamp;
+- it covers D: its signer (the sender's person) is X's person, or the sender is a root (a device whose signing key is one of the account's roots; see "Grants"), or D belongs to the signer's person. So X's person or a root gives X up for every device, and any other person only for their own devices.
+
+A release takes effect `RELEASE_DELAY_MS` (7 days) after the relay's `received` stamp on it, which is never earlier than 7 days after X's revocation. From then on D retires the block on everything that stood for X. The earliest counting release decides; later ones change nothing. A release with no effect on D (X isn't missing there, or it doesn't count) is kept and does nothing.
+
+**Cancelling.** A `core/cancel` whose `retire` names the release cancels it on D if the relay received it before the release took effect (an unsent one of D's own holds while the release hasn't), its sender held a device grant that may add rules when the relay received it, and:
+
+- the sender is a device of the release's signer's person, which cancels it everywhere; or
+- D doesn't belong to the signer's person, and the sender is a root or a device of X's person.
+
+So nobody but the signer's person can keep the signer's own devices blocked by cancelling, and X's person or a root can stop a release from reaching anyone else's devices. A new release after a cancelled one starts its own week.
+
+**What it doesn't do.** It retires one thing: the block on everything that stood for X. Every event of X that D holds keeps applying, those beyond the release's prefix included, and so does every event of X that arrives later: a block counts from then, an allow waits out its own delay from its own stamp. A device that holds less than the release names keeps blocking until it holds that much. What is lost is only what X sent that the device never receives.
+
+**Older builds.** A build from before `core/release` ignores it, as any unknown type, and keeps blocking everything for X. It also doesn't count `core/release` in a rules log, so once a device has sent one, that build holds less than the device's heartbeat names and blocks everything because of it too, until it is updated: stricter, never looser.
+
+**For testing**, a debug build of the node can shorten the wait (`NodeConfig::with_release_delay`, set only in code). A release build can't, and nothing a client sends can change it.
 
 ### Using a way through
 
@@ -407,7 +440,7 @@ saying what this request deleted (`bytes` is stored envelope bytes) and the byte
 
 **Who may ask, and replay.** Only a device that may issue, for its own events: an app or agent can't ask at all, and no device can delete another client's events, except a revoked app's or agent's own stream (below). The record is checked as a revocation is, but only the relay's times count: the 90-day floor is measured on the `received` stamps against the relay's own clock at registration, so a record can't be backdated to reach further, and `issued_at` has to be fresh, so a record can't be kept and registered later.
 
-**What other devices check.** The relay can't tell which stream is a client's `detail` stream; every device can, since stream ids are derived from the account secret. A device reads the listed `prunes` with the grants. It takes in a record whose signature verifies under the grant its client held at `registered_at`, if that grant is a `device` grant with `issue`; a record that fails this was never accepted by an honest relay and is ignored. If the record names any stream other than its client's own `detail` stream, that client has asked the relay to delete events that may carry rules, and the device can't know what it lost. It treats the client as one whose rules it doesn't hold (see "Rules log"): it blocks everything no allow lifts, from then on. Neither revoking the client nor anything else lifts this, because what the relay deleted can't be brought back. A device that asked for the wrong stream named itself in a signed record, and it got nothing looser for it. This is the same as what a device that may issue can already do by sending a heartbeat that counts more `rules` events than it sent.
+**What other devices check.** The relay can't tell which stream is a client's `detail` stream; every device can, since stream ids are derived from the account secret. A device reads the listed `prunes` with the grants. It takes in a record whose signature verifies under the grant its client held at `registered_at`, if that grant is a `device` grant with `issue`; a record that fails this was never accepted by an honest relay and is ignored. If the record names any stream other than its client's own `detail` stream, that client has asked the relay to delete events that may carry rules, and the device can't know what it lost. It treats the client as one whose rules it doesn't hold (see "Rules log"): it blocks everything no allow lifts, from then on. Revoking the client doesn't lift this, because what the relay deleted can't be brought back; once it is revoked, a release of its missing rules does (see "Giving up a revoked device's missing rules"). A device that asked for the wrong stream named itself in a signed record, and it got nothing looser for it. This is the same as what a device that may issue can already do by sending a heartbeat that counts more `rules` events than it sent.
 
 **A device that was away.** Reading from a cursor below a deleted `seq` just skips it, as reads already skip events replaced through their slot. What a returning device never sees is other devices' `detail` events older than 90 days, which it would have deleted itself on its next prune. Nothing in `rules` is gone, so it holds every sender's rules log as before.
 
