@@ -14,5 +14,14 @@ thiserror.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 
+[features]
+# Compiles `mast_engine::reference`, the slow engine the fast one is checked
+# against. Tests and benches turn it on through the dev-dependency below.
+reference = []
+
+[dev-dependencies]
+mast-engine = { path = ".", features = ["reference"] }
+proptest.workspace = true
+
 [lints]
 workspace = true

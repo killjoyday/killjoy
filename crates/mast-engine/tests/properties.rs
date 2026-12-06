@@ -1,0 +1,1413 @@
+//! Property tests: random histories, checked four ways.
+//!
+//! 1. The engine and `mast_engine::reference` (the slow engine it replaced)
+//!    give the same answers to every `evaluate`, `decide` and `rules`.
+//! 2. Arrival order and duplicates never change an answer.
+//! 3. Pruning never changes an answer.
+//! 4. No answer changes before the `next_change` an evaluation reported.
+//!
+//! A history is a list of small steps ([`Op`]) played against a clock that
+//! only moves forward. Cases shrink by dropping steps.
+//!
+//! The default number of cases keeps the suite quick. Set
+//! `MAST_PROPTEST_CASES` for a long run.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::*;
+use mast_engine::reference::Engine as Reference;
+use mast_engine::{
+    Activity, ClientFacts, Decision, Engine, Evaluation, Facts, Now, Retention, RuleState,
+    StreamFacts,
+};
+use mast_model::*;
+use proptest::collection::vec;
+use proptest::prelude::*;
+use proptest::test_runner::TestCaseError;
+use serde_json::json;
+
+// ---- the cast ----
+
+fn tablet() -> ClientId {
+    client("tablet")
+}
+/// A client no facts mention.
+fn ghost() -> ClientId {
+    client("ghost")
+}
+
+const SENDERS: usize = 7;
+fn sender(i: u8) -> ClientId {
+    match i as usize % SENDERS {
+        0 => phone(),
+        1 => laptop(),
+        2 => tablet(),
+        3 => partner_phone(),
+        4 => agent(),
+        5 => focus_app(),
+        _ => ghost(),
+    }
+}
+
+/// Mostly this device, then its person's other devices.
+fn device(i: u8) -> ClientId {
+    match i % 6 {
+        0..=2 => phone(),
+        3 => laptop(),
+        4 => tablet(),
+        _ => partner_phone(),
+    }
+}
+
+const ZONES: [&str; 6] = [
+    "Etc/UTC",
+    "Europe/London",
+    "America/New_York",
+    "Australia/Lord_Howe",
+    "Asia/Kolkata",
+    "Mars/Olympus",
+];
+
+/// Where a history starts: just before a daylight-saving change in one of
+/// the zones, or on a Sunday evening before the week turns.
+const STARTS: [&str; 4] = [
+    "2026-03-28T22:00:00Z",
+    "2026-10-31T20:00:00Z",
+    "2026-04-04T09:00:00Z",
+    "2026-12-06T21:00:00Z",
+];
+
+fn facts(variant: u8) -> Facts {
+    let mut facts = World::new().facts;
+    facts.clients.insert(
+        tablet(),
+        ClientFacts {
+            kind: ClientKind::Device,
+            person: me(),
+            rules: device_caps(),
+        },
+    );
+    facts.streams.insert(
+        detail(&tablet()),
+        StreamFacts {
+            class: StreamClass::Detail,
+            owner: Some(tablet()),
+        },
+    );
+    match variant % 4 {
+        1 => {
+            // The agent's grant no longer covers rules.
+            if let Some(agent) = facts.clients.get_mut(&agent()) {
+                agent.rules = None;
+            }
+        }
+        2 => {
+            facts.clients.remove(&laptop());
+        }
+        3 => {
+            // This device isn't in its own facts: everything applies here.
+            facts.clients.remove(&phone());
+        }
+        _ => {}
+    }
+    facts
+}
+
+fn activities() -> Vec<Activity> {
+    vec![
+        youtube(),
+        app("com.tiktok"),
+        dialer(),
+        Activity {
+            app: Some("org.browser".into()),
+            domain: Some("m.youtube.com".into()),
+            ..Activity::default()
+        },
+        Activity {
+            app: Some("org.browser".into()),
+            domain: Some("example.org".into()),
+            ..Activity::default()
+        },
+        Activity {
+            section: Some("shorts".into()),
+            ..youtube()
+        },
+        Activity {
+            app: Some("ios.opaque".into()),
+            local: Some("tok1".into()),
+            ..Activity::default()
+        },
+        Activity::default(),
+    ]
+}
+
+fn matchers() -> Vec<Matcher> {
+    vec![
+        Matcher::Category("video".into()),
+        Matcher::Category("social".into()),
+        Matcher::Category("phone".into()),
+        Matcher::Service("youtube".into()),
+        Matcher::Service("tiktok".into()),
+        Matcher::App("com.tiktok".into()),
+        Matcher::App("com.google.android.youtube".into()),
+        Matcher::Domain("youtube.com".into()),
+        Matcher::Domain("example.org".into()),
+        Matcher::Section {
+            service: "youtube".into(),
+            section: "shorts".into(),
+        },
+        Matcher::Device(phone()),
+        Matcher::Device(laptop()),
+        Matcher::Local {
+            device: phone(),
+            token: "tok1".into(),
+        },
+    ]
+}
+
+fn members() -> Vec<Matcher> {
+    vec![
+        Matcher::App("com.tiktok".into()),
+        Matcher::App("com.google.android.youtube".into()),
+        Matcher::Domain("youtube.com".into()),
+        Matcher::Domain("example.org".into()),
+        Matcher::Service("youtube".into()),
+        Matcher::Service("tiktok".into()),
+        Matcher::Category("video".into()),
+    ]
+}
+
+fn labels() -> Vec<Label> {
+    vec![
+        Label::Category("video".into()),
+        Label::Category("social".into()),
+        Label::Category("phone".into()),
+        Label::Service("youtube".into()),
+        Label::Service("tiktok".into()),
+    ]
+}
+
+const KINDS: [&str; 4] = [
+    "app.focus/session",
+    "app.strava/run",
+    "core/attestation",
+    "core/usage",
+];
+
+// ---- steps ----
+
+/// When the relay received an event, relative to the clock.
+#[derive(Debug, Clone, Copy)]
+enum Recv {
+    /// Made on a device and not sent yet.
+    Unsent,
+    Back(i64),
+    Ahead(i64),
+}
+
+#[derive(Debug, Clone)]
+struct RuleSpec {
+    id: u8,
+    rule: Rule,
+    /// 0 as is, 1 no action, 2..=5 for a newer model version with various
+    /// parts unreadable.
+    shape: u8,
+    sender: u8,
+    in_rules_stream: bool,
+}
+
+#[derive(Debug, Clone)]
+enum Op {
+    Rule(Box<RuleSpec>, Recv),
+    Retire {
+        rule: u8,
+        sender: u8,
+        recv: Recv,
+    },
+    Cancel {
+        retire: u8,
+        sender: u8,
+        recv: Recv,
+    },
+    Approve {
+        what: u8,
+        sender: u8,
+        recv: Recv,
+    },
+    Mapping {
+        add: bool,
+        member: u8,
+        label: u8,
+        sender: u8,
+        recv: Recv,
+    },
+    Usage {
+        device: u8,
+        back: i64,
+        seconds: u32,
+        act: u8,
+        items: u8,
+        recv: Recv,
+    },
+    Open {
+        device: u8,
+        back: i64,
+        act: u8,
+        recv: Recv,
+    },
+    Unlock {
+        device: u8,
+        back: i64,
+        recv: Recv,
+    },
+    Context {
+        device: u8,
+        key: u8,
+        value: u8,
+        back: i64,
+        recv: Recv,
+    },
+    Heartbeat {
+        device: u8,
+        recv: Recv,
+    },
+    Contribution {
+        device: u8,
+        rule: u8,
+        aggregate: u8,
+        window: u8,
+        value: u8,
+        recv: Recv,
+    },
+    ExitReceipt {
+        device: u8,
+        rule: u8,
+        recv: Recv,
+    },
+    AppEvent {
+        sender: u8,
+        kind: u8,
+        data: u8,
+        own_stream: bool,
+        recv: Recv,
+    },
+    /// The relay stamps an event made earlier.
+    Stamp {
+        which: u8,
+        ahead: i64,
+    },
+    /// An earlier event arrives again.
+    Again {
+        which: u8,
+    },
+    Advance(i64),
+    Evaluate {
+        publish_exits: bool,
+    },
+    Decide,
+    Rules,
+    Zone(u8),
+    Facts(u8),
+    Heard(u8),
+    Prune(u8),
+    Restore,
+}
+
+fn recv() -> impl Strategy<Value = Recv> {
+    let spans = || prop::sample::select(vec![0, 1, 1_000, 5 * MIN, 2 * HOUR, 2 * DAY]);
+    prop_oneof![
+        2 => Just(Recv::Unsent),
+        8 => spans().prop_map(Recv::Back),
+        1 => prop::sample::select(vec![1, 1_000, 10 * MIN]).prop_map(Recv::Ahead),
+    ]
+}
+
+fn window() -> impl Strategy<Value = Window> {
+    prop_oneof![
+        3 => Just(Window::Day),
+        1 => Just(Window::Week),
+        2 => Just(Window::Hour),
+        1 => Just(Window::Session),
+        2 => prop::sample::select(vec![10 * MIN as u64, HOUR as u64, 2 * DAY as u64])
+            .prop_map(Window::RollingMs),
+    ]
+}
+
+fn source() -> impl Strategy<Value = Source> {
+    let events = (
+        0..KINDS.len(),
+        any::<bool>(),
+        0..3u8,
+        any::<bool>(),
+        0..SENDERS as u8,
+    )
+        .prop_map(|(kind, from, field, matching, who)| Source::Events {
+            kind: KINDS[kind].into(),
+            from: from.then(|| sender(who)),
+            field: match field {
+                0 => None,
+                1 => Some("minutes".into()),
+                _ => Some("seconds".into()),
+            },
+            matching: if matching {
+                BTreeMap::from([("tag".to_owned(), "a".to_owned())])
+            } else {
+                BTreeMap::new()
+            },
+        });
+    prop_oneof![
+        4 => Just(Source::TargetSeconds),
+        2 => Just(Source::TargetOpens),
+        2 => Just(Source::TargetItems),
+        3 => events,
+    ]
+}
+
+fn aggregate() -> impl Strategy<Value = Aggregate> {
+    (
+        source(),
+        window(),
+        prop_oneof![Just(Scope::Shared), Just(Scope::Local)],
+        prop_oneof![Just(Cmp::Over), Just(Cmp::AtLeast), Just(Cmp::Under)],
+        prop::sample::select(vec![0.0, 0.6, 1.0, 2.0, 60.0, 600.0, 3600.0]),
+    )
+        .prop_map(|(source, window, scope, cmp, value)| Aggregate {
+            source,
+            window,
+            scope,
+            cmp,
+            value,
+        })
+}
+
+/// Minutes of the day that sit on reset times and daylight-saving edges.
+fn minute() -> impl Strategy<Value = u16> {
+    prop::sample::select(vec![
+        0u16,
+        90,
+        150,
+        240,
+        9 * 60,
+        17 * 60,
+        22 * 60,
+        23 * 60 + 59,
+    ])
+}
+
+fn condition() -> impl Strategy<Value = Condition> {
+    let schedule = (vec(1..=7u8, 0..3), minute(), minute())
+        .prop_map(|(days, start, end)| Condition::Schedule(Schedule { days, start, end }));
+    // Times in a `between` are offsets here; `shift` adds the start.
+    let between = (-12..72i64, 1..30i64).prop_map(|(from, hours)| Condition::Between {
+        from: TimeMs(from * HOUR),
+        to: TimeMs((from + hours) * HOUR),
+    });
+    let context = (0..2u8, 0..2u8).prop_map(|(key, value)| {
+        Condition::Context(ContextIs {
+            key: format!("key{key}"),
+            is: format!("value{value}"),
+        })
+    });
+    let leaf = prop_oneof![
+        2 => Just(Condition::Always),
+        6 => aggregate().prop_map(Condition::Aggregate),
+        3 => schedule,
+        2 => between,
+        2 => context,
+    ];
+    leaf.prop_recursive(2, 6, 3, |inner| {
+        prop_oneof![
+            vec(inner.clone(), 1..3).prop_map(Condition::All),
+            vec(inner.clone(), 1..3).prop_map(Condition::Any),
+            inner.prop_map(|c| Condition::Not(Box::new(c))),
+        ]
+    })
+}
+
+fn target() -> impl Strategy<Value = Target> {
+    let pick = || prop::sample::select(matchers());
+    prop_oneof![
+        3 => vec(pick(), 1..3).prop_map(Target::Any),
+        1 => vec(pick(), 0..2).prop_map(Target::AllExcept),
+    ]
+}
+
+fn rule_spec() -> impl Strategy<Value = RuleSpec> {
+    let people = || prop_oneof![4 => Just(me()), 1 => Just(partner())];
+    let exit = prop::option::weighted(
+        0.3,
+        (
+            condition(),
+            prop::option::of(prop::sample::select(vec![MIN as u64, HOUR as u64])),
+        ),
+    );
+    let time = (
+        0..ZONES.len() + 1,
+        prop::sample::select(vec![0u16, 90, 240, 23 * 60]),
+    )
+        .prop_map(|(zone, day_resets)| RuleTime {
+            zone: match ZONES.get(zone) {
+                Some(name) => Zone::Fixed((*name).into()),
+                None => Zone::Device,
+            },
+            day_resets,
+        });
+    let silence = (
+        0..3u8,
+        prop::sample::select(vec![MIN as u64, 15 * MIN as u64]),
+    )
+        .prop_map(|(policy, after_ms)| Silence {
+            policy: match policy {
+                0 => SilencePolicy::Ignore,
+                1 => SilencePolicy::CountAsUsage,
+                _ => SilencePolicy::Enforce,
+            },
+            after_ms,
+        });
+    let retire = (
+        prop::sample::select(vec![
+            0,
+            MIN as u64,
+            HOUR as u64,
+            DAY as u64,
+            30 * DAY as u64,
+        ]),
+        prop::option::weighted(0.15, -6..48i64),
+        prop::option::weighted(0.15, people()),
+    )
+        .prop_map(|(delay_ms, not_before, approver)| RetireTerms {
+            delay_ms,
+            // An offset; `shift` adds the start.
+            not_before: not_before.map(|hours| TimeMs(hours * HOUR)),
+            approver,
+        });
+    (
+        (
+            0..5u8,
+            prop::bool::weighted(0.75),
+            people(),
+            people(),
+            target(),
+        ),
+        (condition(), exit, time, silence, retire),
+        (
+            prop_oneof![12 => Just(0u8), 1 => 1..6u8],
+            prop_oneof![5 => 0..3u8, 2 => 3..SENDERS as u8],
+            prop::bool::weighted(0.95),
+        ),
+    )
+        .prop_map(
+            |(
+                (id, block, owner, subject, target),
+                (when, exit, time, on_silence, retire),
+                (shape, sender, in_rules_stream),
+            )| RuleSpec {
+                id,
+                rule: Rule {
+                    id: rid(&format!("rule{id}")),
+                    kind: if block {
+                        RuleKind::Block
+                    } else {
+                        RuleKind::Allow
+                    },
+                    owner,
+                    subject,
+                    name: String::new(),
+                    target,
+                    when,
+                    unless: exit
+                        .filter(|_| block)
+                        .map(|(when, grants_ms)| Exit { when, grants_ms }),
+                    action: if block {
+                        vec![Action::Block { close: false }]
+                    } else {
+                        Vec::new()
+                    },
+                    time,
+                    on_silence,
+                    min_version: 1,
+                    retire: if block {
+                        retire
+                    } else {
+                        RetireTerms::default()
+                    },
+                },
+                shape,
+                sender,
+                in_rules_stream,
+            },
+        )
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    let back = || {
+        prop::sample::select(vec![
+            -10 * MIN,
+            0,
+            1,
+            MIN,
+            9 * MIN,
+            HOUR,
+            5 * HOUR,
+            30 * HOUR,
+            8 * DAY,
+        ])
+    };
+    let seconds = || prop::sample::select(vec![0u32, 1, 60, 300, 3_600, 90_000]);
+    let advance = prop::sample::select(vec![
+        0,
+        1,
+        1_000,
+        MIN,
+        7 * MIN,
+        HOUR,
+        5 * HOUR,
+        DAY,
+        3 * DAY,
+    ]);
+    let s = || 0..SENDERS as u8;
+    prop_oneof![
+        10 => (rule_spec(), recv()).prop_map(|(spec, recv)| Op::Rule(Box::new(spec), recv)),
+        3 => (0..5u8, s(), recv()).prop_map(|(rule, sender, recv)| Op::Retire { rule, sender, recv }),
+        2 => (any::<u8>(), s(), recv())
+            .prop_map(|(retire, sender, recv)| Op::Cancel { retire, sender, recv }),
+        2 => (any::<u8>(), s(), recv())
+            .prop_map(|(what, sender, recv)| Op::Approve { what, sender, recv }),
+        4 => (any::<bool>(), 0..7u8, 0..5u8, s(), recv()).prop_map(
+            |(add, member, label, sender, recv)| Op::Mapping { add, member, label, sender, recv }
+        ),
+        12 => (0..6u8, back(), seconds(), 0..6u8, 0..4u8, recv()).prop_map(
+            |(device, back, seconds, act, items, recv)| Op::Usage {
+                device, back, seconds, act, items, recv
+            }
+        ),
+        4 => (0..6u8, back(), 0..6u8, recv())
+            .prop_map(|(device, back, act, recv)| Op::Open { device, back, act, recv }),
+        2 => (0..6u8, back(), recv())
+            .prop_map(|(device, back, recv)| Op::Unlock { device, back, recv }),
+        2 => (0..6u8, 0..2u8, 0..2u8, back(), recv()).prop_map(
+            |(device, key, value, back, recv)| Op::Context { device, key, value, back, recv }
+        ),
+        3 => (0..6u8, recv()).prop_map(|(device, recv)| Op::Heartbeat { device, recv }),
+        3 => (0..6u8, 0..5u8, 0..3u8, 0..5u8, 0..7u8, recv()).prop_map(
+            |(device, rule, aggregate, window, value, recv)| Op::Contribution {
+                device, rule, aggregate, window, value, recv
+            }
+        ),
+        2 => (0..6u8, 0..5u8, recv())
+            .prop_map(|(device, rule, recv)| Op::ExitReceipt { device, rule, recv }),
+        4 => (s(), 0..KINDS.len() as u8, 0..6u8, prop::bool::weighted(0.9), recv()).prop_map(
+            |(sender, kind, data, own_stream, recv)| Op::AppEvent {
+                sender, kind, data, own_stream, recv
+            }
+        ),
+        3 => (any::<u8>(), prop::sample::select(vec![0, 1_000, 10 * MIN]))
+            .prop_map(|(which, ahead)| Op::Stamp { which, ahead }),
+        2 => any::<u8>().prop_map(|which| Op::Again { which }),
+        10 => advance.prop_map(Op::Advance),
+        10 => any::<bool>().prop_map(|publish_exits| Op::Evaluate { publish_exits }),
+        6 => Just(Op::Decide),
+        3 => Just(Op::Rules),
+        1 => (0..ZONES.len() as u8).prop_map(Op::Zone),
+        1 => (0..4u8).prop_map(Op::Facts),
+        1 => (0..4u8).prop_map(Op::Heard),
+        2 => (0..4u8).prop_map(Op::Prune),
+        1 => Just(Op::Restore),
+    ]
+}
+
+#[derive(Debug, Clone)]
+struct Case {
+    start: usize,
+    zone: u8,
+    ops: Vec<Op>,
+}
+
+fn case() -> impl Strategy<Value = Case> {
+    (0..STARTS.len(), 0..ZONES.len() as u8, vec(op(), 1..70)).prop_map(|(start, zone, ops)| Case {
+        start,
+        zone,
+        ops,
+    })
+}
+
+// ---- playing a history ----
+
+/// The two engines behind one face.
+trait Eng: Clone {
+    fn apply(&mut self, event: &Decoded) -> bool;
+    fn evaluate(&mut self, facts: &Facts, now: &Now) -> Evaluation;
+    fn decide(&self, facts: &Facts, now: &Now, activity: &Activity) -> Decision;
+    fn rules(&self, facts: &Facts, now: &Now) -> Vec<RuleState>;
+}
+
+macro_rules! eng {
+    ($ty:ty) => {
+        impl Eng for $ty {
+            fn apply(&mut self, event: &Decoded) -> bool {
+                <$ty>::apply(self, event)
+            }
+            fn evaluate(&mut self, facts: &Facts, now: &Now) -> Evaluation {
+                <$ty>::evaluate(self, facts, now)
+            }
+            fn decide(&self, facts: &Facts, now: &Now, activity: &Activity) -> Decision {
+                <$ty>::decide(self, facts, now, activity)
+            }
+            fn rules(&self, facts: &Facts, now: &Now) -> Vec<RuleState> {
+                <$ty>::rules(self, facts, now)
+            }
+        }
+    };
+}
+eng!(Engine);
+eng!(Reference);
+
+/// What `next_change` is about: everything `evaluate` reports besides it,
+/// and what `decide` says about each activity. (`rules` also lists other
+/// people's rules, which an evaluation on this device doesn't follow.)
+#[derive(Debug, Clone, PartialEq)]
+struct Answers {
+    blocks: Vec<RuleId>,
+    /// Values as bits, so that `-0.0` and `0.0` differ.
+    contributions: Vec<(RuleId, u32, TimeMs, u64)>,
+    exits_used: Vec<RuleId>,
+    /// Per activity, the rules restricting it.
+    decisions: Vec<Vec<RuleId>>,
+}
+
+fn contribution_bits(evaluation: &Evaluation) -> Vec<(RuleId, u32, TimeMs, u64)> {
+    let contributions = evaluation.contributions.iter();
+    contributions
+        .map(|c| {
+            (
+                c.rule.clone(),
+                c.aggregate,
+                c.window_start,
+                c.value.to_bits(),
+            )
+        })
+        .collect()
+}
+
+/// What an engine would say at `now`, without disturbing it.
+fn answers(engine: &impl Eng, facts: &Facts, now: &Now) -> Answers {
+    let mut engine = engine.clone();
+    let evaluation = engine.evaluate(facts, now);
+    Answers {
+        contributions: contribution_bits(&evaluation),
+        blocks: evaluation.blocks.into_iter().map(|b| b.rule).collect(),
+        exits_used: evaluation.exits_used,
+        decisions: activities()
+            .iter()
+            .map(|a| engine.decide(facts, now, a).restrictions)
+            .map(|restrictions| restrictions.into_iter().map(|r| r.rule).collect())
+            .collect(),
+    }
+}
+
+/// Adds the history's start to the offsets a generated rule carries.
+fn shift(rule: &mut Rule, start: TimeMs) {
+    fn condition(c: &mut Condition, start: TimeMs) {
+        match c {
+            Condition::All(parts) | Condition::Any(parts) => {
+                parts.iter_mut().for_each(|p| condition(p, start));
+            }
+            Condition::Not(inner) => condition(inner, start),
+            Condition::Between { from, to } => {
+                *from = start.plus(from.0);
+                *to = start.plus(to.0);
+            }
+            _ => {}
+        }
+    }
+    condition(&mut rule.when, start);
+    if let Some(exit) = &mut rule.unless {
+        condition(&mut exit.when, start);
+    }
+    if let Some(not_before) = &mut rule.retire.not_before {
+        *not_before = start.plus(not_before.0);
+    }
+}
+
+fn reads_rolling_seconds(rule: &Rule) -> bool {
+    fn condition(c: &Condition) -> bool {
+        match c {
+            Condition::All(parts) | Condition::Any(parts) => parts.iter().any(condition),
+            Condition::Not(inner) => condition(inner),
+            Condition::Aggregate(a) => {
+                a.source == Source::TargetSeconds && matches!(a.window, Window::RollingMs(_))
+            }
+            _ => false,
+        }
+    }
+    condition(&rule.when)
+        || rule
+            .unless
+            .as_ref()
+            .is_some_and(|exit| condition(&exit.when))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    /// The engine against the reference, with a twin fed out of order.
+    Agreement,
+    /// A pruned twin against the reference.
+    Pruning,
+    /// The engine's `next_change`: no answer changes before it.
+    NextChange,
+    /// The same for the reference's own `next_change`.
+    ReferenceNextChange,
+}
+
+struct Play {
+    check: Check,
+    start: TimeMs,
+    now: TimeMs,
+    zone: String,
+    facts: Facts,
+    /// 0 heard just now, 1 heard at the start, 2 heard ten minutes ago, 3 never.
+    heard: u8,
+    reference: Reference,
+    engine: Engine,
+    /// Gets each batch of events late, backwards and twice.
+    twin: Engine,
+    waiting: Vec<Decoded>,
+    /// Pruned at every `Prune` step.
+    pruned: Engine,
+    has_pruned: bool,
+    made: Vec<Decoded>,
+    retires: Vec<EventId>,
+    rules: BTreeMap<u8, Rule>,
+    rolling_seconds: bool,
+    next_id: u64,
+}
+
+impl Play {
+    fn new(case: &Case, check: Check) -> Self {
+        let start = at(STARTS[case.start]);
+        Self {
+            check,
+            start,
+            now: start,
+            zone: ZONES[case.zone as usize % ZONES.len()].into(),
+            facts: facts(0),
+            heard: 0,
+            reference: Reference::new(),
+            engine: Engine::new(),
+            twin: Engine::new(),
+            waiting: Vec::new(),
+            pruned: Engine::new(),
+            has_pruned: false,
+            made: Vec::new(),
+            retires: Vec::new(),
+            rules: BTreeMap::new(),
+            rolling_seconds: false,
+            next_id: 0,
+        }
+    }
+
+    fn moment(&self, time: TimeMs) -> Now {
+        Now {
+            time,
+            zone: self.zone.clone(),
+            last_heard: match self.heard % 4 {
+                0 => Some(self.now),
+                1 => Some(self.start),
+                2 => Some(self.now.minus(10 * MIN)),
+                _ => None,
+            },
+        }
+    }
+
+    fn received(&self, recv: Recv) -> Option<TimeMs> {
+        match recv {
+            Recv::Unsent => None,
+            Recv::Back(ms) => Some(self.now.minus(ms)),
+            Recv::Ahead(ms) => Some(self.now.plus(ms)),
+        }
+    }
+
+    /// Event ids that don't follow the order events were made in.
+    fn id(&mut self) -> EventId {
+        self.next_id += 1;
+        EventId::new_unchecked(format!("01J{:023}", (self.next_id * 48_271) % 99_991))
+    }
+
+    fn give(&mut self, event: Decoded) {
+        self.reference.apply(&event);
+        self.engine.apply(&event);
+        self.pruned.apply(&event);
+        self.waiting.push(event.clone());
+        self.made.push(event);
+    }
+
+    fn core(
+        &mut self,
+        sender: &ClientId,
+        stream: StreamId,
+        recv: Recv,
+        time: TimeMs,
+        e: CoreEvent,
+    ) {
+        let event = Decoded {
+            id: self.id(),
+            stream,
+            sender: sender.clone(),
+            seq: None,
+            received: self.received(recv),
+            body: e.to_body(time),
+        };
+        self.give(event);
+    }
+
+    /// Brings the twin up to date: the waiting events backwards, each twice.
+    fn flush(&mut self) {
+        for event in self.waiting.drain(..).rev() {
+            self.twin.apply(&event);
+            self.twin.apply(&event);
+        }
+    }
+
+    fn step(&mut self, op: &Op) -> Result<(), TestCaseError> {
+        let now = self.now;
+        // After a prune, the promise covers the rules already held and the
+        // facts as they were, and assumes no cancellation turns up stamped
+        // before the prune.
+        let settled = self.check == Check::Pruning && self.has_pruned;
+        match op {
+            Op::Rule(spec, recv) => {
+                if settled {
+                    return Ok(());
+                }
+                let mut rule = spec.rule.clone();
+                shift(&mut rule, self.start);
+                self.rolling_seconds |= reads_rolling_seconds(&rule);
+                let mut data = serde_json::to_value(&rule).unwrap();
+                match spec.shape {
+                    0 => {}
+                    1 => data["action"] = json!([]),
+                    shape => {
+                        data["min_version"] = json!(2);
+                        data["when"] = json!({ "something_new": 1 });
+                        match shape {
+                            3 => data["retire"] = json!("soon"),
+                            4 => data["target"] = json!(7),
+                            5 => data["kind"] = json!("allow"),
+                            _ => {}
+                        }
+                    }
+                }
+                self.rules.insert(spec.id, rule);
+                let sender = sender(spec.sender);
+                let event = Decoded {
+                    id: self.id(),
+                    stream: if spec.in_rules_stream {
+                        rules_stream()
+                    } else {
+                        state_stream()
+                    },
+                    sender,
+                    seq: None,
+                    received: self.received(*recv),
+                    body: Body {
+                        kind: "core/rule".into(),
+                        time: now,
+                        data,
+                    },
+                };
+                self.give(event);
+            }
+            Op::Retire {
+                rule,
+                sender: who,
+                recv,
+            } => {
+                let retire = CoreEvent::Retire(Retire {
+                    rule: rid(&format!("rule{rule}")),
+                });
+                self.core(&sender(*who), rules_stream(), *recv, now, retire);
+                let made = self.made.last().unwrap().id.clone();
+                self.retires.push(made);
+            }
+            Op::Cancel {
+                retire,
+                sender: who,
+                recv,
+            } => {
+                if self.retires.is_empty() {
+                    return Ok(());
+                }
+                let retire = self.retires[*retire as usize % self.retires.len()].clone();
+                let recv = match recv {
+                    Recv::Back(_) if settled => Recv::Back(0),
+                    other => *other,
+                };
+                let cancel = CoreEvent::Cancel(Cancel { retire });
+                self.core(&sender(*who), rules_stream(), recv, now, cancel);
+            }
+            Op::Approve {
+                what,
+                sender: who,
+                recv,
+            } => {
+                // A retirement if there is one to name, otherwise a rule.
+                let subject = if self.retires.is_empty() || what % 3 == 0 {
+                    rid(&format!("rule{}", what % 5)).to_string()
+                } else {
+                    self.retires[*what as usize % self.retires.len()].to_string()
+                };
+                let approval = CoreEvent::Attestation(Attestation {
+                    kind: "approval".into(),
+                    subject: Some(subject),
+                    value: None,
+                    detail: None,
+                });
+                self.core(&sender(*who), state_stream(), *recv, now, approval);
+            }
+            Op::Mapping {
+                add,
+                member,
+                label,
+                sender: who,
+                recv,
+            } => {
+                let mapping = CoreEvent::Mapping(Mapping {
+                    op: if *add {
+                        MappingOp::Add
+                    } else {
+                        MappingOp::Remove
+                    },
+                    member: members()[*member as usize % members().len()].clone(),
+                    label: labels()[*label as usize % labels().len()].clone(),
+                });
+                self.core(&sender(*who), rules_stream(), *recv, now, mapping);
+            }
+            Op::Usage {
+                device: d,
+                back,
+                seconds,
+                act,
+                items,
+                recv,
+            } => {
+                let activity = &activities()[*act as usize % 6];
+                let usage = CoreEvent::Usage(Usage {
+                    seconds: *seconds,
+                    app: activity.app.clone(),
+                    domain: activity.domain.clone(),
+                    service: activity.service.clone(),
+                    category: activity.category.clone(),
+                    section: activity.section.clone(),
+                    items: (*items > 0).then_some(u32::from(*items)),
+                    ..Usage::default()
+                });
+                let device = device(*d);
+                self.core(&device, detail(&device), *recv, now.minus(*back), usage);
+            }
+            Op::Open {
+                device: d,
+                back,
+                act,
+                recv,
+            } => {
+                let activity = &activities()[*act as usize % 6];
+                let session = CoreEvent::Session(Session {
+                    kind: SessionKind::Open,
+                    app: activity.app.clone(),
+                    service: activity.service.clone(),
+                    category: activity.category.clone(),
+                    cause: SessionCause::Unknown,
+                });
+                let device = device(*d);
+                self.core(&device, detail(&device), *recv, now.minus(*back), session);
+            }
+            Op::Unlock {
+                device: d,
+                back,
+                recv,
+            } => {
+                let session = CoreEvent::Session(Session {
+                    kind: SessionKind::Unlock,
+                    app: None,
+                    service: None,
+                    category: None,
+                    cause: SessionCause::Unknown,
+                });
+                let device = device(*d);
+                self.core(&device, detail(&device), *recv, now.minus(*back), session);
+            }
+            Op::Context {
+                device: d,
+                key,
+                value,
+                back,
+                recv,
+            } => {
+                let context = CoreEvent::Context(Context {
+                    key: format!("key{key}"),
+                    value: format!("value{value}"),
+                });
+                let device = device(*d);
+                self.core(&device, detail(&device), *recv, now.minus(*back), context);
+            }
+            Op::Heartbeat { device: d, recv } => {
+                let heartbeat = CoreEvent::Heartbeat(Heartbeat {
+                    version: MODEL_VERSION,
+                    clock: now,
+                    platform: "test".into(),
+                });
+                self.core(&device(*d), state_stream(), *recv, now, heartbeat);
+            }
+            Op::Contribution {
+                device: d,
+                rule,
+                aggregate,
+                window,
+                value,
+                recv,
+            } => {
+                // Usually the start of the window the rule would be in.
+                let time = self
+                    .rules
+                    .get(rule)
+                    .map(|r| r.time.clone())
+                    .unwrap_or_default();
+                let zone = &self.zone;
+                let window_start = match window {
+                    0 | 1 => mast_engine::day_start(&time, zone, now).unwrap_or(now),
+                    2 => mast_engine::week_start(&time, zone, now).unwrap_or(now),
+                    3 => TimeMs(now.0 - now.0.rem_euclid(HOUR)),
+                    _ => now,
+                };
+                let contribution = CoreEvent::Contribution(Contribution {
+                    rule: rid(&format!("rule{rule}")),
+                    aggregate: u32::from(*aggregate),
+                    window_start,
+                    value: [0.0, 1.0, 59.5, 600.0, 4000.0, -5.0, f64::INFINITY]
+                        [*value as usize % 7],
+                });
+                self.core(&device(*d), state_stream(), *recv, now, contribution);
+            }
+            Op::ExitReceipt {
+                device: d,
+                rule,
+                recv,
+            } => {
+                let device = device(*d);
+                self.exit_receipt(&device, rid(&format!("rule{rule}")), *recv);
+            }
+            Op::AppEvent {
+                sender: who,
+                kind,
+                data,
+                own_stream,
+                recv,
+            } => {
+                let sender = sender(*who);
+                let kind = KINDS[*kind as usize % KINDS.len()];
+                let data = match (kind, data) {
+                    ("core/attestation", n) => {
+                        json!({ "kind": "scan", "subject": "door", "value": f64::from(*n) })
+                    }
+                    ("core/usage", n) => json!({ "seconds": u32::from(*n) * 60, "tag": "a" }),
+                    (_, 0) => json!({ "minutes": 30, "tag": "a" }),
+                    (_, 1) => json!({ "minutes": 0.1 }),
+                    (_, 2) => json!({ "minutes": 0.2, "tag": "b" }),
+                    (_, 3) => json!({ "minutes": 0.3, "seconds": 18, "tag": "a" }),
+                    (_, 4) => json!({ "minutes": "many" }),
+                    _ => json!({}),
+                };
+                let event = Decoded {
+                    id: self.id(),
+                    stream: if *own_stream {
+                        ext(&sender)
+                    } else {
+                        stream("nowhere")
+                    },
+                    sender,
+                    seq: None,
+                    received: self.received(*recv),
+                    body: Body {
+                        kind: kind.into(),
+                        time: now,
+                        data,
+                    },
+                };
+                self.give(event);
+            }
+            Op::Stamp { which, ahead } => {
+                // The relay stamps an event once.
+                let stamped = |id: &EventId| {
+                    let mut copies = self.made.iter().filter(|e| &e.id == id);
+                    copies.any(|e| e.received.is_some())
+                };
+                let unsent: Vec<&Decoded> = self
+                    .made
+                    .iter()
+                    .filter(|e| e.received.is_none() && !stamped(&e.id))
+                    .collect();
+                if unsent.is_empty() {
+                    return Ok(());
+                }
+                let mut stamped = unsent[*which as usize % unsent.len()].clone();
+                stamped.received = Some(now.plus(*ahead));
+                self.give(stamped);
+            }
+            Op::Again { which } => {
+                if self.made.is_empty() {
+                    return Ok(());
+                }
+                let again = self.made[*which as usize % self.made.len()].clone();
+                self.give(again);
+            }
+            Op::Advance(ms) => self.now = now.plus(*ms),
+            Op::Zone(zone) => self.zone = ZONES[*zone as usize % ZONES.len()].into(),
+            Op::Facts(variant) => {
+                if !settled {
+                    self.facts = facts(*variant);
+                }
+            }
+            Op::Heard(mode) => self.heard = *mode,
+            Op::Prune(keep) => {
+                let retention = Retention {
+                    keep_ms: [0, HOUR as u64, DAY as u64, 9 * DAY as u64][*keep as usize % 4],
+                };
+                let moment = self.moment(now);
+                let before = self.pruned.len();
+                let report = self.pruned.prune(&self.facts, &moment, &retention);
+                prop_assert_eq!(report.kept, self.pruned.len());
+                prop_assert_eq!(report.dropped.len(), before - report.kept);
+                self.has_pruned = true;
+            }
+            Op::Restore => {
+                self.engine = Engine::restore(&self.engine.snapshot()).unwrap();
+                self.pruned = Engine::restore(&self.pruned.snapshot()).unwrap();
+            }
+            Op::Evaluate { publish_exits } => self.evaluate(*publish_exits)?,
+            Op::Decide => {
+                let moment = self.moment(now);
+                self.flush();
+                for activity in activities() {
+                    let expected = self.reference.decide(&self.facts, &moment, &activity);
+                    for (name, engine) in self.engines() {
+                        let got = engine.decide(&self.facts, &moment, &activity);
+                        prop_assert_eq!(&got, &expected, "{} decides {:?}", name, activity);
+                    }
+                }
+            }
+            Op::Rules => {
+                let moment = self.moment(now);
+                self.flush();
+                let expected = self.reference.rules(&self.facts, &moment);
+                for (name, engine) in self.engines() {
+                    let got = engine.rules(&self.facts, &moment);
+                    prop_assert_eq!(&got, &expected, "{} lists rules", name);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn exit_receipt(&mut self, device: &ClientId, rule: RuleId, recv: Recv) {
+        let receipt = CoreEvent::Receipt(Receipt {
+            kind: ReceiptKind::ExitUsed,
+            rule: Some(rule),
+            action: None,
+            app: None,
+            detail: None,
+        });
+        self.core(device, detail(device), recv, self.now, receipt);
+    }
+
+    /// The engines whose answers this check compares with the reference's.
+    fn engines(&self) -> Vec<(&'static str, &Engine)> {
+        match self.check {
+            Check::Agreement => vec![("the engine", &self.engine), ("the twin", &self.twin)],
+            Check::Pruning => vec![("the pruned engine", &self.pruned)],
+            _ => vec![("the engine", &self.engine)],
+        }
+    }
+
+    fn evaluate(&mut self, publish_exits: bool) -> Result<(), TestCaseError> {
+        let moment = self.moment(self.now);
+        self.flush();
+        let facts = self.facts.clone();
+        let expected = self.reference.evaluate(&facts, &moment);
+        let engine = self.engine.evaluate(&facts, &moment);
+        let twin = self.twin.evaluate(&facts, &moment);
+        let pruned = self.pruned.evaluate(&facts, &moment);
+        let same = |name: &str, got: &Evaluation| -> Result<(), TestCaseError> {
+            prop_assert_eq!(&got.blocks, &expected.blocks, "{}: blocks", name);
+            prop_assert_eq!(&got.exits_used, &expected.exits_used, "{}: exits", name);
+            prop_assert_eq!(
+                contribution_bits(got),
+                contribution_bits(&expected),
+                "{}: contributions",
+                name
+            );
+            Ok(())
+        };
+        let next_change = match self.check {
+            Check::Agreement => {
+                same("the engine", &engine)?;
+                same("the twin", &twin)?;
+                prop_assert_eq!(
+                    twin.next_change,
+                    engine.next_change,
+                    "the twin's next change"
+                );
+                if !self.rolling_seconds {
+                    // Waking earlier than the reference is harmless; later isn't.
+                    let late = match (engine.next_change, expected.next_change) {
+                        (Some(engine), Some(reference)) => engine > reference,
+                        (None, Some(_)) => true,
+                        _ => false,
+                    };
+                    prop_assert!(
+                        !late,
+                        "the engine would wake at {:?}, after the reference's {:?}",
+                        engine.next_change,
+                        expected.next_change
+                    );
+                }
+                None
+            }
+            Check::Pruning => {
+                same("the pruned engine", &pruned)?;
+                Some(pruned.next_change)
+            }
+            Check::NextChange => Some(engine.next_change),
+            Check::ReferenceNextChange => (!self.rolling_seconds).then_some(expected.next_change),
+        };
+        if let Some(next_change) = next_change {
+            self.nothing_changes_before(next_change)?;
+        }
+        if publish_exits {
+            // As a node does: record the receipt, and usually get it stamped.
+            for (i, rule) in expected.exits_used.iter().enumerate() {
+                self.exit_receipt(&phone(), rule.clone(), Recv::Unsent);
+                if i % 2 == 0 {
+                    let mut stamped = self.made.last().unwrap().clone();
+                    stamped.received = Some(self.now);
+                    self.give(stamped);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks the reference what it would say at moments before `next_change`
+    /// and requires the same as now.
+    fn nothing_changes_before(&self, next_change: Option<TimeMs>) -> Result<(), TestCaseError> {
+        let now = self.now;
+        prop_assert!(next_change.is_none_or(|next| next > now));
+        let moment = self.moment(now);
+        let at_now = answers(&self.reference, &self.facts, &moment);
+        let probes = match next_change {
+            Some(next) => vec![
+                now.plus(1),
+                TimeMs(now.0 + (next.0 - now.0) / 2),
+                next.minus(1),
+            ],
+            None => vec![now.plus(1), now.plus(HOUR), now.plus(40 * DAY)],
+        };
+        for probe in probes {
+            if probe <= now || next_change.is_some_and(|next| probe >= next) {
+                continue;
+            }
+            // The same moment as far as hearing from the relay goes.
+            let later = Now {
+                time: probe,
+                ..moment.clone()
+            };
+            let then = answers(&self.reference, &self.facts, &later);
+            prop_assert_eq!(
+                &then,
+                &at_now,
+                "an answer changed at {:?}, before the next change {:?} reported at {:?}",
+                probe,
+                next_change,
+                now
+            );
+        }
+        Ok(())
+    }
+
+    /// At the end: an engine given every event at once, in another order,
+    /// answers `decide` and `rules` the same.
+    fn finish(&mut self) -> Result<(), TestCaseError> {
+        if self.check != Check::Agreement {
+            return Ok(());
+        }
+        let moment = self.moment(self.now);
+        let mut fresh = Engine::new();
+        let middle = self.made.len() / 2;
+        for event in self.made[middle..].iter().chain(&self.made[..middle]) {
+            fresh.apply(event);
+        }
+        prop_assert_eq!(
+            fresh.rules(&self.facts, &moment),
+            self.reference.rules(&self.facts, &moment)
+        );
+        for activity in activities() {
+            prop_assert_eq!(
+                fresh.decide(&self.facts, &moment, &activity),
+                self.reference.decide(&self.facts, &moment, &activity)
+            );
+        }
+        Ok(())
+    }
+}
+
+fn play(case: &Case, check: Check) -> Result<(), TestCaseError> {
+    let mut play = Play::new(case, check);
+    for op in &case.ops {
+        play.step(op)?;
+    }
+    // Every history ends with a look at everything.
+    play.step(&Op::Evaluate {
+        publish_exits: false,
+    })?;
+    play.step(&Op::Decide)?;
+    play.step(&Op::Rules)?;
+    play.finish()
+}
+
+fn config() -> ProptestConfig {
+    let cases = std::env::var("MAST_PROPTEST_CASES")
+        .ok()
+        .and_then(|cases| cases.parse().ok())
+        .unwrap_or(96);
+    ProptestConfig {
+        cases,
+        failure_persistence: None,
+        max_shrink_iters: 20_000,
+        ..ProptestConfig::default()
+    }
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn the_engine_agrees_with_the_reference(case in case()) {
+        play(&case, Check::Agreement)?;
+    }
+
+    #[test]
+    fn pruning_changes_no_answer(case in case()) {
+        play(&case, Check::Pruning)?;
+    }
+
+    #[test]
+    fn nothing_changes_before_next_change(case in case()) {
+        play(&case, Check::NextChange)?;
+    }
+
+    #[test]
+    fn nothing_changes_before_the_references_next_change(case in case()) {
+        play(&case, Check::ReferenceNextChange)?;
+    }
+}
