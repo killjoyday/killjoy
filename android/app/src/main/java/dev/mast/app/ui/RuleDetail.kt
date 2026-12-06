@@ -18,7 +18,9 @@ import androidx.compose.ui.unit.sp
 import dev.mast.app.MastApp
 import dev.mast.app.core.Mast
 import dev.mast.app.platform.Apps
+import uniffi.mast_ffi.CapPer
 import uniffi.mast_ffi.DeviceException
+import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.RuleView
 
 /** One rule: what it says, where it stands, and the only two things that can be done to it. */
@@ -90,6 +92,29 @@ fun RuleDetail(nav: Nav, id: String) {
                     else -> "${spoken(draft.retireDelayMs.toLong())} after asking"
                 },
             )
+            draft.keepUntil?.let { Fact("Not before", dayOfYear(it, now)) }
+            if (draft.dayStarts.toInt() != DAY_STARTS) Fact("Its day starts", minuteOfDay(draft.dayStarts.toInt()))
+            val exit = draft.exit
+            val cap = exit?.cap
+            val used = rule.exit?.used
+            if (cap != null && used != null) {
+                val left = (cap.count.toInt() - used.toInt()).coerceAtLeast(0)
+                Fact(
+                    if ((exit.how as? ExitHow.Ask)?.waitMinutes == 0u) "Passes left" else "Uses left",
+                    "$left of ${cap.count} ${if (cap.per == CapPer.DAY) "today" else "this week"}",
+                )
+            }
+            rule.exit?.earnedSeconds?.let { earned ->
+                val needed = (exit?.how as? ExitHow.Earn)?.minutes?.toLong() ?: return@let
+                Fact(
+                    "Earned today",
+                    when {
+                        (used ?: 0u) > 0u -> "Used"
+                        earned.toLong() >= needed * 60 -> "Yes, not used yet"
+                        else -> "${duration(earned.toLong() / 60 * 60)} of ${duration(needed * 60)}"
+                    },
+                )
+            }
         }
         Gap(8.dp)
         Divider()
@@ -167,7 +192,9 @@ fun RuleDetail(nav: Nav, id: String) {
             TextAction("Start a new rule from this") {
                 // A one-off rule's copy starts again with the same length.
                 val length = draft.until?.let { ((it - rule.addedAt) / 60_000L).toInt().coerceAtLeast(5) }
-                nav.go(Route.Editor("New rule", draft.copy(until = null), forMinutes = length))
+                // A date that has gone by can't be the new rule's earliest removal.
+                val keep = draft.keepUntil?.takeIf { it > now }
+                nav.go(Route.Editor("New rule", draft.copy(until = null, keepUntil = keep), forMinutes = length))
             }
         }
         TextAction(if (showJson) "Hide the JSON" else "See it as JSON") { showJson = !showJson }

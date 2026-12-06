@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -65,12 +66,17 @@ import kotlinx.coroutines.withContext
 val Gutter = 24.dp
 private val Corner = RoundedCornerShape(12.dp)
 
-/** A page: an optional way back and title, then scrolling content inside the gutters. */
+/**
+ * A page: an optional way back and title, then scrolling content inside the
+ * gutters. A screen that swaps the page out for a while, and wants to come back
+ * to the same place, keeps the [scrollState] itself.
+ */
 @Composable
 fun Page(
     title: String? = null,
     onBack: (() -> Unit)? = null,
     scroll: Boolean = true,
+    scrollState: ScrollState = rememberScrollState(),
     header: (@Composable ColumnScope.() -> Unit)? = null,
     footer: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -96,7 +102,7 @@ fun Page(
         val body = Modifier
             .weight(1f)
             .fillMaxWidth()
-            .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+            .then(if (scroll) Modifier.verticalScroll(scrollState) else Modifier)
             .padding(horizontal = Gutter)
         Column(body) {
             if (title != null) {

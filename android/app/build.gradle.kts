@@ -66,7 +66,10 @@ android {
     // phones and carry arm64 only.
     buildTypes {
         debug {
-            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+            // -Pmast.abis=x86_64 leaves the other ABI out: about half the
+            // size, for an emulator that is short of space.
+            val abis = (findProperty("mast.abis") as String?)?.split(",") ?: listOf("arm64-v8a", "x86_64")
+            ndk { abiFilters += abis }
         }
         release {
             isMinifyEnabled = false

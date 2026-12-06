@@ -8,7 +8,10 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.format.TextStyle
 import java.util.Locale
+import uniffi.mast_ffi.CapPer
 import uniffi.mast_ffi.DraftAction
+import uniffi.mast_ffi.DraftExit
+import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.Per
 import uniffi.mast_ffi.RuleDraft
@@ -60,6 +63,13 @@ fun longDate(date: LocalDate): String =
 
 fun dateOf(at: Long): LocalDate = local(at).toLocalDate()
 
+/** A day some way off: "1 January", with its year when that isn't this one. */
+fun dayOfYear(at: Long, now: Long): String {
+    val date = dateOf(at)
+    val pattern = if (date.year == dateOf(now).year) "d MMMM" else "d MMMM yyyy"
+    return date.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+}
+
 /** A measured length of time: "2 h 14 min", "48 min", "35 s". */
 fun duration(seconds: Long): String {
     val hours = seconds / 3600
@@ -106,11 +116,11 @@ fun daysWords(days: ByteArray): String {
     }
 }
 
-fun joined(items: List<String>, limit: Int = 3): String = when {
+fun joined(items: List<String>, limit: Int = 3, last: String = "and"): String = when {
     items.isEmpty() -> ""
     items.size == 1 -> items[0]
-    items.size <= limit -> items.dropLast(1).joinToString(", ") + " and " + items.last()
-    else -> items.take(limit - 1).joinToString(", ") + " and ${items.size - limit + 1} more"
+    items.size <= limit -> items.dropLast(1).joinToString(", ") + " $last " + items.last()
+    else -> items.take(limit - 1).joinToString(", ") + " $last ${items.size - limit + 1} more"
 }
 
 private val categoryNames = mapOf(
@@ -156,14 +166,15 @@ class RuleWords(private val label: (String) -> String) {
         if (!lock && !draft.everythingExcept && items.isEmpty()) return "New rule"
         return when {
             draft.allow -> joined(items, 2).replaceFirstChar(Char::uppercase)
-            lock && draft.schedule != null -> "Scheduled lock"
+            lock && draft.schedules.isNotEmpty() -> "Scheduled lock"
             lock -> "Phone lock"
             draft.until != null -> "$what for now"
-            draft.limit is Limit.Time -> "$what limit"
             draft.limit is Limit.Opens -> "$what opens"
-            draft.schedule != null -> "$what hours"
+            draft.limit != null -> "$what limit"
+            draft.schedules.isNotEmpty() -> "$what hours"
             draft.action is DraftAction.Wait -> "$what pause"
             draft.action is DraftAction.Intent -> "$what check"
+            draft.action is DraftAction.Inform -> "$what notice"
             else -> "$what blocked"
         }
     }
@@ -173,24 +184,64 @@ class RuleWords(private val label: (String) -> String) {
         Per.Week -> "a week"
         Per.Hour -> "an hour"
         is Per.Rolling -> "in any ${spoken(per.minutes.toLong() * 60_000)}"
+        Per.Sitting -> "in one sitting"
     }
 
-    private fun limit(limit: Limit) = when (limit) {
-        is Limit.Time -> "after ${spoken(limit.minutes.toLong() * 60_000)} ${per(limit.per)}"
-        is Limit.Opens -> "after ${limit.count} ${if (limit.count == 1u) "open" else "opens"} ${per(limit.per)}"
+    private fun limit(limit: Limit, hereOnly: Boolean): String {
+        fun counted(count: UInt, one: String, many: String) = "$count ${if (count == 1u) one else many}"
+        val (amount, per) = when (limit) {
+            is Limit.Time -> spoken(limit.minutes.toLong() * 60_000) to limit.per
+            is Limit.Opens -> counted(limit.count, "open", "opens") to limit.per
+            is Limit.Unlocks -> counted(limit.count, "pickup", "pickups") to limit.per
+        }
+        // Pickups are this phone's already; rolling and sitting limits never add up devices.
+        val here = hereOnly && limit !is Limit.Unlocks && (per == Per.Day || per == Per.Week || per == Per.Hour)
+        return "after $amount ${per(per)}${if (here) " on this phone" else ""}"
     }
 
     /** When the rule is in force, as the start of a sentence, or null for always. */
     private fun condition(draft: RuleDraft, now: Long): String? {
+        val hours = draft.schedules.map {
+            if (it.start == it.end) daysWords(it.days)
+            else "from ${minuteOfDay(it.start.toInt())} to ${minuteOfDay(it.end.toInt())} ${daysWords(it.days)}"
+        }
         val parts = listOfNotNull(
-            draft.schedule?.let {
-                if (it.start == it.end) daysWords(it.days)
-                else "from ${minuteOfDay(it.start.toInt())} to ${minuteOfDay(it.end.toInt())} ${daysWords(it.days)}"
-            },
-            draft.limit?.let(::limit),
+            hours.takeIf { it.isNotEmpty() }?.joinToString(" and "),
+            draft.limit?.let { limit(it, draft.limitHereOnly) },
             draft.until?.let { "until ${dayAndClock(it, now)}" },
         )
         return parts.takeIf { it.isNotEmpty() }?.joinToString(", ")
+    }
+
+    private fun times(count: UInt) = if (count == 1u) "once" else "$count times"
+
+    private fun capPer(per: CapPer) = when (per) {
+        CapPer.DAY -> "a day"
+        CapPer.WEEK -> "a week"
+    }
+
+    /** The way through a rule allows, as a sentence. */
+    fun exit(exit: DraftExit, many: Boolean = false): String {
+        val them = if (many) "them" else "it"
+        val opens = spoken(exit.opensMinutes.toLong() * 60_000)
+        val capped = exit.cap?.let { ", up to ${times(it.count)} ${capPer(it.per)}" }.orEmpty()
+        return when (val how = exit.how) {
+            is ExitHow.Ask -> {
+                val cap = exit.cap
+                when {
+                    how.waitMinutes > 0u ->
+                        "Asking opens $them for $opens once you've waited ${spoken(how.waitMinutes.toLong() * 60_000)}$capped."
+                    cap == null -> "Asking opens $them for $opens."
+                    cap.count == 1u -> "1 pass ${capPer(cap.per)} opens $them for $opens."
+                    else -> "${cap.count} passes ${capPer(cap.per)} open $them for $opens each."
+                }
+            }
+            is ExitHow.Tag -> "Scanning your tag opens $them for $opens$capped."
+            is ExitHow.Earn -> {
+                val by = joined(how.apps.map(label) + how.categories.map(::categoryName), last = "or").ifEmpty { "something you choose" }
+                "${spoken(how.minutes.toLong() * 60_000).replaceFirstChar(Char::uppercase)} of $by earns $opens of $them, once a day."
+            }
+        }
     }
 
     /** The whole rule as one or two sentences. */
@@ -199,7 +250,7 @@ class RuleWords(private val label: (String) -> String) {
         val many = plural(draft)
         if (!draft.everythingExcept && draft.apps.isEmpty() && draft.categories.isEmpty()) return "Nothing chosen yet."
         if (draft.allow) {
-            val hours = draft.schedule?.let { ", ${condition(draft.copy(limit = null, until = null), now)}" } ?: ""
+            val hours = if (draft.schedules.isEmpty()) "" else ", ${condition(draft.copy(limit = null, until = null), now)}"
             return "${what.replaceFirstChar(Char::uppercase)} ${if (many) "stay" else "stays"} open whatever else is blocked$hours."
         }
         val condition = condition(draft, now)
@@ -208,6 +259,7 @@ class RuleWords(private val label: (String) -> String) {
             is DraftAction.Block -> "$what ${if (many) "are" else "is"} blocked"
             is DraftAction.Wait -> "$what ${if (many) "make" else "makes"} you wait ${spoken(action.seconds.toLong() * 1000)} first"
             is DraftAction.Intent -> "$what ${if (many) "ask" else "asks"} what you're opening ${if (many) "them" else "it"} for"
+            is DraftAction.Inform -> "Mast tells you, and $what ${if (many) "stay" else "stays"} open"
             is DraftAction.LockOut -> "this phone is locked"
             is DraftAction.Other -> "$what: ${action.name.replace('_', ' ')}"
         }
@@ -216,17 +268,25 @@ class RuleWords(private val label: (String) -> String) {
             action is DraftAction.Block -> "$what ${if (many) "are" else "is"} always blocked."
             action is DraftAction.Wait -> "before $what ${if (many) "open" else "opens"}, you wait ${spoken(action.seconds.toLong() * 1000)}."
             action is DraftAction.Intent -> "before $what ${if (many) "open" else "opens"}, you say what for."
+            action is DraftAction.Inform -> "Mast tells you when you open $what, and stops nothing."
             else -> "$clause."
         }.replaceFirstChar(Char::uppercase)
         val open = (action as? DraftAction.LockOut)?.allow.orEmpty().map(label)
-        return if (open.isEmpty()) main else "$main ${joined(open)} still ${if (open.size > 1) "open" else "opens"}."
+        return listOfNotNull(
+            main,
+            open.takeIf { it.isNotEmpty() }?.let { "${joined(it)} still ${if (it.size > 1) "open" else "opens"}." },
+            draft.exit?.let { exit(it, many && action !is DraftAction.LockOut) },
+        ).joinToString(" ")
     }
 
     /** What it takes to remove the rule. */
-    fun removal(draft: RuleDraft): String = when {
-        draft.allow -> "You can remove it at any time."
-        draft.until != null -> "It ends by itself and can't be ended early."
-        draft.retireDelayMs == 0uL -> "You can remove it at any time."
-        else -> "Removing it takes ${spoken(draft.retireDelayMs.toLong())}."
+    fun removal(draft: RuleDraft, now: Long = System.currentTimeMillis()): String {
+        val keep = draft.keepUntil?.let { "it holds until at least ${dayOfYear(it, now)}" }
+        return when {
+            draft.allow -> "You can remove it at any time."
+            draft.until != null -> "It ends by itself and can't be ended early."
+            draft.retireDelayMs == 0uL -> keep?.let { "${it.replaceFirstChar(Char::uppercase)}." } ?: "You can remove it at any time."
+            else -> "Removing it takes ${spoken(draft.retireDelayMs.toLong())}${keep?.let { ", and $it" }.orEmpty()}."
+        }
     }
 }
