@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mast_ffi::{
-    ApplyOutcome, Device, DeviceError, DraftAction, DraftSchedule, EventsFilter, Limit,
-    Observation, ObservationKind, PairingStateView, Per, PlatformCallback, PlatformCapabilities,
-    PlatformDirective, PlatformDirectiveKind, ReceiptOutcome, RuleDraft, SecretStoreCallback,
-    SecretStoreError,
+    ApplyOutcome, CapPer, Device, DeviceError, DraftAction, DraftExit, DraftSchedule, EventsFilter,
+    ExitCap, ExitHow, Limit, Observation, ObservationKind, PairingStateView, Per, PlatformCallback,
+    PlatformCapabilities, PlatformDirective, PlatformDirectiveKind, ReceiptOutcome, RuleDraft,
+    SecretStoreCallback, SecretStoreError,
 };
 use mast_model::TimeMs;
 use mast_node::clock::FakeClock;
@@ -50,6 +50,7 @@ impl PlatformCallback for FakePlatform {
                 "block".into(),
                 "wait".into(),
                 "intent".into(),
+                "inform".into(),
                 "lock_out".into(),
             ],
         }
@@ -108,10 +109,24 @@ fn block(apps: &[&str]) -> RuleDraft {
         categories: Vec::new(),
         everything_except: false,
         limit: None,
-        schedule: None,
+        limit_here_only: false,
+        schedules: Vec::new(),
         until: None,
         action: DraftAction::Block { close: false },
         retire_delay_ms: 0,
+        keep_until: None,
+        day_starts: 240,
+        exit: None,
+    }
+}
+
+/// Lets time pass to `target`, ticking as the service does.
+fn wait_until(device: &Device, clock: &FakeClock, target: i64) {
+    let mut at = mast_node::clock::Clock::now(clock).0;
+    while at < target {
+        at = (at + 15_000).min(target);
+        advance_to(clock, at);
+        device.tick(at);
     }
 }
 
@@ -275,11 +290,11 @@ fn a_timed_lock_covers_everything_and_ends_by_itself() {
 fn a_schedule_says_when_it_starts_and_ends() {
     let (device, clock, _) = open("schedule");
     let mut draft = block(&[VIDEO]);
-    draft.schedule = Some(DraftSchedule {
+    draft.schedules = vec![DraftSchedule {
         days: Vec::new(),
         start: 22 * 60,
         end: 6 * 60,
-    });
+    }];
     device.add_rule(draft, NOON).unwrap();
 
     let rule = &device.rules(NOON)[0];
@@ -290,6 +305,326 @@ fn a_schedule_says_when_it_starts_and_ends() {
     let rule = &device.rules(NOON + 11 * HOUR)[0];
     assert!(rule.in_force);
     assert_eq!(rule.in_force_until, Some(NOON + 18 * HOUR));
+}
+
+#[test]
+fn a_rule_with_two_sets_of_hours_holds_in_either() {
+    let (device, clock, _) = open("two-schedules");
+    let mut draft = block(&[VIDEO]);
+    draft.schedules = vec![
+        DraftSchedule {
+            days: Vec::new(),
+            start: 13 * 60,
+            end: 14 * 60,
+        },
+        DraftSchedule {
+            days: Vec::new(),
+            start: 16 * 60,
+            end: 17 * 60,
+        },
+    ];
+    device.add_rule(draft, NOON).unwrap();
+    assert!(device.decide(VIDEO.into(), NOON).is_empty());
+    for (hour, held) in [(1, true), (3, false), (4, true), (5, false)] {
+        let at = NOON + hour * HOUR + MINUTE;
+        advance_to(&clock, at);
+        assert_eq!(
+            device.decide(VIDEO.into(), at).len(),
+            usize::from(held),
+            "at {hour} pm"
+        );
+    }
+}
+
+#[test]
+fn a_sitting_limit_starts_again_at_each_unlock() {
+    let (device, clock, _) = open("sitting");
+    let mut draft = block(&[VIDEO]);
+    draft.limit = Some(Limit::Time {
+        minutes: 2,
+        per: Per::Sitting,
+    });
+    device.add_rule(draft, NOON).unwrap();
+    device.unlocked(NOON);
+    let end = use_app(&device, &clock, VIDEO, NOON, 3);
+    assert_eq!(device.decide(VIDEO.into(), end).len(), 1);
+
+    device.locked(end + MINUTE);
+    advance_to(&clock, end + 2 * MINUTE);
+    device.unlocked(end + 2 * MINUTE);
+    advance_to(&clock, end + 2 * MINUTE + 1_000);
+    assert!(device
+        .decide(VIDEO.into(), end + 2 * MINUTE + 1_000)
+        .is_empty());
+}
+
+#[test]
+fn an_unlock_limit_counts_this_devices_unlocks() {
+    let (device, clock, _) = open("unlocks");
+    let mut draft = block(&[VIDEO]);
+    draft.limit = Some(Limit::Unlocks {
+        count: 2,
+        per: Per::Day,
+    });
+    device.add_rule(draft, NOON).unwrap();
+    let mut at = NOON;
+    for unlock in 1..=3 {
+        at += MINUTE;
+        advance_to(&clock, at);
+        device.locked(at);
+        at += MINUTE;
+        advance_to(&clock, at);
+        device.unlocked(at);
+        advance_to(&clock, at + 1_000);
+        let held = device.decide(VIDEO.into(), at + 1_000).len();
+        assert_eq!(held, usize::from(unlock > 2), "after unlock {unlock}");
+    }
+    let progress = device.rules(at + 1_000)[0].progress.unwrap();
+    assert_eq!((progress.value, progress.limit), (3.0, 2.0));
+}
+
+#[test]
+fn a_rule_that_only_tells_sends_a_notice_and_stops_nothing() {
+    let (device, clock, platform) = open("inform");
+    let mut draft = block(&[VIDEO]);
+    draft.action = DraftAction::Inform;
+    device.add_rule(draft, NOON).unwrap();
+    advance_to(&clock, NOON + 1_000);
+    device.foreground(Some(VIDEO.into()), NOON + 1_000);
+    let directives = platform.take_directives();
+    assert!(directives.iter().any(|d| matches!(
+        &d.kind,
+        PlatformDirectiveKind::App { app, action: DraftAction::Inform } if app == VIDEO
+    )));
+}
+
+fn through(how: ExitHow, opens_minutes: u32, cap: Option<ExitCap>) -> RuleDraft {
+    let mut draft = block(&[VIDEO]);
+    draft.exit = Some(DraftExit {
+        how,
+        opens_minutes,
+        cap,
+    });
+    draft
+}
+
+#[test]
+fn a_pass_opens_a_block_for_a_while_and_runs_out() {
+    let (device, clock, _) = open("pass");
+    let cap = ExitCap {
+        count: 2,
+        per: CapPer::Day,
+    };
+    let draft = through(ExitHow::Ask { wait_minutes: 0 }, 15, Some(cap));
+    let id = device.add_rule(draft, NOON).unwrap();
+    wait_until(&device, &clock, NOON + MINUTE);
+    assert_eq!(device.decide(VIDEO.into(), NOON + MINUTE).len(), 1);
+    assert_eq!(device.rules(NOON + MINUTE)[0].exit.unwrap().used, Some(0));
+
+    device.ask_exit(id.clone(), NOON + MINUTE).unwrap();
+    let at = NOON + MINUTE + 1_000;
+    wait_until(&device, &clock, at);
+    assert!(
+        device.decide(VIDEO.into(), at).is_empty(),
+        "the pass opens it"
+    );
+    let rule = &device.rules(at)[0];
+    assert!(rule.lifted);
+    let until = rule.lifted_until.unwrap();
+    assert!((NOON + 16 * MINUTE..=NOON + 16 * MINUTE + 1_000).contains(&until));
+    assert_eq!(rule.exit.unwrap().used, Some(1));
+
+    wait_until(&device, &clock, until + MINUTE);
+    assert_eq!(
+        device.decide(VIDEO.into(), until + MINUTE).len(),
+        1,
+        "and closes again"
+    );
+
+    device.ask_exit(id.clone(), until + MINUTE).unwrap();
+    wait_until(&device, &clock, until + 2 * MINUTE);
+    assert!(device.decide(VIDEO.into(), until + 2 * MINUTE).is_empty());
+
+    // Both of the day's passes are spent.
+    wait_until(&device, &clock, until + 30 * MINUTE);
+    assert_eq!(device.decide(VIDEO.into(), until + 30 * MINUTE).len(), 1);
+    assert!(matches!(
+        device.ask_exit(id.clone(), until + 30 * MINUTE),
+        Err(DeviceError::Conflict(_))
+    ));
+
+    // The next day there are two again.
+    let tomorrow = NOON + 17 * HOUR;
+    wait_until(&device, &clock, tomorrow);
+    assert_eq!(device.rules(tomorrow)[0].exit.unwrap().used, Some(0));
+    device.ask_exit(id, tomorrow).unwrap();
+    wait_until(&device, &clock, tomorrow + MINUTE);
+    assert!(device.decide(VIDEO.into(), tomorrow + MINUTE).is_empty());
+}
+
+#[test]
+fn an_ask_with_a_wait_opens_only_after_the_wait() {
+    let (device, clock, _) = open("wait-exit");
+    let draft = through(ExitHow::Ask { wait_minutes: 20 }, 10, None);
+    let id = device.add_rule(draft, NOON).unwrap();
+    wait_until(&device, &clock, NOON + MINUTE);
+    device.ask_exit(id.clone(), NOON + MINUTE).unwrap();
+
+    let soon = NOON + 10 * MINUTE;
+    wait_until(&device, &clock, soon);
+    assert_eq!(device.decide(VIDEO.into(), soon).len(), 1, "still waiting");
+    let opens = device.rules(soon)[0].exit.unwrap().opens_at.unwrap();
+    // The ask is stamped when the node next sends, within a tick of asking.
+    assert!((NOON + 21 * MINUTE..=NOON + 21 * MINUTE + 30_000).contains(&opens));
+    assert!(matches!(
+        device.ask_exit(id.clone(), soon),
+        Err(DeviceError::Conflict(_))
+    ));
+
+    wait_until(&device, &clock, opens + MINUTE);
+    assert!(
+        device.decide(VIDEO.into(), opens + MINUTE).is_empty(),
+        "the wait is over"
+    );
+    let rule = &device.rules(opens + MINUTE)[0];
+    assert!(rule.lifted);
+    assert_eq!(rule.exit.unwrap().opens_at, None);
+
+    wait_until(&device, &clock, opens + 12 * MINUTE);
+    assert_eq!(device.decide(VIDEO.into(), opens + 12 * MINUTE).len(), 1);
+    // It doesn't open a second time from the same ask.
+    wait_until(&device, &clock, opens + 50 * MINUTE);
+    assert_eq!(device.decide(VIDEO.into(), opens + 50 * MINUTE).len(), 1);
+}
+
+#[test]
+fn only_the_right_tag_opens_a_tag_rule() {
+    let (device, clock, _) = open("tag");
+    let draft = through(
+        ExitHow::Tag {
+            id: "04a1b2c3".into(),
+        },
+        30,
+        None,
+    );
+    let id = device.add_rule(draft, NOON).unwrap();
+    wait_until(&device, &clock, NOON + MINUTE);
+    assert!(matches!(
+        device.scan_tag(id.clone(), "deadbeef".into(), NOON + MINUTE),
+        Err(DeviceError::Invalid(_))
+    ));
+    assert!(matches!(
+        device.ask_exit(id.clone(), NOON + MINUTE),
+        Err(DeviceError::Invalid(_))
+    ));
+    assert_eq!(device.decide(VIDEO.into(), NOON + MINUTE).len(), 1);
+
+    device
+        .scan_tag(id, "04a1b2c3".into(), NOON + MINUTE)
+        .unwrap();
+    wait_until(&device, &clock, NOON + 2 * MINUTE);
+    assert!(device.decide(VIDEO.into(), NOON + 2 * MINUTE).is_empty());
+    wait_until(&device, &clock, NOON + 33 * MINUTE);
+    assert_eq!(device.decide(VIDEO.into(), NOON + 33 * MINUTE).len(), 1);
+}
+
+#[test]
+fn time_in_another_app_earns_a_way_through_to_ask_for() {
+    let (device, clock, _) = open("earn");
+    let how = ExitHow::Earn {
+        apps: vec![NOTES.into()],
+        categories: Vec::new(),
+        minutes: 5,
+    };
+    let id = device.add_rule(through(how, 20, None), NOON).unwrap();
+    device.unlocked(NOON);
+    let end = use_app(&device, &clock, NOTES, NOON, 3);
+    assert_eq!(device.decide(VIDEO.into(), end).len(), 1);
+    assert_eq!(device.rules(end)[0].exit.unwrap().earned_seconds, Some(180));
+    assert!(
+        matches!(
+            device.ask_exit(id.clone(), end),
+            Err(DeviceError::Conflict(_))
+        ),
+        "not earned yet"
+    );
+
+    // Earned time waits to be asked for: it doesn't start running by itself.
+    let end = use_app(&device, &clock, NOTES, end, 3);
+    wait_until(&device, &clock, end + 10 * MINUTE);
+    let at = end + 10 * MINUTE;
+    assert_eq!(device.decide(VIDEO.into(), at).len(), 1, "not asked for");
+    assert_eq!(device.rules(at)[0].exit.unwrap().used, Some(0));
+
+    device.ask_exit(id.clone(), at).unwrap();
+    wait_until(&device, &clock, at + MINUTE);
+    assert!(device.decide(VIDEO.into(), at + MINUTE).is_empty(), "open");
+    let until = device.rules(at + MINUTE)[0].lifted_until.unwrap();
+    assert!((at + 20 * MINUTE..at + 21 * MINUTE).contains(&until));
+
+    // Once a day: it can't be asked for again, however much more is earned.
+    let end = use_app(&device, &clock, NOTES, until + MINUTE, 6);
+    wait_until(&device, &clock, end + MINUTE);
+    assert_eq!(device.decide(VIDEO.into(), end + MINUTE).len(), 1);
+    assert_eq!(device.rules(end + MINUTE)[0].exit.unwrap().used, Some(1));
+    assert!(matches!(
+        device.ask_exit(id, end + MINUTE),
+        Err(DeviceError::Conflict(_))
+    ));
+}
+
+/// Whether the platform was told to block `app` since the last look.
+fn told_to_block(platform: &FakePlatform, app: &str) -> bool {
+    platform.take_directives().iter().any(|directive| {
+        matches!(
+            &directive.kind,
+            PlatformDirectiveKind::App {
+                app: blocked,
+                action: DraftAction::Block { .. },
+            } if blocked == app
+        )
+    })
+}
+
+#[test]
+fn an_app_left_in_front_is_taken_back_when_its_way_through_runs_out() {
+    let earn = ExitHow::Earn {
+        apps: vec![NOTES.into()],
+        categories: Vec::new(),
+        minutes: 5,
+    };
+    let pass = ExitHow::Ask { wait_minutes: 0 };
+    let cap = ExitCap {
+        count: 2,
+        per: CapPer::Day,
+    };
+    for (name, how, cap) in [("back-pass", pass, Some(cap)), ("back-earn", earn, None)] {
+        let (device, clock, platform) = open(name);
+        let id = device.add_rule(through(how, 5, cap), NOON).unwrap();
+        device.unlocked(NOON);
+        let end = use_app(&device, &clock, NOTES, NOON, 6);
+
+        // The blocked app comes to the front and is sent away.
+        device.foreground(Some(VIDEO.into()), end);
+        wait_until(&device, &clock, end + 30_000);
+        assert!(told_to_block(&platform, VIDEO), "{name}: blocked at first");
+        // The platform says the app has gone. The node acts on an app when it
+        // comes to the front, so one it believes never left is not stopped
+        // again; Android reports this itself when it sends an app home.
+        device.foreground(None, end + 30_000);
+
+        // The way through is used, and the app is opened and left open.
+        let asked = end + 30_000;
+        device.ask_exit(id, asked).unwrap();
+        wait_until(&device, &clock, asked + 50_000);
+        device.foreground(Some(VIDEO.into()), asked + 50_000);
+        wait_until(&device, &clock, asked + 4 * MINUTE);
+        assert!(!told_to_block(&platform, VIDEO), "{name}: open meanwhile");
+
+        // Nothing else happens on the phone. Time alone takes it back.
+        wait_until(&device, &clock, asked + 6 * MINUTE);
+        assert!(told_to_block(&platform, VIDEO), "{name}: taken back");
+    }
 }
 
 #[test]
