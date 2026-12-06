@@ -2,64 +2,313 @@
 
 Each device's node serves readable data to apps and agents on that device. This is the open half of the system: what goes to the relay is encrypted, and what is served here is plain JSON.
 
+The types below live in `crates/mast-api` and are shared by the server, the CLI (`crates/mast-cli`) and the MCP server. This document is the contract; where a type comes from `mast-model` it is named, and its JSON is as `docs/protocol.md` and `docs/spec.md` describe.
+
 ## Transport
 
-- **Unix socket** on Linux and macOS: `$XDG_RUNTIME_DIR/mast/mast.sock` (mode 600). Anything running as the same user is trusted with full access. This is what `mast` (the CLI) and the MCP server use.
+- **Unix socket** on Linux and macOS: `$XDG_RUNTIME_DIR/mast/mast.sock`. The server creates the `mast` directory with mode 700 if it is missing, binds the socket with mode 600, replaces a stale socket left by a crashed run, refuses to start if another server answers on the path or something that isn't a socket is there, and removes the socket on a clean shutdown. Anything running as the same user is trusted with full access. This is what `mast` (the CLI) and the MCP server use. Clients look at `$MAST_SOCKET` first, then the default path; the CLI also takes `--socket`.
 - **Loopback TCP** on `127.0.0.1`, off by default, for clients that can't open a Unix socket, such as a browser extension. Every request then needs `Authorization: Bearer <token>`, where the token names a local client with a scope. Not built yet.
-- On Android the same operations are reached in-process through `mast-ffi`.
+- On Android the same operations are reached in-process through `mast-ffi`, using the same types (`mast-api` without its `server` and `client` features).
 
-Requests and responses are JSON over HTTP/1.1. Paths are under `/v1`. Errors are `{ "error": { "code": "…", "message": "…" } }`. Times are milliseconds since the Unix epoch. The request and response types live in `crates/mast-api`, shared by the server, the CLI and the MCP server.
+Requests and responses are JSON over HTTP/1.1. Paths are under `/v1`. Times are milliseconds since the Unix epoch (`TimeMs`); durations are milliseconds unless a field name says `seconds`. Query parameters are URL-encoded; absent optional fields are left out of responses rather than sent as `null`, except where noted.
 
-## Endpoints
+Every list response is an object holding one named array, so fields can be added later.
 
-### Status and setup
+## Errors
 
-| Method and path | Purpose |
+A failed request gets the HTTP status below and the body:
+
+```json
+{ "error": { "code": "not_found", "message": "no rule r_…" } }
+```
+
+| `code` | Status | Meaning |
+|---|---|---|
+| `bad_request` | 400 | The request is malformed or breaks a rule of the API: bad JSON, a bad id, an invalid rule, a type `POST /events` doesn't take. Also unknown methods on a known path. |
+| `forbidden` | 403 | The caller may not do this, such as a relay refusing a signup token. |
+| `not_found` | 404 | No such rule, retirement, pairing, pairing code or path. |
+| `conflict` | 409 | The request clashes with the current state: creating an account on a device that has one, retiring a rule that is already retired. |
+| `unavailable` | 503 | The service can't do it now: no account, or the relay can't be reached. |
+| `internal` | 500 | Anything else. |
+
+## Status and setup
+
+### `GET /status`
+
+```jsonc
+{
+  "version": "0.1.0",              // the node's software version
+  "model_version": 1,              // the rule model it understands
+  "device": "c_…",                 // this device's client id
+  "device_name": "laptop",
+  "person": "p_…",                 // default owner and subject of new rules
+  "capabilities": { "platform": "linux", "observe": ["foreground"], "enforce": ["block", "lock_out"] },
+  "zone": "Australia/Melbourne",   // the device's IANA zone, if known
+  "now": 1796500000000,            // relay-clock time as the node estimates it
+  "clock_offset_ms": 12,           // add to the device's clock to get the relay's
+  "account": {                     // absent when standalone
+    "account": "a_…", "relay": "https://…", "connected": true, "last_heard": 1796499990000
+  },
+  "outbox": 0                      // events made here and not yet accepted by the relay
+}
+```
+
+`capabilities` is a `mast_model::Capabilities`.
+
+### `POST /account`
+
+Create an account on a relay and make this device its first. Without an account the node runs standalone and stamps events itself.
+
+Body `{ "relay", "signup_token", "device_name" }`. Response `{ "account": "a_…", "person": "p_…", "device": "c_…" }`. `conflict` if the device already has an account.
+
+### `POST /pairing/start`
+
+On a new device. Body `{ "relay", "device_name" }`. Response `{ "code": "WXYZ-2345", "expires_at": ms }`: the code to show, and when the relay forgets it. The node then waits for an existing device to accept. `conflict` if the device already has an account.
+
+### `GET /pairing`
+
+The state of the pairing this device started, tagged by `state`:
+
+```jsonc
+{ "state": "waiting", "code": "WXYZ-2345", "expires_at": ms }
+{ "state": "done", "account": "a_…", "person": "p_…" }
+{ "state": "failed", "reason": "…" }
+```
+
+`not_found` if this device never started one.
+
+### `POST /pairing/accept`
+
+On a device already on the account: admit the device showing this code. Body `{ "code" }`. Response `{ "device": "c_…", "name": "phone" }`, the device admitted. `not_found` if no device is waiting with that code; `unavailable` if this device has no account.
+
+### `GET /devices`
+
+The account's clients, including apps and agents (told apart by `kind`):
+
+```jsonc
+{ "devices": [ {
+  "id": "c_…", "kind": "device",          // device, app or agent
+  "name": "laptop", "person": "p_…",
+  "this_device": true,                    // the device serving the API
+  "last_heartbeat": ms,                   // received time of its latest heartbeat; absent if none
+  "capabilities": { … }                   // its latest core/capabilities; absent if none
+} ] }
+```
+
+## Usage and events
+
+### `GET /usage/summary?from&to&group_by`
+
+Seconds of use from `core/usage` intervals whose start (the body `time`) is in `[from, to)`, across all devices this one has data for. `from` and `to` are required; `group_by` is `category` (default), `service`, `app` or `device`. Grouping by `app` uses the domain for intervals without an app.
+
+```jsonc
+{
+  "from": ms, "to": ms, "group_by": "category",
+  "groups": [ { "key": "video", "seconds": 5400 },          // largest first
+              { "key": "c_…", "name": "phone", "seconds": 60 },  // name: devices only
+              { "key": null, "seconds": 30 } ],             // null: intervals without that label
+  "total_seconds": 5490
+}
+```
+
+`bad_request` if `to` is before `from`.
+
+### `GET /usage/detail?from&to&device&app&service&category&limit`
+
+Individual foreground intervals starting in `[from, to)`, filtered by exact matches, oldest first. `limit` (default 1000) keeps the latest ones.
+
+```jsonc
+{ "intervals": [ {
+  "event": "01J…", "device": "c_…",
+  "start": ms,                 // by the device's clock
+  "seconds": 300, "app": "…", "domain": "…", "service": "…", "category": "…", "section": "…", "title": "…", …
+} ] }
+```
+
+Each interval is the `mast_model::Usage` data flattened next to `event`, `device` and `start`.
+
+### `GET /events?type&stream_class&sender&from&to&limit&order`
+
+Any stored events, decoded.
+
+- `type`: an exact type, or a prefix ending in `*` such as `app.focus/*`.
+- `stream_class`: `summary`, `rules`, `state`, `detail` or `ext`.
+- `from` and `to` bound the body `time`, `[from, to)`.
+- `limit`: default 100, at most 1000. `order`: `asc` (default, earliest first) or `desc` (latest first); with a limit, `asc` returns the earliest matching events and `desc` the latest. Ties on `time` are ordered by event id.
+
+```jsonc
+{ "events": [ {
+  "id": "01J…", "stream": "s_…", "stream_class": "ext", "sender": "c_…",
+  "seq": 42, "received": ms,          // both absent while unsent
+  "type": "app.focus/session", "time": ms, "data": { … },
+  "trusted": false                    // false for events from ext streams
+} ] }
+```
+
+### `POST /events`
+
+Add an event to this client's `ext` stream. Body `{ "type", "time"?, "data" }`; `time` defaults to now. The type must be `app.<name>/<event>`, where both parts are lowercase letters, digits, `-`, `_` or `.`, or `core/proposal` with data that parses as a `mast_model::Proposal` naming a rule to add, one to retire, or both (a rule to add must be valid). Any other `core/` type is `bad_request`. Response `{ "event": "01J…" }`.
+
+### `GET /watch?type`
+
+Server-sent events. Each message is one SSE event whose `event` field is the message's `kind` and whose `data` is the message as JSON:
+
+```jsonc
+{ "kind": "event", "event": { …as in GET /events… } }      // an event was stored, here or from the relay
+{ "kind": "decision", "activity": { … }, "decision": { …as in GET /decide… } }  // what is enforced on the activity in front changed
+{ "kind": "rules" }                                          // the rule set or a rule's state changed: fetch GET /rules
+```
+
+`type` filters `event` messages as in `GET /events`; `decision` and `rules` notices are always sent. Messages start from the moment of subscribing; there is no replay. The server sends SSE comments as keep-alives and ends the stream when it shuts down.
+
+## Rules
+
+### `GET /rules`
+
+Every rule the node knows that counts (see "Which events count" in `docs/engine.md`), retired ones included, ordered by rule id:
+
+```jsonc
+{ "rules": [ {
+  "rule": { … },                 // a mast_model::Rule
+  "event": "01J…",              // the core/rule event
+  "received": ms,                // absent while unsent
+  "in_force": true,              // block: its `when` holds, it isn't lifted or retired. allow: it isn't retired
+  "lifted": true,                // the exit holds now (absent when false)
+  "lifted_until": ms,            // when a granted exit's lift ends; absent if it lasts while the exit condition holds
+  "retiring": [ {                // pending retirements, earliest effective first (absent when none)
+    "event": "01J…",            // the core/retire event, for cancelling
+    "requested": ms,             // absent while unsent
+    "at": ms,                    // when it takes effect; absent while it waits for the relay's time or an approval
+    "needs_approval": true       // absent when false
+  } ],
+  "retired": ms,                 // when it stopped applying for good
+  "wins_against": ["r_…"],       // allows only: blocks it currently wins against
+  "unreadable": true             // newer model or unknown zone: applied as a plain block (absent when false)
+} ] }
+```
+
+### `POST /rules`
+
+Add a rule. The body is a `mast_model::Rule` in which `id`, `owner` and `subject` may be left out; they default to a new id and this device's person. The rule must pass `Rule::validate`. Blocks apply at once; allows wait as the spec describes. Response:
+
+```jsonc
+{ "rule": { … }, "event": "01J…" }   // the rule as recorded, every default filled in
+```
+
+### `POST /rules/from-template`
+
+Body `{ "template": "<name>", "params": { … } }`. Each template builds an ordinary rule through `mast_engine::templates`, owned by and covering this device's person, and the response is as for `POST /rules`.
+
+Every template's params also take `time` (a `RuleTime`: `{ "zone": "device" | IANA name, "day_resets": minute }`, default device zone and 04:00) and `retire` (`RetireTerms`: `{ "delay_ms", "not_before"?, "approver"? }`, default no delay). Targets are `mast_model::Target` (`{ "any": [matchers] }` or `{ "all_except": [matchers] }`), matchers are `mast_model::Matcher` (`{ "category": "video" }`, `{ "app": "…" }`, …), and actions are `mast_model::Action` (`{ "do": "block" }`, …).
+
+| `template` | `params` | Builds |
+|---|---|---|
+| `daily_limit` | `target`, `limit_seconds`, `action` (default `[{ "do": "block" }]`) | A block when the target's shared daily seconds exceed the limit. |
+| `bedtime` | `start`, `end` (minutes of the day; an end before the start runs past midnight), `days` (ISO weekdays 1–7, default every day), `allow` (matchers still usable) | A lock-out of everything except `allow` on that schedule. |
+| `focus_session` | `target`, `duration_ms`, `from` (default now) | A block of the target from `from` for `duration_ms`, not retirable before it ends. |
+| `break_the_loop` | `target`, `opens`, `within_ms`, `action` (default block) | A block once the target was opened `opens` times within `within_ms` on one device. |
+| `earn_it` | `target`, `limit_seconds`, `earned` (a `mast_model::Source`, usually `{ "events": { "type": "app.focus/session", "field": "minutes" } }`), `at_least`, `grants_ms` | A daily limit that lifts for `grants_ms` once `earned` reaches `at_least` today. |
+| `lock_now` | `duration_ms`, `allow` | A lock-out of everything except `allow` from now for `duration_ms`, not retirable before it ends. |
+
+A zero `duration_ms`, `opens` or `within_ms` is `bad_request`.
+
+### `POST /rules/{id}/retire`
+
+Ask to retire a rule. Takes no body. Response:
+
+```jsonc
+{ "event": "01J…",          // the core/retire event, for cancelling
+  "at": ms,                 // when it stops applying, by the node's estimate of the relay's clock; absent if it also waits for an approval with no time yet
+  "needs_approval": false }
+```
+
+`not_found` for an unknown rule, `conflict` for one already retired. Retiring an allow is instant.
+
+### `POST /retirements/{event}/cancel`
+
+Cancel a pending retirement, named by its `core/retire` event. Takes no body. Response `{ "event": "01J…" }`, the `core/cancel` event. `not_found` if no such retirement is pending.
+
+### `POST /mappings`
+
+Add or remove a member under a category or service. The body is a `mast_model::Mapping`:
+
+```json
+{ "op": "add", "member": { "domain": "nebula.tv" }, "label": { "category": "video" } }
+```
+
+`op` is `add` or `remove`; `member` is an `app`, `domain` or `service` matcher; `label` is `{ "category" }` or `{ "service" }`. Response `{ "event": "01J…" }`.
+
+### `GET /decide?app&domain`
+
+What the engine would do about this activity right now. At least one of `app` and `domain` is required.
+
+```jsonc
+{
+  "allowed": false,
+  "activity": { "app": null, "domain": "youtube.com", "service": "youtube", "category": "video", "section": null, "local": null },
+  "restrictions": [ { "rule": "r_…", "action": [ { "do": "block" } ] } ]   // every restricting block, by rule id
+}
+```
+
+`activity` is the `mast_engine::Activity` the node resolved from the catalogue and the account's mappings (its fields are always present, `null` when unknown); each restriction is a `mast_engine::Restriction`. The device enforces the first action of each restriction that it can.
+
+### `POST /attestations`
+
+Record that something happened on this device, such as a scanned tag. The body is a `mast_model::Attestation`: `{ "kind", "subject"?, "value"?, "detail"? }`. It is recorded in the `state` stream. Response `{ "event": "01J…" }`.
+
+## The `mast` command
+
+`mast` is a client of the socket. It prints plain aligned text by default (durations as `1h 20m`, times in the local zone), the raw response with `--json`, and exits non-zero with a message on failure, including when the service isn't running. `--socket` overrides the socket path.
+
+| Command | Calls |
 |---|---|
-| `GET /status` | Service state: version, platform and its capabilities, account and relay connection, clock offset, device id, outbox depth. |
-| `POST /account` | Create an account on a relay. Body `{ "relay", "signup_token", "device_name" }`. Without an account the node runs standalone and stamps events itself. |
-| `POST /pairing/start` | On a new device: returns `{ "code" }` to show, and begins waiting. Body `{ "relay", "device_name" }`. |
-| `GET /pairing` | The state of a pairing this device started: `waiting`, `done` or `failed`. |
-| `POST /pairing/accept` | On an existing device: admit the device showing this code. Body `{ "code" }`. |
-| `GET /devices` | The account's clients, with kind, name, last heartbeat and capabilities. |
+| `mast status` | `GET /status` |
+| `mast account create --relay --signup-token --device-name` | `POST /account` |
+| `mast pair start --relay --device-name` | `POST /pairing/start`, then polls `GET /pairing` each second until done, failed or expired |
+| `mast pair accept <code>` | `POST /pairing/accept` |
+| `mast devices` | `GET /devices` |
+| `mast usage [--from --to --by]` | `GET /usage/summary`, default from the start of today to now, by category |
+| `mast usage detail [--from --to --device --app --service --category --limit]` | `GET /usage/detail` |
+| `mast events [--type --class --sender --from --to --limit --latest]` | `GET /events` |
+| `mast event add <type> --data <json> [--time]` | `POST /events` |
+| `mast watch [--type]` | `GET /watch` |
+| `mast rules` | `GET /rules` |
+| `mast rule add <file.json or ->` | `POST /rules` |
+| `mast limit`, `bedtime`, `focus`, `loop`, `earn`, `lock` | `POST /rules/from-template` with `daily_limit`, `bedtime`, `focus_session`, `break_the_loop`, `earn_it`, `lock_now` |
+| `mast rule retire <id>` | `POST /rules/{id}/retire` |
+| `mast retirement cancel <event>` | `POST /retirements/{event}/cancel` |
+| `mast map add/remove <member> --category or --service` | `POST /mappings` |
+| `mast decide --app/--domain` | `GET /decide` |
+| `mast attest <kind> [--subject --value --detail]` | `POST /attestations` |
+| `mast mcp [--max-retire-hours N]` | The MCP server below |
 
-### Usage
-
-| Method and path | Purpose |
-|---|---|
-| `GET /usage/summary?from&to&group_by` | Seconds of use grouped by `category`, `service`, `app` or `device`, across all devices this one has data for. |
-| `GET /usage/detail?from&to&device&app&service&category&limit` | Individual foreground intervals. |
-| `GET /events?type&stream_class&sender&from&to&limit&order` | Any stored events, decoded. Events from `ext` streams carry `"trusted": false`. |
-| `POST /events` | Add an event of an `app.*` type to this client's `ext` stream. Body `{ "type", "time", "data" }`. |
-| `GET /watch?type` | Server-sent events: each stored event as it arrives, plus `decision` and `rules` change notices. |
-
-### Rules
-
-| Method and path | Purpose |
-|---|---|
-| `GET /rules` | Every rule with its state: `in_force`, `lifted_until`, `retiring_at`, `retired`, and for allows, which blocks they currently win against. |
-| `POST /rules` | Add a rule. Body is a `Rule` without `id`, `owner` and `subject`, which default to a new id and this device's person. Blocks apply at once. Allows wait as the spec describes. |
-| `POST /rules/from-template` | Body `{ "template": "daily_limit" | "bedtime" | "focus_session" | "break_the_loop" | "earn_it" | "lock_now", "params": { … } }`. |
-| `POST /rules/{id}/retire` | Ask to retire a rule. Returns when it will take effect. |
-| `POST /retirements/{event}/cancel` | Cancel a pending retirement. |
-| `POST /mappings` | Add or remove a member under a category or service. |
-| `GET /decide?app&domain` | What the engine would do about this activity right now. |
-| `POST /attestations` | Record that something happened on this device, such as a scanned tag. Body `{ "kind", "subject", "value" }`. |
+Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago), `HH:MM` (today), `YYYY-MM-DD`, `YYYY-MM-DD HH:MM` or milliseconds. Durations are like `90s`, `45m`, `1h20m`, `2d`. Matchers are `category:video`, `service:youtube`, `app:…`, `domain:…`, `section:youtube/shorts` or `device:c_…`. Actions are `block`, `block-close`, `inform`, `intent`, `grayscale`, `hide-section`, `hold-notifications`, `lock-out`, `wait:30s`, `slow:150` (kbps) or `task:math`. Template commands take `--target` (repeatable), `--all-except` or `--everything`, plus `--retire-delay`, `--zone` and `--day-resets`.
 
 ## MCP
 
-`mast mcp` is an MCP server over stdio that calls this API. Its tools:
+`mast mcp` is an MCP server over stdio, built on the official Rust SDK (`rmcp`), that calls this API. Its tools return the API's response as structured content (and as JSON text); a refusal or an API error is a tool result with `isError: true` and a message the agent can read.
 
 | Tool | Calls |
 |---|---|
-| `usage_summary(from, to, group_by)` | `GET /usage/summary` |
-| `usage_detail(from, to, device?, app?, service?, category?)` | `GET /usage/detail` |
-| `list_events(type?, from, to)` | `GET /events` |
-| `add_event(type, time, data)` | `POST /events` |
+| `usage_summary(from, to, group_by?)` | `GET /usage/summary` |
+| `usage_detail(from, to, device?, app?, service?, category?, limit?)` | `GET /usage/detail` |
+| `list_events(type?, from, to?, limit?, latest_first?)` | `GET /events` |
+| `add_event(type, time?, data)` | `POST /events`, refusing anything but `app.*` types |
 | `list_rules()` | `GET /rules` |
-| `add_block(rule)` | `POST /rules`, refusing anything but a block |
-| `propose(add?, retire?, reason)` | `POST /events` with a `core/proposal` |
+| `add_block(rule)` | `POST /rules`, refusing anything but a block within the limits below |
+| `propose(add?, retire?, reason)` | `POST /events` with a `core/proposal`; `add` is filled in like `POST /rules` (new id, this device's person) |
 
-Run from a device's own account the MCP server has the device's full rights, so the server itself enforces the agent limits in the spec: it adds blocks whose retirement delay is at most 24 hours unless started with a higher cap, and it never adds allows or starts retirements. A remote agent with its own key and grant is limited by its grant instead.
+Run from a device's own account the MCP server has the device's full rights, so the server itself enforces the agent limits in the spec:
 
-Live events use the MCP Events extension once the Rust SDK supports it. Until then `list_events` with a `from` time is the way to poll.
+- It adds only blocks. An allow is refused, with a pointer to `propose`.
+- A block's `retire.delay_ms` must be at most the cap: 24 hours unless started with a higher `--max-retire-hours`.
+- A block may not set `retire.not_before` or `retire.approver`, which outlast any cap (the engine treats a capped client the same way), or need a newer `min_version` than the device understands.
+- It never starts retirements or cancels them, and `add_event` won't post `core/` types; changes of that kind go through `propose`, which files a `core/proposal` for a person to confirm on a device. The normal waits then apply.
+
+A remote agent with its own key and grant is limited by its grant instead.
+
+Live events use the MCP Events extension once the Rust SDK supports it (`rmcp` 3.12 doesn't). Until then `list_events` with a `from` time is the way to poll.
+
+## Implementing the API
+
+The node implements `mast_api::Backend`, one async method per endpoint plus `watch`, and serves it with `mast_api::server::serve_unix(path, backend, shutdown)`. The server checks request shapes before calling the backend (`NewEvent::check`, `DecideQuery::check`, ids in paths, `to` not before `from`) and applies the `/watch` type filter itself. The backend fills in a new rule's defaults with `NewRule::into_rule` and builds templates with `Template::into_rule`, so every implementation does both the same way. `mast_api::testing::FakeBackend` is an in-memory backend for tests of the server and its clients; it doesn't run the engine.
