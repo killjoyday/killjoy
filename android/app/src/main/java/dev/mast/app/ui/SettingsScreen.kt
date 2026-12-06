@@ -187,12 +187,13 @@ private fun ClockSection(clock: ClockStatusView, hasAccount: Boolean, now: Long,
         Quiet(ClockWords.advice(hasAccount))
     }
     if (hasAccount) return
-    Gap(12.dp)
+    Gap(8.dp)
     val asking = clock.timeRelay
     if (asking != null) {
-        Text("Keeping time with ${AccountWords.relayHost(asking)}. ${ClockWords.lastAnswer(clock, now)}", style = MastType.body, color = colors.ink)
+        Quiet(ClockWords.lastAnswer(clock, now))
         TextAction("Stop keeping time with a relay", color = colors.fog) { if (!busy) set(null) }
     } else {
+        Gap(4.dp)
         Text("Keep time with a relay", style = MastType.strong, color = colors.ink)
         Quiet("Off. A relay can tell Mast the time, so time this phone is off isn't lost.")
         Gap(4.dp)
