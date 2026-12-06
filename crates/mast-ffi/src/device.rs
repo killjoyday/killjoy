@@ -686,9 +686,13 @@ impl Device {
 
     pub fn accept_pairing(&self, code: String) -> Result<PairingAcceptedView, DeviceError> {
         let node = self.node();
-        let accepted = self
-            .runtime
-            .block_on(node.accept_pairing(AcceptPairing { code }))?;
+        let accepted = self.runtime.block_on(node.accept_pairing(AcceptPairing {
+            code,
+            // The phone admits whole devices only; apps and agents are
+            // admitted from the desktop until the app has a screen for it.
+            kind: None,
+            grant: None,
+        }))?;
         Ok(PairingAcceptedView {
             device_id: accepted.device.to_string(),
             name: accepted.name,
