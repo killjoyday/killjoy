@@ -859,14 +859,23 @@ pub struct AggregateExplanation {
     pub contributions: Vec<DeviceContribution>,
     /// What makes up `own`, oldest first.
     pub counted: Vec<CountedPiece>,
+    /// Matching pieces from other devices whose `detail` stream this client
+    /// holds (for shared aggregates), oldest first. May differ from
+    /// `contributions` if another device has an unsynced interval or its
+    /// `detail` stream is not readable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_counted: Vec<CountedPiece>,
 }
 
-/// One piece of this device's use or one open that a rule counts, clipped to
-/// the window. Seconds are `end - start`.
+/// One piece of use or one open that a rule counts, clipped to the window.
+/// Seconds are `end - start`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountedPiece {
     /// The `core/foreground`, `core/usage` or `core/session` event.
     pub event: EventId,
+    /// Which device recorded this piece, present on `other_counted` entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<ClientId>,
     pub start: TimeMs,
     pub end: TimeMs,
     #[serde(default, skip_serializing_if = "is_zero")]

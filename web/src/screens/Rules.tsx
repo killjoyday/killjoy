@@ -12,9 +12,12 @@ import {
   stateText,
   type Tone,
 } from '../lib/describe';
-import { durationWords, list, relative, when } from '../lib/format';
+import { basisLabel, formatExplainValue, groupExplanation, type ExplainPiece, type ExplainUnit } from '../lib/explain';
+import { clock, durationWords, list, relative, when } from '../lib/format';
 import { href } from '../lib/route';
-import { api, connection, ctx, currentNow, now, refreshRules, rules, rulesError } from '../state/store';
+import { USAGE_TYPES } from '../lib/usage';
+import { useDebounced, useLoad, useWatch } from '../state/hooks';
+import { api, clientName, connection, ctx, currentNow, now, refreshRules, rules, rulesError, status, webApp } from '../state/store';
 import { Confirm, Empty, Loading } from '../ui/common';
 import { proposals, retireProblem } from '../state/rights';
 import { RulesNote } from '../ui/rights';
@@ -395,6 +398,138 @@ export function RuleDetail({ id }: { id: string }) {
           </details>
         </section>
       </div>
+
+      {!retired && !state.unreadable && <WhatCounted state={state} />}
     </div>
+  );
+}
+
+function pieceTime(p: ExplainPiece, unit: ExplainUnit, multiDay: boolean, tz: string, nowMs: number): string {
+  const start = multiDay ? when(p.start, tz, nowMs) : clock(p.start, tz);
+  if (unit === 'opens' || p.end <= p.start) return start;
+  return `${start}–${clock(p.end, tz)}`;
+}
+
+function WhatCounted({ state }: { state: RuleState }) {
+  const c = ctx.value;
+  const s = status.value;
+  const progressValue = state.progress?.value;
+  const explained = useLoad(() => api.explainRule(state.rule.id), [state.rule.id, progressValue]);
+  const reload = useDebounced(explained.reload, 1000);
+  useWatch((m) => {
+    if (m.kind === 'rules') reload();
+    if (m.kind === 'event' && [...USAGE_TYPES, 'core/session', 'core/contribution', 'core/mapping'].includes(m.event.type)) {
+      reload();
+    }
+  });
+
+  if (explained.error) {
+    return (
+      <section class="section" aria-labelledby="counted-h">
+        <div class="section-head">
+          <h2 id="counted-h">What counted</h2>
+        </div>
+        <p class="muted small">Couldn’t load the breakdown: {explained.error.message}</p>
+      </section>
+    );
+  }
+  if (!explained.data || explained.data.aggregates.length === 0) return null;
+
+  const opts = {
+    thisDeviceId: s?.device ?? '',
+    thisDeviceName: s?.device_name ?? 'this device',
+    webApp: webApp.value,
+    clientName: (id: string) => clientName(id).replace(/ \((this device|this browser)\)$/, ''),
+  };
+
+  return (
+    <section class="section explain" aria-labelledby="counted-h">
+      <div class="section-head">
+        <h2 id="counted-h">What counted</h2>
+        <p>The pieces the rule counted in its current window.</p>
+      </div>
+      <div class="stack">
+        {explained.data.aggregates.map((agg, idx) => {
+          const grouped = groupExplanation(agg, opts);
+          const multiDay = (agg.window_end ?? c.now) - agg.window_start > 26 * 3_600_000;
+          return (
+            <div key={agg.index} class="explain-aggregate">
+              <div class="spread explain-window">
+                <span class="small muted">
+                  {explained.data!.aggregates.length > 1 ? `Limit ${idx + 1} · ` : ''}
+                  Since {when(agg.window_start, c.zone, c.now)}
+                </span>
+                <span class="num small">
+                  {formatExplainValue(grouped.total, grouped.unit)} of {formatExplainValue(agg.limit, grouped.unit)}
+                </span>
+              </div>
+              {grouped.devices.length === 0 ? (
+                <p class="muted small">Nothing has counted in this window yet.</p>
+              ) : (
+                <>
+                  <div class="explain-devices">
+                    {grouped.devices.map((dev) => (
+                      <div key={dev.device} class="explain-device">
+                        <div class="spread explain-device-head">
+                          <h3>
+                            {dev.name}
+                            {dev.thisDevice && <span class="faint"> · this device</span>}
+                          </h3>
+                          <span class="num muted">{formatExplainValue(dev.total, grouped.unit)}</span>
+                        </div>
+                        {dev.activities.length === 0 ? (
+                          <p class="small muted">
+                            Reported from {dev.name}. Detailed intervals aren’t held here.
+                          </p>
+                        ) : (
+                          <ul class="list tight explain-activities">
+                            {dev.activities.map((act) => (
+                              <li key={act.key}>
+                                <div class="spread explain-activity-head">
+                                  <span>
+                                    {act.label}
+                                    {act.detail && <span class="faint small mono"> {act.detail}</span>}
+                                  </span>
+                                  <span class="num">{formatExplainValue(act.total, grouped.unit)}</span>
+                                </div>
+                                <ul class="explain-pieces">
+                                  {act.pieces.map((p) => {
+                                    const basis = basisLabel(p.basis);
+                                    return (
+                                      <li key={`${p.event}@${p.start}`} class="explain-piece small">
+                                        <span class="num muted">
+                                          {pieceTime(p, grouped.unit, multiDay, c.zone, c.now)}
+                                        </span>
+                                        <span class="explain-basis faint">{basis ?? ''}</span>
+                                        <span class="num muted r">
+                                          {formatExplainValue(p.value, grouped.unit)}
+                                        </span>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {dev.activities.length > 0 && dev.unaccounted > 0 && (
+                          <p class="small muted explain-unaccounted">
+                            + {formatExplainValue(dev.unaccounted, grouped.unit)} reported by {dev.name}, not yet synced here.
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <div class="spread explain-total">
+                    <span>Total counted</span>
+                    <span class="num">{formatExplainValue(grouped.total, grouped.unit)}</span>
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
   );
 }

@@ -581,6 +581,51 @@ impl Engine {
         })
     }
 
+    /// Whether `activity` recorded on `device` matches `rule`'s target under
+    /// the mappings that apply to `rule` at `now`. Used by `mast-view` to list
+    /// other devices' matching pieces alongside their contributions.
+    pub fn rule_matches_activity(
+        &self,
+        facts: &Facts,
+        now: &Now,
+        rule: &RuleId,
+        device: &ClientId,
+        activity: &Activity,
+    ) -> bool {
+        let mut kept = self.derived.lock();
+        let derived = Derived::sync(&mut kept, &self.events, facts, &now.zone);
+        let winners = derived.winners(now.time);
+        let Derived { ix, slots, .. } = derived;
+        let env = Env {
+            facts,
+            ix,
+            events: &self.events,
+            now: now.time,
+            last_heard: now.last_heard,
+        };
+        let Some(entry) = winners
+            .into_iter()
+            .map(|i| &slots[i].entry)
+            .find(|entry| &entry.rule.id == rule)
+        else {
+            return false;
+        };
+        if entry.unreadable {
+            return false;
+        }
+        let act = eval::Act {
+            device,
+            app: activity.app.as_deref(),
+            domain: activity.domain.as_deref(),
+            service: activity.service.as_deref(),
+            category: activity.category.as_deref(),
+            section: activity.section.as_deref(),
+            local: activity.local.as_deref(),
+        };
+        let w = eval::Waker::new(now.time);
+        env.matches(&entry.rule.target, &act, eval::View::block(entry), &w)
+    }
+
     /// The engine's whole state, for a `core/snapshot` or local storage: the
     /// events it holds and its memory of exits. After [`Engine::prune`] that
     /// is only what was kept.

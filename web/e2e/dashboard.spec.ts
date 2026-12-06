@@ -84,11 +84,22 @@ test('rules read in plain words, show richer state, and retiring says how long i
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel the retirement' }).click();
   await expect(loop).not.toContainText('retiring in');
 
-  // Rule detail shows sender and progress from RuleState.
+  // Rule detail shows sender, progress from RuleState and "What counted" breakdown.
   await page.getByRole('link', { name: 'Video budget' }).click();
   await expect(page.getByRole('heading', { name: 'Video budget', level: 1 })).toBeVisible();
   await expect(page.getByText(/added by laptop/)).toBeVisible();
   await expect(page.getByText(/of 45m used/)).toBeVisible();
+
+  const progressSummary = await page.locator('.progress-box .spread .num').first().innerText();
+  const usedAmount = progressSummary.replace(/ of .*$/, '');
+  const explain = page.locator('section.explain');
+  await expect(explain.getByRole('heading', { name: 'What counted' })).toBeVisible();
+  await expect(explain).toContainText('laptop');
+  await expect(explain).toContainText('Pixel 8');
+  await expect(explain).toContainText('YouTube');
+  await expect(explain.locator('.explain-basis', { hasText: 'active' }).first()).toBeVisible();
+  await expect(explain.locator('.explain-basis', { hasText: 'audible' }).first()).toBeVisible();
+  await expect(explain.locator('.explain-total')).toContainText(usedAmount);
 });
 
 test('a nested rule built in the builder is added and listed', async ({ page }) => {

@@ -113,6 +113,20 @@ test('every screen agrees with the device', async () => {
   await expect(page.locator('.figure', { hasText: 'Screen time across devices' })).toContainText(duration(seconds));
   await expect(page.getByRole('region', { name: 'Right now' })).toContainText('No game');
 
+  // Rule detail: "What counted" lists the pieces counted by the limit and
+  // agrees with the progress shown above it.
+  await page.goto('/#/rules');
+  await page.getByRole('link', { name: 'Chess hour' }).click();
+  await expect(page.getByRole('heading', { name: 'Chess hour', level: 1 })).toBeVisible();
+  const explain = page.locator('section.explain');
+  await expect(explain.getByRole('heading', { name: 'What counted' })).toBeVisible();
+  await expect(explain).toContainText('laptop');
+  await expect(explain).toContainText(CHESS);
+  await expect(explain.locator('.explain-basis', { hasText: 'active' }).first()).toBeVisible();
+  const progressSummary = await page.locator('.progress-box .spread .num').first().innerText();
+  const usedAmount = progressSummary.replace(/ of .*$/, '');
+  await expect(explain.locator('.explain-total')).toContainText(usedAmount);
+
   // Devices: the laptop, and this browser among the apps, each with what it
   // may do. Nothing to admit or remove here: only a device may.
   await page.goto('/#/devices');

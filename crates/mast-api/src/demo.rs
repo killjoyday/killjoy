@@ -8,9 +8,10 @@
 //! from a fixed seed relative to `now`, so the same `now` gives the same data.
 
 use mast_model::{
-    AccountId, AddBlockCap, Body, Capabilities, ClientId, ClientKind, CoreEvent, Heartbeat, Label,
-    Mapping, MappingOp, Matcher, Notification, Receipt, ReceiptKind, Report, Rule, RuleCaps,
-    RuleId, RuleTime, Session, SessionCause, SessionKind, StreamClass, TimeMs, Usage, Zone,
+    AccountId, AddBlockCap, Body, Capabilities, ClientId, ClientKind, CoreEvent, Foreground,
+    Heartbeat, Label, Mapping, MappingOp, Matcher, Notification, Presence, PresenceState, Receipt,
+    ReceiptKind, Report, Rule, RuleCaps, RuleId, RuleTime, Session, SessionCause, SessionKind,
+    StreamClass, TimeMs, Usage, Zone,
 };
 use serde_json::json;
 
@@ -443,12 +444,71 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
                         let use_ = *random.pick(stretch.uses);
                         let scrolling = use_.section.is_some() || use_.service == Some("tiktok");
                         let items = scrolling.then_some((length / 9) as u32);
-                        backend.store_event(
-                            device,
-                            StreamClass::Detail,
-                            CoreEvent::Usage(usage(&use_, length as u32, items)).to_body(t),
-                            Some(t.plus(length * 1000 + 2_000)),
-                        );
+                        if days_ago == 0 && device == DEVICE {
+                            let audible = use_.category == Some("video");
+                            let duration_ms = (length * 1000) as u64;
+                            backend.store_event(
+                                device,
+                                StreamClass::Detail,
+                                CoreEvent::Foreground(Foreground {
+                                    duration_ms,
+                                    app: use_.app.map(Into::into),
+                                    domain: use_.domain.map(Into::into),
+                                    service: use_.service.map(Into::into),
+                                    category: use_.category.map(Into::into),
+                                    section: use_.section.map(Into::into),
+                                    title: use_.title.map(Into::into),
+                                    items,
+                                    audible,
+                                })
+                                .to_body(t),
+                                Some(t.plus(length * 1000 + 2_000)),
+                            );
+                            if audible && length >= 120 {
+                                // First part active, last third idle while sound still plays (`audible`).
+                                let active_secs = (length * 2) / 3;
+                                let idle_secs = length - active_secs;
+                                backend.store_event(
+                                    device,
+                                    StreamClass::Detail,
+                                    CoreEvent::Presence(Presence {
+                                        duration_ms: (active_secs * 1000) as u64,
+                                        state: PresenceState::Active,
+                                    })
+                                    .to_body(t),
+                                    Some(t.plus(active_secs * 1000 + 1_000)),
+                                );
+                                let idle_start = t.plus(active_secs * 1000);
+                                backend.store_event(
+                                    device,
+                                    StreamClass::Detail,
+                                    CoreEvent::Presence(Presence {
+                                        duration_ms: (idle_secs * 1000) as u64,
+                                        state: PresenceState::Idle,
+                                    })
+                                    .to_body(idle_start),
+                                    Some(t.plus(length * 1000 + 1_000)),
+                                );
+                            } else {
+                                backend.store_event(
+                                    device,
+                                    StreamClass::Detail,
+                                    CoreEvent::Presence(Presence {
+                                        duration_ms,
+                                        state: PresenceState::Active,
+                                    })
+                                    .to_body(t),
+                                    Some(t.plus(length * 1000 + 1_000)),
+                                );
+                            }
+                        } else {
+                            backend.store_event(
+                                device,
+                                StreamClass::Detail,
+                                CoreEvent::Usage(usage(&use_, length as u32, items)).to_body(t),
+                                Some(t.plus(length * 1000 + 2_000)),
+                            );
+                        }
                         if days_ago == 0 && use_.category == Some("video") {
                             if device == DEVICE {
                                 video_laptop += length;
@@ -456,7 +516,11 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
                                 video_phone += length;
                             }
                         }
-                        if days_ago == 0 && use_.category == Some("social") {
+                        if days_ago == 0
+                            && use_
+                                .category
+                                .is_some_and(|c| mast_model::category_covers("social", c))
+                        {
                             if device == DEVICE {
                                 social_laptop += length;
                             } else {
@@ -567,6 +631,54 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
                 );
             }
         }
+    }
+
+    // Ensure today's demo has a midday laptop video interval once past lunch
+    // so Video budget's explanation shows active and audible pieces alongside
+    // Pixel 8's legacy core/usage intervals.
+    let lunch_video = today.plus(12 * HOUR + 35 * MINUTE);
+    if video_laptop == 0 && lunch_video.plus(12 * MINUTE) < now {
+        let active_secs = 8 * 60;
+        let idle_secs = 4 * 60;
+        let total_secs = active_secs + idle_secs;
+        backend.store_event(
+            DEVICE,
+            StreamClass::Detail,
+            CoreEvent::Foreground(Foreground {
+                duration_ms: (total_secs * 1000) as u64,
+                app: YOUTUBE_WEB.app.map(Into::into),
+                domain: YOUTUBE_WEB.domain.map(Into::into),
+                service: YOUTUBE_WEB.service.map(Into::into),
+                category: YOUTUBE_WEB.category.map(Into::into),
+                section: None,
+                title: Some("A short talk — YouTube".into()),
+                items: None,
+                audible: true,
+            })
+            .to_body(lunch_video),
+            Some(lunch_video.plus(total_secs * 1000 + 2_000)),
+        );
+        backend.store_event(
+            DEVICE,
+            StreamClass::Detail,
+            CoreEvent::Presence(Presence {
+                duration_ms: (active_secs * 1000) as u64,
+                state: PresenceState::Active,
+            })
+            .to_body(lunch_video),
+            Some(lunch_video.plus(active_secs * 1000 + 1_000)),
+        );
+        backend.store_event(
+            DEVICE,
+            StreamClass::Detail,
+            CoreEvent::Presence(Presence {
+                duration_ms: (idle_secs * 1000) as u64,
+                state: PresenceState::Idle,
+            })
+            .to_body(lunch_video.plus(active_secs * 1000)),
+            Some(lunch_video.plus(total_secs * 1000 + 1_000)),
+        );
+        video_laptop += total_secs;
     }
 
     // Heartbeats: the latest from each device.
@@ -1194,5 +1306,31 @@ mod tests {
         backend.set_now(Some(at));
         let status = backend.status().await.unwrap();
         assert_eq!(status.now, at);
+    }
+
+    #[tokio::test]
+    async fn video_budget_explanation_agrees_with_progress_and_has_all_bases() {
+        let at = parse_now("2026-12-07T15:30:00+11:00").unwrap();
+        let backend = fortnight(at);
+        backend.set_now(Some(at));
+        let id = rule_id("videobudget");
+        let rules = backend.rules().await.unwrap().rules;
+        let progress = rules
+            .iter()
+            .find(|r| r.rule.id == id)
+            .and_then(|r| r.progress.as_ref())
+            .expect("video budget progress");
+        let explained = backend.explain_rule(id).await.unwrap();
+        let agg = &explained.aggregates[0];
+        assert_eq!(agg.value, progress.value);
+        assert!(agg
+            .counted
+            .iter()
+            .any(|p| p.basis == Some(mast_model::observe::Basis::Active)));
+        assert!(agg
+            .counted
+            .iter()
+            .any(|p| p.basis == Some(mast_model::observe::Basis::Audible)));
+        assert!(agg.other_counted.iter().any(|p| p.basis.is_none()));
     }
 }

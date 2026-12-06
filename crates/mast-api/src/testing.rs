@@ -8,22 +8,25 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures_util::stream::{self, StreamExt};
+use mast_model::observe::{usage_pieces, Basis, Interval as ObservedInterval, LONGEST_INTERVAL_MS};
 use mast_model::{
-    AccountId, AddBlockCap, Attestation, Body, Capabilities, ClientId, ClientKind, CoreEvent,
-    Decoded, EventId, Mapping, Matcher, PersonId, Retire, Rule, RuleCaps, RuleId, RuleKind,
-    StreamClass, StreamId, Target, TimeMs, Usage,
+    AccountId, AddBlockCap, Aggregate, Attestation, Body, Capabilities, ClientId, ClientKind,
+    Condition, CoreEvent, Decoded, EventId, Mapping, Matcher, PersonId, PresenceState, Retire,
+    Rule, RuleCaps, RuleId, RuleKind, Scope, SessionKind, Source, StreamClass, StreamId, Target,
+    TimeMs, Usage, Window,
 };
 use tokio::sync::broadcast;
 
 use crate::{
-    AcceptPairing, AccountCreated, AccountStatus, ApiError, Backend, BrowserDecision,
-    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, BrowserRestriction, CreateAccount,
-    DecideQuery, Decision, DeclineProposal, DeviceInfo, DeviceRevoked, Devices, Events,
-    EventsQuery, GrantSummary, GroupBy, InspectPairing, Interval, NewEvent, NewRule, Order,
-    PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, ProposalItem,
-    Proposals, Recorded, RetireStarted, Retirement, RuleAdded, RuleState, Rules, StartPairing,
-    Status, StoredEvent, Template, UsageDetail, UsageDetailQuery, UsageGroup, UsageSummary,
-    UsageSummaryQuery, WatchMessage, WatchStream,
+    AcceptPairing, AccountCreated, AccountStatus, AggregateExplanation, ApiError, Backend,
+    BrowserDecision, BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, BrowserRestriction,
+    CountedPiece, CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceContribution,
+    DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery, GrantSummary, GroupBy, InspectPairing,
+    Interval, NewEvent, NewRule, Order, PairingAccepted, PairingPreview, PairingStarted,
+    PairingState, ProposalAccepted, ProposalItem, Proposals, Recorded, RetireStarted, Retirement,
+    RuleAdded, RuleExplanation, RuleState, Rules, StartPairing, Status, StoredEvent, Template,
+    UsageDetail, UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage,
+    WatchStream,
 };
 
 pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -684,9 +687,9 @@ impl Backend for FakeBackend {
     async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<UsageSummary, ApiError> {
         let inner = self.called("usage_summary");
         let mut groups: BTreeMap<Option<String>, u64> = BTreeMap::new();
-        for (event, usage) in usage_in(&inner.events, query.from, query.to) {
-            let key = query.group_by.key(&usage, &event.sender);
-            *groups.entry(key).or_default() += u64::from(usage.seconds);
+        for interval in derived_usage_in(&inner.events, query.from, query.to, query.active) {
+            let key = query.group_by.key(&interval.usage, &interval.device);
+            *groups.entry(key).or_default() += u64::from(interval.usage.seconds);
         }
         let mut groups: Vec<UsageGroup> = groups
             .into_iter()
@@ -715,34 +718,25 @@ impl Backend for FakeBackend {
 
     async fn usage_detail(&self, query: UsageDetailQuery) -> Result<UsageDetail, ApiError> {
         let inner = self.called("usage_detail");
-        let mut intervals: Vec<Interval> = usage_in(&inner.events, query.from, query.to)
-            .filter(|(event, usage)| {
-                query.device.as_ref().is_none_or(|d| *d == event.sender)
-                    && query
-                        .app
-                        .as_ref()
-                        .is_none_or(|a| usage.app.as_ref() == Some(a))
-                    && query
-                        .service
-                        .as_ref()
-                        .is_none_or(|s| usage.service.as_ref() == Some(s))
-                    && query
-                        .category
-                        .as_ref()
-                        .is_none_or(|c| usage.category.as_ref() == Some(c))
-            })
-            .map(|(event, usage)| Interval {
-                event: event.id.clone(),
-                device: event.sender.clone(),
-                start: event.body.time,
-                end: event
-                    .body
-                    .time
-                    .plus(i64::from(usage.seconds) * TimeMs::SECOND),
-                basis: None,
-                usage,
-            })
-            .collect();
+        let mut intervals: Vec<Interval> =
+            derived_usage_in(&inner.events, query.from, query.to, query.active)
+                .into_iter()
+                .filter(|interval| {
+                    query.device.as_ref().is_none_or(|d| *d == interval.device)
+                        && query
+                            .app
+                            .as_ref()
+                            .is_none_or(|a| interval.usage.app.as_ref() == Some(a))
+                        && query
+                            .service
+                            .as_ref()
+                            .is_none_or(|s| interval.usage.service.as_ref() == Some(s))
+                        && query
+                            .category
+                            .as_ref()
+                            .is_none_or(|c| interval.usage.category.as_ref() == Some(c))
+                })
+                .collect();
         intervals.sort_by_key(|i| (i.start, i.event.clone()));
         let limit = query.limit.unwrap_or(1000) as usize;
         let skip = intervals.len().saturating_sub(limit);
@@ -799,6 +793,202 @@ impl Backend for FakeBackend {
         let mut rules = inner.rules.clone();
         rules.sort_by(|a, b| a.rule.id.cmp(&b.rule.id));
         Ok(Rules { rules })
+    }
+
+    async fn explain_rule(&self, id: RuleId) -> Result<RuleExplanation, ApiError> {
+        let inner = self.called("explain_rule");
+        let state = inner
+            .rules
+            .iter()
+            .find(|r| r.rule.id == id)
+            .ok_or_else(|| ApiError::not_found(format!("no rule {id}")))?;
+        let at = inner.now();
+        if state.unreadable {
+            return Ok(RuleExplanation {
+                rule: id,
+                at,
+                aggregates: Vec::new(),
+            });
+        }
+        let me = ClientId::new_unchecked(DEVICE);
+        let names: BTreeMap<ClientId, String> = inner
+            .devices
+            .iter()
+            .map(|d| (d.id.clone(), d.name.clone()))
+            .collect();
+        let mut list = Vec::new();
+        collect_aggregates(&state.rule.when, &mut list);
+        if let Some(unless) = &state.rule.unless {
+            collect_aggregates(&unless.when, &mut list);
+        }
+        let mut aggregates = Vec::new();
+        for (idx, agg) in list.into_iter().enumerate() {
+            if matches!(agg.source, Source::Events { .. }) {
+                continue;
+            }
+            let (window_start, window_end) = fake_window(&state.rule.time, agg.window, at);
+            let end = window_end.unwrap_or(at);
+            let shared = agg.scope == Scope::Shared
+                && matches!(agg.window, Window::Day | Window::Week | Window::Hour);
+            let mut counted = Vec::new();
+            let mut other_counted = Vec::new();
+            let mut own_ms = 0i64;
+            let mut own_whole = 0u64;
+            let mut other_totals: BTreeMap<ClientId, f64> = BTreeMap::new();
+            match agg.source {
+                Source::TargetSeconds | Source::TargetItems => {
+                    let seconds = agg.source == Source::TargetSeconds;
+                    for iv in derived_usage_in(&inner.events, window_start, end, false) {
+                        if !shared && iv.device != me {
+                            continue;
+                        }
+                        let items = iv.usage.items.unwrap_or(0);
+                        if !seconds && items == 0 {
+                            continue;
+                        }
+                        let activity = mast_engine::Activity {
+                            app: iv.usage.app.clone(),
+                            domain: iv.usage.domain.clone(),
+                            service: iv.usage.service.clone(),
+                            category: iv.usage.category.clone(),
+                            section: iv.usage.section.clone(),
+                            local: None,
+                        };
+                        let matched = match &state.rule.target {
+                            Target::Any(ms) => ms.iter().any(|m| matches_activity(m, &activity)),
+                            Target::AllExcept(ms) => {
+                                !ms.iter().any(|m| matches_activity(m, &activity))
+                            }
+                        };
+                        if !matched {
+                            continue;
+                        }
+                        let is_me = iv.device == me;
+                        let piece = CountedPiece {
+                            event: iv.event,
+                            device: (!is_me).then(|| iv.device.clone()),
+                            start: iv.start,
+                            end: iv.end,
+                            items,
+                            basis: iv.basis,
+                            app: iv.usage.app,
+                            domain: iv.usage.domain,
+                            service: iv.usage.service,
+                            category: iv.usage.category,
+                            section: iv.usage.section,
+                        };
+                        if is_me {
+                            if seconds {
+                                own_ms += piece.end.since(piece.start);
+                            } else {
+                                own_whole += u64::from(items);
+                            }
+                            counted.push(piece);
+                        } else {
+                            let delta = if seconds {
+                                piece.end.since(piece.start) as f64 / 1000.0
+                            } else {
+                                f64::from(items)
+                            };
+                            *other_totals.entry(iv.device).or_default() += delta;
+                            other_counted.push(piece);
+                        }
+                    }
+                }
+                Source::TargetOpens => {
+                    for ev in &inner.events {
+                        if ev.body.kind != "core/session"
+                            || ev.body.time < window_start
+                            || ev.body.time >= end
+                        {
+                            continue;
+                        }
+                        if !shared && ev.sender != me {
+                            continue;
+                        }
+                        let Ok(Some(CoreEvent::Session(s))) = CoreEvent::from_body(&ev.body) else {
+                            continue;
+                        };
+                        if s.kind != SessionKind::Open {
+                            continue;
+                        }
+                        let activity = mast_engine::Activity {
+                            app: s.app.clone(),
+                            domain: None,
+                            service: s.service.clone(),
+                            category: s.category.clone(),
+                            section: None,
+                            local: None,
+                        };
+                        let matched = match &state.rule.target {
+                            Target::Any(ms) => ms.iter().any(|m| matches_activity(m, &activity)),
+                            Target::AllExcept(ms) => {
+                                !ms.iter().any(|m| matches_activity(m, &activity))
+                            }
+                        };
+                        if !matched {
+                            continue;
+                        }
+                        let is_me = ev.sender == me;
+                        let piece = CountedPiece {
+                            event: ev.id.clone(),
+                            device: (!is_me).then(|| ev.sender.clone()),
+                            start: ev.body.time,
+                            end: ev.body.time,
+                            items: 0,
+                            basis: None,
+                            app: s.app,
+                            domain: None,
+                            service: s.service,
+                            category: s.category,
+                            section: None,
+                        };
+                        if is_me {
+                            own_whole += 1;
+                            counted.push(piece);
+                        } else {
+                            *other_totals.entry(ev.sender.clone()).or_default() += 1.0;
+                            other_counted.push(piece);
+                        }
+                    }
+                }
+                Source::Events { .. } => {}
+            }
+            let own = if agg.source == Source::TargetSeconds {
+                own_ms as f64 / 1000.0
+            } else {
+                own_whole as f64
+            };
+            let mut contributions: Vec<DeviceContribution> = other_totals
+                .into_iter()
+                .filter(|(_, value)| *value > 0.0)
+                .map(|(device, value)| DeviceContribution {
+                    name: names.get(&device).cloned(),
+                    this_device: false,
+                    device,
+                    value,
+                })
+                .collect();
+            contributions.sort_by(|a, b| b.value.total_cmp(&a.value));
+            let value = own + contributions.iter().map(|c| c.value).sum::<f64>();
+            aggregates.push(AggregateExplanation {
+                index: idx as u32,
+                source: agg.source.clone(),
+                limit: agg.value,
+                window_start,
+                window_end,
+                value,
+                own,
+                contributions,
+                counted,
+                other_counted,
+            });
+        }
+        Ok(RuleExplanation {
+            rule: id,
+            at,
+            aggregates,
+        })
     }
 
     async fn add_rule(&self, rule: NewRule) -> Result<RuleAdded, ApiError> {
@@ -1198,18 +1388,146 @@ fn describe_condition(condition: &mast_model::Condition) -> String {
     }
 }
 
-fn usage_in(
+fn collect_aggregates<'a>(condition: &'a Condition, out: &mut Vec<&'a Aggregate>) {
+    match condition {
+        Condition::Aggregate(a) => out.push(a),
+        Condition::All(cs) | Condition::Any(cs) => {
+            for c in cs {
+                collect_aggregates(c, out);
+            }
+        }
+        Condition::Not(c) => collect_aggregates(c, out),
+        _ => {}
+    }
+}
+
+fn fake_window(
+    time: &mast_model::RuleTime,
+    window: Window,
+    now: TimeMs,
+) -> (TimeMs, Option<TimeMs>) {
+    let zone = "Australia/Melbourne";
+    match window {
+        Window::Day => {
+            let start = mast_engine::day_start(time, zone, now)
+                .unwrap_or(TimeMs(now.0 - now.0.rem_euclid(TimeMs::DAY)));
+            let end = mast_engine::day_start(time, zone, start.plus(26 * TimeMs::HOUR))
+                .unwrap_or_else(|_| start.plus(TimeMs::DAY));
+            (start, Some(end))
+        }
+        Window::Week => {
+            let start = mast_engine::week_start(time, zone, now)
+                .unwrap_or(TimeMs(now.0 - now.0.rem_euclid(7 * TimeMs::DAY)));
+            let end = mast_engine::week_start(time, zone, start.plus(8 * TimeMs::DAY))
+                .unwrap_or_else(|_| start.plus(7 * TimeMs::DAY));
+            (start, Some(end))
+        }
+        Window::Hour => {
+            let start = TimeMs(now.0 - now.0.rem_euclid(TimeMs::HOUR));
+            (start, Some(start.plus(TimeMs::HOUR)))
+        }
+        Window::RollingMs(ms) => {
+            let ms = i64::try_from(ms).unwrap_or(i64::MAX);
+            (now.minus(ms), None)
+        }
+        Window::Session => (now.minus(TimeMs::HOUR), None),
+    }
+}
+
+fn derived_usage_in(
     events: &[StoredEvent],
     from: TimeMs,
     to: TimeMs,
-) -> impl Iterator<Item = (&StoredEvent, Usage)> {
-    events.iter().filter_map(move |event| {
-        if event.body.kind != "core/usage" || event.body.time < from || event.body.time >= to {
-            return None;
+    active_only: bool,
+) -> Vec<Interval> {
+    let earliest = from.minus(LONGEST_INTERVAL_MS);
+    let mut presence: BTreeMap<ClientId, Vec<ObservedInterval<PresenceState>>> = BTreeMap::new();
+    for event in events {
+        if event.body.time < earliest || event.body.time >= to {
+            continue;
+        }
+        if let Ok(Some(CoreEvent::Presence(p))) = CoreEvent::from_body(&event.body) {
+            let end = event
+                .body
+                .time
+                .plus(i64::try_from(p.duration_ms).unwrap_or(i64::MAX));
+            presence
+                .entry(event.sender.clone())
+                .or_default()
+                .push(ObservedInterval {
+                    start: event.body.time,
+                    end,
+                    data: p.state,
+                });
+        }
+    }
+
+    let mut out = Vec::new();
+    for event in events {
+        if event.body.time < earliest || event.body.time >= to {
+            continue;
         }
         match CoreEvent::from_body(&event.body) {
-            Ok(Some(CoreEvent::Usage(usage))) => Some((event, usage)),
-            _ => None,
+            Ok(Some(CoreEvent::Foreground(f))) => {
+                let start = event.body.time;
+                let end = start.plus(i64::try_from(f.duration_ms).unwrap_or(i64::MAX));
+                let seen = presence.get(&event.sender).map_or(&[][..], Vec::as_slice);
+                let items = f.items.unwrap_or(0);
+                for piece in usage_pieces(start, end, f.audible, items, seen) {
+                    if active_only && piece.basis != Basis::Active {
+                        continue;
+                    }
+                    let a = piece.start.max(from);
+                    let b = piece.end.min(to);
+                    let items_here = piece.items > 0 && piece.start >= from && piece.start < to;
+                    if b <= a && !items_here {
+                        continue;
+                    }
+                    let secs =
+                        u32::try_from(b.since(a).max(0) / TimeMs::SECOND).unwrap_or(u32::MAX);
+                    out.push(Interval {
+                        event: event.id.clone(),
+                        device: event.sender.clone(),
+                        start: a,
+                        end: b.max(a),
+                        basis: Some(piece.basis),
+                        usage: Usage {
+                            seconds: secs,
+                            app: f.app.clone(),
+                            domain: f.domain.clone(),
+                            service: f.service.clone(),
+                            category: f.category.clone(),
+                            section: f.section.clone(),
+                            title: f.title.clone(),
+                            items: items_here.then_some(piece.items),
+                            typing: None,
+                            media: f.audible.then_some(true),
+                        },
+                    });
+                }
+            }
+            Ok(Some(CoreEvent::Usage(usage))) if !active_only => {
+                let start = event.body.time;
+                let end = start.plus(i64::from(usage.seconds) * TimeMs::SECOND);
+                let a = start.max(from);
+                let b = end.min(to);
+                if b <= a {
+                    continue;
+                }
+                let mut usage = usage;
+                usage.seconds = u32::try_from(b.since(a) / TimeMs::SECOND).unwrap_or(u32::MAX);
+                out.push(Interval {
+                    event: event.id.clone(),
+                    device: event.sender.clone(),
+                    start: a,
+                    end: b,
+                    basis: None,
+                    usage,
+                });
+            }
+            _ => {}
         }
-    })
+    }
+    out.sort_by_key(|i| (i.start, i.event.clone()));
+    out
 }
