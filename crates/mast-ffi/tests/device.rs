@@ -256,6 +256,82 @@ fn a_category_block_covers_apps_the_catalogue_knows() {
     assert!(device.decide(NOTES.into(), NOON + 1_000).is_empty());
 }
 
+/// The editor's app list and the names on screen follow the account's own
+/// mappings, as the node's summaries do: an app mapped into a category
+/// reads as being in it, a category only a mapping knows is offered, and a
+/// rule on that category covers the app.
+#[test]
+fn the_accounts_mappings_name_apps_and_categories() {
+    use mast_model::{Label, Mapping, MappingOp, Matcher};
+    let (device, clock, _) = open("mappings");
+    assert_eq!(device.category_of(NOTES.into()), None);
+    assert_eq!(device.app_service_name(NOTES.into()), None);
+    assert!(!device
+        .categories()
+        .iter()
+        .any(|c| c.path == "hobbies/birds"));
+
+    let node = device.node_for_tests();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let map = |member: Matcher, label: Label| {
+        let mapping = Mapping {
+            op: MappingOp::Add,
+            member,
+            label,
+        };
+        runtime.block_on(node.change_mapping(mapping)).unwrap();
+    };
+    map(
+        Matcher::App(NOTES.into()),
+        Label::Category("hobbies/birds".into()),
+    );
+    map(
+        Matcher::App(NOTES.into()),
+        Label::Service("field_notes".into()),
+    );
+    map(
+        Matcher::App(VIDEO.into()),
+        Label::Category("education".into()),
+    );
+
+    assert_eq!(
+        device.category_of(NOTES.into()).as_deref(),
+        Some("hobbies/birds")
+    );
+    assert_eq!(
+        device.category_of(VIDEO.into()).as_deref(),
+        Some("education")
+    );
+    assert_eq!(
+        device.app_service_name(NOTES.into()).as_deref(),
+        Some("Field notes")
+    );
+    assert_eq!(
+        device.app_service_name(VIDEO.into()).as_deref(),
+        Some("YouTube")
+    );
+    let categories = device.categories();
+    let birds = categories
+        .iter()
+        .find(|c| c.path == "hobbies/birds")
+        .unwrap();
+    assert_eq!(birds.name, "Birds");
+    assert_eq!(
+        categories.iter().filter(|c| c.path == "education").count(),
+        1,
+        "a catalogue category a mapping names is listed once"
+    );
+
+    let mut draft = block(&[]);
+    draft.categories = vec!["hobbies/birds".into()];
+    device.add_rule(draft, NOON).unwrap();
+    advance_to(&clock, NOON + 1_000);
+    assert_eq!(device.decide(NOTES.into(), NOON + 1_000).len(), 1);
+}
+
 #[test]
 fn a_daily_limit_bites_once_it_is_used_up_and_lifts_at_the_day_reset() {
     let (device, clock, _) = open("limit");
@@ -817,6 +893,36 @@ fn the_day_adds_up_use_opens_unlocks_and_notifications() {
     let summary = device.app_usage(VIDEO.into(), 7, end + 30_000);
     assert_eq!(summary.today_seconds, 3 * 60 + 30);
     assert_eq!(summary.opens, 2);
+}
+
+/// Usage comes from `core/foreground` and `core/presence` intervals: time
+/// with the screen off never counts, and the phone's figures agree with each
+/// other however they are asked for.
+/// An open counts when the front moves into the app from something else,
+/// on the day's list and on the app's page alike. Going from YouTube to
+/// YouTube Music, the same service, opens YouTube Music but not YouTube's
+/// service again; coming back from another app opens it again.
+#[test]
+fn opens_count_moves_into_an_app_from_something_else() {
+    const MUSIC: &str = "com.google.android.apps.youtube.music";
+    let (device, clock, _) = open("opens-from");
+    let mut at = NOON;
+    for app in [VIDEO, MUSIC, VIDEO, NOTES, VIDEO] {
+        advance_to(&clock, at);
+        device.foreground(Some(app.into()), at);
+        at += MINUTE;
+        advance_to(&clock, at);
+        device.tick(at);
+    }
+    let day = device.day(at);
+    let opens = |app: &str| day.apps.iter().find(|a| a.app == app).map(|a| a.opens);
+    assert_eq!(opens(VIDEO), Some(3));
+    assert_eq!(opens(MUSIC), Some(1));
+    assert_eq!(opens(NOTES), Some(1));
+    // YouTube's page counts its service: the first open, and the one back
+    // from the notes app. The moves between YouTube and YouTube Music stay
+    // within it.
+    assert_eq!(device.app_usage(VIDEO.into(), 7, at).opens, 2);
 }
 
 #[test]

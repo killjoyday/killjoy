@@ -98,8 +98,10 @@ All code is in `app/src/main/java/dev/mast/app/`:
     catalogue (`catalogCategories`, `serviceName` in `mast-ffi`), so the
     phone names them as the dashboard does: "Messaging (Social)", "anything
     in Social or Video". An app the phone can't name itself (one on another
-    device, or uninstalled) takes its service's name (`appServiceName`)
-    before its package name.
+    device, or uninstalled) takes its service's name before its package
+    name (`Device.appServiceName`). Names and kinds follow the account's
+    mappings as well as the catalogue, as the node does, and the rule
+    editor offers the kinds the mappings add (`Device.categories`).
   - `ClockWords.kt` says how Mast's clock compares with the phone's, and
     `MappingWords.kt` reads a proposed mapping and its effect, each in the
     dashboard's words.

@@ -7,11 +7,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use chrono_tz::Tz;
-use mast_catalog::Catalog;
 use mast_crypto::new_rule_id;
 use mast_model::{
     Action, ClientId, Condition, CoreEvent, EventId, Receipt, ReceiptKind, Report, RuleId,
-    RuleKind, RuleTime, StreamClass, TimeMs,
+    RuleKind, RuleTime, SessionKind, StreamClass, TimeMs,
 };
 use mast_node::api::{
     AcceptPairing, AdmitPerson, CreateAccount, DecideQuery, DeclineProposal, DeviceInfo,
@@ -28,6 +27,7 @@ use mast_store::SecretStore;
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
+use crate::catalog::CategoryView;
 use crate::clients::{
     grant_spec, kind_name, parse_kind, proposal_view, GrantChoice, PairingPreviewView,
     ProposalAcceptedView, ProposalView,
@@ -531,9 +531,35 @@ impl Device {
             .block_on(async { self.build_app_usage(&node, &app, days, at).await })
     }
 
-    /// The catalogue's category for an app, such as `social`.
+    /// An app's category as people see it, such as `social`: the
+    /// catalogue's, unless one of the account's mappings puts the app (or
+    /// its service) somewhere else.
     pub fn category_of(&self, app: String) -> Option<String> {
-        Catalog::builtin().labels(Some(&app), None).category
+        self.node().labels(Some(&app), None).ok()?.category
+    }
+
+    /// The name of the service an app belongs to, by the catalogue and the
+    /// account's mappings, for an app this phone can't name itself.
+    pub fn app_service_name(&self, app: String) -> Option<String> {
+        let service = self.node().labels(Some(&app), None).ok()?.service?;
+        Some(
+            crate::catalog::service_name(service.clone())
+                .unwrap_or_else(|| crate::catalog::humanize(&service)),
+        )
+    }
+
+    /// Every category a rule can name: the catalogue's tree, then the ones
+    /// the account's mappings made up (`reading` from "put this app under
+    /// reading"), which have no description.
+    pub fn categories(&self) -> Vec<CategoryView> {
+        let mut all = crate::catalog::catalog_categories();
+        let made_up = self.node().mapped_categories().unwrap_or_default();
+        all.extend(made_up.into_iter().map(|path| CategoryView {
+            name: crate::catalog::humanize(path.rsplit('/').next().unwrap_or(&path)),
+            path,
+            about: String::new(),
+        }));
+        all
     }
 
     // ---- Pre-install usage backfill ---------------------------------------
@@ -1240,10 +1266,12 @@ impl Device {
                 // An open of an app is one from another app: moving between
                 // sites in a browser doesn't open the browser again.
                 let from_app = session.from.as_ref().and_then(|from| from.app.as_ref());
-                match session.app {
-                    Some(app) if from_app == Some(&app) => {}
-                    Some(app) => *opens_by_app.entry(app).or_default() += 1,
-                    None => unlocks = unlocks.saturating_add(1),
+                match (session.kind, session.app) {
+                    (SessionKind::Unlock, _) => unlocks = unlocks.saturating_add(1),
+                    (SessionKind::Open, Some(app)) if from_app != Some(&app) => {
+                        *opens_by_app.entry(app).or_default() += 1;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1394,7 +1422,7 @@ impl Device {
         };
 
         let filter_client = device_id.and_then(|id| ClientId::parse(id).ok());
-        let app_service = app.and_then(|a| Catalog::builtin().labels(Some(a), None).service);
+        let app_service = app.and_then(|a| node.labels(Some(a), None).ok()?.service);
 
         let intervals = node
             .usage_detail(UsageDetailQuery {
@@ -1433,7 +1461,7 @@ impl Device {
     async fn build_app_usage(&self, node: &Node, app: &str, days: u32, at: i64) -> AppUsageSummary {
         let tz = self.tz();
         let (start, end) = day_window(tz, at);
-        let labels = Catalog::builtin().labels(Some(app), None);
+        let labels = node.labels(Some(app), None).unwrap_or_default();
         let me = node.device().ok();
         let devices_list = node.devices().await.map(|d| d.devices).unwrap_or_default();
         let device_meta: HashMap<ClientId, (String, bool)> = devices_list
@@ -1474,12 +1502,22 @@ impl Device {
             .await
             .map(|e| e.events)
             .unwrap_or_default();
+        // An open of the app is a move into it from something else, as the
+        // day's figures and opens limits count it: going between sites in a
+        // browser, or between screens of one service, isn't another open.
+        let is_this = |front_app: Option<&String>, service: Option<&String>| {
+            front_app.map(String::as_str) == Some(app)
+                || (labels.service.is_some() && service == labels.service.as_ref())
+        };
         let opens = sessions
             .into_iter()
             .filter(|ev| match CoreEvent::from_body(&ev.body) {
                 Ok(Some(CoreEvent::Session(s))) => {
-                    s.app.as_deref() == Some(app)
-                        || (labels.service.is_some() && s.service == labels.service)
+                    is_this(s.app.as_ref(), s.service.as_ref())
+                        && !s
+                            .from
+                            .as_ref()
+                            .is_some_and(|from| is_this(from.app.as_ref(), from.service.as_ref()))
                 }
                 _ => false,
             })

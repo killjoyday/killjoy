@@ -6,7 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.core.graphics.drawable.toBitmap
-import uniffi.mast_ffi.appServiceName
+import dev.mast.app.core.Mast
 
 data class InstalledApp(val app: String, val label: String)
 
@@ -42,8 +42,9 @@ object Apps {
 
     /**
      * The app's name: its own label when it is installed here, otherwise the
-     * catalogue's name for its service (an app on another device, or one
-     * since uninstalled), and only then its package name.
+     * name of its service by the catalogue and the account's mappings (an
+     * app on another device, or one since uninstalled), and only then its
+     * package name.
      */
     fun label(context: Context, app: String): String = synchronized(labels) {
         labels.getOrPut(app) {
@@ -51,7 +52,7 @@ object Apps {
                 val pm = context.packageManager
                 pm.getApplicationLabel(pm.getApplicationInfo(app, 0)).toString()
             } catch (_: PackageManager.NameNotFoundException) {
-                appServiceName(app) ?: app
+                Mast.device.appServiceName(app) ?: app
             }
         }
     }

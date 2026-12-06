@@ -337,7 +337,9 @@ private fun blockReason(stop: Stop.Block, rule: RuleView?, multiDevice: Boolean,
     val used = when (val limit = rule?.draft?.limit) {
         null -> null
         is Limit.Time -> progress?.let { "You've used ${duration(it.value.toLong())} of ${duration(it.limit.toLong())}$across." }
-        is Limit.Opens -> "You've opened it ${limit.count} times$across."
+        // The count includes the open this screen stopped, as the rule list and the day's figures do.
+        is Limit.Opens -> progress?.let { "You've opened it ${it.value.toLong()} times$across, more than ${limit.count}." }
+            ?: "You've opened it more than ${limit.count} times$across."
         is Limit.Unlocks -> "You've picked up this phone more than ${limit.count} times."
     }
     return listOfNotNull(used, lifts).joinToString(" ").ifEmpty { "A rule you set is holding it." }

@@ -94,6 +94,24 @@ impl Labeler {
             })
     }
 
+    /// The categories the account's mappings add things to that the
+    /// catalogue doesn't have, such as `reading` from "put this app under
+    /// reading", so a screen that offers categories can offer them too.
+    pub fn mapped_categories(&self) -> Vec<String> {
+        let mut found: Vec<String> = self
+            .mappings
+            .values()
+            .filter(|m| m.op == MappingOp::Add)
+            .filter_map(|m| match &m.label {
+                Label::Category(c) if self.catalog.category(c).is_none() => Some(c.clone()),
+                _ => None,
+            })
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
     /// The catalogue's labels: what goes on recorded events and on the
     /// activities the engine decides about.
     pub fn own(&self, app: Option<&str>, domain: Option<&str>) -> Labels {
