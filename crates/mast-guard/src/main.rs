@@ -13,7 +13,8 @@ const USAGE: &str = "\
 mast-guard: network enforcement for Mast that outlives the user's service
 
   mast-guard run [--config FILE] [--dry-run]
-      Run the guard. Normally started by systemd.
+      Run the guard. Normally started by systemd. With --dry-run it changes
+      no firewall and runs no resolver.
   mast-guard status [--socket PATH] [--json]
       What stands for you, and why.
   mast-guard install --user UID [--user UID ...] [--allow HOST ...] [--root DIR]
@@ -151,7 +152,12 @@ fn run(mut arguments: Arguments) -> anyhow::Result<ExitCode> {
             arguments.finish()?;
             let config = Config::load(Path::new(&path))?;
             let exe = std::env::current_exe().context("finding this program")?;
-            let status = daemon::run(config, daemon::Options { dry_run, exe })?;
+            let options = if dry_run {
+                daemon::Options::dry_run(&config)
+            } else {
+                daemon::Options::live(&config, exe)
+            };
+            let status = daemon::run(config, options)?;
             Ok(ExitCode::from(status))
         }
         "dns-worker" => {

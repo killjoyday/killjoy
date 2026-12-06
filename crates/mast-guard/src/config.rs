@@ -52,6 +52,12 @@ pub struct Config {
     /// Their host names, blocked like any leased domain while filtering.
     #[serde(default = "default_doh_hosts")]
     pub doh_hosts: Vec<String>,
+    /// Whether a domain block also refuses the addresses the domain resolves
+    /// to. On, a block cuts connections that are already open and holds
+    /// against other resolvers, but also hits unrelated sites served from the
+    /// same addresses. Off, a block is the resolver's "no such name" only.
+    #[serde(default = "default_true")]
+    pub block_by_address: bool,
     /// How long after `mast-guard uninstall` the guard agrees to be removed.
     #[serde(default = "default_uninstall_delay")]
     pub uninstall_delay_secs: u64,
@@ -123,6 +129,10 @@ fn default_dns_port() -> u16 {
 
 fn default_worker_id() -> u32 {
     65534
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_uninstall_delay() -> u64 {
@@ -208,6 +218,7 @@ impl Config {
             worker_gid: default_worker_id(),
             doh_addresses: default_doh_addresses(),
             doh_hosts: default_doh_hosts(),
+            block_by_address: true,
             uninstall_delay_secs: default_uninstall_delay(),
             state_dir: default_state_dir(),
             socket: default_socket(),

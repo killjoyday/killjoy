@@ -236,10 +236,14 @@ pub fn render(plan: &Plan, config: &Config) -> Ruleset {
 
 /// The commands that put learned addresses in their sets. An address already
 /// present is replaced, which is what restarts its timeout. Addresses for a
-/// set the plan doesn't have are left out.
-pub fn render_learned(plan: &Plan, addresses: &[Learned]) -> String {
+/// set the plan doesn't have are left out, and so are blocked domains'
+/// addresses when the configuration turns blocking by address off.
+pub fn render_learned(plan: &Plan, addresses: &[Learned], config: &Config) -> String {
     let mut script = String::new();
     for learned in addresses {
+        if learned.kind == SetKind::Block && !config.block_by_address {
+            continue;
+        }
         let Some(user) = plan.users.iter().find(|user| user.uid == learned.uid) else {
             continue;
         };
@@ -327,7 +331,7 @@ impl Backend for Nft {
     }
 
     fn learn(&mut self, plan: &Plan, addresses: &[Learned]) -> Result<(), NetError> {
-        let script = render_learned(plan, addresses);
+        let script = render_learned(plan, addresses, &self.config);
         if script.is_empty() {
             return Ok(());
         }
@@ -379,7 +383,7 @@ impl Backend for DryRun {
     }
 
     fn learn(&mut self, plan: &Plan, addresses: &[Learned]) -> Result<(), NetError> {
-        let script = render_learned(plan, addresses);
+        let script = render_learned(plan, addresses, &self.config);
         if !script.is_empty() {
             self.push(script);
         }
@@ -496,16 +500,14 @@ mod tests {
             address: address.parse().unwrap(),
             ttl_secs,
         };
-        let script = render_learned(
-            &plan,
-            &[
-                learned(1000, SetKind::Block, "192.0.2.7", 5),
-                learned(1000, SetKind::Allow, "2001:db8::1", 999_999),
-                // No sets for this user, and a user the guard doesn't manage.
-                learned(1001, SetKind::Block, "192.0.2.8", 60),
-                learned(4242, SetKind::Block, "192.0.2.9", 60),
-            ],
-        );
+        let addresses = [
+            learned(1000, SetKind::Block, "192.0.2.7", 5),
+            learned(1000, SetKind::Allow, "2001:db8::1", 999_999),
+            // No sets for this user, and a user the guard doesn't manage.
+            learned(1001, SetKind::Block, "192.0.2.8", 60),
+            learned(4242, SetKind::Block, "192.0.2.9", 60),
+        ];
+        let script = render_learned(&plan, &addresses, &config());
         assert_eq!(
             script,
             "destroy element inet mast_guard u1000_block4 { 192.0.2.7 }\n\
@@ -513,6 +515,11 @@ mod tests {
              destroy element inet mast_guard u1000_allow6 { 2001:db8::1 }\n\
              add element inet mast_guard u1000_allow6 { 2001:db8::1 timeout 3600s }\n"
         );
+
+        let mut names_only = config();
+        names_only.block_by_address = false;
+        let script = render_learned(&plan, &addresses, &names_only);
+        assert!(!script.contains("block4") && script.contains("allow6"));
     }
 
     #[test]

@@ -31,10 +31,29 @@ const SAVE_EVERY: Duration = Duration::from_secs(30);
 const WORKER_RETRY: Duration = Duration::from_secs(2);
 
 pub struct Options {
-    /// Record firewall changes instead of making them, and run no DNS worker.
-    pub dry_run: bool,
-    /// This program, for starting the DNS worker.
-    pub exe: PathBuf,
+    /// What changes the firewall.
+    pub backend: Box<dyn Backend>,
+    /// This program, for starting the DNS worker. `None` runs without one,
+    /// which only makes sense with a backend that changes nothing.
+    pub worker: Option<PathBuf>,
+}
+
+impl Options {
+    /// The real thing: `nft`, and a DNS worker started from `exe`.
+    pub fn live(config: &Config, exe: PathBuf) -> Self {
+        Self {
+            backend: Box::new(Nft::new(config.clone())),
+            worker: Some(exe),
+        }
+    }
+
+    /// Records the firewall changes it would make and makes none.
+    pub fn dry_run(config: &Config) -> Self {
+        Self {
+            backend: Box::new(DryRun::new(config.clone())),
+            worker: None,
+        }
+    }
 }
 
 enum Message {
@@ -273,7 +292,7 @@ pub fn run(config: Config, options: Options) -> anyhow::Result<u8> {
     std::thread::spawn(move || server::serve(listener, allowed, requests, Message::Request));
 
     // The worker's reports are forwarded into the same inbox.
-    let reports = if options.dry_run {
+    let reports = if options.worker.is_none() {
         None
     } else {
         let (reports, from_worker) = mpsc::channel::<Report>();
@@ -288,16 +307,11 @@ pub fn run(config: Config, options: Options) -> anyhow::Result<u8> {
         Some(reports)
     };
 
-    let backend: Box<dyn Backend> = if options.dry_run {
-        Box::new(DryRun::new(config.clone()))
-    } else {
-        Box::new(Nft::new(config.clone()))
-    };
     let mut daemon = Daemon {
         config,
-        exe: options.exe,
+        exe: options.worker.unwrap_or_default(),
         book,
-        backend,
+        backend: options.backend,
         applied: None,
         link: None,
         link_tried: long_ago(WORKER_RETRY),
@@ -354,5 +368,93 @@ pub fn run(config: Config, options: Options) -> anyhow::Result<u8> {
                 daemon.complain("saving state", &error);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::{Client, ClientError};
+    use crate::proto::{LeaseOutcome, LeaseRequest, Restriction};
+
+    /// The daemon with a recording backend, serving the user running the tests.
+    fn start(name: &str) -> (Config, DryRun) {
+        let dir = std::env::temp_dir().join(format!("mast-guard-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut config = Config::for_users(vec![rustix::process::getuid().as_raw()]);
+        config.state_dir = dir.join("state");
+        config.socket = dir.join("guard.sock");
+        config.session_path = dir.join("nobody-logged-in").display().to_string();
+        let backend = DryRun::new(config.clone());
+        let options = Options {
+            backend: Box::new(backend.clone()),
+            worker: None,
+        };
+        let running = config.clone();
+        std::thread::spawn(move || run(running, options));
+        for _ in 0..200 {
+            if config.socket.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (config, backend)
+    }
+
+    fn block(domain: &str, hold_ms: u64) -> LeaseRequest {
+        LeaseRequest {
+            restriction: Restriction::BlockDomains {
+                domains: vec![domain.into()],
+            },
+            hold_ms,
+        }
+    }
+
+    #[test]
+    fn a_set_is_in_the_firewall_and_on_disk_before_it_is_answered() {
+        let (config, backend) = start("daemon");
+        let uid = config.users[0];
+        let mut client = Client::connect(&config.socket).unwrap();
+        let (results, standing) = client
+            .set(vec![block("video.example.com", 60_000), block("x", 0)])
+            .unwrap();
+        assert_eq!(results[0].outcome, LeaseOutcome::Standing);
+        assert_eq!(results[1].outcome, LeaseOutcome::Invalid);
+        assert_eq!(standing.len(), 1);
+        let last = backend.scripts.lock().unwrap().last().cloned().unwrap();
+        assert!(
+            last.contains(&format!("meta skuid {uid} jump u{uid}_out")),
+            "{last}"
+        );
+
+        // A second connection sees the same state; dropping the lease
+        // doesn't release it inside its hold, and the firewall is untouched.
+        let applied = backend.scripts.lock().unwrap().len();
+        let mut second = Client::connect(&config.socket).unwrap();
+        let (_, standing) = second.set(vec![]).unwrap();
+        assert!(!standing[0].asserted && standing[0].held_ms > 50_000);
+        assert_eq!(second.status().unwrap().leases.len(), 1);
+        assert_eq!(backend.scripts.lock().unwrap().len(), applied);
+
+        // Root-only operations are refused for anyone else.
+        if uid != 0 {
+            let refused = client.call(Op::Recover { uid, minutes: 1 });
+            assert!(
+                matches!(&refused, Err(ClientError::Refused(r)) if r.code == RefusalCode::Forbidden),
+                "{refused:?}"
+            );
+        }
+
+        // The lease is on disk once the loop has come round.
+        let state = config.state_file();
+        for _ in 0..100 {
+            if state.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let saved = std::fs::read_to_string(&state).unwrap();
+        assert!(saved.contains("video.example.com"), "{saved}");
+        let _ = std::fs::remove_dir_all(config.state_dir.parent().unwrap());
     }
 }

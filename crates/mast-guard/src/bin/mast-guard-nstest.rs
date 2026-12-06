@@ -608,6 +608,15 @@ fn scenarios(t: &mut Test) -> Result<(), String> {
             && t.reaches(uid, "fd99::4", 80)
     };
 
+    let worker_unprivileged = eventually(3000, || {
+        sh("pgrep -u 65534 -f 'mast-guard [d]ns-worker' >/dev/null").is_ok()
+    }) && sh("pgrep -u 0 -f 'mast-guard [d]ns-worker' >/dev/null").is_err();
+    t.check(
+        "the DNS worker runs as the unprivileged account",
+        worker_unprivileged,
+        "",
+    );
+
     println!("-- before any lease");
     let open = all_open(t, USER);
     t.check("a managed user reaches everything", open, "");
