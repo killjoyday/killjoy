@@ -41,6 +41,8 @@ import { browserZone, isZone, isoDateTime, parseIsoDateTime } from '../lib/time'
 import { api, connection, ctx, devices, refreshRules, rules, status, zone } from '../state/store';
 import { Confirm, DurationInput, Field, Segmented, TimeOfDay, Days } from '../ui/common';
 import { MatcherAdder, MatcherChips } from '../ui/matchers';
+import { addProblem } from '../state/rights';
+import { AddRuleNote } from '../ui/rights';
 
 const COND_NAMES: Record<CondKind, string> = {
   always: 'Always',
@@ -789,7 +791,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
           </ul>
         )}
         <div class="row" style={{ marginTop: '20px' }}>
-          <button type="button" class="button primary" disabled={offline} onClick={startReview}>
+          <button type="button" class="button primary" disabled={offline || addProblem(rule) !== null} onClick={startReview}>
             Review and add
           </button>
           <a class="button quiet" href={href('rules')}>
@@ -797,6 +799,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
           </a>
         </div>
         {offline && <p class="help" style={{ marginTop: '6px' }}>The service isn’t running, so rules can’t be added now.</p>}
+        <AddRuleNote rule={rule} send={rule} />
       </aside>
 
       <Confirm

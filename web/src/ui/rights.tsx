@@ -1,0 +1,91 @@
+// Notes that say what this page can't see or do, in the web app. In the
+// dashboard a device serves they render nothing (`rights` is null there).
+
+import { useState } from 'preact/hooks';
+import type { NewRule, Template } from '../api/types';
+import { href } from '../lib/route';
+import { addProblem, proposals, rights } from '../state/rights';
+import { devices } from '../state/store';
+
+/**
+ * Said where usage is shown: which devices' usage this browser can't read.
+ * Usage is in each device's detail stream, which a grant names device by
+ * device, so a device added after this browser joined isn't readable.
+ */
+export function DetailNote() {
+  const r = rights.value;
+  if (!r) return null;
+  const all = (devices.value ?? []).filter((d) => d.kind === 'device' && d.valid);
+  const hidden = all.filter((d) => !r.detail.includes(d.id));
+  if (r.detail.length > 0 && hidden.length === 0) return null;
+  return (
+    <p class="notice" role="note">
+      {r.detail.length === 0 ? (
+        <>
+          This browser may not read what devices were used for, so time spent isn’t shown here. Rules and what is in
+          force still are.
+        </>
+      ) : (
+        <>
+          This browser may not read usage from {hidden.map((d) => d.name).join(', ')}, so its time isn’t counted here.
+        </>
+      )}{' '}
+      <a href={href('browser')}>What this browser may do</a>
+    </p>
+  );
+}
+
+/** Said where rules are shown, when this browser can't read them. */
+export function RulesNote() {
+  const r = rights.value;
+  if (!r || r.readRules) return null;
+  return (
+    <p class="notice" role="note">
+      This browser may not read the account’s rules, so none are shown. <a href={href('browser')}>What this browser may do</a>
+    </p>
+  );
+}
+
+/**
+ * Under a rule being made: what stops this browser adding it, and the offer
+ * to ask the person on a device instead.
+ */
+export function AddRuleNote({ rule, send }: { rule: Pick<NewRule, 'kind' | 'retire'>; send: NewRule | Template }) {
+  const [state, setState] = useState<'idle' | 'busy' | 'sent' | string>('idle');
+  const problem = addProblem(rule);
+  if (!problem) return null;
+  const propose = proposals.rule;
+  return (
+    <div class="notice" role="note" style={{ marginTop: '12px' }}>
+      <p>{problem}</p>
+      {propose ? (
+        state === 'sent' ? (
+          <p>Sent. A device will ask whether to add it.</p>
+        ) : (
+          <>
+            <p>You can ask for it instead: a device shows the request, and the rule is added only if it’s accepted there.</p>
+            <div class="row" style={{ marginTop: '8px' }}>
+              <button
+                type="button"
+                class="button"
+                disabled={state === 'busy'}
+                onClick={() => {
+                  setState('busy');
+                  propose(send).then(
+                    () => setState('sent'),
+                    (e: unknown) => setState(e instanceof Error ? e.message : String(e)),
+                  );
+                }}
+              >
+                Ask a device to add it
+              </button>
+            </div>
+            {state !== 'idle' && state !== 'busy' && <p class="error-text">{state}</p>}
+          </>
+        )
+      ) : (
+        <p>Add it on a device instead.</p>
+      )}
+    </div>
+  );
+}

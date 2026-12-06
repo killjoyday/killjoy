@@ -1,9 +1,161 @@
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
+
+// Two builds from one source:
+//
+// - The dashboard a device serves (`pnpm build`): `build/`, embedded into
+//   mastd (crates/mast-api/build.rs), talking to the local API.
+// - The web app (`pnpm build:app`): `build-app/`, static files to host
+//   anywhere, reading the account through the relay. See docs/web-app.md.
 
 // The demo server (`pnpm demo`, or the `dashboard-demo` example) listens here.
 const demo = process.env.MAST_DEMO_URL ?? 'http://127.0.0.1:47311';
 
-export default defineConfig({
+const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+const sha384 = (bytes: Buffer | string | Uint8Array) => `sha384-${createHash('sha384').update(bytes).digest('base64')}`;
+
+/** The relays the web app may talk to. Its CSP allows only these. */
+function relays(): string[] {
+  const list = (process.env.MAST_RELAYS ?? 'https://mast-relay.callumalpass.workers.dev')
+    .split(',')
+    .map((r) => r.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  for (const r of list) new URL(r); // Fails the build on a malformed entry.
+  return list;
+}
+
+function commit(): string {
+  if (process.env.MAST_COMMIT) return process.env.MAST_COMMIT;
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: here('.'), encoding: 'utf8' }).trim();
+  } catch {
+    return 'unknown';
+  }
+}
+
+function version(): string {
+  const cargo = readFileSync(here('../Cargo.toml'), 'utf8');
+  return /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/.exec(cargo)?.[1] ?? '0.0.0';
+}
+
+/** The page's Content Security Policy. Nothing inline, nothing from another origin but the relays. */
+function csp(relayList: string[], headers: boolean): string {
+  const connect = relayList.flatMap((r) => {
+    const url = new URL(r);
+    const ws = `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}`;
+    return [url.origin, ws];
+  });
+  return [
+    "default-src 'none'",
+    // WebAssembly needs 'wasm-unsafe-eval'; it allows compiling WebAssembly and nothing else.
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "style-src 'self'",
+    "img-src 'self'",
+    "manifest-src 'self'",
+    `connect-src 'self' ${connect.join(' ')}`,
+    "base-uri 'none'",
+    "form-action 'none'",
+    "require-trusted-types-for 'script'",
+    "trusted-types 'none'",
+    // Only a header can say these; a <meta> policy ignores them.
+    ...(headers ? ["frame-ancestors 'none'"] : []),
+  ].join('; ');
+}
+
+/**
+ * What the web app build adds: the core's WebAssembly with its hash, build
+ * facts for the page to show, a strict CSP, subresource integrity on every
+ * script and stylesheet, and a `_headers` file for hosts that read one.
+ */
+function webApp(): Plugin {
+  const relayList = relays();
+  const wasm = here('src/core/generated/mast_web_bg.wasm');
+  return {
+    name: 'mast-web-app',
+    resolveId(id) {
+      if (id === 'virtual:mast-wasm' || id === 'virtual:mast-build') return `\0${id}`;
+      return null;
+    },
+    load(id) {
+      if (id === '\0virtual:mast-wasm') {
+        const integrity = sha384(readFileSync(wasm));
+        return `import url from ${JSON.stringify(`${wasm}?url`)};\nexport { url };\nexport const integrity = ${JSON.stringify(integrity)};\n`;
+      }
+      if (id === '\0virtual:mast-build') {
+        return [
+          `export const version = ${JSON.stringify(version())};`,
+          `export const commit = ${JSON.stringify(commit())};`,
+          `export const relays = ${JSON.stringify(relayList)};`,
+        ].join('\n');
+      }
+      return null;
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, context) {
+        // The dev server injects inline scripts of its own, so only the build gets these.
+        const bundle = context.bundle;
+        if (!bundle) return html;
+        const policy = `<meta http-equiv="Content-Security-Policy" content="${csp(relayList, false)}" />`;
+        return (
+          html
+            .replace(/(<meta charset="utf-8" \/>)/, `$1\n    ${policy}`)
+            // Every script and stylesheet the page loads gets its hash.
+            .replace(/<(script|link)\b([^>]*?)\b(src|href)="\.\/([^"]+)"([^>]*)>/g, (tag, name: string, before: string, attr: string, path: string, after: string) => {
+              const file = bundle[path];
+              if (!file || /\bintegrity=/.test(tag)) return tag;
+              const source = file.type === 'chunk' ? file.code : file.source;
+              return `<${name}${before}${attr}="./${path}" integrity="${sha384(source)}"${after}>`;
+            })
+        );
+      },
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: '_headers',
+        source: [
+          '/*',
+          `  Content-Security-Policy: ${csp(relayList, true)}`,
+          '  X-Content-Type-Options: nosniff',
+          '  Referrer-Policy: no-referrer',
+          '  Cross-Origin-Opener-Policy: same-origin',
+          '  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+          '',
+        ].join('\n'),
+      });
+    },
+  };
+}
+
+const app = defineConfig({
+  root: here('app'),
+  base: './',
+  publicDir: here('app/public'),
+  plugins: [webApp()],
+  resolve: {
+    alias: { '@mast/client': here('../sdk/ts/src/index.ts') },
+  },
+  build: {
+    outDir: here('build-app'),
+    emptyOutDir: true,
+    target: 'es2022',
+    assetsInlineLimit: 0,
+    sourcemap: false,
+    modulePreload: { polyfill: false },
+  },
+  server: {
+    port: 5174,
+    strictPort: true,
+    fs: { allow: [here('.'), here('../sdk/ts')] },
+  },
+});
+
+const dashboard = defineConfig({
   build: {
     // Not `dist`: the build VM's sync skips directories named dist, and the
     // Rust build embeds this directory (see crates/mast-api/build.rs).
@@ -36,3 +188,5 @@ export default defineConfig({
     environment: 'node',
   },
 });
+
+export default defineConfig(({ mode }) => (mode === 'app' ? app : dashboard));

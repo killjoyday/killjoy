@@ -1,0 +1,242 @@
+import { type Browser, type BrowserContext, type Page, expect, test } from '@playwright/test';
+import { duration } from '../src/lib/format';
+import { Device, RELAY, SIGNUP_TOKEN, until } from './device';
+
+// One person's account: a laptop running mastd, and the web app in a
+// browser, joined through the relay the way a person would.
+
+const GAME = 'org.example.game';
+const CHESS = 'org.example.chess';
+const RECOMMENDED = ['--kind', 'app', '--read', 'summary,rules,state,detail', '--rule-cap', 'add-block:24h,retire', '--expires', '30d'];
+
+test.describe.configure({ mode: 'serial' });
+
+let device: Device;
+let context: BrowserContext;
+let page: Page;
+const problems: string[] = [];
+const APP = `http://127.0.0.1:${process.env.MAST_E2E_APP_PORT ?? 5175}`;
+
+async function openApp(browser: Browser): Promise<void> {
+  context = await browser.newContext();
+  page = await context.newPage();
+  page.on('console', (m) => {
+    // The browser logs every 4xx; those are checked below by URL instead.
+    if (m.text().startsWith('Failed to load resource')) return;
+    if (m.type() === 'error' || m.type() === 'warning') problems.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  // No request leaves for anywhere but the page's own origin and the relay.
+  page.on('request', (r) => {
+    const origin = new URL(r.url()).origin;
+    if (origin !== APP && origin !== new URL(RELAY).origin) problems.push(`request to ${r.url()}`);
+  });
+  page.on('response', (r) => {
+    // Polling a pairing mailbox: 404 until a device answers.
+    if (r.status() === 404 && /\/v1\/pairings\/[^/]+\/response$/.test(r.url())) return;
+    if (r.status() >= 400) problems.push(`${r.status()} from ${r.url()}`);
+  });
+}
+
+/** Has the device admit the browser showing a pairing code. */
+async function admit(...flags: string[]): Promise<void> {
+  await page.getByRole('button', { name: 'Get a pairing code' }).click();
+  const command = await page.locator('pre.command').innerText();
+  const code = /mast pair accept (\S+)/.exec(command)?.[1];
+  expect(code).toBeTruthy();
+  await device.mast('pair', 'accept', code!, ...flags, '-y');
+}
+
+test.beforeAll(async ({ browser }) => {
+  device = new Device('laptop');
+  await device.start();
+  await device.mast('account', 'create', '--relay', RELAY, '--signup-token', SIGNUP_TOKEN, '--device-name', 'laptop');
+  // Some time on the laptop before the browser joins: a game, then chess.
+  device.observe({ foreground: { app: GAME } });
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  device.observe({ foreground: { app: CHESS } });
+  await openApp(browser);
+});
+
+test.afterAll(async () => {
+  await context?.close();
+  await device?.stop();
+});
+
+test('joins with a pairing code a device accepts', async () => {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Mast in this browser' })).toBeVisible();
+  await expect(page.getByText(RELAY)).toBeVisible();
+  await admit(...RECOMMENDED);
+  await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
+  // The identity is kept: a reload goes straight back in.
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
+
+test('every screen agrees with the device', async () => {
+  await device.addRule({
+    name: 'No game',
+    kind: 'block',
+    target: { any: [{ app: GAME }] },
+    action: [{ do: 'block' }],
+    retire: { delay_ms: 3_600_000 },
+  });
+  await device.mast('limit', '--target', `app:${CHESS}`, '--per-day', '1h', '--name', 'Chess hour');
+
+  // Rules: the same rules, in the same states.
+  await page.goto('/#/rules');
+  const rules = (await device.mast<{ rules: { rule: { name?: string }; in_force: boolean }[] }>('rules')).rules;
+  for (const r of rules) await expect(page.locator('.rule', { hasText: r.rule.name! }).first()).toBeVisible();
+  const inForce = rules.filter((r) => r.in_force).length;
+  await expect(page.getByRole('heading', { name: 'Rules', level: 1 }).locator('..')).toContainText(`${inForce} in force now, ${rules.length - inForce} more standing`);
+  const decision = await device.blocks(GAME);
+  expect(decision).toBe(true);
+
+  // Today: the same time spent.
+  await page.goto('/#/today');
+  const usage = await device.mast<{ total_seconds: number; groups: { key: string; seconds: number }[] }>('usage', '--by', 'app');
+  expect(usage.total_seconds).toBeGreaterThan(0);
+  await expect(page.locator('.figure', { hasText: 'Screen time across devices' })).toContainText(duration(usage.total_seconds));
+  await expect(page.getByRole('region', { name: 'Right now' })).toContainText('No game');
+
+  // Devices: the laptop, and this browser among the apps.
+  await page.goto('/#/devices');
+  await expect(page.getByRole('cell', { name: 'laptop', exact: true })).toBeVisible();
+  await expect(page.getByRole('cell', { name: /Web app · this browser/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Remove/ })).toHaveCount(0);
+
+  // History and Activity read the same events.
+  await page.goto('/#/history');
+  await expect(page.getByRole('heading', { name: 'Each day' })).toBeVisible();
+  await page.goto('/#/activity');
+  await expect(page.locator('.log').getByText(/No game/).first()).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
+test('a rule made on the device appears without a reload', async () => {
+  await page.goto('/#/rules');
+  await expect(page.getByRole('heading', { name: 'Rules', level: 1 })).toBeVisible();
+  await device.addRule({
+    name: 'No chess at all',
+    kind: 'block',
+    target: { any: [{ app: CHESS }] },
+    action: [{ do: 'block' }],
+    retire: { delay_ms: 0 },
+  });
+  await expect(page.locator('.rule', { hasText: 'No chess at all' }).first()).toBeVisible({ timeout: 30_000 });
+});
+
+/** Builds a block on `app` in the builder, retired after `delayMinutes`. */
+async function buildBlock(name: string, app: string, delayMinutes: number): Promise<void> {
+  await page.goto('/#/rules/new/build');
+  await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+  const target = page.locator('#step-target');
+  await target.getByRole('combobox', { name: 'Kind', exact: true }).selectOption('app');
+  await target.getByRole('combobox', { name: 'App id', exact: true }).fill(app);
+  await target.getByRole('button', { name: 'Add', exact: true }).click();
+  const retire = page.locator('#step-retire');
+  await retire.getByLabel('Retirement delay, unit').selectOption({ label: 'minutes' });
+  await retire.getByLabel('Retirement delay, number of minutes').fill(String(delayMinutes));
+}
+
+const TETRIS = 'org.example.blocks';
+
+test('the grant’s cap is shown before trying', async () => {
+  // This browser may add blocks that can be retired within a day: not one of two days.
+  await buildBlock('Two days of no blocks', TETRIS, 2 * 24 * 60);
+  const reading = page.getByRole('complementary', { name: 'Reading of the rule' });
+  await expect(reading).toContainText('This browser may only add blocks that can be retired within 1 day; this one takes 2 days.');
+  await expect(reading.getByRole('button', { name: 'Review and add' })).toBeDisabled();
+  await expect(reading.getByRole('button', { name: 'Ask a device to add it' })).toBeVisible();
+});
+
+test('a rule made in the browser is enforced by the device', async () => {
+  await buildBlock('No blocks game', TETRIS, 1);
+  const reading = page.getByRole('complementary', { name: 'Reading of the rule' });
+  await reading.getByRole('button', { name: 'Review and add' }).click();
+  await page.getByRole('dialog', { name: 'Add this block?' }).getByRole('button', { name: 'Add the block' }).click();
+  await expect(page.getByRole('heading', { name: 'No blocks game', level: 1 })).toBeVisible();
+
+  // The device hears it from the relay and enforces it.
+  await until(() => device.blocks(TETRIS), 'the device to block the app');
+  device.observe({ foreground: { app: TETRIS } });
+  await until(
+    () => device.directives().some((d) => JSON.stringify(d.directive).includes(TETRIS) && d.outcome?.enforced !== false),
+    'the device to apply a directive',
+  );
+});
+
+test('a retirement started in the browser waits out the rule’s delay', async () => {
+  await page.goto('/#/rules');
+  const rule = page.locator('.rule', { hasText: 'No blocks game' }).first();
+  await rule.getByRole('button', { name: /Retire/ }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('1 minute');
+  await dialog.getByRole('button', { name: 'Ask to retire' }).click();
+  await expect(rule).toContainText('retiring in');
+  const started = Date.now();
+
+  // The device counts the delay from when the relay received the request.
+  const state = await until(async () => {
+    const all = (await device.mast<{ rules: { rule: { name?: string }; retiring?: { at?: number }[] }[] }>('rules')).rules;
+    return all.find((r) => r.rule.name === 'No blocks game' && r.retiring?.[0]?.at);
+  }, 'the device to hear the retirement');
+  const at = state.retiring![0]!.at!;
+  expect(at - started).toBeGreaterThan(50_000);
+  expect(await device.blocks(TETRIS)).toBe(true);
+
+  // Still in force until then, on both sides; retired after.
+  await new Promise((resolve) => setTimeout(resolve, Math.max(0, at - Date.now() - 10_000)));
+  expect(await device.blocks(TETRIS)).toBe(true);
+  await until(async () => !(await device.blocks(TETRIS)), 'the device to retire the rule', 40_000);
+  await page.goto('/#/rules');
+  await expect(page.locator('.rule', { hasText: 'No blocks game' })).toHaveCount(0);
+  expect(problems).toEqual([]);
+});
+
+test('a narrow grant degrades and says why', async ({ browser }) => {
+  const narrow = await browser.newContext();
+  const other = await narrow.newPage();
+  await other.goto('/');
+  await other.getByRole('button', { name: 'Get a pairing code' }).click();
+  const code = /mast pair accept (\S+)/.exec(await other.locator('pre.command').innerText())![1]!;
+  // Its own stream only: nothing of the account is readable.
+  await device.mast('pair', 'accept', code, '--kind', 'app', '-y');
+  await expect(other.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
+  await expect(other.getByRole('note').filter({ hasText: 'may not read what devices were used for' })).toBeVisible();
+  await other.goto('/#/rules');
+  await expect(other.getByRole('note').filter({ hasText: 'may not read the account’s rules' })).toBeVisible();
+
+  // The builder says what is out of reach before trying, and offers to ask.
+  await other.goto('/#/rules/new/build');
+  await other.getByRole('textbox', { name: 'Name', exact: true }).fill('Please block chess');
+  const target = other.locator('#step-target');
+  await target.getByRole('combobox', { name: 'Kind', exact: true }).selectOption('app');
+  await target.getByRole('combobox', { name: 'App id', exact: true }).fill(CHESS);
+  await target.getByRole('button', { name: 'Add', exact: true }).click();
+  const reading = other.getByRole('complementary', { name: 'Reading of the rule' });
+  await expect(reading.getByRole('button', { name: 'Review and add' })).toBeDisabled();
+  await expect(reading).toContainText('This browser may not change rules.');
+  await reading.getByRole('button', { name: 'Ask a device to add it' }).click();
+  await expect(reading).toContainText('A device will ask whether to add it');
+  const proposals = await until(async () => {
+    const open = await device.mast<{ proposals: { proposal: { add?: { name?: string } } }[] }>('proposals');
+    return open.proposals.length > 0 && open.proposals;
+  }, 'the device to see the proposal');
+  expect(JSON.stringify(proposals)).toContain('Please block chess');
+  await narrow.close();
+});
+
+test('removing the browser on a device ends its access', async () => {
+  await page.goto('/#/browser');
+  const text = await page.getByRole('main').innerText();
+  const client = /\b(c_[a-z0-9]{26})\b/.exec(text)?.[1];
+  expect(client).toBeTruthy();
+  await device.mast('device', 'revoke', client!);
+  await expect(page.getByRole('heading', { name: 'This browser was removed from your account' })).toBeVisible({ timeout: 60_000 });
+  await page.getByRole('button', { name: 'Forget this browser and start again' }).click();
+  await expect(page.getByRole('heading', { name: 'Mast in this browser' })).toBeVisible();
+});

@@ -5,9 +5,14 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:core": "../scripts/web-build-core.sh",
+    "build:app": "vite build --mode app",
+    "dev:app": "vite --mode app",
+    "preview:app": "vite preview --mode app --port 5175 --strictPort",
     "test": "vitest run",
     "typecheck": "tsc -p . --noEmit",
     "e2e": "playwright test",
+    "e2e:app": "playwright test --config playwright.app.config.ts",
     "demo": "../target/debug/examples/dashboard-demo"
   },
   "dependencies": {

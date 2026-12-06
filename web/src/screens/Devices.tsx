@@ -2,7 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
 import type { Capabilities, DeviceInfo, PairingState } from '../api/types';
 import { clock, date, durationWords, list, relative } from '../lib/format';
-import { api, connection, devices, devicesError, now, refreshDevices, refreshStatus, status, zone } from '../state/store';
+import { api, connection, devices, devicesError, now, refreshDevices, refreshStatus, status, webApp, zone } from '../state/store';
+import { href } from '../lib/route';
 import { Confirm, Empty, Field, Loading } from '../ui/common';
 
 const KIND_NAMES = { device: 'Device', app: 'App', agent: 'Agent' } as const;
@@ -23,16 +24,29 @@ function message(e: unknown): string {
 
 export function Devices() {
   const s = status.value;
+  // The web app is not a device: it can't add or remove anything here.
+  const web = webApp.value;
   return (
     <div class="page">
       <header class="page-head">
         <div>
           <h1>Devices</h1>
-          <p>This device, your account, and everything that sends to it.</p>
+          <p>
+            {web ? (
+              <>
+                Everything that sends to your account. Devices are added and removed on a device; what this browser may
+                do is under <a href={href('browser')}>This browser</a>.
+              </>
+            ) : (
+              'This device, your account, and everything that sends to it.'
+            )}
+          </p>
         </div>
       </header>
       {!s ? (
         <Loading what="Loading this device" />
+      ) : web ? (
+        <DeviceList />
       ) : (
         <>
           <ThisDevice />
@@ -469,7 +483,7 @@ function DeviceRow({ d, onRevoke }: { d: DeviceInfo; onRevoke: () => void }) {
     <tr>
       <td>
         {d.name}
-        {d.this_device && <span class="faint"> · this device</span>}
+        {d.this_device && <span class="faint"> · {webApp.value ? 'this browser' : 'this device'}</span>}
       </td>
       <td class={quiet ? 'warn' : ''}>
         {d.this_device ? 'Now' : d.last_heartbeat ? <time title={date(d.last_heartbeat, zone.value, t) + ' ' + clock(d.last_heartbeat, zone.value)}>{relative(d.last_heartbeat, t)}</time> : d.kind === 'device' ? 'Never' : '—'}
@@ -477,7 +491,7 @@ function DeviceRow({ d, onRevoke }: { d: DeviceInfo; onRevoke: () => void }) {
       </td>
       <td class="hide-narrow muted">{d.capabilities ? capabilityText(d.capabilities) : d.kind === 'device' ? 'Not reported' : '—'}</td>
       <td class="num">
-        {!d.this_device && (
+        {!d.this_device && !webApp.value && (
           <button type="button" class="button quiet small" onClick={onRevoke} aria-label={`Remove ${d.name}`}>
             Remove…
           </button>

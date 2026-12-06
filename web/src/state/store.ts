@@ -10,7 +10,12 @@ import { browserZone } from '../lib/time';
 
 export type Connection = 'starting' | 'ok' | 'offline' | 'unauthorized' | 'no-token';
 
-export const api = new Api(typeof window === 'undefined' ? null : takeToken());
+// `let`, so the web app can answer the same calls from the account instead
+// (see `useBackend` and src/account/).
+export let api: Api = new Api(typeof window === 'undefined' ? null : takeToken());
+let follow: typeof watch = watch;
+/** True in the web app, which is a client of the account rather than a device's own page. */
+export const webApp = signal(false);
 
 export const connection = signal<Connection>(api.hasToken() ? 'starting' : 'no-token');
 export const status = signal<Status | null>(null);
@@ -88,6 +93,17 @@ const statusSoon = debounce(() => void refreshStatus(), 1500);
 
 let started = false;
 
+/**
+ * Answers the screens' calls with `backend`, and hears changes from
+ * `following` instead of the local service's /watch. Call before `start`.
+ */
+export function useBackend(backend: Api, following: typeof watch): void {
+  api = backend;
+  follow = following;
+  webApp.value = true;
+  connection.value = 'starting';
+}
+
 /** Connects to the service and keeps the shared state fresh. */
 export function start(): void {
   if (started || !api.hasToken()) return;
@@ -98,7 +114,7 @@ export function start(): void {
     else if (connection.value !== 'unauthorized') connection.value = 'ok';
   });
   setInterval(() => (now.value = Date.now()), 20_000);
-  watch(api, {
+  follow(api, {
     onOpen: () => {
       epoch.value += 1;
       void refreshStatus();

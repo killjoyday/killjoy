@@ -11,6 +11,7 @@ import { api, clientName, ctx, current, devices, now, rules, zone } from '../sta
 import { Bars, DayTimeline, type TimelineLane } from '../ui/charts';
 import { Empty, ErrorState, Loading, Segmented } from '../ui/common';
 import { categoryName, serviceName } from '../lib/catalog';
+import { DetailNote } from '../ui/rights';
 
 interface DayData {
   from: TimeMs;
@@ -124,6 +125,7 @@ export function Today() {
         </div>
         {deviceList.length > 1 && <Segmented label="Device" value={device} options={deviceOptions} onChange={setDevice} />}
       </header>
+      <DetailNote />
 
       {day.error && !data ? (
         <ErrorState error={day.error} retry={day.reload} what="today’s usage" />

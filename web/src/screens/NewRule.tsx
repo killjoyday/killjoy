@@ -12,6 +12,8 @@ import { api, connection, ctx, devices, refreshRules, status, zone } from '../st
 import { Confirm, Days, DurationInput, Field, Segmented, TimeOfDay } from '../ui/common';
 import { MatcherAdder, MatcherChips } from '../ui/matchers';
 import { ActionList, Builder } from './Builder';
+import { addProblem } from '../state/rights';
+import { AddRuleNote } from '../ui/rights';
 
 export function NewRule({ template }: { template: string | null }) {
   if (template === 'build') {
@@ -400,7 +402,7 @@ export function TemplateForm({ name }: { name: TemplateName }) {
           <button
             type="button"
             class="button primary"
-            disabled={offline}
+            disabled={offline || addProblem(preview) !== null}
             onClick={() => {
               setTried(true);
               if (problems.length === 0) setReview(true);
@@ -412,6 +414,7 @@ export function TemplateForm({ name }: { name: TemplateName }) {
             Back
           </a>
         </div>
+        <AddRuleNote rule={preview} send={template} />
       </aside>
 
       <Confirm open={review} title="Add this block?" confirm="Add the block" busy={busy} error={error} onConfirm={save} onClose={() => setReview(false)}>

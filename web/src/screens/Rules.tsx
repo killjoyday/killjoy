@@ -17,6 +17,8 @@ import { dayStart } from '../lib/time';
 import { useDebounced, useLoad, useWatch } from '../state/hooks';
 import { api, connection, ctx, now, refreshRules, rules, rulesError, zone } from '../state/store';
 import { Confirm, Empty, Loading } from '../ui/common';
+import { proposals, retireProblem } from '../state/rights';
+import { RulesNote } from '../ui/rights';
 import { categoryName, serviceName } from '../lib/catalog';
 
 type Bucket = 'now' | 'standing' | 'retired';
@@ -76,6 +78,7 @@ export function Rules() {
           New rule
         </a>
       </header>
+      <RulesNote />
 
       {all.length === 0 ? (
         <Empty title="No rules yet">
@@ -214,12 +217,18 @@ export function RetireControls({ state, compact = false }: { state: RuleState; c
   const pending = state.retiring?.[0];
   const offline = connection.value === 'offline';
   const name = state.rule.name || 'this rule';
+  // In the web app, the grant may not allow retiring; a device can be asked instead.
+  const barred = retireProblem();
+  const ask = barred !== null && proposals.retire !== null;
 
   const act = async () => {
     setBusy(true);
     setError(null);
     try {
-      if (dialog === 'retire') {
+      if (dialog === 'retire' && ask) {
+        await proposals.retire!(state.rule.id);
+        setDone('Asked. A device will ask whether to retire it.');
+      } else if (dialog === 'retire') {
         const r = await api.retireRule(state.rule.id);
         setDone(
           r.at !== undefined
@@ -246,11 +255,11 @@ export function RetireControls({ state, compact = false }: { state: RuleState; c
   return (
     <>
       {pending ? (
-        <button class="button small" type="button" disabled={offline} onClick={() => (setError(null), setDialog('cancel'))}>
+        <button class="button small" type="button" disabled={offline || barred !== null} title={barred ?? undefined} onClick={() => (setError(null), setDialog('cancel'))}>
           Cancel retirement
         </button>
       ) : (
-        <button class={`button small ${compact ? 'quiet' : ''}`} type="button" disabled={offline} onClick={() => (setError(null), setDialog('retire'))}>
+        <button class={`button small ${compact ? 'quiet' : ''}`} type="button" disabled={offline || (barred !== null && !ask)} title={barred ?? undefined} onClick={() => (setError(null), setDialog('retire'))}>
           Retire…
         </button>
       )}
@@ -262,13 +271,14 @@ export function RetireControls({ state, compact = false }: { state: RuleState; c
       <Confirm
         open={dialog === 'retire'}
         title={`Retire ${name}?`}
-        confirm={state.rule.kind === 'allow' ? 'Retire now' : 'Ask to retire'}
+        confirm={ask ? 'Ask a device' : state.rule.kind === 'allow' ? 'Retire now' : 'Ask to retire'}
         danger
         busy={busy}
         error={error}
         onConfirm={act}
         onClose={() => setDialog(null)}
       >
+        {ask && <p>{barred} You can ask instead: a device shows the request, and the retirement starts only if it’s accepted there.</p>}
         <p>{retireConsequence(state.rule, { ...c, now: Date.now() })}</p>
         {state.rule.kind === 'block' && (state.rule.retire?.delay_ms ?? 0) > 0 && (
           <p class="muted">
