@@ -8,14 +8,14 @@
 //! from a fixed seed relative to `now`, so the same `now` gives the same data.
 
 use mast_model::{
-    AccountId, Body, Capabilities, ClientKind, CoreEvent, Heartbeat, Label, Mapping, MappingOp,
-    Matcher, Notification, Receipt, ReceiptKind, Report, Rule, RuleId, RuleTime, Session,
-    SessionCause, SessionKind, StreamClass, TimeMs, Usage, Zone,
+    AccountId, AddBlockCap, Body, Capabilities, ClientKind, CoreEvent, Heartbeat, Label, Mapping,
+    MappingOp, Matcher, Notification, Receipt, ReceiptKind, Report, Rule, RuleCaps, RuleId,
+    RuleTime, Session, SessionCause, SessionKind, StreamClass, TimeMs, Usage, Zone,
 };
 use serde_json::json;
 
 use crate::testing::{FakeBackend, DEVICE, OTHER_DEVICE, PERSON};
-use crate::{AccountStatus, Activity, Decision, Retirement, WatchMessage};
+use crate::{AccountStatus, Activity, Decision, GrantSpec, GrantSummary, Retirement, WatchMessage};
 
 /// The demo's focus timer app, which posts `app.focus/session` events.
 pub const FOCUS_APP: &str = "c_focustimeraaaaaaaaaaaaaaa";
@@ -366,9 +366,26 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
         d.last_heartbeat = Some(now.minus(40_000));
     });
     backend.add_device(FOCUS_APP, "Focus timer");
-    backend.update_device(FOCUS_APP, |d| d.kind = ClientKind::App);
+    backend.update_device(FOCUS_APP, |d| {
+        d.kind = ClientKind::App;
+        d.grant = Some(GrantSummary::from_spec(&GrantSpec::default()));
+    });
     backend.add_device(AGENT, "Claude (coach)");
-    backend.update_device(AGENT, |d| d.kind = ClientKind::Agent);
+    backend.update_device(AGENT, |d| {
+        d.kind = ClientKind::Agent;
+        d.grant = Some(GrantSummary::from_spec(&GrantSpec {
+            read: vec![StreamClass::Summary, StreamClass::Rules],
+            write: vec![StreamClass::Rules, StreamClass::Ext],
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap {
+                    max_retire_ms: Some(DAY as u64),
+                }),
+                add_allow: false,
+                retire: false,
+            }),
+            expires_at: Some(now.plus(28 * DAY)),
+        }));
+    });
 
     let mut random = Random(0x6d61_7374);
     let today = local_midnight(now);

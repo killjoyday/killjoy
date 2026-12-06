@@ -182,26 +182,7 @@ export const devices: T.Devices = {
     },
     {
       "grant": {
-        "issue": true,
-        "read": [
-          "summary",
-          "rules",
-          "state",
-          "detail",
-          "ext"
-        ],
-        "rules": {
-          "add_allow": true,
-          "add_block": {
-            "max_retire_ms": null
-          },
-          "retire": true
-        },
         "write": [
-          "summary",
-          "rules",
-          "state",
-          "detail",
           "ext"
         ]
       },
@@ -214,26 +195,20 @@ export const devices: T.Devices = {
     },
     {
       "grant": {
-        "issue": true,
+        "expires_at": 1798919200000,
         "read": [
           "summary",
-          "rules",
-          "state",
-          "detail",
-          "ext"
+          "rules"
         ],
         "rules": {
-          "add_allow": true,
+          "add_allow": false,
           "add_block": {
-            "max_retire_ms": null
+            "max_retire_ms": 86400000
           },
-          "retire": true
+          "retire": false
         },
         "write": [
-          "summary",
           "rules",
-          "state",
-          "detail",
           "ext"
         ]
       },
@@ -245,6 +220,11 @@ export const devices: T.Devices = {
       "valid": true
     }
   ]
+};
+
+export const deviceRevoked: T.DeviceRevoked = {
+  "device": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "revoked_at": 1796500000000
 };
 
 export const usageSummary: T.UsageSummary = {
@@ -1950,3 +1930,174 @@ export const lockNowRule: T.Rule = {
   }
 };
 
+/** Plain-language grant readings from Rust, for parity tests. */
+export const grantDescriptions: { kind: T.ClientKind; grant: T.GrantSummary; text: string }[] = [
+  {
+    "grant": {
+      "issue": true,
+      "read": [
+        "summary",
+        "rules",
+        "state",
+        "detail",
+        "ext"
+      ],
+      "rules": {
+        "add_allow": true,
+        "add_block": {
+          "max_retire_ms": null
+        },
+        "retire": true
+      },
+      "write": [
+        "summary",
+        "rules",
+        "state",
+        "detail",
+        "ext"
+      ]
+    },
+    "kind": "device",
+    "text": "Full device access."
+  },
+  {
+    "grant": {
+      "write": [
+        "ext"
+      ]
+    },
+    "kind": "app",
+    "text": "Can’t read your data. Can add its own events and propose changes. Can’t change rules directly."
+  },
+  {
+    "grant": {
+      "read": [
+        "summary"
+      ],
+      "write": [
+        "ext"
+      ]
+    },
+    "kind": "app",
+    "text": "Can read daily totals. Can add its own events and propose changes. Can’t change rules directly."
+  },
+  {
+    "grant": {
+      "read": [
+        "summary",
+        "rules"
+      ],
+      "write": [
+        "ext"
+      ]
+    },
+    "kind": "agent",
+    "text": "Can read daily totals and rules. Can add its own events and propose changes. Can’t change rules directly."
+  },
+  {
+    "grant": {
+      "expires_at": 1799092000000,
+      "read": [
+        "summary",
+        "rules"
+      ],
+      "rules": {
+        "add_allow": false,
+        "add_block": {
+          "max_retire_ms": 86400000
+        },
+        "retire": false
+      },
+      "write": [
+        "rules",
+        "ext"
+      ]
+    },
+    "kind": "agent",
+    "text": "Can read daily totals and rules. Can add its own events, propose changes and add blocks (up to 1 day to retire). Can’t add allows or start removing rules."
+  },
+  {
+    "grant": {
+      "read": [
+        "summary",
+        "rules"
+      ],
+      "rules": {
+        "add_allow": false,
+        "add_block": {
+          "max_retire_ms": 0
+        },
+        "retire": false
+      },
+      "write": [
+        "rules",
+        "ext"
+      ]
+    },
+    "kind": "agent",
+    "text": "Can read daily totals and rules. Can add its own events, propose changes and add blocks with no retirement delay. Can’t add allows or start removing rules."
+  },
+  {
+    "grant": {
+      "read": [
+        "summary",
+        "rules",
+        "detail"
+      ],
+      "rules": {
+        "add_allow": false,
+        "add_block": {
+          "max_retire_ms": null
+        },
+        "retire": true
+      },
+      "write": [
+        "rules",
+        "ext"
+      ]
+    },
+    "kind": "agent",
+    "text": "Can read daily totals, rules and detailed usage. Can add its own events, propose changes, add blocks with any retirement delay and start removing rules. Can’t add allows."
+  },
+  {
+    "grant": {
+      "read": [
+        "rules"
+      ],
+      "rules": {
+        "add_allow": false,
+        "retire": true
+      },
+      "write": [
+        "rules",
+        "ext"
+      ]
+    },
+    "kind": "agent",
+    "text": "Can read rules. Can add its own events, propose changes and start removing rules. Can’t add blocks or allows."
+  },
+  {
+    "grant": {
+      "read": [
+        "summary",
+        "rules",
+        "detail",
+        "state",
+        "ext"
+      ],
+      "rules": {
+        "add_allow": true,
+        "add_block": {
+          "max_retire_ms": null
+        },
+        "retire": true
+      },
+      "write": [
+        "rules",
+        "ext"
+      ]
+    },
+    "kind": "agent",
+    "text": "Can read daily totals, rules, detailed usage, device status and app and agent events. Can add its own events, propose changes, add blocks with any retirement delay, add allows and start removing rules."
+  }
+];

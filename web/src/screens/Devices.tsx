@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
-import type { Capabilities, DeviceInfo, PairingState } from '../api/types';
+import type { Capabilities, ClientKind, DeviceInfo, PairingState } from '../api/types';
 import { clock, date, durationWords, list, relative } from '../lib/format';
+import { describeGrant, inactiveReason } from '../lib/grants';
 import { api, connection, devices, devicesError, now, refreshDevices, refreshStatus, status, zone } from '../state/store';
 import { Confirm, Empty, Field, Loading } from '../ui/common';
 
-const KIND_NAMES = { device: 'Device', app: 'App', agent: 'Agent' } as const;
+const KIND_NAMES: Record<ClientKind, string> = { device: 'Device', app: 'App', agent: 'Agent' };
+const KIND_GROUPS: Record<ClientKind, string> = { device: 'Devices', app: 'Apps', agent: 'Agents' };
 
 /** A heartbeat older than this reads as "quiet". Devices send one every few minutes. */
 const QUIET_MS = 15 * 60_000;
@@ -383,9 +385,9 @@ function DeviceList() {
     await refreshDevices();
   };
 
-  const groups: [string, DeviceInfo[]][] = list_
+  const groups: [ClientKind, DeviceInfo[]][] = list_
     ? (['device', 'app', 'agent'] as const)
-        .map((k): [string, DeviceInfo[]] => [k, list_.filter((d) => d.kind === k)])
+        .map((k): [ClientKind, DeviceInfo[]] => [k, list_.filter((d) => d.kind === k)])
         .filter(([, ds]) => ds.length > 0)
     : [];
 
@@ -393,47 +395,32 @@ function DeviceList() {
     <section class="section" aria-labelledby="device-list">
       <div class="section-head">
         <h2 id="device-list">On this account</h2>
+        <p>What each device, app or agent has access to</p>
       </div>
       {err ? (
-        <p class="error-text">Couldn’t load the device list: {err}</p>
+        <p class="error-text">Couldn’t load the client list: {err}</p>
       ) : !list_ ? (
-        <Loading what="Loading devices" />
+        <Loading what="Loading clients" />
       ) : list_.length === 0 ? (
-        <Empty title="No devices yet" />
+        <Empty title="No clients yet" />
       ) : (
-        <div class="table-wrap">
-          <table class="devices">
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                <th scope="col">Last heard</th>
-                <th scope="col" class="hide-narrow">
-                  Can do
-                </th>
-                <th scope="col">
-                  <span class="visually-hidden">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            {groups.map(([kind, ds]) => (
-              <tbody key={kind}>
-                <tr class="group">
-                  <th scope="rowgroup" colSpan={4}>
-                    {KIND_NAMES[kind as keyof typeof KIND_NAMES]}s
-                  </th>
-                </tr>
+        <div>
+          {groups.map(([kind, ds]) => (
+            <div key={kind} class="client-group">
+              <h3 class="label">{KIND_GROUPS[kind]}</h3>
+              <ul class="list">
                 {ds.map((d) => (
-                  <DeviceRow key={d.id} d={d} onRevoke={() => (setError(null), setRevoking(d))} />
+                  <ClientRow key={d.id} d={d} onRevoke={() => (setError(null), setRevoking(d))} />
                 ))}
-              </tbody>
-            ))}
-          </table>
+              </ul>
+            </div>
+          ))}
         </div>
       )}
       <Confirm
         open={revoking !== null}
         title={`Remove ${revoking?.name ?? ''}?`}
-        confirm="Remove it"
+        confirm={revoking ? `Remove ${KIND_NAMES[revoking.kind].toLowerCase()}` : 'Remove it'}
         danger
         busy={busy}
         error={error}
@@ -443,18 +430,23 @@ function DeviceList() {
         {revoking?.kind === 'device' ? (
           <>
             <p>
-              {revoking.name} is cut off from the account. The relay stops accepting its events and it stops receiving
-              yours. What it sent before stays.
+              {revoking.name} is cut off from the account. The relay stops accepting its events and stream keys are
+              rotated so it can’t read anything new. What it sent before stays.
             </p>
             <p>
               Its usage stops counting toward your limits, so this can loosen rules. Do it for a device you’ve lost or
               no longer use. Adding it back means pairing again.
             </p>
           </>
+        ) : revoking?.kind === 'agent' ? (
+          <p>
+            {revoking.name} is cut off from the account at once. It can’t add new events or blocks, and stream keys are
+            rotated so it can’t read anything new. Rules it already added stay in force until you retire them.
+          </p>
         ) : (
           <p>
-            {revoking?.name} can no longer send to your account. Anything it sent before stays, including receipts that
-            already lifted a rule.
+            {revoking?.name} is cut off from the account at once. It can’t add new events, and stream keys are rotated
+            so it can’t read anything new. Anything it already sent stays, including events that already lifted a rule.
           </p>
         )}
       </Confirm>
@@ -462,27 +454,70 @@ function DeviceList() {
   );
 }
 
-function DeviceRow({ d, onRevoke }: { d: DeviceInfo; onRevoke: () => void }) {
+function ClientRow({ d, onRevoke }: { d: DeviceInfo; onRevoke: () => void }) {
   const t = now.value;
-  const quiet = d.kind === 'device' && !d.this_device && (!d.last_heartbeat || t - d.last_heartbeat > QUIET_MS);
+  const tz = zone.value;
+  const inactive = inactiveReason(d, t);
+  const quiet = d.valid && d.kind === 'device' && !d.this_device && (!d.last_heartbeat || t - d.last_heartbeat > QUIET_MS);
+  const accessText = d.grant
+    ? describeGrant(d.kind, d.grant, tz, t)
+    : d.kind === 'device'
+      ? 'Device access.'
+      : 'Access details not reported.';
+
   return (
-    <tr>
-      <td>
-        {d.name}
-        {d.this_device && <span class="faint"> · this device</span>}
-      </td>
-      <td class={quiet ? 'warn' : ''}>
-        {d.this_device ? 'Now' : d.last_heartbeat ? <time title={date(d.last_heartbeat, zone.value, t) + ' ' + clock(d.last_heartbeat, zone.value)}>{relative(d.last_heartbeat, t)}</time> : d.kind === 'device' ? 'Never' : '—'}
-        {quiet && d.last_heartbeat && <span class="visually-hidden"> (quiet)</span>}
-      </td>
-      <td class="hide-narrow muted">{d.capabilities ? capabilityText(d.capabilities) : d.kind === 'device' ? 'Not reported' : '—'}</td>
-      <td class="num">
-        {!d.this_device && (
-          <button type="button" class="button quiet small" onClick={onRevoke} aria-label={`Remove ${d.name}`}>
+    <li class={`client-row${inactive ? ' inactive' : ''}`}>
+      <div class="title">
+        <h4>{d.name}</h4>
+        <span class="tag">{KIND_NAMES[d.kind].toLowerCase()}</span>
+        {d.this_device && <span class="faint small">this device</span>}
+        {inactive && <span class="state-word quiet">{inactive === 'expired' ? 'Expired' : 'Removed'}</span>}
+        {quiet && <span class="state-word warning">Quiet</span>}
+      </div>
+      <p class="access">{accessText}</p>
+      {(d.kind === 'device' || d.last_heartbeat !== undefined) && (
+        <p class="meta">
+          {d.kind === 'device' && (
+            <span class={quiet ? 'warn' : ''}>
+              {d.this_device ? (
+                'Last heard now'
+              ) : d.last_heartbeat !== undefined ? (
+                <>
+                  Last heard{' '}
+                  <time title={`${date(d.last_heartbeat, tz, t)} ${clock(d.last_heartbeat, tz)}`}>
+                    {relative(d.last_heartbeat, t)}
+                  </time>
+                </>
+              ) : (
+                'Never heard from'
+              )}
+            </span>
+          )}
+          {d.kind === 'device' && d.capabilities && ` · ${capabilityText(d.capabilities)}`}
+          {d.kind === 'device' && !d.capabilities && ' · Capabilities not reported'}
+          {d.kind !== 'device' && d.last_heartbeat !== undefined && (
+            <>
+              Last heard{' '}
+              <time title={`${date(d.last_heartbeat, tz, t)} ${clock(d.last_heartbeat, tz)}`}>
+                {relative(d.last_heartbeat, t)}
+              </time>
+            </>
+          )}
+        </p>
+      )}
+      {!d.this_device && d.valid && (
+        <div class="controls">
+          <button
+            type="button"
+            class="button quiet small"
+            disabled={connection.value === 'offline'}
+            onClick={onRevoke}
+            aria-label={`Remove ${d.name}`}
+          >
             Remove…
           </button>
-        )}
-      </td>
-    </tr>
+        </div>
+      )}
+    </li>
   );
 }

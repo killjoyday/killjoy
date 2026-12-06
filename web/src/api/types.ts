@@ -281,6 +281,11 @@ export interface Devices {
   devices: DeviceInfo[];
 }
 
+export interface DeviceRevoked {
+  device: ClientId;
+  revoked_at: TimeMs;
+}
+
 // ---------------------------------------------------------------------------
 // Usage and events
 

@@ -9,6 +9,7 @@ import type {
   AccountCreated,
   CreateAccount,
   Decision,
+  DeviceRevoked,
   Devices,
   ErrorBody,
   ErrorCode,
@@ -168,8 +169,7 @@ export class Api {
   pairing = () => this.get<PairingState>('/pairing');
   acceptPairing = (body: AcceptPairing) => this.post<PairingAccepted>('/pairing/accept', body);
   devices = () => this.get<Devices>('/devices');
-  /** `POST /devices/{id}/revoke`, being added to the service separately. */
-  revokeDevice = (id: ClientId) => this.post<Recorded>(`/devices/${encodeURIComponent(id)}/revoke`);
+  revokeDevice = (id: ClientId) => this.post<DeviceRevoked>(`/devices/${encodeURIComponent(id)}/revoke`);
   usageSummary = (from: TimeMs, to: TimeMs, group_by: GroupBy = 'category') =>
     this.get<UsageSummary>('/usage/summary', { from, to, group_by });
   usageDetail = (q: { from: TimeMs; to: TimeMs; device?: string; app?: string; service?: string; category?: string; limit?: number }) =>
