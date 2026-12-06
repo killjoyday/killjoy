@@ -551,11 +551,17 @@ export class MastClient {
       account_secret: response.account_secret,
       ...(response.ext_stream === undefined ? {} : { ext_stream: response.ext_stream }),
       name: pairing.name,
+      // The admitting device's cut-off, pinned before the first listing, so
+      // a relay withholding the account's first version 2 grant can't move
+      // it (docs/security.md, question F). An older device sends none, and
+      // the first listing sets it, as before.
+      ...(response.first_v2 === undefined ? {} : { first_v2: response.first_v2 }),
     };
     const joined = this.#attach(stored);
     try {
-      const access = await this.refresh();
-      await this.#storage.set(KEY_ACCOUNT, JSON.stringify(stored));
+      const access = await this.#load({ joining: true });
+      // Saved only once joined, with the cut-off the first load learned.
+      await this.#storage.set(KEY_ACCOUNT, JSON.stringify(joined.stored));
       await this.cancelPairing();
       return access;
     } catch (error) {
@@ -592,7 +598,7 @@ export class MastClient {
     return this.#loading;
   }
 
-  async #load(): Promise<Access> {
+  async #load(options: { joining?: boolean } = {}): Promise<Access> {
     const joined = this.#joined;
     if (!joined) throw new MastError("not_joined", "this client has not joined an account: pair it first");
     const { relay, stored } = joined;
@@ -618,11 +624,29 @@ export class MastClient {
         problems.push(`a grant was ignored: ${message(error)}`);
       }
     }
-    for (const dispute of grants.takeDisputes()) problems.push(dispute);
+    const disputes = grants.takeDisputes();
+    const earliest = grants.earliestVersion2();
+    if (options.joining && stored.first_v2 !== undefined && (disputes.length > 0 || earliest !== stored.first_v2)) {
+      // Joining with the admitting device's cut-off: the listing must put the
+      // account's first version 2 grant exactly there. An honest relay and an
+      // honest device always agree; when they don't, this client can't tell
+      // which one isn't telling the truth (a relay withholding that grant
+      // looks the same as a device handing over too early a cut-off), and it
+      // loses nothing by staying out.
+      const problems =
+        disputes.length > 0
+          ? disputes
+          : [earliest === undefined ? "it lists no version 2 grant" : `the earliest version 2 grant it lists was registered at ${earliest}`];
+      throw new MastError(
+        "cut_off_disputed",
+        `the relay's grant listing contradicts the cut-off ${stored.first_v2} the admitting device handed over, so this client didn't join: ${problems.join("; ")}`,
+      );
+    }
+    problems.push(...disputes);
     const firstV2 = grants.firstV2();
     if (stored.first_v2 === undefined && firstV2 !== undefined) {
       joined.stored = { ...stored, first_v2: firstV2 };
-      await this.#storage.set(KEY_ACCOUNT, JSON.stringify(joined.stored));
+      if (!options.joining) await this.#storage.set(KEY_ACCOUNT, JSON.stringify(joined.stored));
     }
     for (const { revocation, registered_at } of listed.revocations) {
       try {

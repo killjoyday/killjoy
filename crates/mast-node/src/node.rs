@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 use mast_api::*;
 use mast_crypto::{
     countersign_grant, encode_payload, ext_stream_for, new_rule_id, rules_log, sign_payload,
-    wrap_stream_key, CutOffDispute, EncPublicKey, Identity, PairingSecret, PersonKey,
-    SignPublicKey, Signed,
+    wrap_stream_key, EncPublicKey, Identity, PairingSecret, PersonKey, SignPublicKey, Signed,
 };
 use mast_engine::{ActiveBlock, Engine, Facts, Restriction};
 use mast_model::{
@@ -2342,6 +2341,7 @@ impl Node {
             roots: invite.roots,
             account_secret: invite.account_secret,
             ext_stream: None,
+            first_v2: admitted.first_v2,
         };
         let _setup = self.inner.setup_lock.lock().await;
         if *stop.borrow() {
@@ -2491,10 +2491,11 @@ impl Node {
                 .put_wrapped_key(&account, &stream, epoch, &new_client, &wrapped)
                 .await?;
         }
+        let first_v2 = self.cut_off_to_hand_over().await?;
         if let Err(error) = client
             .put_pairing_request(
                 &secret.invite_grant_id(),
-                &secret.seal_admitted(&PersonAdmitted { grant }),
+                &secret.seal_admitted(&PersonAdmitted { grant, first_v2 }),
             )
             .await
         {
@@ -2510,6 +2511,23 @@ impl Node {
             kind: Some(ClientKind::Device),
             grant: Some(summary),
         })
+    }
+
+    /// The cut-off for version 1 grants to hand a client this device has just
+    /// registered a grant for, in the pairing answer (`docs/protocol.md`,
+    /// "Pairing mailbox"): this device's own pinned one. A device with none
+    /// is in an account none of whose version 2 grants it has seen, so the
+    /// grant it just registered may be the account's first: it lists the
+    /// grants again, which pins the cut-off here as on any listing, and hands
+    /// over that. `None` if the relay doesn't list one even then; the new
+    /// client then learns it from its own listing, as before.
+    async fn cut_off_to_hand_over(&self) -> Result<Option<TimeMs>> {
+        let pinned = self.state()?.account.roster.grants.first_v2();
+        if pinned.is_some() {
+            return Ok(pinned);
+        }
+        self.refresh_account().await?;
+        Ok(self.state()?.account.roster.grants.first_v2())
     }
 
     /// Revokes a client this device has just registered a grant for, when
@@ -2609,6 +2627,9 @@ impl Node {
             })
             .collect();
         account.add_grants(&grants)?;
+        if response.first_v2.is_some() {
+            account.refuse_contradicted_cut_off()?;
+        }
         account.add_revocations(&revocations)?;
         let now = client.get_time().await?.now;
         if account
@@ -2847,6 +2868,8 @@ impl Node {
                 roots: st.account.roots.clone(),
                 account_secret: st.account.roster.secret.to_b64().to_string(),
                 ext_stream: new_ext_key.as_ref().map(|key| key.stream.clone()),
+                // Set once the grant is registered: see below.
+                first_v2: None,
             };
             (
                 grant,
@@ -2876,6 +2899,10 @@ impl Node {
                 .put_wrapped_key(&account, &stream, epoch, &new_client, &wrapped)
                 .await?;
         }
+        let response = PairingResponse {
+            first_v2: self.cut_off_to_hand_over().await?,
+            ..response
+        };
         if let Err(error) = client
             .put_pairing_response(&secret.id(), &secret.seal_response(&response))
             .await
@@ -3863,26 +3890,7 @@ impl State {
         self.account.save_first_v2(&self.store)?;
         let now = self.now();
         for dispute in self.account.roster.grants.take_disputes() {
-            let note = match dispute {
-                CutOffDispute::EarlierVersion2 {
-                    client,
-                    listed_at,
-                    cut_off,
-                } => format!(
-                    "the relay listed {client}'s version 2 grant as registered at {}, \
-                     before version 1 grants this device holds (cut-off {}); not followed",
-                    listed_at.0, cut_off.0
-                ),
-                CutOffDispute::LateVersion1 {
-                    client,
-                    listed_at,
-                    cut_off,
-                } => format!(
-                    "the relay listed {client}'s version 1 grant as registered at {}, \
-                     after the first version 2 grant ({}); it doesn't count",
-                    listed_at.0, cut_off.0
-                ),
-            };
+            let note = dispute.to_string();
             self.record_core(To::Detail, CoreEvent::Receipt(tamper(note)), now, None)?;
         }
         Ok(())

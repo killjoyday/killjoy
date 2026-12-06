@@ -96,6 +96,33 @@ pub enum CutOffDispute {
     },
 }
 
+impl std::fmt::Display for CutOffDispute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EarlierVersion2 {
+                client,
+                listed_at,
+                cut_off,
+            } => write!(
+                f,
+                "the relay listed {client}'s version 2 grant as registered at {}, \
+                 before the cut-off for version 1 grants ({}); not followed",
+                listed_at.0, cut_off.0
+            ),
+            Self::LateVersion1 {
+                client,
+                listed_at,
+                cut_off,
+            } => write!(
+                f,
+                "the relay listed {client}'s version 1 grant as registered at {}, \
+                 after the first version 2 grant ({}); it doesn't count",
+                listed_at.0, cut_off.0
+            ),
+        }
+    }
+}
+
 fn can_issue(grant: &GrantPayload) -> bool {
     grant.issue && grant.kind == ClientKind::Device
 }
@@ -146,6 +173,18 @@ impl GrantSet {
     /// then on (`docs/protocol.md`, "Accepting a rule about you").
     pub fn first_v2(&self) -> Option<TimeMs> {
         self.first_v2
+    }
+
+    /// When the earliest version 2 grant this set took in was registered, as
+    /// the relay listed it. A client joining with the cut-off handed over in
+    /// the pairing answer checks that the listing puts the account's first
+    /// version 2 grant exactly there (`docs/protocol.md`, "Pairing mailbox").
+    pub fn earliest_version_2(&self) -> Option<TimeMs> {
+        self.grants
+            .iter()
+            .filter(|grant| grant.payload.v != 1)
+            .map(|grant| grant.registered_at)
+            .min()
     }
 
     /// Adds a grant as the relay lists it. Add grants in registration order:

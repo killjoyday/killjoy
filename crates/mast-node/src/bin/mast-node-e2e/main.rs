@@ -11,7 +11,8 @@
 //! events being dropped, and a rule one person makes about another counting
 //! only once a device of the other accepts it, a device missing a `rules`
 //! event a proxy withholds blocking everything until the proxy hands it over,
-//! a device joining while the proxy withholds the root grant, and a device
+//! a device joining while the proxy withholds the root grant or lists it at
+//! another time than the cut-off the pairing answer carries, and a device
 //! pruning its own old events from the relay (a fourth node, on a fake
 //! clock). `proxy.rs` is the withholding relay. Prints each step and exits
 //! non-zero on the first failure. Data goes in `data-dir` (default
@@ -783,7 +784,7 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     step("a relay that withholds a device's rules event from another: the other blocks everything, and recovers by itself once it is handed over");
     withhold_scenario(relay, dir, &a).await?;
 
-    step("a relay that withholds the root grant, the account's first version 2 grant, from a device joining: the join fails, and works once it is listed");
+    step("a relay that withholds the root grant, the account's first version 2 grant, from a device joining, or lists it at another time than the cut-off in the pairing answer: the device joins only with the answer's cut-off");
     withheld_root_grant_scenario(relay, dir, &a).await?;
 
     #[cfg(debug_assertions)]
@@ -1178,23 +1179,36 @@ async fn release_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
     Ok(())
 }
 
-/// Decision G's leftover in an account made with grant version 2, where
-/// the account's first version 2 grant is the root grant: a relay that
-/// withholds it from a device joining leaves the device nothing to check
-/// its own grant against. The join fails and the device stays as it was,
-/// standalone, enforcing nothing new; it doesn't take a later cut-off.
-/// Once the relay lists the grant again, joining works. (In an account
-/// upgraded from version 1 the first version 2 grant isn't the root's, and
-/// withholding it does move the cut-off: `mast-web`'s
-/// `a_withheld_first_version_2_grant_moves_the_consent_cut_off_for_good`.)
+/// Design question F (`docs/security.md`) in an account made with grant
+/// version 2, where the account's first version 2 grant is the root grant.
+///
+/// A relay that withholds it from a device joining leaves the device
+/// nothing to check its own grant against, and a listing with no version 2
+/// grant at the cut-off the pairing answer carries: the join fails (on the
+/// cut-off, which is checked first) and the device stays as it was,
+/// standalone, enforcing nothing new.
+///
+/// The pairing answer carries A's cut-off, which the device pins before it
+/// reads the listing, and it joins only on a listing that agrees. One that
+/// moves the root grant a millisecond earlier contradicts it, and so does
+/// one that moves it a millisecond later, which is what withholding the
+/// first version 2 grant does in an account upgraded from version 1 (the
+/// next one listed would become the cut-off): either way the device refuses
+/// to join and stays standalone. Listed honestly, it joins with A's cut-off.
+/// The local relay can't hold version 1 grants, so moving the root grant
+/// stands in for withholding here; the node's
+/// `a_joining_device_pins_the_cut_off_from_the_pairing_answer` and `mast-web`'s
+/// `a_cut_off_from_the_pairing_answer_holds_when_the_first_version_2_grant_is_withheld`
+/// cover the upgraded account.
 async fn withheld_root_grant_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
+    let root = a.node.device()?;
     let proxy = Proxy::start(relay).await?;
     proxy.hold(Hold::Grant {
-        client: a.node.device()?,
+        client: root.clone(),
     });
     let late = Device::open(dir, "late")?;
     match pair(proxy.url(), a, &late).await {
-        Err(error) if error.to_string().contains("isn't valid on the relay") => {
+        Err(error) if error.to_string().contains("contradicts the cut-off") => {
             ok(format!("the join fails: {error}"));
         }
         other => bail!("the device joined without the root grant: {other:?}"),
@@ -1206,13 +1220,48 @@ async fn withheld_root_grant_scenario(relay: &str, dir: &Path, a: &Device) -> Re
         bail!("the device took something from a join that failed");
     }
     ok("the device stays standalone and blocks nothing");
+
+    for (by_ms, how) in [(-1, "early"), (1, "late")] {
+        proxy.release();
+        proxy.hold(Hold::Restamp {
+            client: root.clone(),
+            by_ms,
+        });
+        match pair(proxy.url(), a, &late).await {
+            Err(error) if error.to_string().contains("contradicts the cut-off") => {
+                ok(format!(
+                    "listed a millisecond {how}, it doesn't join: {error}"
+                ));
+            }
+            other => {
+                bail!("the device joined on a listing that contradicts the answer: {other:?}")
+            }
+        }
+        if late.node.status().await?.account.is_some() || !late.allowed(CALCULATOR).await? {
+            bail!("the device took something from a join it refused");
+        }
+    }
+
     proxy.release();
     pair(proxy.url(), a, &late).await?;
-    wait_for(
-        "once the relay lists the root grant, it joins and holds every rule",
-        SYNC,
-        || async { Ok(late.node.facts()?.rules_missing.is_empty() && !late.allowed(GAME).await?) },
-    )
+    let (theirs, mine) = (
+        a.node.facts()?.consent_from,
+        late.node.facts()?.consent_from,
+    );
+    if mine != theirs {
+        bail!(
+            "the device took the cut-off {} rather than A's {}",
+            mine.0,
+            theirs.0
+        );
+    }
+    ok(format!(
+        "listed honestly, it joins with A's cut-off ({})",
+        mine.0
+    ));
+    wait_for("it holds every rule", SYNC, || async {
+        Ok(late.node.facts()?.rules_missing.is_empty() && !late.allowed(GAME).await?)
+    })
     .await?;
     late.stop().await?;
     Ok(())

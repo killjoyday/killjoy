@@ -107,6 +107,20 @@ export class GrantSet {
     return this.#firstV2;
   }
 
+  /**
+   * When the earliest version 2 grant this set took in was registered, as the
+   * relay listed it. A client joining with the cut-off handed over in the
+   * pairing answer checks that the listing puts the account's first version 2
+   * grant exactly there (docs/protocol.md, "Pairing mailbox").
+   */
+  earliestVersion2(): number | undefined {
+    let earliest: number | undefined;
+    for (const grant of this.#grants) {
+      if (grant.payload.v !== 1 && (earliest === undefined || grant.registeredAt < earliest)) earliest = grant.registeredAt;
+    }
+    return earliest;
+  }
+
   /** What listings contradicted the order this set held since the last call; none was followed. */
   takeDisputes(): string[] {
     const disputes = this.#disputes;

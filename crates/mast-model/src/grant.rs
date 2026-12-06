@@ -272,6 +272,10 @@ pub struct PersonAnswer {
 pub struct PersonAdmitted {
     /// The registered grant, `payload_b64.sig_b64.person_sig_b64`.
     pub grant: String,
+    /// The root's cut-off for version 1 grants, as in
+    /// [`PairingResponse::first_v2`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_v2: Option<TimeMs>,
 }
 
 /// What a device that stops waiting for a pairing writes in the side of the
@@ -310,6 +314,13 @@ pub struct PairingResponse {
     /// joins, so the answer to a device has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ext_stream: Option<StreamId>,
+    /// The admitting device's cut-off for version 1 grants: when the
+    /// account's first version 2 grant was registered, as that device has it
+    /// pinned. The new client pins it before it reads the relay's listing,
+    /// which can't then move it (`docs/protocol.md`, "Pairing mailbox").
+    /// Absent from a device that has none, and from builds before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_v2: Option<TimeMs>,
 }
 
 #[cfg(test)]
@@ -349,5 +360,65 @@ mod tests {
             .streams
             .insert(ALL_STREAMS.into(), vec![StreamOp::Read]);
         assert!(grant.allows(&stream, StreamOp::Read));
+    }
+
+    /// The cut-off in a pairing answer between builds (`docs/protocol.md`,
+    /// "Pairing mailbox"): an answer from a build before it reads as having
+    /// none, and a build before it reads a newer answer as it always did.
+    #[test]
+    fn the_cut_off_in_a_pairing_answer_is_optional_both_ways() {
+        let older = serde_json::json!({
+            "relay": "https://relay.example", "account": "a_abcdefghijklmnopqrstuvwxyz",
+            "person": "p_abcdefghijklmnopqrstuvwxyz", "grant": "e30.AA",
+            "roots": ["AA"], "account_secret": "AA",
+        });
+        let read: PairingResponse = serde_json::from_value(older.clone()).unwrap();
+        assert_eq!(read.first_v2, None);
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            older,
+            "nothing is added"
+        );
+        let admitted: PersonAdmitted =
+            serde_json::from_value(serde_json::json!({ "grant": "e30.AA.AA" })).unwrap();
+        assert_eq!(admitted.first_v2, None);
+
+        // What a build before the cut-off knew of the answer: serde ignores
+        // the field it doesn't know, as it does for every message here.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct BeforeTheCutOff {
+            relay: String,
+            account: AccountId,
+            person: PersonId,
+            grant: String,
+            roots: Vec<String>,
+            account_secret: String,
+            ext_stream: Option<StreamId>,
+        }
+        let newer = PairingResponse {
+            first_v2: Some(TimeMs(5_000)),
+            ..read
+        };
+        let wire = serde_json::to_value(&newer).unwrap();
+        assert_eq!(wire["first_v2"], 5_000);
+        let old: BeforeTheCutOff = serde_json::from_value(wire).unwrap();
+        assert_eq!(old.grant, "e30.AA");
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct AdmittedBefore {
+            grant: String,
+        }
+        let wire = serde_json::to_value(PersonAdmitted {
+            grant: "e30.AA.AA".into(),
+            first_v2: Some(TimeMs(5_000)),
+        })
+        .unwrap();
+        assert_eq!(
+            serde_json::from_value::<AdmittedBefore>(wire)
+                .unwrap()
+                .grant,
+            "e30.AA.AA"
+        );
     }
 }

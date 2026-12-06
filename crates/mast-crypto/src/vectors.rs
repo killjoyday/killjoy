@@ -1129,6 +1129,7 @@ fn pairing() -> Value {
         roots: vec![identity("root").0.sign_key().to_b64()],
         account_secret: b64(&seed("account secret")),
         ext_stream: None,
+        first_v2: Some(TimeMs(T0)),
     };
     let request_nonce: [u8; 12] = seed("pairing request nonce")[..12].try_into().expect("12");
     let response_nonce: [u8; 12] = seed("pairing response nonce")[..12].try_into().expect("12");
@@ -1172,6 +1173,7 @@ fn invite(secret: &PairingSecret, secret_bytes: &[u8; 10]) -> Value {
     };
     let admitted = PersonAdmitted {
         grant: "e30.AA.AA".into(),
+        first_v2: Some(TimeMs(T0)),
     };
     let nonce = |label: &str| -> [u8; 12] { seed(label)[..12].try_into().expect("12") };
     let boxed = |context: &str, plaintext: Value, label: &str| {
@@ -2011,6 +2013,7 @@ fn model() -> Value {
         }],
         "person_admitted": [PersonAdmitted {
             grant: "e30.AA.AA".into(),
+            first_v2: Some(TimeMs(T0)),
         }],
         "pairing_responses": [PairingResponse {
             relay: "https://relay.example".into(),
@@ -2020,6 +2023,7 @@ fn model() -> Value {
             roots: vec![root.sign_key().to_b64()],
             account_secret: b64(&seed("account secret")),
             ext_stream: Some(ext.clone()),
+            first_v2: Some(TimeMs(T0)),
         }],
         "envelopes": [Envelope {
             id: event_id("envelope sample"),

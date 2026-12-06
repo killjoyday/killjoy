@@ -231,7 +231,7 @@ impl Account {
                 "the pairing response holds a grant for another client".into(),
             ));
         }
-        Self::assemble(
+        let mut account = Self::assemble(
             identity,
             response.account.clone(),
             response.person.clone(),
@@ -243,7 +243,50 @@ impl Account {
                 relay: Some(relay),
                 ext_stream: new_ext_stream_id(),
             },
-        )
+        )?;
+        // The admitting device's cut-off, before any listing, so that a relay
+        // withholding the account's first version 2 grant can't move it
+        // (`docs/security.md`, question F). An older device sends none, and
+        // the first listing sets it, as before.
+        if let Some(first_v2) = response.first_v2 {
+            account.roster.grants.pin_first_v2(first_v2);
+        }
+        Ok(account)
+    }
+
+    /// For a device joining with the cut-off the admitting device handed
+    /// over: refuses the relay's listing unless it agrees, that is, unless
+    /// it lists the account's first version 2 grant at exactly that time and
+    /// no version 1 grant at or after it. An honest relay and an honest
+    /// device always agree. When they don't, this device can't tell which
+    /// one isn't telling the truth (a relay withholding the first version 2
+    /// grant looks the same as a device handing over too early a cut-off),
+    /// and a device that hasn't joined loses nothing by staying out.
+    pub fn refuse_contradicted_cut_off(&mut self) -> Result<()> {
+        let disputes = self.roster.grants.take_disputes();
+        let handed = self.roster.grants.first_v2();
+        let earliest = self.roster.grants.earliest_version_2();
+        if disputes.is_empty() && earliest == handed {
+            return Ok(());
+        }
+        let mut problems: Vec<String> = disputes.iter().map(ToString::to_string).collect();
+        if problems.is_empty() {
+            problems.push(earliest.map_or_else(
+                || "it lists no version 2 grant".into(),
+                |at| {
+                    format!(
+                        "the earliest version 2 grant it lists was registered at {}",
+                        at.0
+                    )
+                },
+            ));
+        }
+        Err(NodeError::Conflict(format!(
+            "the relay's grant listing contradicts the cut-off {} the admitting device \
+             handed over, so this device didn't join: {}",
+            handed.map_or(0, |at| at.0),
+            problems.join("; ")
+        )))
     }
 
     /// Loads the account from the store. `None` if the store has none yet.
@@ -370,12 +413,17 @@ impl Account {
     }
 
     /// Saves the cut-off for version 1 grants once this device knows it, so
-    /// that it is pinned from then on (`GrantSet::add_grant`).
+    /// that it is pinned from then on (`GrantSet::add_grant`). It is this
+    /// account's: a device that joins another account, or makes one, replaces
+    /// the one it saved before, or drops it if the new account has none yet.
     pub fn save_first_v2(&self, store: &Store) -> Result<()> {
-        if let Some(first_v2) = self.roster.grants.first_v2() {
-            if store.kv_get_json::<TimeMs>(FIRST_V2_KEY)?.is_none() {
-                store.kv_set_json(FIRST_V2_KEY, &first_v2)?;
+        let saved = store.kv_get_json::<TimeMs>(FIRST_V2_KEY)?;
+        match self.roster.grants.first_v2() {
+            Some(first_v2) if saved != Some(first_v2) => {
+                store.kv_set_json(FIRST_V2_KEY, &first_v2)?
             }
+            None if saved.is_some() => store.kv_delete(FIRST_V2_KEY)?,
+            _ => {}
         }
         Ok(())
     }

@@ -27,6 +27,12 @@ export type MastErrorCode =
   | "revoked"
   /** The pairing mailbox expired before a device answered. */
   | "pairing_expired"
+  /**
+   * The relay's grant listing contradicts the cut-off for version 1 grants
+   * that the admitting device handed over in the pairing answer, so the
+   * client didn't join. One of the two isn't telling the truth.
+   */
+  | "cut_off_disputed"
   /** The caller passed something the SDK can't use. */
   | "invalid_argument"
   /** The relay answered with an error. See RelayError. */

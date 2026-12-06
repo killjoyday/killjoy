@@ -55,6 +55,11 @@ export interface AdmitOptions {
   expiresAt?: number | null;
   /** Give the client an `ext` stream of its own. Default true. */
   ownStream?: boolean;
+  /**
+   * Leave the cut-off for version 1 grants out of the answer, as a device on
+   * a build from before it was handed over does. Default false.
+   */
+  withoutCutOff?: boolean;
 }
 
 export interface Admitted {
@@ -84,6 +89,11 @@ export class TestDevice {
   readonly #keys = new Map<string, Epoch[]>();
   /** `ext` streams by owner, as published in the directory. */
   readonly #ext = new Map<string, { owner: string; name: string }>();
+  /**
+   * The cut-off for version 1 grants, pinned from the first listing as a
+   * device pins it, and handed to every client this device admits.
+   */
+  #firstV2: number | undefined;
 
   private constructor(options: TestDeviceOptions, identity: Identity, account: string, personKey: Uint8Array, secret: AccountSecret) {
     this.identity = identity;
@@ -161,7 +171,9 @@ export class TestDevice {
     const info = await this.relay.getAccount(this.account);
     const listed = await this.relay.listGrants(this.account);
     const grants = new GrantSet(this.account, info.roots);
+    if (this.#firstV2 !== undefined) grants.pinFirstV2(this.#firstV2);
     for (const { grant, registered_at } of listed.grants) grants.addGrant(grant, registered_at);
+    this.#firstV2 ??= grants.firstV2();
     for (const { revocation, registered_at } of listed.revocations) grants.addRevocation(revocation, registered_at);
     return grants;
   }
@@ -315,6 +327,7 @@ export class TestDevice {
       roots: info.roots,
       account_secret: this.secret.toB64(),
       ...(own === null ? {} : { ext_stream: own }),
+      ...(options.withoutCutOff || this.#firstV2 === undefined ? {} : { first_v2: this.#firstV2 }),
     });
     await this.relay.putPairingResponse(pairing.id(), response);
     return { client, kind: request.kind, name: request.name, grant: granted, stream: own };

@@ -1026,16 +1026,23 @@ fn a_saved_cut_off_holds_against_a_version_2_grant_moved_later() {
     assert!(disputes(&fresh).is_empty());
 }
 
-/// Decision G's leftover (`docs/security.md`), shown on the code devices
-/// and the web app share (`mast_view::Roster`, `GrantSet`, the engine): in
-/// an account upgraded from version 1, a relay that withholds the first
-/// version 2 grant from a reader learning the cut-off moves the cut-off to
-/// the next version 2 grant it lists. A rule someone else made about this
-/// person between the two then counts there without being accepted, and
-/// still does once the withheld grant is handed over: the cut-off, once
-/// learned, doesn't move, and the late grant is only reported.
+/// Design question F (`docs/security.md`), shown on the code devices and
+/// the web app share (`mast_view::Roster`, `GrantSet`, the engine): in an
+/// account upgraded from version 1, a relay withholds the first version 2
+/// grant from the web app. The SDK joins only on a listing that puts the
+/// first version 2 grant exactly at the cut-off the admitting device handed
+/// over in the pairing answer, saves that cut-off with the stored account,
+/// and the core starts from it; so a listing that withholds the grant later
+/// moves nothing: a rule someone else made about this person after it
+/// waits for acceptance, as it does where the grant is listed.
+///
+/// Still open, and shown here: a reader with no cut-off from anywhere (one
+/// admitted by a device on an older build, which hands none over) learns it
+/// from the listing, so withholding moves it to the next version 2 grant
+/// listed, and for good: the rule counts there unasked, and still does once
+/// the withheld grant is handed over, which is only reported.
 #[test]
-fn a_withheld_first_version_2_grant_moves_the_consent_cut_off_for_good() {
+fn a_cut_off_from_the_pairing_answer_holds_when_the_first_version_2_grant_is_withheld() {
     let root = Identity::generate();
     let partner = Identity::generate();
     let tablet = Identity::generate();
@@ -1159,7 +1166,26 @@ fn a_withheld_first_version_2_grant_moves_the_consent_cut_off_for_good() {
     assert_eq!(honest.core.first_v2(), Some(5_000.0));
     assert!(!partner_rule(&mut honest), "unaccepted, it doesn't count");
 
-    // With the tablet's grant withheld, the cut-off is the web app's grant
+    // Joined with the cut-off from the pairing answer, a visit with the
+    // tablet's grant withheld moves nothing: the rule waits.
+    let mut paired = open(Some(5_000));
+    paired.core.set_grants(&listing(true), 10_000.0).unwrap();
+    assert_eq!(paired.core.first_v2(), Some(5_000.0));
+    assert!(!partner_rule(&mut paired), "unaccepted, it doesn't count");
+    assert!(
+        disputes(&paired).is_empty(),
+        "nothing listed contradicts it"
+    );
+    // Handed over later, the tablet's grant agrees with it.
+    paired.core.set_grants(&listing(false), 11_000.0).unwrap();
+    assert!(disputes(&paired).is_empty());
+    assert!(paired
+        .rules(11_000)
+        .iter()
+        .all(|r| r["in_force"] != json!(true)));
+
+    // Left over: with no cut-off handed over (an older admitting device)
+    // and the tablet's grant withheld, the cut-off is the web app's grant
     // and the rule counts unasked.
     let mut withheld = open(None);
     withheld.core.set_grants(&listing(true), 10_000.0).unwrap();
