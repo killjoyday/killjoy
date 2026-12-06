@@ -317,8 +317,25 @@ describe("reads and appends", () => {
     expect(err).toBeInstanceOf(RelayError);
     expect((err as RelayError).relayCode).toBe("quota_exceeded");
     expect((err as RelayError).status).toBe(507);
+    expect((err as RelayError).quota).toBeUndefined();
     expect((err as RelayError).retryable).toBe(false);
     expect(quotaCalls).toBe(1);
+  });
+
+  test("says when the apps' and agents' share of the account is full", async () => {
+    const full = setup(() =>
+      Response.json(
+        { error: { code: "quota_exceeded", quota: "limited", message: "the account's apps and agents have used their share" } },
+        { status: 507 },
+      ),
+    );
+    const err = (await full.relay.appendEvents(account, [envelope(1)]).catch((e: unknown) => e)) as RelayError;
+    expect(err).toBeInstanceOf(RelayError);
+    expect(err.quota).toBe("limited");
+    expect(err.code).toBe("relay");
+    expect(err.retryable).toBe(false);
+    expect(err.message).toMatch(/apps and agents have used their share/);
+    expect(err.message).toMatch(/revoking apps and agents/);
   });
 
   test("subscription honours Retry-After on 429 without treating it as revocation", async () => {

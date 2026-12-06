@@ -74,19 +74,51 @@ export function isRelayErrorCode(value: unknown): value is RelayErrorCode {
 }
 
 /** An error response from the relay: `{ "error": { "code", "message" } }`. */
+/**
+ * Which stored-bytes limit a `quota_exceeded` answer is about: this client's
+ * own, the share the account's apps and agents hold together, or the share
+ * its devices hold. A relay from before shares doesn't say.
+ */
+export type QuotaScope = "client" | "limited" | "devices";
+
+const QUOTA_MESSAGES: Record<QuotaScope, string> = {
+  client: "this client has used all the storage the relay gives it",
+  limited:
+    "the account's apps and agents have used their share of its storage on the relay; " +
+    "revoking apps and agents that are no longer used, on a device, frees it. Devices are not affected",
+  devices: "the account's devices have used their share of its storage on the relay",
+};
+
 export class RelayError extends MastError {
   /** `null` when the response wasn't in the protocol's error shape. */
   readonly relayCode: RelayErrorCode | null;
   readonly status: number;
   /** Parsed `Retry-After` wait in milliseconds, when the relay sent one. */
   readonly retryAfterMs: number | undefined;
+  /**
+   * For `quota_exceeded`, which limit was reached. Storage running out is
+   * never a revocation: this client keeps its grant and can read as before.
+   */
+  readonly quota: QuotaScope | undefined;
 
-  constructor(relayCode: RelayErrorCode | null, status: number, message: string, retryAfterMs?: number) {
-    super("relay", `relay answered ${relayCode ?? `HTTP ${status}`}: ${message}`);
+  constructor(
+    relayCode: RelayErrorCode | null,
+    status: number,
+    message: string,
+    retryAfterMs?: number,
+    quota?: QuotaScope,
+  ) {
+    super(
+      "relay",
+      quota !== undefined && relayCode === "quota_exceeded"
+        ? `relay answered quota_exceeded: ${QUOTA_MESSAGES[quota]}`
+        : `relay answered ${relayCode ?? `HTTP ${status}`}: ${message}`,
+    );
     this.name = "RelayError";
     this.relayCode = relayCode;
     this.status = status;
     this.retryAfterMs = retryAfterMs;
+    this.quota = quota;
   }
 
   /** Whether trying again later could work. */

@@ -26,7 +26,7 @@ import {
 } from "./model.ts";
 import { PAIRING_TTL_MS, PairingSecret } from "./pairing.ts";
 import { type FetchLike, type GrantsResponse, RelayClient, type RelaySubscription, type WebSocketLike } from "./relay.ts";
-import { array, type Infer, object, optional, pattern, string } from "./schema.ts";
+import { array, type Infer, number, object, optional, pattern, string } from "./schema.ts";
 import {
   type ClientKind,
   GRANT,
@@ -65,6 +65,11 @@ const StoredAccount = object("StoredAccount", {
   ext_stream: optional(pattern(STREAM_ID, "a stream id")),
   /** The name this client asked to be admitted as. Grants carry no names. */
   name: optional(string()),
+  /**
+   * The cut-off for version 1 grants once this client has learned it, pinned
+   * on every load so a relay can't move it (docs/protocol.md, "Grant version 1").
+   */
+  first_v2: optional(number()),
 });
 type StoredAccount = Infer<typeof StoredAccount>;
 
@@ -598,12 +603,19 @@ export class MastClient {
     // what it issued. One that fails to verify is left out, which can only
     // make this client accept less.
     const grants = new GrantSet(stored.account, stored.roots);
+    if (stored.first_v2 !== undefined) grants.pinFirstV2(stored.first_v2);
     for (const { grant, registered_at } of listed.grants) {
       try {
         grants.addGrant(grant, registered_at);
       } catch (error) {
         problems.push(`a grant was ignored: ${message(error)}`);
       }
+    }
+    for (const dispute of grants.takeDisputes()) problems.push(dispute);
+    const firstV2 = grants.firstV2();
+    if (stored.first_v2 === undefined && firstV2 !== undefined) {
+      joined.stored = { ...stored, first_v2: firstV2 };
+      await this.#storage.set(KEY_ACCOUNT, JSON.stringify(joined.stored));
     }
     for (const { revocation, registered_at } of listed.revocations) {
       try {
