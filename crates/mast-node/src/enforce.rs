@@ -516,6 +516,15 @@ impl Enforcement {
                     self.app_sent = Some((instance, BTreeSet::new()));
                 }
                 if let (Some((_, sent)), Some(app)) = (&mut self.app_sent, &fg.app) {
+                    // An action no longer wanted is forgotten, so a block that
+                    // lifts and comes back while the app stays in front (a way
+                    // through running out, a schedule starting again) is sent
+                    // again.
+                    sent.retain(|(rule, action)| {
+                        plan.app
+                            .iter()
+                            .any(|(r, a)| r == rule && a.name() == *action)
+                    });
                     for (rule, action) in &plan.app {
                         if !sent.insert((rule.clone(), action.name())) {
                             continue;
@@ -717,6 +726,28 @@ mod tests {
             DirectiveKind::Device(DeviceState::LockOut { active: false, .. })
         ));
         assert!(sends[0].rules.is_empty());
+    }
+
+    #[test]
+    fn an_app_action_that_lifts_and_returns_is_sent_again() {
+        let fg = front("dialer");
+        let wanted = Plan {
+            app: vec![(rule("a"), Action::Block { close: false })],
+            ..Plan::default()
+        };
+        let mut enforcement = Enforcement::default();
+        let names = BTreeMap::new();
+        let (sends, _) = enforcement.update(&wanted, Some((1, &fg)), &names);
+        assert_eq!(sends.len(), 1);
+        // Still wanted, same app in front: not sent twice.
+        let (sends, _) = enforcement.update(&wanted, Some((1, &fg)), &names);
+        assert!(sends.is_empty());
+        // The block lifts while the app stays in front, then comes back.
+        let (sends, _) = enforcement.update(&Plan::default(), Some((1, &fg)), &names);
+        assert!(sends.is_empty());
+        let (sends, _) = enforcement.update(&wanted, Some((1, &fg)), &names);
+        assert_eq!(sends.len(), 1);
+        assert_eq!(sends[0].rules, vec![rule("a")]);
     }
 
     #[test]
