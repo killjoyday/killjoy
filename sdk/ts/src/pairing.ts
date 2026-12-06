@@ -6,7 +6,7 @@ import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { b64, base32, concat, fromB64, fromBase32, fromUtf8, hkdf32, randomBytes, sha256, utf8 } from "./encoding.ts";
 import { MastError, malformed } from "./errors.ts";
 import { ACCOUNT_ID, PERSON_ID, STREAM_ID } from "./ids.ts";
-import { type Infer, type Schema, array, object, optional, pattern, string } from "./schema.ts";
+import { type Infer, type Schema, array, integer, object, optional, pattern, string } from "./schema.ts";
 import { ClientKind } from "./signed.ts";
 
 export const PAIRING_CONTEXT = "mast/pairing/v1";
@@ -43,6 +43,15 @@ export const PairingResponse = object("PairingResponse", {
    * grant lets it append to. The answer to a device has none.
    */
   ext_stream: optional(pattern(STREAM_ID, "a stream id")),
+  /**
+   * The admitting device's cut-off for version 1 grants (when the account's
+   * first version 2 grant was registered), as that device has it pinned. The
+   * new client pins it before it reads the relay's listing, which then can't
+   * move it, and refuses to join on a listing that contradicts it. Absent from
+   * a device that has none, and from builds before it (docs/protocol.md,
+   * "Pairing mailbox").
+   */
+  first_v2: optional(integer(Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)),
 });
 export type PairingResponse = Infer<typeof PairingResponse>;
 

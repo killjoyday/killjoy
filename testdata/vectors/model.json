@@ -817,6 +817,7 @@
       "account": "a_hn52xv7rywl7bblfhygosmh3he",
       "account_secret": "bEsrAW00y5gDr-oi-kCHCiYmRjUCxWjxtcve0xgCj4Y",
       "ext_stream": "s_evtmvkytnqmb4ptyrag4vianme",
+      "first_v2": 1796100000000,
       "grant": "e30.AA",
       "person": "p_gcy5zwkivxrpbd65afwg3fge5i",
       "relay": "https://relay.example",
@@ -827,6 +828,7 @@
   ],
   "person_admitted": [
     {
+      "first_v2": 1796100000000,
       "grant": "e30.AA.AA"
     }
   ],

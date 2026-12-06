@@ -22,6 +22,8 @@ import {
   signPayload,
   wrapStreamKey,
 } from "../../src/index.ts";
+import { fromB64, fromUtf8 } from "../../src/encoding.ts";
+import type { FetchLike } from "../../src/relay.ts";
 import { TestDevice } from "../../src/testing.ts";
 import { RELAY, SIGNUP_TOKEN, until } from "../support/env.ts";
 
@@ -151,6 +153,70 @@ describe("joining", () => {
     await relay.putPairingResponse(forged.id(), forged.sealResponse(answer));
     expect((await failure(victim.waitForAdmission({ pollMs: 20 }))).code).toBe("client_mismatch");
     expect(victim.state).toBe("pairing");
+  });
+});
+
+// docs/security.md, question F: the pairing answer carries the admitting
+// device's cut-off for version 1 grants, which the joining client pins
+// before it reads the relay's listing.
+describe("the cut-off in the pairing answer", () => {
+  /** A fetch that lists `client`'s grants as registered `byMs` later than the relay did. */
+  const restamping =
+    (client: () => string, byMs: number): FetchLike =>
+    async (input, init) => {
+      const response = await fetch(input, init);
+      if (byMs === 0 || !new URL(input).pathname.endsWith("/grants") || (init?.method ?? "GET") !== "GET" || !response.ok) return response;
+      const listed = (await response.json()) as { grants: { grant: string; registered_at: number }[] };
+      for (const entry of listed.grants) {
+        if (JSON.parse(fromUtf8(fromB64(entry.grant.split(".")[0]!))).client === client()) entry.registered_at += byMs;
+      }
+      listed.grants.sort((a, b) => a.registered_at - b.registered_at);
+      return new Response(JSON.stringify(listed), { status: response.status, headers: { "content-type": "application/json" } });
+    };
+
+  async function joinThrough(device: TestDevice, byMs: number, admit: Parameters<TestDevice["admit"]>[1] = {}) {
+    const storage = new MemoryStorage();
+    const client = await MastClient.open({ storage, fetch: restamping(() => device.client, byMs) });
+    const { code } = await client.startPairing({ relay: RELAY, name: "restamped", kind: "app" });
+    await device.admit(code, admit);
+    return { client, storage, joined: client.waitForAdmission({ pollMs: 20 }) };
+  }
+
+  test("a client joins with the answer's cut-off, saved with the account as it joins", async () => {
+    const device = await newDevice();
+    const truth = (await device.grants()).firstV2()!;
+    const { client, storage, joined } = await joinThrough(device, 0);
+    expect((await joined).problems).toEqual([]);
+    expect(client.accountRecords().firstV2).toBe(truth);
+    // Saved when it joined, not only on a later load.
+    expect(JSON.parse((await storage.get("mast/account"))!).first_v2).toBe(truth);
+  });
+
+  // Moved a millisecond later, as withholding the account's first version 2
+  // grant moves it in an account upgraded from version 1, or earlier.
+  for (const [byMs, saying] of [
+    [1, "the earliest version 2 grant it lists was registered at"],
+    [-1, "before the cut-off"],
+  ] as const) {
+    test(`a listing that moves the first version 2 grant by ${byMs} ms contradicts the answer, and the client doesn't join`, async () => {
+      const device = await newDevice();
+      const { client, storage, joined } = await joinThrough(device, byMs);
+      const refused = await failure(joined);
+      expect(refused.code).toBe("cut_off_disputed");
+      expect(refused.message).toContain("contradicts the cut-off");
+      expect(refused.message).toContain(saying);
+      expect(client.state).toBe("pairing");
+      expect(await storage.get("mast/account")).toBeUndefined();
+    });
+  }
+
+  test("an answer from an older device carries none: the listing sets it, as before", async () => {
+    const device = await newDevice();
+    const truth = (await device.grants()).firstV2()!;
+    const { client, storage, joined } = await joinThrough(device, 1, { withoutCutOff: true });
+    await joined;
+    expect(client.accountRecords().firstV2).toBe(truth + 1);
+    expect(JSON.parse((await storage.get("mast/account"))!).first_v2).toBe(truth + 1);
   });
 });
 
