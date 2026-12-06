@@ -366,8 +366,8 @@ pub struct Heartbeat {
     pub rules: Option<RulesLog>,
 }
 
-/// How many `core/rule`, `core/retire`, `core/cancel` and `core/mapping`
-/// events a device has sent to the `rules` stream and the relay accepted,
+/// How many `core/rule`, `core/retire`, `core/cancel`, `core/mapping` and
+/// `core/attestation` events a device has sent to the `rules` stream and the relay accepted,
 /// and a running hash of their ids and `received` times in the order of
 /// their `seq`: `h0` is 32 zero bytes,
 /// `h(n) = SHA-256("mast/rules-log/v1\n" || h(n-1) || id(n) || "\n" || received(n))`
@@ -380,8 +380,16 @@ pub struct RulesLog {
     pub hash: String,
 }
 
-/// The event types a [`RulesLog`] counts.
-pub const RULES_LOG_TYPES: [&str; 4] = ["core/rule", "core/retire", "core/cancel", "core/mapping"];
+/// The event types a [`RulesLog`] counts. Attestations are among them
+/// because an acceptance ([`Attestation::accept`]) is one: a relay that held
+/// it back would keep a rule from counting, which is the looser side.
+pub const RULES_LOG_TYPES: [&str; 5] = [
+    "core/rule",
+    "core/retire",
+    "core/cancel",
+    "core/mapping",
+    "core/attestation",
+];
 
 /// What a device can observe and enforce. Replaced through its slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -407,6 +415,24 @@ pub struct Attestation {
     pub value: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+impl Attestation {
+    /// The `kind` of an acceptance.
+    pub const ACCEPT: &'static str = "accept";
+
+    /// The subject's acceptance of a rule about them whose owner is someone
+    /// else, naming the `core/rule` event that carries it. It goes in the
+    /// `rules` stream, and only a device of the subject can give it
+    /// (`docs/protocol.md`, "Accepting a rule about you").
+    pub fn accept(rule_event: &EventId) -> Self {
+        Self {
+            kind: Self::ACCEPT.to_owned(),
+            subject: Some(rule_event.as_str().to_owned()),
+            value: None,
+            detail: None,
+        }
+    }
 }
 
 /// A change an agent suggests. It does nothing until a device acts on it.

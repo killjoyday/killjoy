@@ -58,6 +58,10 @@ pub(crate) enum Parsed {
     Approval {
         subject: Option<String>,
     },
+    /// A `core/attestation` of kind `accept`, naming a `core/rule` event.
+    Accept {
+        rule_event: Option<String>,
+    },
     /// A `core/receipt` of kind `exit_used`.
     ExitReceipt {
         rule: Option<RuleId>,
@@ -103,6 +107,10 @@ impl Parsed {
             "core/attestation" => read::<Attestation>(data).map(|a| {
                 if a.kind == "approval" {
                     Self::Approval { subject: a.subject }
+                } else if a.kind == Attestation::ACCEPT {
+                    Self::Accept {
+                        rule_event: a.subject,
+                    }
                 } else {
                     Self::Other
                 }
@@ -172,6 +180,27 @@ pub(crate) struct ReadRule {
     pub rule: Rule,
     pub unreadable: bool,
     pub retirable: bool,
+}
+
+impl ReadRule {
+    /// Whether a client whose grant allows `rights` may add this rule, or
+    /// accept it if it is about them: `add_block` within its cap for a block
+    /// (retirement terms readable, the delay within the cap, no end date or
+    /// approver), `add_allow` for an allow.
+    pub fn may_be_added_with(&self, rights: &mast_model::RuleCaps) -> bool {
+        match self.rule.kind {
+            RuleKind::Block => rights.add_block.as_ref().is_some_and(|cap| {
+                let terms = &self.rule.retire;
+                cap.max_retire_ms.is_none_or(|max| {
+                    self.retirable
+                        && terms.delay_ms <= max
+                        && terms.not_before.is_none()
+                        && terms.approver.is_none()
+                })
+            }),
+            RuleKind::Allow => rights.add_allow,
+        }
+    }
 }
 
 /// Reads a rule body. A rule this build understands must parse and validate.

@@ -47,7 +47,7 @@ pub use prune::{Pruned, Retention};
 pub use time::{day_start, week_start};
 
 use eval::{Act, Bound, Deps, Env, Frame, RuleCache, RuleEntry, View, Waker};
-use index::{Cand, Dirty, Index};
+use index::{Cand, Consent, Dirty, Index};
 use store::{plain_block, Stored};
 
 /// The version of the snapshot format [`Engine::snapshot`] writes.
@@ -111,6 +111,9 @@ struct Derived {
     slots: Vec<Slot>,
     /// Per rule id, in order: the slots of the events that claim it.
     by_rule: Vec<Vec<usize>>,
+    /// Rule events waiting for their subject's acceptance, by rule id and
+    /// then event id. They count nowhere and claim no rule id.
+    awaiting: Vec<RuleEntry>,
 }
 
 #[derive(Debug)]
@@ -134,6 +137,7 @@ impl Derived {
             zone: zone.to_owned(),
             slots: Vec::new(),
             by_rule: Vec::new(),
+            awaiting: Vec::new(),
         }));
         if derived.ix.dirty.all || derived.zone != zone {
             derived.rebuild_rules(events, zone);
@@ -151,16 +155,31 @@ impl Derived {
         self.ix.mappings.refresh();
         self.slots.clear();
         self.by_rule.clear();
+        self.awaiting.clear();
         for cands in self.ix.cands.values() {
             let mut group = Vec::new();
-            for entry in cands.iter().filter_map(|c| rule_entry(c, device_zone)) {
+            let mut awaiting = Vec::new();
+            for cand in cands {
+                let consent = self.ix.consent(cand);
+                let Some(entry) = rule_entry(cand, consent, device_zone) else {
+                    continue;
+                };
+                if consent == Consent::Awaiting {
+                    awaiting.push(entry);
+                    continue;
+                }
                 group.push(self.slots.len());
                 self.slots.push(Slot {
                     entry,
                     cache: RuleCache::default(),
                 });
             }
-            if !group.is_empty() {
+            // Rules waiting for acceptance are listed only while nothing
+            // that counts holds their id.
+            if group.is_empty() {
+                awaiting.sort_by(|a, b| a.event.cmp(&b.event));
+                self.awaiting.extend(awaiting);
+            } else {
                 self.by_rule.push(group);
             }
         }
@@ -248,7 +267,11 @@ impl Derived {
 }
 
 /// The rule a `core/rule` event stands for in this device's zone, if any.
-fn rule_entry(cand: &Cand, device_zone: Option<chrono_tz::Tz>) -> Option<RuleEntry> {
+fn rule_entry(
+    cand: &Cand,
+    consent: Consent,
+    device_zone: Option<chrono_tz::Tz>,
+) -> Option<RuleEntry> {
     let mut rule = cand.read.rule.clone();
     let mut unreadable = cand.read.unreadable;
     let mut zone = chrono_tz::Tz::UTC;
@@ -268,10 +291,11 @@ fn rule_entry(cand: &Cand, device_zone: Option<chrono_tz::Tz>) -> Option<RuleEnt
         deps: Deps::of(&rule, unreadable),
         rule,
         event: cand.event.clone(),
-        received: cand.received,
+        received: consent.counts_from(cand.received),
         unreadable,
         retirable: cand.read.retirable,
         zone,
+        consent,
     })
 }
 
@@ -507,7 +531,12 @@ impl Engine {
         let mut kept = self.derived.lock();
         let derived = Derived::sync(&mut kept, &self.events, facts, &now.zone);
         let winners = derived.winners(now.time);
-        let Derived { ix, slots, .. } = derived;
+        let Derived {
+            ix,
+            slots,
+            awaiting,
+            ..
+        } = derived;
         let env = Env {
             facts,
             ix,
@@ -540,9 +569,32 @@ impl Engine {
                 retiring_at: frame.retired_at.filter(|at| *at > now.time),
                 retired: frame.retired_at.is_some_and(|at| at <= now.time),
                 wins_against: Vec::new(),
+                awaiting_acceptance: false,
+                accepted: match r.consent {
+                    Consent::Given(at) => Some(at.unwrap_or(now.time)),
+                    _ => None,
+                },
             });
         }
         let w = Waker::new(now.time);
+        for r in awaiting.iter() {
+            let retired_at = env.retired_at(r, &w);
+            states.push(RuleState {
+                rule: r.rule.clone(),
+                event: r.event.clone(),
+                received: r.received_at(now.time),
+                unreadable: r.unreadable,
+                applies_here: env.applies_here(r),
+                in_force: false,
+                lifted: false,
+                lifted_until: None,
+                retiring_at: retired_at.filter(|at| *at > now.time),
+                retired: retired_at.is_some_and(|at| at <= now.time),
+                wins_against: Vec::new(),
+                awaiting_acceptance: true,
+                accepted: None,
+            });
+        }
         for (state, a) in allows {
             states[state].wins_against = blocks
                 .iter()
@@ -551,6 +603,8 @@ impl Engine {
                 .map(|b| b.rule.id.clone())
                 .collect();
         }
+        // Stable: of one rule id, either the winner or the events waiting.
+        states.sort_by(|a, b| a.rule.id.cmp(&b.rule.id));
         states
     }
 
