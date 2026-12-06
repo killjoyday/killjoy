@@ -10,12 +10,13 @@ use chrono_tz::Tz;
 use mast_catalog::Catalog;
 use mast_crypto::new_rule_id;
 use mast_model::{
-    Action, ClientId, ClientKind, Condition, CoreEvent, Receipt, ReceiptKind, Report, RuleId,
+    Action, ClientId, Condition, CoreEvent, EventId, Receipt, ReceiptKind, Report, RuleId,
     RuleKind, RuleTime, StreamClass, TimeMs,
 };
 use mast_node::api::{
-    AcceptPairing, CreateAccount, DecideQuery, DeviceInfo, EventsQuery, NewEvent, NewRule, Order,
-    PairingState, RuleState, StartPairing, UsageDetailQuery, WatchMessage,
+    AcceptPairing, CreateAccount, DecideQuery, DeclineProposal, DeviceInfo, EventsQuery,
+    InspectPairing, NewEvent, NewRule, Order, PairingState, RuleState, StartPairing,
+    UsageDetailQuery, WatchMessage,
 };
 use mast_node::clock::{Clock, SystemClock};
 use mast_node::{Node, NodeConfig};
@@ -27,6 +28,10 @@ use mast_store::SecretStore;
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
+use crate::clients::{
+    grant_spec, kind_name, parse_kind, proposal_view, GrantChoice, PairingPreviewView,
+    ProposalAcceptedView, ProposalView,
+};
 use crate::draft::{draft_from_rule, rule_from_draft, RuleDraft};
 use crate::migrate::{
     load_or_init_meta, migrate_legacy_into_store, needs_legacy_migration, save_meta, FfiMeta,
@@ -120,6 +125,8 @@ impl Device {
                                 | "core/contribution"
                                 | "core/heartbeat"
                                 | "core/capabilities"
+                                | "core/proposal"
+                                | "core/attestation"
                         ) {
                             platform.notify_rules_changed();
                         }
@@ -614,6 +621,87 @@ impl Device {
         })
     }
 
+    /// Reads who is waiting with a pairing code, without admitting them.
+    pub fn inspect_pairing(&self, code: String) -> Result<PairingPreviewView, DeviceError> {
+        let node = self.node();
+        let preview = self
+            .runtime
+            .block_on(node.inspect_pairing(InspectPairing { code }))?;
+        Ok(PairingPreviewView {
+            client_id: preview.client.to_string(),
+            name: preview.name,
+            kind: kind_name(preview.kind).to_owned(),
+        })
+    }
+
+    /// Admits the app or agent waiting with `code`, with only the access in
+    /// `grant`. The node refuses a grant this device may not give.
+    pub fn admit_client(
+        &self,
+        code: String,
+        kind: String,
+        grant: GrantChoice,
+    ) -> Result<PairingAcceptedView, DeviceError> {
+        let kind = parse_kind(&kind)?;
+        if kind == mast_model::ClientKind::Device {
+            return Err(DeviceError::Invalid(
+                "a device is linked with full access, not a grant".into(),
+            ));
+        }
+        let spec = grant_spec(&grant)?;
+        let node = self.node();
+        let accepted = self.runtime.block_on(node.accept_pairing(AcceptPairing {
+            code,
+            kind: Some(kind),
+            grant: Some(spec),
+        }))?;
+        Ok(PairingAcceptedView {
+            device_id: accepted.device.to_string(),
+            name: accepted.name,
+        })
+    }
+
+    /// Open proposals from apps and agents, as the node lists them.
+    pub fn proposals(&self) -> Result<Vec<ProposalView>, DeviceError> {
+        let node = self.node();
+        self.runtime.block_on(async {
+            let listed = node.proposals().await?;
+            let rules = node.rules().await?.rules;
+            Ok(listed
+                .proposals
+                .into_iter()
+                .map(|item| proposal_view(item, &rules))
+                .collect())
+        })
+    }
+
+    /// Accepts a proposal with this device's own rights. A removal still
+    /// waits out the rule's delay.
+    pub fn accept_proposal(&self, event_id: String) -> Result<ProposalAcceptedView, DeviceError> {
+        let event = EventId::parse(&event_id).map_err(|e| DeviceError::Invalid(e.to_string()))?;
+        let node = self.node();
+        let accepted = self.runtime.block_on(node.accept_proposal(event))?;
+        Ok(ProposalAcceptedView {
+            added_rule_id: accepted.added.as_ref().map(|a| a.rule.id.to_string()),
+            retiring: accepted.retired.is_some(),
+            retiring_at: accepted.retired.as_ref().and_then(|r| r.at.map(|t| t.0)),
+            retiring_needs_approval: accepted.retired.as_ref().is_some_and(|r| r.needs_approval),
+        })
+    }
+
+    /// Declines a proposal. Nothing changes but the record that it was declined.
+    pub fn decline_proposal(
+        &self,
+        event_id: String,
+        reason: Option<String>,
+    ) -> Result<(), DeviceError> {
+        let event = EventId::parse(&event_id).map_err(|e| DeviceError::Invalid(e.to_string()))?;
+        let node = self.node();
+        self.runtime
+            .block_on(node.decline_proposal(event, DeclineProposal { reason }))?;
+        Ok(())
+    }
+
     pub fn devices(&self) -> Result<Vec<DeviceInfoView>, DeviceError> {
         let node = self.node();
         let listed = self.runtime.block_on(node.devices())?;
@@ -622,7 +710,9 @@ impl Device {
             .into_iter()
             .map(|d| DeviceInfoView {
                 id: d.id.to_string(),
-                kind: client_kind_name(d.kind).to_owned(),
+                kind: kind_name(d.kind).to_owned(),
+                access: d.grant.as_ref().map(|g| g.describe_capabilities(d.kind)),
+                expires_at: d.grant.as_ref().and_then(|g| g.expires_at).map(|t| t.0),
                 name: d.name,
                 person_id: d.person.to_string(),
                 this_device: d.this_device,
@@ -1301,14 +1391,6 @@ impl Device {
 
 fn retiring_at_of(state: &RuleState) -> Option<i64> {
     state.retiring.first().and_then(|r| r.at.map(|t| t.0))
-}
-
-fn client_kind_name(kind: ClientKind) -> &'static str {
-    match kind {
-        ClientKind::Device => "device",
-        ClientKind::App => "app",
-        ClientKind::Agent => "agent",
-    }
 }
 
 fn stream_class_name(class: StreamClass) -> &'static str {

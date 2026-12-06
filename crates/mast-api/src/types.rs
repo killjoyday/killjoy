@@ -185,7 +185,8 @@ fn canonical_classes(classes: &[StreamClass]) -> Vec<StreamClass> {
         .collect()
 }
 
-fn stream_class_words(class: StreamClass) -> &'static str {
+/// What a person calls a kind of data: `daily totals` for `summary`.
+pub fn stream_class_words(class: StreamClass) -> &'static str {
     match class {
         StreamClass::Summary => "daily totals",
         StreamClass::Rules => "rules",

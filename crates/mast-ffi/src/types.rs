@@ -281,6 +281,11 @@ pub struct DeviceInfoView {
     pub valid: bool,
     pub last_heartbeat: Option<i64>,
     pub capabilities: Option<DeviceCapabilitiesView>,
+    /// What its grant allows, in plain words, from the same
+    /// `GrantSummary::describe_capabilities` the dashboard uses. Excludes expiry.
+    pub access: Option<String>,
+    /// When its access ends, if it was given an end.
+    pub expires_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

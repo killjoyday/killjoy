@@ -5,6 +5,7 @@
 //! `platform.rs`). [`RuleDraft`] is a rule as a rule editor sees it (see
 //! `draft.rs`).
 
+mod clients;
 mod device;
 mod draft;
 mod migrate;
@@ -12,6 +13,10 @@ mod platform;
 mod secrets;
 mod types;
 
+pub use clients::{
+    data_words, describe_grant, GrantChoice, PairingPreviewView, ProposalAcceptedView,
+    ProposalView, ProposedRule, RetireTermsView,
+};
 pub use device::Device;
 pub use draft::{DraftAction, DraftSchedule, Limit, Per, RuleDraft};
 pub use platform::{
