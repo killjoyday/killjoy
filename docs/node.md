@@ -13,7 +13,18 @@ One `Node` value, opened with a data directory, a device name, a time zone and a
 5. **Receive.** Hold a resuming subscription from the stored cursor. For each envelope: find the sender's valid grant at the event's `received` time, check the signature, decrypt with the stream key, store, apply to the engine, and advance the cursor. An envelope from an unknown sender, stream or key epoch makes the node fetch grants, revocations, stream key records and wrapped keys once and try it again; what still fails is dropped and counted. The node also refreshes all of these on every (re)connect and every 15 minutes. If the subscription ends with an authentication failure confirmed as revocation, the loop parks cleanly instead of reconnecting.
 6. **Publish state.** A heartbeat every five minutes, this device's daily totals by category and service at the same cadence, contributions to shared aggregates whenever they change, and capabilities and the stream directory at start and after account setup. Each goes in its own slot, so only the latest of each is kept.
 
-The engine is rebuilt from the store on open and once a day, which also drops events their slots replaced.
+The engine is rebuilt from the store on open, and pruned (`Engine::prune`) once shortly after start (30 seconds) and once a day thereafter. See [Pruning and retention](#pruning-and-retention).
+
+## Pruning and retention
+
+The node runs `Engine::prune(&facts, &now, &Retention::default())` (9-day default retention window, plus any longer active rule windows) 30 seconds after start and once every 24 hours, persisting the prune timestamp (`node/pruned_at`) and exit memory. After a prune at time `T`, `State::engine_now()` clamps the time passed to the engine to at least `T` (across restarts too), upholding `Engine::prune`'s monotonicity assumption.
+
+Where the line sits between what the engine keeps and what SQLite keeps for local history views:
+
+- **Replayed into the engine on start-up (`engine_pruned = 0`):** everything `Engine::prune` keeps (rules, retirements, cancellations, mappings, approval attestations, unsent events, latest per-sender coordination state, the last 9 days of history, and any longer window an active rule reads), plus `core/directory` (which `rebuild_engine` reads to restore `ext` stream ownership).
+- **Kept in SQLite for local history views, skipped on engine replay (`engine_pruned = 1`):** detailed history (`core/usage`, `core/session`, `core/notification`, `core/receipt`, `core/report`, answered `core/proposal`, `app.*`, etc.) for **90 days** (`HISTORY_RETENTION_MS`), matching the dashboard's 90-day History screen and `GET /usage/*` / `GET /events` queries.
+- **Kept permanently in SQLite (skipped on engine replay):** `core/capabilities` (slotted, one per device, for `GET /devices`), `core/total` (slotted daily category/service totals for long-term summaries), open (unanswered) `core/proposal` events, and the `proposal_accepted`/`proposal_declined` attestations for any proposal still in the store.
+- **Deleted from SQLite:** ephemeral coordination events (`core/heartbeat`, `core/contribution`, `core/snapshot`, `core/context`) as soon as `Engine::prune` drops them, and detailed history events once they are older than 90 days. This keeps both start-up replay time and database size bounded.
 
 ## Standalone mode
 
@@ -98,6 +109,7 @@ Node::tick(&self) -> Result<()>                   // what run does every 15 s
 Node::evaluate(&self) -> Result<()>
 Node::flush_outbox(&self) -> Result<usize>
 Node::refresh_account(&self) -> Result<()>
+Node::prune(&self) -> Result<PruneReport>
 Node::device(&self) -> Result<ClientId>
 Node::facts(&self) -> Result<Facts>
 ```

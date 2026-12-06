@@ -23,3 +23,4 @@ pub use mast_api as api;
 pub use clock::{Clock, FakeClock, SystemClock};
 pub use error::{NodeError, Result};
 pub use node::{Node, NodeConfig};
+pub use state::PruneReport;

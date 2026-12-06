@@ -1004,6 +1004,7 @@ async fn proposals_inbox_lists_accepts_with_normal_timing_and_declines() {
         })
         .await
         .unwrap();
+    f.clock.advance(1);
     let p_allow = f
         .node
         .add_event(NewEvent {
@@ -1441,4 +1442,176 @@ async fn revoked_device_stops_sync_keeps_enforcing_and_persists_state() {
             .unwrap()
             .allowed
     );
+}
+
+#[tokio::test]
+async fn daily_pruning_keeps_90d_history_bounds_store_and_restarts_with_same_answers() {
+    let f = fixture();
+    {
+        let mut st = f.node.state().unwrap();
+        st.publish_capabilities().unwrap();
+    }
+    let added = f.youtube_limit(10 * 60).await;
+
+    // Simulate 120 days (4 months) of usage: 5 minutes of YouTube each day
+    // (under the 10-minute limit), advancing day by day so automatic daily
+    // pruning runs along the way.
+    const DAYS: i64 = 120;
+    for day in 0..DAYS {
+        let day_start = START.plus(day * TimeMs::DAY);
+        let jump = day_start.since(f.clock.now());
+        if jump > 0 {
+            f.clock.advance(jump);
+        }
+        f.front(YOUTUBE).await;
+        for _ in 0..5 {
+            f.pass(MINUTE).await;
+        }
+        f.front("org.example.notes").await;
+        f.pass(MINUTE).await;
+    }
+
+    // On the final day, push YouTube over the 10-minute limit (6 more minutes
+    // -> 11 minutes total today) so the block is in force.
+    f.front(YOUTUBE).await;
+    for _ in 0..6 {
+        f.pass(MINUTE).await;
+    }
+    f.front("org.example.notes").await;
+    f.pass(MINUTE).await;
+    let report = f.node.prune().await.unwrap();
+    assert!(
+        report.kept_in_engine < 400,
+        "engine should keep only recent window + rules, kept {}",
+        report.kept_in_engine
+    );
+
+    let decision_before = f
+        .node
+        .decide(DecideQuery {
+            app: Some(YOUTUBE.into()),
+            domain: None,
+        })
+        .await
+        .unwrap();
+    assert!(!decision_before.allowed);
+    assert_eq!(decision_before.restrictions.len(), 1);
+    assert_eq!(decision_before.restrictions[0].rule, added.rule.id);
+
+    let rules_before = f.node.rules().await.unwrap();
+    assert_eq!(rules_before.rules.len(), 1);
+    assert!(rules_before.rules[0].in_force);
+
+    // 1. Recent history (10 days ago, pruned from engine) and 60 days ago
+    //    (within 90-day history window) are preserved for local queries.
+    let day_110 = START.plus(110 * TimeMs::DAY);
+    let summary_10d = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: day_110.minus(TimeMs::HOUR),
+            to: day_110.plus(TimeMs::HOUR),
+            group_by: GroupBy::Service,
+        })
+        .await
+        .unwrap();
+    assert_eq!(summary_10d.total_seconds, 360); // 5m youtube + 1m notes
+
+    let day_60 = START.plus(60 * TimeMs::DAY);
+    let summary_60d = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: day_60.minus(TimeMs::HOUR),
+            to: day_60.plus(TimeMs::HOUR),
+            group_by: GroupBy::Service,
+        })
+        .await
+        .unwrap();
+    assert_eq!(summary_60d.total_seconds, 360);
+
+    // 2. Events older than 90 days (e.g. day 5, 115 days ago) were deleted
+    //    from SQLite so the database stops growing.
+    let day_5 = START.plus(5 * TimeMs::DAY);
+    let summary_115d = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: day_5.minus(TimeMs::HOUR),
+            to: day_5.plus(TimeMs::HOUR),
+            group_by: GroupBy::Service,
+        })
+        .await
+        .unwrap();
+    assert_eq!(summary_115d.total_seconds, 0);
+
+    // 3. Startup replay skips engine-pruned events, keeping restart fast.
+    let replayed_count = {
+        let st = f.node.state().unwrap();
+        let mut count = 0usize;
+        st.store.replay_events(None, 500, |_| count += 1).unwrap();
+        count
+    };
+    assert!(
+        replayed_count < 400,
+        "startup replay should be bounded to recent window, got {replayed_count}"
+    );
+
+    // 4. Restarting produces identical rule and decision answers and keeps
+    //    device capabilities and 90-day history intact.
+    let restart_start = std::time::Instant::now();
+    let reopened = open_in(f.dir.path(), &f.clock, &f.platform);
+    let restart_elapsed = restart_start.elapsed();
+    assert!(
+        restart_elapsed < std::time::Duration::from_secs(5),
+        "restart took unexpectedly long: {restart_elapsed:?}"
+    );
+
+    let decision_after = reopened
+        .decide(DecideQuery {
+            app: Some(YOUTUBE.into()),
+            domain: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(decision_after, decision_before);
+
+    let rules_after = reopened.rules().await.unwrap();
+    assert_eq!(rules_after, rules_before);
+
+    let summary_60d_after = reopened
+        .usage_summary(UsageSummaryQuery {
+            from: day_60.minus(TimeMs::HOUR),
+            to: day_60.plus(TimeMs::HOUR),
+            group_by: GroupBy::Service,
+        })
+        .await
+        .unwrap();
+    assert_eq!(summary_60d_after, summary_60d);
+
+    let devices = reopened.devices().await.unwrap();
+    assert!(devices.devices[0].capabilities.is_some());
+}
+
+#[tokio::test]
+async fn pruning_runs_shortly_after_start_and_engine_time_never_regresses() {
+    let f = fixture();
+    assert_eq!(f.node.state().unwrap().pruned_at, None);
+
+    // 15 seconds is before the initial prune delay.
+    f.pass(15_000).await;
+    assert_eq!(f.node.state().unwrap().pruned_at, None);
+
+    // Once 30 seconds have passed since open, the initial prune runs.
+    f.pass(15_000).await;
+    let first_pruned = f.node.state().unwrap().pruned_at;
+    assert_eq!(first_pruned, Some(START.plus(30_000)));
+
+    // Simulate a restart where the wall clock is earlier than `pruned_at` and
+    // a relay offset would pull `now()` backwards: `engine_now()` stays >= `pruned_at`.
+    let earlier_clock = FakeClock::new(START);
+    let reopened = open_in(f.dir.path(), &earlier_clock, &f.platform);
+    {
+        let mut st = reopened.state().unwrap();
+        st.time.use_relay(Some(-TimeMs::HOUR));
+        assert!(st.now() < first_pruned.unwrap());
+        assert_eq!(st.engine_now().time, first_pruned.unwrap());
+    }
 }

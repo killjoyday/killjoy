@@ -32,7 +32,8 @@ use crate::enforce::{self, Enforcement};
 use crate::error::{NodeError, Result};
 use crate::labels::Labeler;
 use crate::state::{
-    Accept, Published, State, To, HIGH_WATER_KEY, OFFSET_KEY, REVOKED_KEY, REVOKED_MESSAGE,
+    Accept, PruneReport, Published, State, To, HIGH_WATER_KEY, OFFSET_KEY, PRUNED_AT_KEY,
+    REVOKED_KEY, REVOKED_MESSAGE,
 };
 use crate::tracker::{self, Signal, Tracker};
 
@@ -42,9 +43,11 @@ const TICK: Duration = Duration::from_secs(15);
 const HEARTBEAT_MS: i64 = 5 * TimeMs::MINUTE;
 /// How often grants and stream keys are fetched again without a reason.
 const REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
-/// How often the engine is rebuilt from the store, which drops events
-/// replaced through their slots.
-const REBUILD_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How often the node prunes the engine and trims old history from the store.
+const PRUNE_EVERY_MS: i64 = TimeMs::DAY;
+/// How long after open before the first automatic prune runs, giving initial
+/// sync and clock estimation a chance to settle.
+const INITIAL_PRUNE_DELAY_MS: i64 = 30 * TimeMs::SECOND;
 /// The relay accepts at most this many events per append.
 const BATCH: usize = 256;
 /// How long a pairing mailbox lives on the relay.
@@ -176,7 +179,9 @@ impl Node {
         };
         let revoked: bool =
             store.kv_get_json(REVOKED_KEY)?.unwrap_or(false) && !account.standalone();
-        let facts = account.facts(time.now(clock.as_ref()));
+        let pruned_at: Option<TimeMs> = store.kv_get_json(PRUNED_AT_KEY)?;
+        let opened_at = time.now(clock.as_ref());
+        let facts = account.facts(opened_at);
         let mut state = State {
             store,
             clock: clock.clone(),
@@ -200,6 +205,9 @@ impl Node {
             foreground_instance: 0,
             browsers: BTreeMap::new(),
             silent_usage: Vec::new(),
+            pruned_at,
+            opened_at,
+            pruned_since_open: false,
             events: events.clone(),
             outbox: outbox.clone(),
         };
@@ -268,7 +276,6 @@ impl Node {
             async move { node.sync_loop().await }
         });
         self.evaluate().await?;
-        let mut last_rebuild = Instant::now();
 
         loop {
             let pause = self.pause()?;
@@ -285,12 +292,6 @@ impl Node {
                 },
                 _ = tokio::time::sleep(pause) => {
                     self.tick().await?;
-                    if last_rebuild.elapsed() >= REBUILD_EVERY {
-                        let mut st = self.state()?;
-                        st.rebuild_engine()?;
-                        st.save_exit_memory()?;
-                        last_rebuild = Instant::now();
-                    }
                 }
                 _ = self.inner.wake.notified() => self.evaluate().await?,
             }
@@ -463,6 +464,15 @@ impl Node {
                 .is_none_or(|t| now.since(t) >= HEARTBEAT_MS)
             {
                 st.publish_totals()?;
+            }
+            let should_prune = if !st.pruned_since_open {
+                now.since(st.opened_at) >= INITIAL_PRUNE_DELAY_MS
+            } else {
+                st.pruned_at
+                    .is_none_or(|last| now.since(last) >= PRUNE_EVERY_MS)
+            };
+            if should_prune {
+                st.prune()?;
             }
             reestimate
         };
@@ -1292,6 +1302,10 @@ impl Node {
             st.published = Published::default();
             st.revoked = false;
             st.relay_error = None;
+            st.pruned_at = None;
+            st.pruned_since_open = false;
+            st.opened_at = st.now();
+            st.store.kv_delete(PRUNED_AT_KEY)?;
             st.refresh_facts();
             st.rebuild_engine()?;
             st.connected = false;
@@ -2682,6 +2696,13 @@ impl Node {
         Ok(BrowserHeartbeatAck { now })
     }
 
+    /// Prunes the rule engine and cleans up old history from the store now.
+    /// [`Node::tick`] calls this automatically shortly after start and once a
+    /// day; drivers and tests may also invoke it directly.
+    pub async fn prune(&self) -> Result<PruneReport> {
+        self.state()?.prune()
+    }
+
     /// This device's client id.
     pub fn device(&self) -> Result<ClientId> {
         Ok(self.state()?.me().clone())
@@ -2703,7 +2724,7 @@ fn kind_label(kind: ClientKind) -> &'static str {
 
 /// Proposal event ids that a device of this account has already accepted or
 /// declined via a `core/attestation` in the `state` stream.
-fn answered_proposals(st: &State) -> Result<BTreeSet<EventId>> {
+pub(crate) fn answered_proposals(st: &State) -> Result<BTreeSet<EventId>> {
     let state_stream = st.account.stream(StreamClass::State, None);
     let mut answered = BTreeSet::new();
     for event in st.store.query_events(

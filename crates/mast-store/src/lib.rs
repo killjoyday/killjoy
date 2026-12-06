@@ -21,7 +21,7 @@ use serde::{de::DeserializeOwned, Serialize};
 
 pub use account::{AccountInfo, StoredGrant, StoredRevocation, StoredStreamKey};
 pub use error::StoreError;
-pub use events::{EventCursor, EventPage, EventQuery, Order};
+pub use events::{EventCursor, EventMeta, EventPage, EventQuery, Order};
 pub use outbox::{DeliveredEvent, RejectedEvent, RejectedOutboxEntry};
 pub use schema::SCHEMA_VERSION;
 pub use secret::{SecretStore, SqliteSecretStore};
@@ -1206,5 +1206,62 @@ mod tests {
             .unwrap();
         assert_eq!(count, 0);
         assert_eq!(custom.map.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn pruned_events_are_skipped_by_replay_but_stay_queryable() {
+        let store = Store::open_in_memory().unwrap();
+        let s = stream_id('a');
+        let c = client_id('a');
+        let old = sample_decoded(
+            event_id("0001"),
+            s.clone(),
+            c.clone(),
+            "core/usage",
+            1000,
+            Some(1),
+            Some(1001),
+        );
+        let recent = sample_decoded(
+            event_id("0002"),
+            s.clone(),
+            c.clone(),
+            "core/usage",
+            5000,
+            Some(2),
+            Some(5001),
+        );
+        store.put_event(&old, None).unwrap();
+        store.put_event(&recent, None).unwrap();
+
+        assert_eq!(
+            store
+                .mark_events_pruned(std::slice::from_ref(&old.id))
+                .unwrap(),
+            1
+        );
+        // Marking again is a no-op.
+        assert_eq!(
+            store
+                .mark_events_pruned(std::slice::from_ref(&old.id))
+                .unwrap(),
+            0
+        );
+
+        let mut replayed = Vec::new();
+        store
+            .replay_events(None, 10, |e| replayed.push(e.id))
+            .unwrap();
+        assert_eq!(replayed, vec![recent.id.clone()]);
+
+        // History queries still return both.
+        let queried = store.query_events(&EventQuery::new()).unwrap();
+        assert_eq!(queried.len(), 2);
+
+        // `pruned_events_before` finds only the pruned event before cutoff.
+        let aged = store.pruned_events_before(TimeMs(2000)).unwrap();
+        assert_eq!(aged.len(), 1);
+        assert_eq!(aged[0].id, old.id);
+        assert!(store.pruned_events_before(TimeMs(1000)).unwrap().is_empty());
     }
 }

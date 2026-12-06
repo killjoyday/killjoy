@@ -1,19 +1,19 @@
 //! The node's state behind its lock, and everything done to it that doesn't
 //! wait on the network or the platform.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use mast_api::{StoredEvent, WatchMessage};
 use mast_catalog::Catalog;
 use mast_crypto::{new_event_id, open_event, seal_event, CryptoError};
-use mast_engine::{Activity, Engine, Facts, Now};
+use mast_engine::{Activity, Engine, Facts, Now, Retention};
 use mast_model::{
-    Body, Capabilities, ClientId, ClientKind, Contribution, CoreEvent, Decoded, Envelope,
+    Body, Capabilities, ClientId, ClientKind, Contribution, CoreEvent, Decoded, Envelope, EventId,
     GrantPayload, Heartbeat, RuleKind, RuleTime, SilencePolicy, StreamClass, StreamId, TimeMs,
     Total, Zone, MODEL_VERSION,
 };
-use mast_store::{DeliveredEvent, EventQuery, RejectedEvent, Store};
+use mast_store::{DeliveredEvent, EventMeta, EventQuery, RejectedEvent, Store};
 use tokio::sync::{broadcast, Notify};
 
 use crate::account::Account;
@@ -31,7 +31,35 @@ pub(crate) const OFFSET_KEY: &str = "node/clock_offset";
 pub(crate) const HIGH_WATER_KEY: &str = "node/clock_high_water";
 const LOOPBACK_SEQ_KEY: &str = "node/loopback_seq";
 pub(crate) const REVOKED_KEY: &str = "node/revoked";
+pub(crate) const PRUNED_AT_KEY: &str = "node/pruned_at";
 pub(crate) const REVOKED_MESSAGE: &str = "this device was removed from the account";
+
+/// How long detailed history (`core/usage`, `core/session`, `core/receipt`,
+/// `app.*`, etc.) stays in SQLite for local usage/event queries and the
+/// dashboard's 90-day History screen after the rule engine no longer needs it.
+pub(crate) const HISTORY_RETENTION_MS: i64 = 90 * TimeMs::DAY;
+
+/// Ephemeral coordination events deleted from SQLite as soon as the engine
+/// drops them.
+const EPHEMERAL_KINDS: [&str; 4] = [
+    "core/heartbeat",
+    "core/contribution",
+    "core/snapshot",
+    "core/context",
+];
+
+/// What one pruning pass did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    /// Events dropped from the in-memory rule engine.
+    pub dropped_from_engine: usize,
+    /// Events still held by the rule engine.
+    pub kept_in_engine: usize,
+    /// Events marked skipped on startup replay while kept in SQLite for history views.
+    pub marked_for_history: usize,
+    /// Events deleted from the SQLite store.
+    pub deleted_from_store: usize,
+}
 
 /// Which of this device's streams an event goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +122,14 @@ pub(crate) struct State {
     /// Synthetic usage intervals attributed while a browser was extension-silent
     /// for `SilencePolicy::CountAsUsage` rules.
     pub silent_usage: Vec<SilentUsageRecord>,
+    /// The latest time at which `Engine::prune` ran. The engine is never
+    /// called with an earlier time afterwards.
+    pub pruned_at: Option<TimeMs>,
+    /// The node time when this handle was opened, used to run an initial prune
+    /// shortly after start.
+    pub opened_at: TimeMs,
+    /// Whether pruning has run at least once since this handle was opened.
+    pub pruned_since_open: bool,
     pub events: broadcast::Sender<WatchMessage>,
     pub outbox: Arc<Notify>,
 }
@@ -110,12 +146,16 @@ impl State {
 
     pub fn engine_now(&self) -> Now {
         let now = self.now();
+        // `Engine::prune` assumes no later call passes a time earlier than the
+        // prune time; clamp to `pruned_at` so a slow clock or offset shift
+        // never breaks that promise.
+        let time = self.pruned_at.map_or(now, |p| now.max(p));
         Now {
-            time: now,
+            time,
             zone: self.zone.clone(),
             // A standalone device's loopback always answers.
             last_heard: if self.account.standalone() {
-                Some(now)
+                Some(time)
             } else {
                 self.last_heard
             },
@@ -431,6 +471,129 @@ impl State {
             self.store.kv_set_json(EXIT_MEMORY_KEY, memory)?;
         }
         Ok(())
+    }
+
+    /// Prunes the rule engine and cleans up the store:
+    ///
+    /// - Events `Engine::prune` drops are never replayed into the engine on
+    ///   restart (`engine_pruned = 1`), except `core/directory` which
+    ///   `rebuild_engine` reads to restore `ext` stream ownership.
+    /// - Ephemeral coordination events (`core/heartbeat`, `core/contribution`,
+    ///   `core/snapshot`, `core/context`) are deleted from SQLite as soon as
+    ///   the engine drops them.
+    /// - Detailed history (`core/usage`, `core/session`, `core/notification`,
+    ///   `core/receipt`, `core/report`, answered `core/proposal`, `app.*`, ...)
+    ///   is kept in SQLite for `HISTORY_RETENTION_MS` (90 days, matching the
+    ///   dashboard's History view) and deleted once older than that.
+    /// - `core/capabilities`, `core/total`, open `core/proposal` events, and
+    ///   the `proposal_accepted`/`proposal_declined` attestations for stored
+    ///   proposals are kept in SQLite.
+    pub fn prune(&mut self) -> Result<PruneReport> {
+        let now = self.engine_now();
+        let pruned = self.engine.prune(&self.facts, &now, &Retention::default());
+        self.pruned_at = Some(self.pruned_at.map_or(now.time, |p| p.max(now.time)));
+        self.pruned_since_open = true;
+        self.store.kv_set_json(PRUNED_AT_KEY, &self.pruned_at)?;
+        self.save_exit_memory()?;
+
+        let history_cutoff = now.time.minus(HISTORY_RETENTION_MS);
+        let dropped_meta = self.store.event_meta_for_ids(&pruned.dropped)?;
+        let aged_meta = self.store.pruned_events_before(history_cutoff)?;
+
+        let mut to_mark: Vec<EventId> = Vec::new();
+        let mut to_delete: Vec<EventId> = Vec::new();
+        let mut delete_candidates: Vec<EventMeta> = Vec::new();
+
+        for meta in dropped_meta {
+            if meta.kind == "core/directory" {
+                continue;
+            }
+            if EPHEMERAL_KINDS.contains(&meta.kind.as_str()) {
+                to_delete.push(meta.id);
+            } else if matches!(meta.kind.as_str(), "core/capabilities" | "core/total") {
+                to_mark.push(meta.id);
+            } else if meta.time < history_cutoff {
+                delete_candidates.push(meta);
+            } else {
+                to_mark.push(meta.id);
+            }
+        }
+        for meta in aged_meta {
+            if matches!(
+                meta.kind.as_str(),
+                "core/directory" | "core/capabilities" | "core/total"
+            ) {
+                continue;
+            }
+            delete_candidates.push(meta);
+        }
+
+        if !delete_candidates.is_empty() {
+            let needs_proposal_check = delete_candidates
+                .iter()
+                .any(|m| m.kind == "core/proposal" || m.kind == "core/attestation");
+            let answered = if needs_proposal_check {
+                crate::node::answered_proposals(self)?
+            } else {
+                BTreeSet::new()
+            };
+
+            let mut deleting_proposals: BTreeSet<EventId> = BTreeSet::new();
+            let mut deferred_attestations: Vec<EventMeta> = Vec::new();
+
+            for meta in delete_candidates {
+                match meta.kind.as_str() {
+                    "core/proposal" => {
+                        if answered.contains(&meta.id) {
+                            deleting_proposals.insert(meta.id.clone());
+                            to_delete.push(meta.id);
+                        } else {
+                            // Keep unanswered proposals open until decided.
+                            to_mark.push(meta.id);
+                        }
+                    }
+                    "core/attestation" => {
+                        deferred_attestations.push(meta);
+                    }
+                    _ => to_delete.push(meta.id),
+                }
+            }
+
+            for meta in deferred_attestations {
+                let keep_for_proposal = self
+                    .store
+                    .get_event(&meta.id)?
+                    .and_then(|e| match CoreEvent::from_body(&e.body) {
+                        Ok(Some(CoreEvent::Attestation(a)))
+                            if matches!(
+                                a.kind.as_str(),
+                                "proposal_accepted" | "proposal_declined"
+                            ) =>
+                        {
+                            a.subject.and_then(|s| EventId::parse(s).ok())
+                        }
+                        _ => None,
+                    })
+                    .is_some_and(|subject| {
+                        !deleting_proposals.contains(&subject)
+                            && self.store.get_event(&subject).ok().flatten().is_some()
+                    });
+                if keep_for_proposal {
+                    to_mark.push(meta.id);
+                } else {
+                    to_delete.push(meta.id);
+                }
+            }
+        }
+
+        let marked_for_history = self.store.mark_events_pruned(&to_mark)?;
+        let deleted_from_store = self.store.delete_events(&to_delete)?;
+        Ok(PruneReport {
+            dropped_from_engine: pruned.dropped.len(),
+            kept_in_engine: pruned.kept,
+            marked_for_history,
+            deleted_from_store,
+        })
     }
 
     /// Deletes stored events of `clients` that don't count under the grants
