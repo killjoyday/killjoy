@@ -1,0 +1,179 @@
+# Mast wire protocol, version 1
+
+This is the contract between devices, clients and the relay. `docs/spec.md` says what the system does and why; this file says what goes over the wire. The Rust types in `crates/mast-model` are the source of truth for JSON shapes. If this file and the code disagree, fix one of them in the same change.
+
+## Conventions
+
+- JSON, UTF-8.
+- Binary values are base64url without padding (`b64`).
+- Times are integer milliseconds since the Unix epoch (`ms`). The spec draft showed ISO strings; integers are simpler to compare across Rust, TypeScript and Kotlin.
+- `base32` means RFC 4648 lower case without padding.
+- `\n` in a signing input is a single line feed. Signing inputs are UTF-8 strings built by concatenation, never serialized JSON, so no canonical JSON is needed.
+
+## Identifiers
+
+| Id | Form |
+|---|---|
+| Account | `a_` + base32(16 random bytes) |
+| Client | `c_` + base32(SHA-256(signing public key)[0..16]) |
+| Person | `p_` + base32(16 random bytes) |
+| Stream | `s_` + base32(16 bytes), see "Streams" |
+| Rule | `r_` + base32(16 random bytes) |
+| Event | ULID (26 characters, Crockford base32, upper case) |
+
+A client id is derived from its key, so an id can't be claimed by another key.
+
+## Keys
+
+Every client (device, app or agent) has:
+
+- an Ed25519 signing key pair, and
+- an X25519 encryption key pair.
+
+Devices on one account also share a 32-byte **account secret**, handed over during pairing. The relay never sees it.
+
+HPKE (RFC 9180) is used in base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305. An HPKE output is carried as `enc (32 bytes) || ciphertext`.
+
+## Streams
+
+A stream is an ordered set of events with one key pair per epoch. Core streams have ids derived from the account secret, so devices need no directory and the relay can't tell which stream is which:
+
+```
+stream id = "s_" + base32(HMAC-SHA256(account_secret, "mast/stream/v1\n" + class + "\n" + owner)[0..16])
+```
+
+| Class | `owner` | Carries |
+|---|---|---|
+| `summary` | empty | `core/total` |
+| `rules` | empty | `core/rule`, `core/retire`, `core/cancel`, `core/mapping` |
+| `state` | empty | `core/contribution`, `core/heartbeat`, `core/capabilities`, `core/attestation`, `core/snapshot`, `core/directory` |
+| `detail` | client id of the device | `core/usage`, `core/session`, `core/notification`, `core/context`, `core/receipt`, `core/report` |
+| `ext` | none: the id is random | Whatever the connected app or agent adds, including `core/proposal` and `core/attestation` |
+
+`ext` streams are listed in a `core/directory` event in `state`.
+
+### Stream keys
+
+Each stream epoch has an X25519 key pair. A device announces the public key with a signed record:
+
+```json
+{ "v": 1, "account": "a_…", "stream": "s_…", "epoch": 1, "enc_key": "b64", "issued_at": 0, "issuer": "c_…" }
+```
+
+carried as `payload_b64 + "." + sig_b64`, where the signature is Ed25519 over `"mast/streamkey/v1\n" + payload_b64` by the issuer, who must hold a valid device grant. Clients verify this before encrypting to the key, so the relay can't substitute its own.
+
+The private key is wrapped to each reader with HPKE: `info = "mast/keywrap/v1"`, `aad = stream + "\n" + epoch + "\n" + reader client id`, plaintext = the 32-byte private key.
+
+Rotating a stream key means announcing epoch N+1 and wrapping it to the remaining readers.
+
+## Events
+
+```jsonc
+{
+  "id": "01JEF3K8Q2…",
+  "stream": "s_…",
+  "sender": "c_…",
+  "epoch": 1,
+  "slot": "b64",        // optional
+  "body": "b64",        // HPKE output
+  "sig": "b64",
+  "seq": 1042,          // set by the relay
+  "received": 1796500000000  // set by the relay
+}
+```
+
+- **Body.** HPKE seal to the stream's public key for `epoch`. `info = "mast/event/v1"`. `aad = id + "\n" + stream + "\n" + sender + "\n" + epoch + "\n" + slot` (empty string when there is no slot). Plaintext is the JSON body `{ "type": "…", "time": ms, "data": { … } }`.
+- **Signature.** Ed25519 by the sender over `"mast/event/v1\n" + id + "\n" + stream + "\n" + sender + "\n" + epoch + "\n" + slot + "\n" + b64(SHA-256(raw body bytes))`.
+- **Slot.** Opaque to the relay. For one stream and sender, a new event with the same slot replaces the old one. Senders compute `b64(HMAC-SHA256(slot_secret, logical_key)[0..16])`, where `slot_secret = HKDF-SHA256(signing private key seed, info = "mast/slot/v1")`.
+- **`seq`** is a per-account counter. A replaced event's successor gets a new `seq`.
+- **`received`** is the relay's clock and is the reference for every delay in the rule model.
+
+Body types are listed in `docs/spec.md` and defined in `crates/mast-model/src/event.rs`. A type only ever gains optional fields.
+
+## Grants
+
+A grant says what one client may do. It is `payload_b64 + "." + sig_b64`, with the signature over `"mast/grant/v1\n" + payload_b64` by the issuer.
+
+```jsonc
+{
+  "v": 1,
+  "account": "a_…",
+  "client": "c_…",
+  "sign_key": "b64",
+  "enc_key": "b64",
+  "kind": "device",              // device | app | agent
+  "person": "p_…",               // whose client this is
+  "name": "Pixel 9",
+  "streams": { "*": ["append", "read"] },   // or per stream id
+  "rules": { "add_block": { "max_retire_ms": null }, "add_allow": true, "retire": true },
+  "issue": true,                 // may issue grants and stream key records; devices only
+  "issued_at": 0,
+  "expires_at": null,
+  "issuer": "c_…"
+}
+```
+
+- A **root grant** is self-issued (`issuer == client`) and is valid only if its `sign_key` is one of the account's roots, fixed when the account is created.
+- Any other grant is valid if its signature verifies under the issuer's `sign_key`, the issuer's own grant is valid and has `issue: true`, it has not expired and its client has not been revoked. Chains are at most 4 long.
+- `rules` is absent for clients that may not touch rules. `add_block.max_retire_ms` caps the retirement delay of blocks the client adds; `null` means no cap. The relay ignores `rules`; devices enforce it.
+- A **revocation** is `payload_b64 + "." + sig_b64` over `"mast/revoke/v1\n" + payload_b64`, with payload `{ "v": 1, "account", "client", "revoked_at", "issuer" }`, issued by a device. Grants a revoked device issued before it was revoked stay valid.
+
+## Request authentication
+
+Every relay request except `GET /v1/time` and the pairing mailbox carries:
+
+```
+Mast-Client: c_…
+Mast-Time: <ms>
+Mast-Signature: b64(Ed25519 signature)
+```
+
+over `"mast/request/v1\n" + METHOD + "\n" + path-and-query + "\n" + time + "\n" + b64(SHA-256(body bytes))`. The relay rejects a time more than 5 minutes from its own. For WebSocket upgrades the same three values may be sent as query parameters `mast_client`, `mast_time` and `mast_sig`, which are excluded from the signed path.
+
+## Relay API
+
+All paths are under `/v1`. Errors are `{ "error": { "code": "…", "message": "…" } }` with a matching HTTP status. Codes: `bad_request`, `unauthenticated`, `forbidden`, `not_found`, `conflict`, `too_large`, `rate_limited`.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /time` | `{ "now": ms }` |
+| `POST /accounts` | Create an account. Body `{ "account", "root_grant", "signup_token" }`. Signed by the root key. `signup_token` must match the relay's `SIGNUP_TOKEN` secret when one is set. |
+| `GET /accounts/{a}` | `{ "account", "roots": ["b64"], "created_at" }` |
+| `POST /accounts/{a}/grants` | Register a grant. Body `{ "grant" }`. |
+| `GET /accounts/{a}/grants` | `{ "grants": [{ "grant", "registered_at" }], "revocations": [{ "revocation", "registered_at" }] }` |
+| `POST /accounts/{a}/revocations` | Body `{ "revocation" }`. |
+| `PUT /accounts/{a}/streams/{s}/keys/{epoch}` | Announce a stream key. Body `{ "record" }`. Caller must be a device. |
+| `GET /accounts/{a}/streams` | `{ "streams": [{ "stream", "epoch", "record" }] }`, every epoch of every stream the caller may append to or read. |
+| `PUT /accounts/{a}/streams/{s}/keys/{epoch}/wrapped/{client}` | Store a wrapped private key. Body `{ "wrapped": "b64" }`. Caller must be a device. |
+| `GET /accounts/{a}/streams/{s}/keys/{epoch}/wrapped/{client}` | `{ "wrapped": "b64" }`. Caller must be `{client}` or a device. |
+| `POST /accounts/{a}/events` | Append up to 256 events. Body `{ "events": [envelope] }`. Returns `{ "accepted": [{ "id", "seq", "received" }], "rejected": [{ "id", "code" }] }`. Appending an id that already exists returns its original `seq`. |
+| `GET /accounts/{a}/events?after={seq}&limit={n}&stream={s}` | Events with `seq > after` in streams the caller may read, oldest first. `limit` is at most 1000. `stream` may repeat. Returns `{ "events", "next", "more" }`. |
+| `GET /accounts/{a}/subscribe?after={seq}` | WebSocket. See below. |
+
+For each appended event the relay checks that the sender is the authenticated client, its grant allows `append` on the stream, the signature verifies and the stream epoch has been announced.
+
+### Subscribe
+
+After the upgrade the relay sends `{ "t": "hello", "now": ms, "head": seq }`, then the backlog after `after`, then live events, each as `{ "t": "events", "events": [envelope] }`. The client may send `{ "t": "ping" }` and gets `{ "t": "pong", "now": ms }`. The relay uses WebSocket hibernation, so idle connections cost nothing.
+
+### Pairing mailbox
+
+A new device has no grant, so pairing goes through a short-lived mailbox addressed by a secret.
+
+1. The new device makes a random 10-byte pairing secret `S` and shows it as 16 base32 characters.
+2. `pairing id = base32(SHA-256("mast/pairing/v1\n" + S)[0..10])` and `key = HKDF-SHA256(S, info = "mast/pairing/v1")`.
+3. The new device `PUT /pairings/{id}/request` with `{ "box": "b64" }`. A box is a 12-byte random nonce followed by ChaCha20-Poly1305 ciphertext under `key`. The plaintext is `{ "sign_key", "enc_key", "name", "kind" }`.
+4. An existing device is given `S`, reads `GET /pairings/{id}/request`, issues a grant, registers it, wraps the stream keys, and `PUT /pairings/{id}/response` with a box holding `{ "relay", "account", "person", "grant", "roots", "account_secret" }`.
+5. The new device polls `GET /pairings/{id}/response`.
+
+A mailbox lives for 10 minutes. Each side can be written once. The relay learns nothing but the timing.
+
+## Limits
+
+- An envelope is at most 64 KiB.
+- An append request holds at most 256 events.
+- The relay keeps every event that has not been replaced through its slot. Retention policy is not yet defined.
+
+## Local API
+
+Each device serves readable data to local apps and agents. Its shape is defined in `docs/local-api.md` once the device node exists.

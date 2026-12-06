@@ -1,0 +1,498 @@
+//! The rule model. See section 3 of `docs/spec.md`.
+//!
+//! Rules are immutable. Nothing in Mast compares two rules: whether a change
+//! takes effect now or later depends only on the operation and on timestamps.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{ClientId, ModelError, PersonId, RuleId, TimeMs};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleKind {
+    Block,
+    Allow,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rule {
+    pub id: RuleId,
+    pub kind: RuleKind,
+    /// Who may retire the rule.
+    pub owner: PersonId,
+    /// Whose usage it covers.
+    pub subject: PersonId,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub target: Target,
+    /// When the rule is in force.
+    #[serde(default)]
+    pub when: Condition,
+    /// The exit: while it holds, this rule (and only this rule) is lifted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unless: Option<Exit>,
+    /// For blocks: what to do, in order of preference. A device uses the first
+    /// action it can enforce. Empty for allows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action: Vec<Action>,
+    #[serde(default)]
+    pub time: RuleTime,
+    #[serde(default)]
+    pub on_silence: Silence,
+    /// The lowest [`crate::MODEL_VERSION`] that can evaluate this rule. An
+    /// older client applies the coarsest block for the rule's target.
+    #[serde(default = "default_min_version")]
+    pub min_version: u32,
+    /// For blocks: the terms on which the rule can be retired, which are also
+    /// the terms an allow has to wait out to win against it.
+    #[serde(default)]
+    pub retire: RetireTerms,
+}
+
+fn default_min_version() -> u32 {
+    1
+}
+
+impl Rule {
+    /// Checks the constraints that the type system doesn't.
+    pub fn validate(&self) -> Result<(), ModelError> {
+        match self.kind {
+            RuleKind::Block if self.action.is_empty() => {
+                return Err(ModelError::InvalidRule(
+                    "a block needs at least one action".into(),
+                ));
+            }
+            RuleKind::Allow if !self.action.is_empty() => {
+                return Err(ModelError::InvalidRule("an allow has no action".into()));
+            }
+            RuleKind::Allow if self.unless.is_some() => {
+                return Err(ModelError::InvalidRule("an allow has no exit".into()));
+            }
+            _ => {}
+        }
+        if self.time.day_resets >= 24 * 60 {
+            return Err(ModelError::InvalidRule(
+                "day_resets must be a minute of the day".into(),
+            ));
+        }
+        self.when.validate()?;
+        if let Some(exit) = &self.unless {
+            exit.when.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// What a rule applies to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    /// Anything matching at least one matcher.
+    Any(Vec<Matcher>),
+    /// Everything except what matches a matcher.
+    AllExcept(Vec<Matcher>),
+}
+
+/// One level of an activity's identity.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Matcher {
+    Category(String),
+    Service(String),
+    /// A platform app id: an Android package name, a desktop app id.
+    App(String),
+    /// A registrable domain. Matches its subdomains.
+    Domain(String),
+    /// A section inside a service, such as YouTube Shorts.
+    Section {
+        service: String,
+        section: String,
+    },
+    /// Activity on one device.
+    Device(ClientId),
+    /// A selection made on one device that nothing else can read. Needed for
+    /// iOS, where picked apps are opaque tokens.
+    Local {
+        device: ClientId,
+        token: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Condition {
+    #[default]
+    Always,
+    All(Vec<Condition>),
+    Any(Vec<Condition>),
+    Not(Box<Condition>),
+    Aggregate(Aggregate),
+    Schedule(Schedule),
+    /// A one-off window, such as "lock me for two hours now". `from` is
+    /// inclusive and `to` exclusive, on the relay's clock.
+    Between {
+        from: TimeMs,
+        to: TimeMs,
+    },
+    Context(ContextIs),
+}
+
+impl Condition {
+    fn validate(&self) -> Result<(), ModelError> {
+        match self {
+            Self::All(parts) | Self::Any(parts) => parts.iter().try_for_each(Self::validate),
+            Self::Not(inner) => inner.validate(),
+            Self::Aggregate(aggregate) if !aggregate.value.is_finite() => Err(
+                ModelError::InvalidRule("an aggregate threshold must be finite".into()),
+            ),
+            Self::Schedule(schedule) => schedule.validate(),
+            Self::Between { from, to } if to <= from => Err(ModelError::InvalidRule(
+                "a between window must end after it starts".into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A sum or count of matching events over a window, compared with a threshold.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Aggregate {
+    pub source: Source,
+    pub window: Window,
+    #[serde(default)]
+    pub scope: Scope,
+    pub cmp: Cmp,
+    pub value: f64,
+}
+
+/// What an aggregate adds up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// Seconds of foreground use of the rule's target.
+    TargetSeconds,
+    /// Times the rule's target was opened.
+    TargetOpens,
+    /// Items scrolled past in the rule's target.
+    TargetItems,
+    /// Other events: the count of matching events, or the sum of one numeric
+    /// field of their data.
+    Events {
+        /// The event type, such as `app.strava/run` or `core/attestation`.
+        #[serde(rename = "type")]
+        kind: String,
+        /// Only events signed by this client count.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<ClientId>,
+        /// Sum this field of `data`. Counts events when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+        /// Only events whose `data` has these string values count.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        matching: std::collections::BTreeMap<String, String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Window {
+    /// Since the rule's last day reset.
+    Day,
+    /// Since the rule's last Monday day reset.
+    Week,
+    /// Since the top of the hour.
+    Hour,
+    /// The current unbroken session on this device. Always local.
+    Session,
+    /// The last N milliseconds.
+    RollingMs(u64),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// Summed across the subject's devices through `core/contribution` events.
+    #[default]
+    Shared,
+    /// Evaluated on each device from its own events only.
+    Local,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cmp {
+    Over,
+    AtLeast,
+    Under,
+}
+
+/// Times of day on some days, in the rule's time zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    /// ISO weekdays, 1 for Monday to 7 for Sunday. Empty means every day. A
+    /// window that crosses midnight belongs to the day it starts on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<u8>,
+    /// Minute of the day the window starts, inclusive.
+    pub start: u16,
+    /// Minute of the day the window ends, exclusive. If it isn't after
+    /// `start`, the window crosses midnight.
+    pub end: u16,
+}
+
+impl Schedule {
+    fn validate(&self) -> Result<(), ModelError> {
+        if self.start >= 24 * 60 || self.end >= 24 * 60 {
+            return Err(ModelError::InvalidRule(
+                "schedule times must be minutes of the day".into(),
+            ));
+        }
+        if self.days.iter().any(|day| !(1..=7).contains(day)) {
+            return Err(ModelError::InvalidRule(
+                "schedule days must be 1 to 7".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Holds while the latest `core/context` value for `key` on this device equals `is`.
+/// Well-known keys: `location`, `network`, `calendar`, `focus_mode`, `session_cause`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextIs {
+    pub key: String,
+    pub is: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Exit {
+    pub when: Condition,
+    /// How long the rule stays lifted once the condition first holds. When
+    /// absent, the rule is lifted for exactly as long as the condition holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grants_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Action {
+    /// Show a notice or running timer.
+    Inform,
+    /// Make the person wait before the target opens.
+    Wait {
+        seconds: u32,
+    },
+    /// Ask the person why they are opening the target.
+    Intent,
+    /// Make the person do a task first. `kind` names it: `math`, `typing`.
+    Task {
+        kind: String,
+    },
+    Grayscale,
+    SlowNetwork {
+        kbps: u32,
+    },
+    /// Hide the targeted section and leave the rest of the app usable.
+    HideSection,
+    HoldNotifications,
+    /// Keep the target from being used.
+    Block {
+        /// Also close the app, so its state is lost.
+        #[serde(default)]
+        close: bool,
+    },
+    /// Lock the whole device apart from an allowlist.
+    LockOut {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allow: Vec<Matcher>,
+        #[serde(default)]
+        screen_off: bool,
+    },
+}
+
+impl Action {
+    /// The name devices use in `core/capabilities` and `core/receipt`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Inform => "inform",
+            Self::Wait { .. } => "wait",
+            Self::Intent => "intent",
+            Self::Task { .. } => "task",
+            Self::Grayscale => "grayscale",
+            Self::SlowNetwork { .. } => "slow_network",
+            Self::HideSection => "hide_section",
+            Self::HoldNotifications => "hold_notifications",
+            Self::Block { .. } => "block",
+            Self::LockOut { .. } => "lock_out",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleTime {
+    #[serde(default)]
+    pub zone: Zone,
+    /// Minute of the day at which the rule's day starts. Defaults to 04:00.
+    #[serde(default = "default_day_resets")]
+    pub day_resets: u16,
+}
+
+fn default_day_resets() -> u16 {
+    4 * 60
+}
+
+impl Default for RuleTime {
+    fn default() -> Self {
+        Self {
+            zone: Zone::default(),
+            day_resets: default_day_resets(),
+        }
+    }
+}
+
+/// `"device"`, or an IANA zone name such as `"Europe/Lisbon"`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum Zone {
+    /// Follows the zone of the device evaluating the rule.
+    #[default]
+    Device,
+    Fixed(String),
+}
+
+impl From<String> for Zone {
+    fn from(value: String) -> Self {
+        if value == "device" {
+            Self::Device
+        } else {
+            Self::Fixed(value)
+        }
+    }
+}
+
+impl From<Zone> for String {
+    fn from(value: Zone) -> Self {
+        match value {
+            Zone::Device => "device".into(),
+            Zone::Fixed(name) => name,
+        }
+    }
+}
+
+/// What a silent device costs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Silence {
+    #[serde(default)]
+    pub policy: SilencePolicy,
+    /// How long without a heartbeat before a device counts as silent.
+    #[serde(default = "default_silence_after")]
+    pub after_ms: u64,
+}
+
+fn default_silence_after() -> u64 {
+    15 * 60 * 1000
+}
+
+impl Default for Silence {
+    fn default() -> Self {
+        Self {
+            policy: SilencePolicy::default(),
+            after_ms: default_silence_after(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SilencePolicy {
+    #[default]
+    Ignore,
+    /// A silent device's silent time counts as use of the target.
+    CountAsUsage,
+    /// The rule is in force on every other device while a device is silent.
+    Enforce,
+}
+
+/// The terms on which a block can be retired. All that are set must be met.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetireTerms {
+    /// How long after a retirement request the rule stops applying.
+    #[serde(default)]
+    pub delay_ms: u64,
+    /// The rule can't stop applying before this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<TimeMs>,
+    /// A `core/attestation` of kind `approval` naming the retirement, signed
+    /// by a client of this person, is also required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver: Option<PersonId>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn video_budget() -> serde_json::Value {
+        serde_json::json!({
+            "id": "r_abcdefghijklmnopqrstuvwxyz",
+            "kind": "block",
+            "owner": "p_abcdefghijklmnopqrstuvwxyz",
+            "subject": "p_abcdefghijklmnopqrstuvwxyz",
+            "name": "Video budget",
+            "target": { "any": [{ "category": "video" }] },
+            "when": { "aggregate": { "source": "target_seconds", "window": "day", "scope": "shared", "cmp": "over", "value": 2700.0 } },
+            "unless": {
+                "when": { "aggregate": {
+                    "source": { "events": { "type": "app.focus/session", "field": "minutes" } },
+                    "window": "day", "cmp": "at_least", "value": 30.0
+                } },
+                "grants_ms": 1_800_000
+            },
+            "action": [{ "do": "slow_network", "kbps": 150 }, { "do": "block" }],
+            "time": { "zone": "Europe/Lisbon", "day_resets": 240 },
+            "on_silence": { "policy": "count_as_usage" },
+            "retire": { "delay_ms": 86_400_000 }
+        })
+    }
+
+    #[test]
+    fn rule_round_trips() {
+        let rule: Rule = serde_json::from_value(video_budget()).unwrap();
+        rule.validate().unwrap();
+        assert_eq!(rule.time.zone, Zone::Fixed("Europe/Lisbon".into()));
+        assert_eq!(rule.min_version, 1);
+        assert_eq!(rule.on_silence.after_ms, 15 * 60 * 1000);
+        assert_eq!(rule.action[1], Action::Block { close: false });
+        let again: Rule = serde_json::from_value(serde_json::to_value(&rule).unwrap()).unwrap();
+        assert_eq!(rule, again);
+    }
+
+    #[test]
+    fn minimal_rule_gets_defaults() {
+        let rule: Rule = serde_json::from_value(serde_json::json!({
+            "id": "r_abcdefghijklmnopqrstuvwxyz", "kind": "allow",
+            "owner": "p_abcdefghijklmnopqrstuvwxyz", "subject": "p_abcdefghijklmnopqrstuvwxyz",
+            "target": { "any": [{ "app": "com.android.dialer" }] }
+        }))
+        .unwrap();
+        rule.validate().unwrap();
+        assert_eq!(rule.when, Condition::Always);
+        assert_eq!(rule.time.zone, Zone::Device);
+        assert_eq!(rule.time.day_resets, 240);
+    }
+
+    #[test]
+    fn validation_catches_shape_errors() {
+        let mut block: Rule = serde_json::from_value(video_budget()).unwrap();
+        block.action.clear();
+        assert!(block.validate().is_err());
+
+        let mut bad_schedule: Rule = serde_json::from_value(video_budget()).unwrap();
+        bad_schedule.when = Condition::Schedule(Schedule {
+            days: vec![8],
+            start: 0,
+            end: 60,
+        });
+        assert!(bad_schedule.validate().is_err());
+    }
+}

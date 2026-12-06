@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+mast-model = { path = "crates/mast-model" }
+mast-crypto = { path = "crates/mast-crypto" }
+mast-engine = { path = "crates/mast-engine" }
+mast-store = { path = "crates/mast-store" }
+mast-sync = { path = "crates/mast-sync" }
+mast-platform = { path = "crates/mast-platform" }
+mast-linux = { path = "crates/mast-linux" }
+mast-node = { path = "crates/mast-node" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

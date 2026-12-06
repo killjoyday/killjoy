@@ -1,0 +1,367 @@
+//! Core event types: the `data` of a [`Body`] whose type starts with `core/`.
+//!
+//! A type only ever gains optional fields. A breaking change gets a new name.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Body, ClientId, EventId, Matcher, ModelError, Rule, RuleId, StreamClass, StreamId, TimeMs,
+};
+
+macro_rules! core_events {
+    ($( $(#[$meta:meta])* $variant:ident($ty:ty) => $name:literal, )*) => {
+        /// A core event, parsed from a [`Body`].
+        #[derive(Debug, Clone, PartialEq)]
+        pub enum CoreEvent {
+            $( $(#[$meta])* $variant($ty), )*
+        }
+
+        impl CoreEvent {
+            pub fn type_name(&self) -> &'static str {
+                match self { $( Self::$variant(_) => $name, )* }
+            }
+
+            pub fn to_body(&self, time: TimeMs) -> Body {
+                let data = match self {
+                    $( Self::$variant(value) => serde_json::to_value(value), )*
+                };
+                Body {
+                    kind: self.type_name().to_owned(),
+                    time,
+                    data: data.expect("core event data is plain data and always serializes"),
+                }
+            }
+
+            /// `Ok(None)` for a type this build doesn't define, including every
+            /// `app.*` type.
+            pub fn from_body(body: &Body) -> Result<Option<Self>, ModelError> {
+                let event = match body.kind.as_str() {
+                    $( $name => Self::$variant(serde_json::from_value(body.data.clone()).map_err(|error| {
+                        ModelError::Malformed { what: $name, detail: error.to_string() }
+                    })?), )*
+                    _ => return Ok(None),
+                };
+                Ok(Some(event))
+            }
+        }
+    };
+}
+
+core_events! {
+    /// A foreground interval. The body's `time` is when it started.
+    Usage(Usage) => "core/usage",
+    Session(Session) => "core/session",
+    Notification(Notification) => "core/notification",
+    Context(Context) => "core/context",
+    Receipt(Receipt) => "core/receipt",
+    Report(Report) => "core/report",
+    Total(Total) => "core/total",
+    Rule(Rule) => "core/rule",
+    Retire(Retire) => "core/retire",
+    Cancel(Cancel) => "core/cancel",
+    Mapping(Mapping) => "core/mapping",
+    Contribution(Contribution) => "core/contribution",
+    Heartbeat(Heartbeat) => "core/heartbeat",
+    Capabilities(Capabilities) => "core/capabilities",
+    Attestation(Attestation) => "core/attestation",
+    Proposal(Proposal) => "core/proposal",
+    Snapshot(Snapshot) => "core/snapshot",
+    Directory(Directory) => "core/directory",
+}
+
+/// A foreground interval on the sending device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub seconds: u32,
+    /// Platform app id: an Android package name, a desktop app id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// Registrable domain, when the app is a browser or the source is DNS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// The section inside the service, where it can be seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// Window title. Sensitive: `detail` streams only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Items scrolled past, such as short videos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typing: Option<bool>,
+    /// Media was playing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub kind: SessionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub cause: SessionCause,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionKind {
+    /// The device was unlocked or woken.
+    Unlock,
+    /// An app or site came to the foreground.
+    Open,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionCause {
+    Notification,
+    Link,
+    Launcher,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notification {
+    pub app: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+}
+
+/// The context key now has this value on the sending device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Context {
+    pub key: String,
+    pub value: String,
+}
+
+/// Something enforcement did or saw.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receipt {
+    pub kind: ReceiptKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<RuleId>,
+    /// The action's name, as in [`crate::Action::name`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiptKind {
+    /// An action was applied.
+    Enforced,
+    /// The person tried to use something that was blocked.
+    Attempt,
+    /// An exit lifted a rule.
+    ExitUsed,
+    /// The device could enforce none of the rule's actions.
+    Unenforced,
+    /// The service, its permissions or the clock were interfered with.
+    Tamper,
+}
+
+/// Something the person said.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    /// `intent`, `rating`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+}
+
+/// One device's total for one of the subject's days. Replaced through its slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Total {
+    /// `YYYY-MM-DD` in the device's zone, with the day starting at 04:00.
+    pub day: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    pub seconds: u32,
+}
+
+/// Asks for a rule to be retired. Takes effect on the rule's own terms,
+/// counted from the relay's `received` time of this event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retire {
+    pub rule: RuleId,
+}
+
+/// Cancels a pending retirement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cancel {
+    /// The id of the `core/retire` event.
+    pub retire: EventId,
+}
+
+/// Puts a member under a label, or takes it out. Adding is instant. A removal
+/// counts against each block after that block's delay, like an allow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mapping {
+    pub op: MappingOp,
+    /// An app, domain or service.
+    pub member: Matcher,
+    pub label: Label,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MappingOp {
+    Add,
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Label {
+    Category(String),
+    Service(String),
+}
+
+/// One device's contribution to one shared aggregate for the current window.
+/// Replaced through its slot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Contribution {
+    pub rule: RuleId,
+    /// Which of the rule's aggregates this is for, counting from 0 in
+    /// depth-first order through `when` and then `unless`.
+    #[serde(default)]
+    pub aggregate: u32,
+    /// When the window this value covers started.
+    pub window_start: TimeMs,
+    pub value: f64,
+}
+
+/// "This device's service is running." Replaced through its slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Heartbeat {
+    /// The [`crate::MODEL_VERSION`] of the sender.
+    pub version: u32,
+    /// The sender's own clock, to compare with the relay's `received`.
+    pub clock: TimeMs,
+    pub platform: String,
+}
+
+/// What a device can observe and enforce. Replaced through its slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub platform: String,
+    /// Signals it can log: `foreground`, `section`, `session`, `notification`, `idle`, `items`.
+    #[serde(default)]
+    pub observe: Vec<String>,
+    /// Action names it can enforce, as in [`crate::Action::name`].
+    #[serde(default)]
+    pub enforce: Vec<String>,
+}
+
+/// A signed statement that something happened.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Attestation {
+    /// `scan`, `task`, `approval`, `payment`, or anything a rule names.
+    pub kind: String,
+    /// What it is about: a key name, a rule id, a `core/retire` event id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// A change an agent suggests. It does nothing until a device acts on it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Proposal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add: Option<Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retire: Option<RuleId>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+/// The engine's state up to `upto`, so a new device needn't replay history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub upto: u64,
+    /// The engine defines the shape.
+    pub state: serde_json::Value,
+}
+
+/// The streams whose ids can't be derived. Replaced through its slot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Directory {
+    pub streams: Vec<DirectoryEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryEntry {
+    pub stream: StreamId,
+    pub class: StreamClass,
+    /// The client the stream belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<ClientId>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_round_trips_through_a_body() {
+        let event = CoreEvent::Usage(Usage {
+            seconds: 300,
+            app: Some("com.google.android.youtube".into()),
+            service: Some("youtube".into()),
+            category: Some("video".into()),
+            section: Some("shorts".into()),
+            ..Usage::default()
+        });
+        let body = event.to_body(TimeMs(1_796_500_000_000));
+        assert_eq!(body.kind, "core/usage");
+        assert_eq!(body.data["seconds"], 300);
+        assert!(body.data.get("title").is_none());
+        assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(event));
+    }
+
+    #[test]
+    fn unknown_types_are_not_errors() {
+        let body = Body {
+            kind: "app.strava/run".into(),
+            time: TimeMs(0),
+            data: serde_json::json!({ "km": 5 }),
+        };
+        assert_eq!(CoreEvent::from_body(&body).unwrap(), None);
+    }
+
+    #[test]
+    fn malformed_core_data_is_an_error() {
+        let body = Body {
+            kind: "core/usage".into(),
+            time: TimeMs(0),
+            data: serde_json::json!({ "seconds": "many" }),
+        };
+        assert!(CoreEvent::from_body(&body).is_err());
+    }
+}
