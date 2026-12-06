@@ -3046,7 +3046,7 @@ impl OtherDevice {
     async fn contribute(&mut self, f: &Fixture, rule: &RuleId, window_start: TimeMs, value: f64) {
         f.clock.advance(1);
         let now = f.node.status().await.unwrap().now;
-        self.seq += 1;
+        self.seq = f.node.state().unwrap().take_loopback_seq();
         let body = CoreEvent::Contribution(mast_model::Contribution {
             rule: rule.clone(),
             aggregate: 0,
@@ -4224,7 +4224,6 @@ async fn the_run_loop_keeps_time_with_the_relay() {
 struct TestClient {
     identity: mast_crypto::Identity,
     ext: mast_model::StreamId,
-    seq: std::cell::Cell<u64>,
 }
 
 impl TestClient {
@@ -4280,11 +4279,7 @@ impl TestClient {
         let ext_key = st.account.new_key(ext.clone(), 1, now);
         Account::save_key(&st.store, &ext_key).unwrap();
         st.refresh_facts();
-        Self {
-            identity,
-            ext,
-            seq: std::cell::Cell::new(1_000),
-        }
+        Self { identity, ext }
     }
 
     /// Seals `event` into the `rules` stream, or into this client's `ext`
@@ -4296,15 +4291,14 @@ impl TestClient {
         event: Body,
         received: TimeMs,
     ) -> mast_model::Envelope {
-        let st = f.node.state().unwrap();
+        let mut st = f.node.state().unwrap();
         let stream = if rules {
             st.account.stream(StreamClass::Rules, None)
         } else {
             self.ext.clone()
         };
         let (epoch, public) = st.account.public[&stream].clone();
-        let seq = self.seq.get() + 1;
-        self.seq.set(seq);
+        let seq = st.take_loopback_seq();
         let mut env = mast_crypto::seal_event(
             &self.identity,
             &stream,
