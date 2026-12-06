@@ -1,0 +1,742 @@
+{
+  "bodies": [
+    {
+      "data": {
+        "app": "org.mozilla.firefox",
+        "category": "video",
+        "domain": "youtube.com",
+        "items": 12,
+        "media": true,
+        "seconds": 300,
+        "section": "shorts",
+        "service": "youtube",
+        "title": "A video",
+        "typing": false
+      },
+      "time": 1796100000000,
+      "type": "core/usage"
+    },
+    {
+      "data": {
+        "app": "org.mozilla.firefox",
+        "category": "video",
+        "cause": "notification",
+        "kind": "unlock",
+        "service": "youtube"
+      },
+      "time": 1796100001000,
+      "type": "core/session"
+    },
+    {
+      "data": {
+        "app": "org.mozilla.firefox",
+        "category": "video",
+        "cause": "link",
+        "kind": "open",
+        "service": "youtube"
+      },
+      "time": 1796100002000,
+      "type": "core/session"
+    },
+    {
+      "data": {
+        "app": "org.mozilla.firefox",
+        "category": "video",
+        "cause": "launcher",
+        "kind": "open",
+        "service": "youtube"
+      },
+      "time": 1796100003000,
+      "type": "core/session"
+    },
+    {
+      "data": {
+        "app": "org.mozilla.firefox",
+        "category": "video",
+        "cause": "unknown",
+        "kind": "open",
+        "service": "youtube"
+      },
+      "time": 1796100004000,
+      "type": "core/session"
+    },
+    {
+      "data": {
+        "app": "org.signal",
+        "service": "signal"
+      },
+      "time": 1796100005000,
+      "type": "core/notification"
+    },
+    {
+      "data": {
+        "key": "location",
+        "value": "home"
+      },
+      "time": 1796100006000,
+      "type": "core/context"
+    },
+    {
+      "data": {
+        "action": "slow_network",
+        "app": "com.google.android.youtube",
+        "detail": "tried twice",
+        "kind": "enforced",
+        "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+      },
+      "time": 1796100007000,
+      "type": "core/receipt"
+    },
+    {
+      "data": {
+        "action": "slow_network",
+        "app": "com.google.android.youtube",
+        "detail": "tried twice",
+        "kind": "attempt",
+        "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+      },
+      "time": 1796100008000,
+      "type": "core/receipt"
+    },
+    {
+      "data": {
+        "action": "slow_network",
+        "app": "com.google.android.youtube",
+        "detail": "tried twice",
+        "kind": "exit_used",
+        "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+      },
+      "time": 1796100009000,
+      "type": "core/receipt"
+    },
+    {
+      "data": {
+        "action": "slow_network",
+        "app": "com.google.android.youtube",
+        "detail": "tried twice",
+        "kind": "unenforced",
+        "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+      },
+      "time": 1796100010000,
+      "type": "core/receipt"
+    },
+    {
+      "data": {
+        "action": "slow_network",
+        "app": "com.google.android.youtube",
+        "detail": "tried twice",
+        "kind": "tamper",
+        "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+      },
+      "time": 1796100011000,
+      "type": "core/receipt"
+    },
+    {
+      "data": {
+        "app": "com.google.android.youtube",
+        "kind": "rating",
+        "text": "not worth it",
+        "value": 2.5
+      },
+      "time": 1796100012000,
+      "type": "core/report"
+    },
+    {
+      "data": {
+        "category": "video",
+        "day": "2026-12-01",
+        "seconds": 5400
+      },
+      "time": 1796100013000,
+      "type": "core/total"
+    },
+    {
+      "data": {
+        "day": "2026-12-01",
+        "seconds": 3600,
+        "service": "youtube"
+      },
+      "time": 1796100014000,
+      "type": "core/total"
+    },
+    {
+      "data": {
+        "action": [
+          {
+            "do": "inform"
+          },
+          {
+            "do": "wait",
+            "seconds": 20
+          },
+          {
+            "do": "intent"
+          },
+          {
+            "do": "task",
+            "kind": "math"
+          },
+          {
+            "do": "grayscale"
+          },
+          {
+            "do": "slow_network",
+            "kbps": 150
+          },
+          {
+            "do": "hide_section"
+          },
+          {
+            "do": "hold_notifications"
+          },
+          {
+            "close": true,
+            "do": "block"
+          },
+          {
+            "allow": [
+              {
+                "app": "com.android.dialer"
+              }
+            ],
+            "do": "lock_out",
+            "screen_off": true
+          }
+        ],
+        "id": "r_cuxqftj5zhxif4ke5br6a573ku",
+        "kind": "block",
+        "min_version": 1,
+        "name": "Video budget",
+        "on_silence": {
+          "after_ms": 900000,
+          "policy": "count_as_usage"
+        },
+        "owner": "p_tbcoq2fizmpojsahkdurcmeww4",
+        "retire": {
+          "approver": "p_yzxhdcjpdkb5wugjbtl5aplzhu",
+          "delay_ms": 86400000,
+          "not_before": 1796704800000
+        },
+        "subject": "p_tbcoq2fizmpojsahkdurcmeww4",
+        "target": {
+          "any": [
+            {
+              "category": "video"
+            },
+            {
+              "service": "youtube"
+            },
+            {
+              "app": "com.google.android.youtube"
+            },
+            {
+              "domain": "youtube.com"
+            },
+            {
+              "section": {
+                "section": "shorts",
+                "service": "youtube"
+              }
+            },
+            {
+              "device": "c_gghazvp7f3qxwkellwp4lgycqi"
+            },
+            {
+              "local": {
+                "device": "c_gghazvp7f3qxwkellwp4lgycqi",
+                "token": "opaque-token"
+              }
+            }
+          ]
+        },
+        "time": {
+          "day_resets": 240,
+          "zone": "Europe/Lisbon"
+        },
+        "unless": {
+          "grants_ms": 1800000,
+          "when": {
+            "aggregate": {
+              "cmp": "at_least",
+              "scope": "shared",
+              "source": {
+                "events": {
+                  "field": "minutes",
+                  "from": "c_tnyjqzs3l27aqplberpe4yjcmi",
+                  "matching": {
+                    "kind": "run"
+                  },
+                  "type": "app.workout/finished"
+                }
+              },
+              "value": 30.0,
+              "window": {
+                "rolling_ms": 86400000
+              }
+            }
+          }
+        },
+        "when": {
+          "all": [
+            {
+              "aggregate": {
+                "cmp": "over",
+                "scope": "shared",
+                "source": "target_seconds",
+                "value": 2700.0,
+                "window": "day"
+              }
+            },
+            {
+              "any": [
+                {
+                  "schedule": {
+                    "days": [
+                      1,
+                      2,
+                      3,
+                      4,
+                      5
+                    ],
+                    "end": 360,
+                    "start": 1320
+                  }
+                },
+                {
+                  "not": {
+                    "context": {
+                      "is": "home",
+                      "key": "location"
+                    }
+                  }
+                },
+                "always"
+              ]
+            },
+            {
+              "between": {
+                "from": 1796100000000,
+                "to": 1796107200000
+              }
+            },
+            {
+              "aggregate": {
+                "cmp": "at_least",
+                "scope": "local",
+                "source": "target_opens",
+                "value": 20.0,
+                "window": "week"
+              }
+            },
+            {
+              "aggregate": {
+                "cmp": "under",
+                "scope": "local",
+                "source": "target_items",
+                "value": 15.5,
+                "window": "hour"
+              }
+            },
+            {
+              "aggregate": {
+                "cmp": "over",
+                "scope": "local",
+                "source": "target_seconds",
+                "value": 600.0,
+                "window": "session"
+              }
+            }
+          ]
+        }
+      },
+      "time": 1796100015000,
+      "type": "core/rule"
+    },
+    {
+      "data": {
+        "id": "r_mpzl7jzft4prgofp5hx2qteihq",
+        "kind": "allow",
+        "min_version": 1,
+        "name": "Phone and maps",
+        "on_silence": {
+          "after_ms": 900000,
+          "policy": "ignore"
+        },
+        "owner": "p_tbcoq2fizmpojsahkdurcmeww4",
+        "retire": {
+          "delay_ms": 0
+        },
+        "subject": "p_tbcoq2fizmpojsahkdurcmeww4",
+        "target": {
+          "all_except": [
+            {
+              "category": "social"
+            }
+          ]
+        },
+        "time": {
+          "day_resets": 240,
+          "zone": "device"
+        },
+        "when": "always"
+      },
+      "time": 1796100016000,
+      "type": "core/rule"
+    },
+    {
+      "data": {
+        "action": [
+          {
+            "close": false,
+            "do": "block"
+          }
+        ],
+        "id": "r_5g5ilbat6uk2w7wqpdrptcpvwe",
+        "kind": "block",
+        "min_version": 1,
+        "name": "Wind down",
+        "on_silence": {
+          "after_ms": 600000,
+          "policy": "enforce"
+        },
+        "owner": "p_tbcoq2fizmpojsahkdurcmeww4",
+        "retire": {
+          "delay_ms": 3600000
+        },
+        "subject": "p_tbcoq2fizmpojsahkdurcmeww4",
+        "target": {
+          "any": [
+            {
+              "category": "video"
+            }
+          ]
+        },
+        "time": {
+          "day_resets": 240,
+          "zone": "device"
+        },
+        "when": "always"
+      },
+      "time": 1796100017000,
+      "type": "core/rule"
+    },
+    {
+      "data": {
+        "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+      },
+      "time": 1796100018000,
+      "type": "core/retire"
+    },
+    {
+      "data": {
+        "retire": "01M8QYE280E50J4GTHE1R259DY"
+      },
+      "time": 1796100019000,
+      "type": "core/cancel"
+    },
+    {
+      "data": {
+        "label": {
+          "category": "video"
+        },
+        "member": {
+          "domain": "vimeo.com"
+        },
+        "op": "add"
+      },
+      "time": 1796100020000,
+      "type": "core/mapping"
+    },
+    {
+      "data": {
+        "label": {
+          "service": "vimeo"
+        },
+        "member": {
+          "app": "com.vimeo.android"
+        },
+        "op": "remove"
+      },
+      "time": 1796100021000,
+      "type": "core/mapping"
+    },
+    {
+      "data": {
+        "aggregate": 1,
+        "rule": "r_cuxqftj5zhxif4ke5br6a573ku",
+        "value": 1234.5,
+        "window_start": 1796097600000
+      },
+      "time": 1796100022000,
+      "type": "core/contribution"
+    },
+    {
+      "data": {
+        "clock": 1796099998000,
+        "platform": "linux",
+        "version": 1
+      },
+      "time": 1796100023000,
+      "type": "core/heartbeat"
+    },
+    {
+      "data": {
+        "enforce": [
+          "block",
+          "inform"
+        ],
+        "observe": [
+          "foreground",
+          "idle"
+        ],
+        "platform": "linux"
+      },
+      "time": 1796100024000,
+      "type": "core/capabilities"
+    },
+    {
+      "data": {
+        "detail": "ok by me",
+        "kind": "approval",
+        "subject": "01M8QYE280E50J4GTHE1R259DY",
+        "value": 1.0
+      },
+      "time": 1796100025000,
+      "type": "core/attestation"
+    },
+    {
+      "data": {
+        "add": {
+          "action": [
+            {
+              "close": false,
+              "do": "block"
+            }
+          ],
+          "id": "r_5g5ilbat6uk2w7wqpdrptcpvwe",
+          "kind": "block",
+          "min_version": 1,
+          "name": "Wind down",
+          "on_silence": {
+            "after_ms": 600000,
+            "policy": "enforce"
+          },
+          "owner": "p_tbcoq2fizmpojsahkdurcmeww4",
+          "retire": {
+            "delay_ms": 3600000
+          },
+          "subject": "p_tbcoq2fizmpojsahkdurcmeww4",
+          "target": {
+            "any": [
+              {
+                "category": "video"
+              }
+            ]
+          },
+          "time": {
+            "day_resets": 240,
+            "zone": "device"
+          },
+          "when": "always"
+        },
+        "reason": "Video is over three hours today.",
+        "retire": "r_cuxqftj5zhxif4ke5br6a573ku"
+      },
+      "time": 1796100026000,
+      "type": "core/proposal"
+    },
+    {
+      "data": {
+        "state": {
+          "events": [],
+          "exit_memory": {}
+        },
+        "upto": 1042
+      },
+      "time": 1796100027000,
+      "type": "core/snapshot"
+    },
+    {
+      "data": {
+        "streams": [
+          {
+            "class": "summary",
+            "name": "summary",
+            "stream": "s_sco7hhpwpbr6zpcecnw6gkragu"
+          },
+          {
+            "class": "rules",
+            "name": "rules",
+            "stream": "s_32n7aefux57owcnu666aqglaai"
+          },
+          {
+            "class": "state",
+            "name": "state",
+            "stream": "s_d4aago2zezx3kmkj225xpiji6a"
+          },
+          {
+            "class": "detail",
+            "name": "Pixel 9",
+            "owner": "c_gghazvp7f3qxwkellwp4lgycqi",
+            "stream": "s_jhkxxspavqgkdprqa2wftndjua"
+          },
+          {
+            "class": "ext",
+            "name": "Focus timer",
+            "owner": "c_tnyjqzs3l27aqplberpe4yjcmi",
+            "stream": "s_evtmvkytnqmb4ptyrag4vianme"
+          }
+        ]
+      },
+      "time": 1796100028000,
+      "type": "core/directory"
+    }
+  ],
+  "envelopes": [
+    {
+      "body": "bm90IGEgcmVhbCBib2R5",
+      "epoch": 3,
+      "id": "01M8QYE28017389RJ307KVYTG9",
+      "received": 1796100041000,
+      "sender": "c_tnyjqzs3l27aqplberpe4yjcmi",
+      "seq": 1042,
+      "sig": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "slot": "2hYxsusJmULzPvFoKwozvA",
+      "stream": "s_evtmvkytnqmb4ptyrag4vianme"
+    }
+  ],
+  "grants": [
+    {
+      "account": "a_hn52xv7rywl7bblfhygosmh3he",
+      "client": "c_gghazvp7f3qxwkellwp4lgycqi",
+      "enc_key": "rPKOIMvTQj_zBMxwNjWi3dmMgMH2dmq2uM5gUR8FzW4",
+      "expires_at": null,
+      "issue": true,
+      "issued_at": 1796100000000,
+      "issuer": "c_bck2bqot343o6yldvkvfwam22y",
+      "kind": "device",
+      "name": "A client",
+      "person": "p_tbcoq2fizmpojsahkdurcmeww4",
+      "rules": {
+        "add_allow": true,
+        "add_block": {
+          "max_retire_ms": null
+        },
+        "retire": true
+      },
+      "sign_key": "pB_Psw62IKTFDzUeeS6u3K2txK2eZaCEt9GRtPeM_No",
+      "streams": {
+        "*": [
+          "append",
+          "read"
+        ]
+      },
+      "v": 1
+    },
+    {
+      "account": "a_hn52xv7rywl7bblfhygosmh3he",
+      "client": "c_tnyjqzs3l27aqplberpe4yjcmi",
+      "enc_key": "K8RDtiYwX8Hd5EXiZLO8-g4HR3sbGTRLd79ai6DUlDA",
+      "expires_at": 1827636000000,
+      "issue": false,
+      "issued_at": 1796100000000,
+      "issuer": "c_gghazvp7f3qxwkellwp4lgycqi",
+      "kind": "app",
+      "name": "A client",
+      "person": "p_tbcoq2fizmpojsahkdurcmeww4",
+      "sign_key": "LpwMiOFQfB3gjWjdmCkvGRMmr4lA-9L7Dga8D1DI_OA",
+      "streams": {
+        "s_evtmvkytnqmb4ptyrag4vianme": [
+          "append"
+        ]
+      },
+      "v": 1
+    },
+    {
+      "account": "a_hn52xv7rywl7bblfhygosmh3he",
+      "client": "c_fqbfwtipuc24akr5n3xmeshf5a",
+      "enc_key": "01KOmPQziebbJubkd9Oxba8xAOCvZ-zXVvxZSRHeExs",
+      "expires_at": 1798692000000,
+      "issue": false,
+      "issued_at": 1796100000000,
+      "issuer": "c_gghazvp7f3qxwkellwp4lgycqi",
+      "kind": "agent",
+      "name": "A client",
+      "person": "p_tbcoq2fizmpojsahkdurcmeww4",
+      "rules": {
+        "add_allow": false,
+        "add_block": {
+          "max_retire_ms": 3600000
+        },
+        "retire": false
+      },
+      "sign_key": "D7gCHRG4NrwifeGvNyQmEUqswey5HjEOH_1Yi0GcKI8",
+      "streams": {
+        "s_32n7aefux57owcnu666aqglaai": [
+          "append",
+          "read"
+        ],
+        "s_evtmvkytnqmb4ptyrag4vianme": [
+          "append",
+          "read"
+        ],
+        "s_sco7hhpwpbr6zpcecnw6gkragu": [
+          "read"
+        ]
+      },
+      "v": 1
+    }
+  ],
+  "pairing_requests": [
+    {
+      "enc_key": "rPKOIMvTQj_zBMxwNjWi3dmMgMH2dmq2uM5gUR8FzW4",
+      "kind": "device",
+      "name": "Pixel 9",
+      "sign_key": "pB_Psw62IKTFDzUeeS6u3K2txK2eZaCEt9GRtPeM_No"
+    },
+    {
+      "enc_key": "K8RDtiYwX8Hd5EXiZLO8-g4HR3sbGTRLd79ai6DUlDA",
+      "kind": "app",
+      "name": "Focus timer",
+      "sign_key": "LpwMiOFQfB3gjWjdmCkvGRMmr4lA-9L7Dga8D1DI_OA"
+    },
+    {
+      "enc_key": "01KOmPQziebbJubkd9Oxba8xAOCvZ-zXVvxZSRHeExs",
+      "kind": "agent",
+      "name": "Coach",
+      "sign_key": "D7gCHRG4NrwifeGvNyQmEUqswey5HjEOH_1Yi0GcKI8"
+    }
+  ],
+  "pairing_responses": [
+    {
+      "account": "a_hn52xv7rywl7bblfhygosmh3he",
+      "account_secret": "bEsrAW00y5gDr-oi-kCHCiYmRjUCxWjxtcve0xgCj4Y",
+      "grant": "e30.AA",
+      "person": "p_tbcoq2fizmpojsahkdurcmeww4",
+      "relay": "https://relay.example",
+      "roots": [
+        "QDjaPg-VJe4ItroGyYLnKQnSAF75ffwbLWn4qNVHhrY"
+      ]
+    }
+  ],
+  "revocations": [
+    {
+      "account": "a_hn52xv7rywl7bblfhygosmh3he",
+      "client": "c_tnyjqzs3l27aqplberpe4yjcmi",
+      "issuer": "c_gghazvp7f3qxwkellwp4lgycqi",
+      "revoked_at": 1796100010000,
+      "v": 1
+    }
+  ],
+  "stream_keys": [
+    {
+      "account": "a_hn52xv7rywl7bblfhygosmh3he",
+      "enc_key": "Kb0TataOtBsAhtq7byIupaFd8DzSKn6wfUZnWST0MGY",
+      "epoch": 3,
+      "issued_at": 1796100003000,
+      "issuer": "c_gghazvp7f3qxwkellwp4lgycqi",
+      "stream": "s_evtmvkytnqmb4ptyrag4vianme",
+      "v": 1
+    }
+  ]
+}

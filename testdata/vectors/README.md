@@ -33,6 +33,10 @@ One event sealed to a stream key and signed.
 - `signing_input`, `sig`, `signer_key`: the event signature.
 - `envelope`: the envelope as a client sends it (no `seq` or `received`).
 
+### `event_unslotted.json`
+
+An event with no slot, sent by an app to its `ext` stream: the path a connected app or agent takes. The fields are those of `event.json` without `slot_key`, and `aad` ends with the line feed that precedes the empty slot. The sender is the `app` of `grants.json`, and the body is an `app.focus/session` event at epoch 3.
+
 ### `grants.json`
 
 A grant chain on one account, with the expected result of chain checks.
@@ -82,3 +86,14 @@ Values derived without signing.
 - `client`: a client and its derived id.
 - `slot`: the `sign_seed`, `slot_secret` (HKDF-SHA256 of the seed, no salt, info `mast/slot/v1`), a `logical_key` and the resulting `slot`.
 - `event_id`: a ULID from `time` and 10 bytes of `randomness`.
+
+### `model.json`
+
+One sample of every JSON shape in `crates/mast-model`, so that another implementation's types can be checked against exactly what the Rust model writes. Nothing in it is cryptographic. Every field of every struct is present and every enum variant is used; the generator names each field and matches each enum exhaustively, so it stops compiling when the model gains a field or variant without a sample.
+
+- `bodies`: event bodies `{ type, time, data }`, at least one for every core event type. The `core/rule` bodies cover every target, condition, source, window, action and retirement term.
+- `grants`, `revocations`, `stream_keys`: payloads as they are before signing, for a device, an add-only app and an agent with a rule cap.
+- `pairing_requests`, `pairing_responses`: the plaintext of pairing boxes, for each client kind.
+- `envelopes`: an envelope as the relay returns it, with `slot`, `seq` and `received`. Its body and signature are placeholders.
+
+A reader should accept every sample and write it back unchanged, and should have no field or variant that no sample uses. `sdk/ts/test/unit/model.test.ts` checks both.
