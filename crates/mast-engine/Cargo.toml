@@ -1,0 +1,18 @@
+[package]
+name = "mast-engine"
+description = "Mast rule evaluation. Pure: events and the time go in, decisions come out."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+mast-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,461 @@
+//! Sorting stored events into what evaluation needs, keeping only the ones
+//! that count.
+//!
+//! The index is rebuilt from every stored event on each evaluation, so the
+//! answer depends only on the set of events and never on the order they came in.
+
+use std::collections::BTreeMap;
+
+use chrono_tz::Tz;
+use mast_model::{
+    Action, Body, ClientId, ClientKind, Condition, Contribution, CoreEvent, EventId, Label,
+    MappingOp, Matcher, PersonId, ReceiptKind, RetireTerms, Rule, RuleId, RuleKind, RuleTime,
+    SessionKind, Silence, StreamClass, StreamId, Target, TimeMs, MODEL_VERSION,
+};
+use serde_json::Value;
+
+use crate::facts::Facts;
+use crate::time::rule_zone;
+
+/// An event as the engine keeps it, with its body parsed once.
+#[derive(Debug, Clone)]
+pub(crate) struct Stored {
+    pub id: EventId,
+    pub stream: StreamId,
+    pub sender: ClientId,
+    pub received: Option<TimeMs>,
+    pub body: Body,
+    pub parsed: Parsed,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Parsed {
+    /// A `core/rule`, read as far as this build can. `None` if unusable.
+    Rule(Option<ReadRule>),
+    Core(CoreEvent),
+    /// An `app.*` type, a core type this build doesn't define, or a
+    /// malformed core body. Only `events` aggregate sources look at these.
+    Other,
+}
+
+impl Parsed {
+    pub fn of(body: &Body) -> Self {
+        if body.kind == "core/rule" {
+            return Self::Rule(read_rule(&body.data));
+        }
+        match CoreEvent::from_body(body) {
+            Ok(Some(event)) => Self::Core(event),
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ReadRule {
+    pub rule: Rule,
+    pub unreadable: bool,
+    pub retirable: bool,
+}
+
+/// Reads a rule body. A rule this build understands must parse and validate.
+/// A rule for a newer model version is read leniently into a plain block of
+/// its target, so it can fail closed.
+fn read_rule(data: &Value) -> Option<ReadRule> {
+    let min_version = data.get("min_version").and_then(Value::as_u64).unwrap_or(1);
+    if min_version <= u64::from(MODEL_VERSION) {
+        let rule: Rule = serde_json::from_value(data.clone()).ok()?;
+        rule.validate().ok()?;
+        return Some(ReadRule {
+            rule,
+            unreadable: false,
+            retirable: true,
+        });
+    }
+    // An allow we can't read would only loosen things: ignore it.
+    if data.get("kind").and_then(Value::as_str) == Some("allow") {
+        return None;
+    }
+    let field = |name: &str| data.get(name).and_then(Value::as_str);
+    let id = RuleId::parse(field("id")?).ok()?;
+    let owner = PersonId::parse(field("owner")?).ok()?;
+    let subject = PersonId::parse(field("subject")?).ok()?;
+    // A target we can't read is everything.
+    let target = data
+        .get("target")
+        .and_then(|t| serde_json::from_value(t.clone()).ok())
+        .unwrap_or(Target::AllExcept(Vec::new()));
+    let (retire, retirable) = match data.get("retire") {
+        None => (RetireTerms::default(), true),
+        Some(terms) => match serde_json::from_value(terms.clone()) {
+            Ok(terms) => (terms, true),
+            Err(_) => (RetireTerms::default(), false),
+        },
+    };
+    Some(ReadRule {
+        rule: Rule {
+            id,
+            kind: RuleKind::Block,
+            owner,
+            subject,
+            name: String::new(),
+            target,
+            when: Condition::Always,
+            unless: None,
+            action: vec![Action::Block { close: false }],
+            time: RuleTime::default(),
+            on_silence: Silence::default(),
+            min_version: u32::try_from(min_version).unwrap_or(u32::MAX),
+            retire,
+        },
+        unreadable: true,
+        retirable,
+    })
+}
+
+/// A rule that counts.
+#[derive(Debug)]
+pub(crate) struct RuleEntry {
+    /// For an unreadable rule, a plain block of its target.
+    pub rule: Rule,
+    pub event: EventId,
+    /// The relay's `received` time, or now for a block this device made and
+    /// hasn't sent yet.
+    pub received: TimeMs,
+    pub unreadable: bool,
+    /// False when the retirement terms of an unreadable rule couldn't be read.
+    pub retirable: bool,
+    /// The zone its calendar follows. UTC for unreadable rules, which don't use it.
+    pub zone: Tz,
+}
+
+#[derive(Debug)]
+pub(crate) struct RetireEntry<'a> {
+    pub event: &'a EventId,
+    pub rule: &'a RuleId,
+    pub person: &'a PersonId,
+    pub can_retire: bool,
+    pub received: TimeMs,
+}
+
+#[derive(Debug)]
+pub(crate) struct CancelEntry<'a> {
+    pub retire: &'a EventId,
+    pub person: &'a PersonId,
+    /// Now, for a cancellation this device hasn't sent yet.
+    pub received: TimeMs,
+}
+
+#[derive(Debug)]
+pub(crate) struct Approval<'a> {
+    pub subject: &'a str,
+    pub person: &'a PersonId,
+    pub received: TimeMs,
+}
+
+#[derive(Debug)]
+pub(crate) struct MappingEntry<'a> {
+    pub event: &'a EventId,
+    pub op: MappingOp,
+    pub member: &'a Matcher,
+    pub label: &'a Label,
+    /// `None` for a mapping this device hasn't sent yet.
+    pub received: Option<TimeMs>,
+    pub add_block: bool,
+    pub add_allow: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct ExitReceipt<'a> {
+    pub rule: &'a RuleId,
+    pub person: &'a PersonId,
+    /// `None` for a receipt this device hasn't sent yet.
+    pub received: Option<TimeMs>,
+}
+
+/// One activity's identity, borrowed from an event or an [`crate::Activity`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Act<'a> {
+    pub device: &'a ClientId,
+    pub app: Option<&'a str>,
+    pub domain: Option<&'a str>,
+    pub service: Option<&'a str>,
+    pub category: Option<&'a str>,
+    pub section: Option<&'a str>,
+    pub local: Option<&'a str>,
+}
+
+#[derive(Debug)]
+pub(crate) struct UsageEntry<'a> {
+    pub sender: &'a ClientId,
+    pub start: TimeMs,
+    pub end: TimeMs,
+    pub items: u32,
+    pub act: Act<'a>,
+}
+
+#[derive(Debug)]
+pub(crate) struct OpenEntry<'a> {
+    pub sender: &'a ClientId,
+    pub time: TimeMs,
+    pub act: Act<'a>,
+}
+
+/// An event that may feed an `events` aggregate source.
+#[derive(Debug)]
+pub(crate) struct Countable<'a> {
+    pub sender: &'a ClientId,
+    pub kind: &'a str,
+    /// The relay's time, or now for this device's unsent events.
+    pub time: TimeMs,
+    pub data: &'a Value,
+}
+
+/// Sort key for "latest": received time, with unsent events at now, then id.
+type Order<'a> = (TimeMs, &'a EventId);
+
+#[derive(Debug, Default)]
+pub(crate) struct Index<'a> {
+    pub rules: BTreeMap<RuleId, RuleEntry>,
+    pub retires: Vec<RetireEntry<'a>>,
+    pub cancels: Vec<CancelEntry<'a>>,
+    pub approvals: Vec<Approval<'a>>,
+    pub mappings: Vec<MappingEntry<'a>>,
+    pub exits: Vec<ExitReceipt<'a>>,
+    /// Latest heartbeat `received` per device.
+    pub heartbeats: BTreeMap<&'a ClientId, TimeMs>,
+    /// Latest contribution per other device, rule and aggregate.
+    pub contributions: BTreeMap<(&'a ClientId, &'a RuleId, u32), (Order<'a>, &'a Contribution)>,
+    pub usage: Vec<UsageEntry<'a>>,
+    pub opens: Vec<OpenEntry<'a>>,
+    /// This device's unlock times, by its own clock.
+    pub unlocks: Vec<TimeMs>,
+    /// Latest context value per key on this device, by the event's own time.
+    pub context: BTreeMap<&'a str, ((TimeMs, &'a EventId), &'a str)>,
+    pub countable: Vec<Countable<'a>>,
+}
+
+impl<'a> Index<'a> {
+    pub fn build(
+        events: impl IntoIterator<Item = &'a Stored>,
+        facts: &'a Facts,
+        now: TimeMs,
+        device_zone: Option<Tz>,
+    ) -> Self {
+        let mut index = Self::default();
+        for event in events {
+            index.add(event, facts, now, device_zone);
+        }
+        index
+    }
+
+    fn add(&mut self, e: &'a Stored, facts: &'a Facts, now: TimeMs, device_zone: Option<Tz>) {
+        let Some(client) = facts.clients.get(&e.sender) else {
+            return;
+        };
+        let mine = e.sender == facts.this_device;
+        // Only this device can hold events the relay hasn't stamped.
+        if e.received.is_none() && !mine {
+            return;
+        }
+        let stream = facts.streams.get(&e.stream);
+        let class = stream.map(|s| s.class);
+        let own_detail = class == Some(StreamClass::Detail)
+            && stream.and_then(|s| s.owner.as_ref()) == Some(&e.sender)
+            && client.kind == ClientKind::Device;
+        let in_rules = class == Some(StreamClass::Rules);
+        let in_state = class == Some(StreamClass::State) && client.kind == ClientKind::Device;
+        let at_now = e.received.unwrap_or(now);
+
+        self.countable.push(Countable {
+            sender: &e.sender,
+            kind: &e.body.kind,
+            time: at_now,
+            data: &e.body.data,
+        });
+
+        let event = match &e.parsed {
+            Parsed::Rule(Some(read)) if in_rules => {
+                self.add_rule(e, read, client, now, device_zone);
+                return;
+            }
+            Parsed::Core(event) => event,
+            _ => return,
+        };
+        let caps = client.rules.as_ref();
+        match event {
+            CoreEvent::Retire(retire) if in_rules => {
+                if let Some(received) = e.received {
+                    self.retires.push(RetireEntry {
+                        event: &e.id,
+                        rule: &retire.rule,
+                        person: &client.person,
+                        can_retire: caps.is_some_and(|c| c.retire),
+                        received,
+                    });
+                }
+            }
+            CoreEvent::Cancel(cancel) if in_rules => self.cancels.push(CancelEntry {
+                retire: &cancel.retire,
+                person: &client.person,
+                received: at_now,
+            }),
+            CoreEvent::Mapping(mapping) if in_rules => self.mappings.push(MappingEntry {
+                event: &e.id,
+                op: mapping.op,
+                member: &mapping.member,
+                label: &mapping.label,
+                received: e.received,
+                add_block: caps.is_some_and(|c| c.add_block.is_some()),
+                add_allow: caps.is_some_and(|c| c.add_allow),
+            }),
+            CoreEvent::Attestation(attestation) if attestation.kind == "approval" => {
+                if let (Some(subject), Some(received)) = (&attestation.subject, e.received) {
+                    self.approvals.push(Approval {
+                        subject,
+                        person: &client.person,
+                        received,
+                    });
+                }
+            }
+            CoreEvent::Receipt(receipt) if own_detail && receipt.kind == ReceiptKind::ExitUsed => {
+                if let Some(rule) = &receipt.rule {
+                    self.exits.push(ExitReceipt {
+                        rule,
+                        person: &client.person,
+                        received: e.received,
+                    });
+                }
+            }
+            CoreEvent::Heartbeat(_) if in_state => {
+                if let Some(received) = e.received {
+                    let latest = self.heartbeats.entry(&e.sender).or_insert(received);
+                    *latest = (*latest).max(received);
+                }
+            }
+            CoreEvent::Contribution(contribution) if in_state && !mine => {
+                let order = (at_now, &e.id);
+                let key = (&e.sender, &contribution.rule, contribution.aggregate);
+                match self.contributions.get(&key) {
+                    Some((existing, _)) if *existing >= order => {}
+                    _ => {
+                        self.contributions.insert(key, (order, contribution));
+                    }
+                }
+            }
+            CoreEvent::Usage(usage) if own_detail => {
+                let seconds = i64::from(usage.seconds) * TimeMs::SECOND;
+                self.usage.push(UsageEntry {
+                    sender: &e.sender,
+                    start: e.body.time,
+                    end: e.body.time.plus(seconds),
+                    items: usage.items.unwrap_or(0),
+                    act: Act {
+                        device: &e.sender,
+                        app: usage.app.as_deref(),
+                        domain: usage.domain.as_deref(),
+                        service: usage.service.as_deref(),
+                        category: usage.category.as_deref(),
+                        section: usage.section.as_deref(),
+                        local: None,
+                    },
+                });
+            }
+            CoreEvent::Session(session) if own_detail => match session.kind {
+                SessionKind::Open => self.opens.push(OpenEntry {
+                    sender: &e.sender,
+                    time: e.body.time,
+                    act: Act {
+                        device: &e.sender,
+                        app: session.app.as_deref(),
+                        domain: None,
+                        service: session.service.as_deref(),
+                        category: session.category.as_deref(),
+                        section: None,
+                        local: None,
+                    },
+                }),
+                SessionKind::Unlock if mine => self.unlocks.push(e.body.time),
+                SessionKind::Unlock => {}
+            },
+            CoreEvent::Context(context) if own_detail && mine => {
+                let order = (e.body.time, &e.id);
+                match self.context.get(context.key.as_str()) {
+                    Some((existing, _)) if *existing >= order => {}
+                    _ => {
+                        self.context.insert(&context.key, (order, &context.value));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Admits a `core/rule` from the `rules` stream if its sender may add it.
+    fn add_rule(
+        &mut self,
+        e: &'a Stored,
+        read: &ReadRule,
+        client: &crate::facts::ClientFacts,
+        now: TimeMs,
+        device_zone: Option<Tz>,
+    ) {
+        let rule = &read.rule;
+        if rule.owner != client.person {
+            return;
+        }
+        let Some(caps) = &client.rules else {
+            return;
+        };
+        match rule.kind {
+            RuleKind::Block => {
+                let Some(cap) = &caps.add_block else {
+                    return;
+                };
+                if let Some(max) = cap.max_retire_ms {
+                    let terms = &rule.retire;
+                    if !read.retirable
+                        || terms.delay_ms > max
+                        || terms.not_before.is_some()
+                        || terms.approver.is_some()
+                    {
+                        return;
+                    }
+                }
+            }
+            // An allow counts only once the relay has stamped it.
+            RuleKind::Allow if !caps.add_allow || e.received.is_none() => return,
+            RuleKind::Allow => {}
+        }
+
+        let mut entry = RuleEntry {
+            rule: rule.clone(),
+            event: e.id.clone(),
+            received: e.received.unwrap_or(now),
+            unreadable: read.unreadable,
+            retirable: read.retirable,
+            zone: Tz::UTC,
+        };
+        if !entry.unreadable {
+            match rule_zone(&rule.time, device_zone) {
+                Some(zone) => entry.zone = zone,
+                // A zone we can't resolve fails closed like an unreadable rule.
+                None if rule.kind == RuleKind::Allow => return,
+                None => {
+                    entry.unreadable = true;
+                    entry.rule.when = Condition::Always;
+                    entry.rule.unless = None;
+                    entry.rule.action = vec![Action::Block { close: false }];
+                }
+            }
+        }
+
+        // Rule ids are unique; if two events claim one, the first to arrive wins.
+        match self.rules.get(&rule.id) {
+            Some(existing)
+                if (existing.received, &existing.event) <= (entry.received, &entry.event) => {}
+            _ => {
+                self.rules.insert(rule.id.clone(), entry);
+            }
+        }
+    }
+}
