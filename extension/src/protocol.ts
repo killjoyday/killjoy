@@ -64,6 +64,8 @@ export type HostRequest =
       at: number;
       incognito: boolean;
       audible: boolean;
+      /** Absent from extensions that predate it; the node reads absent as false. */
+      video: boolean;
     }
   | {
       id: number;
@@ -308,6 +310,7 @@ export function buildObservationRequest(
     at: number;
     incognito: boolean;
     audible: boolean;
+    video: boolean;
   }
 ): HostRequest {
   return {
@@ -319,6 +322,7 @@ export function buildObservationRequest(
     at: params.at,
     incognito: params.incognito,
     audible: params.audible,
+    video: params.video,
   };
 }
 

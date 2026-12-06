@@ -2,6 +2,7 @@
 //! (for snapshots and for `events` aggregate sources) and the body read once
 //! into the few shapes evaluation uses.
 
+use mast_model::observe::Playing;
 use mast_model::{
     Action, Attestation, Body, Cancel, ClientId, Condition, Context, Contribution, Decoded,
     EventId, Foreground, Front, Heartbeat, Mapping, PersonId, Presence, PresenceState, Receipt,
@@ -88,7 +89,7 @@ pub(crate) enum Parsed {
     /// What was in front, for `duration_ms`.
     Foreground {
         duration_ms: u64,
-        audible: bool,
+        playing: Playing,
         items: u32,
         act: ActOwned,
     },
@@ -153,7 +154,7 @@ impl Parsed {
             }),
             "core/foreground" => read::<Foreground>(data).map(|f| Self::Foreground {
                 duration_ms: f.duration_ms,
-                audible: f.audible,
+                playing: f.playing(),
                 items: f.items.unwrap_or(0),
                 act: ActOwned {
                     app: f.app,

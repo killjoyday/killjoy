@@ -46,7 +46,7 @@ export function eventText(e: StoredEvent, ctx: Context): string {
     case 'core/usage':
       return `${what(d)} for ${duration(Number(d.seconds) || 0)}${d.section ? `, ${String(d.section)}` : ''}`;
     case 'core/foreground':
-      return `${what(d)} in front for ${duration((Number(d.duration_ms) || 0) / 1000)}${d.section ? `, ${String(d.section)}` : ''}${d.audible ? ', playing sound' : ''}`;
+      return `${what(d)} in front for ${duration((Number(d.duration_ms) || 0) / 1000)}${d.section ? `, ${String(d.section)}` : ''}${d.audible ? ', playing sound' : d.video ? ', playing a video in view' : ''}`;
     case 'core/presence': {
       const state = PRESENCE[str(d.state) ?? ''] ?? 'Presence';
       return `${state} for ${duration((Number(d.duration_ms) || 0) / 1000)}`;

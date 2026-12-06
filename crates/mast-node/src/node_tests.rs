@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use mast_api::{DailyLimit, LockNow, Terms};
+use mast_model::observe::Basis;
 use mast_model::{Action, Attestation, Mapping, MappingOp, Matcher, Target, TimeMs};
 use mast_platform::{DeviceState, DirectiveKind};
 
@@ -231,8 +232,22 @@ async fn a_removal_mapping_waits_even_though_summaries_show_it() {
 
 #[tokio::test]
 async fn idle_time_counts_while_the_tab_plays_sound() {
-    use mast_model::observe::Basis;
     let f = fixture();
+    idle_time_counts_while_playing(&f, true, false, Basis::Audible).await;
+    active_time_is_the_two_active_minutes(&f).await;
+}
+
+/// A muted video the person can see counts idle time the same way, with the
+/// same hold when it stops, and says so: basis `video`.
+#[tokio::test]
+async fn idle_time_counts_while_a_visible_video_plays_muted() {
+    let f = fixture();
+    idle_time_counts_while_playing(&f, false, true, Basis::Video).await;
+}
+
+/// A minute active watching, five idle while the tab plays (`audible`,
+/// `video`), three idle after it stops, a minute active, then another app.
+async fn idle_time_counts_while_playing(f: &Fixture, audible: bool, video: bool, basis: Basis) {
     // The extension sends a heartbeat every minute; without them the node
     // stops trusting the site it reported.
     let browse = |minutes: i64| {
@@ -259,14 +274,15 @@ async fn idle_time_counts_while_the_tab_plays_sound() {
     browse(0).await;
     let now = f.node.status().await.unwrap().now;
     f.front("org.mozilla.firefox").await;
-    let watch = |audible: bool, at: TimeMs| BrowserObservation {
+    let watch = |playing: bool, at: TimeMs| BrowserObservation {
         browser: "firefox".into(),
         domain: Some("youtube.com".into()),
         section: Some("watch".into()),
         title: Some("A long video".into()),
         at,
         incognito: false,
-        audible,
+        audible: playing && audible,
+        video: playing && video,
     };
     f.node.browser_observation(watch(true, now)).await.unwrap();
     browse(1).await;
@@ -316,17 +332,20 @@ async fn idle_time_counts_while_the_tab_plays_sound() {
         .await
         .unwrap()
         .intervals;
-    let audible: i64 = detail
+    let playing: i64 = detail
         .iter()
-        .filter(|d| d.basis == Some(Basis::Audible))
+        .filter(|d| d.basis == Some(basis))
         .map(|d| d.end.since(d.start))
         .sum();
     assert_eq!(
-        audible,
+        playing,
         5 * MINUTE + tracker::SOUND_HOLD_MS,
         "the record says why the idle time counts"
     );
+}
 
+async fn active_time_is_the_two_active_minutes(f: &Fixture) {
+    let now = f.node.status().await.unwrap().now;
     // Only active time: the summary intersected with active periods.
     let active = f
         .node
@@ -481,6 +500,7 @@ async fn a_browser_s_sound_counts_only_as_its_extension_reports_the_tab() {
             at: now,
             incognito: false,
             audible: false,
+            video: false,
         })
         .await
         .unwrap();
@@ -1163,6 +1183,7 @@ async fn browser_observation_enriches_focused_browser_and_ignores_background_bro
             at: now,
             incognito: false,
             audible: false,
+            video: false,
         })
         .await
         .unwrap();
@@ -1185,6 +1206,7 @@ async fn browser_observation_enriches_focused_browser_and_ignores_background_bro
             at: f.node.status().await.unwrap().now,
             incognito: false,
             audible: false,
+            video: false,
         })
         .await
         .unwrap();
@@ -1281,6 +1303,7 @@ async fn a_limit_on_opens_of_a_site_counts_each_time_it_comes_to_the_front() {
                 at,
                 incognito: false,
                 audible: false,
+                video: false,
             })
             .await
             .unwrap()
@@ -1375,6 +1398,7 @@ async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enf
             at: now,
             incognito: false,
             audible: false,
+            video: false,
         })
         .await
         .unwrap();
@@ -1406,6 +1430,7 @@ async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enf
             at: now,
             incognito: false,
             audible: false,
+            video: false,
         })
         .await
         .unwrap();
@@ -1423,6 +1448,7 @@ async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enf
             at: now,
             incognito: false,
             audible: false,
+            video: false,
         })
         .await
         .unwrap();
@@ -1454,6 +1480,7 @@ async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enf
             at: f.node.status().await.unwrap().now,
             incognito: false,
             audible: false,
+            video: false,
         })
         .await
         .unwrap();
@@ -1532,6 +1559,7 @@ async fn browser_silence_enforces_fallback_and_counts_as_usage() {
             at: now,
             incognito: false,
             audible: false,
+            video: false,
         })
         .await
         .unwrap();
@@ -1573,6 +1601,7 @@ async fn browser_silence_enforces_fallback_and_counts_as_usage() {
             at: now,
             incognito: false,
             audible: false,
+            video: false,
         })
         .await
         .unwrap();

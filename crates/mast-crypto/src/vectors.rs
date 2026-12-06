@@ -1675,6 +1675,7 @@ fn model() -> Value {
             section: Some("shorts".into()),
             title: Some("A video".into()),
             audible: true,
+            video: false,
             items: Some(12),
         }),
         CoreEvent::Foreground(Foreground {

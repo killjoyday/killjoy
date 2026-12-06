@@ -68,6 +68,7 @@ export function formatExplainValue(value: number, unit: ExplainUnit): string {
 export function basisLabel(basis?: Basis): string | null {
   if (basis === 'active') return 'active';
   if (basis === 'audible') return 'audible';
+  if (basis === 'video') return 'video in view';
   if (basis === 'unobserved') return 'no presence';
   return null;
 }

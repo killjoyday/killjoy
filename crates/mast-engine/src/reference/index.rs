@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use chrono_tz::Tz;
-use mast_model::observe::{usage_pieces, Interval};
+use mast_model::observe::{usage_pieces, Interval, Playing};
 use mast_model::{
     Action, Body, ClientId, ClientKind, Condition, Contribution, CoreEvent, EventId, Label,
     MappingOp, Matcher, PersonId, PresenceState, ReceiptKind, RetireTerms, Rule, RuleId, RuleKind,
@@ -234,7 +234,7 @@ pub(crate) struct ForegroundEntry<'a> {
     pub sender: &'a ClientId,
     pub start: TimeMs,
     pub end: TimeMs,
-    pub audible: bool,
+    pub playing: Playing,
     pub items: u32,
     pub act: Act<'a>,
 }
@@ -315,7 +315,7 @@ impl<'a> Index<'a> {
         // Usage is derived from this device's foreground and presence
         // intervals by the rule every reader shares.
         for f in &index.foreground {
-            for piece in usage_pieces(f.start, f.end, f.audible, f.items, &index.presence) {
+            for piece in usage_pieces(f.start, f.end, f.playing, f.items, &index.presence) {
                 index.usage.push(UsageEntry {
                     sender: f.sender,
                     start: piece.start,
@@ -494,7 +494,7 @@ impl<'a> Index<'a> {
                     sender: &e.sender,
                     start: e.body.time,
                     end,
-                    audible: f.audible,
+                    playing: f.playing(),
                     items: f.items.unwrap_or(0),
                     act: Act {
                         device: &e.sender,

@@ -21,6 +21,7 @@ describe("message protocol helpers", () => {
         at: 1000,
         incognito: false,
         audible: true,
+        video: true,
       })
     ).toEqual({
       id: 1,
@@ -31,6 +32,7 @@ describe("message protocol helpers", () => {
       at: 1000,
       incognito: false,
       audible: true,
+      video: true,
     });
 
     expect(
