@@ -5,8 +5,9 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Account } from "../src/account";
-import { b64, randomBytes, signEvent, signPrune, signRevocation } from "./client";
-import { addClient, newAccount, newStream, rootOf, sleep, type TestAccount } from "./helpers";
+import { extStreamFor, type StreamOp } from "../src/protocol";
+import { Identity, RelayClient, b64, randomBytes, signEvent, signGrant, signPrune, signRevocation, signStreamKey } from "./client";
+import { BASE, addClient, fetchRelay, newAccount, newStream, rootOf, sleep, type TestAccount } from "./helpers";
 
 /** Sets limit overrides on the account's Durable Object. */
 async function setLimits(t: TestAccount, limits: Account["limitsOverride"]) {
@@ -160,35 +161,174 @@ describe("pruning", () => {
   });
 });
 
-// Second security review (docs/security.md, 2026-12-07), finding 3: an app or
-// agent's events count towards the account's quota for good. It can't prune
-// them, no device may prune another client's events, and revoking it deletes
-// nothing, so a few limited clients can fill the account and leave every
-// device unable to send a new block, cancellation or acceptance. Skipped
-// until the owner decides how a device frees what a revoked app or agent
-// stored; the fix changes the pruning protocol.
-describe("quota held by a revoked app", () => {
-  it.skip("frees the account once the app that filled it is revoked (finding 3, needs a protocol decision)", async () => {
+/** A record clearing `client`'s events in `stream`, signed by the device `issuer`. */
+function signClear(issuer: Identity, account: string, client: string, stream: string, before: number, issuedAt = Date.now()) {
+  return issuer.signValue("mast/prune/v1", { v: 1, account, client, stream, before, issued_at: issuedAt, issuer: issuer.client });
+}
+
+/** Announces epoch 1 of a given stream, as the root. */
+async function announce(t: TestAccount, stream: string) {
+  const reply = await t.client.announceKey(t.account, stream, 1, await signStreamKey(t.root, t.account, stream, 1));
+  expect(reply.status).toBe(201);
+}
+
+/** An app (or agent) with its own derived `ext` stream, which may also append to `also`. */
+async function addLimited(t: TestAccount, also: string[] = [], kind: "app" | "agent" = "app") {
+  const identity = await Identity.generate();
+  const ext = await extStreamFor(t.account, identity.client);
+  await announce(t, ext);
+  const streams = Object.fromEntries([ext, ...also].map((s) => [s, ["append", "read"] as StreamOp[]]));
+  const grant = await signGrant(t.root, identity, { account: t.account, ...t.who, kind, streams });
+  expect((await t.client.registerGrant(t.account, grant)).status).toBe(201);
+  return { identity, client: new RelayClient(BASE, identity, fetchRelay), ext };
+}
+
+async function head(t: TestAccount): Promise<number> {
+  return runInDurableObject(env.ACCOUNT.getByName(t.account), (_a, state) =>
+    state.storage.sql.exec<{ seq: number }>("SELECT seq FROM meta").one().seq,
+  );
+}
+
+// Second security review (docs/security.md, 2026-12-07), finding 3: apps and
+// agents used to count towards the account's quota alongside devices, could
+// never be pruned, and revoking them deleted nothing, so a few of them could
+// fill the account and leave every device unable to send. Now they hold one
+// share of it and devices the rest, and a device can clear a revoked app's or
+// agent's own `ext` stream.
+describe("the share of apps and agents", () => {
+  it("keeps room for devices whatever apps and agents store", async () => {
     const t = await newAccount();
+    const rules = await newStream(t);
+    const app = await addLimited(t, [rules]);
+    const agent = await addLimited(t, [], "agent");
+    const first = await signEvent(app.identity, { stream: app.ext, body: randomBytes(200) });
+    expect((await app.client.append(t.account, [first])).status).toBe(200);
+    const e = (await counters(t, app.identity.client)).usage!.bytes;
+    await setLimits(t, { maxLimitedClientBytes: Math.floor(2.5 * e), maxLimitedBytes: Math.floor(3.5 * e) });
+
+    // An app over its own limit.
+    expect((await app.client.append(t.account, [await signEvent(app.identity, { stream: rules, body: randomBytes(200) })])).status).toBe(200);
+    const own = await app.client.append(t.account, [await signEvent(app.identity, { stream: app.ext, body: randomBytes(200) })]);
+    expect(own.status).toBe(507);
+    expect(own.body.error).toMatchObject({ code: "quota_exceeded", quota: "client" });
+    expect(own.body.error.message).toContain("app or agent");
+
+    // Apps and agents together over their share.
+    expect((await agent.client.append(t.account, [await signEvent(agent.identity, { stream: agent.ext, body: randomBytes(200) })])).status).toBe(200);
+    const share = await agent.client.append(t.account, [await signEvent(agent.identity, { stream: agent.ext, body: randomBytes(200) })]);
+    expect(share.status).toBe(507);
+    expect(share.body.error).toMatchObject({ code: "quota_exceeded", quota: "limited" });
+    expect(share.body.error.message).toContain("apps and agents");
+
+    // A device sends as before: a block, many times over what the apps hold.
+    const blocks = [];
+    for (let i = 0; i < 20; i++) blocks.push(await signEvent(t.root, { stream: rules, body: randomBytes(200) }));
+    expect((await t.client.append(t.account, blocks)).status).toBe(200);
+  });
+
+  it("keeps what apps already hold over the share, and takes no more from them", async () => {
+    const t = await newAccount();
+    const app = await addLimited(t);
+    const events = [];
+    for (let i = 0; i < 3; i++) events.push(await signEvent(app.identity, { stream: app.ext, body: randomBytes(200) }));
+    expect((await app.client.append(t.account, events)).status).toBe(200);
+    const before = await counters(t, app.identity.client);
+    // The share is set below what the app already holds, as on an account
+    // from before shares.
+    await setLimits(t, { maxLimitedBytes: 10 });
+    const refused = await app.client.append(t.account, [await signEvent(app.identity, { stream: app.ext, body: randomBytes(200) })]);
+    expect(refused.status).toBe(507);
+    expect(refused.body.error.quota).toBe("limited");
+    expect(await counters(t, app.identity.client)).toEqual(before);
     const stream = await newStream(t);
-    const app = await addClient(t, rootOf(t), { streams: { [stream]: ["append"] } });
-    const own = await signEvent(t.root, { stream, body: randomBytes(200) });
-    expect((await t.client.append(t.account, [own])).status).toBe(200);
+    expect((await t.client.append(t.account, [await signEvent(t.root, { stream, body: randomBytes(200) })])).status).toBe(200);
+  });
 
-    // The app fills what is left of the account.
-    const appEvents = [];
-    for (let i = 0; i < 4; i++) appEvents.push(await signEvent(app.identity, { stream, body: randomBytes(200) }));
-    expect((await app.client.append(t.account, appEvents)).status).toBe(200);
-    const { total } = await counters(t, app.identity.client);
-    await setLimits(t, { maxAccountBytes: total + 10, pruneMinAgeMs: 1 });
-    const block = await signEvent(t.root, { stream, body: randomBytes(200) });
-    expect((await t.client.append(t.account, [block])).status).toBe(507);
+  it("frees the account once the app that filled it is revoked", async () => {
+    const t = await newAccount();
+    const rules = await newStream(t);
+    const app = await addLimited(t, [rules]);
+    const other = await addLimited(t);
+    const ext = [];
+    for (let i = 0; i < 3; i++) ext.push(await signEvent(app.identity, { stream: app.ext, body: randomBytes(200) }));
+    const block = await signEvent(app.identity, { stream: rules, body: randomBytes(200) });
+    expect((await app.client.append(t.account, [...ext, block])).status).toBe(200);
+    // A device's event in the app's stream is the device's, and stays.
+    const devices = await signEvent(t.root, { stream: app.ext, body: randomBytes(200) });
+    expect((await t.client.append(t.account, [devices])).status).toBe(200);
 
-    // The device revokes the app. Nothing it can do frees the app's bytes:
-    // the app can't prune, and no device may prune another client's events.
+    // The app has filled the share: the other app can't add.
+    const filled = await counters(t, app.identity.client);
+    await setLimits(t, { maxLimitedBytes: filled.usage!.bytes + 10 });
+    const later = await signEvent(other.identity, { stream: other.ext, body: randomBytes(200) });
+    expect((await other.client.append(t.account, [later])).status).toBe(507);
+
+    // A device revokes the app and clears its own stream, with no 90-day floor.
     expect((await t.client.revoke(t.account, await signRevocation(t.root, t.account, app.identity.client))).status).toBe(201);
+    const record = await signClear(t.root, t.account, app.identity.client, app.ext, (await head(t)) + 1);
+    const cleared = await t.client.prune(t.account, record);
+    expect(cleared.status, JSON.stringify(cleared.body)).toBe(201);
+    expect(cleared.body.events).toBe(3);
     const after = await counters(t, app.identity.client);
-    expect(after.usage!.bytes).toBe(0);
-    expect((await t.client.append(t.account, [block])).status).toBe(200);
+    expect(after.usage).toEqual({ bytes: filled.usage!.bytes - cleared.body.bytes, events: 1 });
+    expect(after.total).toBe(after.actual);
+    expect(cleared.body).toMatchObject({ client_bytes: after.usage!.bytes, account_bytes: after.total });
+
+    // What the app wrote in the rules stream stays, and so does the device's event.
+    const ids = (await t.client.read(t.account)).body.events.map((e: { id: string }) => e.id);
+    for (const e of ext) expect(ids).not.toContain(e.id);
+    expect(ids).toContain(block.id);
+    expect(ids).toContain(devices.id);
+
+    expect((await other.client.append(t.account, [later])).status).toBe(200);
+    expect((await t.client.listGrants(t.account)).body.prunes).toContainEqual({ prune: record, registered_at: cleared.body.registered_at });
+  });
+
+  it("refuses to clear anything but a revoked app's or agent's own stream", async () => {
+    const t = await newAccount();
+    const rules = await newStream(t);
+    const app = await addLimited(t, [rules]);
+    await app.client.append(t.account, [
+      await signEvent(app.identity, { stream: app.ext, body: randomBytes(200) }),
+      await signEvent(app.identity, { stream: rules, body: randomBytes(200) }),
+    ]);
+    const device = await addClient(t, rootOf(t), { kind: "device", issue: true });
+    const tablet = await addClient(t, rootOf(t), {
+      kind: "device",
+      streams: { "*": ["append", "read"] },
+      rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true },
+    });
+    const top = (await head(t)) + 1;
+    const expectRefused = async (record: Promise<string>, status: number, by = t.client) => {
+      const r = await by.prune(t.account, await record);
+      expect(r.status, JSON.stringify(r.body)).toBe(status);
+    };
+
+    // Not revoked yet.
+    await expectRefused(signClear(t.root, t.account, app.identity.client, app.ext, top), 403);
+    expect((await t.client.revoke(t.account, await signRevocation(t.root, t.account, app.identity.client))).status).toBe(201);
+    // Any stream but the app's own: the rules stream it wrote to, or another.
+    await expectRefused(signClear(t.root, t.account, app.identity.client, rules, top), 403);
+    await expectRefused(signClear(t.root, t.account, app.identity.client, await newStream(t), top), 403);
+    // A device's stream, revoked or not.
+    expect((await t.client.revoke(t.account, await signRevocation(t.root, t.account, tablet.identity.client))).status).toBe(201);
+    await expectRefused(signClear(t.root, t.account, tablet.identity.client, await extStreamFor(t.account, tablet.identity.client), top), 403);
+    // Signed by one device and sent by another, or sent by a device that may not issue.
+    await expectRefused(signClear(t.root, t.account, app.identity.client, app.ext, top), 403, device.client);
+    const plain = await addClient(t, rootOf(t), {
+      kind: "device",
+      streams: { "*": ["append", "read"] },
+      rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true },
+    });
+    await expectRefused(signClear(plain.identity, t.account, app.identity.client, app.ext, top), 403, plain.client);
+    // An issuer naming itself is malformed: a record for one's own events has none.
+    await expectRefused(
+      t.root.signValue("mast/prune/v1", { v: 1, account: t.account, client: t.root.client, stream: rules, before: 1, issued_at: Date.now(), issuer: t.root.client }),
+      400,
+    );
+    expect((await t.client.listGrants(t.account)).body.prunes).toEqual([]);
+    // The app's own stream, by the device that may issue.
+    expect((await device.client.prune(t.account, await signClear(device.identity, t.account, app.identity.client, app.ext, top))).status).toBe(201);
+    expect((await t.client.read(t.account, { stream: [rules] })).body.events).toHaveLength(1);
   });
 });

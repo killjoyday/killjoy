@@ -286,7 +286,7 @@ describe("storage byte quotas", () => {
       expect(total.total_bytes).toBe(row.bytes);
       expect(total.seq).toBe(2);
       // Room for 100 more bytes (less than one new ~450-byte event).
-      account.limitsOverride = { maxClientBytes: row.bytes + 100, maxAccountBytes: row.bytes * 10 };
+      account.limitsOverride = { maxClientBytes: row.bytes + 100, maxAccountBytes: row.bytes * 20, maxLimitedBytes: row.bytes * 10 };
       return row.bytes;
     });
     expect(storedBytes).toBeGreaterThan(0);
@@ -295,7 +295,9 @@ describe("storage byte quotas", () => {
     const e3 = await signEvent(t.root, { stream, body: randomBytes(120) });
     const refused = await t.client.append(t.account, [e3]);
     expect(refused.status).toBe(507);
-    expect(refused.body).toEqual({ error: { code: "quota_exceeded", message: expect.stringContaining("client") } });
+    expect(refused.body).toEqual({
+      error: { code: "quota_exceeded", quota: "client", message: expect.stringContaining("this device") },
+    });
 
     // Nothing was written and seq did not advance.
     expect((await t.client.read(t.account)).body.events).toHaveLength(2);
@@ -323,10 +325,10 @@ describe("storage byte quotas", () => {
     expect((await other.client.append(t.account, [otherEvent])).status).toBe(200);
   });
 
-  it("refuses appends over per-account quota across multiple clients and rolls back multi-event batches", async () => {
+  it("refuses appends over the devices' share across multiple devices and rolls back multi-event batches", async () => {
     const t = await newAccount();
     const stream = await newStream(t);
-    const other = await addClient(t, rootOf(t), { streams: { [stream]: ["append", "read"] } });
+    const tablet = await addClient(t, rootOf(t), { kind: "device", streams: { [stream]: ["append", "read"] } });
 
     const e1 = await signEvent(t.root, { stream, body: randomBytes(200) });
     expect((await t.client.append(t.account, [e1])).status).toBe(200);
@@ -336,26 +338,29 @@ describe("storage byte quotas", () => {
       const { total_bytes } = state.storage.sql
         .exec<{ total_bytes: number }>("SELECT total_bytes FROM quota_state WHERE id = 1")
         .one();
-      // Allow roughly one more event across the whole account, not two.
+      // Devices may hold roughly one more event, not two.
       account.limitsOverride = {
         maxClientBytes: total_bytes * 10,
-        maxAccountBytes: Math.floor(total_bytes * 2.4),
+        maxLimitedBytes: total_bytes * 10,
+        maxAccountBytes: total_bytes * 10 + Math.floor(total_bytes * 2.4),
       };
     });
 
-    // A two-event batch from `other` where event 1 would fit but event 2 crosses account quota
-    // must be rolled back completely so neither event is stored.
-    const b1 = await signEvent(other.identity, { stream, body: randomBytes(200) });
-    const b2 = await signEvent(other.identity, { stream, body: randomBytes(200) });
-    const refused = await other.client.append(t.account, [b1, b2]);
+    // A two-event batch from the tablet where event 1 would fit but event 2
+    // crosses the devices' share must be rolled back completely.
+    const b1 = await signEvent(tablet.identity, { stream, body: randomBytes(200) });
+    const b2 = await signEvent(tablet.identity, { stream, body: randomBytes(200) });
+    const refused = await tablet.client.append(t.account, [b1, b2]);
     expect(refused.status).toBe(507);
-    expect(refused.body).toEqual({ error: { code: "quota_exceeded", message: expect.stringContaining("account") } });
+    expect(refused.body).toEqual({
+      error: { code: "quota_exceeded", quota: "devices", message: expect.stringContaining("devices") },
+    });
     expect((await t.client.read(t.account)).body.events.map((e: { id: string }) => e.id)).toEqual([e1.id]);
 
     // A single event that fits succeeds.
-    expect((await other.client.append(t.account, [b1])).status).toBe(200);
-    // The next single event exceeds the account quota.
-    expect((await other.client.append(t.account, [b2])).status).toBe(507);
+    expect((await tablet.client.append(t.account, [b1])).status).toBe(200);
+    // The next single event exceeds the devices' share.
+    expect((await tablet.client.append(t.account, [b2])).status).toBe(507);
   });
 
   it("backfills quota counters transparently for pre-existing accounts or after a rollback", async () => {
@@ -373,14 +378,14 @@ describe("storage byte quotas", () => {
       // Simulate an account created before quota tables existed.
       state.storage.sql.exec("DROP TABLE quota_state");
       state.storage.sql.exec("DROP TABLE client_usage");
-      account.limitsOverride = { maxClientBytes: actual + 50, maxAccountBytes: actual * 10 };
+      account.limitsOverride = { maxClientBytes: actual + 50, maxAccountBytes: actual * 10, maxLimitedBytes: actual };
     });
 
     // Next append rebuilds counters from events and immediately enforces the quota.
     const e3 = await signEvent(t.root, { stream, body: randomBytes(150) });
     const refused = await t.client.append(t.account, [e3]);
     expect(refused.status).toBe(507);
-    expect(refused.body.error.code).toBe("quota_exceeded");
+    expect(refused.body.error).toMatchObject({ code: "quota_exceeded", quota: "client" });
   });
 });
 
