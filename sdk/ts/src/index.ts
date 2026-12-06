@@ -9,6 +9,7 @@ export * from "./protocol.ts";
 export * from "./relay.ts";
 export { MemoryStorage, type Storage } from "./storage.ts";
 export { IndexedDbStorage } from "./storage-indexeddb.ts";
+export { SealedIndexedDbStorage } from "./storage-sealed.ts";
 
 /** The name this package is published under. A placeholder until one is chosen. */
 export const PACKAGE_NAME = "@mast/client";

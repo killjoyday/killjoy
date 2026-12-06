@@ -7,11 +7,12 @@ import { b64, equalBytes, fromB64 } from "./encoding.ts";
 import { MastError, NotAllowedError, RELAY_ERROR_STATUS, RelayError, isRelayErrorCode } from "./errors.ts";
 import { type Envelope, openEvent, sealEvent } from "./event.ts";
 import { GrantSet } from "./grants.ts";
-import { ACCOUNT_ID, PERSON_ID, RULE_ID, STREAM_ID, newEventId, newRuleId } from "./ids.ts";
+import { ACCOUNT_ID, EVENT_ID, PERSON_ID, RULE_ID, STREAM_ID, newEventId, newRuleId } from "./ids.ts";
 import { AccountSecret, type EncKeyPair, Identity, type StreamClass, parseEncKey } from "./keys.ts";
 import {
   APP_EVENT_TYPE,
   CORE_EVENTS,
+  Cancel,
   type CoreEventData,
   type CoreEventType,
   Proposal,
@@ -19,11 +20,12 @@ import {
   Rule,
   type RuleInput,
   isCoreEventType,
+  Mapping,
   mayHaveSlot,
   validateRule,
 } from "./model.ts";
 import { PAIRING_TTL_MS, PairingSecret } from "./pairing.ts";
-import { type FetchLike, RelayClient, type RelaySubscription, type WebSocketLike } from "./relay.ts";
+import { type FetchLike, type GrantsResponse, RelayClient, type RelaySubscription, type WebSocketLike } from "./relay.ts";
 import { array, type Infer, object, optional, pattern, string } from "./schema.ts";
 import {
   type ClientKind,
@@ -164,6 +166,13 @@ export interface MastEvent<T extends string = string, D = unknown> {
   seq: number;
   /** The relay's clock when it accepted the event. */
   received: number;
+  /**
+   * Present when the sender made the event replaceable: a later event from
+   * the same sender in the same stream with the same slot replaces it. The
+   * relay keeps only the latest, so a reader holding events should too.
+   * This is the keyed hash the relay sees, not the name the sender chose.
+   */
+  slot?: string;
   type: T;
   /** When the thing happened, by the sender's clock. */
   time: number;
@@ -195,6 +204,28 @@ export interface SkippedEvent {
   seq: number | undefined;
   reason: SkipReason;
   message: string;
+}
+
+/**
+ * What a client needs to judge the account's events itself, as a device
+ * does: the account's roots and secret, and the grants and revocations the
+ * relay lists. Every grant and revocation was checked when it was loaded;
+ * these are the raw texts, for a second implementation (such as the Rust
+ * core in WebAssembly) to check again. Secret: the account secret derives
+ * stream ids, so never log or send it.
+ */
+export interface AccountRecords {
+  relay: string;
+  account: string;
+  person: string;
+  /** base64url Ed25519 root keys, from the pairing answer. */
+  roots: string[];
+  /** base64url. */
+  accountSecret: string;
+  /** This client's own `ext` stream, if its grant gives it one. */
+  ownStream: string | null;
+  /** As `GET /accounts/{a}/grants` returned them at the last load. */
+  grants: GrantsResponse;
 }
 
 /** A stream id, or a class name meaning every readable stream of that class. `own` is this client's stream. */
@@ -287,6 +318,8 @@ interface Joined {
   /** The relay's clock at the last load. */
   loadedAt: number;
   problems: string[];
+  /** The relay's list of grants and revocations at the last load. */
+  listed: GrantsResponse;
 }
 
 const CLASSES: readonly string[] = ["summary", "rules", "state", "detail", "ext"];
@@ -382,6 +415,7 @@ export class MastClient {
       core: new Map(),
       loadedAt: 0,
       problems: [],
+      listed: { grants: [], revocations: [] },
     };
     return this.#joined;
   }
@@ -647,6 +681,7 @@ export class MastClient {
     joined.core = core;
     joined.problems = problems;
     joined.loadedAt = now;
+    joined.listed = listed;
     return this.access();
   }
 
@@ -729,6 +764,25 @@ export class MastClient {
       const valid = joined.grants.grantAt(client, joined.loadedAt) !== undefined;
       return [{ client, kind: grant.kind, person: grant.person, name: grant.name, valid }];
     });
+  }
+
+  /** What a second implementation needs to judge the account's events; see `AccountRecords`. */
+  accountRecords(): AccountRecords {
+    const joined = this.#need();
+    return {
+      relay: joined.stored.relay,
+      account: joined.stored.account,
+      person: joined.stored.person,
+      roots: [...joined.stored.roots],
+      accountSecret: joined.stored.account_secret,
+      ownStream: this.#ownStream(joined),
+      grants: joined.listed,
+    };
+  }
+
+  /** The relay's clock as this client estimates it, in milliseconds. */
+  relayNow(): number {
+    return this.#need().relay.now();
   }
 
   /** The id of one of the account's core streams. `detail` needs the device's client id. */
@@ -825,6 +879,7 @@ export class MastClient {
       senderName: grant.name,
       seq: envelope.seq,
       received: envelope.received,
+      ...(envelope.slot === undefined ? {} : { slot: envelope.slot }),
       type: body.type,
       time: body.time,
       data,
@@ -1164,6 +1219,43 @@ export class MastClient {
     if (!joined.grant.rules?.retire) throw new NotAllowedError("the rule capability retire", has);
     const stream = this.#rulesStream(joined, has);
     return this.#append(joined, stream, "core/retire", Retire.parse({ rule: ruleId }, "retire"), options);
+  }
+
+  /**
+   * Cancels a pending retirement, named by its `core/retire` event, if the
+   * grant has `rules.retire`. Cancelling only ever keeps a rule in force, so
+   * it takes effect at once.
+   */
+  async cancelRetirement(retireEventId: string, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<Published> {
+    if (!EVENT_ID.test(retireEventId)) throw new MastError("invalid_argument", `not an event id: ${retireEventId}`);
+    const joined = await this.#fresh();
+    const has = this.#has(joined);
+    if (!joined.grant.rules?.retire) throw new NotAllowedError("the rule capability retire", has);
+    const stream = this.#rulesStream(joined, has);
+    return this.#append(joined, stream, "core/cancel", Cancel.parse({ retire: retireEventId }, "cancel"), options);
+  }
+
+  /**
+   * Adds an app, domain or service to a category or service, or takes it out.
+   * Devices count a mapping only from a client that may add allows and blocks
+   * with no cap, since taking something out of a category loosens every block
+   * on it; anything less is refused here.
+   */
+  async changeMapping(mapping: Mapping, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<Published> {
+    const joined = await this.#fresh();
+    const has = this.#has(joined);
+    const rules = joined.grant.rules;
+    if (joined.grant.kind !== "device" && !(rules?.add_allow && rules.add_block && rules.add_block.max_retire_ms === null)) {
+      throw new NotAllowedError("the rule capabilities add_allow and add_block with no cap, to change a mapping", has);
+    }
+    const stream = this.#rulesStream(joined, has);
+    let parsed: Mapping;
+    try {
+      parsed = Mapping.parse(mapping, "mapping");
+    } catch (error) {
+      throw new MastError("invalid_argument", `invalid mapping: ${message(error)}`, { cause: error });
+    }
+    return this.#append(joined, stream, "core/mapping", parsed, options);
   }
 
   /** The rules stream, which adding or retiring a rule needs append on. */
