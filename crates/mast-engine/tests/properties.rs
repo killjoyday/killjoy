@@ -1697,8 +1697,19 @@ impl Play {
         let moment = self.moment(self.now);
         let mut fresh = Engine::new();
         let middle = self.made.len() / 2;
-        for event in self.made[middle..].iter().chain(&self.made[..middle]) {
-            fresh.apply(event);
+        for at in (middle..self.made.len()).chain(0..middle) {
+            let event = &self.made[at];
+            // A store holds one version of an unsent event, the last one
+            // written, so the fresh engine never sees the versions a
+            // revision replaced. `apply` keeps the first unsent copy it is
+            // given and would otherwise hold on to a shorter interval.
+            let replaced = event.received.is_none()
+                && self.made[at + 1..]
+                    .iter()
+                    .any(|later| later.id == event.id && later.received.is_none());
+            if !replaced {
+                fresh.apply(event);
+            }
         }
         prop_assert_eq!(
             fresh.rules(&self.facts, &moment),
@@ -1778,6 +1789,92 @@ fn generated_histories_reach_the_interesting_states() {
     for (what, count) in names.iter().zip(total) {
         assert!(count >= 20, "only {count} {what} in 400 histories");
     }
+}
+
+/// A history the generator found once in several hundred runs. The limit
+/// trips on the millisecond a revision adds, and the replay in `finish` was
+/// given the interval as first made as well as the revised one, in an order
+/// that made the engine keep the shorter. No store holds both.
+#[test]
+fn a_replay_is_given_only_the_last_version_of_a_revised_interval() {
+    let time = RuleTime {
+        zone: Zone::Fixed("Etc/UTC".into()),
+        day_resets: 0,
+    };
+    let on_silence = Silence {
+        policy: SilencePolicy::Ignore,
+        after_ms: 60_000,
+    };
+    let rule = |rule: Rule, in_rules_stream: bool| {
+        Op::Rule(
+            Box::new(RuleSpec {
+                id: 0,
+                rule: Rule {
+                    name: String::new(),
+                    time: time.clone(),
+                    on_silence: on_silence.clone(),
+                    ..rule
+                },
+                shape: 0,
+                sender: 0,
+                in_rules_stream,
+            }),
+            Recv::Unsent,
+        )
+    };
+    let an_allow = || rule(allow("rule0", me(), video()), false);
+    let a_limit = rule(
+        Rule {
+            subject: partner(),
+            ..block("rule0", me(), video(), seconds_today_over(0.0), 0)
+        },
+        true,
+    );
+    let foreground = |device: u8| Op::Foreground {
+        device,
+        back: 0,
+        ms: 0,
+        act: 0,
+        audible: false,
+        items: 0,
+        recv: Recv::Unsent,
+    };
+    let open = || Op::Open {
+        device: 0,
+        back: 0,
+        act: 0,
+        recv: Recv::Unsent,
+    };
+    let case = Case {
+        start: 0,
+        zone: 0,
+        ops: vec![
+            an_allow(),
+            an_allow(),
+            foreground(3),
+            open(),
+            open(),
+            open(),
+            Op::Cancel {
+                retire: 0,
+                sender: 0,
+                recv: Recv::Unsent,
+            },
+            an_allow(),
+            open(),
+            a_limit,
+            foreground(0),
+            Op::Revise {
+                which: 85,
+                longer: 1,
+            },
+            Op::Revise {
+                which: 0,
+                longer: 1,
+            },
+        ],
+    };
+    play(&case, Check::Agreement).unwrap();
 }
 
 fn config() -> ProptestConfig {
