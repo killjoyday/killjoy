@@ -87,14 +87,16 @@ function startSiteServer(workDir) {
           <h1 id="page-heading">YouTube Shorts Page</h1>
         </body></html>`);
       } else if (host.endsWith("youtube.com") && (req.url ?? "").includes("v=audio")) {
-        // A quiet tone; Chromium runs muted, so nothing is heard.
+        // A faint, high tone in a tab the test mutes first, so nothing is
+        // heard. (--mute-audio would stop Chromium reporting the tab audible.)
         res.end(`<!doctype html><html><head><title>YouTube Audio</title></head><body>
           <h1 id="page-heading">YouTube Audio Playing</h1>
           <script>
             const ctx = new AudioContext();
             const osc = ctx.createOscillator();
             const gain = ctx.createGain();
-            gain.gain.value = 0.05;
+            gain.gain.value = 0.001;
+            osc.frequency.value = 19000;
             osc.connect(gain).connect(ctx.destination);
             osc.start();
           </script>
@@ -215,7 +217,9 @@ async function main() {
 
   let context = null;
   try {
-    await waitForFile(sockPath, 10_000);
+    // A first start writes keys and the account with fsyncs; on a busy disk
+    // that has taken over a minute.
+    await waitForFile(sockPath, 120_000);
     const status = mastJson(sockPath, ["status"]);
     console.log(
       `mastd listening on ${sockPath} (platform=${status.capabilities.platform}, enforces=${status.capabilities.enforce.join(",")})`
@@ -270,7 +274,6 @@ async function main() {
       "--no-sandbox",
       "--ignore-certificate-errors",
       "--autoplay-policy=no-user-gesture-required",
-      "--mute-audio",
       `--disable-extensions-except=${distChromium}`,
       `--load-extension=${distChromium}`,
       "--host-resolver-rules=MAP example.com 127.0.0.1, MAP reddit.com 127.0.0.1, MAP youtube.com 127.0.0.1, MAP www.youtube.com 127.0.0.1",
@@ -411,7 +414,12 @@ async function main() {
     console.log("PASS: Retiring zero-delay rule automatically restored the blocked page");
 
     // 5. A page playing sound: the extension reports `audible`, and the
-    //    foreground interval for it says so.
+    //    foreground interval for it says so. A muted tab still counts as
+    //    audible, so mute it first.
+    await sw.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      await chrome.tabs.update(tab.id, { muted: true });
+    });
     await page.goto(`https://www.youtube.com:${sitePort}/watch?v=audio`, {
       waitUntil: "domcontentloaded",
     });
