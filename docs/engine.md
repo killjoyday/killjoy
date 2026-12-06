@@ -84,6 +84,7 @@ Devices record what they observe, not usage: `core/foreground` intervals (what w
 | an `active` presence, whatever else does | yes | `active` |
 | otherwise a `locked` presence | no | |
 | otherwise an `idle` presence, and the foreground was `audible` | yes | `audible` |
+| otherwise an `idle` presence, and the foreground had a `video` playing in view | yes | `video` |
 | otherwise an `idle` presence | no | |
 | no presence at all | yes | `unobserved` |
 
@@ -93,6 +94,7 @@ Items scrolled past all count, on a piece at the interval's start (a zero-length
 
 - **Fail closed means active wins and gaps count.** Time with no presence report, or with contradictory reports (active and idle at once), counts. A device that stops reporting presence, or reports it badly, can only make limits bite sooner. Only an explicit idle or locked report removes time.
 - **Audible while idle counts.** Watching a video or listening to something without touching the device is use; the owner's intent is that passive video counts. A silent tab left open while the person is away doesn't.
+- **A visible video while idle counts, muted or not.** Otherwise muting would be a free way round a limit. Only the browser extension reports `video`, for a video the person is plainly watching (`docs/browser.md`, "Muted video"); the basis is `video` so a count can say why. Sound wins when both are set. `mast_model::observe::Playing` carries which, and `Foreground::playing` reads it from an interval.
 - **Derived in the engine, not stored.** The intervals are the record. Storing derived usage beside them would be a second copy that could disagree, and would cost relay events. Instead the index keeps, per foreground interval, the pieces it stands for, under the same `usage` map the aggregates already read, keyed by (piece start, foreground event id). Adding or removing a foreground or presence interval re-derives only the foreground intervals it overlaps, and the running sums see each change as an ordinary added or removed usage entry. So `decide` and `evaluate` still cost microseconds, and `next_change` works as before: a growing piece is an interval with an end, like a `core/usage` event.
 - **Labels are the foreground interval's.** A piece carries its interval's activity (app, domain, service, category, section); presence only decides time.
 - **`core/usage` still counts.** Events recorded before devices recorded intervals, and the node's synthetic silent-browser usage, are read as before.
@@ -148,7 +150,7 @@ What people read (the node's `GET /usage/summary` and `GET /usage/detail`, the d
 
 A `context` condition holds while the latest `core/context` for the key from this device (by body `time`) has the given value.
 
-The key `audible` comes from foreground intervals instead: it is `"true"` or `"false"`, from the latest of this device's `core/foreground` intervals by body `time`, open or finished. Locking finishes the foreground interval, so while the device is locked `audible` keeps the value it had before. Presence is not context: it changes what counts as use, not which rules apply.
+The key `audible` comes from foreground intervals instead: it is `"true"` or `"false"`, from the latest of this device's `core/foreground` intervals by body `time`, open or finished. It is about sound only: an interval with a muted video in view is `"false"`. Locking finishes the foreground interval, so while the device is locked `audible` keeps the value it had before. Presence is not context: it changes what counts as use, not which rules apply.
 
 ## Failing closed
 

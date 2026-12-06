@@ -140,6 +140,7 @@ async fn browser_observation_and_heartbeat_roundtrip() {
             at: TimeMs(1_700_000_001_000),
             incognito: false,
             audible: false,
+            video: false,
         })
         .await
         .unwrap();
@@ -158,6 +159,7 @@ async fn browser_observation_and_heartbeat_roundtrip() {
             at: TimeMs(1_700_000_002_000),
             incognito: false,
             audible: false,
+            video: false,
         })
         .await
         .unwrap();
@@ -195,6 +197,7 @@ async fn browser_observation_and_heartbeat_roundtrip() {
             at: TimeMs(1_700_000_003_000),
             incognito: true,
             audible: false,
+            video: false,
         })
         .await
         .unwrap();
@@ -215,6 +218,7 @@ async fn browser_observation_and_heartbeat_roundtrip() {
             at: TimeMs(1_700_000_004_000),
             incognito: false,
             audible: false,
+            video: false,
         })
         .await
         .unwrap_err();

@@ -160,9 +160,22 @@ pub struct Foreground {
     /// It was playing sound: a browser tab with audio, for instance.
     #[serde(default, skip_serializing_if = "is_false")]
     pub audible: bool,
+    /// A video the person could plainly see was playing in it, with or
+    /// without sound (`docs/browser.md`, "Muted video"). Only the browser
+    /// extension reports it. Idle time counts while this or `audible` is
+    /// set; a reader that doesn't know the field reads it as not playing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub video: bool,
     /// Items scrolled past, such as short videos.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items: Option<u32>,
+}
+
+impl Foreground {
+    /// What was playing, for deciding whether idle time counted.
+    pub fn playing(&self) -> crate::observe::Playing {
+        crate::observe::Playing::of(self.audible, self.video)
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -637,6 +650,14 @@ mod tests {
         assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(event));
         let quiet = CoreEvent::Foreground(Foreground::default()).to_body(TimeMs(0));
         assert!(quiet.data.get("audible").is_none());
+        assert!(quiet.data.get("video").is_none());
+        let muted = CoreEvent::Foreground(Foreground {
+            video: true,
+            ..Foreground::default()
+        });
+        let body = muted.to_body(TimeMs(0));
+        assert_eq!(body.data["video"], true);
+        assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(muted));
 
         let presence = CoreEvent::Presence(Presence {
             duration_ms: 60_000,

@@ -45,6 +45,15 @@ function makeManifest(target) {
         js: ["content.js"],
         run_at: "document_start",
       },
+      {
+        // Every frame, so a video in an embedded player (a YouTube embed is
+        // a cross-origin iframe) is seen. The same sites as above: no new
+        // permission.
+        matches: ["http://*/*", "https://*/*"],
+        js: ["watch.js"],
+        run_at: "document_start",
+        all_frames: true,
+      },
     ],
     content_security_policy: {
       extension_pages: "script-src 'self'; object-src 'self'",
@@ -108,10 +117,11 @@ async function buildTarget(target) {
     },
   });
 
-  // Content scripts are not loaded as ES modules in MV3; rebuild content.ts as IIFE.
+  // Content scripts are not loaded as ES modules in MV3; rebuild them as IIFE.
+  for (const name of ["content", "watch"]) {
   await esbuild.build({
-    entryPoints: [path.join(extRoot, "src", "content.ts")],
-    outfile: path.join(outDir, "content.js"),
+    entryPoints: [path.join(extRoot, "src", `${name}.ts`)],
+    outfile: path.join(outDir, `${name}.js`),
     bundle: true,
     format: "iife",
     platform: "browser",
@@ -123,6 +133,7 @@ async function buildTarget(target) {
       __MAST_VERSION__: JSON.stringify(pkg.version),
     },
   });
+  }
 
   for (const file of STATIC_FILES) {
     fs.copyFileSync(path.join(extRoot, "src", "ui", file), path.join(outDir, file));

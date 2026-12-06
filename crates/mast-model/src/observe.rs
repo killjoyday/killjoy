@@ -158,6 +158,9 @@ pub enum Basis {
     /// The person was idle, but it was playing sound: passive watching or
     /// listening is still use.
     Audible,
+    /// The person was idle, but a video they could plainly see was playing
+    /// in it without sound: watching muted, with captions, is still use.
+    Video,
     /// Nothing says whether the person was there, so it counts.
     Unobserved,
 }
@@ -167,6 +170,7 @@ impl Basis {
         match self {
             Self::Active => "active",
             Self::Audible => "audible",
+            Self::Video => "video",
             Self::Unobserved => "unobserved",
         }
     }
@@ -180,6 +184,41 @@ pub enum Status {
     Idle,
     /// Locked: not use, whatever was playing.
     Locked,
+}
+
+/// What was playing in what was in front, which decides whether idle time
+/// in front of it counts. Sound wins over a silent video: a stretch that had
+/// both counts as `audible`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Playing {
+    #[default]
+    Nothing,
+    /// A video the person could see, without sound (`docs/browser.md`,
+    /// "Muted video").
+    Video,
+    Sound,
+}
+
+impl Playing {
+    /// From a foreground interval's two flags.
+    pub fn of(audible: bool, video: bool) -> Self {
+        if audible {
+            Self::Sound
+        } else if video {
+            Self::Video
+        } else {
+            Self::Nothing
+        }
+    }
+
+    /// Why idle time counted while this was playing, if it did.
+    fn idle_basis(self) -> Option<Basis> {
+        match self {
+            Self::Nothing => None,
+            Self::Video => Some(Basis::Video),
+            Self::Sound => Some(Basis::Audible),
+        }
+    }
 }
 
 /// One stretch `[start, end)` of a foreground interval and what it was.
@@ -196,8 +235,8 @@ pub struct Segment {
 ///
 /// - time an `active` presence covers counts, whatever else covers it;
 /// - otherwise time a `locked` presence covers doesn't count;
-/// - otherwise time an `idle` presence covers counts only if the foreground
-///   was audible;
+/// - otherwise time an `idle` presence covers counts only if something was
+///   playing in the foreground: sound, or a video the person could see;
 /// - time no presence covers counts.
 ///
 /// So missing or contradictory presence data never removes time: when in
@@ -206,7 +245,7 @@ pub struct Segment {
 pub fn segments(
     start: TimeMs,
     end: TimeMs,
-    audible: bool,
+    playing: Playing,
     presence: &[Interval<PresenceState>],
 ) -> Vec<Segment> {
     if end <= start {
@@ -238,11 +277,7 @@ pub fn segments(
         } else if covers(PresenceState::Locked) {
             Status::Locked
         } else if covers(PresenceState::Idle) {
-            if audible {
-                Status::Counted(Basis::Audible)
-            } else {
-                Status::Idle
-            }
+            playing.idle_basis().map_or(Status::Idle, Status::Counted)
         } else {
             Status::Counted(Basis::Unobserved)
         };
@@ -263,11 +298,11 @@ pub fn segments(
 pub fn counted(
     start: TimeMs,
     end: TimeMs,
-    audible: bool,
+    playing: Playing,
     presence: &[Interval<PresenceState>],
 ) -> Vec<(TimeMs, TimeMs)> {
     let mut out: Vec<(TimeMs, TimeMs)> = Vec::new();
-    for s in segments(start, end, audible, presence) {
+    for s in segments(start, end, playing, presence) {
         if !matches!(s.status, Status::Counted(_)) {
             continue;
         }
@@ -300,11 +335,11 @@ pub struct Piece {
 pub fn usage_pieces(
     start: TimeMs,
     end: TimeMs,
-    audible: bool,
+    playing: Playing,
     items: u32,
     presence: &[Interval<PresenceState>],
 ) -> Vec<Piece> {
-    let mut pieces: Vec<Piece> = segments(start, end, audible, presence)
+    let mut pieces: Vec<Piece> = segments(start, end, playing, presence)
         .into_iter()
         .filter_map(|s| match s.status {
             Status::Counted(basis) => Some(Piece {
@@ -492,10 +527,10 @@ mod tests {
     fn idle_time_is_taken_out_and_active_time_stays() {
         let presence = [p(0, 30, Active), p(30, 60, Idle), p(60, 100, Active)];
         assert_eq!(
-            spans(counted(TimeMs(10), TimeMs(90), false, &presence)),
+            spans(counted(TimeMs(10), TimeMs(90), Playing::Nothing, &presence)),
             vec![(10, 30), (60, 90)]
         );
-        let segs = segments(TimeMs(10), TimeMs(90), false, &presence);
+        let segs = segments(TimeMs(10), TimeMs(90), Playing::Nothing, &presence);
         assert_eq!(
             segs.iter().map(|s| s.status).collect::<Vec<_>>(),
             vec![
@@ -510,25 +545,47 @@ mod tests {
     fn audible_idle_time_counts_but_locked_never_does() {
         let presence = [p(0, 50, Idle), p(50, 100, Locked)];
         assert_eq!(
-            spans(counted(TimeMs(0), TimeMs(100), true, &presence)),
+            spans(counted(TimeMs(0), TimeMs(100), Playing::Sound, &presence)),
             vec![(0, 50)]
         );
         assert_eq!(
-            segments(TimeMs(0), TimeMs(100), true, &presence)[0].status,
+            segments(TimeMs(0), TimeMs(100), Playing::Sound, &presence)[0].status,
             Status::Counted(Basis::Audible)
         );
-        assert!(counted(TimeMs(0), TimeMs(100), false, &presence).is_empty());
+        assert!(counted(TimeMs(0), TimeMs(100), Playing::Nothing, &presence).is_empty());
+    }
+
+    #[test]
+    fn a_visible_video_counts_idle_time_like_sound_with_its_own_basis() {
+        let presence = [p(0, 50, Idle), p(50, 100, Locked)];
+        assert_eq!(
+            spans(counted(TimeMs(0), TimeMs(100), Playing::Video, &presence)),
+            vec![(0, 50)]
+        );
+        assert_eq!(
+            segments(TimeMs(0), TimeMs(100), Playing::Video, &presence)[0].status,
+            Status::Counted(Basis::Video)
+        );
+        // Sound and a video at once is `audible`.
+        assert_eq!(Playing::of(true, true), Playing::Sound);
+        assert_eq!(Playing::of(false, true), Playing::Video);
+        assert_eq!(Playing::of(false, false), Playing::Nothing);
     }
 
     #[test]
     fn no_presence_or_contradictory_presence_counts() {
         assert_eq!(
-            spans(counted(TimeMs(0), TimeMs(100), false, &[])),
+            spans(counted(TimeMs(0), TimeMs(100), Playing::Nothing, &[])),
             vec![(0, 100)]
         );
         // A gap in presence counts.
         assert_eq!(
-            spans(counted(TimeMs(0), TimeMs(100), false, &[p(20, 40, Idle)])),
+            spans(counted(
+                TimeMs(0),
+                TimeMs(100),
+                Playing::Nothing,
+                &[p(20, 40, Idle)]
+            )),
             vec![(0, 20), (40, 100)]
         );
         // Active and idle at once: active wins. Active and locked: active wins.
@@ -536,7 +593,7 @@ mod tests {
             spans(counted(
                 TimeMs(0),
                 TimeMs(100),
-                false,
+                Playing::Nothing,
                 &[p(0, 100, Idle), p(0, 100, Locked), p(10, 20, Active)]
             )),
             vec![(10, 20)]
@@ -548,18 +605,28 @@ mod tests {
         // An idle interval ending exactly where the foreground starts takes
         // nothing; one ending a millisecond in takes one millisecond.
         assert_eq!(
-            spans(counted(TimeMs(100), TimeMs(200), false, &[p(0, 100, Idle)])),
+            spans(counted(
+                TimeMs(100),
+                TimeMs(200),
+                Playing::Nothing,
+                &[p(0, 100, Idle)]
+            )),
             vec![(100, 200)]
         );
         assert_eq!(
-            spans(counted(TimeMs(100), TimeMs(200), false, &[p(0, 101, Idle)])),
+            spans(counted(
+                TimeMs(100),
+                TimeMs(200),
+                Playing::Nothing,
+                &[p(0, 101, Idle)]
+            )),
             vec![(101, 200)]
         );
         assert_eq!(
             spans(counted(
                 TimeMs(100),
                 TimeMs(200),
-                false,
+                Playing::Nothing,
                 &[p(199, 300, Idle)]
             )),
             vec![(100, 199)]
@@ -568,7 +635,7 @@ mod tests {
             spans(counted(
                 TimeMs(100),
                 TimeMs(200),
-                false,
+                Playing::Nothing,
                 &[p(200, 300, Idle)]
             )),
             vec![(100, 200)]
@@ -579,17 +646,23 @@ mod tests {
             spans(counted(
                 TimeMs(100),
                 TimeMs(200),
-                false,
+                Playing::Nothing,
                 &[p(150, 150, Idle)]
             )),
             vec![(100, 200)]
         );
-        assert!(segments(TimeMs(100), TimeMs(100), false, &[]).is_empty());
+        assert!(segments(TimeMs(100), TimeMs(100), Playing::Nothing, &[]).is_empty());
     }
 
     #[test]
     fn items_go_at_the_start_even_when_idle() {
-        let pieces = usage_pieces(TimeMs(0), TimeMs(100), false, 7, &[p(0, 50, Idle)]);
+        let pieces = usage_pieces(
+            TimeMs(0),
+            TimeMs(100),
+            Playing::Nothing,
+            7,
+            &[p(0, 50, Idle)],
+        );
         assert_eq!(
             pieces,
             vec![
@@ -607,7 +680,7 @@ mod tests {
                 },
             ]
         );
-        let pieces = usage_pieces(TimeMs(0), TimeMs(100), false, 7, &[]);
+        let pieces = usage_pieces(TimeMs(0), TimeMs(100), Playing::Nothing, 7, &[]);
         assert_eq!(
             pieces,
             vec![Piece {
@@ -621,7 +694,7 @@ mod tests {
         let pieces = usage_pieces(
             TimeMs(0),
             TimeMs(100),
-            true,
+            Playing::Sound,
             0,
             &[p(0, 50, Active), p(50, 100, Idle)],
         );
@@ -659,7 +732,7 @@ mod tests {
             fn derivation_agrees_with_a_millisecond_by_millisecond_reading(
                 start in 0i64..60,
                 len in 0i64..60,
-                audible in any::<bool>(),
+                playing in prop_oneof![Just(Playing::Nothing), Just(Playing::Video), Just(Playing::Sound)],
                 presence in proptest::collection::vec((0i64..130, 0i64..40, 0u8..3), 0..6),
             ) {
                 let presence: Vec<_> = presence
@@ -667,7 +740,7 @@ mod tests {
                     .map(|(s, l, k)| p(s, s + l, [Active, Idle, Locked][k as usize]))
                     .collect();
                 let end = start + len;
-                let made = segments(TimeMs(start), TimeMs(end), audible, &presence);
+                let made = segments(TimeMs(start), TimeMs(end), playing, &presence);
                 // Each millisecond, read on its own.
                 let mut expected: Vec<Status> = Vec::new();
                 for ms in start..end {
@@ -677,7 +750,11 @@ mod tests {
                     } else if covers(Locked) {
                         Status::Locked
                     } else if covers(Idle) {
-                        if audible { Status::Counted(Basis::Audible) } else { Status::Idle }
+                        match playing {
+                            Playing::Sound => Status::Counted(Basis::Audible),
+                            Playing::Video => Status::Counted(Basis::Video),
+                            Playing::Nothing => Status::Idle,
+                        }
                     } else {
                         Status::Counted(Basis::Unobserved)
                     });
@@ -697,21 +774,21 @@ mod tests {
                 // Order of presence doesn't matter.
                 let mut reversed = presence.clone();
                 reversed.reverse();
-                prop_assert_eq!(segments(TimeMs(start), TimeMs(end), audible, &reversed), made);
+                prop_assert_eq!(segments(TimeMs(start), TimeMs(end), playing, &reversed), made);
             }
 
             #[test]
             fn more_activity_never_counts_less_and_more_idleness_never_counts_more(
                 start in 0i64..60,
                 len in 0i64..60,
-                audible in any::<bool>(),
+                playing in prop_oneof![Just(Playing::Nothing), Just(Playing::Video), Just(Playing::Sound)],
                 presence in proptest::collection::vec((0i64..130, 0i64..40, 0u8..3), 0..6),
                 extra in (0i64..130, 0i64..40, 0u8..3),
             ) {
                 let make = |(s, l, k): (i64, i64, u8)| p(s, s + l, [Active, Idle, Locked][k as usize]);
                 let presence: Vec<_> = presence.into_iter().map(make).collect();
                 let total = |presence: &[Interval<PresenceState>]| -> i64 {
-                    counted(TimeMs(start), TimeMs(start + len), audible, presence)
+                    counted(TimeMs(start), TimeMs(start + len), playing, presence)
                         .iter()
                         .map(|(a, b)| b.since(*a))
                         .sum()
@@ -726,10 +803,12 @@ mod tests {
                     Active => prop_assert!(after >= before),
                     Idle | Locked => prop_assert!(after <= before),
                 }
-                // Being audible never counts less.
-                let loud = counted(TimeMs(start), TimeMs(start + len), true, &presence)
+                // Something playing never counts less, and a video counts
+                // exactly as much as sound.
+                let with = |playing| counted(TimeMs(start), TimeMs(start + len), playing, &presence)
                     .iter().map(|(a, b)| b.since(*a)).sum::<i64>();
-                prop_assert!(loud >= before);
+                prop_assert!(with(Playing::Sound) >= before);
+                prop_assert_eq!(with(Playing::Video), with(Playing::Sound));
             }
 
             #[test]

@@ -26,7 +26,8 @@
         "items": 12,
         "section": "shorts",
         "service": "youtube",
-        "title": "A video"
+        "title": "A video",
+        "video": true
       },
       "time": 1796100001000,
       "type": "core/foreground"

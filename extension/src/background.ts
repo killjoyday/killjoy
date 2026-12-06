@@ -30,6 +30,7 @@ import {
   type PopupRule,
 } from "./protocol";
 import { buildHideCss, classifyUrl, hideSelectorsFor } from "./url";
+import { TabVideos, parseVideoReport } from "./video";
 
 declare const __MAST_VERSION__: string;
 
@@ -94,12 +95,14 @@ const NOTHING: ActivitySnapshot = {
   title: null,
   incognito: false,
   audible: false,
+  video: false,
 };
 
 /**
  * Whether the person could be looking at the focused window's active tab.
  * Idle still counts: the node decides whether idle time is usage (it is
- * while the tab plays sound), so the site keeps being reported.
+ * while the tab plays sound or a video the person can see), so the site
+ * keeps being reported.
  */
 function attending(): boolean {
   return windowFocused && idleState !== "locked";
@@ -113,6 +116,8 @@ const tabActions = new Map<number, PageActionPayload>();
 const passedFriction = new Map<string, number>();
 
 let decisionCache = new DecisionCache();
+/** Playing videos reported by each tab's frames (`watch.ts`). */
+const tabVideos = new TabVideos();
 let activeTabId: number | null = null;
 let activeTabUrl: string | null = null;
 
@@ -130,6 +135,17 @@ async function init(): Promise<void> {
   scheduleAlarms();
   await sendHeartbeat();
   await observeCurrentActiveTab({ immediate: true, force: true });
+  // Video reports held in memory are gone if the worker restarted: ask the
+  // tab in front for them again.
+  if (activeTabId !== null) {
+    try {
+      api.tabs.sendMessage(activeTabId, { type: "video_query" }, () => {
+        void api.runtime.lastError;
+      });
+    } catch {
+      // No content script in this tab.
+    }
+  }
 }
 
 function scheduleAlarms(): void {
@@ -345,6 +361,7 @@ function observeTab(
     title: tab.incognito ? null : (tab.title ?? null),
     incognito: Boolean(tab.incognito),
     audible: Boolean(tab.audible),
+    video: tabId !== null && tabVideos.watching(tabId),
   };
 
   // Fail closed immediately if this site is already known to be restricted in cache.
@@ -384,6 +401,7 @@ async function sendObservation(
     at: Date.now(),
     incognito: snapshot.incognito,
     audible: snapshot.audible,
+    video: snapshot.video,
   });
 
   try {
@@ -556,6 +574,7 @@ async function recheckSingleBlockedTab(
     at: Date.now(),
     incognito,
     audible: false,
+    video: false,
   });
   try {
     const resp = await sendHostRequest(req);
@@ -677,6 +696,7 @@ api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 api.tabs.onRemoved.addListener((tabId) => {
   tabActions.delete(tabId);
+  tabVideos.forgetTab(tabId);
   for (const key of passedFriction.keys()) {
     if (key.startsWith(`${tabId}:`)) {
       passedFriction.delete(key);
@@ -694,6 +714,8 @@ api.webNavigation?.onHistoryStateUpdated.addListener((details) => {
 });
 
 api.webNavigation?.onCommitted.addListener((details) => {
+  // A frame that navigated plays nothing until it says otherwise.
+  tabVideos.forgetFrame(details.tabId, details.frameId);
   if (details.frameId !== 0) return;
   void getTab(details.tabId).then((tab) => {
     if (tab?.active && attending()) {
@@ -775,6 +797,25 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
       return false;
     }
 
+    case "video_report": {
+      const report = parseVideoReport(msg);
+      const tabId = sender.tab?.id;
+      const frameId = sender.frameId;
+      if (!report || tabId === undefined || frameId === undefined) return false;
+      const before = tabVideos.watching(tabId);
+      tabVideos.record(tabId, frameId, report);
+      // Frames removed from the page without a last report are dropped.
+      void pruneFrames(tabId).then(() => {
+        if (tabVideos.watching(tabId) === before) return;
+        if (sender.tab?.active && attending()) {
+          void getTab(tabId).then((tab) => {
+            if (tab?.active && attending()) observeTab(tab);
+          });
+        }
+      });
+      return false;
+    }
+
     case "spa_url_changed": {
       const url = typeof msg.url === "string" ? msg.url : null;
       if (sender.tab?.active && url && attending()) {
@@ -827,5 +868,27 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
       return false;
   }
 });
+
+/** Forgets video reports from frames that are no longer in the tab. */
+async function pruneFrames(tabId: number): Promise<void> {
+  const nav = api.webNavigation;
+  if (!nav?.getAllFrames) return;
+  const frames = await new Promise<chrome.webNavigation.GetAllFrameResultDetails[] | null>(
+    (resolve) => {
+      try {
+        const maybe = nav.getAllFrames({ tabId }, (result) => {
+          void api.runtime.lastError;
+          resolve(result ?? null);
+        }) as unknown as Promise<chrome.webNavigation.GetAllFrameResultDetails[]> | undefined;
+        if (maybe && typeof maybe.then === "function") {
+          maybe.then((r) => resolve(r ?? null), () => resolve(null));
+        }
+      } catch {
+        resolve(null);
+      }
+    }
+  );
+  if (frames) tabVideos.keepFrames(tabId, frames.map((f) => f.frameId));
+}
 
 void init();

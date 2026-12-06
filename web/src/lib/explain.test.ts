@@ -120,6 +120,7 @@ describe('groupExplanation', () => {
   it('formats basis labels and values for seconds, items and opens', () => {
     expect(basisLabel('active')).toBe('active');
     expect(basisLabel('audible')).toBe('audible');
+    expect(basisLabel('video')).toBe('video in view');
     expect(basisLabel('unobserved')).toBe('no presence');
     expect(basisLabel(undefined)).toBeNull();
 

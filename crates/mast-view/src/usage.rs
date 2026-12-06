@@ -92,6 +92,7 @@ impl Reader<'_> {
                     let start = event.body.time;
                     let end = end_of(start, f.duration_ms);
                     let seen = presence.get(&event.sender).map_or(&[][..], Vec::as_slice);
+                    let playing = f.playing();
                     let usage = Usage {
                         seconds: 0,
                         app: f.app,
@@ -100,11 +101,11 @@ impl Reader<'_> {
                         category: f.category,
                         section: f.section,
                         title: f.title,
-                        media: f.audible.then_some(true),
+                        media: (f.audible || f.video).then_some(true),
                         ..Usage::default()
                     };
                     let items = f.items.unwrap_or(0);
-                    for piece in usage_pieces(start, end, f.audible, items, seen) {
+                    for piece in usage_pieces(start, end, playing, items, seen) {
                         let (a, b) = (piece.start.max(from), piece.end.min(to));
                         let items_here = piece.items > 0 && piece.start >= from && piece.start < to;
                         if b <= a && !items_here {

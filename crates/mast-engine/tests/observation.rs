@@ -48,6 +48,23 @@ fn audible_idle_time_counts_and_locked_time_never_does() {
 }
 
 #[test]
+fn a_muted_video_the_person_can_see_counts_idle_time_like_sound() {
+    let mut w = World::new();
+    half_hour_of_video(&mut w);
+    // A muted video in view for 40 minutes, the person idle throughout.
+    w.foreground_playing(&phone(), t("08:00"), 40, &youtube(), false, true);
+    w.presence(&phone(), t("08:00"), 40, PresenceState::Idle);
+    assert!(w.blocked(t("09:00"), &youtube()));
+
+    // Locked still never counts.
+    let mut w = World::new();
+    half_hour_of_video(&mut w);
+    w.foreground_playing(&phone(), t("08:00"), 40, &youtube(), false, true);
+    w.presence(&phone(), t("08:00"), 40, PresenceState::Locked);
+    assert!(!w.blocked(t("09:00"), &youtube()));
+}
+
+#[test]
 fn without_presence_everything_in_front_counts() {
     let mut w = World::new();
     half_hour_of_video(&mut w);
@@ -126,6 +143,9 @@ fn audible_is_context_this_device_can_name() {
     // The latest foreground interval is silent again.
     w.foreground(&phone(), t("08:10"), 5, &youtube(), false);
     assert!(!w.blocked(t("08:16"), &youtube()));
+    // A muted video is not sound: `audible` stays "false".
+    w.foreground_playing(&phone(), t("08:15"), 5, &youtube(), false, true);
+    assert!(!w.blocked(t("08:21"), &youtube()));
 }
 
 #[test]

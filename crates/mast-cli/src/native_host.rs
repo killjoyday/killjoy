@@ -41,6 +41,8 @@ pub enum HostRequest {
         incognito: bool,
         #[serde(default)]
         audible: bool,
+        #[serde(default)]
+        video: bool,
     },
     Heartbeat {
         #[serde(default)]
@@ -384,6 +386,7 @@ async fn handle_request(
             at,
             incognito,
             audible,
+            video,
         } => {
             let browser = browser
                 .filter(|s| !s.trim().is_empty())
@@ -396,6 +399,7 @@ async fn handle_request(
                 at,
                 incognito,
                 audible,
+                video,
             };
             match client.browser_observation(&obs).await {
                 Ok(decision) => HostResponse::Decision {
@@ -725,6 +729,30 @@ pub fn normalize_browser_name(raw: &str) -> String {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    /// Extensions and nodes are updated separately. A report from an
+    /// extension that predates `video` reads as no video, and a report from
+    /// a newer extension with fields this build doesn't know still reads.
+    #[test]
+    fn observations_from_older_and_newer_extensions_both_read() {
+        let old: HostRequest = serde_json::from_str(
+            r#"{"type":"observation","id":1,"domain":"youtube.com","at":5,"incognito":false,"audible":true}"#,
+        )
+        .unwrap();
+        let HostRequest::Observation { audible, video, .. } = old else {
+            panic!("an observation")
+        };
+        assert!(audible && !video);
+
+        let new: HostRequest = serde_json::from_str(
+            r#"{"type":"observation","id":2,"domain":"youtube.com","at":5,"incognito":false,"audible":false,"video":true,"later":1}"#,
+        )
+        .unwrap();
+        let HostRequest::Observation { audible, video, .. } = new else {
+            panic!("an observation")
+        };
+        assert!(!audible && video);
+    }
 
     #[test]
     fn frame_roundtrip_and_eof() {

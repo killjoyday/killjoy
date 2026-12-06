@@ -914,6 +914,7 @@ impl State {
         }
         if let Some(obs) = &bstate.last_observation {
             fg.audible = obs.audible;
+            fg.video = obs.video;
             if obs.domain.is_some() {
                 fg.domain = obs.domain.clone();
                 fg.section = obs.section.clone();
