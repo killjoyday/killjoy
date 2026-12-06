@@ -37,16 +37,17 @@ pub fn service_name(service: String) -> Option<String> {
     Catalog::builtin().service_name(&service).map(str::to_owned)
 }
 
-/// The name of the service an app id belongs to in the catalogue, such as
-/// `Google Maps` for `com.google.android.apps.maps`, for an app this phone
-/// can't name itself (one on another device, or no longer installed).
-#[uniffi::export]
-pub fn app_service_name(app: String) -> Option<String> {
-    let catalog = Catalog::builtin();
-    catalog
-        .service_of_app(&app)
-        .and_then(|service| catalog.service_name(service))
-        .map(str::to_owned)
+/// A name for an id nothing names: `hacker_news` to `Hacker news`, as the
+/// app does for a category or service only a mapping knows.
+pub(crate) fn humanize(id: &str) -> String {
+    let spaced = id.replace(['_', '-'], " ");
+    let words: Vec<&str> = spaced.split_whitespace().collect();
+    let joined = words.join(" ");
+    let mut chars = joined.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -62,10 +63,6 @@ mod tests {
         assert!(categories.iter().all(|c| !c.about.is_empty()));
         assert_eq!(service_name("youtube".into()).as_deref(), Some("YouTube"));
         assert_eq!(service_name("no_such_service".into()), None);
-        assert_eq!(
-            app_service_name("com.google.android.apps.maps".into()).as_deref(),
-            Some("Google Maps")
-        );
-        assert_eq!(app_service_name("com.example.notes".into()), None);
+        assert_eq!(humanize("hacker_news"), "Hacker news");
     }
 }

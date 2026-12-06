@@ -98,7 +98,9 @@ pub enum Target {
 #[serde(rename_all = "snake_case")]
 pub enum Matcher {
     /// A category and every category under it: `video` covers
-    /// `video/short-form` (see [`category_covers`]).
+    /// `video/short-form` (see [`category_covers`]). A name the catalogue
+    /// has since moved is read as its new path ([`current_category`]).
+    #[serde(deserialize_with = "deserialize_category")]
     Category(String),
     Service(String),
     /// A platform app id: an Android package name, a desktop app id.
@@ -141,10 +143,37 @@ impl Matcher {
 /// Whether the category `label` is `parent` or under it. Categories are
 /// paths: `video/short-form` is under `video`, and a rule on `video` covers
 /// it. `videos` is not under `video`.
+///
+/// A label recorded under a name the catalogue has since moved counts as
+/// its new path, so events from before the move stay under the rules that
+/// covered them.
 pub fn category_covers(parent: &str, label: &str) -> bool {
-    label
+    current_category(label)
         .strip_prefix(parent)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Categories the catalogue has moved, by their old name. Rules and
+/// mappings written with an old name are read with the new one, so they
+/// keep covering what they did: a rule made on a phone before messaging
+/// apps moved under `social` would otherwise cover nothing, and a block
+/// would quietly stop holding.
+const MOVED_CATEGORIES: &[(&str, &str)] = &[("messaging", "social/messaging")];
+
+/// A category's path today: `social/messaging` for `messaging`, which
+/// version 1 of the catalogue had at the top of the tree.
+pub fn current_category(name: &str) -> &str {
+    MOVED_CATEGORIES
+        .iter()
+        .find(|(old, _)| *old == name)
+        .map_or(name, |(_, new)| new)
+}
+
+pub(crate) fn deserialize_category<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let name = String::deserialize(deserializer)?;
+    Ok(current_category(&name).to_owned())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -471,6 +500,22 @@ mod tests {
         ));
         assert!(!category_covers("video", "videos"));
         assert!(!category_covers("video/short-form", "video"));
+    }
+
+    /// Messaging was at the top of version 1 of the catalogue, and the
+    /// Android app offered it as a kind. A rule or a recorded label from
+    /// then still means the messaging apps.
+    #[test]
+    fn a_category_that_moved_is_read_as_its_new_path() {
+        let matcher: Matcher = serde_json::from_str(r#"{"category":"messaging"}"#).unwrap();
+        assert_eq!(matcher, Matcher::Category("social/messaging".into()));
+        let label: crate::Label = serde_json::from_str(r#"{"category":"messaging"}"#).unwrap();
+        assert_eq!(label, crate::Label::Category("social/messaging".into()));
+        assert!(category_covers("social/messaging", "messaging"));
+        assert!(category_covers("social", "messaging"));
+        assert!(!category_covers("messaging", "social/messaging"));
+        let other: Matcher = serde_json::from_str(r#"{"category":"video"}"#).unwrap();
+        assert_eq!(other, Matcher::Category("video".into()));
     }
 
     #[test]

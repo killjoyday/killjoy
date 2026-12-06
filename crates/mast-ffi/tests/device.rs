@@ -256,6 +256,82 @@ fn a_category_block_covers_apps_the_catalogue_knows() {
     assert!(device.decide(NOTES.into(), NOON + 1_000).is_empty());
 }
 
+/// The editor's app list and the names on screen follow the account's own
+/// mappings, as the node's summaries do: an app mapped into a category
+/// reads as being in it, a category only a mapping knows is offered, and a
+/// rule on that category covers the app.
+#[test]
+fn the_accounts_mappings_name_apps_and_categories() {
+    use mast_model::{Label, Mapping, MappingOp, Matcher};
+    let (device, clock, _) = open("mappings");
+    assert_eq!(device.category_of(NOTES.into()), None);
+    assert_eq!(device.app_service_name(NOTES.into()), None);
+    assert!(!device
+        .categories()
+        .iter()
+        .any(|c| c.path == "hobbies/birds"));
+
+    let node = device.node_for_tests();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let map = |member: Matcher, label: Label| {
+        let mapping = Mapping {
+            op: MappingOp::Add,
+            member,
+            label,
+        };
+        runtime.block_on(node.change_mapping(mapping)).unwrap();
+    };
+    map(
+        Matcher::App(NOTES.into()),
+        Label::Category("hobbies/birds".into()),
+    );
+    map(
+        Matcher::App(NOTES.into()),
+        Label::Service("field_notes".into()),
+    );
+    map(
+        Matcher::App(VIDEO.into()),
+        Label::Category("education".into()),
+    );
+
+    assert_eq!(
+        device.category_of(NOTES.into()).as_deref(),
+        Some("hobbies/birds")
+    );
+    assert_eq!(
+        device.category_of(VIDEO.into()).as_deref(),
+        Some("education")
+    );
+    assert_eq!(
+        device.app_service_name(NOTES.into()).as_deref(),
+        Some("Field notes")
+    );
+    assert_eq!(
+        device.app_service_name(VIDEO.into()).as_deref(),
+        Some("YouTube")
+    );
+    let categories = device.categories();
+    let birds = categories
+        .iter()
+        .find(|c| c.path == "hobbies/birds")
+        .unwrap();
+    assert_eq!(birds.name, "Birds");
+    assert_eq!(
+        categories.iter().filter(|c| c.path == "education").count(),
+        1,
+        "a catalogue category a mapping names is listed once"
+    );
+
+    let mut draft = block(&[]);
+    draft.categories = vec!["hobbies/birds".into()];
+    device.add_rule(draft, NOON).unwrap();
+    advance_to(&clock, NOON + 1_000);
+    assert_eq!(device.decide(NOTES.into(), NOON + 1_000).len(), 1);
+}
+
 #[test]
 fn a_daily_limit_bites_once_it_is_used_up_and_lifts_at_the_day_reset() {
     let (device, clock, _) = open("limit");
@@ -645,6 +721,52 @@ fn time_in_another_app_earns_a_way_through_to_ask_for() {
     ));
 }
 
+/// "Earn it" as the Android build before December 2026 wrote it counted
+/// `core/usage` events, which devices no longer record. An upgraded phone
+/// reads it as today's form: it shows as earned time, and earning it here
+/// and asking opens the block.
+#[test]
+fn earned_time_from_an_earlier_build_can_still_be_earned() {
+    let (device, clock, _) = open("earn-earlier");
+    let id = "r_abcdefghijklmnopqrstuvwxyz";
+    let json = format!(
+        r#"{{
+        "id": "{id}", "kind": "block",
+        "target": {{ "any": [{{ "app": "{VIDEO}" }}] }},
+        "action": [{{ "do": "block", "close": false }}],
+        "unless": {{"grants_ms":600000,"when":{{"all":[
+            {{"aggregate":{{"cmp":"at_least","scope":"local","source":{{"events":{{"field":"seconds","matching":{{"app":"{NOTES}"}},"type":"core/usage"}}}},"value":300.0,"window":"day"}}}},
+            {{"aggregate":{{"cmp":"at_least","scope":"local","source":{{"events":{{"matching":{{"kind":"pass","subject":"{id}"}},"type":"core/attestation"}}}},"value":1.0,"window":{{"rolling_ms":60000}}}}}},
+            {{"aggregate":{{"cmp":"under","scope":"local","source":{{"events":{{"matching":{{"kind":"pass","subject":"{id}"}},"type":"core/attestation"}}}},"value":2.0,"window":"day"}}}}]}}}}
+    }}"#
+    );
+    // Added as written, id and all: the exit names the rule's id.
+    let rule = mast_node::api::NewRule::from_value(serde_json::from_str(&json).unwrap()).unwrap();
+    let node = device.node_for_tests();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(node.add_rule(rule)).unwrap();
+    let rule = &device.rules(NOON)[0];
+    assert!(!rule.custom, "it reads as a rule the editor could make");
+    assert_eq!(
+        rule.draft.exit.as_ref().map(|exit| exit.how.clone()),
+        Some(ExitHow::Earn {
+            apps: vec![NOTES.into()],
+            categories: Vec::new(),
+            minutes: 5,
+        })
+    );
+
+    device.unlocked(NOON);
+    let end = use_app(&device, &clock, NOTES, NOON, 6);
+    assert_eq!(device.decide(VIDEO.into(), end).len(), 1, "not asked for");
+    device.ask_exit(id.into(), end).unwrap();
+    wait_until(&device, &clock, end + MINUTE);
+    assert!(device.decide(VIDEO.into(), end + MINUTE).is_empty(), "open");
+}
+
 #[test]
 fn time_in_a_category_earns_with_the_categories_beneath_it() {
     // WhatsApp is `social/messaging` in the catalogue, so it counts for `social`.
@@ -776,6 +898,33 @@ fn the_day_adds_up_use_opens_unlocks_and_notifications() {
 /// Usage comes from `core/foreground` and `core/presence` intervals: time
 /// with the screen off never counts, and the phone's figures agree with each
 /// other however they are asked for.
+/// An open counts when the front moves into the app from something else,
+/// on the day's list and on the app's page alike. Going from YouTube to
+/// YouTube Music, the same service, opens YouTube Music but not YouTube's
+/// service again; coming back from another app opens it again.
+#[test]
+fn opens_count_moves_into_an_app_from_something_else() {
+    const MUSIC: &str = "com.google.android.apps.youtube.music";
+    let (device, clock, _) = open("opens-from");
+    let mut at = NOON;
+    for app in [VIDEO, MUSIC, VIDEO, NOTES, VIDEO] {
+        advance_to(&clock, at);
+        device.foreground(Some(app.into()), at);
+        at += MINUTE;
+        advance_to(&clock, at);
+        device.tick(at);
+    }
+    let day = device.day(at);
+    let opens = |app: &str| day.apps.iter().find(|a| a.app == app).map(|a| a.opens);
+    assert_eq!(opens(VIDEO), Some(3));
+    assert_eq!(opens(MUSIC), Some(1));
+    assert_eq!(opens(NOTES), Some(1));
+    // YouTube's page counts its service: the first open, and the one back
+    // from the notes app. The moves between YouTube and YouTube Music stay
+    // within it.
+    assert_eq!(device.app_usage(VIDEO.into(), 7, at).opens, 2);
+}
+
 #[test]
 fn locked_time_is_not_use() {
     let (device, clock, _) = open("locked");
@@ -858,6 +1007,33 @@ fn earlier_usage_is_imported_once() {
     assert_eq!(device.import_before(), None);
     device.import(earlier).unwrap();
     assert_eq!(device.day(NOON).total_seconds, 60);
+}
+
+/// Phones before the catalogue's tree offered "Messaging apps" as the
+/// category `messaging`, which is now `social/messaging`. Such a rule still
+/// blocks messaging apps and reads as a rule on them, instead of quietly
+/// covering nothing.
+#[test]
+fn a_rule_on_messaging_from_an_older_phone_still_covers_messaging_apps() {
+    let (device, _, _) = open("messaging");
+    let json = r#"{
+        "id": "r_zzzzzzzzzzzzzzzzzzzzzzzzzz", "kind": "block",
+        "owner": "p_zzzzzzzzzzzzzzzzzzzzzzzzzz", "subject": "p_zzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "target": { "any": [{ "category": "messaging" }] },
+        "action": [{ "do": "block" }]
+    }"#;
+    device.add_rule_json(json.into(), NOON).unwrap();
+    assert_eq!(device.decide("com.whatsapp".into(), NOON).len(), 1);
+    assert_eq!(
+        device
+            .decide("org.thoughtcrime.securesms".into(), NOON)
+            .len(),
+        1
+    );
+    assert!(device.decide(VIDEO.into(), NOON).is_empty());
+    let rule = &device.rules(NOON)[0];
+    assert!(!rule.custom);
+    assert_eq!(rule.draft.categories, vec!["social/messaging".to_string()]);
 }
 
 #[test]

@@ -696,6 +696,11 @@ fun AppPicker(
         )
         val shown = installed.orEmpty().filter { search.isBlank() || it.first.label.contains(search.trim(), ignoreCase = true) }
         val catalogue = Catalogue.builtin
+        // Kinds the account's own mappings made up ("put this app under
+        // Birds"), which the catalogue's tree doesn't have, and any chosen
+        // kind it doesn't have either.
+        val accountKinds = remember { Mast.device.categories().map { it.path }.filter { catalogue.about(it) == null } }
+        val ownKinds = (accountKinds + kinds.filter { catalogue.about(it) == null }).distinct().sorted()
         fun toggle(path: String) {
             kinds = if (path in kinds) kinds - path else kinds + path
         }
@@ -716,9 +721,8 @@ fun AppPicker(
                     }
                     item { TextAction(if (kinds.isEmpty()) "Choose kinds of app" else "Choose more kinds") { showKinds = true } }
                 } else {
-                    // Chosen kinds the catalogue doesn't have, such as one a mapping made up.
-                    items(kinds.filter { catalogue.about(it) == null }.sorted(), key = { "own:$it" }) { path ->
-                        KindRow(catalogue.name(path), null, chosen = true) { toggle(path) }
+                    items(ownKinds, key = { "own:$it" }) { path ->
+                        KindRow(catalogue.name(path), null, chosen = path in kinds) { toggle(path) }
                     }
                     for (top in catalogue.top) {
                         val under = catalogue.under(top.path)
@@ -749,11 +753,11 @@ fun AppPicker(
             } else {
                 if (categories != null) {
                     val wanted = search.trim()
-                    val matching = catalogue.categories.filter { catalogue.name(it.path).contains(wanted, ignoreCase = true) }
-                    items(matching, key = { "found:${it.path}" }) { kind ->
-                        val parent = kinds.firstOrNull { it != kind.path && covers(it, kind.path) }
-                        KindRow(catalogue.name(kind.path), kind.about, chosen = kind.path in kinds || parent != null, included = parent != null) {
-                            toggle(kind.path)
+                    val matching = (catalogue.categories.map { it.path } + ownKinds).filter { catalogue.name(it).contains(wanted, ignoreCase = true) }
+                    items(matching, key = { "found:$it" }) { path ->
+                        val parent = kinds.firstOrNull { it != path && covers(it, path) }
+                        KindRow(catalogue.name(path), catalogue.about(path), chosen = path in kinds || parent != null, included = parent != null) {
+                            toggle(path)
                         }
                     }
                 }

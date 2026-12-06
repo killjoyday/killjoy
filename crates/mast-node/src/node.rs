@@ -3281,6 +3281,20 @@ impl Node {
         Ok(Recorded { event: event.id })
     }
 
+    /// An app's or a domain's service and category as people see them: the
+    /// catalogue with the account's mappings (`docs/node.md`, "Labels").
+    /// For screens only; rules apply mappings in the engine, on each
+    /// rule's terms.
+    pub fn labels(&self, app: Option<&str>, domain: Option<&str>) -> Result<mast_view::Labels> {
+        Ok(self.state()?.labeler.labels(app, domain, None))
+    }
+
+    /// The categories the account's mappings add things to that the
+    /// catalogue doesn't have.
+    pub fn mapped_categories(&self) -> Result<Vec<String>> {
+        Ok(self.state()?.labeler.mapped_categories())
+    }
+
     /// `POST /mappings`: adds or removes a member under a category or service.
     pub async fn change_mapping(&self, mapping: Mapping) -> Result<Recorded> {
         mapping.validate()?;

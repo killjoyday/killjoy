@@ -5,6 +5,7 @@
 //! including WebAssembly. `docs/protocol.md` describes the wire format these
 //! types serialize to.
 
+mod earned;
 mod envelope;
 mod error;
 mod event;
@@ -17,6 +18,7 @@ mod stream;
 pub mod summary;
 mod time;
 
+pub use earned::{earlier_earned_exit, earn_detail, earned_exit, WAY_TRIGGER_MS};
 pub use envelope::{Body, Decoded, Envelope, EVENT_CONTEXT, MAX_SLOT_LEN};
 pub use error::ModelError;
 pub use event::*;

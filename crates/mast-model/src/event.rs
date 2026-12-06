@@ -450,6 +450,7 @@ pub enum MappingOp {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Label {
+    #[serde(deserialize_with = "crate::rule::deserialize_category")]
     Category(String),
     Service(String),
 }

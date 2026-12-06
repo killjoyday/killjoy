@@ -14,7 +14,7 @@ mod platform;
 mod secrets;
 mod types;
 
-pub use catalog::{app_service_name, catalog_categories, service_name, CategoryView};
+pub use catalog::{catalog_categories, service_name, CategoryView};
 pub use clients::{
     data_words, describe_grant, GrantChoice, LabelView, MappingEffectView, MemberView,
     NamedRuleView, PairingPreviewView, ProposalAcceptedView, ProposalView, ProposedMapping,

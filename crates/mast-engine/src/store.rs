@@ -221,8 +221,18 @@ impl ReadRule {
 fn read_rule(data: &Value) -> Option<ReadRule> {
     let min_version = data.get("min_version").and_then(Value::as_u64).unwrap_or(1);
     if min_version <= u64::from(MODEL_VERSION) {
-        let rule = Rule::deserialize(data).ok()?;
+        let mut rule = Rule::deserialize(data).ok()?;
         rule.validate().ok()?;
+        // Earned time as an earlier Android build wrote it counted events
+        // devices no longer record; read it as today's form, so the way
+        // through still works (`mast_model::earlier_earned_exit`).
+        if let Some(exit) = rule
+            .unless
+            .as_ref()
+            .and_then(|exit| mast_model::earlier_earned_exit(exit, &rule.id))
+        {
+            rule.unless = Some(exit);
+        }
         return Some(ReadRule {
             rule,
             unreadable: false,
