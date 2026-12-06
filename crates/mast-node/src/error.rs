@@ -5,6 +5,7 @@ use mast_model::ModelError;
 use mast_platform::PlatformError;
 use mast_store::StoreError;
 use mast_sync::{RelayErrorCode, SyncError};
+use mast_view::ViewError;
 use thiserror::Error;
 
 /// Everything that can go wrong in a node operation.
@@ -34,6 +35,8 @@ pub enum NodeError {
     Sync(#[from] SyncError),
     #[error("engine: {0}")]
     Engine(#[from] EngineError),
+    #[error("{0}")]
+    View(#[from] ViewError),
     #[error("model: {0}")]
     Model(#[from] ModelError),
     #[error("platform: {0}")]
@@ -51,7 +54,10 @@ impl NodeError {
     /// The local API error code, as in `docs/local-api.md`.
     pub fn code(&self) -> ErrorCode {
         match self {
-            Self::BadRequest(_) | Self::Model(_) | Self::Json(_) => ErrorCode::BadRequest,
+            Self::BadRequest(_)
+            | Self::Model(_)
+            | Self::Json(_)
+            | Self::View(ViewError::BadRequest(_)) => ErrorCode::BadRequest,
             Self::Forbidden(_) => ErrorCode::Forbidden,
             Self::NotFound(_) => ErrorCode::NotFound,
             Self::Conflict(_) => ErrorCode::Conflict,

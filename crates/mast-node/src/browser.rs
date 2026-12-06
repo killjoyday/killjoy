@@ -13,7 +13,7 @@ use mast_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::labels::Labeler;
+use mast_view::Labeler;
 
 /// Default time without a heartbeat before a focused browser is treated as
 /// extension-silent (2.5 missed 60-second heartbeats).

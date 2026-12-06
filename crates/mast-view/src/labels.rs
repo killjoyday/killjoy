@@ -11,13 +11,13 @@ use mast_catalog::Catalog;
 use mast_model::{EventId, Label, Mapping, MappingOp, Matcher, TimeMs};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Labels {
+pub struct Labels {
     pub service: Option<String>,
     pub category: Option<String>,
 }
 
 #[derive(Debug)]
-pub(crate) struct Labeler {
+pub struct Labeler {
     catalog: &'static Catalog,
     /// Mappings by (received or time, event id), oldest first.
     mappings: BTreeMap<(TimeMs, EventId), Mapping>,

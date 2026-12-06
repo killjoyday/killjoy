@@ -1630,6 +1630,7 @@ dependencies = [
  "mast-platform",
  "mast-store",
  "mast-sync",
+ "mast-view",
  "rustix",
  "serde",
  "serde_json",
@@ -1677,6 +1678,34 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.26.2",
  "url",
+]
+
+[[package]]
+name = "mast-view"
+version = "0.1.0"
+dependencies = [
+ "mast-api",
+ "mast-catalog",
+ "mast-crypto",
+ "mast-engine",
+ "mast-model",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "mast-web"
+version = "0.1.0"
+dependencies = [
+ "mast-api",
+ "mast-crypto",
+ "mast-engine",
+ "mast-model",
+ "mast-view",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

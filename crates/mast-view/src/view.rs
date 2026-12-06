@@ -1,0 +1,871 @@
+//! The local API's read views, computed from a client's events, its roster
+//! and the engine: rules with their state and progress, usage, devices and
+//! events. A device node serves these from its store; the web app computes
+//! them in the browser from what its grant lets it read.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use mast_api::{
+    DeviceContribution, DeviceInfo, Devices, Events, EventsQuery, GroupBy, Interval, Order,
+    Retirement, RuleProgress, RuleState, Rules, StoredEvent, UsageDetail, UsageDetailQuery,
+    UsageGroup, UsageSummary, UsageSummaryQuery,
+};
+use mast_engine::{Engine, Facts, Now};
+use mast_model::{
+    Aggregate, ClientId, ClientKind, Condition, CoreEvent, Decoded, EventId, Matcher, Rule, RuleId,
+    RuleKind, RuleTime, Scope, SessionKind, Source, StreamClass, Target, TimeMs, Usage, Window,
+};
+
+use crate::history::{History, Query};
+use crate::labels::Labeler;
+use crate::roster::Roster;
+use crate::ViewError;
+
+/// What a view reads.
+pub struct Reader<'a> {
+    pub history: &'a dyn History,
+    pub roster: &'a Roster,
+    pub facts: &'a Facts,
+    pub labeler: &'a Labeler,
+    /// The zone this client reckons days and weeks in.
+    pub zone: &'a str,
+    /// This client's name, if its grant doesn't give one.
+    pub name: &'a str,
+}
+
+impl Reader<'_> {
+    fn me(&self) -> &ClientId {
+        &self.roster.me
+    }
+
+    /// The event as the local API shows it. `None` for an event in a stream
+    /// this client can't place, which doesn't count.
+    pub fn view(&self, event: &Decoded) -> Option<StoredEvent> {
+        let class = self.facts.streams.get(&event.stream)?.class;
+        Some(StoredEvent::new(event.clone(), class))
+    }
+
+    /// `GET /devices`: every client of the account.
+    pub fn devices(&self, now: TimeMs) -> Result<Devices, ViewError> {
+        let state_stream = self.roster.stream(StreamClass::State, None);
+        let latest = |kind: &str| -> Result<BTreeMap<ClientId, Decoded>, ViewError> {
+            let mut out = BTreeMap::new();
+            for event in self.history.query(
+                &Query::new()
+                    .kind(kind)
+                    .stream(state_stream.clone())
+                    .oldest_first(),
+            )? {
+                out.insert(event.sender.clone(), event);
+            }
+            Ok(out)
+        };
+        let heartbeats = latest("core/heartbeat")?;
+        let capabilities = latest("core/capabilities")?;
+        let devices = self
+            .roster
+            .clients(now)
+            .into_iter()
+            .map(|(client, (grant, valid))| {
+                let summary = self.roster.grant_summary(&grant, now);
+                DeviceInfo {
+                    this_device: &client == self.me(),
+                    valid,
+                    last_heartbeat: heartbeats.get(&client).and_then(|e| e.received),
+                    capabilities: capabilities.get(&client).and_then(
+                        |e| match CoreEvent::from_body(&e.body) {
+                            Ok(Some(CoreEvent::Capabilities(c))) => Some(c),
+                            _ => None,
+                        },
+                    ),
+                    id: client,
+                    kind: grant.kind,
+                    name: grant.name,
+                    person: grant.person,
+                    grant: Some(summary),
+                }
+            })
+            .collect();
+        Ok(Devices { devices })
+    }
+
+    /// Usage intervals that overlap `[from, to)`, from devices' own `detail`
+    /// streams, each clipped to the window: the event, its usage with
+    /// `seconds` clipped, and where the clipped part starts.
+    fn usage_in(
+        &self,
+        from: TimeMs,
+        to: TimeMs,
+    ) -> Result<Vec<(Decoded, Usage, TimeMs)>, ViewError> {
+        // An interval that started a little before the window may reach into it.
+        let query = Query::new()
+            .kind("core/usage")
+            .from(from.minus(TimeMs::HOUR))
+            .to(to)
+            .oldest_first();
+        let mut out = Vec::new();
+        for event in self.history.query(&query)? {
+            let own_detail = self.facts.streams.get(&event.stream).is_some_and(|s| {
+                s.class == StreamClass::Detail && s.owner.as_ref() == Some(&event.sender)
+            });
+            if !own_detail {
+                continue;
+            }
+            let Ok(Some(CoreEvent::Usage(mut usage))) = CoreEvent::from_body(&event.body) else {
+                continue;
+            };
+            let start = event.body.time;
+            let end = start.plus(i64::from(usage.seconds) * 1000);
+            let start_in = start.max(from);
+            let seconds = end.min(to).since(start_in).max(0) / 1000;
+            if seconds > 0 {
+                usage.seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
+                out.push((event, usage, start_in));
+            }
+        }
+        Ok(out)
+    }
+
+    /// `GET /usage/summary`: seconds of use grouped by category, service, app
+    /// or device, across every device this client has data for.
+    pub fn usage_summary(
+        &self,
+        query: UsageSummaryQuery,
+        now: TimeMs,
+    ) -> Result<UsageSummary, ViewError> {
+        if query.to < query.from {
+            return Err(ViewError::BadRequest("to is before from".into()));
+        }
+        let names: BTreeMap<String, String> = self
+            .roster
+            .clients(now)
+            .into_iter()
+            .map(|(client, (grant, _))| (client.to_string(), grant.name))
+            .collect();
+        let mut groups: BTreeMap<Option<String>, u64> = BTreeMap::new();
+        for (event, usage, _) in self.usage_in(query.from, query.to)? {
+            let key = match query.group_by {
+                GroupBy::Category => usage.category,
+                GroupBy::Service => usage.service,
+                GroupBy::App => usage.app.or(usage.domain),
+                GroupBy::Device => Some(event.sender.to_string()),
+            };
+            *groups.entry(key).or_default() += u64::from(usage.seconds);
+        }
+        let mut groups: Vec<UsageGroup> = groups
+            .into_iter()
+            .map(|(key, seconds)| UsageGroup {
+                name: match query.group_by {
+                    GroupBy::Device => key.as_ref().and_then(|k| names.get(k).cloned()),
+                    _ => None,
+                },
+                key,
+                seconds,
+            })
+            .collect();
+        groups.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(a.key.cmp(&b.key)));
+        Ok(UsageSummary {
+            from: query.from,
+            to: query.to,
+            group_by: query.group_by,
+            total_seconds: groups.iter().map(|g| g.seconds).sum(),
+            groups,
+        })
+    }
+
+    /// `GET /usage/detail`: individual foreground intervals, oldest first.
+    /// With a limit, the latest ones are kept.
+    pub fn usage_detail(&self, query: UsageDetailQuery) -> Result<UsageDetail, ViewError> {
+        if query.to < query.from {
+            return Err(ViewError::BadRequest("to is before from".into()));
+        }
+        let limit = query.limit.map_or(1000, |l| l as usize);
+        let mut intervals: Vec<Interval> = self
+            .usage_in(query.from, query.to)?
+            .into_iter()
+            .filter(|(event, usage, _)| {
+                query.device.as_ref().is_none_or(|d| *d == event.sender)
+                    && query
+                        .app
+                        .as_ref()
+                        .is_none_or(|a| usage.app.as_ref() == Some(a))
+                    && query
+                        .service
+                        .as_ref()
+                        .is_none_or(|s| usage.service.as_ref() == Some(s))
+                    && query
+                        .category
+                        .as_ref()
+                        .is_none_or(|c| usage.category.as_ref() == Some(c))
+            })
+            .map(|(event, usage, start)| Interval {
+                event: event.id,
+                device: event.sender,
+                start,
+                usage,
+            })
+            .collect();
+        let excess = intervals.len().saturating_sub(limit);
+        intervals.drain(..excess);
+        Ok(UsageDetail { intervals })
+    }
+
+    /// `GET /events`: stored events, decoded. Events in streams this client
+    /// can't place (such as those a device made standalone before joining an
+    /// account) no longer count and aren't listed.
+    pub fn events(&self, query: EventsQuery) -> Result<Events, ViewError> {
+        let mut history_query = Query::new();
+        history_query.newest_first = matches!(query.order.unwrap_or_default(), Order::Desc);
+        if let Some(kind) = query.kind.as_ref().filter(|k| !k.ends_with('*')) {
+            history_query = history_query.kind(kind.clone());
+        }
+        if let Some(sender) = &query.sender {
+            history_query = history_query.sender(sender.clone());
+        }
+        if let Some(from) = query.from {
+            history_query = history_query.from(from);
+        }
+        if let Some(to) = query.to {
+            history_query = history_query.to(to);
+        }
+        if let Some(class @ (StreamClass::Summary | StreamClass::Rules | StreamClass::State)) =
+            query.stream_class
+        {
+            history_query = history_query.stream(self.roster.stream(class, None));
+        }
+        let events = self
+            .history
+            .query(&history_query)?
+            .iter()
+            .filter_map(|event| self.view(event))
+            .filter(|event| query.matches(event))
+            .take(query.effective_limit())
+            .collect();
+        Ok(Events { events })
+    }
+
+    /// `GET /rules`: every rule with its state, ordered by rule id. A rule
+    /// this client made that the relay hasn't received yet is listed with no
+    /// `received` time; an allow isn't in force until it has one.
+    ///
+    /// `engine` must hold the same events as the history.
+    pub fn rules(&self, engine: &mut Engine, now: &Now) -> Result<Rules, ViewError> {
+        let now = now.clone();
+        let rules_stream = self.roster.stream(StreamClass::Rules, None);
+        let of_kind = |kind: &str| {
+            self.history.query(
+                &Query::new()
+                    .kind(kind)
+                    .stream(rules_stream.clone())
+                    .oldest_first(),
+            )
+        };
+        let rule_events = of_kind("core/rule")?;
+        let sender_by_event: BTreeMap<EventId, ClientId> = rule_events
+            .iter()
+            .map(|e| (e.id.clone(), e.sender.clone()))
+            .collect();
+        let retires = of_kind("core/retire")?;
+        let cancelled: BTreeSet<EventId> = of_kind("core/cancel")?
+            .iter()
+            .filter_map(|e| match CoreEvent::from_body(&e.body) {
+                Ok(Some(CoreEvent::Cancel(c))) => Some(c.retire),
+                _ => None,
+            })
+            .collect();
+        // As the engine counts them: from a device, in the `state` stream.
+        let state_stream = self.roster.stream(StreamClass::State, None);
+        let approvals: Vec<(String, mast_model::PersonId, TimeMs)> = self
+            .history
+            .query(
+                &Query::new()
+                    .kind("core/attestation")
+                    .stream(state_stream.clone())
+                    .oldest_first(),
+            )?
+            .into_iter()
+            .filter_map(|e| {
+                let Ok(Some(CoreEvent::Attestation(a))) = CoreEvent::from_body(&e.body) else {
+                    return None;
+                };
+                let client = self.facts.clients.get(&e.sender)?;
+                if client.kind != ClientKind::Device {
+                    return None;
+                }
+                let person = client.person.clone();
+                (a.kind == "approval")
+                    .then(|| Some((a.subject?, person, e.received?)))
+                    .flatten()
+            })
+            .collect();
+
+        // Contributions for progress reporting: own values directly from the
+        // engine, plus other valid devices' latest contributions from `state`.
+        let facts = self.facts;
+        let evaluation = engine.evaluate(facts, &now);
+        let own_contributions: BTreeMap<(RuleId, u32), (TimeMs, f64)> = evaluation
+            .contributions
+            .into_iter()
+            .map(|c| ((c.rule, c.aggregate), (c.window_start, c.value.max(0.0))))
+            .collect();
+        let mut other_contributions: BTreeMap<(ClientId, RuleId), (TimeMs, f64)> = BTreeMap::new();
+        for ev in self.history.query(
+            &Query::new()
+                .kind("core/contribution")
+                .stream(state_stream)
+                .oldest_first(),
+        )? {
+            if let Ok(Some(CoreEvent::Contribution(c))) = CoreEvent::from_body(&ev.body) {
+                if c.aggregate == 0 && c.value.is_finite() {
+                    other_contributions
+                        .insert((ev.sender, c.rule), (c.window_start, c.value.max(0.0)));
+                }
+            }
+        }
+        let clients: BTreeMap<ClientId, (String, bool)> = self
+            .roster
+            .clients(now.time)
+            .into_iter()
+            .map(|(id, (grant, valid))| (id, (grant.name, valid)))
+            .collect();
+
+        // When each retirement takes effect: `None` while it waits for the
+        // relay's time or an approval.
+        let effective = |rule: &Rule, event: &Decoded| -> (Option<TimeMs>, bool) {
+            let Some(requested) = event.received else {
+                return (None, false);
+            };
+            if rule.kind == RuleKind::Allow {
+                return (Some(requested), false);
+            }
+            let terms = &rule.retire;
+            let mut at = requested.plus(i64::try_from(terms.delay_ms).unwrap_or(i64::MAX));
+            if let Some(not_before) = terms.not_before {
+                at = at.max(not_before);
+            }
+            if let Some(approver) = &terms.approver {
+                let approved = approvals
+                    .iter()
+                    .filter(|(subject, person, _)| {
+                        subject == event.id.as_str() && person == approver
+                    })
+                    .map(|(_, _, received)| *received)
+                    .min();
+                match approved {
+                    Some(approved) => at = at.max(approved),
+                    None => return (None, true),
+                }
+            }
+            (Some(at), false)
+        };
+
+        let mut by_id: BTreeMap<RuleId, RuleState> = BTreeMap::new();
+        for r in engine.rules(facts, &now) {
+            let mut pending = Vec::new();
+            let mut retired = None;
+            for event in &retires {
+                let counts = matches!(CoreEvent::from_body(&event.body),
+                    Ok(Some(CoreEvent::Retire(x))) if x.rule == r.rule.id)
+                    && facts.clients.get(&event.sender).is_some_and(|c| {
+                        c.person == r.rule.owner
+                            && c.rules_at(event.received).is_some_and(|rc| rc.retire)
+                    })
+                    && !cancelled.contains(&event.id);
+                if !counts {
+                    continue;
+                }
+                match effective(&r.rule, event) {
+                    (Some(at), _) if at <= now.time => {
+                        retired = Some(retired.map_or(at, |t: TimeMs| t.min(at)));
+                    }
+                    (at, needs_approval) => pending.push(Retirement {
+                        event: event.id.clone(),
+                        requested: event.received,
+                        at,
+                        needs_approval,
+                    }),
+                }
+            }
+            pending.sort_by_key(|p| (p.at.is_none(), p.at));
+            let retired = if r.retired {
+                Some(retired.unwrap_or(now.time))
+            } else {
+                None
+            };
+            if retired.is_some() {
+                pending.clear();
+            }
+            let in_force = r.in_force && retired.is_none();
+            let in_force_until = if in_force && r.rule.kind == RuleKind::Block {
+                let mut until = block_ends(engine, &r.rule.id, facts, &now);
+                if let Some(end) = one_off_end(&r.rule.when).filter(|t| *t > now.time) {
+                    until = Some(until.map_or(end, |u| u.min(end)));
+                }
+                if let Some(retire_at) =
+                    pending.first().and_then(|p| p.at).filter(|t| *t > now.time)
+                {
+                    until = Some(until.map_or(retire_at, |u| u.min(retire_at)));
+                }
+                until
+            } else {
+                None
+            };
+            let next_start = if !in_force && retired.is_none() && r.rule.kind == RuleKind::Block {
+                block_next_start(engine, &r.rule, facts, &now)
+            } else {
+                None
+            };
+            let progress = if retired.is_none() {
+                self.rule_progress(
+                    &r.rule,
+                    now.time,
+                    &own_contributions,
+                    &other_contributions,
+                    &clients,
+                )?
+            } else {
+                None
+            };
+            let sender = sender_by_event.get(&r.event).cloned();
+            by_id.insert(
+                r.rule.id.clone(),
+                RuleState {
+                    in_force,
+                    in_force_until,
+                    next_start,
+                    progress,
+                    lifted: r.lifted,
+                    lifted_until: r.lifted_until,
+                    retiring: pending,
+                    retired,
+                    wins_against: r.wins_against,
+                    unreadable: r.unreadable,
+                    event: r.event,
+                    sender,
+                    received: Some(r.received),
+                    rule: r.rule,
+                },
+            );
+        }
+        // The engine places an allow only once the relay has given it a
+        // `received` time, and an unsent block it treats as received now.
+        for event in rule_events {
+            if event.received.is_some() {
+                continue;
+            }
+            let Ok(Some(CoreEvent::Rule(rule))) = CoreEvent::from_body(&event.body) else {
+                continue;
+            };
+            match by_id.get_mut(&rule.id) {
+                Some(state) => {
+                    state.received = None;
+                    if state.sender.is_none() {
+                        state.sender = Some(event.sender);
+                    }
+                }
+                None => {
+                    by_id.insert(
+                        rule.id.clone(),
+                        RuleState {
+                            rule,
+                            event: event.id,
+                            sender: Some(event.sender),
+                            received: None,
+                            in_force: false,
+                            in_force_until: None,
+                            next_start: None,
+                            progress: None,
+                            lifted: false,
+                            lifted_until: None,
+                            retiring: Vec::new(),
+                            retired: None,
+                            wins_against: Vec::new(),
+                            unreadable: false,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(Rules {
+            rules: by_id.into_values().collect(),
+        })
+    }
+
+    /// Computes progress toward `rule`'s first aggregate condition (if any) in
+    /// its current window. Shared aggregates use `own_contributions` from the
+    /// engine plus other valid devices' latest contributions in the store;
+    /// local / rolling / session aggregates query this client's events.
+    pub fn rule_progress(
+        &self,
+        rule: &Rule,
+        now: TimeMs,
+        own_contributions: &BTreeMap<(RuleId, u32), (TimeMs, f64)>,
+        other_contributions: &BTreeMap<(ClientId, RuleId), (TimeMs, f64)>,
+        clients: &BTreeMap<ClientId, (String, bool)>,
+    ) -> Result<Option<RuleProgress>, ViewError> {
+        let Some(limit) = first_aggregate(&rule.when) else {
+            return Ok(None);
+        };
+        let shared = is_shared_aggregate(limit);
+        if shared {
+            let Some((win_start, own_value)) =
+                own_contributions.get(&(rule.id.clone(), 0)).copied()
+            else {
+                return Ok(None);
+            };
+            let me = self.me();
+            let mut total = own_value;
+            let mut by_device = Vec::new();
+            if own_value > 0.0 {
+                by_device.push(DeviceContribution {
+                    device: me.clone(),
+                    name: clients
+                        .get(me)
+                        .map(|(name, _)| name.clone())
+                        .or_else(|| Some(self.name.to_owned())),
+                    this_device: true,
+                    value: own_value,
+                });
+            }
+            for ((sender, rule_id), (ws, value)) in other_contributions {
+                if rule_id != &rule.id || *ws != win_start || sender == me {
+                    continue;
+                }
+                let Some((name, valid)) = clients.get(sender) else {
+                    continue;
+                };
+                if !*valid {
+                    continue;
+                }
+                total += *value;
+                if *value > 0.0 {
+                    by_device.push(DeviceContribution {
+                        device: sender.clone(),
+                        name: Some(name.clone()),
+                        this_device: false,
+                        value: *value,
+                    });
+                }
+            }
+            by_device.sort_by(|a, b| {
+                b.value
+                    .total_cmp(&a.value)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.device.cmp(&b.device))
+            });
+            return Ok(Some(RuleProgress {
+                value: total,
+                limit: limit.value,
+                shared: true,
+                by_device,
+            }));
+        }
+
+        let Some((win_start, win_end)) = self.aggregate_window(&rule.time, limit.window, now)?
+        else {
+            return Ok(None);
+        };
+        let value = self.own_aggregate_value(rule, limit, win_start, win_end)?;
+        Ok(Some(RuleProgress {
+            value,
+            limit: limit.value,
+            shared: false,
+            by_device: Vec::new(),
+        }))
+    }
+
+    fn aggregate_window(
+        &self,
+        time: &RuleTime,
+        window: Window,
+        now: TimeMs,
+    ) -> Result<Option<(TimeMs, TimeMs)>, ViewError> {
+        Ok(match window {
+            Window::Day => {
+                let Ok(start) = mast_engine::day_start(time, self.zone, now) else {
+                    return Ok(None);
+                };
+                let end = mast_engine::day_start(time, self.zone, start.plus(25 * TimeMs::HOUR))
+                    .unwrap_or_else(|_| start.plus(TimeMs::DAY));
+                Some((start, end))
+            }
+            Window::Week => {
+                let Ok(start) = mast_engine::week_start(time, self.zone, now) else {
+                    return Ok(None);
+                };
+                let end = mast_engine::week_start(time, self.zone, start.plus(8 * TimeMs::DAY))
+                    .unwrap_or_else(|_| start.plus(7 * TimeMs::DAY));
+                Some((start, end))
+            }
+            Window::Hour => {
+                let start = TimeMs(now.0 - now.0.rem_euclid(TimeMs::HOUR));
+                Some((start, start.plus(TimeMs::HOUR)))
+            }
+            Window::RollingMs(ms) => {
+                let len = i64::try_from(ms).unwrap_or(i64::MAX);
+                Some((now.minus(len), now))
+            }
+            Window::Session => {
+                let unlocks = self.history.query(
+                    &Query::new()
+                        .kind("core/session")
+                        .sender(self.me().clone())
+                        .stream(self.roster.stream(StreamClass::Detail, Some(self.me())))
+                        .to(now.plus(1))
+                        .newest_first(),
+                )?;
+                let start = unlocks
+                    .into_iter()
+                    .find_map(|e| match CoreEvent::from_body(&e.body) {
+                        Ok(Some(CoreEvent::Session(s))) if s.kind == SessionKind::Unlock => {
+                            Some(e.body.time)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(TimeMs(0));
+                Some((start, now.plus(1)))
+            }
+        })
+    }
+
+    fn own_aggregate_value(
+        &self,
+        rule: &Rule,
+        limit: &Aggregate,
+        win_start: TimeMs,
+        win_end: TimeMs,
+    ) -> Result<f64, ViewError> {
+        let me = self.me();
+        let detail = self.roster.stream(StreamClass::Detail, Some(me));
+        match &limit.source {
+            Source::TargetSeconds | Source::TargetItems => {
+                let events = self.history.query(
+                    &Query::new()
+                        .kind("core/usage")
+                        .sender(me.clone())
+                        .stream(detail)
+                        .from(win_start.minus(TimeMs::HOUR))
+                        .to(win_end)
+                        .oldest_first(),
+                )?;
+                let mut total = 0.0;
+                for event in events {
+                    let Ok(Some(CoreEvent::Usage(usage))) = CoreEvent::from_body(&event.body)
+                    else {
+                        continue;
+                    };
+                    if !self.target_matches_usage(&rule.target, &usage, me) {
+                        continue;
+                    }
+                    match limit.source {
+                        Source::TargetSeconds => {
+                            let start = event.body.time;
+                            let end = start.plus(i64::from(usage.seconds) * TimeMs::SECOND);
+                            let overlap = end.min(win_end).since(start.max(win_start)).max(0);
+                            total += overlap as f64 / 1000.0;
+                        }
+                        Source::TargetItems => {
+                            if event.body.time >= win_start && event.body.time < win_end {
+                                total += f64::from(usage.items.unwrap_or(0));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(total)
+            }
+            Source::TargetOpens => {
+                let events = self.history.query(
+                    &Query::new()
+                        .kind("core/session")
+                        .sender(me.clone())
+                        .stream(detail)
+                        .from(win_start)
+                        .to(win_end)
+                        .oldest_first(),
+                )?;
+                let mut opens = 0u64;
+                for event in events {
+                    let Ok(Some(CoreEvent::Session(session))) = CoreEvent::from_body(&event.body)
+                    else {
+                        continue;
+                    };
+                    if session.kind != SessionKind::Open {
+                        continue;
+                    }
+                    let synthetic = Usage {
+                        app: session.app,
+                        service: session.service,
+                        category: session.category,
+                        ..Usage::default()
+                    };
+                    if self.target_matches_usage(&rule.target, &synthetic, me) {
+                        opens += 1;
+                    }
+                }
+                Ok(opens as f64)
+            }
+            Source::Events {
+                kind,
+                from,
+                field,
+                matching,
+            } => {
+                let mut query = Query::new().kind(kind.clone()).oldest_first();
+                if let Some(sender) = from {
+                    query = query.sender(sender.clone());
+                }
+                let mut total = 0.0;
+                for event in self.history.query(&query)? {
+                    let Some(received) = event.received else {
+                        continue;
+                    };
+                    if received < win_start || received >= win_end {
+                        continue;
+                    }
+                    if !self.facts.clients.contains_key(&event.sender) {
+                        continue;
+                    }
+                    if !matching.is_empty() {
+                        let matches = event.body.data.as_object().is_some_and(|obj| {
+                            matching.iter().all(|(k, v)| {
+                                obj.get(k).and_then(serde_json::Value::as_str) == Some(v.as_str())
+                            })
+                        });
+                        if !matches {
+                            continue;
+                        }
+                    }
+                    match field {
+                        None => total += 1.0,
+                        Some(name) => {
+                            if let Some(v) = event
+                                .body
+                                .data
+                                .get(name)
+                                .and_then(serde_json::Value::as_f64)
+                                .filter(|v| v.is_finite())
+                            {
+                                total += v;
+                            }
+                        }
+                    }
+                }
+                Ok(total)
+            }
+        }
+    }
+
+    fn target_matches_usage(&self, target: &Target, usage: &Usage, device: &ClientId) -> bool {
+        let labels = self
+            .labeler
+            .labels(usage.app.as_deref(), usage.domain.as_deref());
+        let service = labels.service.as_deref().or(usage.service.as_deref());
+        let category = labels.category.as_deref().or(usage.category.as_deref());
+        let matched = |m: &Matcher| match m {
+            Matcher::App(a) => usage.app.as_deref() == Some(a.as_str()),
+            Matcher::Domain(d) => usage.domain.as_deref().is_some_and(|u| {
+                u == d || u.strip_suffix(d.as_str()).is_some_and(|r| r.ends_with('.'))
+            }),
+            Matcher::Service(s) => service == Some(s.as_str()),
+            Matcher::Category(c) => category == Some(c.as_str()),
+            Matcher::Section {
+                service: want_service,
+                section,
+            } => {
+                service == Some(want_service.as_str())
+                    && usage.section.as_deref() == Some(section.as_str())
+            }
+            Matcher::Device(d) => d == device,
+            Matcher::Local { .. } => false,
+        };
+        match target {
+            Target::Any(matchers) => matchers.iter().any(matched),
+            Target::AllExcept(matchers) => !matchers.iter().any(matched),
+        }
+    }
+}
+
+/// When the block `rule` is expected to stop being in force if no new
+/// events arrive, for telling the person how long it lasts: the engine is
+/// stepped through its own `next_change` times on a copy, up to a week
+/// ahead. `None` if it would still be in force then.
+pub fn block_ends(
+    engine: &Engine,
+    rule: &mast_model::RuleId,
+    facts: &Facts,
+    now: &Now,
+) -> Option<TimeMs> {
+    const STEPS: usize = 200;
+    let horizon = now.time.plus(7 * TimeMs::DAY);
+    let mut engine = engine.clone();
+    let mut at = now.clone();
+    for _ in 0..STEPS {
+        let evaluation = engine.evaluate(facts, &at);
+        if !evaluation.blocks.iter().any(|b| &b.rule == rule) {
+            return Some(at.time);
+        }
+        match evaluation.next_change {
+            Some(next) if next > at.time && next <= horizon => at.time = next,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// When a block that is not currently in force is expected to next start
+/// applying if no new events arrive (for schedules and future one-offs):
+/// steps a copy of the engine through its `next_change` times up to eight
+/// days ahead.
+pub fn block_next_start(engine: &Engine, rule: &Rule, facts: &Facts, now: &Now) -> Option<TimeMs> {
+    if !has_timed_start(&rule.when) {
+        return None;
+    }
+    const STEPS: usize = 200;
+    let horizon = now.time.plus(8 * TimeMs::DAY);
+    let mut engine = engine.clone();
+    let mut at = now.clone();
+    for _ in 0..STEPS {
+        let evaluation = engine.evaluate(facts, &at);
+        if evaluation.blocks.iter().any(|b| b.rule == rule.id) {
+            return (at.time > now.time).then_some(at.time);
+        }
+        match evaluation.next_change {
+            Some(next) if next > at.time && next <= horizon => at.time = next,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// When a one-off block (`between`) stops, if it is one.
+pub fn one_off_end(when: &Condition) -> Option<TimeMs> {
+    match when {
+        Condition::Between { to, .. } => Some(*to),
+        Condition::All(parts) => parts.iter().filter_map(one_off_end).min(),
+        _ => None,
+    }
+}
+
+fn has_timed_start(when: &Condition) -> bool {
+    match when {
+        Condition::Schedule(_) | Condition::Between { .. } => true,
+        Condition::All(parts) | Condition::Any(parts) => parts.iter().any(has_timed_start),
+        _ => false,
+    }
+}
+
+fn first_aggregate(when: &Condition) -> Option<&Aggregate> {
+    match when {
+        Condition::Aggregate(agg) => Some(agg),
+        Condition::All(parts) | Condition::Any(parts) => parts.iter().find_map(first_aggregate),
+        Condition::Not(inner) => first_aggregate(inner),
+        _ => None,
+    }
+}
+
+fn is_shared_aggregate(aggregate: &Aggregate) -> bool {
+    aggregate.scope == Scope::Shared
+        && matches!(aggregate.window, Window::Day | Window::Week | Window::Hour)
+        && !matches!(aggregate.source, Source::Events { .. })
+}

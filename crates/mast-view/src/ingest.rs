@@ -1,0 +1,206 @@
+//! What a client checks about an event it has verified and decrypted before
+//! it counts it, beyond the signature and the sender's grant: whether a
+//! `rules` event is within the sender's rights, and whether this client holds
+//! every `rules` event another device says it sent (`docs/protocol.md`,
+//! "Rules log").
+
+use mast_crypto::{holds_rules_log, Logged};
+use mast_model::{
+    Body, ClientId, ClientKind, CoreEvent, EventId, GrantPayload, RuleKind, RulesLog, StreamClass,
+    TimeMs, MODEL_VERSION, RULES_LOG_TYPES,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::history::{History, Query};
+use crate::roster::Roster;
+use crate::ViewError;
+
+/// A `rules` event a client verified and decrypted but refused, because its
+/// sender had no right to it or it was malformed. It is not missing, so it
+/// still counts towards its sender's rules log: otherwise one bad event from
+/// a device would block everything on every device for good.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedRule {
+    pub sender: ClientId,
+    pub seq: u64,
+    pub id: EventId,
+    pub received: TimeMs,
+}
+
+/// The events `sender` sent to the `rules` stream that a rules log counts,
+/// as this client holds them, in the order of their `seq`: those stored and
+/// those read and refused.
+pub fn rules_sent_by(
+    history: &dyn History,
+    roster: &Roster,
+    refused: &[RefusedRule],
+    sender: &ClientId,
+) -> Result<Vec<Logged>, ViewError> {
+    let stored = history.query(
+        &Query::new()
+            .kinds(RULES_LOG_TYPES)
+            .sender(sender.clone())
+            .stream(roster.stream(StreamClass::Rules, None)),
+    )?;
+    let mut held: Vec<(u64, Logged)> = stored
+        .into_iter()
+        .filter_map(|e| Some((e.seq?, (e.id, e.received?))))
+        .chain(
+            refused
+                .iter()
+                .filter(|r| &r.sender == sender)
+                .map(|r| (r.seq, (r.id.clone(), r.received))),
+        )
+        .collect();
+    held.sort_by_key(|(seq, _)| *seq);
+    held.dedup_by_key(|(seq, _)| *seq);
+    Ok(held.into_iter().map(|(_, logged)| logged).collect())
+}
+
+/// The rules log in `device`'s latest heartbeat, if it carries one.
+pub fn latest_rules_log(
+    history: &dyn History,
+    roster: &Roster,
+    device: &ClientId,
+) -> Result<Option<RulesLog>, ViewError> {
+    let beats = history.query(
+        &Query::new()
+            .kind("core/heartbeat")
+            .sender(device.clone())
+            .stream(roster.stream(StreamClass::State, None)),
+    )?;
+    let latest = beats
+        .into_iter()
+        .filter(|e| e.received.is_some())
+        .max_by_key(|e| (e.received, e.seq));
+    Ok(latest.and_then(|e| match CoreEvent::from_body(&e.body) {
+        Ok(Some(CoreEvent::Heartbeat(beat))) => beat.rules,
+        _ => None,
+    }))
+}
+
+/// Whether this client is missing `rules` events `device` says it sent: its
+/// latest heartbeat counts events this client doesn't hold, or holds other
+/// copies of. An error reading the history counts as missing.
+pub fn is_missing_rules(
+    history: &dyn History,
+    roster: &Roster,
+    refused: &[RefusedRule],
+    device: &ClientId,
+) -> bool {
+    match latest_rules_log(history, roster, device) {
+        Ok(None) => false,
+        Ok(Some(log)) => !rules_sent_by(history, roster, refused, device)
+            .is_ok_and(|held| holds_rules_log(&held, &log)),
+        Err(_) => true,
+    }
+}
+
+/// Whether a `core/mapping` from `sender` counts for labels: from a device,
+/// or from a client that may add allows and uncapped blocks.
+pub fn sender_can_map(facts: &mast_engine::Facts, sender: &ClientId) -> bool {
+    let Some(client) = facts.clients.get(sender) else {
+        return false;
+    };
+    client.kind == ClientKind::Device
+        || client.rules_at(None).is_some_and(|c| {
+            c.add_allow
+                && c.add_block
+                    .as_ref()
+                    .is_some_and(|b| b.max_retire_ms.is_none())
+        })
+}
+
+/// Checks whether `grant` allows the sender to write `body` to the `rules`
+/// stream. Events that exceed the sender's rule capability cap are refused
+/// here so they are ignored and counted.
+pub fn check_rules_stream_capability(
+    grant: &GrantPayload,
+    body: &Body,
+) -> std::result::Result<(), &'static str> {
+    let caps = grant.rules.as_ref();
+    match body.kind.as_str() {
+        "core/rule" => {
+            let Some(caps) = caps else {
+                return Err("sender grant has no rule capabilities");
+            };
+            let min_version = body
+                .data
+                .get("min_version")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1);
+            if min_version > u64::from(MODEL_VERSION) {
+                if body.data.get("kind").and_then(serde_json::Value::as_str) == Some("allow") {
+                    if !caps.add_allow {
+                        return Err("sender may not add allows");
+                    }
+                    return Ok(());
+                }
+                let Some(cap) = &caps.add_block else {
+                    return Err("sender may not add blocks");
+                };
+                if cap.max_retire_ms.is_some() {
+                    return Err("capped client may not add unreadable future-version rules");
+                }
+                return Ok(());
+            }
+            let Ok(Some(CoreEvent::Rule(rule))) = CoreEvent::from_body(body) else {
+                return Err("malformed core/rule");
+            };
+            if rule.validate().is_err() {
+                return Err("invalid core/rule");
+            }
+            if rule.owner != grant.person {
+                return Err("rule owner does not match sender's person");
+            }
+            match rule.kind {
+                RuleKind::Block => {
+                    let Some(cap) = &caps.add_block else {
+                        return Err("sender may not add blocks");
+                    };
+                    if let Some(max) = cap.max_retire_ms {
+                        if rule.retire.delay_ms > max
+                            || rule.retire.not_before.is_some()
+                            || rule.retire.approver.is_some()
+                        {
+                            return Err("block exceeds sender's retirement delay cap");
+                        }
+                    }
+                    Ok(())
+                }
+                RuleKind::Allow => {
+                    if !caps.add_allow {
+                        return Err("sender may not add allows");
+                    }
+                    Ok(())
+                }
+            }
+        }
+        "core/retire" => {
+            if !caps.is_some_and(|c| c.retire) {
+                return Err("sender may not retire rules");
+            }
+            Ok(())
+        }
+        "core/cancel" => {
+            if grant.kind != ClientKind::Device && !caps.is_some_and(|c| c.retire) {
+                return Err("sender may not cancel retirements");
+            }
+            Ok(())
+        }
+        "core/mapping" => {
+            let allowed = grant.kind == ClientKind::Device
+                || caps.is_some_and(|c| {
+                    c.add_allow
+                        && c.add_block
+                            .as_ref()
+                            .is_some_and(|b| b.max_retire_ms.is_none())
+                });
+            if !allowed {
+                return Err("sender may not change mappings");
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}

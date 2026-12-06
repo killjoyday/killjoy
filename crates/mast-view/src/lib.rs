@@ -1,0 +1,34 @@
+//! What a client of a Mast account makes of the events it holds: the
+//! account's clients ([`Roster`]), the checks an event passes before it
+//! counts ([`ingest`]), labels from the catalogue and mappings
+//! ([`Labeler`]), and the local API's read views ([`Reader`]): rules with
+//! their state and progress, usage, devices and events.
+//!
+//! The device node (`mast-node`) and the web app (`mast-web`, compiled to
+//! WebAssembly) both use it, so the dashboard shows the same answers
+//! wherever it runs. It does no I/O: events come through [`History`].
+
+pub mod history;
+pub mod ingest;
+pub mod labels;
+pub mod roster;
+pub mod view;
+
+pub use history::{History, MemoryHistory, Query};
+pub use labels::{Labeler, Labels};
+pub use roster::Roster;
+pub use view::{block_ends, block_next_start, one_off_end, Reader};
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ViewError {
+    /// The question is malformed, such as a window that ends before it starts.
+    #[error("{0}")]
+    BadRequest(String),
+    /// The events couldn't be read.
+    #[error("history: {0}")]
+    History(String),
+    #[error("crypto: {0}")]
+    Crypto(#[from] mast_crypto::CryptoError),
+}
