@@ -7,7 +7,7 @@ import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { SIGNUP_TOKEN } from './target';
+import { DEPLOYED, SIGNUP_TOKEN } from './target';
 
 const root = join(import.meta.dirname, '../..');
 export const MASTD = join(root, 'target/debug/mastd');
@@ -81,6 +81,11 @@ export class Device {
       // In UTC, as the device and the browser reckon days, so `today` agrees.
       const env = { ...process.env, TZ: 'Etc/UTC' };
       const { stdout } = await promisify(execFile)(MAST, ['--socket', this.socket, '--json', ...args], { timeout: 60_000, env });
+      if (DEPLOYED && args[0] === 'account' && args[1] === 'create') {
+        // An account on a deployed relay can't be deleted: say which.
+        const { account } = await this.mast<{ account?: { account: string; relay: string } }>('status');
+        console.log(`made account ${account?.account} on ${account?.relay}`);
+      }
       return (stdout.trim() ? JSON.parse(stdout) : {}) as T;
     } catch (error) {
       const stderr = (error as { stderr?: string }).stderr ?? '';

@@ -62,7 +62,7 @@ pnpm e2e:app:deployed                            # or `just web-e2e-deployed`; a
 MAST_E2E_DEPLOYED=1 pnpm e2e:app:webkit          # the same in WebKit
 ```
 
-It reads `MAST_RELAY_URL` and `MAST_SIGNUP_TOKEN` from `~/.config/mast/relay.env` (or `$MAST_RELAY_ENV`), and the page's address from `$MAST_WEB_APP_URL` (default the published one). Underneath, the suite takes `MAST_E2E_APP_URL`, `MAST_E2E_RELAY` and `MAST_E2E_SIGNUP_TOKEN`; with a page address set it starts no servers. Each run makes two accounts on the deployed relay that can't be deleted. Tests of features newer than the commit in the page's `build.txt` skip themselves.
+It reads `MAST_RELAY_URL` and `MAST_SIGNUP_TOKEN` from `~/.config/mast/relay.env` (or `$MAST_RELAY_ENV`), and the page's address from `$MAST_WEB_APP_URL` (default the published one). Underneath, the suite takes `MAST_E2E_APP_URL`, `MAST_E2E_RELAY` and `MAST_E2E_SIGNUP_TOKEN`; with a page address set it starts no servers. Each run makes two accounts on the deployed relay that can't be deleted, and prints their ids (`made account …`). Tests of features newer than the commit in the page's `build.txt` skip themselves.
 
 `docs/web-app-*.png` are a few of those screenshots.
 
