@@ -249,3 +249,27 @@ fn restore_rejects_a_bad_snapshot() {
     ));
     assert!(Engine::restore(&serde_json::json!("nonsense")).is_err());
 }
+
+/// The snapshot format is the first engine's, so a snapshot written before
+/// the engine was rebuilt still restores.
+#[test]
+fn a_snapshot_from_the_first_engine_restores() {
+    let w = busy_world();
+    let mut first = mast_engine::reference::Engine::new();
+    for event in &w.log {
+        first.apply(event);
+    }
+    // Some exit memory, which the snapshot carries.
+    let mut current = w.engine.clone();
+    for minutes in [0, 30, 90, 600] {
+        let now = w.now(t().plus(minutes * MIN));
+        assert_eq!(
+            first.evaluate(&w.facts, &now),
+            current.evaluate(&w.facts, &now)
+        );
+    }
+    assert_eq!(first.snapshot(), current.snapshot());
+    let text = serde_json::to_string(&first.snapshot()).unwrap();
+    let mut restored = Engine::restore(&serde_json::from_str(&text).unwrap()).unwrap();
+    assert_eq!(answers(&mut restored, &w), answers(&mut current, &w));
+}
