@@ -12,6 +12,9 @@ Updated as work lands. Newest first.
 - Repository created. `docs/spec.md`, `docs/protocol.md` and `docs/architecture.md` written.
 - `mast-model` written and tested: ids, envelope, core events, rule model, grants.
 
+- Stage 3 merged so far: the Linux service (`mastd`, `mast service`), the desktop dashboard (`web/`, Preact, served on loopback from `mast-api` with a bearer token; `mast open`), the browser extension with its native host, `mast-guard` (root network-level enforcement with leases, tested in namespaces, not yet wired into `mastd`), and packaging and CI.
+- A security review (`docs/security.md`): six findings fixed (slot deletion of rules, backdated revocation, relay time trust in store/sync, grants exceeding their issuer, unbounded subscribe backlog, envelope validation) and the relay redeployed with them and with "only a root may revoke or re-grant a root". Four findings need node/engine work and are not fixed: setting the clock ahead ends delays; re-issuing a grant rewrites what past events may do; a future-stamped block; approvals from a non-device client. Their failing tests are in `docs/security/patches/`. Ten design decisions recorded under "Decisions".
+
 ## In progress
 
 - `mastd`: the Linux service (node behind the local API, systemd unit), one set of API types, device revocation in the contract, end-to-end tests through the `mast` command.
