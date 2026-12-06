@@ -80,7 +80,8 @@ A failed request gets the HTTP status below and the body:
   "now": 1796500000000,            // relay-clock time as the node estimates it
   "clock_offset_ms": 12,           // add to the device's clock to get the relay's
   "account": {                     // absent when standalone
-    "account": "a_…", "relay": "https://…", "connected": true, "last_heard": 1796499990000
+    "account": "a_…", "relay": "https://…", "connected": true, "last_heard": 1796499990000,
+    "revoked": true                // absent when false; set once the relay confirms removal
   },
   "outbox": 0,                     // events made here and not yet accepted by the relay
   "rejected": 0,                   // events the relay refused for good (counted since the service started)
@@ -89,7 +90,7 @@ A failed request gets the HTTP status below and the body:
 }
 ```
 
-`capabilities` is a `mast_model::Capabilities`. A revoked device sees its uploads refused: `relay_error` then says the relay no longer accepts it.
+`capabilities` is a `mast_model::Capabilities`. Once a device's grant is revoked on the relay, the node confirms removal (ruling out clock skew), stops its send and receive loops while continuing to enforce existing rules, sets `account.revoked: true`, and sets `relay_error` to `"this device was removed from the account"`. This state persists across restarts until the device rejoins through `POST /pairing/start`.
 
 ### `POST /account`
 
@@ -99,7 +100,7 @@ Body `{ "relay", "signup_token", "device_name" }`. Response `{ "account": "a_…
 
 ### `POST /pairing/start`
 
-On a new device. Body `{ "relay", "device_name" }`. Response `{ "code": "WXYZ-2345", "expires_at": ms }`: the code to show, and when the relay forgets it. The node then waits for an existing device to accept. `conflict` if the device already has an account.
+On a new device, or on a revoked device rejoining the account. Body `{ "relay", "device_name" }`. Response `{ "code": "WXYZ-2345", "expires_at": ms }`: the code to show, and when the relay forgets it. The node then waits for an existing device to accept. `conflict` if the device already has an active (non-revoked) account; a revoked device generates a fresh client identity for the pairing and still refuses to switch to a different account while unretired blocks exist.
 
 ### `GET /pairing`
 
@@ -113,9 +114,44 @@ The state of the pairing this device started, tagged by `state`:
 
 `not_found` if this device never started one.
 
+### `POST /pairing/inspect`
+
+On a device already on the account: inspect the waiting pairing request for a code without admitting it, so the caller can show the claimed kind and name before confirming. Body `{ "code" }`. Response:
+
+```jsonc
+{ "client": "c_…", "kind": "agent", "name": "coach-agent" }
+```
+
+`not_found` if no client is waiting with that code; `unavailable` if this device has no account.
+
 ### `POST /pairing/accept`
 
-On a device already on the account: admit the device showing this code. Body `{ "code" }`. Response `{ "device": "c_…", "name": "phone" }`, the device admitted. `not_found` if no device is waiting with that code; `unavailable` if this device has no account.
+On a device already on the account: admit the client showing this code. Body:
+
+```jsonc
+{
+  "code": "WXYZ-2345",
+  "kind": "agent",                 // optional; defaults to "device" (must match the request's kind)
+  "grant": {                       // required for app/agent, forbidden for device
+    "read": ["summary", "rules"],
+    "write": [],                   // optional; only "rules" or "ext" (own ext stream is always writable)
+    "rules": {
+      "add_block": { "max_retire_ms": 86400000 },
+      "add_allow": false,
+      "retire": false
+    },
+    "expires_at": 1799092000000    // optional expiry TimeMs
+  }
+}
+```
+
+For `kind: "device"`, the admitted device gets full access (`issue: true`, all streams) and all stream keys. For `kind: "app"` or `"agent"`, the admitting device creates and announces the client's `ext` stream, wraps only the keys the grant allows it to read, sets `issue: false`, and never grants `add_allow` or `retire` unless explicitly requested in `grant.rules`. Response:
+
+```jsonc
+{ "device": "c_…", "name": "coach-agent", "kind": "agent", "grant": { …GrantSummary… } }
+```
+
+`bad_request` if `kind` disagrees with the pairing request or `grant` is invalid; `not_found` if no client is waiting with that code; `unavailable` if this device has no account.
 
 ### `GET /devices`
 
@@ -128,7 +164,14 @@ The account's clients, including apps and agents (told apart by `kind`):
   "this_device": true,                    // the device serving the API
   "valid": true,                          // false once its grant was revoked
   "last_heartbeat": ms,                   // received time of its latest heartbeat; absent if none
-  "capabilities": { … }                   // its latest core/capabilities; absent if none
+  "capabilities": { … },                  // its latest core/capabilities; absent if none
+  "grant": {                              // summary of the client's grant; absent if unknown
+    "read": ["summary", "rules"],
+    "write": ["rules", "ext"],
+    "rules": { "add_block": { "max_retire_ms": 86400000 }, "add_allow": false, "retire": false },
+    "issue": false,
+    "expires_at": ms                      // absent if no expiry
+  }
 } ] }
 ```
 
@@ -299,6 +342,49 @@ What the engine would do about this activity right now. At least one of `app` an
 
 Record that something happened on this device, such as a scanned tag. The body is a `mast_model::Attestation`: `{ "kind", "subject"?, "value"?, "detail"? }`. It is recorded in the `state` stream. Response `{ "event": "01J…" }`.
 
+## Proposals
+
+Apps and agents file `core/proposal` events in their `ext` stream to suggest adding a rule, retiring one, or both. A person reviews and answers them on a device; answers are recorded as `core/attestation` events in `state` (`kind: "proposal_accepted"` or `"proposal_declined"`, `subject: "<proposal event id>"`) so all devices share the same inbox state.
+
+### `GET /proposals`
+
+Open `core/proposal` events that have not yet been accepted or declined by a device, oldest first:
+
+```jsonc
+{ "proposals": [ {
+  "event": "01J…",
+  "sender": "c_…",
+  "sender_name": "coach-agent",           // absent if unknown
+  "sender_kind": "agent",                 // device, app or agent; absent if unknown
+  "time": ms,                             // proposal body time
+  "received": ms,                         // absent while unsent
+  "proposal": {                           // mast_model::Proposal
+    "add": { … },                         // optional Rule to add
+    "retire": "r_…",                      // optional RuleId to retire
+    "reason": "…"                         // optional explanation
+  }
+} ] }
+```
+
+### `POST /proposals/{event}/accept`
+
+Accept an open proposal. Takes no body. Performs the proposed `add` (with this device's rights and person as owner/subject) and/or `retire` (with the rule's normal retirement delay and approval terms), and records a `proposal_accepted` attestation in `state`. Response:
+
+```jsonc
+{
+  "proposal": "01J…",
+  "attestation": "01J…",                  // core/attestation recording acceptance
+  "added": { "rule": { … }, "event": "01J…" },          // present when proposal.add was set
+  "retired": { "event": "01J…", "at": ms, "needs_approval": false }  // present when proposal.retire was set
+}
+```
+
+`not_found` for an unknown proposal; `conflict` if already answered or if the proposed retirement is already retired.
+
+### `POST /proposals/{event}/decline`
+
+Decline an open proposal. Optional body `{ "reason": "…" }`. Records a `proposal_declined` attestation in `state` without applying any rule change. Response `{ "event": "01J…" }`. `not_found` for an unknown proposal; `conflict` if already answered.
+
 ## Browser
 
 Endpoints called by the browser extension's native messaging host (`mast native-host`) to report the active site inside a browser and receive enforcement decisions. See `docs/browser.md` for how the node wires these into tracking, silence handling and rule re-checks.
@@ -377,9 +463,12 @@ Response:
 | `mast status` | `GET /status` |
 | `mast account create --relay --signup-token --device-name` | `POST /account` |
 | `mast pair start --relay --device-name` | `POST /pairing/start`, then polls `GET /pairing` each second until done, failed or expired |
-| `mast pair accept <code>` | `POST /pairing/accept` |
+| `mast pair accept <code> [--kind --read --write --rule-cap --expires --yes]` | `POST /pairing/inspect` (displays kind, name and grant summary and prompts unless `--yes`), then `POST /pairing/accept` |
 | `mast devices` | `GET /devices` |
 | `mast device revoke <id>` | `POST /devices/{id}/revoke` |
+| `mast proposals` | `GET /proposals` |
+| `mast proposal accept <event>` | `POST /proposals/{event}/accept` |
+| `mast proposal decline <event> [--reason <text>]` | `POST /proposals/{event}/decline` |
 | `mast usage [--from --to --by]` | `GET /usage/summary`, default from the start of today to now, by category |
 | `mast usage detail [--from --to --device --app --service --category --limit]` | `GET /usage/detail` |
 | `mast events [--type --class --sender --from --to --limit --latest]` | `GET /events` |

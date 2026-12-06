@@ -9,13 +9,18 @@ use mast_catalog::Catalog;
 use mast_crypto::{new_event_id, open_event, seal_event, CryptoError};
 use mast_engine::{Activity, Engine, Facts, Now};
 use mast_model::{
-    Body, Capabilities, ClientId, Contribution, CoreEvent, Decoded, Envelope, Heartbeat, RuleTime,
-    StreamClass, StreamId, TimeMs, Total, Zone, MODEL_VERSION,
+    Body, Capabilities, ClientId, ClientKind, Contribution, CoreEvent, Decoded, Envelope,
+    GrantPayload, Heartbeat, RuleKind, RuleTime, SilencePolicy, StreamClass, StreamId, TimeMs,
+    Total, Zone, MODEL_VERSION,
 };
 use mast_store::{DeliveredEvent, EventQuery, RejectedEvent, Store};
 use tokio::sync::{broadcast, Notify};
 
 use crate::account::Account;
+use crate::browser::{
+    self, BrowserState, SilentUsageRecord, BROWSER_SILENCE_USAGE_KEY, DEFAULT_BROWSER_SILENCE_MS,
+    SILENT_USAGE_RETENTION_MS,
+};
 use crate::clock::{Clock, TimeKeeper};
 use crate::error::{NodeError, Result};
 use crate::labels::Labeler;
@@ -25,6 +30,8 @@ const EXIT_MEMORY_KEY: &str = "node/exit_memory";
 pub(crate) const OFFSET_KEY: &str = "node/clock_offset";
 pub(crate) const HIGH_WATER_KEY: &str = "node/clock_high_water";
 const LOOPBACK_SEQ_KEY: &str = "node/loopback_seq";
+pub(crate) const REVOKED_KEY: &str = "node/revoked";
+pub(crate) const REVOKED_MESSAGE: &str = "this device was removed from the account";
 
 /// Which of this device's streams an event goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,13 +76,24 @@ pub(crate) struct State {
     /// When this device last heard from the relay.
     pub last_heard: Option<TimeMs>,
     pub connected: bool,
+    pub revoked: bool,
     pub relay_error: Option<String>,
     pub dropped: u64,
     pub published: Published,
-    /// What is in front, labelled by the platform, and a number that changes
-    /// each time something else comes to the front.
+    /// What is in front according to the desktop platform (before browser enrichment).
+    pub desktop_foreground: Option<Foreground>,
+    /// Whether the desktop session is active (neither idle nor locked).
+    pub desktop_active: bool,
+    /// What is in front, labelled by the platform (and enriched by the browser
+    /// extension when a browser is focused), and a number that changes each
+    /// time something else comes to the front.
     pub foreground: Option<Foreground>,
     pub foreground_instance: u64,
+    /// Per-browser extension state, keyed by canonical browser family.
+    pub browsers: BTreeMap<String, BrowserState>,
+    /// Synthetic usage intervals attributed while a browser was extension-silent
+    /// for `SilencePolicy::CountAsUsage` rules.
+    pub silent_usage: Vec<SilentUsageRecord>,
     pub events: broadcast::Sender<WatchMessage>,
     pub outbox: Arc<Notify>,
 }
@@ -106,6 +124,16 @@ impl State {
 
     pub fn me(&self) -> &ClientId {
         self.account.me()
+    }
+
+    /// Marks this device as removed from its account (revoked), stopping sync
+    /// while preserving all rules already held so enforcement fails closed.
+    pub fn mark_revoked(&mut self) -> Result<()> {
+        self.revoked = true;
+        self.connected = false;
+        self.relay_error = Some(REVOKED_MESSAGE.to_owned());
+        self.store.kv_set_json(REVOKED_KEY, &true)?;
+        Ok(())
     }
 
     pub fn stream_for(&self, to: To) -> StreamId {
@@ -171,7 +199,9 @@ impl State {
         let mut rules_changed = false;
         if let Ok(Some(core)) = CoreEvent::from_body(&event.body) {
             match core {
-                CoreEvent::Mapping(mapping) if class == Some(StreamClass::Rules) => {
+                CoreEvent::Mapping(mapping)
+                    if class == Some(StreamClass::Rules) && self.sender_can_map(&event.sender) =>
+                {
                     self.labeler.add(
                         event.received.unwrap_or(event.body.time),
                         event.id.clone(),
@@ -253,6 +283,14 @@ impl State {
             Err(CryptoError::Decrypt) => return Accept::Dropped("does not decrypt".into()),
             Err(error) => return Accept::Dropped(error.to_string()),
         };
+        if self.facts.streams.get(&envelope.stream).map(|s| s.class) == Some(StreamClass::Rules) {
+            let Some(grant) = self.account.grants.grant_at(&envelope.sender, received) else {
+                return Accept::Dropped("sender has no valid grant".into());
+            };
+            if let Err(reason) = check_rules_stream_capability(grant, &body) {
+                return Accept::Dropped(reason.to_owned());
+            }
+        }
         let decoded = Decoded {
             id: envelope.id.clone(),
             stream: envelope.stream.clone(),
@@ -342,7 +380,10 @@ impl State {
                     CoreEvent::Directory(d) if class == Some(StreamClass::State) => {
                         self.account.note_directory(&event.sender, &d.streams);
                     }
-                    CoreEvent::Mapping(m) if class == Some(StreamClass::Rules) => {
+                    CoreEvent::Mapping(m)
+                        if class == Some(StreamClass::Rules)
+                            && self.sender_can_map(&event.sender) =>
+                    {
                         self.labeler.add(
                             event.received.unwrap_or(event.body.time),
                             event.id.clone(),
@@ -354,6 +395,22 @@ impl State {
             }
         }
         self.refresh_facts();
+        // Replay persisted synthetic usage from silent-browser attribution.
+        let cutoff = self.now().minus(SILENT_USAGE_RETENTION_MS);
+        let stored_silent: Vec<SilentUsageRecord> = self
+            .store
+            .kv_get_json(BROWSER_SILENCE_USAGE_KEY)?
+            .unwrap_or_default();
+        self.silent_usage = stored_silent
+            .into_iter()
+            .filter(|rec| rec.start >= cutoff)
+            .collect();
+        let detail = self.account.detail_stream();
+        let me = self.me().clone();
+        for rec in &self.silent_usage {
+            self.engine
+                .apply(&rec.to_decoded(detail.clone(), me.clone()));
+        }
         Ok(())
     }
 
@@ -419,9 +476,66 @@ impl State {
         }
     }
 
+    /// Updates `self.foreground` and bumps `foreground_instance` whenever the
+    /// tracked activity `(app, domain, section)` changes.
+    pub fn set_effective_foreground(&mut self, fg: Option<Foreground>) {
+        let same = match (&self.foreground, &fg) {
+            (Some(a), Some(b)) => a.app == b.app && a.domain == b.domain && a.section == b.section,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.foreground_instance += 1;
+        }
+        self.foreground = fg;
+    }
+
+    /// Merges the latest fresh browser observation into a desktop foreground
+    /// when the desktop reports a browser window without its own domain.
+    pub fn enrich_foreground(&self, desktop: Option<Foreground>) -> Option<Foreground> {
+        let mut fg = desktop?;
+        if fg.domain.is_some() {
+            return Some(fg);
+        }
+        let Some(app) = fg.app.as_deref() else {
+            return Some(fg);
+        };
+        if !browser::is_browser(Self::catalog(), app) {
+            return Some(fg);
+        }
+        let canon = browser::canonical_browser(app);
+        let Some(bstate) = self.browsers.get(&canon) else {
+            return Some(fg);
+        };
+        let now = self.now();
+        if bstate.last_heartbeat.as_ref().is_some_and(|hb| !hb.enabled) {
+            return Some(fg);
+        }
+        let fresh = browser::heartbeat_healthy(Some(bstate), now)
+            || bstate
+                .last_observation_at
+                .is_some_and(|at| now.since(at) <= DEFAULT_BROWSER_SILENCE_MS);
+        if !fresh {
+            return Some(fg);
+        }
+        if let Some(obs) = &bstate.last_observation {
+            if obs.domain.is_some() {
+                fg.domain = obs.domain.clone();
+                fg.section = obs.section.clone();
+                if obs.incognito {
+                    fg.title = None;
+                } else if obs.title.is_some() {
+                    fg.title = obs.title.clone();
+                }
+            }
+        }
+        Some(fg)
+    }
+
     /// Records what the tracker produced, relabelled with the account's mappings.
     pub fn record_tracked(&mut self, events: Vec<(TimeMs, CoreEvent)>) -> Result<()> {
         for (time, event) in events {
+            let mut silent_browser: Option<(String, u32)> = None;
             let event = match event {
                 CoreEvent::Usage(mut usage) => {
                     let labels = self
@@ -429,6 +543,13 @@ impl State {
                         .labels(usage.app.as_deref(), usage.domain.as_deref());
                     usage.service = labels.service;
                     usage.category = labels.category;
+                    if usage.seconds > 0 && usage.domain.is_none() {
+                        if let Some(app) = &usage.app {
+                            if browser::is_browser(Self::catalog(), app) {
+                                silent_browser = Some((app.clone(), usage.seconds));
+                            }
+                        }
+                    }
                     CoreEvent::Usage(usage)
                 }
                 CoreEvent::Session(mut session) => {
@@ -445,7 +566,64 @@ impl State {
                 other => other,
             };
             self.record_core(To::Detail, event, time, None)?;
+            if let Some((browser_app, seconds)) = silent_browser {
+                self.attribute_silent_browser_usage(&browser_app, time, seconds)?;
+            }
         }
+        Ok(())
+    }
+
+    /// Attributes foreground time spent in an extension-silent browser to any
+    /// live block rule whose `on_silence` policy is `CountAsUsage`.
+    fn attribute_silent_browser_usage(
+        &mut self,
+        browser_app: &str,
+        start: TimeMs,
+        seconds: u32,
+    ) -> Result<()> {
+        let now = self.now();
+        let engine_now = self.engine_now();
+        let canon = browser::canonical_browser(browser_app);
+        let bstate = self.browsers.get(&canon);
+        let rules = self.engine.rules(&self.facts, &engine_now);
+        let mut added = Vec::new();
+        for rs in &rules {
+            if rs.rule.kind != RuleKind::Block
+                || rs.retired
+                || rs.lifted
+                || !rs.applies_here
+                || rs.rule.on_silence.policy != SilencePolicy::CountAsUsage
+                || !browser::target_reachable_via_browser(&rs.rule.target, browser_app)
+            {
+                continue;
+            }
+            let threshold = browser::silence_threshold_ms(rs.rule.on_silence.after_ms);
+            if browser::silence_reason(bstate, now, threshold).is_some() {
+                if let Some(usage) =
+                    browser::synthetic_usage_for_rule(&rs.rule, browser_app, seconds, &self.labeler)
+                {
+                    added.push(SilentUsageRecord {
+                        id: new_event_id(now),
+                        start,
+                        usage,
+                    });
+                }
+            }
+        }
+        if added.is_empty() {
+            return Ok(());
+        }
+        let detail = self.account.detail_stream();
+        let me = self.me().clone();
+        for rec in &added {
+            self.engine
+                .apply(&rec.to_decoded(detail.clone(), me.clone()));
+        }
+        let cutoff = now.minus(SILENT_USAGE_RETENTION_MS);
+        self.silent_usage.retain(|rec| rec.start >= cutoff);
+        self.silent_usage.extend(added);
+        self.store
+            .kv_set_json(BROWSER_SILENCE_USAGE_KEY, &self.silent_usage)?;
         Ok(())
     }
 
@@ -465,6 +643,19 @@ impl State {
         Ok(())
     }
 
+    pub fn sender_can_map(&self, sender: &ClientId) -> bool {
+        let Some(client) = self.facts.clients.get(sender) else {
+            return false;
+        };
+        client.kind == ClientKind::Device
+            || client.rules.as_ref().is_some_and(|c| {
+                c.add_allow
+                    && c.add_block
+                        .as_ref()
+                        .is_some_and(|b| b.max_retire_ms.is_none())
+            })
+    }
+
     pub fn publish_capabilities(&mut self) -> Result<()> {
         let now = self.now();
         self.record_core(
@@ -473,7 +664,12 @@ impl State {
             now,
             Some("capabilities".into()),
         )?;
-        let directory = self.account.directory();
+        self.publish_directory()
+    }
+
+    pub fn publish_directory(&mut self) -> Result<()> {
+        let now = self.now();
+        let directory = self.account.directory(now);
         self.record_core(
             To::State,
             CoreEvent::Directory(directory),
@@ -598,6 +794,100 @@ impl State {
             .rules(&self.facts, &self.engine_now())
             .iter()
             .any(|r| r.rule.kind == mast_model::RuleKind::Block && !r.retired)
+    }
+}
+
+/// Checks whether `grant` allows the sender to write `body` to the `rules`
+/// stream. Events that exceed the sender's rule capability cap are rejected
+/// here so they are ignored and counted in `status.dropped`.
+fn check_rules_stream_capability(
+    grant: &GrantPayload,
+    body: &Body,
+) -> std::result::Result<(), &'static str> {
+    let caps = grant.rules.as_ref();
+    match body.kind.as_str() {
+        "core/rule" => {
+            let Some(caps) = caps else {
+                return Err("sender grant has no rule capabilities");
+            };
+            let min_version = body
+                .data
+                .get("min_version")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1);
+            if min_version > u64::from(MODEL_VERSION) {
+                if body.data.get("kind").and_then(serde_json::Value::as_str) == Some("allow") {
+                    if !caps.add_allow {
+                        return Err("sender may not add allows");
+                    }
+                    return Ok(());
+                }
+                let Some(cap) = &caps.add_block else {
+                    return Err("sender may not add blocks");
+                };
+                if cap.max_retire_ms.is_some() {
+                    return Err("capped client may not add unreadable future-version rules");
+                }
+                return Ok(());
+            }
+            let Ok(Some(CoreEvent::Rule(rule))) = CoreEvent::from_body(body) else {
+                return Err("malformed core/rule");
+            };
+            if rule.validate().is_err() {
+                return Err("invalid core/rule");
+            }
+            if rule.owner != grant.person {
+                return Err("rule owner does not match sender's person");
+            }
+            match rule.kind {
+                RuleKind::Block => {
+                    let Some(cap) = &caps.add_block else {
+                        return Err("sender may not add blocks");
+                    };
+                    if let Some(max) = cap.max_retire_ms {
+                        if rule.retire.delay_ms > max
+                            || rule.retire.not_before.is_some()
+                            || rule.retire.approver.is_some()
+                        {
+                            return Err("block exceeds sender's retirement delay cap");
+                        }
+                    }
+                    Ok(())
+                }
+                RuleKind::Allow => {
+                    if !caps.add_allow {
+                        return Err("sender may not add allows");
+                    }
+                    Ok(())
+                }
+            }
+        }
+        "core/retire" => {
+            if !caps.is_some_and(|c| c.retire) {
+                return Err("sender may not retire rules");
+            }
+            Ok(())
+        }
+        "core/cancel" => {
+            if grant.kind != ClientKind::Device && !caps.is_some_and(|c| c.retire) {
+                return Err("sender may not cancel retirements");
+            }
+            Ok(())
+        }
+        "core/mapping" => {
+            let allowed = grant.kind == ClientKind::Device
+                || caps.is_some_and(|c| {
+                    c.add_allow
+                        && c.add_block
+                            .as_ref()
+                            .is_some_and(|b| b.max_retire_ms.is_none())
+                });
+            if !allowed {
+                return Err("sender may not change mappings");
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 

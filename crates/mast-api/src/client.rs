@@ -16,11 +16,11 @@ use thiserror::Error;
 
 use crate::{
     AcceptPairing, AccountCreated, ApiError, BrowserDecision, BrowserHeartbeat,
-    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeviceRevoked,
-    Devices, ErrorBody, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted,
-    PairingState, Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template,
-    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WatchQuery,
-    PREFIX,
+    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
+    DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing, NewEvent, NewRule,
+    PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
+    Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template, UsageDetail,
+    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WatchQuery, PREFIX,
 };
 
 /// Environment variable that overrides the default socket path.
@@ -215,6 +215,13 @@ impl Client {
         self.get("/pairing").await
     }
 
+    pub async fn inspect_pairing(
+        &self,
+        request: &InspectPairing,
+    ) -> Result<PairingPreview, ClientError> {
+        self.post("/pairing/inspect", request).await
+    }
+
     pub async fn accept_pairing(
         &self,
         request: &AcceptPairing,
@@ -299,6 +306,27 @@ impl Client {
         heartbeat: &BrowserHeartbeat,
     ) -> Result<BrowserHeartbeatAck, ClientError> {
         self.post("/browser/heartbeat", heartbeat).await
+    }
+
+    pub async fn proposals(&self) -> Result<Proposals, ClientError> {
+        self.get("/proposals").await
+    }
+
+    pub async fn accept_proposal(&self, event: &EventId) -> Result<ProposalAccepted, ClientError> {
+        self.post(
+            &format!("/proposals/{event}/accept"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    pub async fn decline_proposal(
+        &self,
+        event: &EventId,
+        request: &DeclineProposal,
+    ) -> Result<Recorded, ClientError> {
+        self.post(&format!("/proposals/{event}/decline"), request)
+            .await
     }
 
     /// Opens `GET /watch`. Returns once the server has accepted the
