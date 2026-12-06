@@ -1494,6 +1494,7 @@ async fn run() -> Result<()> {
                 grant: paired_grant,
                 roots: account_info.roots.clone(),
                 account_secret: account_secret.to_b64().to_string(),
+                ext_stream: None,
             };
             let resp_box = parsed_secret.seal_response(&resp);
             root_client

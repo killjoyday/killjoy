@@ -182,7 +182,7 @@ A new device has no grant, so pairing goes through a short-lived mailbox address
 1. The new device makes a random 10-byte pairing secret `S` and shows it as 16 base32 characters.
 2. `pairing id = base32(SHA-256("mast/pairing/v1\n" + S)[0..10])`, hashing the 10 raw bytes of `S`, and `key = HKDF-SHA256(S, info = "mast/pairing/v1")`.
 3. The new device `PUT /pairings/{id}/request` with `{ "box": "b64" }`. A box is a 12-byte random nonce followed by ChaCha20-Poly1305 ciphertext under `key`, with no associated data. The plaintext is `{ "sign_key", "enc_key", "name", "kind" }`.
-4. An existing device is given `S`, reads `GET /pairings/{id}/request`, issues a grant, registers it, wraps the stream keys, and `PUT /pairings/{id}/response` with a box holding `{ "relay", "account", "person", "grant", "roots", "account_secret" }`.
+4. An existing device is given `S`, reads `GET /pairings/{id}/request`, issues a grant, registers it, wraps the stream keys, and `PUT /pairings/{id}/response` with a box holding `{ "relay", "account", "person", "grant", "roots", "account_secret", "ext_stream" }`. `ext_stream` is present only for an app or agent: it is the `ext` stream the device made for the new client's own events, which the grant lets it append to. A device makes its own `ext` stream when it joins.
 5. The new device polls `GET /pairings/{id}/response`.
 
 A mailbox lives for 10 minutes from its first write. Each side can be written once: writing the same box again succeeds, a different one is a `conflict`. `GET` returns `{ "box" }`, or `not_found` until that side is written. The relay learns nothing but the timing.

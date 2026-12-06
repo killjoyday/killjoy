@@ -711,6 +711,7 @@
     {
       "account": "a_hn52xv7rywl7bblfhygosmh3he",
       "account_secret": "bEsrAW00y5gDr-oi-kCHCiYmRjUCxWjxtcve0xgCj4Y",
+      "ext_stream": "s_evtmvkytnqmb4ptyrag4vianme",
       "grant": "e30.AA",
       "person": "p_tbcoq2fizmpojsahkdurcmeww4",
       "relay": "https://relay.example",

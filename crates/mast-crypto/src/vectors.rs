@@ -749,6 +749,7 @@ fn pairing() -> Value {
         grant: "e30.AA".into(),
         roots: vec![identity("root").0.sign_key().to_b64()],
         account_secret: b64(&seed("account secret")),
+        ext_stream: None,
     };
     let request_nonce: [u8; 12] = seed("pairing request nonce")[..12].try_into().expect("12");
     let response_nonce: [u8; 12] = seed("pairing response nonce")[..12].try_into().expect("12");
@@ -1486,6 +1487,7 @@ fn model() -> Value {
             grant: "e30.AA".into(),
             roots: vec![root.sign_key().to_b64()],
             account_secret: b64(&seed("account secret")),
+            ext_stream: Some(ext.clone()),
         }],
         "envelopes": [Envelope {
             id: event_id("envelope sample"),

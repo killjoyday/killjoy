@@ -23,7 +23,7 @@ import {
 } from "./model.ts";
 import { PAIRING_TTL_MS, PairingSecret } from "./pairing.ts";
 import { type FetchLike, RelayClient, type RelaySubscription, type WebSocketLike } from "./relay.ts";
-import { array, type Infer, object, pattern, string } from "./schema.ts";
+import { array, type Infer, object, optional, pattern, string } from "./schema.ts";
 import { type ClientKind, GRANT, type GrantPayload, type StreamOp, grantAllows, parseSigned } from "./signed.ts";
 import type { Storage } from "./storage.ts";
 import { unwrapStreamKey } from "./stream-key.ts";
@@ -49,6 +49,8 @@ const StoredAccount = object("StoredAccount", {
   person: pattern(PERSON_ID, "a person id"),
   roots: array(string()),
   account_secret: string(),
+  /** The `ext` stream this client's own events go to, as the pairing answer named it. */
+  ext_stream: optional(pattern(STREAM_ID, "a stream id")),
 });
 type StoredAccount = Infer<typeof StoredAccount>;
 
@@ -467,6 +469,9 @@ export class MastClient {
       throw new MastError("client_mismatch", "the pairing response carries a grant for another client");
     }
     if (response.roots.length === 0) throw new MastError("malformed", "the pairing response names no root keys");
+    if (response.ext_stream !== undefined && !grantAllows(grant, response.ext_stream, "append")) {
+      throw new MastError("malformed", "the pairing response names a stream of its own that the grant can't append to");
+    }
     const stored: StoredAccount = {
       // The relay this client reached the mailbox on is the one it keeps using.
       relay: relay.baseUrl,
@@ -474,6 +479,7 @@ export class MastClient {
       person: response.person,
       roots: response.roots,
       account_secret: response.account_secret,
+      ...(response.ext_stream === undefined ? {} : { ext_stream: response.ext_stream }),
     };
     const joined = this.#attach(stored);
     try {
@@ -636,12 +642,10 @@ export class MastClient {
   }
 
   #ownStream(joined: Joined): string | null {
-    // A client's own stream is the one stream outside the core that its
-    // grant lets it append to. A device-like grant (`*`) has none.
-    const own = Object.entries(joined.grant.streams)
-      .filter(([stream, ops]) => STREAM_ID.test(stream) && ops.includes("append") && !joined.core.has(stream))
-      .map(([stream]) => stream);
-    return own.length === 1 ? own[0]! : null;
+    // The stream the pairing answer named, while the grant still lets this
+    // client append to it.
+    const own = joined.stored.ext_stream;
+    return own !== undefined && grantAllows(joined.grant, own, "append") ? own : null;
   }
 
   /** What this client's grant allows, as of the last load. */

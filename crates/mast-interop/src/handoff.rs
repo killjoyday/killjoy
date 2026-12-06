@@ -620,6 +620,7 @@ async fn admit(relay_url: &str, path: &str, code: &str, spec: &str) -> Result<()
         grant,
         roots: device.roots(),
         account_secret: device.state.account_secret.clone(),
+        ext_stream: own.clone(),
     });
     device
         .relay
@@ -769,6 +770,7 @@ async fn pair_finish(relay_url: &str, path: &str, out: &str) -> Result<()> {
         "the answer's grant names other keys"
     );
     let secret = AccountSecret::from_b64(&response.account_secret)?;
+    let ext_stream = response.ext_stream.clone();
 
     // The roots come from the pairing answer, never from the relay.
     let now = relay_now(&relay).await?;
@@ -899,20 +901,12 @@ async fn pair_finish(relay_url: &str, path: &str, out: &str) -> Result<()> {
         )
         .await?;
     } else {
-        // An app or agent writes to the one stream outside the core that its
-        // grant lets it append to.
-        let core: BTreeSet<StreamId> =
-            [StreamClass::Summary, StreamClass::Rules, StreamClass::State]
-                .into_iter()
-                .map(|class| secret.stream_id(class, None))
-                .collect();
-        let own = grant
-            .streams
-            .iter()
-            .filter(|(name, ops)| name.as_str() != ALL_STREAMS && ops.contains(&StreamOp::Append))
-            .filter_map(|(name, _)| StreamId::parse(name.clone()).ok())
-            .find(|stream| !core.contains(stream))
-            .ok_or_else(|| anyhow!("the grant gives this client no stream of its own"))?;
+        // An app or agent writes to the stream the pairing answer named as
+        // its own, which its grant must let it append to.
+        let own = ext_stream
+            .clone()
+            .filter(|stream| grant.allows(stream, StreamOp::Append))
+            .ok_or_else(|| anyhow!("the pairing answer gives this client no stream of its own"))?;
         let (epoch, public) = publics
             .get(&own)
             .ok_or_else(|| anyhow!("this client's stream has no key"))?;

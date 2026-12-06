@@ -1664,6 +1664,7 @@ impl Node {
                 grant: grant.clone(),
                 roots: st.account.roots.clone(),
                 account_secret: st.account.secret.to_b64().to_string(),
+                ext_stream: new_ext_key.as_ref().map(|key| key.stream.clone()),
             };
             (
                 grant,

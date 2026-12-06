@@ -183,6 +183,11 @@ pub struct PairingResponse {
     pub roots: Vec<String>,
     /// base64url of the 32-byte account secret.
     pub account_secret: String,
+    /// For an app or agent, the `ext` stream its own events go to, which its
+    /// grant lets it append to. A device makes its own `ext` stream when it
+    /// joins, so the answer to a device has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext_stream: Option<StreamId>,
 }
 
 #[cfg(test)]
