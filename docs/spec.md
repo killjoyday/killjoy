@@ -191,6 +191,8 @@ A handful of templates, each of which compiles to a raw rule: daily limit, bedti
 
 A **grant** is a certificate signed by one of your devices. It holds the client's public key, its capabilities per stream id and an expiry. The relay reads it to allow appends and fetches. Devices read it before honouring a rule event. The relay can't forge a grant, so the worst a compromised relay can do is delay or drop events.
 
+**Persons.** Each person in an account has a key, made on their first device and used once to sign that device's grant, and their person id is derived from it. A grant names the person a client acts for, and it counts only if a device of that person issued it, or a root device did with the person's own signature. So nobody, a root included, can make a client that speaks as someone else, and a partner's approval or a rule someone else owns means what it says. A root adds a person by invitation: it shows a code, the new person's device answers with a grant its new person key signed, and the root admits it. Grants carry no names; device names travel encrypted in each device's directory, so the relay doesn't learn them.
+
 | Client | `summary` | `detail.*` | `rules` | `ext.*` |
 |---|---|---|---|---|
 | Your device | read, append | read, append | read, add-block, add-allow, retire | read |
@@ -264,7 +266,7 @@ Live events go through the MCP Events extension (SEP-3415, in protocol revision 
 2. **Who maintains category and section definitions,** and how they are versioned and distributed.
 3. **Removing a device.** It takes away a source of counts, so it probably needs a delay, but a lost phone has to be handled.
 4. **Silence versus outage.** The exact test for "that device is silent" as opposed to "the relay is down".
-5. **Key recovery** when every device is lost.
+5. **Key recovery** when every device is lost. Person keys would allow it if the person kept theirs offline instead of erasing it (`docs/protocol.md`, "Persons"); whether that is worth a long-lived secret is the open part.
 6. **iOS reporting.** Whether anything, such as a threshold being crossed, can leave the device.
 7. **Slowing the network on Android** through a local VPN is unproven.
 8. **Rule syntax.** Structured JSON as above, or a small expression language. Either works now that nothing compares rules.

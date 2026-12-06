@@ -230,7 +230,7 @@ The invitation hands the account secret to whoever holds the code before the roo
 
 ### Names
 
-A client's display name is not in its grant. Each device lists names in its `core/directory` in `state`, which is encrypted like every event body: its own name on the entry for its own `ext` stream, and the name of each app and agent it admitted on the entry for that client's `ext` stream. A reader takes a name from an entry it accepts as it accepts the stream's owner (a device naming itself, or a device that may issue naming an app or agent whose grant lets it append to that stream), and the newest accepted name for a client wins. A client nobody has named, or that a reader can't see the `state` stream for, is shown by its client id. A device on a version from before this reads the name from the grant, finds none in a version 2 grant, and shows an empty name.
+A client's display name is not in its grant. Each device lists names in its `core/directory` in `state`, which is encrypted like every event body: its own name on the entry for its own `ext` stream, and the name of each app and agent it admitted on the entry for that client's `ext` stream. A reader takes a name from an entry it accepts as it accepts the stream's owner (a device naming itself, or a device that may issue naming an app or agent whose grant lets it append to that stream), and the newest accepted name for a client wins. A client nobody has named, or whose namer's `state` stream a reader can't see, has an empty name; screens show its client id, as they do beside every name. A device on a version from before this reads the name from the grant, finds none in a version 2 grant, and shows an empty name.
 
 ### Grant version 1, and accounts made with it
 

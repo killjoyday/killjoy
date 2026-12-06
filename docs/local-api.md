@@ -153,6 +153,20 @@ For `kind: "device"`, the admitted device gets full access (`issue: true`, all s
 
 `bad_request` if `kind` disagrees with the pairing request or `grant` is invalid; `not_found` if no client is waiting with that code; `unavailable` if this device has no account.
 
+The admitted client's name goes in this device's `core/directory`, not in its grant (`docs/protocol.md`, "Names").
+
+### `POST /persons/invite`
+
+On a root device: invite another person to the account (`docs/protocol.md`, "Adding a person"). No body. Response `{ "code", "expires_at" }`, as for `POST /pairing/start`: give the code to the new person. `forbidden` if this device isn't a root; `unavailable` if it has no account.
+
+### `POST /pairing/join`
+
+On the new person's first device: answer an invitation. Body `{ "relay", "code", "device_name" }`. The node reads the invitation, makes the person's key, signs its own grant with it, erases the key, and answers. Response `{ "code", "expires_at" }`; the node then waits for the root to admit it, and `GET /pairing` reports the outcome as for `POST /pairing/start`. `bad_request` if the code is malformed; `not_found` if no invitation is waiting with it; `conflict` as for `POST /pairing/start`.
+
+### `POST /persons/admit`
+
+On the root that made the invitation, once the new person's device has answered: admit it as the first device of a new person. Body `{ "code" }`. The node checks that the answer asks for exactly a new person's first device (every right, `issue`, no expiry, a person key that signed it, a person other than this device's), countersigns, registers the grant and wraps the stream keys to the device. Response as for `POST /pairing/accept`, with `kind: "device"`. `not_found` if nobody has answered; `bad_request` if the answer asks for anything else; `forbidden` if this device isn't a root.
+
 ### `GET /devices`
 
 The account's clients, including apps and agents (told apart by `kind`):
@@ -160,7 +174,7 @@ The account's clients, including apps and agents (told apart by `kind`):
 ```jsonc
 { "devices": [ {
   "id": "c_…", "kind": "device",          // device, app or agent
-  "name": "laptop", "person": "p_…",
+  "name": "laptop", "person": "p_…",     // name: from directories; empty if nobody named it
   "this_device": true,                    // the device serving the API
   "valid": true,                          // false once its grant was revoked
   "last_heartbeat": ms,                   // received time of its latest heartbeat; absent if none
@@ -499,6 +513,9 @@ Response:
 | `mast account create --relay --signup-token --device-name` | `POST /account` |
 | `mast pair start --relay --device-name` | `POST /pairing/start`, then polls `GET /pairing` each second until done, failed or expired |
 | `mast pair accept <code> [--kind --read --write --rule-cap --expires --yes]` | `POST /pairing/inspect` (displays kind, name and grant summary and prompts unless `--yes`), then `POST /pairing/accept` |
+| `mast pair join <code> --relay --device-name` | `POST /pairing/join`, then polls `GET /pairing` as `mast pair start` does |
+| `mast person invite` | `POST /persons/invite` |
+| `mast person admit <code>` | `POST /persons/admit` |
 | `mast devices` | `GET /devices` |
 | `mast device revoke <id>` | `POST /devices/{id}/revoke` |
 | `mast proposals` | `GET /proposals` |

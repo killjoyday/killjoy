@@ -83,9 +83,11 @@ Device private keys (signing and encryption), the account secret and stream priv
 
 ## Account setup
 
-- **Create:** make an account id, person id and account secret (keeping the device identity); self-issue the root grant; create the account on the relay; derive the core stream ids; make, announce and self-wrap a key for `summary`, `rules`, `state` and this device's `detail` and `ext` streams.
+- **Create:** make an account id, a person key and account secret (keeping the device identity); derive the person id from the key; self-issue the root grant, sign it with the person key as well, and erase the key; create the account on the relay; derive the core stream ids; make, announce and self-wrap a key for `summary`, `rules`, `state` and this device's `detail` and `ext` streams.
 - **Join:** put a pairing request (`kind: device`) in the mailbox; poll every two seconds for up to ten minutes for the response; check that the grant it carries is registered and valid; fetch grants, stream key records and the keys wrapped to this device; make this device's `detail` and `ext` streams and wrap their keys to every client that may read them. A revoked device may rejoin via `start_pairing`: it generates a fresh client identity (since the relay permanently rejects its revoked id), preserves the unretired-blocks invariant against switching to a different account, clears revoked state on completion, and reconnects.
 - **Inspect and admit:** `inspect_pairing` reads the waiting request for a code and returns its client id, claimed kind and name without admitting it. `accept_pairing` verifies the requested kind matches, issues and registers the grant (full `issue: true` grant for a `device`, or a limited `issue: false` grant from `GrantSpec` for an `app` or `agent`), creates and announces the client's `ext` stream (for `app`/`agent`) and names it in the answer's `ext_stream`, wraps only the stream keys the grant permits the client to read, and answers the mailbox.
+- **Names:** grants carry none. Each device names itself, and the apps and agents it admitted, in its `core/directory`, published with its capabilities and after admitting a client; the roster keeps the newest accepted name per client (`docs/protocol.md`, "Names").
+- **Add a person:** on a root, `invite_person` puts an invitation in the mailbox and returns its code. On the new person's first device, `join_as_person` reads it, makes a person key, signs its own `device` grant with it (every right, `issue`, no expiry), erases the key and answers; it then polls the grant mailbox as a joining device does. Back on the root, `admit_person` reads the answer, checks that it asks for exactly that and that the person signature verifies, countersigns, registers the grant, wraps the stream keys and answers. The new device checks the grant is the payload it signed and joins. A device of the new person then admits further devices, apps and agents for that person as any device does (`docs/protocol.md`, "Adding a person").
 - **Revoke:** register a revocation (for a device, app or agent), apply it locally (see Trust), then rotate every stream key this device announced to a new epoch wrapped to the remaining readers, and publish a heartbeat in the new epoch. Other devices see the unknown epoch, refresh, and learn of the revocation.
 
 Setup is serialised, and a node keeps its identity, account, keys, cursor and rules across restarts: the engine is rebuilt by replaying the store, and which exits this device has seen open (the engine's memory of them, which would otherwise be lost and make things stricter) is saved at shutdown and restored.
@@ -112,6 +114,9 @@ Node::start_pairing(&self, StartPairing) -> Result<PairingStarted>        // POS
 Node::pairing_state(&self) -> Result<PairingState>                        // GET /pairing
 Node::inspect_pairing(&self, InspectPairing) -> Result<PairingPreview>    // POST /pairing/inspect
 Node::accept_pairing(&self, AcceptPairing) -> Result<PairingAccepted>     // POST /pairing/accept
+Node::invite_person(&self) -> Result<PairingStarted>                      // POST /persons/invite
+Node::join_as_person(&self, JoinAsPerson) -> Result<PairingStarted>       // POST /pairing/join
+Node::admit_person(&self, AdmitPerson) -> Result<PairingAccepted>         // POST /persons/admit
 Node::devices(&self) -> Result<Devices>                                   // GET /devices
 Node::revoke_device(&self, ClientId, Option<TimeMs>) -> Result<DeviceRevoked>  // POST /devices/{id}/revoke (None: now)
 
@@ -171,7 +176,7 @@ Details the local API leaves open:
 
 `mast_node::testing::FakePlatform` records directives instead of carrying them out, and `FakeClock` lets tests move time by hand. Unit tests in `crates/mast-node/src/node_tests.rs` drive a standalone node through `observe`, `tick` and `flush_outbox`.
 
-`mast-node-e2e <relay-url> <signup-token> [data-dir]` runs three nodes with fake platforms plus a headless agent client (`mast-crypto` + `mast-sync`) against a real relay: create and pair, a rule from one device enforced on another, a shared daily limit, an allow waiting out a block's delay, revocation dropping a device's events, revoked-device fail-closed stop and fresh-identity rejoin, limited-grant agent admission with key isolation, rule-cap enforcement and dropping, untrusted `ext` event + proposal acceptance, agent revocation, and a restart. To run it locally:
+`mast-node-e2e <relay-url> <signup-token> [data-dir]` runs three nodes with fake platforms plus a headless agent client (`mast-crypto` + `mast-sync`) against a real relay: create and pair, a rule from one device enforced on another, a shared daily limit, an allow waiting out a block's delay, revocation dropping a device's events, revoked-device fail-closed stop and fresh-identity rejoin, a root inviting a second person whose first device then admits its second (with a non-root refused), limited-grant agent admission with key isolation, rule-cap enforcement and dropping, untrusted `ext` event + proposal acceptance, agent revocation, and a restart. To run it locally:
 
 ```sh
 rcargo --pull mast-node-e2e build -p mast-node --bin mast-node-e2e
