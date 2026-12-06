@@ -3654,6 +3654,11 @@ fn load_open_proposal(st: &State, event_id: &EventId) -> Result<mast_model::Prop
             "proposal {event_id} has already been answered"
         )));
     }
+    if !st.account.roster.holds_grant(&event.sender, st.now()) {
+        return Err(NodeError::Conflict(format!(
+            "proposal {event_id} was sent by a client that was removed from the account"
+        )));
+    }
     match CoreEvent::from_body(&event.body)? {
         Some(CoreEvent::Proposal(proposal)) if !proposal.is_empty() => Ok(proposal),
         _ => Err(NodeError::NotFound(format!("no proposal {event_id}"))),

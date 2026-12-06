@@ -451,7 +451,7 @@ Apps and agents file `core/proposal` events in their `ext` stream to suggest add
 
 ### `GET /proposals`
 
-Open `core/proposal` events that have not yet been accepted or declined by a device, oldest first. The `mast_model::Proposal` fields (`add`, `retire`, `mapping`, `reason`) are flattened onto each item:
+Open `core/proposal` events that have not yet been accepted or declined by a device, oldest first. A proposal from a client that no longer holds a valid grant (a device removed it, or its grant ran out) isn't listed: what an app or agent asked for and nobody answered goes with it, so devices that read it and a device that joins after the client's stream was cleared agree. The `mast_model::Proposal` fields (`add`, `retire`, `mapping`, `reason`) are flattened onto each item:
 
 ```jsonc
 { "proposals": [ {
@@ -489,7 +489,7 @@ Accept an open proposal. Takes no body. Performs the proposed `add` (with this d
 }
 ```
 
-`not_found` for an unknown proposal; `conflict` if already answered or if the proposed retirement is already retired.
+`not_found` for an unknown proposal; `conflict` if already answered, if its sender no longer holds a valid grant, or if the proposed retirement is already retired.
 
 ### `POST /proposals/{event}/decline`
 

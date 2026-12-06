@@ -238,6 +238,12 @@ impl Roster {
         out
     }
 
+    /// Whether `client` holds a valid grant at `now`: it isn't revoked and
+    /// its grant hasn't run out.
+    pub fn holds_grant(&self, client: &ClientId, now: TimeMs) -> bool {
+        self.grants.grant_at(client, self.check_time(now)).is_some()
+    }
+
     /// The rule rights `client` held over time, for the engine to judge each
     /// of its events by the grant in force when the relay received it. The
     /// grant in force can change only when one of its grants is registered

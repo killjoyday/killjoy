@@ -111,6 +111,7 @@ impl World {
             "secret": secret.to_b64().to_string(),
             "name": "web",
             "zone": "Etc/UTC",
+            "own_ext": mast_crypto::ext_stream_for(&account, web.client_id()),
         });
         let mut core = Core::new(&setup.to_string()).unwrap();
         let listed = json!({
@@ -1174,4 +1175,48 @@ fn a_withheld_first_version_2_grant_moves_the_consent_cut_off_for_good() {
     let mut later = open(Some(7_000));
     later.core.set_grants(&listing(false), 12_000.0).unwrap();
     assert!(partner_rule(&mut later), "still counts on a later visit");
+}
+
+/// A proposal goes with its sender (`docs/protocol.md`, "Clearing a revoked
+/// client's stream"): once the client that asked is removed, what it asked
+/// for and nobody answered is no longer listed, so a device that joins
+/// after its stream was cleared, and never sees it, agrees with the rest.
+#[test]
+fn a_proposal_from_a_removed_client_is_no_longer_listed() {
+    let mut w = World::new();
+    let own = w
+        .core
+        .roster
+        .own_ext
+        .clone()
+        .expect("the web app has a stream");
+    let proposal = json!({
+        "id": new_event_id(TimeMs(4_000)),
+        "stream": own,
+        "sender": w.web.client_id(),
+        "seq": 1,
+        "received": 4_000,
+        "type": "core/proposal",
+        "time": 4_000,
+        "data": { "add": w.block("org.example.game", HOUR), "reason": "please" },
+    });
+    assert_eq!(w.ingest(vec![proposal])["stored"], 1);
+    let listed = |w: &World| {
+        let proposals: Value = serde_json::from_str(&w.core.proposals(9_000.0).unwrap()).unwrap();
+        proposals["proposals"].as_array().unwrap().len()
+    };
+    assert_eq!(listed(&w), 1);
+    let revocation = mast_model::RevocationPayload {
+        v: 1,
+        account: w.core.roster.account().clone(),
+        client: w.web.client_id().clone(),
+        revoked_at: TimeMs(8_000),
+        issuer: w.device.client_id().clone(),
+    };
+    let revoked = json!({
+        "grants": [],
+        "revocations": [{ "revocation": sign_payload(&w.device, &revocation), "registered_at": 8_500 }],
+    });
+    w.core.set_grants(&revoked.to_string(), 9_000.0).unwrap();
+    assert_eq!(listed(&w), 0);
 }

@@ -49,6 +49,7 @@ const NOTES: &str = "org.example.notes";
 const GAME: &str = "org.example.dinnergame";
 /// An app no rule names: blocked only when everything is.
 const CALCULATOR: &str = "org.example.calculator";
+const CLIPS: &str = "org.example.clips";
 const FIREFOX: &str = "firefox";
 
 struct Device {
@@ -717,8 +718,11 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         rejoined.device
     ));
 
+    step("A, B and C use one app at once under one shared limit of 30 seconds: all three block close to it");
+    three_devices_scenario(&a, &b, &c).await?;
+
     step("headless agent pairs with limited grant, respects caps, maps within its cap, sends untrusted ext + proposals (one a mapping), and can be revoked");
-    agent_scenario(relay, &a, &b).await?;
+    agent_scenario(relay, dir, &a, &b).await?;
 
     step("B restarts and resumes with the same identity, account and rules");
     let b_id = b.node.device()?;
@@ -768,6 +772,107 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     for device in [a, b, c] {
         device.stop().await?;
     }
+    Ok(())
+}
+
+/// A shared limit across three devices of one person, all using the target
+/// at once (`docs/node.md`, "Shared limits"). Together they reach the
+/// 30-second limit after 10 s; each must block soon after, within the bound
+/// for three devices (10 s + 2D of its own use past the crossing, D the
+/// relay's delivery), and the step prints how far past each one went.
+async fn three_devices_scenario(a: &Device, b: &Device, c: &Device) -> Result<()> {
+    const LIMIT_S: u32 = 30;
+    let devices = [a, b, c];
+    let limit = a
+        .node
+        .add_rule_from_template(Template::DailyLimit(DailyLimit {
+            target: Target::Any(vec![Matcher::App(CLIPS.into())]),
+            limit_seconds: LIMIT_S,
+            action: vec![Action::Block { close: true }],
+            terms: Terms {
+                time: far_from_day_start(),
+                ..Terms::default()
+            },
+        }))
+        .await?;
+    wait_for("B and C have the limit", SYNC, || async {
+        let has = |rules: Rules| rules.rules.iter().any(|r| r.rule.id == limit.rule.id);
+        Ok(has(b.node.rules().await?) && has(c.node.rules().await?))
+    })
+    .await?;
+    for device in devices {
+        if !device.node.facts()?.rules_missing.is_empty() || !device.allowed(CLIPS).await? {
+            bail!("{} doesn't allow clips before anyone used it", device.name);
+        }
+    }
+    for device in devices {
+        let now = device.now().await?;
+        device
+            .node
+            .observe(FakePlatform::foreground(now, CLIPS))
+            .await?;
+    }
+    let started = Instant::now();
+    let crossing = Duration::from_secs(u64::from(LIMIT_S / 3));
+    // The bound for three devices, with a second for the relay's delivery.
+    let bound = Duration::from_secs(10 + 2);
+    let mut blocked: [Option<Duration>; 3] = [None; 3];
+    while blocked.iter().any(Option::is_none) && started.elapsed() < crossing + bound + bound {
+        for (i, device) in devices.iter().enumerate() {
+            if blocked[i].is_none() && !device.allowed(CLIPS).await? {
+                blocked[i] = Some(started.elapsed());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for device in devices {
+        let now = device.now().await?;
+        device
+            .node
+            .observe(FakePlatform::foreground(now, NOTES))
+            .await?;
+    }
+    let past: Vec<String> = devices
+        .iter()
+        .zip(blocked)
+        .map(|(device, at)| match at {
+            Some(at) => format!(
+                "{} {} ms",
+                device.name.to_uppercase(),
+                at.as_millis() as i128 - crossing.as_millis() as i128
+            ),
+            None => format!("{} never", device.name.to_uppercase()),
+        })
+        .collect();
+    println!(
+        "  · blocked past the moment the three reached {LIMIT_S} s together (polled every 100 ms): {}",
+        past.join(", ")
+    );
+    for (device, at) in devices.iter().zip(blocked) {
+        match at {
+            None => bail!("{} never blocked clips", device.name),
+            Some(at) if at > crossing + bound => {
+                bail!(
+                    "{} blocked {} ms past the limit, beyond the bound",
+                    device.name,
+                    (at - crossing).as_millis()
+                )
+            }
+            Some(at) if at + Duration::from_millis(500) < crossing => {
+                bail!(
+                    "{} blocked {} ms before the three could reach the limit",
+                    device.name,
+                    (crossing - at).as_millis()
+                )
+            }
+            Some(_) => {}
+        }
+    }
+    let last = blocked.iter().flatten().max().copied().unwrap_or_default();
+    ok(format!(
+        "all three blocked within {} ms of reaching the limit together",
+        last.saturating_sub(crossing).as_millis()
+    ));
     Ok(())
 }
 
@@ -1204,7 +1309,7 @@ async fn accept_scenario(
 ///    with normal timing, and a mapping, whose effect A's inbox states and
 ///    which, once A accepts it, counts against both blocks on A and B.
 /// 6. A revokes the agent; relay rejects further appends from it.
-async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
+async fn agent_scenario(relay: &str, dir: &Path, a: &Device, b: &Device) -> Result<()> {
     let agent_id = Identity::generate();
     let agent_client = RelayClient::new(relay, Arc::new(agent_id.clone()))?;
     let secret = PairingSecret::generate();
@@ -1775,6 +1880,37 @@ async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
     if agent_info.kind != ClientKind::Agent || !agent_info.valid || agent_info.grant.is_none() {
         bail!("unexpected agent device info: {agent_info:?}");
     }
+    // A proposal nobody answers before the agent is removed.
+    let open_prop_id = new_event_id(agent_client.get_time().await?.now);
+    let open_prop = seal_event(
+        &agent_id,
+        &agent_ext_stream,
+        ext_epoch,
+        &ext_key,
+        open_prop_id.clone(),
+        None,
+        &Body {
+            kind: "core/proposal".into(),
+            time: t,
+            data: serde_json::json!({
+                "retire": week_block,
+                "reason": "Left unanswered",
+            }),
+        },
+    )?;
+    agent_client
+        .append_events(&resp.account, &[open_prop])
+        .await?;
+    wait_for(
+        "A and B list the agent's unanswered proposal",
+        SYNC,
+        || async {
+            let lists =
+                |proposals: Proposals| proposals.proposals.iter().any(|p| p.event == open_prop_id);
+            Ok(lists(a.node.proposals().await?) && lists(b.node.proposals().await?))
+        },
+    )
+    .await?;
     a.node
         .revoke_device(agent_id.client_id().clone(), None)
         .await?;
@@ -1819,6 +1955,87 @@ async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
         bail!("B found the revoked agent's stream not cleared");
     }
     ok("A cleared the revoked agent's own stream; B checked the record");
+
+    // What the agent asked for and nobody answered goes with it.
+    wait_for(
+        "A and B no longer list the removed agent's proposal",
+        SYNC,
+        || async {
+            Ok(a.node.proposals().await?.proposals.is_empty()
+                && b.node.proposals().await?.proposals.is_empty())
+        },
+    )
+    .await?;
+    match a.node.accept_proposal(open_prop_id.clone()).await {
+        Err(mast_node::NodeError::Conflict(reason)) => {
+            ok(format!("A can't accept it: {reason}"));
+        }
+        other => bail!("A accepted a removed agent's proposal: {other:?}"),
+    }
+
+    // A device that joins now never sees the agent's stream: its events,
+    // its proposals, answered or not. It must still hold every device's
+    // rules and agree with A and B on what counts.
+    let newcomer = Device::open(dir, "newcomer")?;
+    pair(relay, a, &newcomer).await?;
+    let rules_of = |device: &Device| {
+        let node = device.node.clone();
+        async move {
+            Ok::<_, anyhow::Error>(
+                node.rules()
+                    .await?
+                    .rules
+                    .into_iter()
+                    .map(|r| {
+                        (
+                            r.rule.id,
+                            r.event,
+                            r.in_force,
+                            r.retired,
+                            serde_json::to_string(&r.retiring).unwrap_or_default(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    wait_for(
+        "the newcomer holds every device's rules and agrees with A and B on them",
+        SYNC,
+        || async {
+            let mine = rules_of(&newcomer).await?;
+            Ok(newcomer.node.facts()?.rules_missing.is_empty()
+                && newcomer.allowed(CALCULATOR).await?
+                && mine == rules_of(a).await?
+                && mine == rules_of(b).await?)
+        },
+    )
+    .await?;
+    if !newcomer.node.proposals().await?.proposals.is_empty() {
+        bail!("the newcomer lists a proposal");
+    }
+    // What the agent's proposals did once accepted is A's own, in `rules`:
+    // the retirement it asked for, and the mapping counting against both
+    // blocks.
+    for domain in [blocked_domain, mapped_domain, proposed_domain] {
+        if restricted_by(&newcomer, domain).await? != restricted_by(a, domain).await? {
+            bail!("the newcomer and A disagree about {domain}");
+        }
+    }
+    let seen = newcomer
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/proposal".into()),
+            ..EventsQuery::default()
+        })
+        .await?
+        .events
+        .len();
+    if seen != 0 {
+        bail!("the newcomer read {seen} proposal(s) from a cleared stream");
+    }
+    ok("the newcomer agrees with A and B on rules, retirements, mappings and the empty inbox, and holds none of the agent's proposals");
+    newcomer.stop().await?;
     Ok(())
 }
 
