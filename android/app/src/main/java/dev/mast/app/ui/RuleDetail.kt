@@ -72,6 +72,15 @@ fun RuleDetail(nav: Nav, id: String) {
         Divider()
         Gap(8.dp)
         Fact("Started", dayAndDate(rule.addedAt, now))
+        if (!rule.fromThisDevice || rule.senderName != null) {
+            Fact("Added on", if (rule.fromThisDevice) "This phone" else rule.senderName ?: "Another device")
+        }
+        if (rule.pendingSync) {
+            Fact("Sync", "Waiting to reach the relay", colors.tide)
+        }
+        if (rule.shared && rule.contributions.size > 1) {
+            Fact("Counted across", AccountWords.deviceBreakdown(rule.contributions))
+        }
         if (!draft.allow) {
             Fact(
                 "To remove it",
@@ -92,6 +101,20 @@ fun RuleDetail(nav: Nav, id: String) {
                 Heading("Being removed")
                 Text(
                     "It keeps holding until ${dayAndClock(retiring, now)}, ${timeLeft(retiring - now)} from now. Until then you can change your mind.",
+                    style = MastType.body,
+                    color = colors.ink,
+                )
+                Gap(16.dp)
+                PrimaryButton("Keep this rule") { change { Mast.device.keepRule(id, it) } }
+            }
+            rule.retiringPendingSync || rule.retiringNeedsApproval -> {
+                Heading("Being removed")
+                Text(
+                    if (rule.retiringNeedsApproval) {
+                        "Removal has been asked for and is waiting for approval. Until then it keeps holding."
+                    } else {
+                        "Removal has been asked for and is waiting to reach the relay. The delay starts once the relay receives it."
+                    },
                     style = MastType.body,
                     color = colors.ink,
                 )

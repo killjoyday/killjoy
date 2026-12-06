@@ -39,7 +39,7 @@ import uniffi.mast_ffi.RuleDraft
 fun RulesScreen(nav: Nav) {
     val context = LocalContext.current
     val revision by Mast.revision.collectAsState()
-    val rules = rememberPolled(5_000, revision) { now -> Mast.device.rules(now) }
+    val rules = rememberPolled(5_000, revision) { now -> Mast.device.rules(now) to Mast.device.status() }
     val now = rememberNow(30_000)
     val words = remember { RuleWords { Apps.label(context, it) } }
     Page(
@@ -47,7 +47,12 @@ fun RulesScreen(nav: Nav) {
         footer = { PrimaryButton("New rule") { nav.go(Route.NewRule) } },
     ) {
         if (rules == null) return@Page
-        if (rules.isEmpty()) {
+        val (list, status) = rules
+        if (status.removed) {
+            RemovedDeviceNotice { nav.go(Route.Devices) }
+            Gap(16.dp)
+        }
+        if (list.isEmpty()) {
             Text(
                 "Nothing is limited yet. A rule starts the moment you add it, and is deliberately slower to take away.",
                 style = MastType.body,
@@ -55,8 +60,8 @@ fun RulesScreen(nav: Nav) {
             )
             return@Page
         }
-        val leaving = rules.filter { it.retiringAt != null }
-        val staying = rules.filter { it.retiringAt == null }
+        val leaving = list.filter { it.retiringAt != null || it.retiringPendingSync || it.retiringNeedsApproval }
+        val staying = list.filter { it.retiringAt == null && !it.retiringPendingSync && !it.retiringNeedsApproval }
         val groups = listOf(
             "Holding now" to staying.filter { !it.draft.allow && it.inForce },
             "Not holding now" to staying.filter { !it.draft.allow && !it.inForce },

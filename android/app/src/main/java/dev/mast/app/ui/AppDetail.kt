@@ -15,8 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.mast.app.core.Mast
 import dev.mast.app.platform.Apps
-import uniffi.mast_ffi.AppStats
-import uniffi.mast_ffi.DayTotal
+import uniffi.mast_ffi.AppUsageSummary
 import uniffi.mast_ffi.DraftAction
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.Per
@@ -25,9 +24,8 @@ import uniffi.mast_ffi.RuleDraft
 import uniffi.mast_ffi.RuleView
 
 private class AppData(
-    val stats: AppStats?,
-    val week: List<DayTotal>,
-    val category: String?,
+    val usage: AppUsageSummary,
+    val multiDevice: Boolean,
     val rules: List<RuleView>,
     val stopping: List<Restriction>,
 )
@@ -38,19 +36,19 @@ private fun covers(draft: RuleDraft, app: String, category: String?): Boolean {
     return if (draft.everythingExcept) !named else named
 }
 
-/** One app: how much it is used, which rules cover it, and quick ways to add one. */
+/** One app: how much it is used across devices and per device, which rules cover it, and quick ways to add one. */
 @Composable
 fun AppDetail(nav: Nav, app: String) {
     val context = LocalContext.current
     val revision by Mast.revision.collectAsState()
     val data = rememberPolled(5_000, revision, app) { now ->
         val device = Mast.device
-        val category = device.categoryOf(app)
+        val usage = device.appUsage(app, 7u, now)
+        val devices = device.devices().filter { it.valid && it.kind == "device" }
         AppData(
-            stats = device.day(now).apps.firstOrNull { it.app == app },
-            week = device.dailyTotals(app, 7u, now),
-            category = category,
-            rules = device.rules(now).filter { covers(it.draft, app, category) },
+            usage = usage,
+            multiDevice = devices.size > 1 || usage.byDevice.size > 1,
+            rules = device.rules(now).filter { covers(it.draft, app, usage.category) },
             stopping = device.decide(app, now),
         )
     }
@@ -63,10 +61,11 @@ fun AppDetail(nav: Nav, app: String) {
             AppIcon(app, 44.dp)
             Column {
                 Text(name, style = MastType.headline, color = colors.ink)
-                data?.category?.let { Quiet(categoryName(it).replaceFirstChar(Char::uppercase)) }
+                data?.usage?.category?.let { Quiet(categoryName(it).replaceFirstChar(Char::uppercase)) }
             }
         }
         if (data == null) return@Page
+        val usage = data.usage
         val exempt = dev.mast.app.MastApp.enforcer.isExempt(app)
         // The rules holding it now, by the names the rows below use.
         val holding = data.stopping.map { stop ->
@@ -83,13 +82,23 @@ fun AppDetail(nav: Nav, app: String) {
             color = if (holding.isNotEmpty() && !exempt) colors.brass else colors.fog,
         )
         Gap(12.dp)
-        Fact("Today", duration((data.stats?.seconds ?: 0u).toLong()), colors.ink)
-        Fact("Opened", "${data.stats?.opens ?: 0u} times")
-        Fact("Notifications", "${data.stats?.notifications ?: 0u}")
-        val weekSeconds = data.week.sumOf { it.seconds.toLong() }
+        Fact(
+            if (data.multiDevice) "Today (all devices)" else "Today",
+            duration(usage.todaySeconds.toLong()),
+            colors.ink,
+        )
+        if (data.multiDevice && usage.byDevice.isNotEmpty()) {
+            for (dev in usage.byDevice) {
+                val label = if (dev.thisDevice) "  This phone" else "  ${dev.deviceName}"
+                Fact(label, duration(dev.seconds.toLong()))
+            }
+        }
+        Fact("Opened", "${usage.opens} times")
+        Fact("Notifications", "${usage.notifications}")
+        val weekSeconds = usage.week.sumOf { it.seconds.toLong() }
         Fact("Last 7 days", duration(weekSeconds))
         Gap(16.dp)
-        WeekBars(data.week, selected = data.week.lastOrNull()?.start)
+        WeekBars(usage.week, selected = usage.week.lastOrNull()?.start)
 
         if (data.rules.isNotEmpty()) {
             Heading("Rules that cover it")

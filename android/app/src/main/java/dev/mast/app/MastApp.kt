@@ -2,13 +2,14 @@ package dev.mast.app
 
 import android.app.Application
 import dev.mast.app.core.Mast
+import dev.mast.app.platform.AndroidPlatform
 import dev.mast.app.platform.Enforcer
 
-/** Opens the core and holds the one enforcer for the process. */
+/** Opens the core node and holds the one enforcer for the process. */
 class MastApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        Mast.open(this)
+        Mast.open(this, AndroidPlatform())
         enforcer = Enforcer(this, Mast.device)
     }
 
@@ -17,5 +18,8 @@ class MastApp : Application() {
 
         lateinit var enforcer: Enforcer
             private set
+
+        val hasEnforcer: Boolean
+            get() = ::enforcer.isInitialized
     }
 }

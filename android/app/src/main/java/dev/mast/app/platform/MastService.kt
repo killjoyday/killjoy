@@ -21,36 +21,42 @@ import dev.mast.app.MastApp
 import dev.mast.app.R
 import dev.mast.app.core.Mast
 import dev.mast.app.ui.MainActivity
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import uniffi.mast_ffi.DeviceException
 
 /**
- * Keeps Mast's process alive. It listens for screen and unlock events, checks
- * for tampering, tells the core that time is passing, and fills gaps in
- * foreground tracking from usage stats while the accessibility service isn't
- * running.
+ * Keeps Mast's process alive and ties the Rust device node's run loop to the
+ * foreground service's life. Also listens for screen and unlock events, checks
+ * for tampering, and fills gaps in foreground tracking from usage stats while
+ * the accessibility service isn't running.
  */
 class MastService : Service() {
     private val handler = Handler(Looper.getMainLooper())
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "mast-service").apply { isDaemon = true }
+    }
     private val screenReceiver = ScreenReceiver()
     private lateinit var usageStats: UsageStatsSource
     private var polledUntil = 0L
 
-    private val tick = object : Runnable {
+    private val housekeeping = object : Runnable {
         override fun run() {
             val now = System.currentTimeMillis()
-            TamperMonitor.check(this@MastService)
-            importEarlierUsage()
-            fillGaps(now)
-            Mast.device.tick(now)
-            // Limits run out and schedules start while an app is open.
-            MastApp.enforcer.recheck(now)
-            handler.postDelayed(this, TICK_MS)
+            worker.execute {
+                TamperMonitor.check(this@MastService)
+                importEarlierUsage()
+                fillGaps(now)
+            }
+            handler.postDelayed(this, POLL_MS)
         }
     }
 
-    /** Notices the accessibility service being turned off straight away, not at the next tick. */
+    /** Notices the accessibility service being turned off straight away, not at the next check. */
     private val settingsObserver = object : ContentObserver(handler) {
-        override fun onChange(selfChange: Boolean) = TamperMonitor.check(this@MastService)
+        override fun onChange(selfChange: Boolean) {
+            worker.execute { TamperMonitor.check(this@MastService) }
+        }
     }
 
     override fun onCreate() {
@@ -64,8 +70,13 @@ class MastService : Service() {
             false,
             settingsObserver,
         )
+        try {
+            Mast.device.start()
+        } catch (error: DeviceException) {
+            Log.e(MastApp.TAG, "starting Mast node failed", error)
+        }
         ServiceState.foregroundServiceRunning = true
-        handler.post(tick)
+        handler.post(housekeeping)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -73,9 +84,11 @@ class MastService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        handler.removeCallbacks(tick)
+        handler.removeCallbacks(housekeeping)
         unregisterReceiver(screenReceiver)
         contentResolver.unregisterContentObserver(settingsObserver)
+        Mast.device.stop()
+        worker.shutdown()
         ServiceState.foregroundServiceRunning = false
         super.onDestroy()
     }
@@ -101,6 +114,7 @@ class MastService : Service() {
         val observations = usageStats.observations(before - IMPORT_DAYS * 86_400_000L, before, Apps.homePackages(this))
         try {
             Mast.device.import(observations)
+            Mast.rulesChanged()
         } catch (error: DeviceException) {
             Log.w(MastApp.TAG, "importing earlier usage failed", error)
         }
@@ -132,7 +146,7 @@ class MastService : Service() {
     companion object {
         private const val CHANNEL = "running"
         private const val NOTIFICATION_ID = 1
-        private const val TICK_MS = 15_000L
+        private const val POLL_MS = 15_000L
         private const val IMPORT_DAYS = 8
 
         fun start(context: Context) {

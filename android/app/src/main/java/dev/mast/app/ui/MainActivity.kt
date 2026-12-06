@@ -49,6 +49,11 @@ sealed interface Route {
     data class Editor(val heading: String, val draft: RuleDraft, val forMinutes: Int? = null) : Route
     data class Rule(val id: String) : Route
     data class App(val app: String) : Route
+    data object Devices : Route
+    data class DeviceDetail(val id: String) : Route
+    data object CreateAccount : Route
+    data object JoinAccount : Route
+    data object AdmitDevice : Route
 }
 
 private val tabs = listOf(Route.Today to "Today", Route.Rules to "Rules", Route.Settings to "Settings")
@@ -142,6 +147,11 @@ private fun Screens(nav: Nav) {
                         is Route.Editor -> RuleEditor(nav, route)
                         is Route.Rule -> RuleDetail(nav, route.id)
                         is Route.App -> AppDetail(nav, route.app)
+                        Route.Devices -> DevicesScreen(nav)
+                        is Route.DeviceDetail -> DeviceDetailScreen(nav, route.id)
+                        Route.CreateAccount -> CreateAccountScreen(nav)
+                        Route.JoinAccount -> JoinAccountScreen(nav)
+                        Route.AdmitDevice -> AdmitDeviceScreen(nav)
                     }
                 }
             }
