@@ -83,6 +83,11 @@ struct EwmhAtoms {
     net_client_list: Atom,
     net_wm_name: Atom,
     net_wm_pid: Atom,
+    net_wm_window_type: Atom,
+    net_wm_window_type_desktop: Atom,
+    net_wm_window_type_dock: Atom,
+    net_wm_window_type_splash: Atom,
+    net_wm_window_type_notification: Atom,
     net_close_window: Atom,
     gtk_application_id: Atom,
     utf8_string: Atom,
@@ -106,11 +111,43 @@ impl EwmhAtoms {
             net_client_list: intern(b"_NET_CLIENT_LIST")?,
             net_wm_name: intern(b"_NET_WM_NAME")?,
             net_wm_pid: intern(b"_NET_WM_PID")?,
+            net_wm_window_type: intern(b"_NET_WM_WINDOW_TYPE")?,
+            net_wm_window_type_desktop: intern(b"_NET_WM_WINDOW_TYPE_DESKTOP")?,
+            net_wm_window_type_dock: intern(b"_NET_WM_WINDOW_TYPE_DOCK")?,
+            net_wm_window_type_splash: intern(b"_NET_WM_WINDOW_TYPE_SPLASH")?,
+            net_wm_window_type_notification: intern(b"_NET_WM_WINDOW_TYPE_NOTIFICATION")?,
             net_close_window: intern(b"_NET_CLOSE_WINDOW")?,
             gtk_application_id: intern(b"_GTK_APPLICATION_ID")?,
             utf8_string: intern(b"UTF8_STRING")?,
         })
     }
+
+    fn is_shell_window_type(&self, atom: Atom) -> bool {
+        atom == self.net_wm_window_type_desktop
+            || atom == self.net_wm_window_type_dock
+            || atom == self.net_wm_window_type_splash
+            || atom == self.net_wm_window_type_notification
+    }
+}
+
+fn is_shell_window(conn: &RustConnection, window: Window, atoms: &EwmhAtoms) -> bool {
+    let Ok(cookie) = conn.get_property(
+        false,
+        window,
+        atoms.net_wm_window_type,
+        AtomEnum::ATOM,
+        0,
+        16,
+    ) else {
+        return false;
+    };
+    let Ok(reply) = cookie.reply() else {
+        return false;
+    };
+    reply
+        .value32()
+        .map(|mut it| it.any(|atom| atoms.is_shell_window_type(atom)))
+        .unwrap_or(false)
 }
 
 fn read_active_window_id(
@@ -273,6 +310,9 @@ pub fn list_windows(display: &str) -> Result<Vec<X11Window>, PlatformError> {
 
     let mut out = Vec::new();
     for id in ids {
+        if is_shell_window(&conn, id, &atoms) {
+            continue;
+        }
         if let Some(info) = read_window_info(&conn, id, &atoms) {
             out.push(info);
         }
@@ -293,9 +333,9 @@ pub fn send_close_window(display: &str, window: Window) -> Result<(), PlatformEr
         EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
         event,
     )
-    .map_err(|e| PlatformError::Backend(format!("X11 send_event failed: {e}")))?;
-    conn.flush()
-        .map_err(|e| PlatformError::Backend(format!("X11 flush failed: {e}")))?;
+    .map_err(|e| PlatformError::Backend(format!("X11 send_event failed: {e}")))?
+    .check()
+    .map_err(|e| PlatformError::Backend(format!("X11 send_event check failed: {e}")))?;
     Ok(())
 }
 

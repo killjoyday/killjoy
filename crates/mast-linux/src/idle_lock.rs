@@ -58,7 +58,11 @@ const SCREENSAVER_ENDPOINTS: &[(&str, &str, &str)] = &[
         "/org/gnome/ScreenSaver",
         "org.gnome.ScreenSaver",
     ),
-    ("org.xfce.ScreenSaver", "/", "org.xfce.ScreenSaver"),
+    (
+        "org.xfce.ScreenSaver",
+        "/org/xfce/ScreenSaver",
+        "org.xfce.ScreenSaver",
+    ),
 ];
 
 struct WaylandIdleState {

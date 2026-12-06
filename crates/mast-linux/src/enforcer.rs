@@ -14,7 +14,7 @@ use crate::identity::ResolvedApp;
 use crate::{gnome, idle_lock, kde, notify, process, wlroots, x11};
 
 /// Grace period after requesting a window close before escalating to process termination.
-const CLOSE_GRACE: Duration = Duration::from_millis(350);
+const CLOSE_GRACE: Duration = Duration::from_millis(500);
 /// Grace period between `SIGTERM` and `SIGKILL`.
 const KILL_GRACE: Duration = Duration::from_millis(300);
 /// Sweep interval while device lockout is active.

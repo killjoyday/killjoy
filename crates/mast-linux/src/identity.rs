@@ -445,17 +445,19 @@ impl AppIdentityResolver {
             .or_else(|| self.desktops.lookup_by_wm_class(&hint.class))
             .or_else(|| {
                 hint.instance.as_deref().and_then(|i| {
-                    self.desktops
-                        .lookup_by_wm_class(i)
-                        .or_else(|| self.desktops.lookup_by_id(i))
+                    if hint.class.trim().is_empty() {
+                        self.desktops
+                            .lookup_by_wm_class(i)
+                            .or_else(|| self.desktops.lookup_by_id(i))
+                            .or_else(|| self.desktops.lookup_by_exec(i))
+                    } else {
+                        // Only match explicit StartupWMClass on instance when class didn't match,
+                        // so `xterm -class custom-app` (instance="xterm") doesn't get clobbered.
+                        self.desktops.lookup_by_wm_class(i)
+                    }
                 })
             })
             .or_else(|| self.desktops.lookup_by_exec(&hint.class))
-            .or_else(|| {
-                hint.instance
-                    .as_deref()
-                    .and_then(|i| self.desktops.lookup_by_exec(i))
-            })
             .or_else(|| {
                 if hint.class.trim().is_empty() {
                     proc_info
@@ -1679,7 +1681,17 @@ mod tests {
                 ..ProcessInfo::default()
             }),
         );
-        assert_eq!(custom.id, "mast-throwaway");
+        // Custom X11 `-class` on xterm (`instance="xterm", class="mast-throwaway-a"`)
+        // must not be clobbered back to `xterm` via instance desktop lookup.
+        let custom_xterm = resolver.resolve(
+            &WindowHint {
+                class: "mast-throwaway-a".into(),
+                instance: Some("xterm".into()),
+                ..WindowHint::default()
+            },
+            None,
+        );
+        assert_eq!(custom_xterm.id, "mast-throwaway-a");
     }
 
     #[test]
