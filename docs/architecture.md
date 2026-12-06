@@ -27,6 +27,7 @@
 | `mast-sync` | Relay client: signed HTTP requests and the subscribe WebSocket. Transport only. | `mast-model` |
 | `mast-platform` | Traits a platform implements: observing activity and enforcing actions. | `mast-model` |
 | `mast-linux` | Linux implementation of `mast-platform`. | `mast-platform` |
+| `mast-windows` | Windows implementation of `mast-platform`, plus the named-pipe local API and a foreground service binary. See `docs/windows.md`. | `mast-platform` |
 | `mast-node` | The device node: wires store, engine, crypto, sync and a platform together, and serves the local API. | all of the above |
 | `mast-ffi` | UniFFI bindings over `mast-node` for Kotlin and, later, Swift. | `mast-node` |
 | `mastd` | The desktop service binary. | `mast-node`, a platform crate |
@@ -54,3 +55,20 @@
 ## Adding a platform
 
 Implement the `mast-platform` traits in a new crate, report honest capabilities, and add the crate to `mastd` behind a `cfg`. Nothing in the engine, store or node should need to change.
+
+The platform crates report capabilities that match what the running session can actually do:
+
+| Signal / action | Linux (Hyprland / wlroots / X11) | Windows (signed-in desktop) |
+|---|---|---|
+| Foreground app | Yes | Yes (packaged apps resolved to their AppUserModelID) |
+| Idle / active | Yes | Yes (last-input time) |
+| Lock / unlock | Yes (logind) | Yes (session notifications) |
+| Notifications from other apps | No | No |
+| `inform` | Yes (desktop notification) | Yes (on-screen notice) |
+| `block` | Yes (close window) | Yes (close, else minimise, + notice) |
+| `lock_out` | Yes | Yes (keep non-allowed windows minimised + lock workstation) |
+| `screen_off` | Yes (DPMS) | Yes (monitor power) |
+| `grayscale` | Hyprland only | Yes (Magnification colour effect) |
+| `hold_notifications`, `slow_network`, `wait`/`intent`/`task`, `hide_section` | No | No |
+
+Windows reports everything as unsupported when it isn't running in the signed-in desktop session (a service or an SSH session sees no windows); see `docs/windows.md`.
