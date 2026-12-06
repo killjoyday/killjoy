@@ -1018,3 +1018,160 @@ fn a_saved_cut_off_holds_against_a_version_2_grant_moved_later() {
     assert_eq!(account.in_force(&mut fresh), (true, true));
     assert!(disputes(&fresh).is_empty());
 }
+
+/// Decision G's leftover (`docs/security.md`), shown on the code devices
+/// and the web app share (`mast_view::Roster`, `GrantSet`, the engine): in
+/// an account upgraded from version 1, a relay that withholds the first
+/// version 2 grant from a reader learning the cut-off moves the cut-off to
+/// the next version 2 grant it lists. A rule someone else made about this
+/// person between the two then counts there without being accepted, and
+/// still does once the withheld grant is handed over: the cut-off, once
+/// learned, doesn't move, and the late grant is only reported.
+#[test]
+fn a_withheld_first_version_2_grant_moves_the_consent_cut_off_for_good() {
+    let root = Identity::generate();
+    let partner = Identity::generate();
+    let tablet = Identity::generate();
+    let web = Identity::generate();
+    let account = new_account_id();
+    let person = mast_crypto::new_person_id();
+    let partner_person = mast_crypto::new_person_id();
+    let secret = AccountSecret::generate();
+    let device = |client: &Identity, person: &PersonId, v: u32, issued_at: i64| GrantPayload {
+        v,
+        account: account.clone(),
+        client: client.client_id().clone(),
+        sign_key: client.sign_key().to_b64(),
+        enc_key: client.enc_key().to_b64(),
+        kind: ClientKind::Device,
+        person: person.clone(),
+        person_key: None,
+        streams: [(
+            ALL_STREAMS.to_owned(),
+            vec![StreamOp::Append, StreamOp::Read],
+        )]
+        .into(),
+        rules: Some(RuleCaps {
+            add_block: Some(AddBlockCap {
+                max_retire_ms: None,
+            }),
+            add_allow: true,
+            retire: true,
+        }),
+        issue: true,
+        issued_at: TimeMs(issued_at),
+        expires_at: None,
+        issuer: root.client_id().clone(),
+    };
+    // Version 1: the root, and a device of another person the root made.
+    // Then the first version 2 grant (a tablet, at 5000) and the web app's
+    // (at 7000).
+    let grants = [
+        (
+            sign_payload(&root, &device(&root, &person, 1, 1_000)),
+            1_000,
+        ),
+        (
+            sign_payload(&root, &device(&partner, &partner_person, 1, 2_000)),
+            2_000,
+        ),
+        (
+            sign_payload(&root, &device(&tablet, &person, 2, 5_000)),
+            5_000,
+        ),
+        (
+            sign_payload(
+                &root,
+                &GrantPayload {
+                    kind: ClientKind::App,
+                    issue: false,
+                    ..device(&web, &person, 2, 7_000)
+                },
+            ),
+            7_000,
+        ),
+    ];
+    let listing = |skip_tablet: bool| {
+        let grants: Vec<Value> = grants
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !(skip_tablet && *i == 2))
+            .map(|(_, (grant, at))| json!({ "grant": grant, "registered_at": at }))
+            .collect();
+        json!({ "grants": grants, "revocations": [] }).to_string()
+    };
+    let open = |first_v2: Option<i64>| {
+        let mut setup = json!({
+            "account": account,
+            "me": web.client_id(),
+            "person": person,
+            "roots": [root.sign_key().to_b64()],
+            "secret": secret.to_b64().to_string(),
+            "name": "web",
+            "zone": "Etc/UTC",
+        });
+        if let Some(first_v2) = first_v2 {
+            setup["first_v2"] = json!(first_v2);
+        }
+        World {
+            device: root.clone(),
+            web: web.clone(),
+            person: person.clone(),
+            secret: secret.clone(),
+            core: Core::new(&setup.to_string()).unwrap(),
+            seq: 0,
+        }
+    };
+    // The partner's block on this person's game, received at 6000: after
+    // the first version 2 grant, so it needs this person's acceptance.
+    let partner_rule = |w: &mut World| {
+        let mut rule = w.block("org.example.game", 2 * HOUR);
+        rule["owner"] = json!(partner_person);
+        let event = w.event(
+            &partner,
+            StreamClass::Rules,
+            "core/rule",
+            6_000,
+            6_000,
+            rule.clone(),
+        );
+        w.ingest(vec![event]);
+        let rules = w.rules(10_000);
+        let state = rules
+            .iter()
+            .find(|r| r["rule"]["id"] == rule["id"])
+            .cloned()
+            .expect("the partner's rule is listed");
+        state["in_force"] == json!(true)
+    };
+
+    // Listed honestly, the rule waits for acceptance.
+    let mut honest = open(None);
+    honest.core.set_grants(&listing(false), 10_000.0).unwrap();
+    assert_eq!(honest.core.first_v2(), Some(5_000.0));
+    assert!(!partner_rule(&mut honest), "unaccepted, it doesn't count");
+
+    // With the tablet's grant withheld, the cut-off is the web app's grant
+    // and the rule counts unasked.
+    let mut withheld = open(None);
+    withheld.core.set_grants(&listing(true), 10_000.0).unwrap();
+    assert_eq!(withheld.core.first_v2(), Some(7_000.0));
+    assert!(partner_rule(&mut withheld), "it counts unasked");
+
+    // Handed over later, the tablet's grant is reported and not followed:
+    // the rule still counts. So it does on the next visit.
+    withheld.core.set_grants(&listing(false), 11_000.0).unwrap();
+    assert_eq!(withheld.core.first_v2(), Some(7_000.0));
+    assert!(disputes(&withheld)
+        .iter()
+        .any(|d| d["kind"] == "earlier_version2"
+            && d["client"] == json!(tablet.client_id())
+            && d["listed_at"] == 5_000));
+    assert!(withheld
+        .rules(11_000)
+        .iter()
+        .any(|r| r["in_force"] == json!(true)));
+    let mut later = open(Some(7_000));
+    later.core.set_grants(&listing(false), 12_000.0).unwrap();
+    assert!(partner_rule(&mut later), "still counts on a later visit");
+}

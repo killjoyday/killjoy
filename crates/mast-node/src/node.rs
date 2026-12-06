@@ -47,6 +47,9 @@ const TICK: Duration = Duration::from_secs(15);
 const HEARTBEAT_MS: i64 = 5 * TimeMs::MINUTE;
 /// How often grants and stream keys are fetched again without a reason.
 const REFRESH_EVERY: Duration = Duration::from_secs(15 * 60);
+/// How often a device missing another's `rules` events (decision D), which
+/// blocks everything meanwhile, reads the `rules` stream again to catch up.
+const CATCH_UP_EVERY: Duration = Duration::from_secs(30);
 /// How often the node prunes the engine and trims old history from the store.
 const PRUNE_EVERY_MS: i64 = TimeMs::DAY;
 /// How long after open before the first automatic prune runs, giving initial
@@ -1433,14 +1436,23 @@ impl Node {
                 return;
             };
             let mut subscription =
-                client.subscribe_resuming(account, cursor, SubscribeConfig::default());
+                client.subscribe_resuming(account.clone(), cursor, SubscribeConfig::default());
             let mut first = true;
             let mut refresh = tokio::time::interval(REFRESH_EVERY);
             refresh.tick().await;
+            let mut catch_up = tokio::time::interval(CATCH_UP_EVERY);
+            catch_up.tick().await;
             loop {
                 tokio::select! {
                     _ = wait_shutdown(&mut shutdown) => return,
                     _ = account_changed.changed() => break,
+                    _ = catch_up.tick() => {
+                        // The relay held an event back and may hand it over
+                        // now; don't wait for the next refresh to ask.
+                        if let Err(error) = self.catch_up_if_behind(&client, &account).await {
+                            self.note_error(&error);
+                        }
+                    }
                     _ = refresh.tick() => {
                         if let Err(error) = self.refresh_account().await {
                             if let NodeError::Sync(ref sync_err) = error {
@@ -1648,6 +1660,21 @@ impl Node {
         };
         if behind {
             self.catch_up_rules(&client, &account).await?;
+        }
+        Ok(())
+    }
+
+    /// Catches up if this device is missing another device's `rules`
+    /// events, and evaluates if that changed anything.
+    async fn catch_up_if_behind(&self, client: &RelayClient, account: &AccountId) -> Result<()> {
+        let missing = self.state()?.facts.rules_missing.clone();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        self.catch_up_rules(client, account).await?;
+        if self.state()?.facts.rules_missing != missing {
+            let _ = self.inner.events.send(WatchMessage::Rules);
+            self.evaluate().await?;
         }
         Ok(())
     }
