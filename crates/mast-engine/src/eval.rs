@@ -682,8 +682,15 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         let now = env.now;
         let retired_at = env.retired_at(r, &self.w);
         let received = r.received_at(now);
-        self.w.note(received);
-        let live = received <= now && retired_at.is_none_or(|at| now < at);
+        // A block applies from the moment this device holds it, whatever its
+        // stamp: a relay that stamped it ahead must not put it off. Its
+        // `received` only orders it against loosening changes. An allow
+        // starts at its stamp.
+        let started = r.rule.kind == RuleKind::Block || {
+            self.w.note(received);
+            received <= now
+        };
+        let live = started && retired_at.is_none_or(|at| now < at);
         let mut frame = Frame {
             at: now,
             wake: None,

@@ -313,7 +313,7 @@ impl<'a> Index<'a> {
                 add_block: caps.is_some_and(|c| c.add_block.is_some()),
                 add_allow: caps.is_some_and(|c| c.add_allow),
             }),
-            CoreEvent::Attestation(attestation) if attestation.kind == "approval" => {
+            CoreEvent::Attestation(attestation) if in_state && attestation.kind == "approval" => {
                 if let (Some(subject), Some(received)) = (&attestation.subject, e.received) {
                     self.approvals.push(Approval {
                         subject,

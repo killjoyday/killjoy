@@ -215,10 +215,14 @@ impl<'a> Ctx<'a> {
         at
     }
 
-    /// Started and not retired.
+    /// Started and not retired. A block starts when this device holds it,
+    /// whatever its stamp; an allow at its stamp.
     pub fn live(&self, r: &RuleEntry) -> bool {
-        self.wake(r.received);
-        r.received <= self.now && self.retired_at(r).is_none_or(|at| self.now < at)
+        let started = r.rule.kind == RuleKind::Block || {
+            self.wake(r.received);
+            r.received <= self.now
+        };
+        started && self.retired_at(r).is_none_or(|at| self.now < at)
     }
 
     pub fn when_holds(&self, r: &RuleEntry) -> bool {

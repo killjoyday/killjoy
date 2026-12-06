@@ -46,11 +46,11 @@ A call costs what the rules and the events inside their windows cost, not the wh
 - **Retirements, cancellations and mappings** count only from the `rules` stream. Nothing in an `ext` stream can change a rule.
 - **Usage, sessions, context and receipts** count only from a `detail` stream whose owner is the sending device.
 - **Heartbeats and contributions** count only from the `state` stream and from devices.
-- **Approvals** are `core/attestation` events of kind `approval` from any stream, attributed to the sender's person.
+- **Approvals** are `core/attestation` events of kind `approval`, counted only from devices and only in the `state` stream, and attributed to the sender's person. An app or agent can't give an approval, even one belonging to the approver (`docs/security.md`, finding 7).
 
 ## Timing
 
-- **A rule starts at its `received` time.** A block this device made and hasn't sent applies at once: it is treated as received now, at every evaluation, until the stamped copy arrives. An allow this device made counts only once it has a `received` time.
+- **A block applies from the moment this device holds it**, whatever its `received` time. The stamp only orders it against loosening changes, so a relay that stamps a block ahead can't put it off (`docs/security.md`, finding 5). A block this device made and hasn't sent is treated as received now, at every evaluation, until the stamped copy arrives. **An allow starts at its `received` time**, and one this device made counts only once it has one.
 - **Tightening events this device hasn't sent** (blocks, cancellations, mapping changes that make things stricter) are treated as received now. **Loosening ones** (allows, retirements, mapping changes that make things looser, exit receipts) count only once received.
 - **Retirement.** A `core/retire` counts if its sender's person owns the rule and its grant has `retire`. A block stops applying at the later of `retire.received + delay_ms`, `not_before`, and, if the rule names an approver, the earliest `approval` naming the retire event's id from a client of that person. Of several retirements, the earliest effective one wins. Retiring an allow is instant.
 - **Cancellation.** A `core/cancel` from a client of the rule's owner removes a retirement if it was received before the retirement took effect. An unsent cancel counts while now is before that time; if it is still unsent when the time comes, the retirement takes effect (it would arrive too late).

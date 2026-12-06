@@ -2078,15 +2078,26 @@ impl Node {
                 _ => None,
             })
             .collect();
+        // As the engine counts them: from a device, in the `state` stream.
+        let state_stream = st.account.stream(StreamClass::State, None);
         let approvals: Vec<(String, mast_model::PersonId, TimeMs)> = st
             .store
-            .query_events(&EventQuery::new().kind("core/attestation").oldest_first())?
+            .query_events(
+                &EventQuery::new()
+                    .kind("core/attestation")
+                    .stream(state_stream)
+                    .oldest_first(),
+            )?
             .into_iter()
             .filter_map(|e| {
                 let Ok(Some(CoreEvent::Attestation(a))) = CoreEvent::from_body(&e.body) else {
                     return None;
                 };
-                let person = st.facts.clients.get(&e.sender)?.person.clone();
+                let client = st.facts.clients.get(&e.sender)?;
+                if client.kind != ClientKind::Device {
+                    return None;
+                }
+                let person = client.person.clone();
                 (a.kind == "approval")
                     .then(|| Some((a.subject?, person, e.received?)))
                     .flatten()

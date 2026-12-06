@@ -417,7 +417,9 @@ impl Index {
                 add_block: caps.is_some_and(|c| c.add_block.is_some()),
                 add_allow: caps.is_some_and(|c| c.add_allow),
             }),
-            Parsed::Approval { subject } => Entry::Approval(
+            // An approval is the approver's own act: only a device of theirs,
+            // in the shared `state` stream, can give it.
+            Parsed::Approval { subject } if in_state => Entry::Approval(
                 subject.clone()?,
                 ApprovalRec {
                     event: event(),
