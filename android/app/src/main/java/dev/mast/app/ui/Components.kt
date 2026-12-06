@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -220,6 +221,8 @@ fun Chip(
     compact: Boolean = false,
     // What TalkBack says, when [text] is cut short, such as "Mo" for Monday.
     spoken: String? = null,
+    // One of several that can be chosen together, so TalkBack says "checkbox", not "radio button".
+    multiple: Boolean = false,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(10.dp)
@@ -228,7 +231,10 @@ fun Chip(
             .defaultMinSize(minWidth = 44.dp, minHeight = 40.dp)
             .clip(shape)
             .then(if (selected) Modifier.background(colors.ink) else Modifier.border(1.dp, colors.line, shape))
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .then(
+                if (multiple) Modifier.toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
+                else Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+            )
             .then(if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier)
             .padding(horizontal = if (compact) 2.dp else 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,

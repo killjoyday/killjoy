@@ -9,12 +9,16 @@ import java.time.format.FormatStyle
 import java.time.format.TextStyle
 import java.util.Locale
 import uniffi.mast_ffi.CapPer
+import uniffi.mast_ffi.CategoryView
 import uniffi.mast_ffi.DraftAction
 import uniffi.mast_ffi.DraftExit
 import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.Per
+import uniffi.mast_ffi.RelayWait
 import uniffi.mast_ffi.RuleDraft
+import uniffi.mast_ffi.catalogCategories
+import uniffi.mast_ffi.serviceName
 
 // How Mast writes times, durations and rules. Everything a person reads
 // about a rule comes from here, so a rule reads the same on every screen.
@@ -123,29 +127,64 @@ fun joined(items: List<String>, limit: Int = 3, last: String = "and"): String = 
     else -> items.take(limit - 1).joinToString(", ") + " $last ${items.size - limit + 1} more"
 }
 
-private val categoryNames = mapOf(
-    "social" to "social apps", "video" to "video apps", "games" to "games", "news" to "news apps",
-    "shopping" to "shopping apps", "music" to "music apps", "social/messaging" to "messaging apps",
-    "mail" to "mail apps", "work" to "work apps", "navigation" to "maps", "essential" to "essentials",
-)
+/**
+ * The catalogue's categories and service names, from the core's one
+ * catalogue (`catalogCategories`, `serviceName` in mast-ffi), so the phone
+ * names things as the dashboard does. Categories are paths: `social/messaging`
+ * is under `social`, and a rule on `social` covers it.
+ */
+class Catalogue(val categories: List<CategoryView>, private val serviceNames: (String) -> String?) {
+    private val byPath = categories.associateBy { it.path }
 
-fun categoryName(category: String): String =
-    categoryNames[category] ?: "${category.substringAfterLast('/').replace('-', ' ')} apps"
+    /** The top of the tree, in the catalogue's order. */
+    val top: List<CategoryView> = categories.filter { '/' !in it.path }
 
-/** Every category the catalogue has, in the order the picker offers them. */
-val categories: List<String> = categoryNames.keys.toList()
+    /** The categories just under [path]. */
+    fun under(path: String): List<CategoryView> = categories.filter { it.path.substringBeforeLast('/', "") == path }
+
+    fun about(path: String): String? = byPath[path]?.about
+
+    /** One part of a path by its own name: `Messaging` for `social/messaging`. */
+    fun shortName(path: String): String = byPath[path]?.name ?: humanize(path.substringAfterLast('/'))
+
+    /** A category's name, with what it is under: "Games", "Messaging (Social)". */
+    fun name(path: String): String {
+        val parts = path.split('/')
+        if (parts.size == 1) return shortName(path)
+        val parents = (1 until parts.size).map { shortName(parts.take(it).joinToString("/")) }
+        return "${shortName(path)} (${parents.joinToString(" / ")})"
+    }
+
+    /** A service's name: "YouTube" for `youtube`. */
+    fun service(id: String): String = serviceNames(id) ?: humanize(id)
+
+    companion object {
+        val builtin: Catalogue by lazy { Catalogue(catalogCategories(), ::serviceName) }
+
+        /** `hacker_news` → "Hacker news", for a name the catalogue doesn't have. */
+        fun humanize(id: String): String = id.replace(Regex("[_-]+"), " ").trim().replaceFirstChar(Char::uppercase)
+    }
+}
+
+fun categoryName(category: String): String = Catalogue.builtin.name(category)
 
 /** Reads rules out in words. [label] gives an app's name from its package. */
-class RuleWords(private val label: (String) -> String) {
+class RuleWords(private val category: (String) -> String = ::categoryName, private val label: (String) -> String) {
     private fun covered(draft: RuleDraft): List<String> =
-        draft.apps.map(label) + draft.categories.map(::categoryName)
+        draft.apps.map(label) + draft.categories.map(category)
+
+    /** The apps by name, then the categories as one item: "YouTube and anything in Social or Video". */
+    private fun items(apps: List<String>, categories: List<String>): List<String> =
+        apps.map(label) + listOfNotNull(
+            categories.takeIf { it.isNotEmpty() }?.let { "anything in ${joined(it.map(category), limit = 4, last = "or")}" },
+        )
 
     private fun plural(draft: RuleDraft) =
-        !draft.everythingExcept && (draft.apps.size + draft.categories.size > 1 || draft.categories.isNotEmpty())
+        !draft.everythingExcept && items(draft.apps, draft.categories).size > 1
 
-    /** What the rule covers: "YouTube and TikTok", "social apps", "everything except Phone". */
+    /** What the rule covers: "YouTube and TikTok", "anything in Social", "everything except Phone". */
     fun target(draft: RuleDraft): String {
-        val items = covered(draft)
+        val items = items(draft.apps, draft.categories)
         return when {
             !draft.everythingExcept -> joined(items).ifEmpty { "nothing yet" }
             items.isEmpty() -> "everything"
@@ -239,9 +278,29 @@ class RuleWords(private val label: (String) -> String) {
             }
             is ExitHow.Tag -> "Scanning your tag opens $them for $opens$capped."
             is ExitHow.Earn -> {
-                val by = joined(how.apps.map(label) + how.categories.map(::categoryName), last = "or").ifEmpty { "something you choose" }
+                val by = joined(items(how.apps, how.categories), last = "or").ifEmpty { "something you choose" }
                 "${spoken(how.minutes.toLong() * 60_000).replaceFirstChar(Char::uppercase)} of $by earns $opens of $them, once a day."
             }
+        }
+    }
+
+    /**
+     * A way through that has been used and waits on the relay: the rule opens
+     * only once the relay has taken what this phone recorded.
+     */
+    fun waitingForRelay(exit: DraftExit, wait: RelayWait): String {
+        val opens = spoken(exit.opensMinutes.toLong() * 60_000)
+        val reach = "once this phone reaches the relay"
+        val how = exit.how
+        return when (how) {
+            is ExitHow.Ask -> when {
+                how.waitMinutes == 0u -> "You've used a pass. It opens for $opens $reach."
+                wait == RelayWait.ASK ->
+                    "You've asked. The ${spoken(how.waitMinutes.toLong() * 60_000)} wait starts $reach, and then it opens for $opens."
+                else -> "You've asked and the wait is over. It opens for $opens $reach."
+            }
+            is ExitHow.Tag -> "Your tag has been read. It opens for $opens $reach."
+            is ExitHow.Earn -> "You've asked for your earned time. It opens for $opens $reach."
         }
     }
 

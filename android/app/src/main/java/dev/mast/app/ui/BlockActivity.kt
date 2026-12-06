@@ -254,7 +254,12 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
     }
 
     Heading("A way through")
-    when (val how = exit.how) {
+    val relayWait = state.waitingForRelay
+    if (relayWait != null) {
+        // Asking again now would only start a wait over, so nothing is offered.
+        Text(words.waitingForRelay(exit, relayWait), style = MastType.body, color = colors.ink)
+        Quiet("The relay stamps the time, so a phone can't open a rule early by changing its clock.", Modifier.padding(top = 4.dp))
+    } else when (val how = exit.how) {
         is ExitHow.Ask -> {
             val asked = state.opensAt
             val passes = how.waitMinutes == 0u
@@ -391,6 +396,7 @@ private fun Friction(app: String, name: String, stop: Stop.Friction, sentence: S
         OutlinedTextField(
             value = reason,
             onValueChange = { reason = it.take(200) },
+            label = { Text("What it's for") },
             placeholder = { Text("A few words", color = colors.fog) },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier.fillMaxWidth(),
