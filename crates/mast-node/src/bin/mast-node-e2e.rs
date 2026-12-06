@@ -18,10 +18,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use mast_model::{Action, Matcher, RuleTime, Target, TimeMs};
+use mast_model::{Action, Attestation, Matcher, RuleTime, Target, TimeMs};
 use mast_node::api::*;
 use mast_node::testing::FakePlatform;
-use mast_node::{Node, NodeConfig, RevokeDevice};
+use mast_node::{Node, NodeConfig};
 use mast_platform::DirectiveKind;
 use tokio::task::JoinHandle;
 
@@ -137,12 +137,12 @@ fn far_from_day_start() -> RuleTime {
     }
 }
 
-async fn pair(relay: &str, existing: &Device, new: &Device) -> Result<Admitted> {
+async fn pair(relay: &str, existing: &Device, new: &Device) -> Result<PairingAccepted> {
     let started = new
         .node
         .start_pairing(StartPairing {
             relay: relay.into(),
-            device_name: None,
+            device_name: String::new(),
         })
         .await?;
     ok(format!("{} shows code {}", new.name, started.code));
@@ -150,13 +150,12 @@ async fn pair(relay: &str, existing: &Device, new: &Device) -> Result<Admitted> 
         .node
         .accept_pairing(AcceptPairing { code: started.code })
         .await?;
-    ok(format!("{} admitted {}", existing.name, admitted.client));
+    ok(format!("{} admitted {}", existing.name, admitted.device));
     wait_for(&format!("{} joins the account", new.name), SYNC, || async {
-        let state = new.node.pairing_state().await?;
-        if state.state == PairingState::Failed {
-            bail!("pairing failed: {:?}", state.error);
+        match new.node.pairing_state().await? {
+            PairingState::Failed { reason } => bail!("pairing failed: {reason}"),
+            state => Ok(matches!(state, PairingState::Done { .. })),
         }
-        Ok(state.state == PairingState::Done)
     })
     .await?;
     Ok(admitted)
@@ -173,20 +172,34 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         .node
         .create_account(CreateAccount {
             relay: relay.into(),
-            signup_token: Some(token.into()),
-            device_name: None,
+            signup_token: token.into(),
+            device_name: String::new(),
         })
         .await?;
     ok(format!("account {}", account.account));
-    if a.node.status().await?.mode != Mode::Relay {
+    if a.node.status().await?.account.is_none() {
         bail!("A is not in relay mode after creating an account");
     }
 
     step("pair B; A admits it");
     pair(relay, &a, &b).await?;
     wait_for("A and B both list two valid devices", SYNC, || async {
-        let on_a = a.node.devices().await?.iter().filter(|d| d.valid).count();
-        let on_b = b.node.devices().await?.iter().filter(|d| d.valid).count();
+        let on_a = a
+            .node
+            .devices()
+            .await?
+            .devices
+            .iter()
+            .filter(|d| d.valid)
+            .count();
+        let on_b = b
+            .node
+            .devices()
+            .await?
+            .devices
+            .iter()
+            .filter(|d| d.valid)
+            .count();
         Ok(on_a == 2 && on_b == 2)
     })
     .await?;
@@ -194,18 +207,19 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     step("a rule added on A is enforced on B");
     let focus = a
         .node
-        .add_rule_from_template(TemplateRequest::FocusSession {
+        .add_rule_from_template(Template::FocusSession(FocusSession {
             target: Target::Any(vec![Matcher::App(REDDIT.into())]),
             from: None,
-            minutes: 30,
-            terms: TemplateTerms::default(),
-        })
+            duration_ms: 30 * 60_000,
+            terms: Terms::default(),
+        }))
         .await?;
     ok(format!("A added {}", focus.rule.id));
     wait_for("B has the rule in force", SYNC, || async {
         Ok(b.node
             .rules()
             .await?
+            .rules
             .iter()
             .any(|r| r.rule.id == focus.rule.id && r.in_force))
     })
@@ -223,20 +237,21 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     step("usage on A and B counts toward one shared limit of 3 minutes");
     let limit = a
         .node
-        .add_rule_from_template(TemplateRequest::DailyLimit {
+        .add_rule_from_template(Template::DailyLimit(DailyLimit {
             target: Target::Any(vec![Matcher::Service("youtube".into())]),
             limit_seconds: 180,
-            action: None,
-            terms: TemplateTerms {
-                time: Some(far_from_day_start()),
-                ..TemplateTerms::default()
+            action: vec![Action::Block { close: true }],
+            terms: Terms {
+                time: far_from_day_start(),
+                ..Terms::default()
             },
-        })
+        }))
         .await?;
     wait_for("B has the limit", SYNC, || async {
         Ok(b.node
             .rules()
             .await?
+            .rules
             .iter()
             .any(|r| r.rule.id == limit.rule.id))
     })
@@ -261,6 +276,7 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
             group_by: GroupBy::Service,
         })
         .await?
+        .groups
         .iter()
         .filter(|g| g.key.as_deref() == Some("youtube"))
         .map(|g| g.seconds)
@@ -270,13 +286,13 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     step("an allow added later waits out the block's 20 s retirement delay");
     let block = a
         .node
-        .add_rule(serde_json::json!({
+        .add_rule(NewRule::from_value(serde_json::json!({
             "kind": "block",
             "name": "No twitch",
             "target": { "any": [{ "app": TWITCH }] },
             "action": [{ "do": "block", "close": true }],
             "retire": { "delay_ms": 20_000 },
-        }))
+        }))?)
         .await?;
     wait_for("B blocks twitch", SYNC, || async {
         Ok(!b.allowed(TWITCH).await?)
@@ -284,17 +300,18 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     .await?;
     let allow = a
         .node
-        .add_rule(serde_json::json!({
+        .add_rule(NewRule::from_value(serde_json::json!({
             "kind": "allow",
             "name": "Twitch is fine",
             "target": { "any": [{ "app": TWITCH }] },
-        }))
+        }))?)
         .await?;
     let added = Instant::now();
     wait_for("B has the allow", SYNC, || async {
         Ok(b.node
             .rules()
             .await?
+            .rules
             .iter()
             .any(|r| r.rule.id == allow.rule.id))
     })
@@ -320,20 +337,21 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     ));
 
     step("pair C, then revoke it from before its last events");
-    let c_id = pair(relay, &a, &c).await?.client;
+    let c_id = pair(relay, &a, &c).await?.device;
     let before = c.now().await?;
     // Let the revocation time fall clearly before what C sends next.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let sent = c
         .node
-        .add_attestation(AddAttestation {
+        .add_attestation(Attestation {
             kind: "e2e".into(),
             subject: Some("c-before-revocation".into()),
             value: Some(1.0),
+            detail: None,
         })
         .await?;
     let has_c_event = |device: &Device| {
-        let id = sent.id.clone();
+        let id = sent.event.clone();
         let node = device.node.clone();
         async move {
             Ok::<_, anyhow::Error>(
@@ -342,6 +360,7 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
                     ..EventsQuery::default()
                 })
                 .await?
+                .events
                 .iter()
                 .any(|e| e.id == id),
             )
@@ -351,29 +370,24 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         Ok(has_c_event(&a).await? && has_c_event(&b).await?)
     })
     .await?;
-    a.node
-        .revoke_device(RevokeDevice {
-            client: c_id.clone(),
-            revoked_at: Some(before),
-        })
-        .await?;
+    a.node.revoke_device(c_id.clone(), Some(before)).await?;
     ok("A revoked C from before the attestation");
     wait_for("A and B dropped C's attestation", SYNC, || async {
         Ok(!has_c_event(&a).await? && !has_c_event(&b).await?)
     })
     .await?;
     wait_for("A and B list C as no longer valid", SYNC, || async {
-        let invalid =
-            |devices: Vec<DeviceInfo>| devices.iter().any(|d| d.client == c_id && !d.valid);
+        let invalid = |devices: Devices| devices.devices.iter().any(|d| d.id == c_id && !d.valid);
         Ok(invalid(a.node.devices().await?) && invalid(b.node.devices().await?))
     })
     .await?;
     let late = c
         .node
-        .add_attestation(AddAttestation {
+        .add_attestation(Attestation {
             kind: "e2e".into(),
             subject: Some("c-after-revocation".into()),
             value: Some(1.0),
+            detail: None,
         })
         .await?;
     let refused = match c.node.flush_outbox().await {
@@ -391,10 +405,15 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     for device in [&a, &b] {
         let seen = device
             .node
-            .query_events(EventsQuery::default())
+            .query_events(EventsQuery {
+                limit: Some(EventsQuery::MAX_LIMIT),
+                order: Some(Order::Desc),
+                ..EventsQuery::default()
+            })
             .await?
+            .events
             .iter()
-            .any(|e| e.id == late.id);
+            .any(|e| e.id == late.event);
         if seen {
             bail!("{} stored C's event from after its revocation", device.name);
         }
@@ -406,12 +425,12 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     b.stop().await?;
     let missed = a
         .node
-        .add_rule_from_template(TemplateRequest::FocusSession {
+        .add_rule_from_template(Template::FocusSession(FocusSession {
             target: Target::Any(vec![Matcher::App(NOTES.into())]),
             from: None,
-            minutes: 5,
-            terms: TemplateTerms::default(),
-        })
+            duration_ms: 5 * 60_000,
+            terms: Terms::default(),
+        }))
         .await?;
     ok("A added a rule while B was down");
     let b = Device::open(dir, "b")?;
@@ -419,7 +438,7 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         bail!("B came back with a different identity");
     }
     let status = b.node.status().await?;
-    if status.mode != Mode::Relay || status.account.map(|a| a.account) != Some(account.account) {
+    if status.account.map(|a| a.account) != Some(account.account) {
         bail!("B came back without its account");
     }
     if b.allowed(YOUTUBE).await? {
@@ -430,6 +449,7 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         Ok(b.node
             .rules()
             .await?
+            .rules
             .iter()
             .any(|r| r.rule.id == missed.rule.id && r.in_force))
     })

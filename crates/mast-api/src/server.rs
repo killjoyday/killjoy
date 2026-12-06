@@ -16,14 +16,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
-use mast_model::{Attestation, EventId, Mapping, RuleId};
+use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
 use tokio::sync::watch;
 
 use crate::{
     AcceptPairing, AccountCreated, ApiError, Backend, CreateAccount, DecideQuery, Decision,
-    Devices, ErrorBody, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted,
-    PairingState, Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template,
-    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
+    DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, NewEvent, NewRule, PairingAccepted,
+    PairingStarted, PairingState, Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status,
+    Template, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -62,6 +62,7 @@ fn router_with_shutdown(
         .route("/pairing/start", post(start_pairing))
         .route("/pairing/accept", post(accept_pairing))
         .route("/devices", get(devices))
+        .route("/devices/{id}/revoke", post(revoke_device))
         .route("/usage/summary", get(usage_summary))
         .route("/usage/detail", get(usage_detail))
         .route("/events", get(events).post(add_event))
@@ -197,6 +198,14 @@ async fn accept_pairing(
 
 async fn devices(State(s): State<AppState>) -> ApiResult<Devices> {
     s.backend.devices().await.map(Json)
+}
+
+async fn revoke_device(
+    State(s): State<AppState>,
+    id: Result<UrlPath<String>, PathRejection>,
+) -> ApiResult<DeviceRevoked> {
+    let id = ClientId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    s.backend.revoke_device(id).await.map(Json)
 }
 
 async fn usage_summary(

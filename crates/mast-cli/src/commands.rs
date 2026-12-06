@@ -14,8 +14,9 @@ use mast_model::{
 };
 use serde::Serialize;
 
-use crate::{format, parse, AccountCommand, Cli, Command, EventCommand, MapArgs, MapCommand};
+use crate::{format, parse, AccountCommand, Cli, Command, DeviceCommand, EventCommand};
 use crate::{EventsArgs, UsageCommand};
+use crate::{MapArgs, MapCommand};
 use crate::{PairCommand, Range, RetirementCommand, RuleCommand, TargetArgs, TermsArgs};
 
 pub async fn run(cli: Cli) -> Result<()> {
@@ -58,6 +59,19 @@ pub async fn run(cli: Cli) -> Result<()> {
             })
         }
         Command::Devices => devices(&client, out).await,
+        Command::Device {
+            command: DeviceCommand::Revoke { id },
+        } => {
+            let id = ClientId::parse(id)?;
+            let revoked = client.revoke_device(&id).await?;
+            out.emit(&revoked, |r| {
+                println!(
+                    "Revoked {} as of {}. Stream keys were rotated, so it can't read anything new.",
+                    r.device,
+                    format::time(r.revoked_at)
+                )
+            })
+        }
         Command::Usage {
             command: None,
             range,
@@ -297,9 +311,10 @@ fn matchers(texts: &[String]) -> Result<Vec<mast_model::Matcher>> {
     texts.iter().map(|t| parse::matcher(t)).collect()
 }
 
+/// The actions given, or the templates' default: block and close the app.
 fn actions(texts: &[String]) -> Result<Vec<Action>> {
     if texts.is_empty() {
-        return Ok(vec![Action::Block { close: false }]);
+        return Ok(vec![Action::Block { close: true }]);
     }
     texts.iter().map(|t| parse::action(t)).collect()
 }
@@ -312,16 +327,20 @@ fn terms(args: &TermsArgs) -> Result<Terms> {
     if let Some(resets) = &args.day_resets {
         time.day_resets = parse::minute_of_day(resets)?;
     }
-    let retire = RetireTerms {
-        delay_ms: args
-            .retire_delay
-            .as_deref()
-            .map(parse::duration_ms)
-            .transpose()?
-            .unwrap_or(0),
-        ..RetireTerms::default()
-    };
-    Ok(Terms { time, retire })
+    let retire = args
+        .retire_delay
+        .as_deref()
+        .map(parse::duration_ms)
+        .transpose()?
+        .map(|delay_ms| RetireTerms {
+            delay_ms,
+            ..RetireTerms::default()
+        });
+    Ok(Terms {
+        time,
+        retire,
+        name: args.name.clone(),
+    })
 }
 
 async fn add_template(client: &Client, out: Out, template: Template) -> Result<()> {
@@ -401,6 +420,29 @@ async fn status(client: &Client, out: Out) -> Result<()> {
             "Outbox".into(),
             format!("{} event{} to send", s.outbox, plural(s.outbox)),
         ]);
+        if s.rejected > 0 {
+            t.row(vec![
+                "Rejected".into(),
+                format!(
+                    "{} event{} refused by the relay",
+                    s.rejected,
+                    plural(s.rejected)
+                ),
+            ]);
+        }
+        if s.dropped > 0 {
+            t.row(vec![
+                "Dropped".into(),
+                format!(
+                    "{} incoming event{} failed checks",
+                    s.dropped,
+                    plural(s.dropped)
+                ),
+            ]);
+        }
+        if let Some(error) = &s.relay_error {
+            t.row(vec!["Relay error".into(), error.clone()]);
+        }
         t.row(vec![
             "Version".into(),
             format!("{} (rule model {})", s.version, s.model_version),
@@ -481,13 +523,22 @@ async fn pair_start(client: &Client, out: Out, relay: String, device_name: Strin
 async fn devices(client: &Client, out: Out) -> Result<()> {
     let devices = client.devices().await?;
     out.emit(&devices, |d| {
-        let mut t = format::Table::new(&["", "NAME", "KIND", "ID", "LAST HEARTBEAT", "ENFORCES"]);
+        let mut t = format::Table::new(&[
+            "",
+            "NAME",
+            "KIND",
+            "ID",
+            "GRANT",
+            "LAST HEARTBEAT",
+            "ENFORCES",
+        ]);
         for device in &d.devices {
             t.row(vec![
                 if device.this_device { "*" } else { "" }.into(),
                 device.name.clone(),
                 format!("{:?}", device.kind).to_lowercase(),
                 device.id.to_string(),
+                if device.valid { "valid" } else { "revoked" }.into(),
                 device
                     .last_heartbeat
                     .map(format::time)

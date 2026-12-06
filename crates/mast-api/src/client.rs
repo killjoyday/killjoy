@@ -8,14 +8,14 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
-use mast_model::{Attestation, EventId, Mapping, RuleId};
+use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
-    AcceptPairing, AccountCreated, ApiError, CreateAccount, DecideQuery, Decision, Devices,
-    ErrorBody, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted,
+    AcceptPairing, AccountCreated, ApiError, CreateAccount, DecideQuery, Decision, DeviceRevoked,
+    Devices, ErrorBody, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted,
     PairingState, Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template,
     UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WatchQuery,
     PREFIX,
@@ -198,6 +198,11 @@ impl Client {
 
     pub async fn devices(&self) -> Result<Devices, ClientError> {
         self.get("/devices").await
+    }
+
+    pub async fn revoke_device(&self, device: &ClientId) -> Result<DeviceRevoked, ClientError> {
+        self.post(&format!("/devices/{device}/revoke"), &serde_json::json!({}))
+            .await
     }
 
     pub async fn usage_summary(

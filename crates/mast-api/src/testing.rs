@@ -17,10 +17,11 @@ use tokio::sync::broadcast;
 
 use crate::{
     AcceptPairing, AccountCreated, AccountStatus, ApiError, Backend, CreateAccount, DecideQuery,
-    Decision, DeviceInfo, Devices, Events, EventsQuery, GroupBy, Interval, NewEvent, NewRule,
-    Order, PairingAccepted, PairingStarted, PairingState, Recorded, RetireStarted, Retirement,
-    RuleAdded, RuleState, Rules, StartPairing, Status, StoredEvent, Template, UsageDetail,
-    UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage, WatchStream,
+    Decision, DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery, GroupBy, Interval, NewEvent,
+    NewRule, Order, PairingAccepted, PairingStarted, PairingState, Recorded, RetireStarted,
+    Retirement, RuleAdded, RuleState, Rules, StartPairing, Status, StoredEvent, Template,
+    UsageDetail, UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage,
+    WatchStream,
 };
 
 pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -90,6 +91,7 @@ impl FakeBackend {
             name: "laptop".into(),
             person: PersonId::new_unchecked(PERSON),
             this_device: true,
+            valid: true,
             last_heartbeat: Some(now()),
             capabilities: Some(capabilities()),
         };
@@ -153,6 +155,7 @@ impl FakeBackend {
             name: name.into(),
             person: PersonId::new_unchecked(PERSON),
             this_device: false,
+            valid: true,
             last_heartbeat: None,
             capabilities: None,
         });
@@ -257,6 +260,9 @@ impl Backend for FakeBackend {
             clock_offset_ms: 12,
             account: inner.account.clone(),
             outbox: 0,
+            rejected: 0,
+            dropped: 0,
+            relay_error: None,
         })
     }
 
@@ -346,6 +352,26 @@ impl Backend for FakeBackend {
         let inner = self.called("devices");
         Ok(Devices {
             devices: inner.devices.clone(),
+        })
+    }
+
+    async fn revoke_device(&self, device: ClientId) -> Result<DeviceRevoked, ApiError> {
+        let mut inner = self.called("revoke_device");
+        if inner.account.is_none() {
+            return Err(ApiError::unavailable("this device has no account"));
+        }
+        let entry = inner
+            .devices
+            .iter_mut()
+            .find(|d| d.id == device)
+            .ok_or_else(|| ApiError::not_found(format!("no client {device}")))?;
+        if entry.this_device {
+            return Err(ApiError::bad_request("a device can't revoke itself"));
+        }
+        entry.valid = false;
+        Ok(DeviceRevoked {
+            device,
+            revoked_at: now(),
         })
     }
 

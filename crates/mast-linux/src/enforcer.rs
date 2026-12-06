@@ -123,6 +123,7 @@ pub struct LinuxEnforcer {
     probe: SessionProbe,
     dry_run: Option<DryRunLog>,
     lockout_stop: Mutex<Option<watch::Sender<bool>>>,
+    notices: notify::NoticeLimiter,
 }
 
 impl LinuxEnforcer {
@@ -132,6 +133,7 @@ impl LinuxEnforcer {
             probe,
             dry_run: None,
             lockout_stop: Mutex::new(None),
+            notices: notify::NoticeLimiter::default(),
         }
     }
 
@@ -141,6 +143,7 @@ impl LinuxEnforcer {
             probe,
             dry_run: Some(log),
             lockout_stop: Mutex::new(None),
+            notices: notify::NoticeLimiter::default(),
         }
     }
 
@@ -155,7 +158,7 @@ impl LinuxEnforcer {
     pub async fn apply_directive(&self, directive: &Directive) -> Outcome {
         match &directive.kind {
             DirectiveKind::App { app, title, action } => {
-                self.apply_app_action(directive.rule_label(), app, title.as_deref(), action)
+                self.apply_app_action(directive, app, title.as_deref(), action)
                     .await
             }
             DirectiveKind::Device(state) => self.apply_device_state(state).await,
@@ -164,14 +167,14 @@ impl LinuxEnforcer {
 
     async fn apply_app_action(
         &self,
-        rule_label: &str,
+        directive: &Directive,
         app: &str,
         title: Option<&str>,
         action: &Action,
     ) -> Outcome {
         match action {
-            Action::Inform => self.apply_inform(rule_label, app).await,
-            Action::Block { close } => self.apply_block(rule_label, app, title, *close).await,
+            Action::Inform => self.apply_inform(directive, app).await,
+            Action::Block { close } => self.apply_block(directive, app, title, *close).await,
             Action::Wait { .. } => Outcome::unsupported(
                 "wait requires an on-screen prompt GUI, which is not built in mast-linux",
             ),
@@ -215,11 +218,44 @@ impl LinuxEnforcer {
         }
     }
 
-    async fn apply_inform(&self, rule_label: &str, app: &str) -> Outcome {
+    /// Tells the person why something happened, at most once a minute per
+    /// rule and app. Returns a note for the receipt when it didn't go out.
+    async fn notice(
+        &self,
+        directive: &Directive,
+        app: &str,
+        summary: String,
+        body: String,
+    ) -> Option<String> {
+        if !self.probe.notifications_available {
+            return None;
+        }
+        if !self.notices.allow(directive.rule.as_str(), app) {
+            return Some("notice skipped: one was shown within the last minute".into());
+        }
+        if let Some(log) = &self.dry_run {
+            log.push(DryRunAction::Notify { summary, body });
+            return None;
+        }
+        match notify::send_notification(&summary, &body).await {
+            Ok(_) => None,
+            Err(err) => Some(format!("notification failed: {err}")),
+        }
+    }
+
+    async fn apply_inform(&self, directive: &Directive, app: &str) -> Outcome {
         if !self.probe.notifications_available {
             return Outcome::unsupported("no org.freedesktop.Notifications daemon available");
         }
-        let (summary, body) = notify::format_inform_notification(rule_label, app);
+        let (summary, body) = notify::format_inform_notification(
+            directive.rule_label(),
+            app,
+            directive.until,
+            mast_platform::now_ms(),
+        );
+        if !self.notices.allow(directive.rule.as_str(), app) {
+            return Outcome::enforced_with("notice shown within the last minute");
+        }
         if let Some(log) = &self.dry_run {
             log.push(DryRunAction::Notify { summary, body });
             return Outcome::enforced_with("dry-run desktop notification");
@@ -232,7 +268,7 @@ impl LinuxEnforcer {
 
     async fn apply_block(
         &self,
-        rule_label: &str,
+        directive: &Directive,
         app: &str,
         title: Option<&str>,
         close: bool,
@@ -250,7 +286,12 @@ impl LinuxEnforcer {
             };
         }
 
-        let (summary, body) = notify::format_block_notification(rule_label, app);
+        let (summary, body) = notify::format_block_notification(
+            directive.rule_label(),
+            app,
+            directive.until,
+            mast_platform::now_ms(),
+        );
 
         if let Some(log) = &self.dry_run {
             let cmd = match &self.backend {
@@ -272,10 +313,12 @@ impl LinuxEnforcer {
                 command: cmd,
                 escalate_kill: close,
             });
-            if self.probe.notifications_available {
-                log.push(DryRunAction::Notify { summary, body });
+            let mut detail = format!("dry-run block for {app} (close={close})");
+            if let Some(note) = self.notice(directive, app, summary, body).await {
+                detail.push_str("; ");
+                detail.push_str(&note);
             }
-            return Outcome::enforced_with(format!("dry-run block for {app} (close={close})"));
+            return Outcome::enforced_with(detail);
         }
 
         let result = match &self.backend {
@@ -291,14 +334,8 @@ impl LinuxEnforcer {
             _ => unreachable!("checked by can_close_windows"),
         };
 
-        let notif_note = if self.probe.notifications_available {
-            match notify::send_notification(&summary, &body).await {
-                Ok(_) => None,
-                Err(err) => Some(format!("notification failed: {err}")),
-            }
-        } else {
-            None
-        };
+        // Tell the person why the window went away, once the close is done.
+        let notif_note = self.notice(directive, app, summary, body).await;
 
         match result {
             Ok(mut detail) => {
@@ -827,9 +864,11 @@ mod tests {
             DryRunAction::CloseWindow { app, title: Some(t), escalate_kill: true, .. }
                 if app == "firefox" && t == "YouTube"
         )));
-        assert!(recorded.iter().any(
-            |a| matches!(a, DryRunAction::Notify { summary, .. } if summary == "Mast: Video limit")
-        ));
+        assert!(recorded.iter().any(|a| matches!(
+            a,
+            DryRunAction::Notify { summary, body }
+                if summary == "firefox is blocked" && body.contains("\"Video limit\"")
+        )));
         assert!(recorded.iter().any(|a| matches!(
             a,
             DryRunAction::SetGrayscale { enabled: true, command, .. }
@@ -858,6 +897,34 @@ mod tests {
         assert!(recorded
             .iter()
             .any(|a| matches!(a, DryRunAction::StopLockOut)));
+    }
+
+    #[tokio::test]
+    async fn a_reopened_app_is_closed_each_time_but_notified_once_a_minute() {
+        let log = DryRunLog::new();
+        let enforcer = LinuxEnforcer::new_dry_run(hypr_backend(), full_probe(), log.clone());
+        let until = mast_platform::now_ms().plus(30 * mast_model::TimeMs::MINUTE);
+        let block = Directive::app(rule_id(), "foot", Action::Block { close: false })
+            .with_rule_name("No terminals")
+            .with_until(Some(until));
+        for _ in 0..3 {
+            assert!(enforcer.apply_directive(&block).await.is_enforced());
+        }
+        let recorded = log.snapshot();
+        let closes = recorded
+            .iter()
+            .filter(|a| matches!(a, DryRunAction::CloseWindow { .. }))
+            .count();
+        let notices: Vec<_> = recorded
+            .iter()
+            .filter_map(|a| match a {
+                DryRunAction::Notify { body, .. } => Some(body.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closes, 3);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("No terminals") && notices[0].contains("until "));
     }
 
     #[tokio::test]

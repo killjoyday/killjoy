@@ -138,6 +138,11 @@ pub struct Directive {
     /// Human-readable rule name, when the rule defines one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_name: Option<String>,
+    /// When the rule is expected to stop restricting, if nothing else
+    /// changes: for telling the person how long it lasts. `None` when it
+    /// lasts until further notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<TimeMs>,
     pub kind: DirectiveKind,
 }
 
@@ -146,6 +151,7 @@ impl Directive {
         Self {
             rule,
             rule_name: None,
+            until: None,
             kind: DirectiveKind::App {
                 app: app.into(),
                 title: None,
@@ -158,6 +164,7 @@ impl Directive {
         Self {
             rule,
             rule_name: None,
+            until: None,
             kind: DirectiveKind::Device(state),
         }
     }
@@ -165,6 +172,11 @@ impl Directive {
     pub fn with_rule_name(mut self, name: impl Into<String>) -> Self {
         let name = name.into();
         self.rule_name = if name.is_empty() { None } else { Some(name) };
+        self
+    }
+
+    pub fn with_until(mut self, until: Option<TimeMs>) -> Self {
+        self.until = until;
         self
     }
 

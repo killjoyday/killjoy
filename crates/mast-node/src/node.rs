@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use mast_api::*;
 use mast_crypto::{
     new_rule_id, sign_payload, wrap_stream_key, EncPublicKey, Identity, PairingSecret,
     SignPublicKey,
 };
-use mast_engine::templates;
 use mast_engine::{Engine, Facts};
 use mast_model::{
     AccountId, Attestation, Body, Cancel, ClientId, ClientKind, CoreEvent, EventId, GrantPayload,
@@ -26,9 +26,8 @@ use mast_sync::{RelayClient, RelayErrorCode, SubscribeConfig, SubscribeMessage, 
 use tokio::sync::{broadcast, watch, Notify};
 
 use crate::account::{device_rule_caps, device_streams, Account};
-use crate::api::*;
 use crate::clock::{Clock, Jump, SystemClock, TimeKeeper};
-use crate::enforce::{self, first_supported, Enforcement};
+use crate::enforce::{self, Enforcement};
 use crate::error::{NodeError, Result};
 use crate::labels::Labeler;
 use crate::state::{Accept, Published, State, To, HIGH_WATER_KEY, OFFSET_KEY};
@@ -84,17 +83,6 @@ impl NodeConfig {
     }
 }
 
-/// `POST /devices/{client}/revoke`: not in `docs/local-api.md` yet. Revokes
-/// another client of the account and rotates every stream key.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct RevokeDevice {
-    pub client: ClientId,
-    /// When the revocation takes effect. Defaults to now; an earlier time
-    /// also discards what the client sent since then.
-    #[serde(default)]
-    pub revoked_at: Option<TimeMs>,
-}
-
 /// The device node. Cloning gives another handle to the same node.
 #[derive(Clone)]
 pub struct Node {
@@ -108,12 +96,13 @@ struct Inner {
     /// The relay client and account, when there is an account.
     relay: Mutex<Option<(RelayClient, AccountId)>>,
     enforcer: tokio::sync::Mutex<Enforcer>,
-    events: broadcast::Sender<WatchEvent>,
+    events: broadcast::Sender<WatchMessage>,
     outbox: Arc<Notify>,
     wake: Notify,
     account_changed: watch::Sender<u64>,
     shutdown: watch::Sender<bool>,
-    pairing: Mutex<PairingStatus>,
+    /// The pairing this device started, if any.
+    pairing: Mutex<Option<PairingState>>,
     next_change: Mutex<Option<TimeMs>>,
     send_lock: tokio::sync::Mutex<()>,
     refresh_lock: tokio::sync::Mutex<()>,
@@ -124,7 +113,7 @@ struct Inner {
 #[derive(Default)]
 struct Enforcer {
     enforcement: Enforcement,
-    decision: Option<DecisionView>,
+    decision: Option<Decision>,
     blocks: Vec<RuleId>,
 }
 
@@ -213,10 +202,7 @@ impl Node {
                 wake: Notify::new(),
                 account_changed: watch::channel(0).0,
                 shutdown: watch::channel(false).0,
-                pairing: Mutex::new(PairingStatus {
-                    state: PairingState::None,
-                    error: None,
-                }),
+                pairing: Mutex::new(None),
                 next_change: Mutex::new(None),
                 send_lock: tokio::sync::Mutex::new(()),
                 refresh_lock: tokio::sync::Mutex::new(()),
@@ -235,7 +221,7 @@ impl Node {
 
     fn require_relay(&self) -> Result<(RelayClient, AccountId)> {
         self.relay()?
-            .ok_or_else(|| NodeError::Conflict("this device has no account".into()))
+            .ok_or_else(|| NodeError::Unavailable("this device has no account".into()))
     }
 
     // ---- running ----------------------------------------------------------
@@ -469,20 +455,37 @@ impl Node {
             for receipt in receipts {
                 st.record_core(To::Detail, CoreEvent::Receipt(receipt), now.time, None)?;
             }
+            // Say how long each restriction lasts, so the platform can tell
+            // the person. Lifts act for no rule and need no end.
+            let mut ends = BTreeMap::new();
+            let sends: Vec<_> = sends
+                .into_iter()
+                .map(|mut send| {
+                    if !send.rules.is_empty() {
+                        let rule = send.directive.rule.clone();
+                        let until = *ends
+                            .entry(rule.clone())
+                            .or_insert_with(|| st.block_ends(&rule, &facts, &now));
+                        send.directive = send.directive.with_until(until);
+                    }
+                    send
+                })
+                .collect();
 
-            let view = front.map(|(_, activity, decision)| {
-                decision_view(&activity, &decision, &supported, &names)
-            });
-            if view != enforcer.decision {
-                enforcer.decision = view.clone();
-                if let Some(decision) = view {
-                    let _ = self.inner.events.send(WatchEvent::Decision { decision });
+            let decision = front.map(|(_, activity, decision)| Decision::new(activity, decision));
+            if decision != enforcer.decision {
+                enforcer.decision = decision.clone();
+                if let Some(decision) = decision {
+                    let _ = self.inner.events.send(WatchMessage::Decision {
+                        activity: decision.activity.clone(),
+                        decision,
+                    });
                 }
             }
             let blocks: Vec<RuleId> = evaluation.blocks.iter().map(|b| b.rule.clone()).collect();
             if blocks != enforcer.blocks {
                 enforcer.blocks = blocks;
-                let _ = self.inner.events.send(WatchEvent::Rules { at: now.time });
+                let _ = self.inner.events.send(WatchMessage::Rules);
             }
             *lock(&self.inner.next_change)? = evaluation.next_change;
             (sends, now.time)
@@ -832,25 +835,20 @@ impl Node {
     /// root, and announces a key for `summary`, `rules`, `state` and this
     /// device's `detail` and `ext` streams. Events made standalone stay in the
     /// store but no longer count.
-    pub async fn create_account(&self, request: CreateAccount) -> Result<AccountStatus> {
+    pub async fn create_account(&self, request: CreateAccount) -> Result<AccountCreated> {
         let _setup = self.inner.setup_lock.lock().await;
         self.check_can_set_up()?;
-        let (identity, name) = {
-            let st = self.state()?;
-            (
-                st.account.identity.clone(),
-                request
-                    .device_name
-                    .clone()
-                    .unwrap_or_else(|| st.account.settings.device_name.clone()),
-            )
-        };
+        let (identity, name) = self.identity_and_name(&request.device_name)?;
         let client = RelayClient::new(&request.relay, Arc::new(identity.clone()))?;
         let now = client.get_time().await?.now;
         let (mut account, keys) =
             Account::generate(identity, name, Some(request.relay.clone()), now)?;
         client
-            .create_account(&account.id, &account.grant, request.signup_token.as_deref())
+            .create_account(
+                &account.id,
+                &account.grant,
+                Some(request.signup_token.as_str()).filter(|t| !t.is_empty()),
+            )
             .await?;
         let listed = client.get_grants(&account.id).await?;
         let grants: Vec<StoredGrant> = listed
@@ -873,13 +871,25 @@ impl Node {
                 .put_wrapped_key(&account.id, &key.stream, key.epoch, &me, &wrapped)
                 .await?;
         }
-        let status = AccountStatus {
+        let created = AccountCreated {
             account: account.id.clone(),
             person: account.person.clone(),
-            relay: request.relay.clone(),
+            device: me,
         };
         self.switch_account(account, &keys, &grants, client).await?;
-        Ok(status)
+        Ok(created)
+    }
+
+    /// This device's identity, and the name to give it: `name` unless it is
+    /// empty, otherwise the name it was opened with.
+    fn identity_and_name(&self, name: &str) -> Result<(Identity, String)> {
+        let st = self.state()?;
+        let name = if name.trim().is_empty() {
+            st.account.settings.device_name.clone()
+        } else {
+            name.trim().to_owned()
+        };
+        Ok((st.account.identity.clone(), name))
     }
 
     /// Makes `account` this device's account and starts using the relay.
@@ -920,9 +930,7 @@ impl Node {
             st.publish_heartbeat()?;
         }
         self.inner.account_changed.send_modify(|n| *n += 1);
-        let _ = self.inner.events.send(WatchEvent::Rules {
-            at: self.state()?.now(),
-        });
+        let _ = self.inner.events.send(WatchMessage::Rules);
         self.evaluate().await
     }
 
@@ -932,19 +940,13 @@ impl Node {
     pub async fn start_pairing(&self, request: StartPairing) -> Result<PairingStarted> {
         let _setup = self.inner.setup_lock.lock().await;
         self.check_can_set_up()?;
-        if lock(&self.inner.pairing)?.state == PairingState::Waiting {
+        if matches!(
+            *lock(&self.inner.pairing)?,
+            Some(PairingState::Waiting { .. })
+        ) {
             return Err(NodeError::Conflict("a pairing is already waiting".into()));
         }
-        let (identity, name) = {
-            let st = self.state()?;
-            (
-                st.account.identity.clone(),
-                request
-                    .device_name
-                    .clone()
-                    .unwrap_or_else(|| st.account.settings.device_name.clone()),
-            )
-        };
+        let (identity, name) = self.identity_and_name(&request.device_name)?;
         let client = RelayClient::new(&request.relay, Arc::new(identity.clone()))?;
         let secret = PairingSecret::generate();
         let pairing = PairingRequest {
@@ -956,31 +958,38 @@ impl Node {
         client
             .put_pairing_request(&secret.id(), &secret.seal_request(&pairing))
             .await?;
-        *lock(&self.inner.pairing)? = PairingStatus {
-            state: PairingState::Waiting,
-            error: None,
-        };
         let code = secret.code().to_string();
+        let lifetime = i64::try_from(PAIRING_LIFETIME.as_millis()).unwrap_or(i64::MAX);
+        let expires_at = self.state()?.now().plus(lifetime);
+        *lock(&self.inner.pairing)? = Some(PairingState::Waiting {
+            code: code.clone(),
+            expires_at,
+        });
         let node = self.clone();
         let relay = request.relay.clone();
         tokio::spawn(async move {
             let result = node
                 .wait_for_pairing(client, secret, identity, name, relay)
                 .await;
+            let state = match result {
+                Ok(()) => match node.state() {
+                    Ok(st) => PairingState::Done {
+                        account: st.account.id.clone(),
+                        person: st.account.person.clone(),
+                    },
+                    Err(error) => PairingState::Failed {
+                        reason: error.to_string(),
+                    },
+                },
+                Err(error) => PairingState::Failed {
+                    reason: error.to_string(),
+                },
+            };
             if let Ok(mut status) = lock(&node.inner.pairing) {
-                *status = match result {
-                    Ok(()) => PairingStatus {
-                        state: PairingState::Done,
-                        error: None,
-                    },
-                    Err(error) => PairingStatus {
-                        state: PairingState::Failed,
-                        error: Some(error.to_string()),
-                    },
-                };
+                *status = Some(state);
             }
         });
-        Ok(PairingStarted { code })
+        Ok(PairingStarted { code, expires_at })
     }
 
     async fn wait_for_pairing(
@@ -1102,15 +1111,17 @@ impl Node {
         self.switch_account(account, &keys, &grants, client).await
     }
 
-    /// `GET /pairing`.
-    pub async fn pairing_state(&self) -> Result<PairingStatus> {
-        Ok(lock(&self.inner.pairing)?.clone())
+    /// `GET /pairing`: how the pairing this device started is going.
+    pub async fn pairing_state(&self) -> Result<PairingState> {
+        lock(&self.inner.pairing)?
+            .clone()
+            .ok_or_else(|| NodeError::NotFound("this device hasn't started a pairing".into()))
     }
 
     /// `POST /pairing/accept`: on an existing device, admits the device
     /// showing `code`: issues and registers its grant, wraps every stream key
     /// this device holds to it, and answers the mailbox.
-    pub async fn accept_pairing(&self, request: AcceptPairing) -> Result<Admitted> {
+    pub async fn accept_pairing(&self, request: AcceptPairing) -> Result<PairingAccepted> {
         let (client, account) = self.require_relay()?;
         let secret = PairingSecret::from_code(&request.code)
             .map_err(|_| NodeError::bad("that is not a pairing code"))?;
@@ -1118,7 +1129,7 @@ impl Node {
             Ok(boxed) => boxed,
             Err(error) if not_found(&error) => {
                 return Err(NodeError::NotFound(
-                    "a pairing request for that code".into(),
+                    "no device is waiting with that code".into(),
                 ))
             }
             Err(error) => return Err(error.into()),
@@ -1175,37 +1186,51 @@ impl Node {
             .put_pairing_response(&secret.id(), &secret.seal_response(&response))
             .await?;
         self.refresh_account().await?;
-        Ok(Admitted {
-            client: new_client,
+        Ok(PairingAccepted {
+            device: new_client,
             name: pairing.name,
         })
     }
 
-    /// Revokes another client of the account, discards what it sent after
-    /// `revoked_at`, and rotates every stream key to the remaining readers.
-    pub async fn revoke_device(&self, request: RevokeDevice) -> Result<()> {
+    /// `POST /devices/{id}/revoke`: revokes another client of the account
+    /// as of `revoked_at` (default now), discards what it sent after that,
+    /// and rotates every stream key to the remaining readers. An earlier
+    /// `revoked_at` is for a device known to be lost since then.
+    pub async fn revoke_device(
+        &self,
+        device: ClientId,
+        revoked_at: Option<TimeMs>,
+    ) -> Result<DeviceRevoked> {
         let (client, account) = self.require_relay()?;
-        let revocation = {
+        let (revocation, revoked_at) = {
             let st = self.state()?;
-            if &request.client == st.me() {
+            if &device == st.me() {
                 return Err(NodeError::bad("a device can't revoke itself"));
             }
-            sign_payload(
+            if !st.account.clients(st.now()).contains_key(&device) {
+                return Err(NodeError::NotFound(format!(
+                    "no client {device} on this account"
+                )));
+            }
+            let revoked_at = revoked_at.unwrap_or_else(|| st.now());
+            let revocation = sign_payload(
                 &st.account.identity,
                 &RevocationPayload {
                     v: 1,
                     account: account.clone(),
-                    client: request.client.clone(),
-                    revoked_at: request.revoked_at.unwrap_or_else(|| st.now()),
+                    client: device.clone(),
+                    revoked_at,
                     issuer: st.me().clone(),
                 },
-            )
+            );
+            (revocation, revoked_at)
         };
         client.register_revocation(&account, &revocation).await?;
         self.refresh_account().await?;
         self.rotate_keys().await?;
         self.state()?.publish_heartbeat()?;
-        self.evaluate().await
+        self.evaluate().await?;
+        Ok(DeviceRevoked { device, revoked_at })
     }
 
     /// Announces a new epoch for every stream this device seals to and wraps
@@ -1255,18 +1280,17 @@ impl Node {
     /// `GET /status`.
     pub async fn status(&self) -> Result<Status> {
         let st = self.state()?;
-        let standalone = st.account.standalone();
+        let now = st.now();
         Ok(Status {
             version: env!("CARGO_PKG_VERSION").into(),
             model_version: MODEL_VERSION,
             device: st.me().clone(),
             device_name: st.account.settings.device_name.clone(),
-            platform: st.capabilities.clone(),
-            mode: if standalone {
-                Mode::Standalone
-            } else {
-                Mode::Relay
-            },
+            person: st.account.person.clone(),
+            capabilities: st.capabilities.clone(),
+            zone: Some(st.zone.clone()),
+            now,
+            clock_offset_ms: st.time.offset().unwrap_or(0),
             account: st
                 .account
                 .settings
@@ -1274,26 +1298,19 @@ impl Node {
                 .as_ref()
                 .map(|relay| AccountStatus {
                     account: st.account.id.clone(),
-                    person: st.account.person.clone(),
                     relay: relay.clone(),
+                    connected: st.connected,
+                    last_heard: st.last_heard,
                 }),
-            connected: standalone || st.connected,
-            last_heard: if standalone {
-                Some(st.now())
-            } else {
-                st.last_heard
-            },
-            clock_offset_ms: st.time.offset(),
-            now: st.now(),
-            outbox: st.store.pending_outbox_count()?,
-            rejected: st.store.list_rejected_outbox()?.len(),
+            outbox: st.store.pending_outbox_count()? as u64,
+            rejected: st.store.list_rejected_outbox()?.len() as u64,
             dropped: st.dropped,
             relay_error: st.relay_error.clone(),
         })
     }
 
     /// `GET /devices`: every client of the account.
-    pub async fn devices(&self) -> Result<Vec<DeviceInfo>> {
+    pub async fn devices(&self) -> Result<Devices> {
         let st = self.state()?;
         let now = st.now();
         let state_stream = st.account.stream(StreamClass::State, None);
@@ -1311,12 +1328,13 @@ impl Node {
         };
         let heartbeats = latest("core/heartbeat")?;
         let capabilities = latest("core/capabilities")?;
-        Ok(st
+        let devices = st
             .account
             .clients(now)
             .into_iter()
             .map(|(client, (grant, valid))| DeviceInfo {
                 this_device: &client == st.me(),
+                valid,
                 last_heartbeat: heartbeats.get(&client).and_then(|e| e.received),
                 capabilities: capabilities.get(&client).and_then(|e| {
                     match CoreEvent::from_body(&e.body) {
@@ -1324,31 +1342,30 @@ impl Node {
                         _ => None,
                     }
                 }),
-                client,
+                id: client,
                 kind: grant.kind,
                 name: grant.name,
                 person: grant.person,
-                valid,
             })
-            .collect())
+            .collect();
+        Ok(Devices { devices })
     }
 
-    /// Usage events in `[from, to)` from devices' own `detail` streams, each
-    /// clipped to the window.
+    /// Usage intervals that overlap `[from, to)`, from devices' own `detail`
+    /// streams, each clipped to the window: the event, its usage with
+    /// `seconds` clipped, and where the clipped part starts.
     fn usage_in(
         &self,
         st: &State,
-        from: Option<TimeMs>,
-        to: Option<TimeMs>,
-    ) -> Result<Vec<(mast_model::Decoded, Usage, u32)>> {
-        let mut query = EventQuery::new().kind("core/usage").oldest_first();
-        if let Some(from) = from {
-            // An interval that started a little before the window may reach into it.
-            query = query.from(from.minus(TimeMs::HOUR));
-        }
-        if let Some(to) = to {
-            query = query.to(to);
-        }
+        from: TimeMs,
+        to: TimeMs,
+    ) -> Result<Vec<(mast_model::Decoded, Usage, TimeMs)>> {
+        // An interval that started a little before the window may reach into it.
+        let query = EventQuery::new()
+            .kind("core/usage")
+            .from(from.minus(TimeMs::HOUR))
+            .to(to)
+            .oldest_first();
         let mut out = Vec::new();
         for event in st.store.query_events(&query)? {
             let own_detail = st.facts.streams.get(&event.stream).is_some_and(|s| {
@@ -1357,16 +1374,16 @@ impl Node {
             if !own_detail {
                 continue;
             }
-            let Ok(Some(CoreEvent::Usage(usage))) = CoreEvent::from_body(&event.body) else {
+            let Ok(Some(CoreEvent::Usage(mut usage))) = CoreEvent::from_body(&event.body) else {
                 continue;
             };
             let start = event.body.time;
             let end = start.plus(i64::from(usage.seconds) * 1000);
-            let start_in = from.map_or(start, |f| start.max(f));
-            let end_in = to.map_or(end, |t| end.min(t));
-            let seconds = end_in.since(start_in).max(0) / 1000;
+            let start_in = start.max(from);
+            let seconds = end.min(to).since(start_in).max(0) / 1000;
             if seconds > 0 {
-                out.push((event, usage, u32::try_from(seconds).unwrap_or(u32::MAX)));
+                usage.seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
+                out.push((event, usage, start_in));
             }
         }
         Ok(out)
@@ -1374,31 +1391,57 @@ impl Node {
 
     /// `GET /usage/summary`: seconds of use grouped by category, service, app
     /// or device, across every device this one has data for.
-    pub async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<Vec<UsageGroup>> {
+    pub async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<UsageSummary> {
+        if query.to < query.from {
+            return Err(NodeError::bad("to is before from"));
+        }
         let st = self.state()?;
+        let names: BTreeMap<String, String> = st
+            .account
+            .clients(st.now())
+            .into_iter()
+            .map(|(client, (grant, _))| (client.to_string(), grant.name))
+            .collect();
         let mut groups: BTreeMap<Option<String>, u64> = BTreeMap::new();
-        for (event, usage, seconds) in self.usage_in(&st, Some(query.from), Some(query.to))? {
+        for (event, usage, _) in self.usage_in(&st, query.from, query.to)? {
             let key = match query.group_by {
                 GroupBy::Category => usage.category,
                 GroupBy::Service => usage.service,
                 GroupBy::App => usage.app.or(usage.domain),
                 GroupBy::Device => Some(event.sender.to_string()),
             };
-            *groups.entry(key).or_default() += u64::from(seconds);
+            *groups.entry(key).or_default() += u64::from(usage.seconds);
         }
-        let mut out: Vec<UsageGroup> = groups
+        let mut groups: Vec<UsageGroup> = groups
             .into_iter()
-            .map(|(key, seconds)| UsageGroup { key, seconds })
+            .map(|(key, seconds)| UsageGroup {
+                name: match query.group_by {
+                    GroupBy::Device => key.as_ref().and_then(|k| names.get(k).cloned()),
+                    _ => None,
+                },
+                key,
+                seconds,
+            })
             .collect();
-        out.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(a.key.cmp(&b.key)));
-        Ok(out)
+        groups.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(a.key.cmp(&b.key)));
+        Ok(UsageSummary {
+            from: query.from,
+            to: query.to,
+            group_by: query.group_by,
+            total_seconds: groups.iter().map(|g| g.seconds).sum(),
+            groups,
+        })
     }
 
     /// `GET /usage/detail`: individual foreground intervals, oldest first.
-    pub async fn usage_detail(&self, query: UsageDetailQuery) -> Result<Vec<UsageInterval>> {
+    /// With a limit, the latest ones are kept.
+    pub async fn usage_detail(&self, query: UsageDetailQuery) -> Result<UsageDetail> {
+        if query.to < query.from {
+            return Err(NodeError::bad("to is before from"));
+        }
         let st = self.state()?;
-        let limit = query.limit.unwrap_or(1000);
-        Ok(self
+        let limit = query.limit.map_or(1000, |l| l as usize);
+        let mut intervals: Vec<Interval> = self
             .usage_in(&st, query.from, query.to)?
             .into_iter()
             .filter(|(event, usage, _)| {
@@ -1416,29 +1459,28 @@ impl Node {
                         .as_ref()
                         .is_none_or(|c| usage.category.as_ref() == Some(c))
             })
-            .take(limit)
-            .map(|(event, usage, _)| UsageInterval {
+            .map(|(event, usage, start)| Interval {
                 event: event.id,
                 device: event.sender,
-                time: event.body.time,
-                seconds: usage.seconds,
-                app: usage.app,
-                domain: usage.domain,
-                service: usage.service,
-                category: usage.category,
-                section: usage.section,
+                start,
+                usage,
             })
-            .collect())
+            .collect();
+        let excess = intervals.len().saturating_sub(limit);
+        intervals.drain(..excess);
+        Ok(UsageDetail { intervals })
     }
 
-    /// `GET /events`: stored events, decoded.
-    pub async fn query_events(&self, query: EventsQuery) -> Result<Vec<EventView>> {
+    /// `GET /events`: stored events, decoded. Events in streams this device
+    /// can't place (such as those it made standalone before joining an
+    /// account) no longer count and aren't listed.
+    pub async fn query_events(&self, query: EventsQuery) -> Result<Events> {
         let st = self.state()?;
-        let mut store_query = EventQuery::new().order(match query.order {
-            Order::Oldest => StoreOrder::OldestFirst,
-            Order::Newest => StoreOrder::NewestFirst,
+        let mut store_query = EventQuery::new().order(match query.order.unwrap_or_default() {
+            Order::Asc => StoreOrder::OldestFirst,
+            Order::Desc => StoreOrder::NewestFirst,
         });
-        if let Some(kind) = &query.kind {
+        if let Some(kind) = query.kind.as_ref().filter(|k| !k.ends_with('*')) {
             store_query = store_query.kind(kind.clone());
         }
         if let Some(sender) = &query.sender {
@@ -1450,39 +1492,31 @@ impl Node {
         if let Some(to) = query.to {
             store_query = store_query.to(to);
         }
-        let shared = match query.stream_class {
-            Some(class @ (StreamClass::Summary | StreamClass::Rules | StreamClass::State)) => {
-                Some(st.account.stream(class, None))
-            }
-            _ => None,
-        };
-        if let Some(stream) = &shared {
-            store_query = store_query.stream(stream.clone());
+        if let Some(class @ (StreamClass::Summary | StreamClass::Rules | StreamClass::State)) =
+            query.stream_class
+        {
+            store_query = store_query.stream(st.account.stream(class, None));
         }
-        if query.stream_class.is_none() || shared.is_some() {
-            if let Some(limit) = query.limit {
-                store_query = store_query.limit(limit);
-            }
-        }
-        let limit = query.limit.unwrap_or(usize::MAX);
-        Ok(st
+        let events = st
             .store
             .query_events(&store_query)?
             .iter()
-            .map(|event| st.view(event))
-            .filter(|view| query.stream_class.is_none() || view.stream_class == query.stream_class)
-            .take(limit)
-            .collect())
+            .filter_map(|event| st.view(event))
+            .filter(|event| query.matches(event))
+            .take(query.effective_limit())
+            .collect();
+        Ok(Events { events })
     }
 
     /// `GET /watch`: every stored event as it arrives, plus decision and rule
     /// change notices.
-    pub fn watch(&self) -> broadcast::Receiver<WatchEvent> {
+    pub fn watch(&self) -> broadcast::Receiver<WatchMessage> {
         self.inner.events.subscribe()
     }
 
     /// `GET /decide`: what the engine would do about this activity now.
-    pub async fn decide(&self, query: DecideQuery) -> Result<DecisionView> {
+    pub async fn decide(&self, query: DecideQuery) -> Result<Decision> {
+        query.check()?;
         let st = self.state()?;
         let fg = tracker::Foreground {
             app: query.app,
@@ -1493,352 +1527,320 @@ impl Node {
         let activity = st.activity(&fg);
         let now = st.engine_now();
         let decision = st.engine.decide(&st.facts, &now, &activity);
-        let supported: BTreeSet<String> = st.capabilities.enforce.iter().cloned().collect();
-        Ok(decision_view(
-            &activity,
-            &decision,
-            &supported,
-            &st.rule_names(),
-        ))
+        Ok(Decision::new(activity, decision))
     }
 
-    /// `GET /rules`: every rule with its state.
-    pub async fn rules(&self) -> Result<Vec<RuleView>> {
+    /// `GET /rules`: every rule with its state, ordered by rule id. A rule
+    /// this device made that the relay hasn't received yet is listed with no
+    /// `received` time; an allow isn't in force until it has one.
+    pub async fn rules(&self) -> Result<Rules> {
         let st = self.state()?;
-        let rules_stream = st.account.stream(StreamClass::Rules, None);
-        let retires = st.store.query_events(
-            &EventQuery::new()
-                .kind("core/retire")
-                .stream(rules_stream.clone())
-                .oldest_first(),
-        )?;
-        let retirements = |rule: &RuleId| -> Vec<RetirementView> {
-            retires
-                .iter()
-                .filter(|e| {
-                    matches!(CoreEvent::from_body(&e.body),
-                        Ok(Some(CoreEvent::Retire(x))) if &x.rule == rule)
-                })
-                .map(|e| RetirementView {
-                    event: e.id.clone(),
-                    received: e.received,
-                })
-                .collect()
-        };
         let now = st.engine_now();
-        let mut out: Vec<RuleView> = st
-            .engine
-            .rules(&st.facts, &now)
-            .into_iter()
-            .map(|r| RuleView {
-                retirements: retirements(&r.rule.id),
-                rule: r.rule,
-                event: r.event,
-                received: Some(r.received),
-                unreadable: r.unreadable,
-                applies_here: r.applies_here,
-                in_force: r.in_force,
-                lifted: r.lifted,
-                lifted_until: r.lifted_until,
-                retiring_at: r.retiring_at,
-                retired: r.retired,
-                wins_against: r.wins_against,
+        let rules_stream = st.account.stream(StreamClass::Rules, None);
+        let of_kind = |kind: &str| {
+            st.store.query_events(
+                &EventQuery::new()
+                    .kind(kind)
+                    .stream(rules_stream.clone())
+                    .oldest_first(),
+            )
+        };
+        let retires = of_kind("core/retire")?;
+        let cancelled: BTreeSet<EventId> = of_kind("core/cancel")?
+            .iter()
+            .filter_map(|e| match CoreEvent::from_body(&e.body) {
+                Ok(Some(CoreEvent::Cancel(c))) => Some(c.retire),
+                _ => None,
             })
             .collect();
+        let approvals: Vec<(String, mast_model::PersonId, TimeMs)> = st
+            .store
+            .query_events(&EventQuery::new().kind("core/attestation").oldest_first())?
+            .into_iter()
+            .filter_map(|e| {
+                let Ok(Some(CoreEvent::Attestation(a))) = CoreEvent::from_body(&e.body) else {
+                    return None;
+                };
+                let person = st.facts.clients.get(&e.sender)?.person.clone();
+                (a.kind == "approval")
+                    .then(|| Some((a.subject?, person, e.received?)))
+                    .flatten()
+            })
+            .collect();
+
+        // When each retirement takes effect: `None` while it waits for the
+        // relay's time or an approval.
+        let effective = |rule: &Rule, event: &mast_model::Decoded| -> (Option<TimeMs>, bool) {
+            let Some(requested) = event.received else {
+                return (None, false);
+            };
+            if rule.kind == RuleKind::Allow {
+                return (Some(requested), false);
+            }
+            let terms = &rule.retire;
+            let mut at = requested.plus(i64::try_from(terms.delay_ms).unwrap_or(i64::MAX));
+            if let Some(not_before) = terms.not_before {
+                at = at.max(not_before);
+            }
+            if let Some(approver) = &terms.approver {
+                let approved = approvals
+                    .iter()
+                    .filter(|(subject, person, _)| {
+                        subject == event.id.as_str() && person == approver
+                    })
+                    .map(|(_, _, received)| *received)
+                    .min();
+                match approved {
+                    Some(approved) => at = at.max(approved),
+                    None => return (None, true),
+                }
+            }
+            (Some(at), false)
+        };
+
+        let mut by_id: BTreeMap<RuleId, RuleState> = BTreeMap::new();
+        for r in st.engine.rules(&st.facts, &now) {
+            let mut pending = Vec::new();
+            let mut retired = None;
+            for event in &retires {
+                let counts = matches!(CoreEvent::from_body(&event.body),
+                    Ok(Some(CoreEvent::Retire(x))) if x.rule == r.rule.id)
+                    && st.facts.clients.get(&event.sender).map(|c| &c.person)
+                        == Some(&r.rule.owner)
+                    && !cancelled.contains(&event.id);
+                if !counts {
+                    continue;
+                }
+                match effective(&r.rule, event) {
+                    (Some(at), _) if at <= now.time => {
+                        retired = Some(retired.map_or(at, |t: TimeMs| t.min(at)));
+                    }
+                    (at, needs_approval) => pending.push(Retirement {
+                        event: event.id.clone(),
+                        requested: event.received,
+                        at,
+                        needs_approval,
+                    }),
+                }
+            }
+            pending.sort_by_key(|p| (p.at.is_none(), p.at));
+            let retired = if r.retired {
+                Some(retired.unwrap_or(now.time))
+            } else {
+                None
+            };
+            if retired.is_some() {
+                pending.clear();
+            }
+            by_id.insert(
+                r.rule.id.clone(),
+                RuleState {
+                    in_force: r.in_force && retired.is_none(),
+                    lifted: r.lifted,
+                    lifted_until: r.lifted_until,
+                    retiring: pending,
+                    retired,
+                    wins_against: r.wins_against,
+                    unreadable: r.unreadable,
+                    event: r.event,
+                    received: Some(r.received),
+                    rule: r.rule,
+                },
+            );
+        }
         // The engine places an allow only once the relay has given it a
-        // `received` time; until then it is listed as waiting, not in force.
-        let unsent = st.store.query_events(
-            &EventQuery::new()
-                .kind("core/rule")
-                .stream(rules_stream)
-                .oldest_first(),
-        )?;
-        for event in unsent.into_iter().filter(|e| e.received.is_none()) {
+        // `received` time, and an unsent block it treats as received now.
+        for event in of_kind("core/rule")? {
+            if event.received.is_some() {
+                continue;
+            }
             let Ok(Some(CoreEvent::Rule(rule))) = CoreEvent::from_body(&event.body) else {
                 continue;
             };
-            if out.iter().any(|r| r.rule.id == rule.id) {
-                continue;
+            match by_id.get_mut(&rule.id) {
+                Some(state) => state.received = None,
+                None => {
+                    by_id.insert(
+                        rule.id.clone(),
+                        RuleState {
+                            rule,
+                            event: event.id,
+                            received: None,
+                            in_force: false,
+                            lifted: false,
+                            lifted_until: None,
+                            retiring: Vec::new(),
+                            retired: None,
+                            wins_against: Vec::new(),
+                            unreadable: false,
+                        },
+                    );
+                }
             }
-            out.push(RuleView {
-                retirements: retirements(&rule.id),
-                applies_here: rule.subject == st.account.person,
-                rule,
-                event: event.id,
-                received: None,
-                unreadable: false,
-                in_force: false,
-                lifted: false,
-                lifted_until: None,
-                retiring_at: None,
-                retired: false,
-                wins_against: Vec::new(),
-            });
         }
-        Ok(out)
-    }
-
-    async fn rule_view(&self, id: &RuleId) -> Result<RuleView> {
-        self.rules()
-            .await?
-            .into_iter()
-            .find(|r| &r.rule.id == id)
-            .ok_or_else(|| NodeError::Internal("the new rule did not take".into()))
+        Ok(Rules {
+            rules: by_id.into_values().collect(),
+        })
     }
 
     // ---- writing ----------------------------------------------------------
 
     /// `POST /rules`: adds a rule. `id`, `owner` and `subject` default to a
     /// new id and this device's person. Blocks apply at once.
-    pub async fn add_rule(&self, rule: NewRule) -> Result<RuleView> {
-        let serde_json::Value::Object(mut fields) = rule else {
-            return Err(NodeError::bad("a rule is a JSON object"));
-        };
+    pub async fn add_rule(&self, rule: NewRule) -> Result<RuleAdded> {
         let person = self.state()?.account.person.clone();
-        fields
-            .entry("id")
-            .or_insert_with(|| serde_json::Value::String(new_rule_id().to_string()));
-        for key in ["owner", "subject"] {
-            fields
-                .entry(key)
-                .or_insert_with(|| serde_json::Value::String(person.to_string()));
-        }
-        let rule: Rule = serde_json::from_value(serde_json::Value::Object(fields))
-            .map_err(|e| NodeError::bad(format!("not a rule: {e}")))?;
+        let rule = rule.into_rule(new_rule_id(), &person)?;
         self.add_parsed_rule(rule).await
     }
 
-    async fn add_parsed_rule(&self, rule: Rule) -> Result<RuleView> {
+    /// `POST /rules/from-template`. Daily limit, bedtime, break the loop and
+    /// earn it default to a 24-hour retirement delay; focus sessions and
+    /// locks can't be retired before they end.
+    pub async fn add_rule_from_template(&self, template: Template) -> Result<RuleAdded> {
+        let (person, now) = {
+            let st = self.state()?;
+            (st.account.person.clone(), st.now())
+        };
+        let rule = template.into_rule(new_rule_id(), person, now)?;
+        self.add_parsed_rule(rule).await
+    }
+
+    async fn add_parsed_rule(&self, rule: Rule) -> Result<RuleAdded> {
         rule.validate()?;
-        let id = rule.id.clone();
-        if self.rules().await?.iter().any(|r| r.rule.id == id) {
-            return Err(NodeError::Conflict(format!("rule {id} already exists")));
-        }
-        {
+        let event = {
             let mut st = self.state()?;
             if rule.owner != st.account.person {
                 return Err(NodeError::bad(
                     "a rule's owner must be this device's person; nothing else would honour it",
                 ));
             }
+            let exists = st
+                .store
+                .query_events(
+                    &EventQuery::new()
+                        .kind("core/rule")
+                        .stream(st.account.stream(StreamClass::Rules, None)),
+                )?
+                .iter()
+                .any(|e| {
+                    matches!(CoreEvent::from_body(&e.body),
+                        Ok(Some(CoreEvent::Rule(r))) if r.id == rule.id)
+                });
+            if exists {
+                return Err(NodeError::Conflict(format!(
+                    "rule {} already exists",
+                    rule.id
+                )));
+            }
             let now = st.now();
-            st.record_core(To::Rules, CoreEvent::Rule(rule), now, None)?;
-        }
+            st.record_core(To::Rules, CoreEvent::Rule(rule.clone()), now, None)?
+        };
         self.evaluate().await?;
         // Send it at once so an allow's delay starts counting; if the relay
         // can't be reached the send loop tries again.
-        if let Err(error) = self.flush_outbox().await {
-            self.note_error(&error);
-        }
-        self.rule_view(&id).await
-    }
-
-    /// `POST /rules/from-template`.
-    pub async fn add_rule_from_template(&self, request: TemplateRequest) -> Result<RuleView> {
-        let (person, now) = {
-            let st = self.state()?;
-            (st.account.person.clone(), st.now())
-        };
-        let day = mast_model::RetireTerms {
-            delay_ms: TimeMs::DAY as u64,
-            ..Default::default()
-        };
-        let basics =
-            |terms: &TemplateTerms, default_retire: mast_model::RetireTerms| templates::Basics {
-                id: new_rule_id(),
-                person: person.clone(),
-                time: terms.time.clone().unwrap_or_default(),
-                retire: terms.retire.clone().unwrap_or(default_retire),
-            };
-        let minutes = |m: u32| i64::from(m) * TimeMs::MINUTE;
-        let (mut rule, terms) = match request {
-            TemplateRequest::DailyLimit {
-                target,
-                limit_seconds,
-                action,
-                terms,
-            } => (
-                templates::daily_limit(
-                    basics(&terms, day.clone()),
-                    target,
-                    limit_seconds,
-                    action.unwrap_or_else(|| vec![mast_model::Action::Block { close: true }]),
-                ),
-                terms,
-            ),
-            TemplateRequest::Bedtime {
-                days,
-                start,
-                end,
-                allow,
-                terms,
-            } => (
-                templates::bedtime(basics(&terms, day.clone()), days, start, end, allow),
-                terms,
-            ),
-            TemplateRequest::FocusSession {
-                target,
-                from,
-                minutes: length,
-                terms,
-            } => {
-                let from = from.unwrap_or(now);
-                (
-                    templates::focus_session(
-                        basics(&terms, Default::default()),
-                        target,
-                        from,
-                        from.plus(minutes(length)),
-                    ),
-                    terms,
-                )
-            }
-            TemplateRequest::BreakTheLoop {
-                target,
-                opens,
-                within_ms,
-                action,
-                terms,
-            } => (
-                templates::break_the_loop(
-                    basics(&terms, day.clone()),
-                    target,
-                    opens,
-                    within_ms,
-                    action.unwrap_or_else(|| vec![mast_model::Action::Block { close: true }]),
-                ),
-                terms,
-            ),
-            TemplateRequest::EarnIt {
-                target,
-                limit_seconds,
-                earned,
-                at_least,
-                grants_ms,
-                terms,
-            } => (
-                templates::earn_it(
-                    basics(&terms, day.clone()),
-                    target,
-                    limit_seconds,
-                    earned,
-                    at_least,
-                    grants_ms,
-                ),
-                terms,
-            ),
-            TemplateRequest::LockNow {
-                minutes: length,
-                allow,
-                terms,
-            } => (
-                templates::lock_now(
-                    basics(&terms, Default::default()),
-                    now,
-                    u64::try_from(minutes(length)).unwrap_or(0),
-                    allow,
-                ),
-                terms,
-            ),
-        };
-        if let Some(name) = terms.name {
-            rule.name = name;
-        }
-        self.add_parsed_rule(rule).await
-    }
-
-    /// `POST /rules/{id}/retire`: asks to retire a rule this device's person
-    /// owns. Returns when it should take effect, counted from now.
-    pub async fn retire_rule(&self, rule: RuleId) -> Result<Retirement> {
-        let mut st = self.state()?;
-        let now = st.engine_now();
-        let state = st
-            .engine
-            .rules(&st.facts, &now)
-            .into_iter()
-            .find(|r| r.rule.id == rule)
-            .ok_or_else(|| NodeError::NotFound(format!("rule {rule}")))?;
-        if state.rule.owner != st.account.person {
-            return Err(NodeError::bad("only the rule's owner can retire it"));
-        }
-        if state.retired {
-            return Err(NodeError::Conflict(format!(
-                "rule {rule} has already retired"
-            )));
-        }
-        let terms = &state.rule.retire;
-        let takes_effect_at = match state.rule.kind {
-            RuleKind::Allow => Some(now.time),
-            RuleKind::Block if terms.approver.is_some() => None,
-            RuleKind::Block => {
-                let at = now
-                    .time
-                    .plus(i64::try_from(terms.delay_ms).unwrap_or(i64::MAX));
-                Some(terms.not_before.map_or(at, |nb| nb.max(at)))
-            }
-        };
-        let event = st.record_core(
-            To::Rules,
-            CoreEvent::Retire(Retire { rule: rule.clone() }),
-            now.time,
-            None,
-        )?;
-        Ok(Retirement {
-            event: event.id,
+        self.send_now().await;
+        Ok(RuleAdded {
             rule,
-            takes_effect_at,
+            event: event.id,
         })
     }
 
+    /// Sends the outbox now, leaving a failure for the send loop to retry.
+    async fn send_now(&self) {
+        if let Err(error) = self.flush_outbox().await {
+            self.note_error(&error);
+        }
+    }
+
+    /// `POST /rules/{id}/retire`: asks to retire a rule this device's person
+    /// owns. `at` is when it should take effect, counted from now; the
+    /// relay's `received` time is what counts, so it can be a little later.
+    pub async fn retire_rule(&self, rule: RuleId) -> Result<RetireStarted> {
+        let started = {
+            let mut st = self.state()?;
+            let now = st.engine_now();
+            let state = st
+                .engine
+                .rules(&st.facts, &now)
+                .into_iter()
+                .find(|r| r.rule.id == rule)
+                .ok_or_else(|| NodeError::NotFound(format!("no rule {rule}")))?;
+            if state.rule.owner != st.account.person {
+                return Err(NodeError::Forbidden(
+                    "only the rule's owner can retire it".into(),
+                ));
+            }
+            if state.retired {
+                return Err(NodeError::Conflict(format!(
+                    "rule {rule} has already retired"
+                )));
+            }
+            let terms = &state.rule.retire;
+            let (at, needs_approval) = match state.rule.kind {
+                RuleKind::Allow => (Some(now.time), false),
+                RuleKind::Block if terms.approver.is_some() => (None, true),
+                RuleKind::Block => {
+                    let at = now
+                        .time
+                        .plus(i64::try_from(terms.delay_ms).unwrap_or(i64::MAX));
+                    (Some(terms.not_before.map_or(at, |nb| nb.max(at))), false)
+                }
+            };
+            let event = st.record_core(
+                To::Rules,
+                CoreEvent::Retire(Retire { rule: rule.clone() }),
+                now.time,
+                None,
+            )?;
+            RetireStarted {
+                event: event.id,
+                at,
+                needs_approval,
+            }
+        };
+        // The delay counts from the relay's `received` time: send it now.
+        self.send_now().await;
+        Ok(started)
+    }
+
     /// `POST /retirements/{event}/cancel`: cancels a pending retirement.
-    pub async fn cancel_retirement(&self, retire: EventId) -> Result<EventView> {
+    pub async fn cancel_retirement(&self, retire: EventId) -> Result<Recorded> {
         let event = {
             let mut st = self.state()?;
             let known = st.store.get_event(&retire)?;
             if known.is_none_or(|e| e.body.kind != "core/retire") {
-                return Err(NodeError::NotFound(format!("retirement {retire}")));
+                return Err(NodeError::NotFound(format!(
+                    "no pending retirement {retire}"
+                )));
             }
             let now = st.now();
-            let event =
-                st.record_core(To::Rules, CoreEvent::Cancel(Cancel { retire }), now, None)?;
-            st.view(&event)
+            st.record_core(To::Rules, CoreEvent::Cancel(Cancel { retire }), now, None)?
         };
         self.evaluate().await?;
-        Ok(event)
+        self.send_now().await;
+        Ok(Recorded { event: event.id })
     }
 
     /// `POST /mappings`: adds or removes a member under a category or service.
-    pub async fn change_mapping(&self, change: MappingChange) -> Result<EventView> {
+    pub async fn change_mapping(&self, mapping: Mapping) -> Result<Recorded> {
         let event = {
             let mut st = self.state()?;
             let now = st.now();
-            let event = st.record_core(
-                To::Rules,
-                CoreEvent::Mapping(Mapping {
-                    op: change.op,
-                    member: change.member,
-                    label: change.label,
-                }),
-                now,
-                None,
-            )?;
-            st.view(&event)
+            st.record_core(To::Rules, CoreEvent::Mapping(mapping), now, None)?
         };
         self.evaluate().await?;
-        Ok(event)
+        self.send_now().await;
+        Ok(Recorded { event: event.id })
     }
 
-    /// `POST /events`: adds an `app.*` event to this device's `ext` stream.
-    pub async fn add_event(&self, event: AddEvent) -> Result<EventView> {
-        if !event.kind.starts_with("app.") || !event.kind.contains('/') {
-            return Err(NodeError::bad(
-                "only app.<name>/<type> events can be added here",
-            ));
-        }
-        let view = {
+    /// `POST /events`: adds an `app.*` event, or a `core/proposal`, to this
+    /// device's `ext` stream.
+    pub async fn add_event(&self, event: NewEvent) -> Result<Recorded> {
+        event.check()?;
+        let recorded = {
             let mut st = self.state()?;
             let time = event.time.unwrap_or_else(|| st.now());
-            let decoded = st.record(
+            st.record(
                 To::Ext,
                 Body {
                     kind: event.kind,
@@ -1846,33 +1848,22 @@ impl Node {
                     data: event.data,
                 },
                 None,
-            )?;
-            st.view(&decoded)
+            )?
         };
         self.evaluate().await?;
-        Ok(view)
+        Ok(Recorded { event: recorded.id })
     }
 
-    /// `POST /attestations`: records that something happened on this device.
-    pub async fn add_attestation(&self, attestation: AddAttestation) -> Result<EventView> {
-        let view = {
+    /// `POST /attestations`: records that something happened on this device,
+    /// in the `state` stream.
+    pub async fn add_attestation(&self, attestation: Attestation) -> Result<Recorded> {
+        let event = {
             let mut st = self.state()?;
             let now = st.now();
-            let event = st.record_core(
-                To::State,
-                CoreEvent::Attestation(Attestation {
-                    kind: attestation.kind,
-                    subject: attestation.subject,
-                    value: attestation.value,
-                    detail: None,
-                }),
-                now,
-                None,
-            )?;
-            st.view(&event)
+            st.record_core(To::State, CoreEvent::Attestation(attestation), now, None)?
         };
         self.evaluate().await?;
-        Ok(view)
+        Ok(Recorded { event: event.id })
     }
 
     /// This device's client id.
@@ -1902,31 +1893,6 @@ fn tamper(detail: String) -> Receipt {
         action: None,
         app: None,
         detail: Some(detail),
-    }
-}
-
-fn decision_view(
-    activity: &mast_engine::Activity,
-    decision: &mast_engine::Decision,
-    supported: &BTreeSet<String>,
-    names: &BTreeMap<RuleId, String>,
-) -> DecisionView {
-    DecisionView {
-        app: activity.app.clone(),
-        domain: activity.domain.clone(),
-        service: activity.service.clone(),
-        category: activity.category.clone(),
-        allowed: decision.is_allowed(),
-        restrictions: decision
-            .restrictions
-            .iter()
-            .map(|r| RestrictionView {
-                rule: r.rule.clone(),
-                name: names.get(&r.rule).cloned().unwrap_or_default(),
-                action: r.action.clone(),
-                enforced_with: first_supported(&r.action, supported).cloned(),
-            })
-            .collect(),
     }
 }
 

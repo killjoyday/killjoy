@@ -247,6 +247,14 @@ async fn status_and_setup() {
     assert_eq!(devices.len(), 2);
     assert!(devices.iter().any(|d| d.this_device));
 
+    let revoked = client.revoke_device(&accepted.device).await.unwrap();
+    assert_eq!(revoked.device, accepted.device);
+    let devices = client.devices().await.unwrap().devices;
+    assert!(devices.iter().any(|d| d.id == accepted.device && !d.valid));
+    let this = devices.iter().find(|d| d.this_device).unwrap().id.clone();
+    let error = client.revoke_device(&this).await.unwrap_err();
+    assert!(matches!(error, ClientError::Api(e) if e.code == ErrorCode::BadRequest));
+
     server.stop().await.unwrap();
 }
 
@@ -433,10 +441,10 @@ async fn rules_retirements_mappings_decisions_and_attestations() {
             limit_seconds: 2700,
             action: vec![Action::Block { close: false }],
             terms: Terms {
-                retire: RetireTerms {
+                retire: Some(RetireTerms {
                     delay_ms: 60_000,
                     ..Default::default()
-                },
+                }),
                 ..Default::default()
             },
         }))

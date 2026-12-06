@@ -1,0 +1,104 @@
+//! The node as a [`Backend`] of the local API: each endpoint is the node
+//! method of the same name, with its error turned into an [`ApiError`].
+
+use futures_util::stream::{self, StreamExt};
+use mast_api::*;
+use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::Node;
+
+#[async_trait::async_trait]
+impl Backend for Node {
+    async fn status(&self) -> Result<Status, ApiError> {
+        Ok(Node::status(self).await?)
+    }
+
+    async fn create_account(&self, request: CreateAccount) -> Result<AccountCreated, ApiError> {
+        Ok(Node::create_account(self, request).await?)
+    }
+
+    async fn start_pairing(&self, request: StartPairing) -> Result<PairingStarted, ApiError> {
+        Ok(Node::start_pairing(self, request).await?)
+    }
+
+    async fn pairing(&self) -> Result<PairingState, ApiError> {
+        Ok(self.pairing_state().await?)
+    }
+
+    async fn accept_pairing(&self, request: AcceptPairing) -> Result<PairingAccepted, ApiError> {
+        Ok(Node::accept_pairing(self, request).await?)
+    }
+
+    async fn devices(&self) -> Result<Devices, ApiError> {
+        Ok(Node::devices(self).await?)
+    }
+
+    async fn revoke_device(&self, device: ClientId) -> Result<DeviceRevoked, ApiError> {
+        Ok(Node::revoke_device(self, device, None).await?)
+    }
+
+    async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<UsageSummary, ApiError> {
+        Ok(Node::usage_summary(self, query).await?)
+    }
+
+    async fn usage_detail(&self, query: UsageDetailQuery) -> Result<UsageDetail, ApiError> {
+        Ok(Node::usage_detail(self, query).await?)
+    }
+
+    async fn events(&self, query: EventsQuery) -> Result<Events, ApiError> {
+        Ok(self.query_events(query).await?)
+    }
+
+    async fn add_event(&self, event: NewEvent) -> Result<Recorded, ApiError> {
+        Ok(Node::add_event(self, event).await?)
+    }
+
+    /// Every message from now on. A watcher that falls more than the
+    /// channel's capacity behind skips what it missed rather than ending.
+    async fn watch(&self) -> Result<WatchStream, ApiError> {
+        let receiver = Node::watch(self);
+        Ok(stream::unfold(receiver, |mut receiver| async move {
+            loop {
+                match receiver.recv().await {
+                    Ok(message) => return Some((message, receiver)),
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => return None,
+                }
+            }
+        })
+        .boxed())
+    }
+
+    async fn rules(&self) -> Result<Rules, ApiError> {
+        Ok(Node::rules(self).await?)
+    }
+
+    async fn add_rule(&self, rule: NewRule) -> Result<RuleAdded, ApiError> {
+        Ok(Node::add_rule(self, rule).await?)
+    }
+
+    async fn add_from_template(&self, template: Template) -> Result<RuleAdded, ApiError> {
+        Ok(self.add_rule_from_template(template).await?)
+    }
+
+    async fn retire_rule(&self, rule: RuleId) -> Result<RetireStarted, ApiError> {
+        Ok(Node::retire_rule(self, rule).await?)
+    }
+
+    async fn cancel_retirement(&self, event: EventId) -> Result<Recorded, ApiError> {
+        Ok(Node::cancel_retirement(self, event).await?)
+    }
+
+    async fn change_mapping(&self, mapping: Mapping) -> Result<Recorded, ApiError> {
+        Ok(Node::change_mapping(self, mapping).await?)
+    }
+
+    async fn decide(&self, query: DecideQuery) -> Result<Decision, ApiError> {
+        Ok(Node::decide(self, query).await?)
+    }
+
+    async fn attest(&self, attestation: Attestation) -> Result<Recorded, ApiError> {
+        Ok(self.add_attestation(attestation).await?)
+    }
+}

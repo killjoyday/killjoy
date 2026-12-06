@@ -21,20 +21,29 @@ pub enum Template {
     LockNow(LockNow),
 }
 
-/// Params every template takes. Both are optional.
+/// Params every template takes. All are optional.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Terms {
     /// The rule's zone and day reset. Defaults to the device's zone and 04:00.
     #[serde(default)]
     pub time: RuleTime,
-    /// How the rule can be retired. Defaults to no delay. Focus sessions and
-    /// locks also can't be retired before they end.
-    #[serde(default)]
-    pub retire: RetireTerms,
+    /// How the rule can be retired. Daily limit, bedtime, break the loop and
+    /// earn it default to a 24-hour delay: a commitment that can be dropped
+    /// at once is no commitment. Focus sessions and locks default to no
+    /// delay, and can't be retired before they end whatever this says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retire: Option<RetireTerms>,
+    /// A name for the rule, shown in notices and listings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
+/// The default retirement delay of daily limit, bedtime, break the loop and
+/// earn it.
+pub const DEFAULT_RETIRE_DELAY_MS: u64 = 24 * 60 * 60 * 1000;
+
 fn default_action() -> Vec<Action> {
-    vec![Action::Block { close: false }]
+    vec![Action::Block { close: true }]
 }
 
 /// No more than `limit_seconds` of the target per day, across devices.
@@ -42,7 +51,7 @@ fn default_action() -> Vec<Action> {
 pub struct DailyLimit {
     pub target: Target,
     pub limit_seconds: u32,
-    /// Defaults to `[{ "do": "block" }]`.
+    /// Defaults to `[{ "do": "block", "close": true }]`.
     #[serde(default = "default_action")]
     pub action: Vec<Action>,
     #[serde(flatten)]
@@ -82,7 +91,7 @@ pub struct BreakTheLoop {
     pub target: Target,
     pub opens: u32,
     pub within_ms: u64,
-    /// Defaults to `[{ "do": "block" }]`.
+    /// Defaults to `[{ "do": "block", "close": true }]`.
     #[serde(default = "default_action")]
     pub action: Vec<Action>,
     #[serde(flatten)]
@@ -128,11 +137,16 @@ impl Template {
     /// Builds and validates the rule. `person` is its owner and subject, and
     /// `now` is the relay-clock time that "now" means.
     pub fn into_rule(self, id: RuleId, person: PersonId, now: TimeMs) -> Result<Rule, ApiError> {
-        let basics = |terms: Terms| Basics {
+        let name = self.terms().name.clone();
+        let committed = RetireTerms {
+            delay_ms: DEFAULT_RETIRE_DELAY_MS,
+            ..RetireTerms::default()
+        };
+        let basics = |terms: Terms, default_retire: RetireTerms| Basics {
             id,
             person,
             time: terms.time,
-            retire: terms.retire,
+            retire: terms.retire.unwrap_or(default_retire),
         };
         let duration = |ms: u64| -> Result<i64, ApiError> {
             match i64::try_from(ms) {
@@ -141,16 +155,24 @@ impl Template {
             }
         };
         let rule = match self {
-            Self::DailyLimit(p) => {
-                templates::daily_limit(basics(p.terms), p.target, p.limit_seconds, p.action)
-            }
+            Self::DailyLimit(p) => templates::daily_limit(
+                basics(p.terms, committed),
+                p.target,
+                p.limit_seconds,
+                p.action,
+            ),
             Self::Bedtime(p) => {
-                templates::bedtime(basics(p.terms), p.days, p.start, p.end, p.allow)
+                templates::bedtime(basics(p.terms, committed), p.days, p.start, p.end, p.allow)
             }
             Self::FocusSession(p) => {
                 let from = p.from.unwrap_or(now);
                 let to = from.plus(duration(p.duration_ms)?);
-                templates::focus_session(basics(p.terms), p.target, from, to)
+                templates::focus_session(
+                    basics(p.terms, RetireTerms::default()),
+                    p.target,
+                    from,
+                    to,
+                )
             }
             Self::BreakTheLoop(p) => {
                 if p.within_ms == 0 || p.opens == 0 {
@@ -158,10 +180,16 @@ impl Template {
                         "opens and within_ms must be positive",
                     ));
                 }
-                templates::break_the_loop(basics(p.terms), p.target, p.opens, p.within_ms, p.action)
+                templates::break_the_loop(
+                    basics(p.terms, committed),
+                    p.target,
+                    p.opens,
+                    p.within_ms,
+                    p.action,
+                )
             }
             Self::EarnIt(p) => templates::earn_it(
-                basics(p.terms),
+                basics(p.terms, committed),
                 p.target,
                 p.limit_seconds,
                 p.earned,
@@ -170,12 +198,33 @@ impl Template {
             ),
             Self::LockNow(p) => {
                 duration(p.duration_ms)?;
-                templates::lock_now(basics(p.terms), now, p.duration_ms, p.allow)
+                templates::lock_now(
+                    basics(p.terms, RetireTerms::default()),
+                    now,
+                    p.duration_ms,
+                    p.allow,
+                )
             }
         };
+        let mut rule = rule;
+        if let Some(name) = name {
+            rule.name = name;
+        }
         rule.validate()
             .map_err(|e| ApiError::bad_request(e.to_string()))?;
         Ok(rule)
+    }
+
+    /// The params every template takes.
+    pub fn terms(&self) -> &Terms {
+        match self {
+            Self::DailyLimit(p) => &p.terms,
+            Self::Bedtime(p) => &p.terms,
+            Self::FocusSession(p) => &p.terms,
+            Self::BreakTheLoop(p) => &p.terms,
+            Self::EarnIt(p) => &p.terms,
+            Self::LockNow(p) => &p.terms,
+        }
     }
 }
 
@@ -204,6 +253,42 @@ mod tests {
             .unwrap();
         assert_eq!(rule.retire.delay_ms, 3_600_000);
         assert_eq!(rule.action, default_action());
+    }
+
+    fn build(value: serde_json::Value) -> Rule {
+        serde_json::from_value::<Template>(value)
+            .unwrap()
+            .into_rule(
+                RuleId::new_unchecked("r_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+                PersonId::new_unchecked("p_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+                TimeMs(5000),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn commitments_default_to_a_day_and_sessions_to_their_end() {
+        let target = json!({ "any": [{ "category": "video" }] });
+        for value in [
+            json!({ "template": "daily_limit", "params": { "target": target, "limit_seconds": 60 } }),
+            json!({ "template": "bedtime", "params": { "start": 1320, "end": 420 } }),
+            json!({ "template": "break_the_loop",
+                    "params": { "target": target, "opens": 3, "within_ms": 600000 } }),
+            json!({ "template": "earn_it", "params": {
+                "target": target, "limit_seconds": 60,
+                "earned": { "events": { "type": "app.focus/session" } },
+                "at_least": 1.0, "grants_ms": 60000 } }),
+        ] {
+            assert_eq!(build(value).retire.delay_ms, DEFAULT_RETIRE_DELAY_MS);
+        }
+        let focus = build(json!({ "template": "focus_session",
+            "params": { "target": target, "duration_ms": 1000 } }));
+        assert_eq!(focus.retire.delay_ms, 0);
+        assert_eq!(focus.retire.not_before, Some(TimeMs(6000)));
+        let limit = build(json!({ "template": "daily_limit", "params": {
+            "target": target, "limit_seconds": 60, "name": "Video", "retire": { "delay_ms": 0 } } }));
+        assert_eq!(limit.retire.delay_ms, 0);
+        assert_eq!(limit.name, "Video");
     }
 
     #[test]
