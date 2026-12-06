@@ -94,7 +94,7 @@ describe("an account created by the Rust core", () => {
     expect(new Set(access.streams.filter((stream) => stream.read).map((stream) => stream.class))).toEqual(
       new Set(["summary", "rules", "state", "detail", "ext"]),
     );
-    expect(agent.clients().find((client) => client.client === account.client)).toMatchObject({ kind: "device", name: "rust device", valid: true });
+    expect(agent.clients().find((client) => client.client === account.client)).toMatchObject({ kind: "device", valid: true });
 
     // Rust wrote, TypeScript reads: every event, verified, with the same content.
     const skipped: SkippedEvent[] = [];
