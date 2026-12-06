@@ -34,6 +34,9 @@ pub struct Roster {
     pub revocations: Vec<(RevocationPayload, TimeMs)>,
     /// `ext` streams devices listed in their directories, with their owner.
     pub ext_streams: BTreeMap<StreamId, ClientId>,
+    /// Clients' display names, from the directories that listed them. Names
+    /// are not in grants, so the relay never sees them.
+    pub names: BTreeMap<ClientId, String>,
     grant_texts: BTreeSet<String>,
     revocation_texts: BTreeSet<String>,
 }
@@ -59,6 +62,7 @@ impl Roster {
             grant_list: Vec::new(),
             revocations: Vec::new(),
             ext_streams: BTreeMap::new(),
+            names: BTreeMap::new(),
             grant_texts: BTreeSet::new(),
             revocation_texts: BTreeSet::new(),
         })
@@ -333,9 +337,17 @@ impl Roster {
         facts
     }
 
-    /// The `ext` streams a device lists in its `core/directory`. Accepts a
-    /// device naming itself as owner, or an issuing device naming an admitted
-    /// `app` or `agent` whose grant allows appending to that stream.
+    /// A client's display name, or an empty string if no directory this
+    /// client accepted has named it.
+    pub fn name(&self, client: &ClientId) -> String {
+        self.names.get(client).cloned().unwrap_or_default()
+    }
+
+    /// The `ext` streams a device lists in its `core/directory`, and the
+    /// names it gives their owners. Accepts a device naming itself as owner,
+    /// or an issuing device naming an admitted `app` or `agent` whose grant
+    /// allows appending to that stream. Directories are read oldest first, so
+    /// the newest name for a client wins.
     pub fn note_directory(&mut self, sender: &ClientId, entries: &[DirectoryEntry]) -> bool {
         let sender_can_issue = self
             .grant_list
@@ -361,6 +373,13 @@ impl Roster {
                     .ext_streams
                     .insert(entry.stream.clone(), owner.clone())
                     .is_none();
+                if !entry.name.is_empty() {
+                    changed |= self
+                        .names
+                        .insert(owner.clone(), entry.name.clone())
+                        .as_ref()
+                        != Some(&entry.name);
+                }
             }
         }
         changed
