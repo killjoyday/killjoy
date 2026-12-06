@@ -21,6 +21,8 @@ mod pairing;
 mod request;
 mod signed;
 mod stream_key;
+#[cfg(test)]
+mod vectors;
 
 pub use encoding::{b64, base32, from_b64, from_base32, sha256, sha256_b64};
 pub use error::CryptoError;
