@@ -527,7 +527,7 @@ fn grants() -> Value {
     let mut grant_values = Vec::new();
     let mut by_label = std::collections::HashMap::new();
     for (label, client, issuer, payload, registered_at) in &grants {
-        let mut value = signed(*issuer, payload);
+        let mut value = signed(issuer, payload);
         set.add_grant(
             value["value"].as_str().expect("string"),
             TimeMs(*registered_at),
@@ -541,7 +541,7 @@ fn grants() -> Value {
     }
     let mut revocation_values = Vec::new();
     for (label, issuer, payload, registered_at) in &revocations {
-        let mut value = signed(*issuer, payload);
+        let mut value = signed(issuer, payload);
         set.add_revocation(
             value["value"].as_str().expect("string"),
             TimeMs(*registered_at),
