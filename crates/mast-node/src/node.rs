@@ -918,9 +918,12 @@ impl Node {
                             .stream(st.account.stream(StreamClass::Rules, None)),
                     )?
                     .into_iter()
-                    .filter(|e| st.sender_can_map(&e.sender))
                     .filter_map(|e| match CoreEvent::from_body(&e.body) {
-                        Ok(Some(CoreEvent::Mapping(m))) => Some(m),
+                        // Only candidates: each is put to the engine below,
+                        // which applies its own terms to mappings.
+                        Ok(Some(CoreEvent::Mapping(m))) if st.shows_mapping(&e.sender, m.op) => {
+                            Some(m)
+                        }
                         _ => None,
                     })
                     .collect()
@@ -935,7 +938,9 @@ impl Node {
                     enforce::candidate_domains_for_label(State::catalog(), &mappings, matcher)
                 },
                 |rule, domain| {
-                    let labels = st.labeler.labels(None, Some(domain));
+                    // Catalogue labels only, as on every activity the engine
+                    // decides about; it applies the account's mappings itself.
+                    let labels = st.labeler.own(None, Some(domain));
                     let act = mast_engine::Activity {
                         domain: Some(domain.to_owned()),
                         service: labels.service,

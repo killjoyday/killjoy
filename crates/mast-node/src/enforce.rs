@@ -357,7 +357,9 @@ pub(crate) fn candidate_domains_for_label(
             }
             let mut extra_services: BTreeSet<String> = BTreeSet::new();
             for m in mappings {
-                if m.op == MappingOp::Add && m.label == Label::Category(category.clone()) {
+                // A block on a category covers the categories under it.
+                let covered = matches!(&m.label, Label::Category(c) if mast_model::category_covers(category, c));
+                if m.op == MappingOp::Add && covered {
                     match &m.member {
                         Matcher::Domain(d) => {
                             domains.insert(d.clone());

@@ -138,12 +138,17 @@ impl Catalog {
             .unwrap_or(&[])
     }
 
-    /// Domains belonging to any service under `category` in the catalogue.
+    /// Domains belonging to any service in `category` or in a category
+    /// under it (`social/messaging` is under `social`) in the catalogue.
     pub fn domains_of_category(&self, category: &str) -> Vec<&str> {
+        let covers = |cat: &str| {
+            cat.strip_prefix(category)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
         let mut domains: Vec<&str> = self
             .category_of
             .iter()
-            .filter(|(_, cat)| cat.as_str() == category)
+            .filter(|(_, cat)| covers(cat))
             .flat_map(|(service, _)| self.domains_of(service).iter().map(String::as_str))
             .collect();
         domains.sort_unstable();
@@ -207,6 +212,15 @@ mod tests {
         assert!(catalog
             .domains_of_category("video")
             .contains(&"youtube.com"));
+        // A category takes in the categories under it, and nothing that
+        // only shares its first letters.
+        assert!(catalog
+            .domains_of_category("social")
+            .contains(&"discord.com"));
+        assert!(catalog
+            .domains_of_category("social/messaging")
+            .contains(&"discord.com"));
+        assert!(catalog.domains_of_category("soc").is_empty());
     }
 
     #[test]
