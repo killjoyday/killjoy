@@ -1181,6 +1181,23 @@ fn rules(
         },
         Some(now.minus(5 * HOUR).plus(1_000)),
     );
+    backend.store_event(
+        AGENT,
+        StreamClass::Ext,
+        Body {
+            kind: "core/proposal".into(),
+            time: now.minus(2 * HOUR),
+            data: json!({
+                "mapping": {
+                    "op": "add",
+                    "member": { "domain": "nebula.tv" },
+                    "label": { "category": "video" }
+                },
+                "reason": "nebula.tv is a video site you started watching this week."
+            }),
+        },
+        Some(now.minus(2 * HOUR).plus(1_000)),
+    );
 }
 
 /// One live step for the demo server: a short interval of what is in front

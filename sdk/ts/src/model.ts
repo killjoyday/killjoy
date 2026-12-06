@@ -443,10 +443,15 @@ export const Attestation = object("Attestation", {
 });
 export type Attestation = Infer<typeof Attestation>;
 
-/** A change an agent suggests. It does nothing until a device acts on it. */
+/**
+ * A change an agent suggests: a rule to add, one to retire, something to put
+ * under a label or take out of one, or several of these. It does nothing
+ * until a device acts on it; an accepted mapping is that device's own.
+ */
 export const Proposal = object("Proposal", {
   add: optional(Rule),
   retire: optional(ruleId()),
+  mapping: optional(Mapping),
   reason: optional(string()),
 });
 export type Proposal = Infer<typeof Proposal>;

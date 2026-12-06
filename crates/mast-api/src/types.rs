@@ -694,13 +694,18 @@ impl NewEvent {
         if self.kind == "core/proposal" {
             let proposal: Proposal = serde_json::from_value(self.data.clone())
                 .map_err(|e| ApiError::bad_request(format!("malformed core/proposal: {e}")))?;
-            if proposal.add.is_none() && proposal.retire.is_none() {
+            if proposal.is_empty() {
                 return Err(ApiError::bad_request(
-                    "a proposal needs a rule to add or one to retire",
+                    "a proposal needs a rule to add, one to retire, or a mapping",
                 ));
             }
             if let Some(rule) = &proposal.add {
                 rule.validate()
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            }
+            if let Some(mapping) = &proposal.mapping {
+                mapping
+                    .validate()
                     .map_err(|e| ApiError::bad_request(e.to_string()))?;
             }
             return Ok(());
@@ -1112,9 +1117,45 @@ pub struct ProposalItem {
     /// When the relay accepted it. `None` while unsent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received: Option<TimeMs>,
-    /// The proposed rule addition, retirement, and reason.
+    /// The proposed rule addition, retirement, mapping, and reason.
     #[serde(flatten)]
     pub proposal: Proposal,
+    /// For a proposal with a `mapping`: what it would do, worked out when
+    /// the inbox is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping_effect: Option<MappingEffect>,
+}
+
+/// What a proposed mapping would do if a device accepted it now. The device
+/// makes the mapping itself, so it counts as the device's own: an add at
+/// once against every block it makes stricter, a removal (or an add to what
+/// a block on everything excepts) after each block's own retirement terms.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MappingEffect {
+    /// The member's service as people see it now, for an app or a domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    /// The member's category as people see it now, for an app or a domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Blocks it would bring the member under, from acceptance.
+    #[serde(default)]
+    pub brings_under: Vec<NamedRule>,
+    /// Blocks it would take the member out of, each once its retirement
+    /// terms have passed. A block that needs someone's approval to retire,
+    /// or can't be retired, isn't listed: nothing takes the member out of it.
+    #[serde(default)]
+    pub takes_out_of: Vec<NamedRule>,
+}
+
+/// A rule named in a view, with its name to show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedRule {
+    pub id: RuleId,
+    pub name: String,
+    /// The delay its retirement takes, which is also how long a loosening
+    /// change waits before it counts against it.
+    pub delay_ms: u64,
 }
 
 /// Response to `POST /proposals/{event}/accept`.
@@ -1130,6 +1171,10 @@ pub struct ProposalAccepted {
     /// The retirement started, if the proposal included `retire`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired: Option<RetireStarted>,
+    /// The `core/mapping` event this device made, if the proposal included
+    /// `mapping`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapped: Option<Recorded>,
 }
 
 /// Optional body for `POST /proposals/{event}/decline`.

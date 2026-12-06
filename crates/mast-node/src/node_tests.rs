@@ -3756,3 +3756,106 @@ async fn a_mapping_widens_what_a_lock_out_lets_through_only_after_its_delay() {
     f.pass(TimeMs::HOUR).await;
     assert!(allowed(&f).contains(&reddit), "after the delay");
 }
+
+/// An agent proposes putting a site under a category; the inbox says which
+/// blocks that brings it under, and once a device accepts, the device's own
+/// mapping counts at once against every block, beyond the agent's cap. A
+/// proposed removal lists the blocks it would take the site out of.
+#[tokio::test]
+async fn a_proposed_mapping_shows_its_effect_and_counts_once_accepted() {
+    let f = fixture();
+    let week = games_block(&f, "Games, a week to retire", 7 * TimeMs::DAY).await;
+    // A removal received no later than the block would count at once.
+    f.pass(MINUTE).await;
+    let agent = TestClient::admit(&f, capped_at(TimeMs::DAY as u64));
+    let now = f.node.status().await.unwrap().now;
+    let propose = |op: MappingOp, domain: &str| {
+        let proposal = mast_model::Proposal {
+            add: None,
+            retire: None,
+            mapping: Some(Mapping {
+                op,
+                member: Matcher::Domain(domain.into()),
+                label: mast_model::Label::Category("games".into()),
+            }),
+            reason: "It's a game".into(),
+        };
+        agent.send(&f, false, CoreEvent::Proposal(proposal).to_body(now), now)
+    };
+    f.node
+        .receive(vec![propose(MappingOp::Add, "chess.example.org")])
+        .await
+        .unwrap();
+    let inbox = f.node.proposals().await.unwrap().proposals;
+    assert_eq!(inbox.len(), 1);
+    let effect = inbox[0].mapping_effect.as_ref().unwrap();
+    assert_eq!(effect.category, None, "not under anything yet");
+    assert_eq!(
+        effect
+            .brings_under
+            .iter()
+            .map(|r| &r.id)
+            .collect::<Vec<_>>(),
+        vec![&week]
+    );
+    assert!(effect.takes_out_of.is_empty());
+    assert!(restricted_by(&f, "chess.example.org").await.is_empty());
+
+    let accepted = f
+        .node
+        .accept_proposal(inbox[0].event.clone())
+        .await
+        .unwrap();
+    assert!(accepted.mapped.is_some());
+    assert!(accepted.added.is_none() && accepted.retired.is_none());
+    f.node.flush_outbox().await.unwrap();
+    assert_eq!(
+        restricted_by(&f, "chess.example.org").await,
+        vec![week.clone()]
+    );
+    assert!(f.node.proposals().await.unwrap().proposals.is_empty());
+
+    // Taking a catalogue site out of the category waits out the week.
+    f.node
+        .receive(vec![propose(MappingOp::Remove, "steampowered.com")])
+        .await
+        .unwrap();
+    let inbox = f.node.proposals().await.unwrap().proposals;
+    let effect = inbox[0].mapping_effect.as_ref().unwrap();
+    assert_eq!(effect.category.as_deref(), Some("games"));
+    assert!(effect.brings_under.is_empty());
+    assert_eq!(
+        effect
+            .takes_out_of
+            .iter()
+            .map(|r| (&r.id, r.delay_ms))
+            .collect::<Vec<_>>(),
+        vec![(&week, 7 * TimeMs::DAY as u64)]
+    );
+    f.node
+        .accept_proposal(inbox[0].event.clone())
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+    assert_eq!(
+        restricted_by(&f, "steampowered.com").await,
+        vec![week.clone()]
+    );
+}
+
+#[tokio::test]
+async fn a_proposal_with_a_mapping_that_names_nothing_is_refused() {
+    let f = fixture();
+    let refused = f
+        .node
+        .add_event(mast_api::NewEvent {
+            kind: "core/proposal".into(),
+            time: None,
+            data: serde_json::json!({
+                "mapping": { "op": "add", "member": { "category": "video" }, "label": { "category": "games" } },
+                "reason": "x",
+            }),
+        })
+        .await;
+    assert!(refused.is_err());
+}

@@ -1736,7 +1736,19 @@ fn model() -> Value {
         CoreEvent::Proposal(Proposal {
             add: Some(capped),
             retire: Some(block.id.clone()),
+            mapping: None,
             reason: "Video is over three hours today.".into(),
+        }),
+        // An agent asking for a new app to be put under a category.
+        CoreEvent::Proposal(Proposal {
+            add: None,
+            retire: None,
+            mapping: Some(Mapping {
+                op: MappingOp::Add,
+                member: Matcher::App("com.example.puzzles".into()),
+                label: Label::Category("games".into()),
+            }),
+            reason: "This new app is a game.".into(),
         }),
         CoreEvent::Snapshot(Snapshot {
             upto: 1042,

@@ -324,6 +324,32 @@ pub struct Mapping {
     pub label: Label,
 }
 
+impl Mapping {
+    /// Checks that the member is something a mapping can name (an app, a
+    /// domain, a service or a section of one) and that no name is empty.
+    /// Devices make and propose only valid mappings; one that isn't names
+    /// nothing, so the engine ignores it.
+    pub fn validate(&self) -> Result<(), crate::ModelError> {
+        let bad = |why: &str| Err(crate::ModelError::InvalidMapping(why.to_owned()));
+        let names = match &self.member {
+            Matcher::App(name) | Matcher::Domain(name) | Matcher::Service(name) => {
+                vec![name.as_str()]
+            }
+            Matcher::Section { service, section } => vec![service.as_str(), section.as_str()],
+            _ => return bad("the member must be an app, a domain, a service or a section"),
+        };
+        let (Label::Category(label) | Label::Service(label)) = &self.label;
+        if names
+            .iter()
+            .chain([&label.as_str()])
+            .any(|n| n.trim().is_empty())
+        {
+            return bad("a name is empty");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MappingOp {
@@ -435,15 +461,27 @@ impl Attestation {
     }
 }
 
-/// A change an agent suggests. It does nothing until a device acts on it.
+/// A change an agent suggests. It does nothing until a device acts on it:
+/// adding a rule, retiring one, putting something under a label or taking
+/// it out, or any of these together. An accepted mapping is the accepting
+/// device's own `core/mapping`, counting from when it is received.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Proposal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub add: Option<Rule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retire: Option<RuleId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<Mapping>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
+}
+
+impl Proposal {
+    /// Whether it asks for anything.
+    pub fn is_empty(&self) -> bool {
+        self.add.is_none() && self.retire.is_none() && self.mapping.is_none()
+    }
 }
 
 /// The engine's state up to `upto`, so a new device needn't replay history.

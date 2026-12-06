@@ -1045,23 +1045,9 @@ async fn map(client: &Client, out: Out, op: MappingOp, args: MapArgs) -> Result<
         (None, Some(service)) => Label::Service(service),
         (None, None) => bail!("give --category or --service"),
     };
-    let text = format!(
-        "{} {} {}",
-        match op {
-            MappingOp::Add => "Put",
-            MappingOp::Remove => "Took",
-        },
-        format::matcher(&member),
-        match (&op, &label) {
-            (MappingOp::Add, Label::Category(c)) => format!("under category {c}"),
-            (MappingOp::Add, Label::Service(s)) => format!("under service {s}"),
-            (MappingOp::Remove, Label::Category(c)) => format!("out of category {c}"),
-            (MappingOp::Remove, Label::Service(s)) => format!("out of service {s}"),
-        }
-    );
-    let recorded = client
-        .change_mapping(&Mapping { op, member, label })
-        .await?;
+    let mapping = Mapping { op, member, label };
+    let text = upper_first(&format::mapping(&mapping));
+    let recorded = client.change_mapping(&mapping).await?;
     out.emit(&recorded, |r| println!("{text} (event {}).", r.event))
 }
 
@@ -1393,6 +1379,14 @@ async fn proposals(client: &Client, out: Out) -> Result<()> {
             if let Some(retire) = &item.proposal.retire {
                 summary.push(format!("retire {retire}"));
             }
+            if let Some(mapping) = &item.proposal.mapping {
+                let effect = item
+                    .mapping_effect
+                    .as_ref()
+                    .and_then(format::mapping_effect)
+                    .unwrap_or_else(|| "changes no block".into());
+                summary.push(format!("{} ({effect})", format::mapping(mapping)));
+            }
             t.row(vec![
                 item.event.to_string(),
                 from,
@@ -1430,6 +1424,9 @@ async fn proposal_accept(client: &Client, out: Out, event: String) -> Result<()>
             }
             println!("To cancel: mast retirement cancel {}", retired.event);
         }
+        if let Some(mapped) = &a.mapped {
+            println!("Changed a category or service (event {}).", mapped.event);
+        }
     })
 }
 
@@ -1444,4 +1441,12 @@ async fn proposal_decline(
         .decline_proposal(&event, &DeclineProposal { reason })
         .await?;
     out.emit(&recorded, |_| println!("Declined proposal {event}."))
+}
+
+fn upper_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }

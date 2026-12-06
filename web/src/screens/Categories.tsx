@@ -35,9 +35,9 @@ import { ruleName } from '../lib/describe';
 import { durationWords, list, relative } from '../lib/format';
 import { href, route } from '../lib/route';
 import { useLoad, useWatch } from '../state/hooks';
-import { api, connection, ctx, currentNow, now, rules } from '../state/store';
+import { api, clientName, connection, ctx, currentNow, devices, now, rules } from '../state/store';
 import { Confirm, ErrorState, Field, Loading, Segmented, useId } from '../ui/common';
-import { mapProblem } from '../state/rights';
+import { mapCapNote, mapProblem, proposals } from '../state/rights';
 
 function parseLabel(text: string | null): Label {
   if (text?.startsWith('service:')) return { service: text.slice(8) };
@@ -162,12 +162,23 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
   const serviceParent = 'service' in label ? defaultCategoryOf(label.service) : null;
   const knownServiceSections = 'service' in label ? sectionsOf(label.service) : [];
 
+  // In the web app, the grant may not allow taking things out; a device can be asked instead.
+  const removeBarred = mapProblem('remove');
+  const askRemove = removeBarred !== null && proposals.mapping !== null;
+  const [asked, setAsked] = useState<string | null>(null);
+
   const remove = async () => {
     if (!removing) return;
     setBusy(true);
     setError(null);
     try {
-      await api.changeMapping({ op: 'remove', member: memberMatcher(removing), label });
+      const mapping: Mapping = { op: 'remove', member: memberMatcher(removing), label };
+      if (askRemove) {
+        await proposals.mapping!(mapping);
+        setAsked(`Asked. A device will ask whether to take ${memberText(removing)} out of ${name}.`);
+      } else {
+        await api.changeMapping(mapping);
+      }
       setRemoving(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -230,16 +241,20 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
             <ul class="list tight members">
               {ms.map((m) => {
                 const changed = lastChange.get(memberKey(m));
-                const removeBarred = mapProblem('remove');
                 return (
                   <li key={memberKey(m)}>
                     <span class={m.kind === 'service' || m.kind === 'section' ? '' : 'mono'}>{memberText(m)}</span>
-                    {changed && <span class="muted small">added {relative(changed.received ?? changed.time, now.value)}</span>}
+                    {changed && (
+                      <span class="muted small">
+                        added {relative(changed.received ?? changed.time, now.value)}
+                        {addedBy(changed.sender)}
+                      </span>
+                    )}
                     <button
                       type="button"
                       class="button quiet small"
                       aria-label={`Remove ${memberText(m)} from ${name}`}
-                      disabled={connection.value === 'offline' || removeBarred !== null}
+                      disabled={connection.value === 'offline' || (removeBarred !== null && !askRemove)}
                       title={removeBarred ?? undefined}
                       onClick={() => {
                         setError(null);
@@ -308,17 +323,24 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
         </details>
       )}
 
+      {asked && (
+        <p role="status" style={{ marginTop: '12px' }}>
+          {asked}
+        </p>
+      )}
+
       <AddMember label={label} kinds={kinds} />
 
       <Confirm
         open={removing !== null}
         title={`Remove ${removing ? memberText(removing) : ''} from ${name}?`}
-        confirm="Remove it"
+        confirm={askRemove ? 'Ask a device' : 'Remove it'}
         busy={busy}
         error={error}
         onConfirm={remove}
         onClose={() => setRemoving(null)}
       >
+        {askRemove && <p>{removeBarred} A device shows the request, and it is taken out only if it’s accepted there.</p>}
         <p>
           {removing && memberText(removing)} will no longer count as {name} on any of your devices.
         </p>
@@ -380,6 +402,9 @@ function AddMember({ label, kinds }: { label: Label; kinds: MemberKind[] }) {
   const canAdd = kind === 'section' ? validSection : clean.length > 0;
   const name = labelText(label);
   const addBarred = mapProblem('add');
+  // In the web app, the grant may not allow adding; a device can be asked instead.
+  const askAdd = addBarred !== null && proposals.mapping !== null;
+  const capNote = mapCapNote();
 
   const add = async () => {
     setBusy(true);
@@ -390,8 +415,14 @@ function AddMember({ label, kinds }: { label: Label; kinds: MemberKind[] }) {
         kind === 'section'
           ? { kind: 'section', service: sectionService, section: sectionId, value: `${sectionService}/${sectionId}` }
           : { kind, value: clean };
-      await api.changeMapping({ op: 'add', member: memberMatcher(member), label });
-      setDone(`${memberText(member)} now counts as ${name}.`);
+      const mapping: Mapping = { op: 'add', member: memberMatcher(member), label };
+      if (askAdd) {
+        await proposals.mapping!(mapping);
+        setDone(`Asked. A device will ask whether to put ${memberText(member)} under ${name}.`);
+      } else {
+        await api.changeMapping(mapping);
+        setDone(`${memberText(member)} now counts as ${name}.`);
+      }
       if (kind !== 'section') setValue('');
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -454,10 +485,10 @@ function AddMember({ label, kinds }: { label: Label; kinds: MemberKind[] }) {
           <button
             type="submit"
             class="button"
-            disabled={!canAdd || busy || connection.value === 'offline' || addBarred !== null}
+            disabled={!canAdd || busy || connection.value === 'offline' || (addBarred !== null && !askAdd)}
             title={addBarred ?? undefined}
           >
-            Add
+            {askAdd ? 'Ask a device' : 'Add'}
           </button>
         </div>
       ) : (
@@ -481,18 +512,21 @@ function AddMember({ label, kinds }: { label: Label; kinds: MemberKind[] }) {
           <button
             type="submit"
             class="button"
-            disabled={!canAdd || busy || connection.value === 'offline' || addBarred !== null}
+            disabled={!canAdd || busy || connection.value === 'offline' || (addBarred !== null && !askAdd)}
             title={addBarred ?? undefined}
           >
-            Add
+            {askAdd ? 'Ask a device' : 'Add'}
           </button>
         </div>
       )}
       <p class="muted small">
-        {kind === 'section'
-          ? 'Adding applies at once on every device. Only sections the catalogue knows can be mapped.'
-          : 'Adding applies at once on every device. A website includes its subdomains.'}
+        {askAdd
+          ? `${addBarred} You can ask for it instead: a device shows the request, and it is added only if it’s accepted there.`
+          : kind === 'section'
+            ? 'Adding applies at once on every device. Only sections the catalogue knows can be mapped.'
+            : 'Adding applies at once on every device. A website includes its subdomains.'}
       </p>
+      {capNote && !askAdd && <p class="muted small">{capNote}</p>}
       {error && (
         <p class="error-text" role="alert">
           {error}
@@ -581,4 +615,19 @@ function Lookup() {
       )}
     </section>
   );
+}
+
+/**
+ * Who added a member, when it wasn't a device, and what an app's or agent's
+ * cap on blocks means for it: its addition counts only for blocks it could
+ * have added itself (`docs/security.md`, decision F).
+ */
+function addedBy(sender: string): string {
+  const client = devices.value?.find((d) => d.id === sender);
+  if (!client || client.kind === 'device') return '';
+  const cap = client.grant?.rules?.add_block?.max_retire_ms;
+  const by = ` by ${clientName(sender)}`;
+  return cap === null || cap === undefined
+    ? by
+    : `${by}, so it counts only for blocks that can be retired within ${durationWords(cap)}`;
 }

@@ -12,7 +12,7 @@ use mast_api::client::{Client, ClientError};
 use mast_api::{
     EventsQuery, GroupBy, NewEvent, NewRule, Order, UsageDetailQuery, UsageSummaryQuery,
 };
-use mast_model::{ClientId, PersonId, Proposal, RuleId, RuleKind, TimeMs, MODEL_VERSION};
+use mast_model::{ClientId, Mapping, PersonId, Proposal, RuleId, RuleKind, TimeMs, MODEL_VERSION};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -119,6 +119,12 @@ pub struct ProposeParams {
     /// The id of a rule to retire, `r_…`.
     #[serde(default)]
     pub retire: Option<String>,
+    /// Something to put under a category or service, or take out of one, such
+    /// as `{"op": "add", "member": {"app": "org.example.game"}, "label":
+    /// {"category": "games"}}`. The member is an `app`, `domain`, `service`
+    /// or `section` (`{"service": "youtube", "section": "shorts"}`).
+    #[serde(default)]
+    pub mapping: Option<serde_json::Value>,
     /// Why, in a sentence the person will read before confirming.
     pub reason: String,
 }
@@ -318,14 +324,16 @@ impl MastMcp {
     }
 
     #[tool(
-        description = "Propose a change for the person to confirm on a device: a rule to add (such as an allow) and/or a rule to retire, with a reason. Nothing changes until they confirm, and the usual waits then apply."
+        description = "Propose a change for the person to confirm on a device, with a reason: a rule to add (such as an allow), a rule to retire, something to put under a category or service or take out of one (such as a new app that is a game), or several of these. Nothing changes until they confirm, and the usual waits then apply."
     )]
     async fn propose(
         &self,
         Parameters(p): Parameters<ProposeParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        if p.add.is_none() && p.retire.is_none() {
-            return Ok(refuse("propose a rule to add, one to retire, or both"));
+        if p.add.is_none() && p.retire.is_none() && p.mapping.is_none() {
+            return Ok(refuse(
+                "propose a rule to add, one to retire, a mapping, or any of them together",
+            ));
         }
         if p.reason.trim().is_empty() {
             return Ok(refuse("give a reason"));
@@ -349,9 +357,17 @@ impl MastMcp {
                 }
             }
         };
+        let mapping = match p.mapping.map(serde_json::from_value::<Mapping>).transpose() {
+            Ok(mapping) => mapping,
+            Err(e) => return Ok(refuse(format!("malformed mapping: {e}"))),
+        };
+        if let Some(Err(e)) = mapping.as_ref().map(Mapping::validate) {
+            return Ok(refuse(e.to_string()));
+        }
         let proposal = Proposal {
             add,
             retire,
+            mapping,
             reason: p.reason,
         };
         let data = match serde_json::to_value(&proposal) {
@@ -377,8 +393,8 @@ impl ServerHandler for MastMcp {
             .with_instructions(format!(
                 "Mast screen time on this device. Times are milliseconds since the Unix epoch. \
                  You may read usage, events and rules, add app.* events, and add blocks whose \
-                 retirement delay is at most {} hours. Allows and retirements can only be \
-                 proposed, for the person to confirm.",
+                 retirement delay is at most {} hours. Allows, retirements and changes to \
+                 categories can only be proposed, for the person to confirm.",
                 self.max_retire_ms / 3_600_000
             ))
     }

@@ -240,6 +240,21 @@ fn lists_tools_and_calls_each() {
     assert_eq!(data["add"]["owner"], testing::PERSON);
     assert!(data["add"]["id"].as_str().unwrap().starts_with("r_"));
 
+    let mapping = json!({ "op": "add", "member": { "app": "org.example.chess" }, "label": { "category": "games" } });
+    mcp.ok(
+        "propose",
+        json!({ "mapping": mapping, "reason": "This new app is a game." }),
+    );
+    let proposals = mcp.ok("list_events", json!({ "type": "core/proposal", "from": 0 }));
+    let filed = proposals["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["data"]["mapping"].is_object())
+        .unwrap();
+    assert_eq!(filed["data"]["mapping"], mapping);
+    assert_eq!(server.backend.calls().get("change_mapping"), None);
+
     // Nothing here retired a rule or added an allow.
     let calls = server.backend.calls();
     assert_eq!(calls.get("retire_rule"), None);
@@ -294,6 +309,18 @@ fn refuses_what_agents_may_not_do() {
         json!({ "retire": "r_aaaaaaaaaaaaaaaaaaaaaaaaaa", "reason": " " }),
     );
     mcp.refused("propose", json!({ "retire": "bad", "reason": "x" }));
+    let text = mcp.refused(
+        "propose",
+        json!({
+            "mapping": { "op": "add", "member": { "category": "video" }, "label": { "category": "games" } },
+            "reason": "x"
+        }),
+    );
+    assert!(text.contains("member"), "{text}");
+    mcp.refused(
+        "propose",
+        json!({ "mapping": { "op": "add" }, "reason": "x" }),
+    );
 
     // Nothing reached the rules.
     let calls = server.backend.calls();

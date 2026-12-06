@@ -304,7 +304,12 @@ impl Core {
     /// `GET /proposals`: those no device has answered. Only a device
     /// answers them.
     pub fn proposals(&self, now: f64) -> Result<String, Fail> {
-        json(&self.reader().proposals(TimeMs(now as i64)).map_err(bad)?)
+        let now = Now {
+            time: TimeMs(now as i64),
+            zone: self.zone.clone(),
+            last_heard: None,
+        };
+        json(&self.reader().proposals(&self.engine, &now).map_err(bad)?)
     }
 
     /// `GET /devices`.

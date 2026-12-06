@@ -915,6 +915,66 @@ fn proposals_cli_lists_accepts_and_declines() {
 }
 
 #[test]
+fn a_proposed_mapping_says_what_it_would_do_and_accepting_makes_it() {
+    let server = Server::start();
+    server
+        .mast()
+        .args(["limit", "--target", "category:games", "--per-day", "30m"])
+        .assert()
+        .success();
+    let proposed = json(
+        &server
+            .mast()
+            .args([
+                "--json",
+                "event",
+                "add",
+                "core/proposal",
+                "--data",
+                &serde_json::json!({
+                    "mapping": { "op": "add", "member": { "app": "org.example.chess" }, "label": { "category": "games" } },
+                    "reason": "Chess is a game",
+                })
+                .to_string(),
+            ])
+            .assert()
+            .success(),
+    );
+    let id = proposed["event"].as_str().unwrap();
+    let listed = stdout(&server.mast().arg("proposals").assert().success());
+    assert!(
+        listed.contains("put app:org.example.chess under category games (brings it under"),
+        "{listed}"
+    );
+
+    let accepted = stdout(
+        &server
+            .mast()
+            .args(["proposal", "accept", id])
+            .assert()
+            .success(),
+    );
+    assert!(
+        accepted.contains("Changed a category or service"),
+        "{accepted}"
+    );
+    assert_eq!(server.backend.calls().get("change_mapping"), Some(&1));
+
+    // A mapping that names nothing isn't filed.
+    server
+        .mast()
+        .args([
+            "event",
+            "add",
+            "core/proposal",
+            "--data",
+            r#"{"mapping":{"op":"add","member":{"category":"video"},"label":{"category":"games"}}}"#,
+        ])
+        .assert()
+        .failure();
+}
+
+#[test]
 fn pair_cancel_stops_a_waiting_pairing() {
     use mast_api::Backend as _;
     let server = Server::start();

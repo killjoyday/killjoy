@@ -615,13 +615,29 @@
     },
     {
       "data": {
+        "mapping": {
+          "label": {
+            "category": "games"
+          },
+          "member": {
+            "app": "com.example.puzzles"
+          },
+          "op": "add"
+        },
+        "reason": "This new app is a game."
+      },
+      "time": 1796100034000,
+      "type": "core/proposal"
+    },
+    {
+      "data": {
         "state": {
           "events": [],
           "exit_memory": {}
         },
         "upto": 1042
       },
-      "time": 1796100034000,
+      "time": 1796100035000,
       "type": "core/snapshot"
     },
     {
@@ -656,7 +672,7 @@
           }
         ]
       },
-      "time": 1796100035000,
+      "time": 1796100036000,
       "type": "core/directory"
     }
   ],

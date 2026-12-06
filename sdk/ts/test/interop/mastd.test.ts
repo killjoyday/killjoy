@@ -12,7 +12,7 @@
 
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -40,6 +40,8 @@ const MAST = join(repoRoot, "target/debug/mast");
 const HOUR = 3_600_000;
 const GAME = "org.example.game";
 const CHESS = "org.example.chess";
+const PUZZLE = "org.example.puzzle";
+const CROSSWORD = "org.example.crossword";
 
 let dir = "";
 let socketDir = "";
@@ -131,6 +133,17 @@ const block = (name: string, app: string, delayMs: number) => ({
   action: [{ do: "block" as const }],
   retire: { delay_ms: delayMs },
 });
+
+/** The ids of the blocks the node applies to `app` right now. */
+const restrictedBy = async (app: string) =>
+  (await mast<{ restrictions: { rule: string }[] }>("decide", "--app", app)).restrictions.map((r) => r.rule).sort();
+
+/** Adds a rule on the node itself, as the person would with `mast rule add`. */
+async function deviceRule(rule: object): Promise<string> {
+  const file = join(dir, `rule-${Math.random().toString(36).slice(2)}.json`);
+  await writeFile(file, JSON.stringify(rule));
+  return (await mast<{ rule: { id: string } }>("rule", "add", file)).rule.id;
+}
 
 /** Whether the node blocks `app` right now. */
 const blocked = async (app: string) => !(await mast<{ allowed: boolean }>("decide", "--app", app)).allowed;
@@ -275,6 +288,48 @@ describe("a real device node admits the SDK", () => {
     await until(() => blocked(CHESS), "the accepted proposal to block chess", 30_000);
     const { rules } = await mast<{ rules: { rule: { name?: string; retire: { delay_ms: number } }; in_force: boolean }[] }>("rules");
     expect(rules.find((r) => r.rule.name === "Chess in the week")).toMatchObject({ in_force: true, rule: { retire: { delay_ms: 7 * 24 * HOUR } } });
+    expect((await mast<{ proposals: any[] }>("proposals")).proposals.map((p) => p.event)).not.toContain(proposed.id);
+  });
+
+  let puzzlesWeek = "";
+  let puzzlesHalfDay = "";
+
+  test("the agent's own mapping counts only against blocks within its cap", async () => {
+    const puzzles = { any: [{ category: "puzzles" }] };
+    puzzlesWeek = await deviceRule({ kind: "block", name: "Puzzles, a week to retire", target: puzzles, action: [{ do: "block" }], retire: { delay_ms: 7 * 24 * HOUR } });
+    puzzlesHalfDay = (await agent.addBlock({ name: "Puzzles, half a day to retire", target: puzzles, action: [{ do: "block" }], retire: { delay_ms: 12 * HOUR } })).rule.id;
+    await until(async () => (await mast<{ rules: { rule: { id: string } }[] }>("rules")).rules.some((r) => r.rule.id === puzzlesHalfDay), "the agent's block on the node", 30_000);
+    expect(await blocked(PUZZLE)).toBe(false);
+
+    const dropped = (await mast("status")).dropped as number;
+    await agent.changeMapping({ op: "add", member: { app: PUZZLE }, label: { category: "puzzles" } });
+    // The node keeps it, and counts it against the block the agent could
+    // have added itself, not the week-long one (decision F).
+    await until(async () => (await restrictedBy(PUZZLE)).length > 0, "the agent's mapping to count", 30_000);
+    expect(await restrictedBy(PUZZLE)).toEqual([puzzlesHalfDay]);
+    expect((await mast("status")).dropped).toBe(dropped);
+
+    // Taking something out needs add_allow, which the agent lacks.
+    const refused = await agent.changeMapping({ op: "remove", member: { app: PUZZLE }, label: { category: "puzzles" } }).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(NotAllowedError);
+  });
+
+  test("the agent proposes a mapping; the inbox says what it would do, and accepting it counts against every block", async () => {
+    const mapping = { op: "add" as const, member: { app: CROSSWORD }, label: { category: "puzzles" } };
+    const proposed = await agent.propose({ mapping, reason: "This new app is a puzzle game." });
+    const proposal = await until(async () => {
+      const { proposals } = await mast<{ proposals: any[] }>("proposals");
+      return proposals.find((p) => p.event === proposed.id);
+    }, "the mapping proposal on the node", 30_000);
+    expect(proposal).toMatchObject({ sender: agent.clientId, sender_kind: "agent", mapping, reason: "This new app is a puzzle game." });
+    expect(proposal.mapping_effect.brings_under.map((r: { id: string }) => r.id).sort()).toEqual([puzzlesHalfDay, puzzlesWeek].sort());
+    expect(proposal.mapping_effect.takes_out_of).toEqual([]);
+    expect(await blocked(CROSSWORD)).toBe(false);
+
+    const accepted = await mast<{ mapped?: { event: string } }>("proposal", "accept", proposed.id);
+    expect(accepted.mapped?.event).toBeTruthy();
+    await until(async () => (await restrictedBy(CROSSWORD)).length === 2, "the accepted mapping to count", 30_000);
+    expect(await restrictedBy(CROSSWORD)).toEqual([puzzlesHalfDay, puzzlesWeek].sort());
     expect((await mast<{ proposals: any[] }>("proposals")).proposals.map((p) => p.event)).not.toContain(proposed.id);
   });
 

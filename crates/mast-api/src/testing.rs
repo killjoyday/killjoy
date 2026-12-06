@@ -1122,14 +1122,9 @@ impl Backend for FakeBackend {
 
     async fn change_mapping(&self, mapping: Mapping) -> Result<Recorded, ApiError> {
         drop(self.called("change_mapping"));
-        if !matches!(
-            mapping.member,
-            Matcher::App(_) | Matcher::Domain(_) | Matcher::Service(_) | Matcher::Section { .. }
-        ) {
-            return Err(ApiError::bad_request(
-                "a mapping's member is an app, a domain, a service or a section",
-            ));
-        }
+        mapping
+            .validate()
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
         let event = self.record(
             StreamClass::Rules,
             CoreEvent::Mapping(mapping).to_body(self.now()),
@@ -1298,6 +1293,10 @@ impl Backend for FakeBackend {
                 sender_kind: sender.map(|d| d.kind),
                 time: event.body.time,
                 received: event.received,
+                mapping_effect: proposal
+                    .mapping
+                    .as_ref()
+                    .map(|m| demo_mapping_effect(&inner.rules, m)),
                 proposal,
             });
         }
@@ -1342,6 +1341,11 @@ impl Backend for FakeBackend {
         } else {
             None
         };
+        let mapped = if let Some(mapping) = proposal.mapping {
+            Some(self.change_mapping(mapping).await?)
+        } else {
+            None
+        };
         let att = self.record(
             StreamClass::State,
             CoreEvent::Attestation(Attestation {
@@ -1357,6 +1361,7 @@ impl Backend for FakeBackend {
             event: att.id,
             added,
             retired,
+            mapped,
         })
     }
 
@@ -1572,4 +1577,37 @@ fn derived_usage_in(
     }
     out.sort_by_key(|i| (i.start, i.event.clone()));
     out
+}
+
+/// What a mapping would do to the fake's rules, read from their targets
+/// alone: blocks naming the label (or, for a category, a category above it)
+/// in an `any` target. A device asks its engine instead.
+fn demo_mapping_effect(rules: &[RuleState], mapping: &Mapping) -> crate::MappingEffect {
+    let covers = |m: &Matcher| match (m, &mapping.label) {
+        (Matcher::Category(c), mast_model::Label::Category(label)) => {
+            mast_model::category_covers(c, label)
+        }
+        (Matcher::Service(s), mast_model::Label::Service(label)) => s == label,
+        _ => false,
+    };
+    let named: Vec<crate::NamedRule> = rules
+        .iter()
+        .filter(|r| r.rule.kind == RuleKind::Block && r.retired.is_none())
+        .filter(|r| matches!(&r.rule.target, Target::Any(ms) if ms.iter().any(covers)))
+        .map(|r| crate::NamedRule {
+            id: r.rule.id.clone(),
+            name: r.rule.name.clone(),
+            delay_ms: r.rule.retire.delay_ms,
+        })
+        .collect();
+    match mapping.op {
+        mast_model::MappingOp::Add => crate::MappingEffect {
+            brings_under: named,
+            ..Default::default()
+        },
+        mast_model::MappingOp::Remove => crate::MappingEffect {
+            takes_out_of: named,
+            ..Default::default()
+        },
+    }
 }

@@ -58,6 +58,45 @@ pub fn matcher(m: &Matcher) -> String {
     }
 }
 
+/// A mapping in words: "put domain:x under category games".
+pub fn mapping(m: &mast_model::Mapping) -> String {
+    use mast_model::{Label, MappingOp};
+    let label = match &m.label {
+        Label::Category(c) => format!("category {c}"),
+        Label::Service(s) => format!("service {s}"),
+    };
+    match m.op {
+        MappingOp::Add => format!("put {} under {label}", matcher(&m.member)),
+        MappingOp::Remove => format!("take {} out of {label}", matcher(&m.member)),
+    }
+}
+
+/// What a proposed mapping would do to the rules, in words, or nothing if
+/// it changes no block.
+pub fn mapping_effect(e: &mast_api::MappingEffect) -> Option<String> {
+    let names = |rules: &[mast_api::NamedRule]| {
+        rules
+            .iter()
+            .map(|r| format!("\"{}\"", r.name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut parts = Vec::new();
+    if !e.brings_under.is_empty() {
+        parts.push(format!(
+            "brings it under {} at once",
+            names(&e.brings_under)
+        ));
+    }
+    if !e.takes_out_of.is_empty() {
+        parts.push(format!(
+            "takes it out of {}, each after its own delay",
+            names(&e.takes_out_of)
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
 pub fn matchers(ms: &[Matcher]) -> String {
     ms.iter().map(matcher).collect::<Vec<_>>().join(", ")
 }
