@@ -26,21 +26,29 @@ Updated as work lands. Newest first.
 - Service wiring: `mastd` serves the dashboard on loopback (`mast open`), the node prunes daily and keeps 90 days of history, the secret store is injectable and Android keeps keys behind the Keystore, and the node API gaps the Android app worked around are closed (`set_zone`, restartable `run`, capability refresh, richer rule state).
 - The SDK follows the tightened grant rules and agrees with Rust on every shared vector, has `addAllow` and `retire`, and is tested against a real `mastd` admitting an SDK agent and app. The pairing answer names the client's own `ext` stream.
 - Linux desktops beyond Hyprland: X11, KDE Plasma (a KWin script loaded at run time) and GNOME (a Shell extension in `packaging/gnome-shell/`), each checked live in a sandbox; recovery when the compositor restarts; app identity for Flatpak, Snap, Electron and terminal programs. See `docs/linux.md` for what each desktop can observe and enforce.
+- Observation: devices record `core/foreground` and `core/presence` intervals, merged with ActivityWatch's heartbeat rule, where they used to record `core/usage` each minute: about 2 events in a steady hour, down from 60. Usage is derived by one function that both engines, the summaries and the dashboard use, and `GET /rules/{id}/explain` shows what a limit counted. Idle time counts only while a browser tab plays sound. Categories are paths (`social/messaging`) and a mapping can name a section of a service; people see labels chosen by specificity, while rules match any label. Summaries can group by site or section, show active time only, and join touching intervals. Old `core/usage` events are still read. See `docs/engine.md` and `docs/node.md`.
+- `mast-guard` is wired in: blocks carry `holds_until`, the node hands the platform its standing restrictions, and `mast-linux` turns them into guard leases that outlive `mastd` being killed. With the guard running, a desktop that can't close windows can still block and lock out through the network. `mast guard install | status | recover | uninstall`, and the systemd unit restarts always. See `docs/linux-guard.md`.
+- The dashboard caught up with the CLI: devices, apps and agents with their access in plain words, admitting an app or agent with a grant, a proposals inbox, the removed-device banner and rejoin flow, rule progress and timing read from the service, and quiet counts of dropped and refused events.
+- The Windows cross-build compiles again (`scripts/windows-build.sh --check`).
 
 ## In progress
 
-- The observation model and the guard wiring (see Next).
+- The hosted web app (`lane/web-app`): the dashboard as static files that join the account as an `app` client and decrypt in the browser, with the node's read side shared as `mast-view` and compiled to WebAssembly as `mast-web`. Built and tested end to end against a real `mastd`; being brought up to date with the three merges above before it lands.
 
 ## Next
 
-- Wire `mast-guard` into the engine, node and `mast-linux` as `docs/linux-guard.md` describes, once the Linux desktops work has landed.
-- The observation model: separate foreground and active intervals, heartbeat merging, hierarchical categories with pattern mappings, an `audible` signal from the browser, and summary transforms.
-- Dashboard and Android screens for grants, proposals and admitting apps and agents.
+- Land the web app, then publish the page next to the relay and add a CI job that builds it.
+- Android screens for grants, proposals and admitting apps and agents.
+- Sound from native apps, section mappings in the Categories screen, and mappings in proposals.
+- An app icon: `design/icons/` holds the proposals.
 - Person keys (decision B) with grant names moved out of the relay's sight (H), then rules about someone else (G).
 
 ## Known gaps
 
-- `mast-guard` is built and tested but nothing calls it.
+- The guard was checked live with `mast-guard --dry-run` in a sandbox: leases, the silence lock-out, recovery and tamper receipts. Real nftables and DNS blocking, a changed ruleset, and the guard under systemd have not been run, since the sandbox has no network administration rights or systemd.
+- Only the browser reports sound; desktop apps, Windows and Android don't, so passive video in a native app stops counting when the person goes idle.
+- Fast page changes produce many short foreground intervals when the browser briefly reports no site.
+- Superseded unsent slot events are never dropped from the engine; sending contributions at most once a minute hides it.
 - The Android Keystore store is covered by unit tests; its upgrade from an older install has not been run on a device.
 - Decision F changes nothing on devices yet: the node still drops every mapping from a capped client, which is stricter.
 - The node's catch-up read after a missing rules event is not tested against a relay that withholds an event and later delivers it.
