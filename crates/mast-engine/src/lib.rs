@@ -39,6 +39,7 @@ use mast_model::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use eval::aggregates;
 pub use facts::{
     ActiveBlock, Activity, ClientFacts, Counted, Decision, Evaluation, ExplainedAggregate,
     Explanation, Facts, Now, Restriction, RuleState, RulesFrom, StreamFacts,
@@ -317,6 +318,20 @@ impl Engine {
             derived.ix.update(self.events.get(&event.id), Some(&stored));
         }
         self.events.insert(event.id.clone(), stored);
+        true
+    }
+
+    /// Drops an event, such as one of this device's unsent events that a
+    /// newer event in the same slot replaced before it was sent: the stamped
+    /// copy that would otherwise replace it will never come. Returns whether
+    /// the engine held it.
+    pub fn remove(&mut self, id: &EventId) -> bool {
+        let Some(old) = self.events.remove(id) else {
+            return false;
+        };
+        if let Some(derived) = self.derived.get_mut() {
+            derived.ix.update(Some(&old), None);
+        }
         true
     }
 

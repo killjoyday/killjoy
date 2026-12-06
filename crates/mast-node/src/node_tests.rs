@@ -2705,3 +2705,267 @@ async fn rate_limit_and_quota_refusals_never_revoke_or_drop_outbox_events() {
         before_outbox
     );
 }
+
+// ---- Contributions to shared limits ----
+
+/// Another device of this device's person, as if the account had synced it,
+/// that can send contributions.
+struct OtherDevice {
+    identity: mast_crypto::Identity,
+    state: mast_model::StreamId,
+    epoch: u32,
+    key: mast_crypto::EncPublicKey,
+    seq: u64,
+}
+
+impl OtherDevice {
+    fn add(f: &Fixture) -> Self {
+        use mast_crypto::{sign_payload, Identity};
+        use mast_model::GrantPayload;
+
+        let identity = Identity::generate();
+        let mut st = f.node.state().unwrap();
+        let now = st.now();
+        let payload = GrantPayload {
+            v: mast_model::GRANT_VERSION,
+            account: st.account.id.clone(),
+            client: identity.client_id().clone(),
+            sign_key: identity.sign_key().to_b64(),
+            enc_key: identity.enc_key().to_b64(),
+            kind: ClientKind::Device,
+            person: st.account.person.clone(),
+            person_key: st.account.person_key().unwrap(),
+            streams: crate::account::device_streams(),
+            rules: Some(crate::account::device_rule_caps()),
+            issue: false,
+            issued_at: now,
+            expires_at: None,
+            issuer: st.me().clone(),
+        };
+        let stored = mast_store::StoredGrant {
+            grant: sign_payload(&st.account.identity, &payload),
+            registered_at: now,
+        };
+        st.store
+            .put_grants_and_revocations(std::slice::from_ref(&stored), &[])
+            .unwrap();
+        st.account.add_grants(&[stored]).unwrap();
+        st.refresh_facts();
+        let state = st.account.stream(StreamClass::State, None);
+        let (epoch, key) = st.account.public[&state].clone();
+        Self {
+            identity,
+            state,
+            epoch,
+            key,
+            seq: 1_000,
+        }
+    }
+
+    /// Delivers this device's contribution, received now.
+    async fn contribute(&mut self, f: &Fixture, rule: &RuleId, window_start: TimeMs, value: f64) {
+        let now = f.node.status().await.unwrap().now;
+        self.seq += 1;
+        let body = CoreEvent::Contribution(mast_model::Contribution {
+            rule: rule.clone(),
+            aggregate: 0,
+            window_start,
+            value,
+        })
+        .to_body(now);
+        let mut envelope = mast_crypto::seal_event(
+            &self.identity,
+            &self.state,
+            self.epoch,
+            &self.key,
+            mast_crypto::new_event_id(now),
+            Some("contribution"),
+            &body,
+        )
+        .unwrap();
+        envelope.seq = Some(self.seq);
+        envelope.received = Some(now);
+        f.node.receive(vec![envelope]).await.unwrap();
+    }
+}
+
+/// The contributions this device recorded (those not yet stamped by the
+/// relay; the watch sees each as it is recorded), in order, as
+/// `(time, value)`.
+fn sent_contributions(rx: &mut broadcast::Receiver<WatchMessage>) -> Vec<(TimeMs, f64)> {
+    let mut out = Vec::new();
+    while let Ok(message) = rx.try_recv() {
+        if let WatchMessage::Event { event } = message {
+            if event.body.kind == "core/contribution" && event.received.is_none() {
+                out.push((
+                    event.body.time,
+                    event.body.data["value"].as_f64().unwrap_or(f64::NAN),
+                ));
+            }
+        }
+    }
+    out
+}
+
+impl Fixture {
+    fn next_change(&self) -> Option<TimeMs> {
+        *lock(&self.node.inner.next_change).unwrap()
+    }
+
+    /// Moves the clock to the run loop's next wake-up and ticks, as `run`
+    /// does when it sleeps until then.
+    async fn wake(&self) -> TimeMs {
+        let now = self.clock.now();
+        let next = self.next_change().expect("a wake-up is planned");
+        assert!(next.since(now) <= 15_000, "the wake-up is within a tick");
+        self.clock.advance(next.since(now).max(0));
+        self.node.tick().await.expect("tick");
+        self.node.flush_outbox().await.expect("flush");
+        next
+    }
+
+    /// The window start of this device's first contribution to `rule`.
+    async fn window_start(&self) -> TimeMs {
+        let events = self
+            .node
+            .query_events(EventsQuery {
+                kind: Some("core/contribution".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .events;
+        TimeMs(events[0].body.data["window_start"].as_i64().unwrap())
+    }
+}
+
+#[tokio::test]
+async fn a_growing_count_goes_out_once_a_minute_and_promptly_when_counting_stops() {
+    let f = fixture();
+    let mut rx = f.node.watch();
+    f.youtube_limit(3600).await;
+    f.front(YOUTUBE).await;
+    f.pass(10 * MINUTE).await;
+    let sent = sent_contributions(&mut rx);
+    // The first goes out at once, then one a minute while counting.
+    assert_eq!(sent.len(), 11, "{sent:?}");
+    assert!(sent.windows(2).all(|w| w[1].0.since(w[0].0) == MINUTE));
+
+    // Counting stops a few seconds after the last send: the count goes out
+    // five seconds after that send, not a minute.
+    f.pass(3_000).await;
+    f.front("org.example.notes").await;
+    assert!(sent_contributions(&mut rx).is_empty());
+    let last = sent.last().unwrap().0;
+    assert_eq!(f.next_change(), Some(last.plus(5_000)));
+    f.wake().await;
+    let sent = sent_contributions(&mut rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1, 603.0);
+
+    // Nothing more while nothing is counted.
+    f.pass(5 * MINUTE).await;
+    assert!(sent_contributions(&mut rx).is_empty());
+}
+
+#[tokio::test]
+async fn a_device_wakes_when_its_own_count_reaches_a_limit() {
+    let f = fixture();
+    let start = f.clock.now();
+    f.youtube_limit(100).await;
+    f.front(YOUTUBE).await;
+    f.pass(90_000).await;
+    assert!(f.blocked_apps().is_empty());
+    // A tick would come at 105 s; the limit is passed at 100 s.
+    assert_eq!(f.next_change(), Some(start.plus(100_001)));
+    let mut rx = f.node.watch();
+    f.wake().await;
+    assert_eq!(f.blocked_apps(), vec![YOUTUBE.to_string()]);
+    let sent = sent_contributions(&mut rx);
+    assert_eq!(sent.len(), 1, "the crossing goes out at once");
+    assert!(sent[0].1 > 100.0);
+}
+
+#[tokio::test]
+async fn another_devices_count_near_the_limit_brings_this_devices_send_forward() {
+    let f = fixture();
+    let mut other = OtherDevice::add(&f);
+    let rule = f.youtube_limit(600).await.rule.id;
+    f.front(YOUTUBE).await;
+    f.pass(MINUTE).await;
+    let window = f.window_start().await;
+    f.pass(20_000).await;
+    let mut rx = f.node.watch();
+
+    // Far from the limit, the other device's count changes nothing.
+    other.contribute(&f, &rule, window, 100.0).await;
+    assert!(sent_contributions(&mut rx).is_empty());
+
+    // With 450 counted there, 70 s are left: a share is 35 s, and this
+    // device has 20 s unsent; it wakes when it reaches the share, so the
+    // other device hears before the total can pass the limit.
+    other.contribute(&f, &rule, window, 450.0).await;
+    assert!(sent_contributions(&mut rx).is_empty());
+    // u + x = (H - x) / 2 with u = 20 and H = 70: x = 10 s.
+    let woke = f.wake().await;
+    assert_eq!(woke, START.plus(90_000));
+    let sent = sent_contributions(&mut rx);
+    assert_eq!(sent, vec![(woke, 90.0)]);
+
+    // With 505 counted there, 5 s are left: the next five seconds go out
+    // when they are counted (the floor of a step), and the crossing a
+    // millisecond later, when this device blocks.
+    other.contribute(&f, &rule, window, 505.0).await;
+    let woke = f.wake().await;
+    assert_eq!(woke, START.plus(95_000));
+    assert_eq!(sent_contributions(&mut rx), vec![(woke, 95.0)]);
+    assert!(f.blocked_apps().is_empty());
+    let woke = f.wake().await;
+    assert_eq!(woke, START.plus(95_001));
+    assert_eq!(sent_contributions(&mut rx), vec![(woke, 95.001)]);
+    assert_eq!(f.blocked_apps(), vec![YOUTUBE.to_string()]);
+}
+
+#[tokio::test]
+async fn a_contribution_replaced_before_it_was_sent_leaves_the_engine() {
+    let f = fixture();
+    f.youtube_limit(3600).await;
+    f.front(YOUTUBE).await;
+    let held = |f: &Fixture| {
+        let st = f.node.state().unwrap();
+        st.engine.snapshot()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["body"]["type"] == "core/contribution")
+            .count()
+    };
+    // Ten minutes without reaching the relay: ten contributions recorded,
+    // each replacing the one before.
+    for _ in 0..40 {
+        f.clock.advance(15_000);
+        f.node.tick().await.unwrap();
+    }
+    assert_eq!(held(&f), 1);
+    let pending = f
+        .node
+        .state()
+        .unwrap()
+        .store
+        .pending_outbox_count()
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+    assert_eq!(held(&f), 1);
+    // Only the latest of them was sent.
+    let contributions = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/contribution".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(contributions.len(), 1);
+    assert!(pending < 40, "{pending} events were waiting");
+}

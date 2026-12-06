@@ -7,12 +7,11 @@ use std::sync::Arc;
 use mast_api::{StoredEvent, WatchMessage};
 use mast_catalog::Catalog;
 use mast_crypto::{new_event_id, open_event, rules_log, seal_event, CryptoError, Logged};
-use mast_engine::{Activity, Engine, Facts, Now, Retention};
-use mast_model::observe::PULSE_MS;
+use mast_engine::{Activity, Engine, Explanation, Facts, Now, Retention, RuleState};
 use mast_model::{
     Body, Capabilities, ClientId, ClientKind, Contribution, CoreEvent, Decoded, Envelope, EventId,
-    Heartbeat, MappingOp, RuleKind, RuleTime, SilencePolicy, StreamClass, StreamId, TimeMs, Total,
-    Zone, MODEL_VERSION, RULES_LOG_TYPES,
+    Heartbeat, MappingOp, PersonId, RuleId, RuleKind, RuleTime, SilencePolicy, Source, StreamClass,
+    StreamId, TimeMs, Total, Zone, MODEL_VERSION, RULES_LOG_TYPES,
 };
 use mast_store::{DeliveredEvent, EventMeta, EventQuery, RejectedEvent, Store};
 use tokio::sync::{broadcast, Notify};
@@ -23,6 +22,7 @@ use crate::browser::{
     SILENT_USAGE_RETENTION_MS,
 };
 use crate::clock::{Clock, TimeKeeper};
+use crate::contribute;
 use crate::error::{NodeError, Result};
 use crate::tracker::{Foreground, Tracker};
 use mast_view::ingest::{self, RefusedRule};
@@ -99,9 +99,8 @@ pub(crate) enum Accept {
 /// changes.
 #[derive(Debug, Default)]
 pub(crate) struct Published {
-    pub contributions: BTreeMap<(mast_model::RuleId, u32), (TimeMs, f64)>,
-    /// When each contribution was last published.
-    pub contributions_at: BTreeMap<(mast_model::RuleId, u32), TimeMs>,
+    /// What was last sent for each contribution, by rule and aggregate.
+    pub contributions: BTreeMap<(RuleId, u32), contribute::Sent>,
     pub totals: BTreeMap<String, u32>,
     pub heartbeat: Option<TimeMs>,
     pub totals_at: Option<TimeMs>,
@@ -258,7 +257,11 @@ impl State {
             received: None,
             body,
         };
-        self.store.record_local_event(&decoded, &envelope)?;
+        // An event this one replaced through its slot before it was sent
+        // will never come back stamped: drop it from the engine too.
+        for replaced in self.store.record_local_event(&decoded, &envelope)? {
+            self.engine.remove(&replaced);
+        }
         self.after_store(&decoded, true);
         self.outbox.notify_one();
         Ok(decoded)
@@ -1123,34 +1126,115 @@ impl State {
         Ok(())
     }
 
-    /// Publishes each contribution whose value or window changed.
-    pub fn publish_contributions(&mut self, contributions: Vec<Contribution>) -> Result<()> {
-        let now = self.now();
+    /// Publishes this device's contributions to shared aggregates when they
+    /// matter (see [`crate::contribute::plan`]). Returns when to look again
+    /// if one is held back or this device's count would reach a limit.
+    pub fn publish_contributions(
+        &mut self,
+        contributions: Vec<Contribution>,
+        rules: &[RuleState],
+        now: &Now,
+    ) -> Result<Option<TimeMs>> {
+        let mut wake: Option<TimeMs> = None;
+        let mut explained: BTreeMap<RuleId, Option<Explanation>> = BTreeMap::new();
+        let open_ends = self.open_foreground_ends();
         for c in contributions {
             let key = (c.rule.clone(), c.aggregate);
-            let value = (c.window_start, c.value);
-            let published = self.published.contributions.get(&key);
-            if published == Some(&value) {
-                continue;
+            let sent = self.published.contributions.get(&key).copied();
+            let reading = rules
+                .iter()
+                .find(|r| r.rule.id == c.rule)
+                .and_then(|state| {
+                    let aggregate =
+                        *mast_engine::aggregates(&state.rule).get(c.aggregate as usize)?;
+                    let explained = explained
+                        .entry(c.rule.clone())
+                        .or_insert_with(|| self.engine.explain(&self.facts, now, &c.rule))
+                        .as_ref()?
+                        .aggregates
+                        .iter()
+                        .find(|a| a.index == c.aggregate)?;
+                    // Still counting if a piece it counts is the interval
+                    // the tracker is growing, up to its end.
+                    let growing = explained
+                        .counted
+                        .iter()
+                        .filter(|piece| open_ends.get(&piece.event) == Some(&piece.end))
+                        .map(|piece| piece.end)
+                        .max();
+                    Some(contribute::Reading {
+                        now: now.time,
+                        window_start: c.window_start,
+                        value: c.value,
+                        others: explained.contributions.iter().map(|(_, v)| v).sum(),
+                        limit: aggregate.value,
+                        cmp: aggregate.cmp,
+                        devices: self.devices_of(&state.rule.subject),
+                        seconds: aggregate.source == Source::TargetSeconds,
+                        growing,
+                    })
+                });
+            let mut plan = match &reading {
+                Some(reading) => contribute::plan(sent.as_ref(), reading),
+                // Nothing to judge by: send a new window at once and a new
+                // value at most once a minute.
+                None => contribute::Plan {
+                    send: sent.is_none_or(|s| {
+                        s.window_start != c.window_start
+                            || (s.value != c.value
+                                && now.time.since(s.at) >= contribute::MAX_WAIT_MS)
+                    }),
+                    wake: None,
+                },
+            };
+            if plan.send {
+                let slot = format!("contribution/{}/{}", c.rule, c.aggregate);
+                let sent = contribute::Sent {
+                    window_start: c.window_start,
+                    value: c.value,
+                    at: now.time,
+                };
+                self.record_core(To::State, CoreEvent::Contribution(c), now.time, Some(slot))?;
+                self.published.contributions.insert(key, sent);
+                // What comes next, now that this has gone.
+                if let Some(reading) = &reading {
+                    plan = contribute::plan(Some(&sent), reading);
+                }
             }
-            // Use grows a little every tick while an interval is open; a
-            // new window goes out at once, a new value at most once a
-            // merge window, as often as usage used to be recorded.
-            let same_window = published.is_some_and(|(start, _)| *start == c.window_start);
-            let recent = self
-                .published
-                .contributions_at
-                .get(&key)
-                .is_some_and(|at| now.since(*at) < PULSE_MS);
-            if same_window && recent {
-                continue;
+            if let Some(at) = plan.wake {
+                wake = Some(wake.map_or(at, |w| w.min(at)));
             }
-            let slot = format!("contribution/{}/{}", c.rule, c.aggregate);
-            self.record_core(To::State, CoreEvent::Contribution(c), now, Some(slot))?;
-            self.published.contributions_at.insert(key.clone(), now);
-            self.published.contributions.insert(key, value);
         }
-        Ok(())
+        Ok(wake)
+    }
+
+    /// The ends of the foreground intervals the tracker is still growing,
+    /// by the ids the engine knows them under.
+    fn open_foreground_ends(&self) -> BTreeMap<EventId, TimeMs> {
+        self.open
+            .iter()
+            .filter_map(|(id, body)| match CoreEvent::from_body(body) {
+                Ok(Some(CoreEvent::Foreground(f))) => Some((
+                    id.clone(),
+                    body.time
+                        .plus(i64::try_from(f.duration_ms).unwrap_or(i64::MAX / 4)),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How many devices of `person` hold a grant now: the devices that may
+    /// be counting toward a shared limit about them.
+    fn devices_of(&self, person: &PersonId) -> usize {
+        self.facts
+            .clients
+            .values()
+            .filter(|c| {
+                c.kind == ClientKind::Device && &c.person == person && c.rules_at(None).is_some()
+            })
+            .count()
+            .max(1)
     }
 
     /// This device's totals for its current day (from 04:00 in its zone) by

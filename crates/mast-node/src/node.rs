@@ -714,9 +714,10 @@ impl Node {
                     None,
                 )?;
             }
-            st.publish_contributions(evaluation.contributions.clone())?;
-
             let all_rules = st.engine.rules(&facts, &now);
+            let contribution_wake =
+                st.publish_contributions(evaluation.contributions.clone(), &all_rules, &now)?;
+
             let mut front = st.foreground.clone().map(|fg| {
                 let activity = st.activity(&fg);
                 let decision = st.engine.decide(&facts, &now, &activity);
@@ -727,7 +728,13 @@ impl Node {
             let mut effective_blocks = evaluation.blocks.clone();
             let mut delegated_to_browser = BTreeSet::new();
             let mut silence_notes: BTreeMap<RuleId, String> = BTreeMap::new();
-            let mut next_change = evaluation.next_change;
+            // A contribution held back, or this device's count reaching a
+            // shared limit, wakes the run loop, which ticks so the count is
+            // measured up to then.
+            let mut next_change = match (evaluation.next_change, contribution_wake) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
 
             // When a browser window is in front on the desktop, coordinate
             // between the browser extension and the desktop platform enforcer.

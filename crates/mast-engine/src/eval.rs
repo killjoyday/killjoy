@@ -215,8 +215,9 @@ fn walk_aggregates<'c>(condition: &'c Condition, visit: &mut impl FnMut(&'c Aggr
     }
 }
 
-/// Every aggregate of a rule, numbered depth-first through `when` then `unless`.
-pub(crate) fn aggregates(rule: &Rule) -> Vec<&Aggregate> {
+/// Every aggregate of a rule, numbered depth-first through `when` then
+/// `unless`, as contributions and explanations number them.
+pub fn aggregates(rule: &Rule) -> Vec<&Aggregate> {
     let mut found = Vec::new();
     walk_aggregates(&rule.when, &mut |a| found.push(a));
     if let Some(exit) = &rule.unless {
