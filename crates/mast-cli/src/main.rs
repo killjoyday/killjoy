@@ -5,6 +5,7 @@ mod commands;
 mod format;
 mod mcp;
 mod parse;
+mod service;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -121,11 +122,46 @@ pub enum Command {
         #[arg(long)]
         detail: Option<String>,
     },
+    /// Install, remove or check the systemd user service that runs mastd.
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
     /// Run the MCP server on stdin and stdout.
     Mcp {
         /// The longest retirement delay of a block an agent may add, in hours.
         #[arg(long, default_value_t = 24)]
         max_retire_hours: u64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServiceCommand {
+    /// Write the systemd user unit for mastd, then enable and start it.
+    Install {
+        /// The mastd to run. Default: the one next to this mast, or on PATH.
+        #[arg(long, value_name = "PATH")]
+        mastd: Option<PathBuf>,
+        /// Where to write mastd.service. Default ~/.config/systemd/user.
+        #[arg(long, value_name = "DIR")]
+        unit_dir: Option<PathBuf>,
+        /// Only write the unit; don't run systemctl.
+        #[arg(long)]
+        no_systemctl: bool,
+    },
+    /// Stop and disable the service and remove its unit. Data is kept.
+    Uninstall {
+        #[arg(long, value_name = "DIR")]
+        unit_dir: Option<PathBuf>,
+        /// Only remove the unit; don't run systemctl.
+        #[arg(long)]
+        no_systemctl: bool,
+    },
+    /// Whether the unit is installed, enabled and running, and whether the
+    /// service answers on its socket.
+    Status {
+        #[arg(long, value_name = "DIR")]
+        unit_dir: Option<PathBuf>,
     },
 }
 

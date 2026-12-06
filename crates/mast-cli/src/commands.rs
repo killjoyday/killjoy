@@ -21,9 +21,14 @@ use crate::{PairCommand, Range, RetirementCommand, RuleCommand, TargetArgs, Term
 
 pub async fn run(cli: Cli) -> Result<()> {
     let client = match cli.socket {
-        Some(path) => Client::new(path),
-        None => Client::from_env()?,
+        Some(path) => Ok(Client::new(path)),
+        None => Client::from_env(),
     };
+    if let Command::Service { command } = cli.command {
+        // Installing doesn't need the socket, and status reports on it.
+        return crate::service::run(command, client.map_err(Into::into), cli.json).await;
+    }
+    let client = client?;
     let out = Out { json: cli.json };
     match cli.command {
         Command::Status => status(&client, out).await,
@@ -258,6 +263,7 @@ pub async fn run(cli: Cli) -> Result<()> {
                 .ok_or_else(|| anyhow!("--max-retire-hours is too large"))?;
             crate::mcp::serve(client, max_retire_ms).await
         }
+        Command::Service { .. } => unreachable!("handled above"),
     }
 }
 

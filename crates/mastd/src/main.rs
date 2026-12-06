@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use clap::Parser;
-use mast_linux::LinuxPlatform;
+use mast_linux::{BackendKind, LinuxPlatform};
 use mast_node::{Node, NodeConfig};
 use mast_platform::Platform;
 use tokio::signal::unix::{signal, SignalKind};
@@ -204,6 +204,18 @@ async fn open_platform(choice: &PlatformChoice) -> Result<Arc<dyn Platform>> {
         }
         PlatformChoice::Desktop | PlatformChoice::DryRun => {
             let mut linux = LinuxPlatform::detect().await;
+            if *linux.backend() == BackendKind::None {
+                // The environment is read once, so waiting wouldn't help.
+                // Under systemd this usually means the service started
+                // before the compositor imported its environment; exiting
+                // lets Restart=on-failure try again.
+                anyhow::bail!(
+                    "no graphical session: neither WAYLAND_DISPLAY nor DISPLAY is set. \
+                     Run mastd from the desktop session, or have the compositor run \
+                     `systemctl --user import-environment WAYLAND_DISPLAY DISPLAY \
+                     HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP`"
+                );
+            }
             if *choice == PlatformChoice::DryRun {
                 linux = linux.into_dry_run().0;
                 tracing::info!("dry run: enforcement is logged, not carried out");

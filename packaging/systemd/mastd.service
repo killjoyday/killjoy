@@ -1,0 +1,40 @@
+# The Mast service, as a systemd user unit. `mast service install` writes
+# this file to ~/.config/systemd/user/ with ExecStart pointing at the mastd it
+# finds; packagers can install it to /usr/lib/systemd/user/ as it is.
+#
+# mastd needs the desktop session's environment (WAYLAND_DISPLAY or DISPLAY,
+# and HYPRLAND_INSTANCE_SIGNATURE on Hyprland). If it starts before the
+# compositor has imported that into the user manager, it exits and is
+# restarted until the environment is there. See docs/linux.md.
+
+[Unit]
+Description=Mast screen time service
+After=graphical-session.target
+# Keep restarting while the desktop isn't up yet.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/mastd
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=20
+
+# Hardening that leaves Wayland and X11 sockets, the session D-Bus and the
+# API socket alone. Options that need a mount namespace (ProtectSystem,
+# ProtectHome, PrivateTmp) are left out: in a user manager they imply a user
+# namespace, and a data directory or socket configured outside the defaults
+# would be cut off.
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=default.target
