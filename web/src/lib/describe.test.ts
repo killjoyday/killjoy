@@ -4,6 +4,7 @@ import type { Rule, RuleState } from '../api/types';
 import {
   actionsText,
   conditionText,
+  countedPerDevice,
   progressText,
   retireConsequence,
   retireText,
@@ -141,6 +142,31 @@ describe('state', () => {
 
     const agentRule = demo('Evening Reddit pause');
     expect(senderName(agentRule.sender, ctx)).toBe('Claude (coach)');
+  });
+
+  it('reads a rule counted on each device, as the web app reports it', () => {
+    const rule: Rule = {
+      ...demo('Everything').rule,
+      when: { aggregate: { source: 'target_seconds', window: 'day', scope: 'local', cmp: 'over', value: 3600 } },
+    };
+    expect(countedPerDevice({ source: 'target_seconds', window: 'day', scope: 'local', cmp: 'over', value: 1 })).toBe(true);
+    expect(countedPerDevice({ source: 'target_seconds', window: 'session', cmp: 'over', value: 1 })).toBe(true);
+    expect(countedPerDevice({ source: 'target_seconds', window: 'day', cmp: 'over', value: 1 })).toBe(false);
+    const progress = {
+      value: 900,
+      limit: 3600,
+      by_device: [
+        { device: 'c_aaaaaaaaaaaaaaaaaaaaaaaaaa', name: 'laptop', this_device: false, value: 900 },
+        { device: 'c_bbbbbbbbbbbbbbbbbbbbbbbbbb', name: 'Pixel 8', this_device: false, value: 120 },
+      ],
+    };
+    const both = progressText(rule, progress, ctx);
+    expect(both.summary).toBe('15m of 1h used on laptop');
+    expect(both.inline).toBe('15m of 1h used on laptop, 45m left (laptop 15m, Pixel 8 2m)');
+    const one = progressText(rule, { ...progress, by_device: progress.by_device.slice(0, 1) }, ctx);
+    expect(one.inline).toBe('15m of 1h used on laptop, 45m left');
+    // On a device's own dashboard a rule like this has no breakdown.
+    expect(progressText(rule, { value: 900, limit: 3600 }, ctx).inline).toBe('15m of 1h used, 45m left');
   });
 
   it('describes a lift', () => {

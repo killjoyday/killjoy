@@ -31,6 +31,11 @@ impl World {
     /// `detail`, appending to `rules`, adding blocks retirable within a day
     /// and starting retirements.
     fn new() -> Self {
+        Self::reading_detail(true)
+    }
+
+    /// As [`World::new`], with or without the device's `detail` stream.
+    fn reading_detail(detail: bool) -> Self {
         let device = Identity::generate();
         let web = Identity::generate();
         let account = new_account_id();
@@ -68,9 +73,14 @@ impl World {
         for s in [
             stream(StreamClass::Summary, None),
             stream(StreamClass::State, None),
-            stream(StreamClass::Detail, Some(device.client_id())),
         ] {
             streams.insert(s, vec![StreamOp::Read]);
+        }
+        if detail {
+            streams.insert(
+                stream(StreamClass::Detail, Some(device.client_id())),
+                vec![StreamOp::Read],
+            );
         }
         streams.insert(
             stream(StreamClass::Rules, None),
@@ -505,6 +515,116 @@ fn explain_rule_lists_other_devices_detail_pieces() {
     assert_eq!(other[0]["basis"], "active");
     assert_eq!(other[0]["domain"], "youtube.com");
     assert_eq!(other[1]["basis"], "audible");
+}
+
+/// A rule counted on each device: the browser has no usage of its own, so
+/// it counts the rule as the device does, from the intervals the device sent.
+#[test]
+fn a_rule_counted_per_device_shows_each_devices_count() {
+    let mut w = World::new();
+    let device = w.device.clone();
+    let rule_id = "r_videoeachdevice000000000";
+    let rule = json!({
+        "id": rule_id,
+        "owner": w.person,
+        "subject": w.person,
+        "kind": "block",
+        "name": "Video hour on each device",
+        "target": { "any": [{ "category": "video" }] },
+        "when": {
+            "aggregate": {
+                "source": "target_seconds",
+                "window": "day",
+                "scope": "local",
+                "cmp": "over",
+                "value": 3600.0
+            }
+        },
+        "action": [{ "do": "block" }],
+        "time": { "zone": "UTC", "day_resets": 0 },
+        "retire": { "delay_ms": 0 }
+    });
+    let rule_ev = w.event(&device, StreamClass::Rules, "core/rule", 1_000, 1_000, rule);
+    let front = w.event(
+        &device,
+        StreamClass::Detail,
+        "core/foreground",
+        2 * HOUR,
+        2 * HOUR + 15 * 60_000,
+        // As a device records it: with the catalogue's labels.
+        json!({
+            "duration_ms": 15 * 60_000,
+            "app": "com.google.android.youtube",
+            "service": "youtube",
+            "category": "video"
+        }),
+    );
+    let active = w.event(
+        &device,
+        StreamClass::Detail,
+        "core/presence",
+        2 * HOUR,
+        2 * HOUR + 15 * 60_000,
+        json!({ "duration_ms": 15 * 60_000, "state": "active" }),
+    );
+    w.ingest(vec![rule_ev, front, active]);
+
+    let rules = w.rules(3 * HOUR);
+    let progress = &rules[0]["progress"];
+    assert_eq!(progress["value"], 900.0);
+    assert_eq!(progress["limit"], 3600.0);
+    assert_eq!(progress.get("shared"), None);
+    let by_device = progress["by_device"].as_array().unwrap();
+    assert_eq!(by_device.len(), 1);
+    assert_eq!(by_device[0]["device"], device.client_id().as_str());
+    assert_eq!(by_device[0]["value"], 900.0);
+
+    let at = json!({ "now": 3 * HOUR }).to_string();
+    let explained: Value =
+        serde_json::from_str(&w.core.explain_rule(rule_id, &at).unwrap()).unwrap();
+    let agg = &explained["aggregates"][0];
+    assert_eq!(agg["value"], 900.0);
+    assert_eq!(agg["own"], 0.0);
+    assert_eq!(
+        agg["contributions"][0]["device"],
+        device.client_id().as_str()
+    );
+    assert_eq!(agg["contributions"][0]["value"], 900.0);
+    let other = agg["other_counted"].as_array().unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0]["device"], device.client_id().as_str());
+    assert_eq!(other[0]["app"], "com.google.android.youtube");
+}
+
+/// Without the right to read a device's usage, the browser can't count a
+/// rule counted on each device, and reports no progress rather than zero.
+#[test]
+fn a_rule_counted_per_device_has_no_progress_without_readable_usage() {
+    for detail in [true, false] {
+        let mut w = World::reading_detail(detail);
+        let device = w.device.clone();
+        let rule = json!({
+            "id": "r_videoeachdevice000000001",
+            "owner": w.person,
+            "subject": w.person,
+            "kind": "block",
+            "target": { "any": [{ "category": "video" }] },
+            "when": { "aggregate": {
+                "source": "target_seconds", "window": "day", "scope": "local", "cmp": "over", "value": 60.0
+            } },
+            "action": [{ "do": "block" }],
+            "time": { "zone": "UTC", "day_resets": 0 },
+            "retire": { "delay_ms": 0 }
+        });
+        let rule_ev = w.event(&device, StreamClass::Rules, "core/rule", 1_000, 1_000, rule);
+        w.ingest(vec![rule_ev]);
+        let progress = &w.rules(3 * HOUR)[0]["progress"];
+        if detail {
+            assert_eq!(progress["by_device"][0]["value"], 0.0);
+        } else {
+            assert_eq!(*progress, Value::Null);
+        }
+    }
 }
 
 /// An account made with version 1 grants keeps its rules when it moves to

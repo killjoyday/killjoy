@@ -13,16 +13,19 @@
 use std::collections::BTreeSet;
 
 use mast_api::{
-    DecideQuery, Decision, EventsQuery, NewRule, Template, UsageDetailQuery, UsageSummaryQuery,
+    DecideQuery, Decision, DeviceContribution, EventsQuery, NewRule, RuleProgress, Rules, Template,
+    UsageDetailQuery, UsageSummaryQuery,
 };
 use mast_crypto::{new_rule_id, AccountSecret};
 use mast_engine::{Activity, Engine, Facts, Now};
 use mast_model::{
-    AccountId, Body, ClientId, ClientKind, CoreEvent, Decoded, EventId, PersonId, RuleId,
-    StreamClass, StreamId, TimeMs, RULES_LOG_TYPES,
+    AccountId, Aggregate, Body, ClientId, ClientKind, CoreEvent, Decoded, EventId, PersonId,
+    RuleId, Source, StreamClass, StreamId, StreamOp, TimeMs, RULES_LOG_TYPES,
 };
 use mast_view::ingest::{self, RefusedRule};
-use mast_view::{Labeler, MemoryHistory, Reader, Roster, ViewError};
+use mast_view::{
+    first_aggregate, is_shared_aggregate, Labeler, MemoryHistory, Reader, Roster, ViewError,
+};
 use serde::{Deserialize, Serialize};
 
 /// What the web app knows about itself and its account, from the pairing
@@ -116,6 +119,12 @@ fn bad(error: ViewError) -> Fail {
         ViewError::BadRequest(message) => Fail(format!("bad_request: {message}")),
         other => js(other),
     }
+}
+
+/// Whether each device counts `aggregate` from its own usage alone, rather
+/// than summing devices' contributions or counting events.
+fn counted_per_device(aggregate: &Aggregate) -> bool {
+    !is_shared_aggregate(aggregate) && !matches!(aggregate.source, Source::Events { .. })
 }
 
 fn json<T: Serialize>(value: &T) -> Result<String, Fail> {
@@ -258,24 +267,164 @@ impl Core {
             name: &self.name,
             open: Vec::new(),
         };
-        json(&reader.rules(&mut self.engine, &now).map_err(bad)?)
+        let mut rules = reader.rules(&mut self.engine, &now).map_err(bad)?;
+        self.per_device_progress(&mut rules, &now);
+        json(&rules)
+    }
+
+    /// Progress for rules counted on each device on its own. A device counts
+    /// such a rule from its own usage alone, and the browser has none, so
+    /// what `mast-view` reports here would be zero. Instead the engine counts
+    /// the rule once as each of the subject's devices whose usage this
+    /// browser may read, from the intervals that device has sent: what that
+    /// device shows, less the interval it is still recording. `by_device`
+    /// lists them and `value` is the highest, the device nearest the limit.
+    /// With no such device the rule has no progress, and the screen says why.
+    fn per_device_progress(&self, rules: &mut Rules, now: &Now) {
+        let mut scratch: Option<Engine> = None;
+        for state in &mut rules.rules {
+            let Some(limit) = first_aggregate(&state.rule.when) else {
+                continue;
+            };
+            if !counted_per_device(limit) || state.progress.is_none() {
+                continue;
+            }
+            let engine = scratch.get_or_insert_with(|| self.engine.clone());
+            let mut by_device: Vec<DeviceContribution> = self
+                .readable_devices(&state.rule.subject, now.time)
+                .into_iter()
+                .map(|device| {
+                    let value = engine
+                        .explain(&self.facts_as(&device), now, &state.rule.id)
+                        .and_then(|e| e.aggregates.into_iter().find(|a| a.index == 0))
+                        .map_or(0.0, |a| a.own);
+                    DeviceContribution {
+                        name: Some(self.roster.name(&device)),
+                        device,
+                        this_device: false,
+                        value,
+                    }
+                })
+                .collect();
+            by_device.sort_by(|a, b| {
+                b.value
+                    .total_cmp(&a.value)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.device.cmp(&b.device))
+            });
+            state.progress = by_device.first().map(|top| RuleProgress {
+                value: top.value,
+                limit: limit.value,
+                shared: false,
+                by_device: by_device.clone(),
+            });
+        }
+    }
+
+    /// The valid devices of `person` whose `detail` stream, where their
+    /// usage is, this browser's grant lets it read.
+    fn readable_devices(&self, person: &PersonId, now: TimeMs) -> Vec<ClientId> {
+        let clients = self.roster.clients(now);
+        let Some((me, _)) = clients.get(&self.roster.me) else {
+            return Vec::new();
+        };
+        clients
+            .iter()
+            .filter(|(id, (grant, valid))| {
+                *valid
+                    && grant.kind == ClientKind::Device
+                    && &grant.person == person
+                    && me.allows(
+                        &self.roster.stream(StreamClass::Detail, Some(id)),
+                        StreamOp::Read,
+                    )
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// The facts as `device` holds them: the engine and the views count
+    /// "this device's" usage from `this_device`.
+    fn facts_as(&self, device: &ClientId) -> Facts {
+        let mut facts = self.facts.clone();
+        facts.this_device = device.clone();
+        facts
     }
 
     /// `GET /rules/{id}/explain`, for the moment in `at`. The browser
-    /// records no usage, so a rule's own count here is zero and what it
-    /// counts comes from devices' contributions.
+    /// records no usage, so a rule's own count here is zero. A shared
+    /// aggregate counts devices' contributions. One counted on each device
+    /// is explained as each readable device of the subject counts it (see
+    /// [`Core::per_device_progress`]): its pieces are listed under that
+    /// device, with its count as the device's value, and `value` is the
+    /// highest of them.
     pub fn explain_rule(&self, rule: &str, at: &str) -> Result<String, Fail> {
         let rule: RuleId = serde_json::from_value(serde_json::Value::String(rule.to_owned()))
             .map_err(|e| Fail(format!("bad_request: {e}")))?;
         let now = self.now(at)?;
-        match self
+        let Some(mut explanation) = self
             .reader()
             .explain_rule(&self.engine, &now, rule.clone())
             .map_err(bad)?
-        {
-            Some(explanation) => json(&explanation),
-            None => Err(Fail(format!("not_found: no rule {rule}"))),
+        else {
+            return Err(Fail(format!("not_found: no rule {rule}")));
+        };
+        let Some(state) = self
+            .engine
+            .rules(&self.facts, &now)
+            .into_iter()
+            .find(|r| r.rule.id == rule && !r.awaiting_acceptance)
+        else {
+            return json(&explanation);
+        };
+        let aggregates = mast_engine::aggregates(&state.rule);
+        let local = |index: u32| {
+            usize::try_from(index)
+                .ok()
+                .and_then(|i| aggregates.get(i))
+                .is_some_and(|a| counted_per_device(a))
+        };
+        if !explanation.aggregates.iter().any(|a| local(a.index)) {
+            return json(&explanation);
         }
+        let engine = self.engine.clone();
+        for device in self.readable_devices(&state.rule.subject, now.time) {
+            let facts = self.facts_as(&device);
+            let reader = Reader {
+                facts: &facts,
+                ..self.reader()
+            };
+            let Some(theirs) = reader
+                .explain_rule(&engine, &now, rule.clone())
+                .map_err(bad)?
+            else {
+                continue;
+            };
+            let name = self.roster.name(&device);
+            for (ours, theirs) in explanation
+                .aggregates
+                .iter_mut()
+                .zip(theirs.aggregates)
+                .filter(|(ours, _)| local(ours.index))
+            {
+                ours.contributions.push(DeviceContribution {
+                    device: device.clone(),
+                    name: Some(name.clone()),
+                    this_device: false,
+                    value: theirs.own,
+                });
+                ours.value = ours.value.max(theirs.own);
+                ours.other_counted
+                    .extend(theirs.counted.into_iter().map(|mut piece| {
+                        piece.device = Some(device.clone());
+                        piece
+                    }));
+            }
+        }
+        for a in &mut explanation.aggregates {
+            a.other_counted.sort_by_key(|p| (p.start, p.end));
+        }
+        json(&explanation)
     }
 
     /// `GET /usage/summary`.

@@ -21,7 +21,7 @@ import { useDebounced, useLoad, useWatch } from '../state/hooks';
 import { api, clientName, connection, ctx, currentNow, now, refreshRules, rules, rulesError, status, webApp } from '../state/store';
 import { Confirm, Empty, Loading } from '../ui/common';
 import { proposals, retireProblem } from '../state/rights';
-import { RulesNote } from '../ui/rights';
+import { RulesNote, perDeviceGap } from '../ui/rights';
 
 type Bucket = 'waiting' | 'now' | 'standing' | 'retired';
 
@@ -180,6 +180,7 @@ function RuleRow({ state }: { state: RuleState }) {
         {retired ? s.detail[0] : retireShort(state.rule, c)}
         {by && ` · added by ${by}`}
         {prog && ` · ${prog.inline}`}
+        {!prog && perDeviceGap(state, true) && ` · ${perDeviceGap(state, true)}`}
       </p>
       {awaitsMe(state, c) ? (
         <div class="controls">
@@ -393,7 +394,7 @@ export function RuleDetail({ id }: { id: string }) {
                     style={{ width: `${pct}%` }}
                   />
                 </div>
-                {state.progress.shared && prog.devices.length > 0 && (
+                {prog.devices.length > (state.progress.shared ? 0 : 1) && (
                   <ul class="list tight">
                     {prog.devices.map((d) => (
                       <li key={d.id} class="spread small">
@@ -407,6 +408,11 @@ export function RuleDetail({ id }: { id: string }) {
                   </ul>
                 )}
               </div>
+            )}
+            {perDeviceGap(state) && (
+              <p class="muted" role="note">
+                {perDeviceGap(state)}
+              </p>
             )}
             {state.wins_against && state.wins_against.length > 0 && (
               <p class="muted">
@@ -558,7 +564,8 @@ function WhatCounted({ state }: { state: RuleState }) {
                     ))}
                   </div>
                   <div class="spread explain-total">
-                    <span>Total counted</span>
+                    {/* Counted on each device on its own: the devices aren't added up. */}
+                    <span>{!state.progress?.shared && grouped.devices.length > 1 ? 'Highest on one device' : 'Total counted'}</span>
                     <span class="num">{formatExplainValue(grouped.total, grouped.unit)}</span>
                   </div>
                 </>
