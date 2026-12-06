@@ -45,12 +45,14 @@ Why these defaults:
 | Append event rate | `APPEND_RATE_EVENTS` / `APPEND_RATE_WINDOW_MS` | `1000` events / `60000` ms | Per authenticated client | `429 rate_limited`, exact `Retry-After` in seconds |
 | Stored event bytes per client | `MAX_CLIENT_BYTES` | `67108864` (64 MiB) | Per authenticated client | `507 quota_exceeded` |
 | Stored event bytes per account | `MAX_ACCOUNT_BYTES` | `268435456` (256 MiB) | Per account | `507 quota_exceeded` |
+| Youngest event a prune may delete | `PRUNE_MIN_AGE_MS` | `7776000000` (90 days) | Per prune request | Younger events are kept; the prune still succeeds |
 
 Why these defaults:
 
 - **Append rate (`1000` events / 60 s):** steady-state observation is ~2–60 events/min per device (`docs/node.md`). A ceiling of 1,000 events/min fits roughly four full 256-event catch-up batches per minute when a device comes back online, while keeping a runaway app or agent from flooding the account. Keep `APPEND_RATE_EVENTS >= 256` so a single maximum-size batch can always fit in a fresh window.
 - **Per-client quota (`64 MiB`):** at ~0.7 KiB per encrypted envelope and ~200–500 events/day on an active desktop, 64 MiB holds roughly 6 months of single-device history while preventing one client from filling the whole account.
 - **Per-account quota (`256 MiB`):** room for several active devices in one account while bounding Durable Object SQLite usage.
+- **Prune floor (`90 days`):** devices keep 90 days of history themselves, so the relay never deletes what a device still shows or counts, whatever a prune record asks. Raising it is always safe. Lowering it below the devices' history retention lets a device delete its own recent events from the relay; `just e2e-node` sets it to 1 ms on a local relay to see a prune free storage, and nothing else should.
 
 ### Structural protocol limits (fixed by `docs/protocol.md`)
 
@@ -105,20 +107,25 @@ The relay never sees `account_secret` or any stream private key. For each stored
 
 In protocol v1, **the relay cannot tell which stream id is `rules`, `summary`, `state`, `detail`, or `ext`**. Core stream ids are derived as `HMAC-SHA256(account_secret, "mast/stream/v1\n" + class + "\n" + owner)`, and full device grants allow `"*"`. Even an app or agent grant that lists individual stream ids can include the `rules` stream if it holds rule rights. Nor can the relay read event types or see how long an active rule's aggregation window is.
 
-### What the relay may and may not delete
+### What may be deleted
 
-- **Never delete from `rules`.** Removing a `core/rule`, `core/cancel` or `core/mapping` directly weakens or lifts blocks. Removing any counted `rules` event also breaks Decision D's running `rules` log hash carried in heartbeats: any device catching up or joining later would never match the sender's log and would enter fail-closed lock-out permanently.
-- **Do not delete `detail` or `ext` blindly.** Devices prune local `detail` history after 90 days (`HISTORY_RETENTION_MS`, see `docs/node.md`), *except* `Engine::prune` keeps any longer window an active rule reads. A relay that deleted `detail` at a fixed age without knowing active rule windows could drop usage a long-window rule still counts.
-- **Slotted events replace themselves.** Events with a `slot` (`core/total`, `core/contribution`, `core/heartbeat`, `core/capabilities`, `core/snapshot`, `core/directory`) already delete their predecessor from `events` on replacement, keeping only the latest per `(stream, sender, slot)`. Their ids are recorded in `replaced` (~100 bytes/row) so retrying an old id returns its original `seq` and cannot resurrect the replaced event. Pruning `replaced` requires a safe replay horizon so an old replaced event can never be accepted again as new.
+- **Never anything in `rules`.** Removing a `core/rule`, `core/cancel` or `core/mapping` directly weakens or lifts blocks. Removing any counted `rules` event also breaks decision D's rules log carried in heartbeats: any device catching up or joining later would never match the sender's log and would block everything for good.
+- **Nothing in `state` or `summary`, and no grant, revocation, stream key, wrapped key or prune record.** `state` carries approvals and proposal answers that are kept for good; what in it is replaced is already replaced through slots. `summary` carries one slotted total a day per device.
+- **`detail` only as far as every device would delete it itself.** Devices keep 90 days of history (`HISTORY_RETENTION_MS`, see `docs/node.md`), and a device keeps its own usage longer when a rule reads further back (`Engine::prune`). A relay that deleted `detail` at a fixed age without knowing rule windows could drop usage a long-window rule still counts.
+- **`replaced` tombstones once old.** Events with a `slot` replace their predecessor in `events`, and the predecessor's id goes to `replaced` (~100 bytes a row) so that sending it again returns its original `seq` instead of bringing it back. Only its sender can send it again. After 90 days the sender's outbox has long forgotten it, and a sender that wanted an old value back could as well sign it again, so the tombstone can go.
 
-### Why relay-side deletion is omitted here
+### Pruning: a device-signed watermark
 
-Because protocol v1 gives the relay no safe way to distinguish `rules` from `detail` or `ext`, and no way to know active rule windows, **automatic relay-side deletion is intentionally left out of this change**. Deleting events without knowing the stream class risks deleting a block or tripping Decision D's rules-log lock-out.
+The relay deletes events only when their sender asks, with a signed prune record (`docs/protocol.md`, "Pruning"). In short:
 
-Two safe designs for adding relay-side retention later (as a protocol addition):
+- **Who.** A `device` with `issue: true`, for its own events in one stream, signed under `"mast/prune/v1"`. Apps and agents can't ask, and nobody can ask for another client's events. The SDK has no call for it.
+- **What.** Events in that stream from that client below the record's `before`, and only those the relay stamped at least 90 days (`PRUNE_MIN_AGE_MS`) before it registers the record, plus that client's `replaced` rows as old. The node asks only for its own `detail` stream, with `before` at the lowest `seq` it still stores there, after its daily prune.
+- **What it reveals.** That one stream is the client's `detail` stream, which the relay could already guess from who sends to it and how much.
+- **A dishonest asker.** The relay can't check that the stream is `detail`; devices can, from the account secret. They read the newest record of each client and stream with the grants. A record naming any other stream puts its client among those whose rules a device doesn't hold, for good, so the account blocks everything rather than miss a rule. What else a device could delete of its own (old usage, its own past heartbeats) is about itself, and it could already report anything it likes about itself.
+- **A dishonest relay.** Deleting `rules` events without being asked is decision D: the sender's heartbeat still counts them, so devices block everything until they hold them. Deleting `detail`, `state` or `summary` events without being asked loses history and, for `state`, approvals or answers to proposals, which makes things stricter: an approval missing means a retirement waits. That is the same as a relay that stops delivering, which Mast does not try to stop.
+- **Quotas.** The deletion lowers `client_usage` and `quota_state.total_bytes` in the same transaction, so a client or account at quota can send again once it has freed enough. The answer says what was freed and what is stored now.
 
-1. **Device-signed prune watermark (recommended):** a device with `issue: true` periodically signs a prune request naming `(account, stream, before_seq)` for streams it knows are safe to trim (never `rules`, and never inside any active rule window, e.g. `detail` older than 90 days once no rule reads past it). The relay verifies the signature against a valid issuing device grant and deletes matching rows from `events`, updates `client_usage` and `quota_state`, and optionally compacts `replaced` once below a per-sender horizon. This keeps stream classes private from the relay until a device explicitly asks to prune a stream, and guarantees the relay never deletes `rules` or active rule history.
-2. **Declared retention class on stream key records:** add a signed `retention` field (such as `"keep"` vs `"90d"`) to `StreamKeyPayload` (with `rules` and `summary` always `"keep"`). Simpler for the relay to execute via Durable Object alarms, but requires bounding rule windows to the retention period and reveals which stream ids are `detail`/`ext`.
+The other design considered, a retention class declared on stream key records, was not taken: it reveals every stream's class to the relay up front, ties rule windows to the relay's retention, and existing streams have records without it that can't be changed.
 
 ### What is built now (quota enforcement)
 
@@ -128,11 +135,12 @@ Two safe designs for adding relay-side retention later (as a protocol addition):
 - If any event in a batch would push the client or account over quota (`delta > 0`), the entire batch transaction rolls back atomically and the relay returns `507` `{ "error": { "code": "quota_exceeded", "message": "..." } }`. No partial batch is stored, `seq` does not advance, and nothing is broadcast.
 - **Slot replacements with `delta <= 0`** (such as a heartbeat or contribution replacing its previous value without growing storage) **still succeed when at quota**, so liveness and shared-aggregate updates keep working.
 - **Idempotent retries** of already-stored or already-replaced event ids add `0` bytes and still return their original `seq` and `received`.
-- Quota counters measure live `events.envelope` bytes (`LENGTH(CAST(envelope AS BLOB))`). `replaced` tombstone growth is tracked as part of the future retention design above.
+- Quota counters measure live `events.envelope` bytes (`LENGTH(CAST(envelope AS BLOB))`). `replaced` tombstones are not counted; pruning removes the old ones.
+- A prune (above) subtracts what it deletes from both counters in its own transaction.
 
 ### What clients do on quota refusal
 
-- **Device (`mast-node`):** refusing the whole append request with `507 quota_exceeded` (rather than per-event `rejected`, which `mast-store` marks permanently failed) ensures `mast-node` keeps all unsent events in its local outbox, records the error in `status.relay_error`, backs off up to 60 s, never marks itself revoked, and continues enforcing all rules locally.
+- **Device (`mast-node`):** refusing the whole append request with `507 quota_exceeded` (rather than per-event `rejected`, which `mast-store` marks permanently failed) ensures `mast-node` keeps all unsent events in its local outbox, records the error in `status.relay_error`, backs off up to 60 s, never marks itself revoked, and continues enforcing all rules locally. It also sends its prune watermark at once, at most once an hour, rather than waiting for its daily prune. That is safe because the watermark is the same one it would send after the prune: it covers only what the device has already deleted itself.
 - **SDK (`sdk/ts`):** throws `RelayError` with `relayCode === "quota_exceeded"`, `status === 507`, and `retryable === false`, so apps and agents surface the quota failure immediately without spinning.
 
 ## No URL logging (decision J)
@@ -149,7 +157,8 @@ WebSocket subscriptions carry authentication parameters (`mast_client`, `mast_ti
 - **Normal usage:** existing clients operating within the defaults (<= 1 pairing/min, <= 1,000 events/min, < 64 MiB/client, < 256 MiB/account) see no behaviour change.
 - **Existing clients hitting `429` before upgrading:** older `mast-sync` and `sdk/ts` builds already classify `429 rate_limited` as retryable, keep outbox events, and never treat `429` as revocation. Upgrading adds `Retry-After` compliance so they wait the full window instead of retrying earlier on exponential backoff.
 - **Existing clients hitting `507 quota_exceeded` before upgrading:** older `mast-sync` builds fall back to `SyncError::UnexpectedStatus { status: 507, body }` (events stay in the outbox, surfaced in `status.relay_error`, not treated as revocation); older `sdk/ts` builds receive `RelayError(null, 507, ...)`. Upgrading parses `QuotaExceeded` / `"quota_exceeded"` cleanly.
-- **Pre-existing `Account` Durable Objects:** `quota_state` and `client_usage` are created lazily as separate tables on the first append and backfilled once from `events` inside the transaction. No existing table (`meta`, `events`, `replaced`, etc.) is altered.
+- **Pruning:** a new route, `POST /v1/accounts/{a}/prunes`, and a new `prunes` list in `GET /v1/accounts/{a}/grants`. Clients from before it never call the route and ignore the list (every client reads that response leniently). Reads skip deleted `seq`s as they already skip replaced ones. Nothing is deleted until an updated device asks, and then only its own `detail` events older than 90 days and its own `replaced` rows as old.
+- **Pre-existing `Account` Durable Objects:** the `prunes` table is created when the first prune is registered or the grants are listed; no existing table is altered. `quota_state` and `client_usage` are created lazily as separate tables on the first append and backfilled once from `events` inside the transaction. No existing table (`meta`, `events`, `replaced`, etc.) is altered.
 
 ### Rolling back
 
@@ -157,4 +166,5 @@ Running `pnpm exec wrangler rollback` in `relay/` is safe:
 
 - Edge `ratelimits` bindings are removed with the rolled-back Worker version.
 - Existing `Account` Durable Objects keep working under the older code because no existing table schema was changed; the older code simply ignores `quota_state` and `client_usage`.
+- Pruning stops: the older code answers `POST /prunes` with `not_found`, which updated nodes take as a relay without pruning, and lists no `prunes`. What was already deleted stays deleted; it was only events every device had deleted itself. The `prunes` table is left as it is and is read again on redeploy.
 - If the new version is later deployed again, `ensureQuotaCounters` compares `quota_state.seq` against `meta.seq` and automatically recomputes `client_usage` and `quota_state` from `events` if any appends happened while rolled back.
