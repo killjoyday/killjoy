@@ -1071,27 +1071,26 @@ impl Node {
         let (missing, me) = {
             let st = self.state()?;
             st.store.put_stream_keys(&records)?;
-            let missing: Vec<_> = records
+            let missing: Vec<StoredStreamKey> = records
                 .iter()
                 .filter(|r| {
                     !st.account
                         .private
                         .contains_key(&(r.stream.clone(), r.epoch))
                 })
-                .map(|r| (r.stream.clone(), r.epoch))
+                .cloned()
                 .collect();
             (missing, st.me().clone())
         };
-        for (stream, epoch) in missing {
-            match client.get_wrapped_key(&account, &stream, epoch, &me).await {
+        for record in missing {
+            let (stream, epoch) = (&record.stream, record.epoch);
+            match client.get_wrapped_key(&account, stream, epoch, &me).await {
                 Ok(wrapped) => {
                     let mut st = self.state()?;
-                    if let Ok(pair) = st.account.unwrap_key(&stream, epoch, &wrapped.wrapped) {
-                        st.store.set_stream_private_key(
-                            &stream,
-                            epoch,
-                            pair.to_bytes().as_ref(),
-                        )?;
+                    let now = st.now();
+                    if let Ok(pair) = st.account.unwrap_key(&record, &wrapped.wrapped, now) {
+                        st.store
+                            .set_stream_private_key(stream, epoch, pair.to_bytes().as_ref())?;
                     }
                 }
                 Err(error) if not_found(&error) => {}
@@ -1474,7 +1473,7 @@ impl Node {
                 .await
             {
                 Ok(wrapped) => {
-                    let _ = account.unwrap_key(&record.stream, record.epoch, &wrapped.wrapped);
+                    let _ = account.unwrap_key(record, &wrapped.wrapped, now);
                 }
                 Err(error) if not_found(&error) => {}
                 Err(error) => return Err(error.into()),

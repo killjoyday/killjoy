@@ -443,14 +443,34 @@ impl Account {
         }
     }
 
-    /// Unwraps a stream key wrapped to this device and keeps it.
+    /// Unwraps a stream key wrapped to this device and keeps it, if it is
+    /// the key `record` announces for that stream epoch. A wrapped key isn't
+    /// signed, so anyone who knows this device's public key, the relay
+    /// included, can wrap one. Kept, a wrong key would stop this device from
+    /// ever reading the epoch (it wouldn't ask again) and would be wrapped on
+    /// to every client it admits. Refused, the right one is fetched at the
+    /// next refresh.
     pub fn unwrap_key(
         &mut self,
-        stream: &StreamId,
-        epoch: u32,
+        record: &StoredStreamKey,
         wrapped: &str,
+        now: TimeMs,
     ) -> Result<EncKeyPair> {
+        let (stream, epoch) = (&record.stream, record.epoch);
+        let announced = self
+            .grants
+            .verify_stream_key(&record.record, self.check_time(now))?;
+        if announced.stream != *stream || announced.epoch != epoch {
+            return Err(NodeError::Conflict(
+                "a stream key record names another stream or epoch".into(),
+            ));
+        }
         let pair = unwrap_stream_key(&self.identity, wrapped, stream, epoch)?;
+        if pair.public_key().to_b64() != announced.enc_key {
+            return Err(NodeError::Conflict(format!(
+                "the key wrapped for {stream} epoch {epoch} is not the one its record announces"
+            )));
+        }
         self.private.insert((stream.clone(), epoch), pair.clone());
         Ok(pair)
     }
@@ -921,5 +941,39 @@ mod security_tests {
         let facts = account.facts(TimeMs(6_000));
         assert_eq!(facts.clients[agent.client_id()].kind, ClientKind::Agent);
         assert_eq!(facts.clients[agent.client_id()].person, account.person);
+    }
+
+    /// From the TypeScript SDK lane: a wrapped stream key isn't signed, so
+    /// the node keeps one only if its public half is the `enc_key` of the
+    /// signed record for that stream epoch.
+    #[test]
+    fn a_wrapped_key_must_be_the_one_its_record_announces() {
+        let identity = Identity::generate();
+        let (mut account, keys) =
+            Account::generate(identity, "device".into(), None, TimeMs(1_000)).unwrap();
+        let key = &keys[0];
+        let record = StoredStreamKey {
+            stream: key.stream.clone(),
+            epoch: key.epoch,
+            record: key.record.clone(),
+        };
+        account.private.clear();
+        let me = account.me().clone();
+        let my_key = account.identity.enc_key().clone();
+        let wrap = |pair: &EncKeyPair| {
+            wrap_stream_key(pair, &key.stream, key.epoch, &me, &my_key).unwrap()
+        };
+
+        let planted = wrap(&EncKeyPair::generate());
+        assert!(account
+            .unwrap_key(&record, &planted, TimeMs(2_000))
+            .is_err());
+        assert!(account.private.is_empty());
+
+        let right = wrap(&key.pair);
+        assert!(account.unwrap_key(&record, &right, TimeMs(2_000)).is_ok());
+        assert!(account
+            .private
+            .contains_key(&(key.stream.clone(), key.epoch)));
     }
 }
