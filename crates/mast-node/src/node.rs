@@ -672,7 +672,7 @@ impl Node {
     /// [`Node::run`] calls this every 15 seconds and when the engine says an
     /// answer could change.
     pub async fn tick(&self) -> Result<()> {
-        let reestimate = {
+        let (reestimate, pruned) = {
             let mut st = self.state()?;
             // If a focused browser's extension stopped heartbeating or was
             // disabled, clear its stale domain/section so subsequent time is
@@ -753,12 +753,18 @@ impl Node {
             if should_prune {
                 st.prune()?;
             }
-            reestimate
+            (reestimate, should_prune)
         };
         if reestimate {
             if let Some(client) = self.clock_client()? {
                 let _ = self.estimate_clock(&client).await;
             }
+        }
+        if pruned {
+            // What this device just deleted from its own store may go from
+            // the relay too. A relay that can't be reached now gets the next
+            // day's watermark, which covers this one.
+            let _ = self.send_prune_watermark().await;
         }
         self.evaluate().await
     }
@@ -1214,6 +1220,7 @@ impl Node {
                     if let Ok(mut st) = self.state() {
                         st.relay_error = Some(error.to_string());
                     }
+                    self.prune_after_quota_refusal(&error).await;
                     let retry_after = sync_retry_after(&error);
                     let wait = retry_after.map_or(backoff, |ra| backoff.max(ra));
                     backoff = (backoff * 2).min(Duration::from_secs(60));
@@ -1535,6 +1542,7 @@ impl Node {
             st.store.put_grants_and_revocations(&grants, &revocations)?;
             st.account.add_grants(&grants)?;
             let revoked = st.account.add_revocations(&revocations)?;
+            st.note_prunes(&listed.prunes)?;
             st.refresh_facts();
             if !revoked.is_empty() {
                 st.purge(&revoked)?;
@@ -3570,6 +3578,9 @@ fn tamper(detail: String) -> Receipt {
         detail: Some(detail),
     }
 }
+
+#[path = "retention.rs"]
+mod retention;
 
 #[cfg(test)]
 #[path = "node_tests.rs"]

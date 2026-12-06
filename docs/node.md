@@ -117,6 +117,10 @@ Where the line sits between what the engine keeps and what SQLite keeps for loca
 - **Kept permanently in SQLite (skipped on engine replay):** `core/capabilities` (slotted, one per device, for `GET /devices`), `core/total` (slotted daily category/service totals for long-term summaries), open (unanswered) `core/proposal` events, and the `proposal_accepted`/`proposal_declined` attestations for any proposal still in the store.
 - **Deleted from SQLite:** ephemeral coordination events (`core/heartbeat`, `core/contribution`, `core/snapshot`, `core/context`) as soon as `Engine::prune` drops them, and detailed history events once they are older than 90 days. This keeps both start-up replay time and database size bounded.
 
+**On the relay** (`docs/protocol.md`, "Pruning"; `crates/mast-node/src/retention.rs`). After each daily prune the node signs a prune record for its own `detail` stream, with `before` at the lowest `seq` among its own events there that it still stores, and sends it with `Node::send_prune_watermark`. The record's `issued_at` is the relay's own `GET /time`, not the node's clock, so a device whose clock is far off can still prune. Everything it keeps, 90 days of history and whatever a long-window rule pins, is at or above that, and the relay also keeps anything it stamped in the last 90 days, so the relay deletes only what this device has already deleted. If it stores none of its own `detail` events with a `seq`, `before` is one past the newest `seq` it knows. When the relay refuses a send for quota, the send loop sends the watermark at once, at most once an hour (`node/prune_sent_at`), rather than waiting for the next day. A relay from before pruning answers `not_found`, which the node takes as nothing to do.
+
+The node also checks the prune records the relay lists with the grants, on each account refresh. A record that verifies under an issuing device grant its client held at registration, and names any stream other than that client's own `detail` stream, is kept under `node/misused_prunes`, and from then on that client counts as missing rules (`Facts::rules_missing`), which blocks everything no allow lifts. It is never forgotten: what the relay deleted can't be brought back.
+
 ## Standalone mode
 
 A node with no account works the same way with a loopback in place of the relay: "sending" stamps `seq` from a local counter and `received` from the node's clock. Nothing else in the node knows the difference. A standalone node still has a full set of account material (identity, account id, person, secret and stream keys, made exactly as for a new account but never registered), so its events are sealed and stored like any other.
@@ -237,6 +241,7 @@ Node::evaluate(&self) -> Result<()>
 Node::flush_outbox(&self) -> Result<usize>
 Node::refresh_account(&self) -> Result<()>
 Node::prune(&self) -> Result<PruneReport>
+Node::send_prune_watermark(&self) -> Result<Option<PruneResponse>>
 Node::device(&self) -> Result<ClientId>
 Node::facts(&self) -> Result<Facts>
 ```

@@ -14,7 +14,7 @@ MAST_UPDATE_VECTORS=1 cargo test -p mast-crypto vectors
 - Every seed is `SHA-256("mast test vector: " + label)`; only the resulting bytes matter.
 - **Every object that has a `signing_input` also has `sig` and `signer_key`**, and the signature verifies as Ed25519 over the UTF-8 bytes of `signing_input` under `signer_key`. A verifier needs nothing else. The relay should also rebuild `signing_input` from the other fields and check it matches.
 - A client is described as `{ sign_seed, enc_secret, sign_key, enc_key, client }`: the Ed25519 seed and X25519 private key, the public keys derived from them, and `client = "c_" + base32(SHA-256(sign_key)[0..16])`.
-- A signed value (grant, revocation, stream key record) is `{ payload, payload_b64, signing_input, sig, signer_key, value }`. `value` is `payload_b64 + "." + sig`, the form on the wire. A grant the person signed also has `person_signing_input`, `person_sig` and `person_key`; the person signature verifies as Ed25519 over `person_signing_input` under `person_key`, and `value` is `payload_b64 + "." + sig + "." + person_sig`.
+- A signed value (grant, revocation, stream key record, prune record) is `{ payload, payload_b64, signing_input, sig, signer_key, value }`. `value` is `payload_b64 + "." + sig`, the form on the wire. A grant the person signed also has `person_signing_input`, `person_sig` and `person_key`; the person signature verifies as Ed25519 over `person_signing_input` under `person_key`, and `value` is `payload_b64 + "." + sig + "." + person_sig`.
 - A person key is described as `{ seed, person_key, person }`: the Ed25519 seed, its public key, and `person = "p_" + base32(SHA-256(person_key)[0..16])`. `payload` is `payload_b64` decoded, for reading; its keys are sorted here, so always sign and verify `payload_b64`, never re-serialized JSON.
 - HPKE outputs are `enc || ciphertext`. `ikm_e` is the input to `DeriveKeyPair` (RFC 9180 §7.1.3) for the sender's ephemeral key, so `enc` is `DeriveKeyPair(ikm_e)`'s public key.
 
@@ -94,6 +94,14 @@ A stream key record and the private key wrapped to one reader.
 - `reader`: the client the key is wrapped to (the `app` of `grants.json`).
 - `wrap`: `info`, `aad`, `plaintext` (the 32-byte private key as wrapped, clamped), `ikm_e` and `wrapped` (the HPKE output).
 
+### `prune.json`
+
+A prune record (`docs/protocol.md`, "Pruning").
+
+- `account`, `stream`: the account, and the `detail` stream of `client`, derived from the account secret of `derivation.json`.
+- `client`: the device that asks (the `device` of `grants.json`), which also signs.
+- `record`: the signed prune record, signed under `mast/prune/v1`.
+
 ### `pairing.json`
 
 The pairing mailbox.
@@ -117,7 +125,7 @@ Values derived without signing.
 One sample of every JSON shape in `crates/mast-model`, so that another implementation's types can be checked against exactly what the Rust model writes. Nothing in it is cryptographic. Every field of every struct is present and every enum variant is used; the generator names each field and matches each enum exhaustively, so it stops compiling when the model gains a field or variant without a sample.
 
 - `bodies`: event bodies `{ type, time, data }`, at least one for every core event type. The `core/rule` bodies cover every target, condition, source, window, action and retirement term.
-- `grants`, `revocations`, `stream_keys`: payloads as they are before signing, for a device, an add-only app and an agent with a rule cap.
+- `grants`, `revocations`, `prunes`, `stream_keys`: payloads as they are before signing, for a device, an add-only app and an agent with a rule cap.
 - `pairing_requests`, `pairing_responses`: the plaintext of pairing boxes, for each client kind.
 - `person_invites`, `person_answers`, `person_admitted`: the plaintext of the boxes of "Adding a person".
 - `envelopes`: an envelope as the relay returns it, with `slot`, `seq` and `received`. Its body and signature are placeholders.

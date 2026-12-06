@@ -827,6 +827,16 @@
       ]
     }
   ],
+  "prunes": [
+    {
+      "account": "a_hn52xv7rywl7bblfhygosmh3he",
+      "before": 1042,
+      "client": "c_gghazvp7f3qxwkellwp4lgycqi",
+      "issued_at": 1796100060000,
+      "stream": "s_evtmvkytnqmb4ptyrag4vianme",
+      "v": 1
+    }
+  ],
   "revocations": [
     {
       "account": "a_hn52xv7rywl7bblfhygosmh3he",

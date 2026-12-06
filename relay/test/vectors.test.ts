@@ -19,6 +19,7 @@ import {
   parseEnvelope,
   parseGrant,
   parseRevocation,
+  parsePrune,
   parseStreamKey,
   requestSigningInput,
   stripAuthQuery,
@@ -120,6 +121,13 @@ interface StreamKeyFile {
   wrap: { wrapped: string };
 }
 
+interface PruneFile {
+  account: string;
+  stream: string;
+  client: { client: string; sign_key: string };
+  record: SignedVector<Record<string, unknown>>;
+}
+
 interface PairingFile {
   id: string;
   request: { box: string };
@@ -131,6 +139,7 @@ const EXPECTED_FILES = [
   "event.json",
   "grants.json",
   "pairing.json",
+  "prune.json",
   "request.json",
   "stream_key.json",
 ] as const;
@@ -376,6 +385,18 @@ describe("shared test vectors", () => {
     expect(wrappedBytes).not.toBeNull();
     expect(wrappedBytes!.length).toBeGreaterThan(0);
     expect(wrappedBytes!.length).toBeLessThanOrEqual(1024);
+  });
+
+  it("verifies a prune record's signature", async () => {
+    const vector = vectorFile<PruneFile>("prune.json");
+    const parsed = parsePrune(vector.record.value);
+    expect(parsed.payload.account).toBe(vector.account);
+    expect(parsed.payload.stream).toBe(vector.stream);
+    expect(parsed.payload.client).toBe(vector.client.client);
+    expect(`mast/prune/v1\n${vector.record.payload_b64}`).toBe(vector.record.signing_input);
+    expect(vector.record.signer_key).toBe(vector.client.sign_key);
+    expect(await parsed.verify(vector.record.signer_key)).toBe(true);
+    expect(await parsed.verify(vectorFile<RequestFile>("request.json").client.sign_key)).toBe(false);
   });
 
   it("verifies grant and revocation signatures and grant chain outcomes", async () => {

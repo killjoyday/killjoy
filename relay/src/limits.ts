@@ -6,6 +6,7 @@
 // Durable Object, where requests for one account are already serialized.
 
 import { HttpError } from "./http";
+import { PRUNE_MIN_AGE_MS } from "./protocol";
 
 /** Defaults used when a configuration variable is absent or unparseable. */
 export const DEFAULT_LIMITS = {
@@ -16,6 +17,7 @@ export const DEFAULT_LIMITS = {
   appendRateWindowMs: 60_000,
   maxClientBytes: 64 * 1024 * 1024,
   maxAccountBytes: 256 * 1024 * 1024,
+  pruneMinAgeMs: PRUNE_MIN_AGE_MS,
 } as const;
 
 export interface EdgeLimitPeriods {
@@ -29,6 +31,8 @@ export interface AccountLimits {
   appendRateWindowMs: number;
   maxClientBytes: number;
   maxAccountBytes: number;
+  /** The youngest event, by `received`, a prune may delete. */
+  pruneMinAgeMs: number;
 }
 
 function parsePositiveInt(raw: unknown, fallback: number): number {
@@ -53,6 +57,7 @@ export function accountLimits(env: Partial<Record<string, unknown>>): AccountLim
     appendRateWindowMs: parsePositiveInt(env.APPEND_RATE_WINDOW_MS, DEFAULT_LIMITS.appendRateWindowMs),
     maxClientBytes: parsePositiveInt(env.MAX_CLIENT_BYTES, DEFAULT_LIMITS.maxClientBytes),
     maxAccountBytes: parsePositiveInt(env.MAX_ACCOUNT_BYTES, DEFAULT_LIMITS.maxAccountBytes),
+    pruneMinAgeMs: parsePositiveInt(env.PRUNE_MIN_AGE_MS, DEFAULT_LIMITS.pruneMinAgeMs),
   };
 }
 

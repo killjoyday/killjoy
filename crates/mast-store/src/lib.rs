@@ -1399,4 +1399,34 @@ mod tests {
         assert_eq!(aged[0].id, old.id);
         assert!(store.pruned_events_before(TimeMs(1000)).unwrap().is_empty());
     }
+
+    #[test]
+    fn lowest_and_highest_seq() {
+        let store = Store::open_in_memory().unwrap();
+        let (detail, other_stream) = (stream_id('a'), stream_id('b'));
+        let (me, other) = (client_id('c'), client_id('d'));
+        assert_eq!(store.lowest_seq(&detail, &me).unwrap(), None);
+        assert_eq!(store.highest_seq().unwrap(), None);
+        for (suffix, stream, sender, seq) in [
+            ("0001", &detail, &me, Some(7)),
+            ("0002", &detail, &me, Some(4)),
+            ("0003", &detail, &me, None),
+            ("0004", &detail, &other, Some(2)),
+            ("0005", &other_stream, &me, Some(1)),
+            ("0006", &other_stream, &other, Some(9)),
+        ] {
+            let event = sample_decoded(
+                event_id(suffix),
+                stream.clone(),
+                sender.clone(),
+                "core/foreground",
+                1,
+                seq,
+                seq.map(|_| 1),
+            );
+            store.put_event(&event, None).unwrap();
+        }
+        assert_eq!(store.lowest_seq(&detail, &me).unwrap(), Some(4));
+        assert_eq!(store.highest_seq().unwrap(), Some(9));
+    }
 }

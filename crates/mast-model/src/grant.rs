@@ -18,6 +18,11 @@ pub const INVITE_CONTEXT: &str = "mast/invite/v2";
 pub const INVITE_GRANT_CONTEXT: &str = "mast/invite/v2/grant";
 pub const REVOKE_CONTEXT: &str = "mast/revoke/v1";
 pub const STREAMKEY_CONTEXT: &str = "mast/streamkey/v1";
+/// What a device signs a prune record under (`docs/protocol.md`, "Pruning").
+pub const PRUNE_CONTEXT: &str = "mast/prune/v1";
+/// The youngest event, by the relay's `received`, that a prune may delete:
+/// 90 days, as long as devices keep their own history.
+pub const PRUNE_MIN_AGE_MS: i64 = 90 * TimeMs::DAY;
 pub const KEYWRAP_CONTEXT: &str = "mast/keywrap/v1";
 pub const PAIRING_CONTEXT: &str = "mast/pairing/v1";
 pub const SLOT_CONTEXT: &str = "mast/slot/v1";
@@ -138,6 +143,23 @@ pub struct RevocationPayload {
     /// nothing: a revocation takes effect when the relay registers it.
     pub revoked_at: TimeMs,
     pub issuer: ClientId,
+}
+
+/// Asks the relay to delete `client`'s own events in `stream` whose `seq` is
+/// below `before`, among those received at least [`PRUNE_MIN_AGE_MS`] before
+/// the relay registers it. Signed by `client` (`docs/protocol.md`, "Pruning").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrunePayload {
+    pub v: u32,
+    pub account: AccountId,
+    /// The client whose events go, which also signs the record.
+    pub client: ClientId,
+    pub stream: StreamId,
+    pub before: u64,
+    /// When the client made the record. The relay refuses one more than
+    /// five minutes from its own clock, so a record can't be kept and
+    /// registered later.
+    pub issued_at: TimeMs,
 }
 
 /// Announces the public key of one stream epoch.

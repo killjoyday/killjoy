@@ -55,6 +55,17 @@ export interface RevocationPayload {
   issuer: string;
 }
 
+/** A device's request to delete its own events in one stream below `before`. */
+export interface PrunePayload {
+  v: 1;
+  account: string;
+  /** The client whose events go; it also signs the record. */
+  client: string;
+  stream: string;
+  before: number;
+  issued_at: number;
+}
+
 export interface StreamKeyPayload {
   v: 1;
   account: string;
@@ -257,7 +268,19 @@ export function eventSigningInput(e: Envelope, bodySha256: string): string {
   return `mast/event/v1\n${e.id}\n${e.stream}\n${e.sender}\n${e.epoch}\n${e.slot ?? ""}\n${bodySha256}`;
 }
 
-export type SignedContext = "mast/grant/v1" | "mast/grant/v2" | "mast/revoke/v1" | "mast/streamkey/v1";
+export type SignedContext =
+  | "mast/grant/v1"
+  | "mast/grant/v2"
+  | "mast/revoke/v1"
+  | "mast/streamkey/v1"
+  | "mast/prune/v1";
+
+/**
+ * The youngest event, by the relay's own `received` stamp, a prune may
+ * delete: 90 days, as long as devices keep their own history. See "Pruning"
+ * in docs/protocol.md. An operator may raise it (`PRUNE_MIN_AGE_MS`).
+ */
+export const PRUNE_MIN_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 
 // --- Signed values: payload_b64.sig_b64 ------------------------------------
 
@@ -453,6 +476,21 @@ export function parseRevocation(value: unknown): Signed<RevocationPayload> {
     issuer: str(o, "issuer", what, CLIENT_ID),
   };
   return signed(value as string, "mast/revoke/v1", payloadB64, sig, payload);
+}
+
+export function parsePrune(value: unknown): Signed<PrunePayload> {
+  const what = "prune";
+  const { payloadB64, sig, json } = splitSigned(value, what);
+  const o = json as Obj;
+  const payload: PrunePayload = {
+    v: version(o, what),
+    account: str(o, "account", what, ACCOUNT_ID),
+    client: str(o, "client", what, CLIENT_ID),
+    stream: str(o, "stream", what, STREAM_ID),
+    before: uint(o, "before", what),
+    issued_at: uint(o, "issued_at", what),
+  };
+  return signed(value as string, "mast/prune/v1", payloadB64, sig, payload);
 }
 
 export function parseStreamKey(value: unknown): Signed<StreamKeyPayload> {

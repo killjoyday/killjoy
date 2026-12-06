@@ -432,6 +432,32 @@ impl Store {
         Ok(out)
     }
 
+    /// The lowest relay `seq` among stored events from `sender` in `stream`,
+    /// or `None` if none with a `seq` is stored. A device prunes its own
+    /// `detail` stream on the relay below this (`docs/protocol.md`,
+    /// "Pruning").
+    pub fn lowest_seq(
+        &self,
+        stream: &StreamId,
+        sender: &ClientId,
+    ) -> Result<Option<u64>, StoreError> {
+        let conn = self.lock_conn()?;
+        let lowest: Option<i64> = conn.query_row(
+            "SELECT MIN(seq) FROM events WHERE stream = ?1 AND sender = ?2 AND seq IS NOT NULL",
+            params![stream.as_str(), sender.as_str()],
+            |row| row.get(0),
+        )?;
+        lowest.map(|seq| i64_to_u64(seq, "seq")).transpose()
+    }
+
+    /// The highest relay `seq` of any stored event, or `None`.
+    pub fn highest_seq(&self) -> Result<Option<u64>, StoreError> {
+        let conn = self.lock_conn()?;
+        let highest: Option<i64> =
+            conn.query_row("SELECT MAX(seq) FROM events", [], |row| row.get(0))?;
+        highest.map(|seq| i64_to_u64(seq, "seq")).transpose()
+    }
+
     pub fn get_event(&self, id: &EventId) -> Result<Option<Decoded>, StoreError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(

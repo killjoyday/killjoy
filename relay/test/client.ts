@@ -161,6 +161,16 @@ export function signRevocation(issuer: Identity, account: string, client: string
   return issuer.signValue("mast/revoke/v1", { v: 1, account, client, revoked_at: revokedAt, issuer: issuer.client });
 }
 
+export function signPrune(
+  client: Identity,
+  account: string,
+  stream: string,
+  before: number,
+  issuedAt = Date.now(),
+): Promise<string> {
+  return client.signValue("mast/prune/v1", { v: 1, account, client: client.client, stream, before, issued_at: issuedAt });
+}
+
 export function signStreamKey(
   issuer: Identity,
   account: string,
@@ -293,6 +303,9 @@ export class RelayClient {
   }
   getWrapped(account: string, stream: string, epoch: number, client: string) {
     return this.call("GET", `/v1/accounts/${account}/streams/${stream}/keys/${epoch}/wrapped/${client}`);
+  }
+  prune(account: string, prune: string) {
+    return this.call("POST", `/v1/accounts/${account}/prunes`, { prune });
   }
   append(account: string, events: unknown[]) {
     return this.call("POST", `/v1/accounts/${account}/events`, { events });

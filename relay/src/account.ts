@@ -20,12 +20,14 @@ import {
   MAX_READ_LIMIT,
   STREAM_ID,
   type StreamOp,
+  canIssue,
   grantAllows,
   grantChainValid,
   issuingGrantAt,
   mayIssueFor,
   parseEnvelope,
   parseGrant,
+  parsePrune,
   parseRevocation,
   parseStreamKey,
   requestSigningInput,
@@ -124,6 +126,19 @@ CREATE TABLE IF NOT EXISTS client_usage (
   sender TEXT PRIMARY KEY,
   bytes INTEGER NOT NULL,
   events INTEGER NOT NULL
+);
+`;
+
+// Prune records, the newest for each client and stream (docs/protocol.md,
+// "Pruning"). Created lazily, like the quota tables, so existing accounts
+// pick it up without altering any existing table.
+const PRUNE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS prunes (
+  client TEXT NOT NULL,
+  stream TEXT NOT NULL,
+  value TEXT NOT NULL,            -- payload_b64.sig_b64 as registered
+  registered_at INTEGER NOT NULL,
+  PRIMARY KEY (client, stream)
 );
 `;
 
@@ -240,6 +255,8 @@ export class Account extends DurableObject<Env> {
         return this.registerGrant(parseJsonObject(body));
       case "POST revocations":
         return this.registerRevocation(parseJsonObject(body));
+      case "POST prunes":
+        return this.registerPrune(caller, parseJsonObject(body));
       case "GET streams":
         return this.listStreams(caller);
       case "PUT streams/_/keys/_":
@@ -386,7 +403,13 @@ export class Account extends DurableObject<Env> {
         "SELECT value AS revocation, registered_at FROM revocations ORDER BY registered_at, rowid",
       )
       .toArray();
-    return Response.json({ grants, revocations });
+    this.ensurePruneSchema();
+    const prunes = this.sql
+      .exec<{ prune: string; registered_at: number }>(
+        "SELECT value AS prune, registered_at FROM prunes ORDER BY registered_at, rowid",
+      )
+      .toArray();
+    return Response.json({ grants, revocations, prunes });
   }
 
   private async registerGrant(body: Record<string, unknown>): Promise<Response> {
@@ -651,6 +674,114 @@ export class Account extends DurableObject<Env> {
       total,
     );
     return total;
+  }
+
+  // --- Pruning ---------------------------------------------------------------
+
+  private ensurePruneSchema(): void {
+    this.sql.exec(PRUNE_SCHEMA.trim());
+  }
+
+  /** What the client and the account have stored, as the quotas count it. */
+  private storedBytes(client: string): { client_bytes: number; account_bytes: number } {
+    const account_bytes = this.ensureQuotaCounters(this.meta!.seq);
+    const row = this.sql
+      .exec<{ bytes: number }>("SELECT bytes FROM client_usage WHERE sender = ?", client)
+      .toArray()[0];
+    return { client_bytes: row?.bytes ?? 0, account_bytes };
+  }
+
+  /**
+   * Registers a prune record and deletes what it asks for: the caller's own
+   * events in one stream below `before`, among those received at least
+   * `pruneMinAgeMs` ago, and the caller's `replaced` rows as old. The relay
+   * can't tell which stream is which, so devices check the stream named
+   * against the account secret (docs/protocol.md, "Pruning").
+   */
+  private async registerPrune(caller: Caller, body: Record<string, unknown>): Promise<Response> {
+    const prune = parsePrune(body.prune);
+    const p = prune.payload;
+    if (p.account !== this.meta!.account) throw new HttpError("bad_request", "prune is for another account");
+    if (p.client !== caller.client) throw new HttpError("forbidden", "a client may prune only its own events");
+    if (!canIssue(caller.grant)) throw new HttpError("forbidden", "only a device that may issue may prune");
+    this.ensurePruneSchema();
+    const existing = this.sql
+      .exec<{ registered_at: number }>("SELECT registered_at FROM prunes WHERE value = ?", prune.value)
+      .toArray()[0];
+    if (existing) {
+      return Response.json({
+        registered_at: existing.registered_at,
+        events: 0,
+        bytes: 0,
+        tombstones: 0,
+        ...this.storedBytes(caller.client),
+      });
+    }
+    if (Math.abs(p.issued_at - Date.now()) > MAX_CLOCK_SKEW_MS) {
+      throw new HttpError("bad_request", "prune issued_at is more than 5 minutes from the relay's clock");
+    }
+    if (!(await prune.verify(caller.grant.sign_key))) throw new HttpError("forbidden", "prune signature does not verify");
+
+    const limits = this.limits();
+    let answer!: Record<string, number>;
+    this.ctx.storage.transactionSync(() => {
+      const meta = this.meta!;
+      if (p.before < 1 || p.before > meta.seq + 1) {
+        throw new HttpError("bad_request", "prune before must be between 1 and one past the newest seq");
+      }
+      const now = Date.now();
+      const cutoff = now - limits.pruneMinAgeMs;
+      let accountBytes = this.ensureQuotaCounters(meta.seq);
+      const gone = this.sql
+        .exec<{ events: number; bytes: number }>(
+          `SELECT COUNT(*) AS events, COALESCE(SUM(LENGTH(CAST(envelope AS BLOB))), 0) AS bytes
+           FROM events WHERE stream = ? AND sender = ? AND seq < ? AND received <= ?`,
+          p.stream,
+          p.client,
+          p.before,
+          cutoff,
+        )
+        .one();
+      if (gone.events > 0) {
+        this.sql.exec(
+          "DELETE FROM events WHERE stream = ? AND sender = ? AND seq < ? AND received <= ?",
+          p.stream,
+          p.client,
+          p.before,
+          cutoff,
+        );
+        this.sql.exec(
+          "UPDATE client_usage SET bytes = bytes - ?, events = events - ? WHERE sender = ?",
+          gone.bytes,
+          gone.events,
+          p.client,
+        );
+        accountBytes -= gone.bytes;
+        this.sql.exec("UPDATE quota_state SET total_bytes = ? WHERE id = 1", accountBytes);
+      }
+      const tombstones = this.sql.exec("DELETE FROM replaced WHERE sender = ? AND received <= ?", p.client, cutoff)
+        .rowsWritten;
+      this.sql.exec(
+        `INSERT INTO prunes (client, stream, value, registered_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (client, stream) DO UPDATE SET value = excluded.value, registered_at = excluded.registered_at`,
+        p.client,
+        p.stream,
+        prune.value,
+        now,
+      );
+      const client = this.sql
+        .exec<{ bytes: number }>("SELECT bytes FROM client_usage WHERE sender = ?", p.client)
+        .toArray()[0];
+      answer = {
+        registered_at: now,
+        events: gone.events,
+        bytes: gone.bytes,
+        tombstones,
+        client_bytes: client?.bytes ?? 0,
+        account_bytes: accountBytes,
+      };
+    });
+    return Response.json(answer, { status: 201 });
   }
 
   private async append(caller: Caller, body: Record<string, unknown>): Promise<Response> {

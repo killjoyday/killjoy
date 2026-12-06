@@ -2,8 +2,8 @@
 //! given time. See "Grants" in `docs/protocol.md`.
 
 use mast_model::{
-    AccountId, ClientId, ClientKind, Envelope, GrantPayload, RevocationPayload, StreamKeyPayload,
-    StreamOp, TimeMs,
+    AccountId, ClientId, ClientKind, Envelope, GrantPayload, PrunePayload, RevocationPayload,
+    StreamKeyPayload, StreamOp, TimeMs,
 };
 
 use crate::error::CryptoError;
@@ -197,6 +197,26 @@ impl GrantSet {
             .valid_at(issuer, at, None, 1)
             .filter(|grant| can_issue(&grant.payload))
             .ok_or_else(|| CryptoError::NotAuthorized(issuer.clone()))?;
+        signed.verify(&grant.key)?;
+        Ok(signed.payload)
+    }
+
+    /// Parses and checks a prune record as the relay lists it: its client
+    /// held a grant that may issue (a device with every right) when the
+    /// relay registered it, and the signature verifies under that client's
+    /// key. Whether the stream it names is one it may name is for the caller
+    /// to judge; only holders of the account secret can.
+    pub fn verify_prune(
+        &self,
+        record: &str,
+        registered_at: TimeMs,
+    ) -> Result<PrunePayload, CryptoError> {
+        let signed = Signed::<PrunePayload>::parse(record, &self.account)?;
+        let client = &signed.payload.client;
+        let grant = self
+            .valid_at(client, registered_at, None, 1)
+            .filter(|grant| can_issue(&grant.payload))
+            .ok_or_else(|| CryptoError::NotAuthorized(client.clone()))?;
         signed.verify(&grant.key)?;
         Ok(signed.payload)
     }
@@ -942,5 +962,70 @@ mod tests {
             account.set.verify_stream_key(&record(&app), TimeMs(2)),
             Err(CryptoError::NotAuthorized(app.client_id().clone()))
         );
+    }
+
+    #[test]
+    fn prune_records_need_a_device_that_may_issue_when_registered() {
+        let mut account = Account::new();
+        let root = account.root.clone();
+        let device = account.grant(&root, ClientKind::Device, 1);
+        let app = account.grant(&root, ClientKind::App, 1);
+        let stream =
+            AccountSecret::generate().stream_id(StreamClass::Detail, Some(device.client_id()));
+        let record = |client: &Identity| {
+            sign_payload(
+                client,
+                &PrunePayload {
+                    v: 1,
+                    account: account.id.clone(),
+                    client: client.client_id().clone(),
+                    stream: stream.clone(),
+                    before: 42,
+                    issued_at: TimeMs(2),
+                },
+            )
+        };
+        let verified = account
+            .set
+            .verify_prune(&record(&device), TimeMs(2))
+            .unwrap();
+        assert_eq!((verified.stream, verified.before), (stream.clone(), 42));
+        // An app can't ask, and nobody can before their grant was registered.
+        assert_eq!(
+            account.set.verify_prune(&record(&app), TimeMs(2)),
+            Err(CryptoError::NotAuthorized(app.client_id().clone()))
+        );
+        assert!(account
+            .set
+            .verify_prune(&record(&device), TimeMs(0))
+            .is_err());
+        // A record signed by one client in another's name doesn't verify.
+        let forged = sign_payload(
+            &device,
+            &PrunePayload {
+                v: 1,
+                account: account.id.clone(),
+                client: device.client_id().clone(),
+                stream: stream.clone(),
+                before: 42,
+                issued_at: TimeMs(2),
+            },
+        );
+        let (payload, _) = forged.split_once('.').unwrap();
+        let resigned = format!("{payload}.{}", root.sign_b64(b"not the input"));
+        assert!(account.set.verify_prune(&resigned, TimeMs(2)).is_err());
+        // A revoked device's earlier record still verifies; one registered
+        // after the revocation doesn't.
+        let before_revocation = record(&device);
+        account.revoke(&root, &device, 3, 3);
+        let record = |_: &Identity| before_revocation.clone();
+        assert!(account
+            .set
+            .verify_prune(&record(&device), TimeMs(2))
+            .is_ok());
+        assert!(account
+            .set
+            .verify_prune(&record(&device), TimeMs(3))
+            .is_err());
     }
 }

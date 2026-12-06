@@ -128,7 +128,7 @@ h(n) = SHA-256("mast/rules-log/v1\n" || h(n-1) || id(n) || "\n" || decimal recei
 
 A device holds a sender's log when its own copies of that sender's counted events, in `seq` order, number at least `count` and the first `count` of them hash to `hash`. Events it read but refused (for example, a mapping from a client without the capability) count as held. An event it can't decrypt is not held. The log covers `received`, so a relay can't hand over a backdated copy of an event it held back.
 
-A device that doesn't hold the log in a device's latest heartbeat treats that device's rules as unreadable. Until it catches up, it enforces a block on everything that no allow lifts. It then reads the `rules` stream from the start and stores what it lacks. The relay sees only ciphertext and needs no change for this.
+A device that doesn't hold the log in a device's latest heartbeat treats that device's rules as unreadable. So does a device that has seen a prune record from that device naming a stream other than its own `detail` stream (see "Pruning"), for good. Until it catches up, it enforces a block on everything that no allow lifts. It then reads the `rules` stream from the start and stores what it lacks. The relay sees only ciphertext and needs no change for this.
 
 ### Accepting a rule about you
 
@@ -300,7 +300,7 @@ All paths are under `/v1`. Errors are `{ "error": { "code": "…", "message": "�
 | `POST /accounts` | Create an account. Body `{ "account", "root_grant", "signup_token" }`. Signed by the root key. The root grant must be a version 2 root grant with its person signature. `signup_token` must match the relay's `SIGNUP_TOKEN` secret when one is set. |
 | `GET /accounts/{a}` | `{ "account", "roots": ["b64"], "created_at" }` |
 | `POST /accounts/{a}/grants` | Register a grant. Body `{ "grant" }`. Only version 2 grants; a version 1 grant is `bad_request`. |
-| `GET /accounts/{a}/grants` | `{ "grants": [{ "grant", "registered_at" }], "revocations": [{ "revocation", "registered_at" }] }` |
+| `GET /accounts/{a}/grants` | `{ "grants": [{ "grant", "registered_at" }], "revocations": [{ "revocation", "registered_at" }], "prunes": [{ "prune", "registered_at" }] }`. A relay from before pruning leaves out `prunes`. |
 | `POST /accounts/{a}/revocations` | Body `{ "revocation" }`. |
 | `PUT /accounts/{a}/streams/{s}/keys/{epoch}` | Announce a stream key. Body `{ "record" }`. Caller must be a device. |
 | `GET /accounts/{a}/streams` | `{ "streams": [{ "stream", "epoch", "record" }] }`, every epoch of every stream the caller may append to or read. |
@@ -309,6 +309,7 @@ All paths are under `/v1`. Errors are `{ "error": { "code": "…", "message": "�
 | `POST /accounts/{a}/events` | Append up to 256 events. Body `{ "events": [envelope] }`. Returns `{ "accepted": [{ "id", "seq", "received" }], "rejected": [{ "id", "code" }] }`. Appending an id that already exists returns its original `seq`. |
 | `GET /accounts/{a}/events?after={seq}&limit={n}&stream={s}` | Events with `seq > after` in streams the caller may read, oldest first. `limit` is at most 1000. `stream` may repeat. Returns `{ "events", "next", "more" }`. |
 | `GET /accounts/{a}/subscribe?after={seq}` | WebSocket. See below. |
+| `POST /accounts/{a}/prunes` | Ask the relay to delete some of the caller's own old events. Body `{ "prune" }`. Caller must be a device that may issue. See "Pruning". |
 
 For each appended event the relay checks that the sender is the authenticated client, its grant allows `append` on the stream, the signature verifies and the stream epoch has been announced. A rejected event's `code` is `bad_request` (malformed), `too_large`, `forbidden` (another sender, no `append` grant, or a bad signature), `not_found` (epoch not announced) or `conflict` (the id is already used in another stream or by another sender). An id that was replaced through its slot still counts as existing: sending it again returns its original `seq` and `received` and doesn't bring it back.
 
@@ -336,13 +337,50 @@ A mailbox lives for 10 minutes from its first write. Each side can be written on
 
 **Withdrawing.** A device that stops waiting (a pairing started against the wrong relay, say) writes the side the other device would answer in with a box holding `{ "withdrawn": true }`, sealed under that side's key: the response side of a pairing mailbox, or the request side of an invitation's grant mailbox. A `conflict` means the other device answered first, and the waiting device goes on to join. Before it registers a grant, a device about to answer reads that side, and if anything is written there it doesn't answer: a withdrawal, or an answer already given. If it finds the side written only when it answers (a `conflict`), it revokes the grant it has just registered. The relay needs nothing new for this: boxes are opaque to it.
 
+### Pruning
+
+The relay keeps every event that hasn't been replaced through its slot, until a device asks it to delete some. It can't decide for itself what is safe to delete: it can't tell the `rules` stream from the others, and it can't see which rules read how far back. So a device that knows asks, for its own events only.
+
+A **prune record** is `payload_b64 + "." + sig_b64`, where the signature is Ed25519 by `client` over `"mast/prune/v1\n" + payload_b64`:
+
+```json
+{ "v": 1, "account": "a_…", "client": "c_…", "stream": "s_…", "before": 1042, "issued_at": 0 }
+```
+
+It asks the relay to delete `client`'s own events in `stream` whose `seq` is below `before`. `POST /accounts/{a}/prunes` with `{ "prune" }`. The relay registers it only if all of these hold, and otherwise answers `bad_request` (a malformed record, another account, `issued_at` too far off, `before` past the head) or `forbidden`:
+
+- the request is signed by `client`, whose grant now is a `device` grant with `issue: true`, and the record's signature verifies under that grant's `sign_key`;
+- `account` is this account;
+- `issued_at` is within 5 minutes of the relay's clock;
+- `before` is at least 1 and at most one more than the newest `seq` the relay has given.
+
+It then deletes, in one transaction, the events in `stream` from sender `client` with `seq < before` and a `received` time at least 90 days (`PRUNE_MIN_AGE_MS`) before the registration, and `client`'s slot-replacement records (see "Events": an id replaced through its slot still counts as existing) whose `received` is that old, in any stream. It lowers the client's and the account's stored bytes by what it deleted. The answer is `201` with
+
+```json
+{ "registered_at": 0, "events": 1200, "bytes": 840000, "tombstones": 30, "client_bytes": 1000000, "account_bytes": 5000000 }
+```
+
+saying what this request deleted (`bytes` is stored envelope bytes) and the bytes the client and the account have stored afterwards, which are what the quotas count. Registering the same record again deletes nothing and answers `200` with its original `registered_at` and zeros. The relay keeps the newest record for each client and stream and lists them with the grants.
+
+**What a device asks for.** A device asks only for its own `detail` stream, with `before` set to the lowest `seq` among its own events there that it still stores. It stores its own history for 90 days and longer when a rule reads further back (see `docs/node.md`, "Pruning and retention"), so `before` never reaches anything a rule of its own still counts; other devices count this device through contributions and keep its `detail` events no longer than 90 days themselves. The 90-day floor on the relay holds whatever `before` says. So the relay deletes only what every device would have deleted on its own. Nothing in `rules`, `state` or `summary` is ever asked for, nor any grant, revocation, stream key, wrapped key or prune record.
+
+**Who may ask, and replay.** Only a device that may issue, for its own events: an app or agent can't ask at all, and no device can delete another client's events. The record is checked as a revocation is, but only the relay's times count: the 90-day floor is measured on the `received` stamps against the relay's own clock at registration, so a record can't be backdated to reach further, and `issued_at` has to be fresh, so a record can't be kept and registered later.
+
+**What other devices check.** The relay can't tell which stream is a client's `detail` stream; every device can, since stream ids are derived from the account secret. A device reads the listed `prunes` with the grants. It takes in a record whose signature verifies under the grant its client held at `registered_at`, if that grant is a `device` grant with `issue`; a record that fails this was never accepted by an honest relay and is ignored. If the record names any stream other than its client's own `detail` stream, that client has asked the relay to delete events that may carry rules, and the device can't know what it lost. It treats the client as one whose rules it doesn't hold (see "Rules log"): it blocks everything no allow lifts, from then on. Neither revoking the client nor anything else lifts this, because what the relay deleted can't be brought back. A device that asked for the wrong stream named itself in a signed record, and it got nothing looser for it. This is the same as what a device that may issue can already do by sending a heartbeat that counts more `rules` events than it sent.
+
+**A device that was away.** Reading from a cursor below a deleted `seq` just skips it, as reads already skip events replaced through their slot. What a returning device never sees is other devices' `detail` events older than 90 days, which it would have deleted itself on its next prune. Nothing in `rules` is gone, so it holds every sender's rules log as before.
+
+**What the relay learns.** That `stream` is one the client sends to and is willing to have trimmed, which says it is that client's `detail` stream. The relay could already guess that: it is the stream only that client sends to, and the busiest. It learns no class of any other stream and nothing about rules. Prune records list stream ids to every client that may list grants, which reveals nothing an id doesn't.
+
+**Old and new.** A relay from before this answers `not_found` to `POST /prunes` and lists no `prunes`; a device then keeps everything on the relay, as before. A device from before this never asks and doesn't check listed records; it reads past deleted events as it reads past replaced ones.
+
 ## Limits
 
 - An envelope is at most 64 KiB.
 - An append request holds at most 256 events.
 - Other request bodies are at most 64 KiB, a wrapped key at most 1 KiB and a pairing box at most 4 KiB, decoded.
 - The relay enforces per-address rate limits (pairings, account creation, authentication failures), a per-client append rate limit, and per-client / per-account stored event byte quotas (refusing appends atomically with `507 quota_exceeded`, while still allowing idempotent retries and non-growing slot replacements). Defaults and operator settings are in `docs/relay.md`.
-- The relay keeps every event that has not been replaced through its slot. Automatic relay-side deletion is not yet defined in the protocol; see `docs/relay.md` for the retention design.
+- The relay keeps every event that has not been replaced through its slot, until its sender asks for it to be deleted (see "Pruning"). It deletes nothing on its own; see `docs/relay.md`.
 
 ## Local API
 

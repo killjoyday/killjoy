@@ -110,11 +110,37 @@ pub struct RegisteredRevocation {
     pub registered_at: TimeMs,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisteredPrune {
+    pub prune: String,
+    pub registered_at: TimeMs,
+}
+
 /// Response from `GET /v1/accounts/{a}/grants`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrantsResponse {
     pub grants: Vec<RegisteredGrant>,
     pub revocations: Vec<RegisteredRevocation>,
+    /// The newest prune record of each client and stream. A relay from
+    /// before pruning lists none.
+    #[serde(default)]
+    pub prunes: Vec<RegisteredPrune>,
+}
+
+/// Response from `POST /v1/accounts/{a}/prunes`: what this request deleted,
+/// and what the client and the account store afterwards, as the quotas count
+/// it. Registering the same record again deletes nothing and gives zeros.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PruneResponse {
+    pub registered_at: TimeMs,
+    /// Events deleted.
+    pub events: u64,
+    /// Stored envelope bytes deleted.
+    pub bytes: u64,
+    /// Slot-replacement records deleted.
+    pub tombstones: u64,
+    pub client_bytes: u64,
+    pub account_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,5 +227,28 @@ impl Default for SubscribeConfig {
             initial_backoff: Duration::from_millis(500),
             max_backoff: Duration::from_secs(60),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grants_listing_from_a_relay_before_pruning_has_no_prunes() {
+        let old: GrantsResponse =
+            serde_json::from_str(r#"{"grants":[],"revocations":[]}"#).unwrap();
+        assert!(old.prunes.is_empty());
+        let new: GrantsResponse = serde_json::from_str(
+            r#"{"grants":[],"revocations":[],"prunes":[{"prune":"e30.AA","registered_at":5}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            new.prunes,
+            vec![RegisteredPrune {
+                prune: "e30.AA".into(),
+                registered_at: TimeMs(5),
+            }]
+        );
     }
 }

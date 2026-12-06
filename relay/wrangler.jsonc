@@ -47,7 +47,10 @@
     "APPEND_RATE_WINDOW_MS": "60000",
     // Stored event envelope byte quotas inside Account DO: 64 MiB / client, 256 MiB / account.
     "MAX_CLIENT_BYTES": "67108864",
-    "MAX_ACCOUNT_BYTES": "268435456"
+    "MAX_ACCOUNT_BYTES": "268435456",
+    // A prune deletes only events the relay stamped at least this long ago: 90 days, as long
+    // as devices keep their own history. Raising it is safe; lowering it is for local tests.
+    "PRUNE_MIN_AGE_MS": "7776000000"
   },
   // SIGNUP_TOKEN gates POST /v1/accounts. When it is unset, anyone may sign up.
   "secrets": { "required": ["SIGNUP_TOKEN"] },
@@ -98,7 +101,8 @@
         "APPEND_RATE_EVENTS": "100000",
         "APPEND_RATE_WINDOW_MS": "60000",
         "MAX_CLIENT_BYTES": "67108864",
-        "MAX_ACCOUNT_BYTES": "268435456"
+        "MAX_ACCOUNT_BYTES": "268435456",
+        "PRUNE_MIN_AGE_MS": "7776000000"
       },
       "secrets": { "required": ["SIGNUP_TOKEN"] }
     }
