@@ -45,6 +45,8 @@ pnpm e2e:app                                     # starts wrangler dev on :8789 
 SCREENSHOTS=1 pnpm e2e:app screenshots           # into test-results/app-screens/
 ```
 
+`docs/web-app-*.png` are a few of those screenshots.
+
 ## How the Rust build gets these files
 
 `crates/mast-api/build.rs` embeds every file in `web/build` (or `$MAST_WEB_BUILD`) when `mast-api` is built with its `server` feature, so run `pnpm build` before building `mastd` or the demo. The output directory is `build`, not `dist`, because the remote build machine's sync skips `dist`. A clean clone without a web build still compiles; the dashboard's paths then answer with a page saying how to build it.
