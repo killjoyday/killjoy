@@ -17,3 +17,4 @@ android/app/src/main/jniLibs/
 sdk/ts/test-results/
 sdk/ts/.vitest-attachments/
 __screenshots__/
+sdk/ts/.scratch*/

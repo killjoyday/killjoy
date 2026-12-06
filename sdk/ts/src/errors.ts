@@ -19,6 +19,8 @@ export type MastErrorCode =
   | "decrypt"
   /** This client's own grant does not allow what was asked. See NotAllowedError. */
   | "not_allowed"
+  /** No verified key is known for the stream, so nothing can be encrypted to it. */
+  | "no_stream_key"
   /** The client has not joined an account yet. */
   | "not_joined"
   /** The relay no longer accepts this client: its grant was revoked or expired. */

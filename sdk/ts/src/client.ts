@@ -1,0 +1,1142 @@
+// MastClient: a connected app or agent. It keeps an identity, joins an
+// account by pairing code, and then reads the events its grant allows and
+// writes its own. Everything it accepts from the relay is verified here: the
+// relay stores and forwards, but is never trusted to say who may do what.
+
+import { b64, equalBytes, fromB64 } from "./encoding.ts";
+import { MastError, NotAllowedError, RELAY_ERROR_STATUS, RelayError, isRelayErrorCode } from "./errors.ts";
+import { type Envelope, openEvent, sealEvent } from "./event.ts";
+import { GrantSet } from "./grants.ts";
+import { ACCOUNT_ID, PERSON_ID, STREAM_ID, newEventId, newRuleId } from "./ids.ts";
+import { AccountSecret, type EncKeyPair, Identity, type StreamClass, parseEncKey } from "./keys.ts";
+import {
+  APP_EVENT_TYPE,
+  CORE_EVENTS,
+  type CoreEventData,
+  type CoreEventType,
+  Proposal,
+  Rule,
+  type RuleInput,
+  isCoreEventType,
+  validateRule,
+} from "./model.ts";
+import { PAIRING_TTL_MS, PairingSecret } from "./pairing.ts";
+import { type FetchLike, RelayClient, type RelaySubscription, type WebSocketLike } from "./relay.ts";
+import { array, type Infer, object, pattern, string } from "./schema.ts";
+import { type ClientKind, GRANT, type GrantPayload, type StreamOp, grantAllows, parseSigned } from "./signed.ts";
+import type { Storage } from "./storage.ts";
+import { unwrapStreamKey } from "./stream-key.ts";
+
+// --- What is stored ------------------------------------------------------------
+
+const KEY_IDENTITY = "mast/identity";
+const KEY_PAIRING = "mast/pairing";
+const KEY_ACCOUNT = "mast/account";
+
+const StoredPairing = object("StoredPairing", {
+  code: string(),
+  relay: string(),
+  name: string(),
+  kind: string(),
+  started_at: pattern(/^\d+$/, "a time"),
+});
+type StoredPairing = Infer<typeof StoredPairing>;
+
+const StoredAccount = object("StoredAccount", {
+  relay: string(),
+  account: pattern(ACCOUNT_ID, "an account id"),
+  person: pattern(PERSON_ID, "a person id"),
+  roots: array(string()),
+  account_secret: string(),
+});
+type StoredAccount = Infer<typeof StoredAccount>;
+
+// --- Public types --------------------------------------------------------------
+
+export interface MastClientOptions {
+  /** Where the identity and the account are kept. See `Storage`. */
+  storage: Storage;
+  /** Defaults to the global `fetch`. */
+  fetch?: FetchLike | undefined;
+  /** Opens a WebSocket. Defaults to the global `WebSocket`. */
+  webSocket?: ((url: string) => WebSocketLike) | undefined;
+  /** The local clock. Defaults to `Date.now`. */
+  now?: (() => number) | undefined;
+  /**
+   * How old the client's view of grants and keys may be before it writes.
+   * Older than this, `publish` and its relatives refresh first, so an event
+   * is not encrypted to a key that was rotated away. Default one minute.
+   */
+  freshnessMs?: number | undefined;
+}
+
+/** `new`: no account. `pairing`: showing a code, waiting for a device. `joined`: admitted. */
+export type ClientState = "new" | "pairing" | "joined";
+
+export interface PairingCode {
+  /** The 16 characters to type or scan on a device. */
+  code: string;
+  /** The same, grouped for reading aloud: `abcd-efgh-ijkl-mnop`. */
+  formatted: string;
+  /** When the relay discards the mailbox. A new code is needed after this. */
+  expiresAt: number;
+}
+
+export interface StreamAccess {
+  stream: string;
+  /** `ext` for every stream that is not one of the account's core streams. */
+  class: StreamClass;
+  /** For a `detail` stream, the device whose detail it is. */
+  device?: string;
+  /** Whether this is the stream this client's own events go to. */
+  own: boolean;
+  read: boolean;
+  append: boolean;
+  /** The newest epoch whose key record verified: what `publish` encrypts to. */
+  epoch: number | null;
+  /** The epochs this client holds the key of, and so can decrypt. */
+  readableEpochs: number[];
+}
+
+/** What this client's grant allows, in a form that can be shown or branched on. */
+export interface Access {
+  account: string;
+  client: string;
+  kind: ClientKind;
+  /** The person this client acts for. */
+  person: string;
+  name: string;
+  /** When the grant ends, or `null` if it doesn't. */
+  expiresAt: number | null;
+  /** Every stream the grant names or the relay lists for this client. */
+  streams: StreamAccess[];
+  /** The `ext` stream this client's own events go to, if its grant gives it one. */
+  ownStream: string | null;
+  rules: {
+    /** `null`: may not add blocks. Otherwise the cap on their retirement delay (`null` cap: none). */
+    addBlock: { maxRetireMs: number | null } | null;
+    addAllow: boolean;
+    retire: boolean;
+  };
+  /** Things that looked wrong while loading, such as a key record that did not verify. */
+  problems: string[];
+  /** A few plain lines saying what the client may and may not do. */
+  describe(): string;
+}
+
+/** Another client of the account, as its newest grant describes it. */
+export interface ClientInfo {
+  client: string;
+  kind: ClientKind;
+  person: string;
+  name: string;
+  /** Whether it holds a valid grant now. */
+  valid: boolean;
+}
+
+/** A decrypted event whose signature and sender's grant have been checked. */
+export interface MastEvent<T extends string = string, D = unknown> {
+  id: string;
+  stream: string;
+  /**
+   * Which kind of stream it came from. Only devices can write to the core
+   * streams; anything in an `ext` stream is the word of one app or agent.
+   */
+  streamClass: StreamClass;
+  sender: string;
+  senderKind: ClientKind;
+  senderPerson: string;
+  senderName: string;
+  /** The relay's counter. Pass the last one seen as `after` to resume. */
+  seq: number;
+  /** The relay's clock when it accepted the event. */
+  received: number;
+  type: T;
+  /** When the thing happened, by the sender's clock. */
+  time: number;
+  data: D;
+}
+
+export type CoreEvent<K extends CoreEventType = CoreEventType> = { [T in K]: MastEvent<T, CoreEventData[T]> }[K];
+
+/** Narrows an event to one core type, so `event.data` is typed. */
+export function isEvent<K extends CoreEventType>(event: MastEvent, type: K): event is CoreEvent<K> {
+  return event.type === type;
+}
+
+export type SkipReason =
+  /** The sender held no grant allowing it when the relay received the event. */
+  | "not_authorized"
+  | "bad_signature"
+  /** This client has no key for the event's epoch. */
+  | "no_key"
+  | "decrypt"
+  /** The body is not an event, or not a valid one of its core type. */
+  | "malformed";
+
+/** An event the relay delivered that the client refused to pass on. */
+export interface SkippedEvent {
+  id: string;
+  stream: string;
+  sender: string;
+  seq: number | undefined;
+  reason: SkipReason;
+  message: string;
+}
+
+/** A stream id, or a class name meaning every readable stream of that class. `own` is this client's stream. */
+export type StreamSelector = string;
+
+export interface ReadOptions<T extends string = string> {
+  /** Stream ids or class names (`summary`, `rules`, `state`, `detail`, `ext`, `own`). Default: all readable. */
+  streams?: readonly StreamSelector[];
+  /** Only events with `seq` greater than this. */
+  after?: number;
+  /** Only these event types. */
+  types?: readonly T[];
+  /** Called for each event that was delivered but not accepted. */
+  onSkip?: (skipped: SkippedEvent) => void;
+}
+
+export interface SubscribeOptions<T extends string = string> extends ReadOptions<T> {
+  onEvent: (event: MastEvent) => void | Promise<void>;
+  /**
+   * Called when the subscription ends for good, with the reason: code
+   * `revoked` when this client's grant is gone. Dropped connections are
+   * retried and are not reported here.
+   */
+  onEnd?: (error: MastError | undefined) => void;
+  /** Called when the connection drops and is being retried. */
+  onDisconnect?: (error: MastError) => void;
+  /** How often to reload grants and keys while subscribed. Default five minutes. */
+  refreshMs?: number;
+}
+
+export interface EventSubscription {
+  /** The `seq` to resume after. */
+  readonly after: number;
+  close(): void;
+  readonly ended: Promise<MastError | undefined>;
+}
+
+export interface PublishOptions {
+  /** When it happened. Defaults to now. */
+  time?: number;
+  /**
+   * A name that makes the event replaceable: a later event from this client
+   * with the same `slot` in the same stream replaces it. The relay sees only
+   * a keyed hash of the name.
+   */
+  slot?: string;
+  /** The stream to write to. Defaults to the client's own `ext` stream. */
+  stream?: string;
+}
+
+export interface Published {
+  id: string;
+  stream: string;
+  seq: number;
+  received: number;
+}
+
+/** A rule to add. `id` is generated, and `owner` and `subject` default to the client's person. */
+export type NewRule = Omit<RuleInput, "id" | "owner" | "subject"> & { id?: string; owner?: string; subject?: string };
+/** A block to add: a `NewRule` whose kind is always `block`. */
+export type NewBlock = Omit<NewRule, "kind">;
+
+export interface ProposalInput {
+  /** A rule the person could add. */
+  add?: NewRule;
+  /** The id of a rule the person could retire. */
+  retire?: string;
+  /** Why, in words the person will read when deciding. */
+  reason?: string;
+}
+
+interface StreamState {
+  /** Verified public keys by epoch: safe to encrypt to. */
+  verified: Map<number, Uint8Array>;
+  /** Private keys by epoch. */
+  keys: Map<number, EncKeyPair>;
+}
+
+interface Joined {
+  stored: StoredAccount;
+  secret: AccountSecret;
+  relay: RelayClient;
+  grants: GrantSet;
+  grant: GrantPayload;
+  streams: Map<string, StreamState>;
+  /** Core stream ids to what they are. */
+  core: Map<string, { class: StreamClass; device?: string }>;
+  /** The relay's clock at the last load. */
+  loadedAt: number;
+  problems: string[];
+}
+
+const CLASSES: readonly string[] = ["summary", "rules", "state", "detail", "ext"];
+const PAGE = 500;
+
+function duration(ms: number): string {
+  const units: [number, string][] = [
+    [86_400_000, "day"],
+    [3_600_000, "hour"],
+    [60_000, "minute"],
+    [1_000, "second"],
+  ];
+  for (const [size, name] of units) {
+    if (ms >= size && ms % size === 0) return `${ms / size} ${name}${ms === size ? "" : "s"}`;
+  }
+  return `${ms} ms`;
+}
+
+export class MastClient {
+  /** This client's keys. Its `client` id is what a device sees when admitting it. */
+  readonly identity: Identity;
+  readonly #options: MastClientOptions;
+  readonly #storage: Storage;
+  readonly #now: () => number;
+  #pairing: StoredPairing | undefined;
+  #joined: Joined | undefined;
+  #loading: Promise<Access> | undefined;
+  readonly #subscriptions = new Set<EventSubscription>();
+
+  private constructor(options: MastClientOptions, identity: Identity) {
+    this.#options = options;
+    this.#storage = options.storage;
+    this.#now = options.now ?? Date.now;
+    this.identity = identity;
+  }
+
+  /**
+   * Opens the client kept in `storage`, creating its identity on first use.
+   * If the client has joined an account, its grants and keys are loaded from
+   * the relay before this returns; a client whose grant is gone fails here
+   * with code `revoked`.
+   */
+  static async open(options: MastClientOptions): Promise<MastClient> {
+    const { storage } = options;
+    let identity: Identity;
+    const saved = await storage.get(KEY_IDENTITY);
+    if (saved === undefined) {
+      identity = Identity.generate();
+      await storage.set(KEY_IDENTITY, b64(identity.toBytes()));
+    } else {
+      identity = Identity.fromBytes(fromB64(saved));
+    }
+    const client = new MastClient(options, identity);
+    const account = await storage.get(KEY_ACCOUNT);
+    if (account !== undefined) {
+      client.#attach(StoredAccount.parse(JSON.parse(account), "stored account"));
+      await client.refresh();
+    } else {
+      const pairing = await storage.get(KEY_PAIRING);
+      if (pairing !== undefined) client.#pairing = StoredPairing.parse(JSON.parse(pairing), "stored pairing");
+    }
+    return client;
+  }
+
+  get clientId(): string {
+    return this.identity.client;
+  }
+
+  get state(): ClientState {
+    return this.#joined ? "joined" : this.#pairing ? "pairing" : "new";
+  }
+
+  #relayFor(baseUrl: string): RelayClient {
+    return new RelayClient({
+      baseUrl,
+      identity: this.identity,
+      fetch: this.#options.fetch,
+      webSocket: this.#options.webSocket,
+      now: this.#options.now,
+    });
+  }
+
+  #attach(stored: StoredAccount): Joined {
+    const secret = AccountSecret.fromB64(stored.account_secret);
+    this.#joined = {
+      stored,
+      secret,
+      relay: this.#relayFor(stored.relay),
+      grants: new GrantSet(stored.account, stored.roots),
+      // Replaced by the first load; until then the client can do nothing.
+      grant: undefined as unknown as GrantPayload,
+      streams: new Map(),
+      core: new Map(),
+      loadedAt: 0,
+      problems: [],
+    };
+    return this.#joined;
+  }
+
+  #need(): Joined {
+    if (!this.#joined || this.#joined.loadedAt === 0) {
+      throw new MastError("not_joined", "this client has not joined an account: pair it first");
+    }
+    return this.#joined;
+  }
+
+  // --- Joining -------------------------------------------------------------------
+
+  /**
+   * Starts joining an account: puts this client's public keys in a pairing
+   * mailbox on `relay` and returns the code that opens it. Show the code to
+   * the person; they enter it on one of their devices, which decides what to
+   * grant. Then call `waitForAdmission`.
+   */
+  async startPairing(options: { relay: string; name: string; kind?: "app" | "agent" }): Promise<PairingCode> {
+    if (this.#joined) throw new MastError("invalid_argument", "this client has already joined an account");
+    const kind = options.kind ?? "app";
+    const relay = this.#relayFor(options.relay);
+    const secret = PairingSecret.generate();
+    const box = secret.sealRequest({
+      sign_key: this.identity.signKeyB64,
+      enc_key: this.identity.encKeyB64,
+      name: options.name,
+      kind,
+    });
+    await relay.putPairingRequest(secret.id(), box);
+    const pairing: StoredPairing = {
+      code: secret.code(),
+      relay: relay.baseUrl,
+      name: options.name,
+      kind,
+      started_at: String(this.#now()),
+    };
+    await this.#storage.set(KEY_PAIRING, JSON.stringify(pairing));
+    this.#pairing = pairing;
+    return this.pendingPairing()!;
+  }
+
+  /** The code of a pairing that was started and not finished, also after a restart. */
+  pendingPairing(): PairingCode | undefined {
+    if (!this.#pairing) return undefined;
+    const secret = PairingSecret.fromCode(this.#pairing.code);
+    return {
+      code: secret.code(),
+      formatted: secret.formattedCode(),
+      expiresAt: Number(this.#pairing.started_at) + PAIRING_TTL_MS,
+    };
+  }
+
+  /** Gives up on a pairing that was started. The mailbox expires on the relay by itself. */
+  async cancelPairing(): Promise<void> {
+    this.#pairing = undefined;
+    await this.#storage.remove(KEY_PAIRING);
+  }
+
+  /**
+   * Waits for a device to answer the pairing, then checks and stores what it
+   * sent and loads the account. Fails with code `pairing_expired` if no
+   * device answers before the mailbox expires, and `aborted` on `signal`.
+   */
+  async waitForAdmission(options: { signal?: AbortSignal; pollMs?: number } = {}): Promise<Access> {
+    const pairing = this.#pairing;
+    if (!pairing) throw new MastError("invalid_argument", "no pairing was started");
+    const secret = PairingSecret.fromCode(pairing.code);
+    const relay = this.#relayFor(pairing.relay);
+    const expiresAt = Number(pairing.started_at) + PAIRING_TTL_MS;
+    const pollMs = options.pollMs ?? 2_000;
+    let box: string | undefined;
+    while (box === undefined) {
+      if (options.signal?.aborted) throw new MastError("aborted", "stopped waiting for admission");
+      try {
+        box = await relay.getPairingResponse(secret.id());
+      } catch (error) {
+        const waiting = error instanceof RelayError ? error.relayCode === "not_found" || error.retryable : true;
+        if (!waiting || !(error instanceof MastError)) throw error;
+        if (this.#now() >= expiresAt) {
+          await this.cancelPairing();
+          throw new MastError("pairing_expired", "no device answered before the pairing code expired");
+        }
+        await sleep(pollMs, options.signal);
+      }
+    }
+    // Only someone who knows the code could have sealed this, so what it
+    // says about the account (above all, the root keys) is the person's word.
+    const response = secret.openResponse(box);
+    const grant = parseSigned(GRANT, response.grant, response.account).payload;
+    if (
+      grant.client !== this.identity.client ||
+      grant.sign_key !== this.identity.signKeyB64 ||
+      grant.enc_key !== this.identity.encKeyB64
+    ) {
+      throw new MastError("client_mismatch", "the pairing response carries a grant for another client");
+    }
+    if (response.roots.length === 0) throw new MastError("malformed", "the pairing response names no root keys");
+    const stored: StoredAccount = {
+      // The relay this client reached the mailbox on is the one it keeps using.
+      relay: relay.baseUrl,
+      account: response.account,
+      person: response.person,
+      roots: response.roots,
+      account_secret: response.account_secret,
+    };
+    const joined = this.#attach(stored);
+    try {
+      const access = await this.refresh();
+      await this.#storage.set(KEY_ACCOUNT, JSON.stringify(stored));
+      await this.cancelPairing();
+      return access;
+    } catch (error) {
+      if (this.#joined === joined) this.#joined = undefined;
+      throw error;
+    }
+  }
+
+  /** Forgets the account and the identity. The grant stays valid until a device revokes it. */
+  async forget(): Promise<void> {
+    this.close();
+    this.#joined = undefined;
+    this.#pairing = undefined;
+    await this.#storage.remove(KEY_ACCOUNT);
+    await this.#storage.remove(KEY_PAIRING);
+    await this.#storage.remove(KEY_IDENTITY);
+  }
+
+  /** Stops every subscription this client opened. */
+  close(): void {
+    for (const subscription of [...this.#subscriptions]) subscription.close();
+  }
+
+  // --- Grants and keys -------------------------------------------------------------
+
+  /**
+   * Reloads grants, revocations and stream keys from the relay and verifies
+   * them. Call it to pick up a changed grant; reading and writing do it by
+   * themselves when they meet something newer than what they know.
+   */
+  refresh(): Promise<Access> {
+    // Concurrent callers share one load.
+    this.#loading ??= this.#load().finally(() => (this.#loading = undefined));
+    return this.#loading;
+  }
+
+  async #load(): Promise<Access> {
+    const joined = this.#joined;
+    if (!joined) throw new MastError("not_joined", "this client has not joined an account: pair it first");
+    const { relay, stored } = joined;
+    const problems: string[] = [];
+    let listed;
+    let records;
+    try {
+      await relay.syncClock();
+      listed = await relay.listGrants(stored.account);
+      records = await relay.listStreams(stored.account);
+    } catch (error) {
+      throw this.#refused(error);
+    }
+    const now = relay.now();
+
+    // Grants first, in registration order, so each issuer is known before
+    // what it issued. One that fails to verify is left out, which can only
+    // make this client accept less.
+    const grants = new GrantSet(stored.account, stored.roots);
+    for (const { grant, registered_at } of listed.grants) {
+      try {
+        grants.addGrant(grant, registered_at);
+      } catch (error) {
+        problems.push(`a grant was ignored: ${message(error)}`);
+      }
+    }
+    for (const { revocation, registered_at } of listed.revocations) {
+      try {
+        grants.addRevocation(revocation, registered_at);
+      } catch (error) {
+        problems.push(`a revocation was ignored: ${message(error)}`);
+      }
+    }
+    const grant = grants.grantAt(this.identity.client, now);
+    if (!grant) throw new MastError("revoked", "this client holds no valid grant: it was revoked, or it expired");
+
+    const core = new Map<string, { class: StreamClass; device?: string }>();
+    for (const streamClass of ["summary", "rules", "state"] as const) {
+      core.set(joined.secret.streamId(streamClass), { class: streamClass });
+    }
+    for (const client of grants.clients()) {
+      if (grants.newestGrant(client)?.kind === "device") {
+        core.set(joined.secret.streamId("detail", client), { class: "detail", device: client });
+      }
+    }
+
+    const streams = new Map<string, StreamState>();
+    const state = (stream: string): StreamState => {
+      let entry = streams.get(stream);
+      if (!entry) streams.set(stream, (entry = { verified: new Map(), keys: new Map() }));
+      return entry;
+    };
+    const wanted: { stream: string; epoch: number; encKey: Uint8Array }[] = [];
+    for (const { stream, epoch, record } of records) {
+      const entry = state(stream);
+      let encKey: Uint8Array;
+      try {
+        // Judged now, as devices do: the issuer must still be a device that
+        // may issue. Only such a key is safe to encrypt to.
+        const payload = grants.verifyStreamKey(record, now);
+        if (payload.stream !== stream || payload.epoch !== epoch) throw new MastError("malformed", "record is for another stream or epoch");
+        encKey = parseEncKey(payload.enc_key);
+        entry.verified.set(epoch, encKey);
+      } catch (error) {
+        problems.push(`key record of ${stream} epoch ${epoch} did not verify: ${message(error)}`);
+        continue;
+      }
+      if (!grantAllows(grant, stream, "read")) continue;
+      const known = joined.streams.get(stream)?.keys.get(epoch);
+      if (known && equalBytes(known.publicKey, encKey)) entry.keys.set(epoch, known);
+      else wanted.push({ stream, epoch, encKey });
+    }
+    // Fetch the missing private keys, a few at a time.
+    for (let i = 0; i < wanted.length; i += 8) {
+      await Promise.all(
+        wanted.slice(i, i + 8).map(async ({ stream, epoch, encKey }) => {
+          try {
+            const wrapped = await relay.getWrappedKey(stored.account, stream, epoch);
+            const key = unwrapStreamKey(this.identity, wrapped, stream, epoch);
+            // The wrap is not signed, so anyone could have made it. It is
+            // only the stream's key if it matches the signed record.
+            if (!equalBytes(key.publicKey, encKey)) throw new MastError("decrypt", "wrapped key is not the announced one");
+            state(stream).keys.set(epoch, key);
+          } catch (error) {
+            if (error instanceof RelayError && error.relayCode === "not_found") {
+              problems.push(`no key of ${stream} epoch ${epoch} has been wrapped to this client`);
+            } else if (error instanceof MastError && error.code === "transport") {
+              throw error;
+            } else {
+              problems.push(`key of ${stream} epoch ${epoch} could not be used: ${message(error)}`);
+            }
+          }
+        }),
+      );
+    }
+
+    joined.grants = grants;
+    joined.grant = grant;
+    joined.streams = streams;
+    joined.core = core;
+    joined.problems = problems;
+    joined.loadedAt = now;
+    return this.access();
+  }
+
+  /** Turns the relay's refusal of this client into the `revoked` error. */
+  #refused(error: unknown): unknown {
+    if (error instanceof RelayError && error.relayCode === "unauthenticated") {
+      return new MastError("revoked", `the relay no longer accepts this client: ${error.message}`, { cause: error });
+    }
+    return error;
+  }
+
+  #classOf(joined: Joined, stream: string): { class: StreamClass; device?: string } {
+    return joined.core.get(stream) ?? { class: "ext" };
+  }
+
+  #ownStream(joined: Joined): string | null {
+    // A client's own stream is the one stream outside the core that its
+    // grant lets it append to. A device-like grant (`*`) has none.
+    const own = Object.entries(joined.grant.streams)
+      .filter(([stream, ops]) => STREAM_ID.test(stream) && ops.includes("append") && !joined.core.has(stream))
+      .map(([stream]) => stream);
+    return own.length === 1 ? own[0]! : null;
+  }
+
+  /** What this client's grant allows, as of the last load. */
+  access(): Access {
+    const joined = this.#need();
+    const { grant } = joined;
+    const own = this.#ownStream(joined);
+    const ids = new Set([...Object.keys(grant.streams).filter((s) => STREAM_ID.test(s)), ...joined.streams.keys()]);
+    const streams: StreamAccess[] = [...ids].sort().map((stream) => {
+      const entry = joined.streams.get(stream);
+      const verified = [...(entry?.verified.keys() ?? [])];
+      return {
+        stream,
+        ...this.#classOf(joined, stream),
+        own: stream === own,
+        read: grantAllows(grant, stream, "read"),
+        append: grantAllows(grant, stream, "append"),
+        epoch: verified.length > 0 ? Math.max(...verified) : null,
+        readableEpochs: [...(entry?.keys.keys() ?? [])].sort((a, b) => a - b),
+      };
+    });
+    const access: Omit<Access, "describe"> = {
+      account: joined.stored.account,
+      client: this.identity.client,
+      kind: grant.kind,
+      person: grant.person,
+      name: grant.name,
+      expiresAt: grant.expires_at,
+      streams,
+      ownStream: own,
+      rules: {
+        addBlock: grant.rules?.add_block ? { maxRetireMs: grant.rules.add_block.max_retire_ms } : null,
+        addAllow: grant.rules?.add_allow ?? false,
+        retire: grant.rules?.retire ?? false,
+      },
+      problems: [...joined.problems],
+    };
+    return { ...access, describe: () => describeAccess(access) };
+  }
+
+  /** The account's clients, as their newest grants describe them. */
+  clients(): ClientInfo[] {
+    const joined = this.#need();
+    return joined.grants.clients().flatMap((client) => {
+      const grant = joined.grants.newestGrant(client);
+      if (!grant) return [];
+      const valid = joined.grants.grantAt(client, joined.loadedAt) !== undefined;
+      return [{ client, kind: grant.kind, person: grant.person, name: grant.name, valid }];
+    });
+  }
+
+  /** The id of one of the account's core streams. `detail` needs the device's client id. */
+  streamId(streamClass: "summary" | "rules" | "state"): string;
+  streamId(streamClass: "detail", device: string): string;
+  streamId(streamClass: Exclude<StreamClass, "ext">, device?: string): string {
+    return this.#need().secret.streamId(streamClass, device);
+  }
+
+  // --- Reading -------------------------------------------------------------------
+
+  #select(joined: Joined, selectors: readonly StreamSelector[] | undefined, op: StreamOp): Set<string> | undefined {
+    if (selectors === undefined) return undefined;
+    const access = this.access();
+    const chosen = new Set<string>();
+    for (const selector of selectors) {
+      let matches: StreamAccess[];
+      if (selector === "own") {
+        if (!access.ownStream) throw new NotAllowedError("a stream of its own", this.#has(joined));
+        matches = access.streams.filter((s) => s.own);
+      } else if (CLASSES.includes(selector)) {
+        matches = access.streams.filter((s) => s.class === selector && s[op]);
+        if (matches.length === 0) throw new NotAllowedError(`${op} on a ${selector} stream`, this.#has(joined));
+      } else if (STREAM_ID.test(selector)) {
+        matches = [{ stream: selector } as StreamAccess];
+      } else {
+        throw new MastError("invalid_argument", `not a stream id or class: ${selector}`);
+      }
+      for (const { stream } of matches) {
+        if (!grantAllows(joined.grant, stream, op)) {
+          const kind = this.#classOf(joined, stream).class;
+          throw new NotAllowedError(`${op} on ${kind} stream ${stream}`, this.#has(joined));
+        }
+        chosen.add(stream);
+      }
+    }
+    return chosen;
+  }
+
+  /** One line saying what the grant allows, for NotAllowedError. */
+  #has(joined: Joined): string {
+    return describeGrant(this.access(), joined.grant);
+  }
+
+  /** Verifies and decrypts one envelope, or says why not. */
+  #decode(joined: Joined, envelope: Envelope): MastEvent | SkippedEvent {
+    const skip = (reason: SkipReason, text: string): SkippedEvent => ({
+      id: envelope.id,
+      stream: envelope.stream,
+      sender: envelope.sender,
+      seq: envelope.seq,
+      reason,
+      message: text,
+    });
+    if (envelope.seq === undefined || envelope.received === undefined) {
+      return skip("malformed", "the relay sent an event without seq or received");
+    }
+    let grant: GrantPayload;
+    try {
+      // The sender's grant is judged at the time the relay received the event.
+      grant = joined.grants.verifyEvent(envelope, envelope.received);
+    } catch (error) {
+      const reason = error instanceof MastError && error.code === "not_authorized" ? "not_authorized" : "bad_signature";
+      return skip(reason, message(error));
+    }
+    const key = joined.streams.get(envelope.stream)?.keys.get(envelope.epoch);
+    if (!key) return skip("no_key", `this client has no key for epoch ${envelope.epoch} of ${envelope.stream}`);
+    let body;
+    try {
+      body = openEvent(envelope, key);
+    } catch (error) {
+      const reason = error instanceof MastError && error.code === "malformed" ? "malformed" : "decrypt";
+      return skip(reason, message(error));
+    }
+    let data = body.data;
+    if (isCoreEventType(body.type)) {
+      try {
+        data = CORE_EVENTS[body.type].parse(body.data, body.type);
+      } catch (error) {
+        return skip("malformed", message(error));
+      }
+    }
+    return {
+      id: envelope.id,
+      stream: envelope.stream,
+      streamClass: this.#classOf(joined, envelope.stream).class,
+      sender: envelope.sender,
+      senderKind: grant.kind,
+      senderPerson: grant.person,
+      senderName: grant.name,
+      seq: envelope.seq,
+      received: envelope.received,
+      type: body.type,
+      time: body.time,
+      data,
+    };
+  }
+
+  /**
+   * Decodes a batch. An event from a sender or an epoch this client doesn't
+   * know may only mean its view is old, so it reloads and tries again before
+   * giving up on the event.
+   */
+  async #decodeAll(envelopes: Envelope[], options: ReadOptions, streams: Set<string> | undefined): Promise<MastEvent[]> {
+    const joined = this.#need();
+    let results = envelopes.map((envelope) => this.#decode(joined, envelope));
+    for (const wait of [0, 400, 1_500]) {
+      const stale = (result: MastEvent | SkippedEvent, index: number): boolean => {
+        if (!("reason" in result) || (result.reason !== "not_authorized" && result.reason !== "no_key")) return false;
+        const received = envelopes[index]!.received ?? 0;
+        // Newer than the last load: the grant or key may simply not be
+        // loaded. A key can also arrive a moment after the event that uses
+        // it, because a device announces an epoch before wrapping it.
+        return received >= joined.loadedAt || (result.reason === "no_key" && joined.relay.now() - received < 60_000);
+      };
+      if (!results.some(stale)) break;
+      if (wait > 0) await sleep(wait);
+      await this.refresh();
+      results = results.map((result, index) => (stale(result, index) ? this.#decode(joined, envelopes[index]!) : result));
+    }
+    const events: MastEvent[] = [];
+    for (const result of results) {
+      if ("reason" in result) options.onSkip?.(result);
+      else if (streams && !streams.has(result.stream)) continue;
+      else if (options.types && !options.types.includes(result.type)) continue;
+      else events.push(result);
+    }
+    return events;
+  }
+
+  /**
+   * Reads the events this client may read, oldest first, up to the newest
+   * the relay has. Each one's signature and its sender's grant have been
+   * checked; an event that fails is left out and reported to `onSkip`.
+   *
+   * Naming core types narrows the result: `events({ types: ["core/total"] })`
+   * yields events whose `data` is a `Total`.
+   */
+  events<K extends CoreEventType>(options: ReadOptions<K> & { types: readonly K[] }): AsyncGenerator<CoreEvent<K>, void, void>;
+  events(options?: ReadOptions): AsyncGenerator<MastEvent, void, void>;
+  async *events(options: ReadOptions = {}): AsyncGenerator<MastEvent, void, void> {
+    const joined = this.#need();
+    const streams = this.#select(joined, options.streams, "read");
+    let after = options.after ?? 0;
+    for (;;) {
+      let page;
+      try {
+        page = await joined.relay.fetchEvents(joined.stored.account, {
+          after,
+          limit: PAGE,
+          ...(streams ? { streams: [...streams] } : {}),
+        });
+      } catch (error) {
+        throw this.#refused(error);
+      }
+      yield* await this.#decodeAll(page.events, options, streams);
+      after = page.next;
+      if (!page.more) return;
+    }
+  }
+
+  /**
+   * Follows the account: first everything after `after`, then events as
+   * they arrive. The connection is kept up and resumed by itself. Events are
+   * handed to `onEvent` one at a time, in order.
+   */
+  subscribe(options: SubscribeOptions): EventSubscription {
+    const joined = this.#need();
+    const streams = this.#select(joined, options.streams, "read");
+    // Batches are decoded one after another, so events stay in order even
+    // when decoding has to wait for a reload.
+    let queue: Promise<void> = Promise.resolve();
+    let closed = false;
+    let connectedBefore = false;
+    const inner: RelaySubscription = joined.relay.subscribe(joined.stored.account, {
+      after: options.after ?? 0,
+      onEvents: (envelopes) => {
+        queue = queue.then(async () => {
+          if (closed) return;
+          try {
+            for (const event of await this.#decodeAll(envelopes, options, streams)) {
+              if (closed) return;
+              await options.onEvent(event);
+            }
+          } catch (error) {
+            finish(error instanceof MastError ? error : new MastError("transport", message(error), { cause: error }));
+          }
+        });
+      },
+      onHello: () => {
+        // Grants may have changed while the connection was down.
+        if (connectedBefore) reload();
+        connectedBefore = true;
+      },
+      onDisconnect: (error) => options.onDisconnect?.(error),
+    });
+    const reload = () => {
+      this.refresh().catch((error: unknown) => {
+        if (error instanceof MastError && error.code === "revoked") finish(error);
+      });
+    };
+    const timer = setInterval(reload, options.refreshMs ?? 5 * 60_000);
+    let resolveEnded!: (error: MastError | undefined) => void;
+    const ended = new Promise<MastError | undefined>((resolve) => (resolveEnded = resolve));
+    const finish = (error: MastError | undefined) => {
+      if (closed) return;
+      closed = true;
+      clearInterval(timer);
+      inner.close();
+      this.#subscriptions.delete(subscription);
+      options.onEnd?.(error);
+      resolveEnded(error);
+    };
+    // The relay ending it (this client was revoked) waits for what was
+    // already delivered to be handed on.
+    void inner.ended.then((error) => queue.then(() => finish(error)));
+    const subscription: EventSubscription = {
+      get after() {
+        return inner.after;
+      },
+      close: () => finish(undefined),
+      ended,
+    };
+    this.#subscriptions.add(subscription);
+    return subscription;
+  }
+
+  /**
+   * The same as `subscribe`, as an async iterator that never finishes by
+   * itself: `for await (const event of client.live()) { … }`. Leaving the
+   * loop closes the subscription. It throws when the client is revoked.
+   */
+  live<K extends CoreEventType>(options: ReadOptions<K> & { types: readonly K[] }): AsyncGenerator<CoreEvent<K>, void, void>;
+  live(options?: ReadOptions & { signal?: AbortSignal }): AsyncGenerator<MastEvent, void, void>;
+  async *live(options: ReadOptions & { signal?: AbortSignal } = {}): AsyncGenerator<MastEvent, void, void> {
+    const pending: MastEvent[] = [];
+    let wake: (() => void) | undefined;
+    let done = false;
+    let failure: MastError | undefined;
+    const subscription = this.subscribe({
+      ...options,
+      onEvent: (event) => {
+        pending.push(event);
+        wake?.();
+      },
+      onEnd: (error) => {
+        done = true;
+        failure = error;
+        wake?.();
+      },
+    });
+    const abort = () => subscription.close();
+    options.signal?.addEventListener("abort", abort);
+    try {
+      for (;;) {
+        while (pending.length > 0) yield pending.shift()!;
+        if (done) break;
+        await new Promise<void>((resolve) => (wake = resolve));
+      }
+      if (failure) throw failure;
+    } finally {
+      options.signal?.removeEventListener("abort", abort);
+      subscription.close();
+    }
+  }
+
+  // --- Writing -------------------------------------------------------------------
+
+  async #fresh(): Promise<Joined> {
+    const joined = this.#need();
+    if (joined.relay.now() - joined.loadedAt > (this.#options.freshnessMs ?? 60_000)) await this.refresh();
+    return joined;
+  }
+
+  async #append(joined: Joined, stream: string, type: string, data: unknown, options: PublishOptions): Promise<Published> {
+    const kind = this.#classOf(joined, stream).class;
+    if (!grantAllows(joined.grant, stream, "append")) {
+      throw new NotAllowedError(`append on ${kind} stream ${stream}`, this.#has(joined));
+    }
+    const verified = joined.streams.get(stream)?.verified;
+    if (!verified || verified.size === 0) {
+      throw new MastError("no_stream_key", `no verified key is known for stream ${stream}, so nothing can be encrypted to it`);
+    }
+    const epoch = Math.max(...verified.keys());
+    const envelope = sealEvent({
+      sender: this.identity,
+      stream,
+      epoch,
+      streamKey: verified.get(epoch)!,
+      id: newEventId(joined.relay.now()),
+      slotKey: options.slot,
+      body: { type, time: options.time ?? this.#now(), data },
+    });
+    let response;
+    try {
+      response = await joined.relay.appendEvents(joined.stored.account, [envelope]);
+    } catch (error) {
+      throw this.#refused(error);
+    }
+    const accepted = response.accepted.find((entry) => entry.id === envelope.id);
+    if (!accepted) {
+      const code = response.rejected.find((entry) => entry.id === envelope.id)?.code;
+      if (isRelayErrorCode(code)) throw new RelayError(code, RELAY_ERROR_STATUS[code], `the relay rejected the event`);
+      throw new MastError("invalid_response", "the relay neither accepted nor rejected the event");
+    }
+    return { id: envelope.id, stream, seq: accepted.seq, received: accepted.received };
+  }
+
+  /**
+   * Publishes one of this client's own events. `type` is `app.<name>/<event>`,
+   * such as `app.workout/finished`; `data` is any JSON. It goes to the
+   * client's own stream, where every device can read it and a rule can count
+   * it.
+   */
+  async publish(type: string, data: unknown = null, options: PublishOptions = {}): Promise<Published> {
+    if (!APP_EVENT_TYPE.test(type)) {
+      throw new MastError(
+        "invalid_argument",
+        `"${type}" is not an app event type: use app.<name>/<event> in lower case. Core events have their own methods.`,
+      );
+    }
+    const joined = await this.#fresh();
+    return this.#append(joined, this.#target(joined, options), type, data, options);
+  }
+
+  #target(joined: Joined, options: PublishOptions): string {
+    if (options.stream !== undefined) return options.stream;
+    const own = this.#ownStream(joined);
+    if (!own) throw new NotAllowedError("a stream of its own to append to", this.#has(joined));
+    return own;
+  }
+
+  #rule(joined: Joined, rule: NewRule): Rule {
+    const { person } = joined.grant;
+    const parsed = Rule.parse({ ...rule, id: rule.id ?? newRuleId(), owner: rule.owner ?? person, subject: rule.subject ?? person }, "rule");
+    validateRule(parsed);
+    return parsed;
+  }
+
+  /**
+   * Files a `core/proposal`: a rule the person could add, or one they could
+   * retire, with a reason. It changes nothing by itself. A device shows it to
+   * the person, and if they confirm, the device makes the change with its own
+   * authority. This is how a client asks for anything its grant doesn't allow.
+   */
+  async propose(proposal: ProposalInput, options: PublishOptions = {}): Promise<Published> {
+    if (proposal.add === undefined && proposal.retire === undefined) {
+      throw new MastError("invalid_argument", "a proposal needs a rule to add or the id of one to retire");
+    }
+    const joined = await this.#fresh();
+    const data = Proposal.parse(
+      {
+        ...(proposal.add === undefined ? {} : { add: this.#rule(joined, proposal.add) }),
+        ...(proposal.retire === undefined ? {} : { retire: proposal.retire }),
+        ...(proposal.reason === undefined ? {} : { reason: proposal.reason }),
+      },
+      "proposal",
+    );
+    return this.#append(joined, this.#target(joined, options), "core/proposal", data, options);
+  }
+
+  /**
+   * Adds a block, if the grant allows it. Devices count the rule only when
+   * the grant has `rules.add_block`, the rule's owner is the grant's person,
+   * and, where the grant sets a cap, the rule can be retired within it: a
+   * `retire.delay_ms` no longer than the cap, and no `not_before` or
+   * `approver`. Anything else is refused here, with what the grant allows,
+   * instead of being sent and silently ignored. Use `propose` for those.
+   */
+  async addBlock(block: NewBlock, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<{ rule: Rule; event: Published }> {
+    const joined = await this.#fresh();
+    const { grant } = joined;
+    const has = this.#has(joined);
+    const cap = grant.rules?.add_block;
+    if (!cap) throw new NotAllowedError("the rule capability add_block", has);
+    const stream = joined.secret.streamId("rules");
+    if (!grantAllows(grant, stream, "append")) throw new NotAllowedError(`append on rules stream ${stream}`, has);
+    const rule = this.#rule(joined, { ...block, kind: "block" });
+    if (rule.owner !== grant.person) {
+      throw new NotAllowedError(`to add a rule owned by ${rule.owner}`, `rules owned by its own person, ${grant.person}`);
+    }
+    if (cap.max_retire_ms !== null) {
+      const { delay_ms, not_before, approver } = rule.retire;
+      const limit = `blocks that can be retired within ${duration(cap.max_retire_ms)}`;
+      if (delay_ms > cap.max_retire_ms) throw new NotAllowedError(`a block with a retirement delay of ${duration(delay_ms)}`, limit);
+      if (not_before !== undefined) throw new NotAllowedError("a block that can't be retired before a fixed time", limit);
+      if (approver !== undefined) throw new NotAllowedError("a block that needs someone's approval to retire", limit);
+    }
+    const event = await this.#append(joined, stream, "core/rule", rule, options);
+    return { rule, event };
+  }
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+  });
+}
+
+function describeRules(rules: Access["rules"]): string {
+  const parts: string[] = [];
+  if (rules.addBlock) {
+    const cap = rules.addBlock.maxRetireMs;
+    parts.push(cap === null ? "add blocks" : `add blocks that can be retired within ${duration(cap)}`);
+  }
+  if (rules.addAllow) parts.push("add allows");
+  if (rules.retire) parts.push("start retiring rules");
+  return parts.length > 0 ? parts.join(", ") : "no rule changes (it can file proposals)";
+}
+
+function describeStreams(access: Omit<Access, "describe">, op: StreamOp, all: boolean): string {
+  if (all) return "every stream";
+  // Core streams first, in a fixed order, so the text doesn't depend on ids.
+  const names = access.streams
+    .filter((stream) => stream[op])
+    .sort((a, b) => CLASSES.indexOf(a.class) - CLASSES.indexOf(b.class) || Number(b.own) - Number(a.own))
+    .map((stream) => (stream.own ? "its own stream" : stream.class === "ext" ? `ext stream ${stream.stream}` : stream.class));
+  // Several detail streams read as one word.
+  const unique = [...new Set(names)];
+  return unique.length > 0 ? unique.join(", ") : "nothing";
+}
+
+function describeGrant(access: Omit<Access, "describe">, grant: GrantPayload): string {
+  const all = (op: StreamOp) => grant.streams["*"]?.includes(op) ?? false;
+  return `read: ${describeStreams(access, "read", all("read"))}; append: ${describeStreams(access, "append", all("append"))}; rules: ${describeRules(access.rules)}`;
+}
+
+function describeAccess(access: Omit<Access, "describe">): string {
+  const lines = [
+    `${access.kind} "${access.name}" (${access.client}) acting for ${access.person}`,
+    `may read: ${describeStreams(access, "read", false)}`,
+    `may append to: ${describeStreams(access, "append", false)}`,
+    `rules: ${describeRules(access.rules)}`,
+    access.expiresAt === null ? "the grant does not expire" : `the grant expires at ${new Date(access.expiresAt).toISOString()}`,
+  ];
+  for (const stream of access.streams) {
+    if (stream.read && stream.readableEpochs.length === 0) {
+      lines.push(`note: no key of ${stream.class} stream ${stream.stream} has been wrapped to this client yet`);
+    }
+  }
+  return lines.join("\n");
+}
