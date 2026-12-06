@@ -10,7 +10,8 @@ use mast_api::client::Client;
 use mast_api::*;
 use mast_model::{
     Action, AddBlockCap, Attestation, ClientId, ClientKind, EventId, Label, Mapping, MappingOp,
-    RetireTerms, RuleCaps, RuleId, RuleKind, RuleTime, Source, StreamClass, Target, TimeMs, Zone,
+    PersonId, RetireTerms, RuleCaps, RuleId, RuleKind, RuleTime, Source, StreamClass, Target,
+    TimeMs, Zone,
 };
 use serde::Serialize;
 
@@ -197,6 +198,15 @@ pub async fn run(cli: Cli) -> Result<()> {
                 serde_json::from_str(&text).context("the rule is not valid JSON")?;
             let added = client.add_rule(&NewRule::from_value(value)?).await?;
             out.emit(&added, print_added)
+        }
+        Command::Rule {
+            command: RuleCommand::Accept { id },
+        } => {
+            let id = RuleId::parse(id)?;
+            let accepted = client.accept_rule(&id).await?;
+            out.emit(&accepted, |_| {
+                println!("You accepted rule {id}. It applies to you from now on, and only its owner can retire it.");
+            })
         }
         Command::Rule {
             command: RuleCommand::Retire { id },
@@ -891,6 +901,7 @@ async fn watch(client: &Client, out: Out, kind: Option<String>) -> Result<()> {
 
 async fn rules(client: &Client, out: Out) -> Result<()> {
     let rules = client.rules().await?;
+    let me = client.status().await?.person;
     out.emit(&rules, |r| {
         if r.rules.is_empty() {
             println!("No rules.");
@@ -911,12 +922,41 @@ async fn rules(client: &Client, out: Out) -> Result<()> {
                 } else {
                     rule.name.clone()
                 },
-                rule_state(state),
+                rule_state(state, &me),
                 format::target(&rule.target),
                 format::retire_terms(&rule.retire),
             ]);
         }
         t.print();
+        // Requests to the person: rules someone else made about them.
+        for state in r
+            .rules
+            .iter()
+            .filter(|s| s.awaiting_acceptance && s.retired.is_none() && s.rule.subject == me)
+        {
+            let rule = &state.rule;
+            let from = state
+                .sender
+                .as_ref()
+                .map_or(String::new(), |sender| format!(" (from {sender})"));
+            println!();
+            println!(
+                "{}{from} asks you to accept {}{}:",
+                rule.owner,
+                rule.id,
+                if rule.name.is_empty() {
+                    String::new()
+                } else {
+                    format!(" \"{}\"", rule.name)
+                }
+            );
+            println!("  {}", format::rule(rule));
+            println!(
+                "  It applies to you only once you accept, and then only {} can retire it.",
+                rule.owner
+            );
+            println!("  Accept with: mast rule accept {}", rule.id);
+        }
         for state in &r.rules {
             for p in &state.retiring {
                 let when = match (p.at, p.needs_approval) {
@@ -936,9 +976,13 @@ async fn rules(client: &Client, out: Out) -> Result<()> {
     })
 }
 
-fn rule_state(state: &RuleState) -> String {
+fn rule_state(state: &RuleState, me: &PersonId) -> String {
     let mut text = if let Some(at) = state.retired {
         format!("retired {}", format::time(at))
+    } else if state.awaiting_acceptance && &state.rule.subject == me {
+        "waiting for you to accept".into()
+    } else if state.awaiting_acceptance {
+        format!("waiting for {} to accept", state.rule.subject)
     } else if state.rule.kind == RuleKind::Allow {
         if state.wins_against.is_empty() {
             "standing".into()

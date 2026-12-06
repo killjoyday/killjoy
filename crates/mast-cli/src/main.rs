@@ -442,6 +442,9 @@ pub enum RuleCommand {
     Add { file: String },
     /// Ask to retire a rule. It stops applying on its own retirement terms.
     Retire { id: String },
+    /// Accept a rule someone else made about you. It counts from then on,
+    /// and only its owner can retire it.
+    Accept { id: String },
     /// Show what a rule's limits count on this device, interval by interval.
     Explain { id: String },
 }
