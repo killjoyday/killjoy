@@ -142,6 +142,25 @@ On Hyprland that is an `exec-once` line, or `dbus-update-activation-environment 
 
 When something is blocked, you get a notification naming the rule and when it ends, for example *"Mast closed Firefox: rule "Video" is in force until 04:00"*, or *"until it is retired"* for a block that lasts until then. Reopening the same app within a minute closes it again without another notification.
 
+## Sound
+
+Idle time counts while the app in front plays sound (`docs/node.md`, "Sound"). `mast-linux` finds out which apps are playing from the sound server, PipeWire (through `pipewire-pulse`) or PulseAudio, which both speak the PulseAudio native protocol on `$XDG_RUNTIME_DIR/pulse/native` (or `$PULSE_SERVER` if it names a Unix socket). The client is the `pulseaudio` crate (MIT), pure Rust, so nothing links against `libpulse` or `libpipewire` and no sound server needs to be installed for `mastd` to start.
+
+- **How it listens** (`crates/mast-linux/src/sound.rs`). Two connections: one subscribed to changes of playback streams (sink inputs) and clients, one that lists the streams and clients after each burst of changes. Nothing polls. Every foreground report from the desktop passes through `sound::merge`, which sets `audible`, and the foreground is reported again when its sound starts or stops.
+- **What a stream is.** Its process is `application.process.id`, on the stream or else on its client. If the stream or its client has `pipewire.access.portal.app_id` (PipeWire sets it for Flatpak apps), the stream is known by that app id only, since a sandboxed app reports its process id inside the sandbox. Otherwise the stream also gets the app id the identity resolver makes of its process, for compositors that don't name a window's process (wlroots). Corked streams are paused. Streams with `media.role` `event` (bells and notification sounds) are left out.
+- **Matching.** A stream belongs to the window in front if its process is the window's or a descendant (from `/proc/<pid>/stat`). Hyprland, X11, KDE and GNOME name the window's process; on wlroots the app ids are compared instead. Sound from an app that isn't in front never counts.
+- **No server.** Without a socket, or when the server goes away, nothing is known to be playing (a silent foreground, which counts idle time as not use), and the watcher tries again after 2 seconds, doubling to a minute; a connection that lasted 30 seconds starts the backoff again.
+- **Not handled.** On plain PulseAudio (not PipeWire), a Flatpak app's stream carries only its sandbox process id and no app id, so it matches nothing. A stream whose app lies about its process id matches whatever that id is. ALSA programs that bypass the sound server, and JACK clients, aren't seen.
+
+To see what the sound server reports: `mast-linux-probe sound --timeout 30`, and with `--front-pid <pid>` whether a window owned by that process would count as playing. `mast-linux-probe observe` prints `pid` and `audible` with each foreground. To try it without hearing anything, play into a null sink:
+
+```sh
+pactl load-module module-null-sink sink_name=mast_test   # prints the module id
+mpv --no-video --audio-device=pulse/mast_test some.wav &   # or: paplay --device=mast_test some.wav
+mast-linux-probe sound --front-pid <pid of mpv or its parent>
+pactl unload-module <module id>
+```
+
 ## Troubleshooting
 
 **`mast` says the service isn't running.** Check `mast service status` and `journalctl --user -u mastd`. If you run `mastd` by hand with a different `--socket`, pass the same path to `mast` with `--socket` or `MAST_SOCKET`.
@@ -166,7 +185,7 @@ When something is blocked, you get a notification naming the rule and when it en
 
 ## Tests
 
-- `rcargo test -p mast-linux` runs unit tests covering backend detection, capability reporting and gaps, app identity normalization (browsers, desktop entries, Flatpak, Snap, Electron, terminals), KWin/GNOME payload parsing, dry-run enforcement, and Hyprland pre-ready startup + new-signature restart recovery against stand-in Unix sockets.
+- `rcargo test -p mast-linux` runs unit tests covering backend detection, the sound watcher against a stand-in sound server (stream changes, a server that goes away, no server), capability reporting and gaps, app identity normalization (browsers, desktop entries, Flatpak, Snap, Electron, terminals), KWin/GNOME payload parsing, dry-run enforcement, and Hyprland pre-ready startup + new-signature restart recovery against stand-in Unix sockets.
 - `rcargo test -p mastd` runs the unit tests and `crates/mastd/tests/service.rs`, which starts the real `mastd` on a scripted platform. It checks that the service serves the API, refuses a second instance, stops cleanly on SIGTERM and keeps its identity across a restart.
 - `mastd-e2e` is a binary that runs real services through the `mast` binary, with the hidden `--test-platform` flag standing in for the desktop. It covers status, usage and a daily limit, lock now, retiring and cancelling, events and watch, and the MCP server. Its `relay` mode runs two services against a relay: account creation, pairing, a rule from one enforced on the other, device listing and revocation.
 

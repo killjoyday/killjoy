@@ -19,6 +19,8 @@ and carries them out:
   - Idle / active: the time since the last keyboard or mouse input
     (`GetLastInputInfo`); the person counts as idle after 60 s by default.
   - Lock / unlock: WTS session-change notifications.
+  - Sound: whether the app in front is playing, from WASAPI audio sessions
+    (see [Sound](#sound)).
 - **Enforce** `inform`, `block`, `lock_out`, `grayscale`.
   - `inform`: a small always-on-top notice at the bottom right for a few
     seconds, saying which rule applies and until when.
@@ -57,6 +59,64 @@ Windows has no single notion of "which app owns this window", so
 - The desktop, the taskbar and the other shell surfaces resolve to "no app in
   front".
 - A process Windows won't let us open resolves to `unknown`.
+
+### Sound
+
+Idle time counts while the app in front plays sound (`docs/node.md`,
+"Sound"). A thread of its own (`src/sys/audio.rs`) lists the audio sessions
+of every active output device once a second through `IMMDeviceEnumerator`
+and `IAudioSessionManager2`, with COM initialised for that thread only; the
+foreground poll, twice a second, marks the foreground `audible` and reports
+it again when that changes. The rules are in `src/sound.rs`, which is
+portable and tested on Linux, and the matching is the same function Linux
+uses (`mast_platform::sound`):
+
+- A session is playing while its state is `AudioSessionStateActive`. An
+  inactive or expired session isn't. The peak meter is not read, so a
+  running session that is silent or muted counts, as on Linux.
+- The system sounds session is left out.
+- A session belongs to the window in front if its process is the window's
+  process, or a descendant of it by the parent ids in a Toolhelp process
+  snapshot (taken only when some session is playing). For a packaged app
+  hosted by `ApplicationFrameHost.exe` the window's process is the hosted
+  app's, not the host's.
+- If the sessions can't be listed (the audio service is stopped), nothing is
+  known to be playing, and the next second tries again.
+
+Polling instead of session notifications keeps it to plain calls: being told
+of changes needs COM callback objects registered on every session. A second's
+delay is well inside the tracker's 30-second hold.
+
+Known limits: Windows keeps a process's parent id after the parent exits and
+reuses ids, so a stream can occasionally be taken as a window's descendant
+when it isn't (which counts more, never less). While a packaged app's frame
+has no hosted child window yet (the app is starting), the frame host's process
+stands for it and the app's sessions don't match; once its window is up, they
+do.
+
+**Not yet run on Windows.** This was cross-built and its portable part
+unit-tested on Linux only. To check it on the ThinkPad, in the desktop
+session:
+
+1. `scripts/windows-build.sh --tests`, copy `target-windows/dist/` over, and
+   run the `mast-windows` test program: the portable sound tests run there
+   too.
+2. `mast-windows-probe observe` with nothing playing: every foreground line
+   says `audible=false` and has a `pid`.
+3. Play a video in a classic player (VLC or mpv, muted or with the volume at
+   zero): the player's line says `audible=true` within a second or two.
+   Pause it: `audible=false` within a second or two.
+4. With the video playing, bring Notepad to the front: `audible=false`.
+5. Play in a packaged app (Media Player, or Movies & TV): `audible=true`, and
+   `pid` is the app's process, not `ApplicationFrameHost.exe`'s.
+6. Play in Edge or Chrome with the extension not installed: `audible=true`
+   (the sound comes from a child process of the browser).
+7. In `mast-windows-service`, play a video, go idle past the idle timeout for
+   a few minutes, and check that `mast usage` counts the idle minutes for the
+   player; then pause it and check the count stops about 30 seconds later.
+8. Stop the Windows Audio service (`net stop audiosrv`, as an administrator)
+   while observing: `audible=false`, no errors; start it again and play: it
+   comes back.
 
 ## What is not supported, and why
 
