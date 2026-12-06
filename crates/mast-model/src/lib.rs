@@ -10,6 +10,7 @@ mod error;
 mod event;
 mod grant;
 mod ids;
+pub mod observe;
 mod rule;
 mod sign;
 mod stream;
