@@ -66,14 +66,15 @@ fun bands(rules: List<RuleView>, dayStart: Long, dayEnd: Long): List<Band> {
             if (to > from) out += Band(from, to)
             continue
         }
-        val schedule = draft.schedule ?: continue
-        val startMinute = schedule.start.toInt()
-        val endMinute = schedule.end.toInt().let { if (it > startMinute) it else it + DAY_MINUTES }
-        // A window that started yesterday can run into this day, and one that starts after midnight belongs to tomorrow's date.
-        for (offset in -1..1) {
-            val weekday = date.plusDays(offset.toLong()).dayOfWeek.value
-            if (schedule.days.isNotEmpty() && weekday.toByte() !in schedule.days) continue
-            add(offset * DAY_MINUTES + startMinute, offset * DAY_MINUTES + endMinute)
+        for (schedule in draft.schedules) {
+            val startMinute = schedule.start.toInt()
+            val endMinute = schedule.end.toInt().let { if (it > startMinute) it else it + DAY_MINUTES }
+            // A window that started yesterday can run into this day, and one that starts after midnight belongs to tomorrow's date.
+            for (offset in -1..1) {
+                val weekday = date.plusDays(offset.toLong()).dayOfWeek.value
+                if (schedule.days.isNotEmpty() && weekday.toByte() !in schedule.days) continue
+                add(offset * DAY_MINUTES + startMinute, offset * DAY_MINUTES + endMinute)
+            }
         }
     }
     return out

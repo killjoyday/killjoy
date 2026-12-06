@@ -32,6 +32,8 @@ import uniffi.mast_ffi.DayStats
 import uniffi.mast_ffi.DayTotal
 import uniffi.mast_ffi.DeviceInfoView
 import uniffi.mast_ffi.DeviceStatus
+import uniffi.mast_ffi.DraftAction
+import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.RuleView
 
@@ -303,8 +305,13 @@ fun ruleStatus(rule: RuleView, now: Long): Pair<String, Boolean> {
         null -> null
         is Limit.Time -> progress?.let { "${duration(it.value.toLong())} of ${duration(it.limit.toLong())}$across" }
         is Limit.Opens -> progress?.let { "${it.value.toInt()} of ${it.limit.toInt()} opens$across" }
+        is Limit.Unlocks -> progress?.let { "${it.value.toInt()} of ${it.limit.toInt()} pickups" }
     }
     val until = rule.inForceUntil
+    val liftedUntil = rule.liftedUntil
+    val asked = rule.exit?.opensAt
+    val earn = rule.draft.exit?.how as? ExitHow.Earn
+    val earnedReady = earn != null && rule.exit?.let { (it.used ?: 0u) == 0u && (it.earnedSeconds ?: 0u) >= earn.minutes * 60u } == true
     val next = rule.nextStart
     val ends = rule.draft.until
     val state = when {
@@ -313,9 +320,14 @@ fun ruleStatus(rule: RuleView, now: Long): Pair<String, Boolean> {
         rule.retiringPendingSync -> "removal waiting to sync"
         retiring != null && rule.inForce -> "holding until it's removed ${atTime(retiring, now)}"
         retiring != null -> "removed ${atTime(retiring, now)}"
-        rule.lifted -> "lifted"
+        rule.lifted && liftedUntil != null -> "open until ${dayAndClock(liftedUntil, now)}"
+        rule.lifted -> "open for now"
+        rule.inForce && asked != null -> "you asked, opens ${atTime(asked, now)}"
+        rule.inForce && earnedReady -> "earned, ready when you want it"
         rule.inForce && until != null -> "until ${dayAndClock(until, now)}"
         rule.inForce && used != null -> "limit reached"
+        // A rule that only tells you holds nothing.
+        rule.inForce && rule.draft.action is DraftAction.Inform -> "telling you"
         rule.inForce -> "holding"
         used != null -> null
         next != null -> "starts ${dayAndClock(next, now)}"

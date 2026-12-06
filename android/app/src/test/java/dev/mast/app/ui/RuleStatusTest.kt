@@ -22,10 +22,14 @@ class RuleStatusTest {
         categories = emptyList(),
         everythingExcept = false,
         limit = limit,
-        schedule = null,
+        limitHereOnly = false,
+        schedules = emptyList(),
         until = null,
         action = DraftAction.Block(close = false),
         retireDelayMs = 86_400_000uL,
+        keepUntil = null,
+        dayStarts = 240u,
+        exit = null,
     )
 
     private fun view(
@@ -58,6 +62,7 @@ class RuleStatusTest {
         retiringNeedsApproval = false,
         lifted = false,
         liftedUntil = null,
+        exit = null,
         unreadable = false,
     )
 

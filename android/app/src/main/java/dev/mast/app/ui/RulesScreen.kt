@@ -30,7 +30,11 @@ import dev.mast.app.core.Mast
 import dev.mast.app.platform.Apps
 import uniffi.mast_ffi.DeviceException
 import uniffi.mast_ffi.DraftAction
+import uniffi.mast_ffi.CapPer
+import uniffi.mast_ffi.DraftExit
 import uniffi.mast_ffi.DraftSchedule
+import uniffi.mast_ffi.ExitCap
+import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.Per
 import uniffi.mast_ffi.RuleDraft
@@ -79,7 +83,8 @@ private const val HOUR_MS = 3_600_000uL
 /** A rule with nothing chosen yet. */
 fun blankDraft() = RuleDraft(
     name = "", allow = false, apps = emptyList(), categories = emptyList(), everythingExcept = false,
-    limit = null, schedule = null, until = null, action = DraftAction.Block(close = false), retireDelayMs = 0uL,
+    limit = null, limitHereOnly = false, schedules = emptyList(), until = null, action = DraftAction.Block(close = false),
+    retireDelayMs = 0uL, keepUntil = null, dayStarts = DAY_STARTS.toUShort(), exit = null,
 )
 
 fun everyDay(start: Int, end: Int) = DraftSchedule(byteArrayOf(), start.toUShort(), end.toUShort())
@@ -102,7 +107,7 @@ private val templates = listOf(
         Route.Editor(
             "Bedtime",
             blankDraft().copy(
-                name = "Bedtime", everythingExcept = true, schedule = everyDay(22 * 60 + 30, 6 * 60 + 30),
+                name = "Bedtime", everythingExcept = true, schedules = listOf(everyDay(22 * 60 + 30, 6 * 60 + 30)),
                 action = DraftAction.LockOut(allow = emptyList(), screenOff = true), retireDelayMs = DAY_MS,
             ),
         )
@@ -122,12 +127,33 @@ private val templates = listOf(
             "Work hours",
             blankDraft().copy(
                 name = "Work hours", categories = distractions,
-                schedule = DraftSchedule(weekdays, (9 * 60).toUShort(), (17 * 60).toUShort()), retireDelayMs = DAY_MS,
+                schedules = listOf(DraftSchedule(weekdays, (9 * 60).toUShort(), (17 * 60).toUShort())), retireDelayMs = DAY_MS,
             ),
         )
     },
     Template("Fewer opens", "Only so many opens an hour or a day, to break the checking habit.") {
         Route.Editor("Fewer opens", blankDraft().copy(categories = listOf("social"), limit = Limit.Opens(5u, Per.Day), retireDelayMs = DAY_MS))
+    },
+    Template("Fewer pickups", "After so many pickups of this phone in a day, distractions are blocked.") {
+        Route.Editor("Fewer pickups", blankDraft().copy(categories = distractions, limit = Limit.Unlocks(60u, Per.Day), retireDelayMs = DAY_MS))
+    },
+    Template("Earn it", "Blocked until you've spent time in an app you choose, such as a reading app.") {
+        Route.Editor(
+            "Earn it",
+            blankDraft().copy(
+                categories = listOf("social", "video"), retireDelayMs = DAY_MS,
+                exit = DraftExit(ExitHow.Earn(apps = emptyList(), categories = emptyList(), minutes = 30u), opensMinutes = 30u, cap = null),
+            ),
+        )
+    },
+    Template("Block with passes", "Off all the time, with a few short passes a week for when you need it.") {
+        Route.Editor(
+            "Block with passes",
+            blankDraft().copy(
+                categories = listOf("social"), retireDelayMs = DAY_MS,
+                exit = DraftExit(ExitHow.Ask(waitMinutes = 0u), opensMinutes = 15u, cap = ExitCap(3u, CapPer.WEEK)),
+            ),
+        )
     },
     Template("Pause before opening", "A short wait every time, long enough to change your mind.") {
         Route.Editor("Pause before opening", blankDraft().copy(categories = listOf("social"), action = DraftAction.Wait(15u), retireDelayMs = HOUR_MS))
@@ -174,7 +200,7 @@ private fun starterJson(): String = try {
     Mast.device.preview(
         blankDraft().copy(
             name = "No video on weekday mornings", categories = listOf("video"),
-            schedule = DraftSchedule(weekdays, (6 * 60).toUShort(), (12 * 60).toUShort()), retireDelayMs = HOUR_MS,
+            schedules = listOf(DraftSchedule(weekdays, (6 * 60).toUShort(), (12 * 60).toUShort())), retireDelayMs = HOUR_MS,
         ),
         System.currentTimeMillis(),
     ).lines().filterNot { line -> filledIn.any { line.trimStart().startsWith("\"$it\":") } }.joinToString("\n")

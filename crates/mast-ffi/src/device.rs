@@ -10,8 +10,8 @@ use chrono_tz::Tz;
 use mast_catalog::Catalog;
 use mast_crypto::new_rule_id;
 use mast_model::{
-    Action, ClientId, Condition, CoreEvent, EventId, Receipt, ReceiptKind, Report, RuleId,
-    RuleKind, RuleTime, StreamClass, TimeMs,
+    Action, Attestation, ClientId, Condition, CoreEvent, EventId, Receipt, ReceiptKind, Report,
+    Rule, RuleId, RuleKind, RuleTime, StreamClass, TimeMs,
 };
 use mast_node::api::{
     AcceptPairing, AdmitPerson, CreateAccount, DecideQuery, DeclineProposal, DeviceInfo,
@@ -32,7 +32,10 @@ use crate::clients::{
     grant_spec, kind_name, parse_kind, proposal_view, GrantChoice, PairingPreviewView,
     ProposalAcceptedView, ProposalView,
 };
-use crate::draft::{draft_from_rule, rule_from_draft, RuleDraft};
+use crate::draft::{
+    cap_of, draft_from_rule, earn_detail, rule_from_draft, CapPer, DraftExit, ExitHow, RuleDraft,
+    ASK_GOOD_FOR_MS, EARNED, PASS, SCAN,
+};
 use crate::migrate::{
     load_or_init_meta, migrate_legacy_into_store, needs_legacy_migration, save_meta, FfiMeta,
 };
@@ -41,9 +44,9 @@ use crate::secrets::{CallbackSecretStore, SecretStoreCallback};
 use crate::types::{
     AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
     DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
-    DeviceUsage, EventView, EventsFilter, Observation, ObservationKind, PairingAcceptedView,
-    PairingCancelledView, PairingStartedView, PairingStateView, Progress, ReceiptOutcome,
-    Restriction, RuleView,
+    DeviceUsage, EventView, EventsFilter, ExitState, Observation, ObservationKind,
+    PairingAcceptedView, PairingCancelledView, PairingStartedView, PairingStateView, Progress,
+    ReceiptOutcome, Restriction, RuleView,
 };
 
 #[derive(Default)]
@@ -346,8 +349,14 @@ impl Device {
     pub fn preview(&self, draft: RuleDraft, at: i64) -> Result<String, DeviceError> {
         let node = self.node();
         let status = self.runtime.block_on(node.status())?;
-        let rule = rule_from_draft(&draft, new_rule_id(), &status.person, TimeMs(at))
-            .map_err(DeviceError::Invalid)?;
+        let rule = rule_from_draft(
+            &draft,
+            new_rule_id(),
+            &status.person,
+            &status.device,
+            TimeMs(at),
+        )
+        .map_err(DeviceError::Invalid)?;
         serde_json::to_string_pretty(&rule).map_err(|error| DeviceError::Invalid(error.to_string()))
     }
 
@@ -356,8 +365,14 @@ impl Device {
         let node = self.node();
         self.runtime.block_on(async {
             let status = node.status().await?;
-            let rule = rule_from_draft(&draft, new_rule_id(), &status.person, TimeMs(at))
-                .map_err(DeviceError::Invalid)?;
+            let rule = rule_from_draft(
+                &draft,
+                new_rule_id(),
+                &status.person,
+                &status.device,
+                TimeMs(at),
+            )
+            .map_err(DeviceError::Invalid)?;
             let added = node.add_rule(NewRule::from_rule(&rule)).await?;
             Ok(added.rule.id.to_string())
         })
@@ -431,6 +446,87 @@ impl Device {
             for retirement in state.retiring {
                 node.cancel_retirement(retirement.event).await?;
             }
+            Ok(())
+        })
+    }
+
+    // ---- Ways through ----------------------------------------------------
+
+    /// Asks for the way through `rule_id` that the rule allows: a pass, the
+    /// start of its wait, or the time it has earned. The ask is recorded, so
+    /// it counts against the rule's cap on every device. Refused when the cap
+    /// is used up, an earlier ask is still waiting, or the time isn't earned
+    /// yet.
+    pub fn ask_exit(&self, rule_id: String, _at: i64) -> Result<(), DeviceError> {
+        let parsed = RuleId::parse(&rule_id).map_err(|e| DeviceError::Invalid(e.to_string()))?;
+        let node = self.node();
+        self.runtime.block_on(async {
+            let (rule, exit) = self.exit_of(&node, &parsed).await?;
+            if matches!(exit.how, ExitHow::Tag { .. }) {
+                return Err(DeviceError::Invalid(
+                    "This rule doesn't open by asking.".into(),
+                ));
+            }
+            let now = node.status().await?.now.0;
+            let state = self.exit_state(&node, &rule, &exit, now).await;
+            if state.opens_at.is_some() {
+                return Err(DeviceError::Conflict("You've already asked.".into()));
+            }
+            self.check_cap(&exit, &state)?;
+            if let ExitHow::Earn { minutes, .. } = exit.how {
+                if state.earned_seconds.unwrap_or(0) < minutes.saturating_mul(60) {
+                    return Err(DeviceError::Conflict("That isn't earned yet.".into()));
+                }
+            }
+            let (kind, detail) = match &exit.how {
+                ExitHow::Earn {
+                    apps,
+                    categories,
+                    minutes,
+                } => (EARNED, Some(earn_detail(apps, categories, *minutes))),
+                _ => (PASS, None),
+            };
+            node.add_attestation(Attestation {
+                kind: kind.into(),
+                subject: Some(rule_id),
+                value: None,
+                detail,
+            })
+            .await?;
+            Ok(())
+        })
+    }
+
+    /// Records that this device scanned the tag that opens `rule_id`.
+    /// Refused for any other tag, or when the rule's cap is used up.
+    pub fn scan_tag(&self, rule_id: String, tag: String, _at: i64) -> Result<(), DeviceError> {
+        let parsed = RuleId::parse(&rule_id).map_err(|e| DeviceError::Invalid(e.to_string()))?;
+        let node = self.node();
+        self.runtime.block_on(async {
+            let (rule, exit) = self.exit_of(&node, &parsed).await?;
+            match &exit.how {
+                ExitHow::Tag { id } if *id == tag => {}
+                ExitHow::Tag { .. } => {
+                    return Err(DeviceError::Invalid(
+                        "That isn't the tag this rule opens with.".into(),
+                    ))
+                }
+                _ => {
+                    return Err(DeviceError::Invalid(
+                        "This rule doesn't open with a tag.".into(),
+                    ))
+                }
+            }
+            let now = node.status().await?.now.0;
+            let state = self.exit_state(&node, &rule, &exit, now).await;
+            self.check_cap(&exit, &state)?;
+            node.add_attestation(Attestation {
+                kind: SCAN.into(),
+                subject: Some(tag),
+                value: None,
+                detail: None,
+            })
+            .await?;
             Ok(())
         })
     }
@@ -982,6 +1078,161 @@ impl Device {
         }
     }
 
+    /// The rule `id` and its way through, if it applies and has one this
+    /// app can read.
+    async fn exit_of(&self, node: &Node, id: &RuleId) -> Result<(Rule, DraftExit), DeviceError> {
+        let state = node
+            .rules()
+            .await?
+            .rules
+            .into_iter()
+            .find(|state| state.rule.id == *id && state.retired.is_none())
+            .ok_or_else(|| DeviceError::NotFound("That rule no longer applies.".into()))?;
+        match draft_from_rule(&state.rule) {
+            (
+                RuleDraft {
+                    exit: Some(exit), ..
+                },
+                false,
+            ) => Ok((state.rule, exit)),
+            _ => Err(DeviceError::Invalid("This rule has no way through.".into())),
+        }
+    }
+
+    fn check_cap(&self, exit: &DraftExit, state: &ExitState) -> Result<(), DeviceError> {
+        match (cap_of(exit), state.used) {
+            (Some(cap), Some(used)) if used >= cap.count => Err(DeviceError::Conflict(
+                match (&exit.how, cap.per) {
+                    (ExitHow::Earn { .. }, _) => "Today's has been used.",
+                    (_, CapPer::Day) => "None left today.",
+                    (_, CapPer::Week) => "None left this week.",
+                }
+                .into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Where a rule's way through stands at `now`: how much of its cap is
+    /// used, whether an ask is waiting, and how much has been earned. The
+    /// engine decides whether the rule opens; this only reports the numbers
+    /// behind that for a person to read.
+    async fn exit_state(&self, node: &Node, rule: &Rule, exit: &DraftExit, now: i64) -> ExitState {
+        let zone = self.zone_string();
+        let mut state = ExitState {
+            used: None,
+            opens_at: None,
+            earned_seconds: None,
+        };
+        let (kind, subject, wait_ms) = match &exit.how {
+            ExitHow::Ask { wait_minutes } => (
+                PASS,
+                rule.id.to_string(),
+                i64::from(*wait_minutes) * TimeMs::MINUTE,
+            ),
+            ExitHow::Tag { id } => (SCAN, id.clone(), 0),
+            ExitHow::Earn {
+                apps,
+                categories,
+                minutes: _,
+            } => {
+                let start = mast_engine::day_start(&rule.time, &zone, TimeMs(now))
+                    .map_or(now - TimeMs::DAY, |t| t.0);
+                // This device's use, derived from its foreground and
+                // presence intervals the way the day's figures are.
+                let intervals = node
+                    .usage_detail(UsageDetailQuery {
+                        from: TimeMs(start),
+                        to: TimeMs(now),
+                        device: node.device().ok(),
+                        limit: Some(100_000),
+                        ..UsageDetailQuery::default()
+                    })
+                    .await
+                    .map(|d| d.intervals)
+                    .unwrap_or_default();
+                // Categories are paths: `education` takes in `education/languages`.
+                let in_category = |category: &str, wanted: &str| {
+                    category == wanted
+                        || category
+                            .strip_prefix(wanted)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                };
+                let furthest = apps
+                    .iter()
+                    .map(|app| {
+                        intervals
+                            .iter()
+                            .filter(|i| i.usage.app.as_deref() == Some(app.as_str()))
+                            .map(|i| u64::from(i.usage.seconds))
+                            .sum::<u64>()
+                    })
+                    .chain(categories.iter().map(|wanted| {
+                        intervals
+                            .iter()
+                            .filter(|i| {
+                                i.usage
+                                    .category
+                                    .as_deref()
+                                    .is_some_and(|c| in_category(c, wanted))
+                            })
+                            .map(|i| u64::from(i.usage.seconds))
+                            .sum::<u64>()
+                    }))
+                    .max()
+                    .unwrap_or(0);
+                state.earned_seconds = Some(u32::try_from(furthest).unwrap_or(u32::MAX));
+                (EARNED, rule.id.to_string(), 0)
+            }
+        };
+
+        let cap_start = cap_of(exit).map(|cap| {
+            match cap.per {
+                CapPer::Day => mast_engine::day_start(&rule.time, &zone, TimeMs(now)),
+                CapPer::Week => mast_engine::week_start(&rule.time, &zone, TimeMs(now)),
+            }
+            .map_or(now - TimeMs::DAY, |t| t.0)
+        });
+        let good_for = i64::try_from(ASK_GOOD_FOR_MS).unwrap_or(TimeMs::HOUR);
+        let earliest = cap_start
+            .unwrap_or(now)
+            .min(now - wait_ms - good_for)
+            // The query goes by the time an event states; the count goes by
+            // when the relay took it, which can be a little later.
+            - TimeMs::DAY;
+        let uses: Vec<i64> = node
+            .query_events(EventsQuery {
+                kind: Some("core/attestation".into()),
+                from: Some(TimeMs(earliest)),
+                limit: Some(EventsQuery::MAX_LIMIT),
+                order: Some(Order::Desc),
+                ..EventsQuery::default()
+            })
+            .await
+            .map(|listed| listed.events)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|event| {
+                let field = |name: &str| event.body.data.get(name).and_then(|v| v.as_str());
+                field("kind") == Some(kind) && field("subject") == Some(subject.as_str())
+            })
+            // An event the relay hasn't taken yet counts as happening now.
+            .map(|event| event.received.map_or(now, |t| t.0))
+            .collect();
+        if let Some(start) = cap_start {
+            let used = uses.iter().filter(|at| **at >= start).count();
+            state.used = Some(u32::try_from(used).unwrap_or(u32::MAX));
+        }
+        if wait_ms > 0 {
+            state.opens_at = uses
+                .iter()
+                .max()
+                .map(|asked| asked + wait_ms)
+                .filter(|opens| now < *opens);
+        }
+        state
+    }
+
     async fn build_rules(&self, node: &Node, at: i64) -> Vec<RuleView> {
         let Ok(rules) = node.rules().await else {
             return Vec::new();
@@ -1007,6 +1258,10 @@ impl Device {
             }
             let rule = &state.rule;
             let (draft, custom) = draft_from_rule(rule);
+            let exit = match &draft.exit {
+                Some(exit) if !custom => Some(self.exit_state(node, rule, exit, now).await),
+                _ => None,
+            };
             let retiring_at = retiring_at_of(&state);
             let retiring_pending_sync = state
                 .retiring
@@ -1068,6 +1323,7 @@ impl Device {
                 retiring_needs_approval,
                 lifted: state.lifted,
                 lifted_until: state.lifted_until.map(|t| t.0),
+                exit,
                 unreadable: state.unreadable,
                 awaiting_acceptance: state.awaiting_acceptance,
                 awaiting_you: state.awaiting_acceptance

@@ -114,6 +114,8 @@ pub struct RuleView {
     pub lifted: bool,
     /// When a granted exit's lift ends, if applicable.
     pub lifted_until: Option<i64>,
+    /// Where the rule's way through stands, when `draft.exit` describes it.
+    pub exit: Option<ExitState>,
     /// True when the rule needs a newer model or unknown time zone.
     pub unreadable: bool,
     /// Someone else made this rule about another person, and no device of
@@ -132,6 +134,19 @@ pub struct RuleView {
     /// The person the rule is about, when that isn't this device's person.
     #[uniffi(default = None)]
     pub subject_id: Option<String>,
+}
+
+/// The numbers behind a rule's way through, for a person to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ExitState {
+    /// Uses so far in the cap's day or week. Absent without a cap. Earned
+    /// time always has one: once a day.
+    pub used: Option<u32>,
+    /// An ask is waiting: when it opens the rule.
+    pub opens_at: Option<i64>,
+    /// Seconds earned so far in the rule's day, by whichever of the exit's
+    /// apps and categories is furthest along.
+    pub earned_seconds: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
@@ -26,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -39,15 +41,20 @@ import dev.mast.app.MastApp
 import dev.mast.app.core.Mast
 import dev.mast.app.platform.Apps
 import dev.mast.app.platform.Stop
+import dev.mast.app.platform.Tags
 import kotlinx.coroutines.delay
+import uniffi.mast_ffi.CapPer
+import uniffi.mast_ffi.DeviceException
+import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.ReceiptOutcome
 import uniffi.mast_ffi.RuleView
 
 /**
  * What someone sees in place of an app a rule is holding. A block or a lock
- * offers only the way home (and the apps a lock leaves open): there is no
- * way through. A pause or a question lets the app open once it is done.
+ * offers the way home (and the apps a lock leaves open), and the way through
+ * if the rule was made with one. A pause or a question lets the app open
+ * once it is done.
  */
 class BlockActivity : ComponentActivity() {
     private var app by mutableStateOf("")
@@ -105,15 +112,22 @@ private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Uni
     val name = remember(app) { Apps.label(context, app) }
     val words = remember { RuleWords { Apps.label(context, it) } }
     val now = rememberNow(1_000)
+    // Counts the ways through used here, so the screen looks again at once after one.
+    var used by remember(app) { mutableIntStateOf(0) }
     // Looked up again every few seconds: a limit resets, a lock ends.
-    val held by produceState<Held?>(null, app) {
+    val held by produceState<Held?>(null, app, used) {
+        // The rule that was holding the app, so that once it opens the screen can say for how long.
+        var holder = value?.rule?.id
         while (true) {
             val at = System.currentTimeMillis()
             val stop = MastApp.enforcer.stopFor(app, at)
-            val rule = stop?.let { found -> Mast.device.rules(at).firstOrNull { it.id == found.restriction.ruleId } }
+            val rules = Mast.device.rules(at)
+            if (stop != null) holder = stop.restriction.ruleId
+            val rule = rules.firstOrNull { it.id == holder }?.takeIf { stop != null || it.lifted }
             val multiDevice = Mast.device.devices().count { it.valid && it.kind == "device" } > 1
             value = Held(stop, rule, multiDevice)
-            delay(3_000)
+            // Sooner after a way through is used: the rule opens within a moment.
+            delay(if (stop != null && used > 0) 1_000 else 3_000)
         }
     }
     Column(
@@ -126,7 +140,8 @@ private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Uni
         val current = held ?: return@Column
         val stop = current.stop
         val rule = current.rule
-        val sentence = rule?.takeIf { !it.custom }?.let { words.sentence(it.draft, now) }
+        // The way through has its own section below, so the sentence leaves it out.
+        val sentence = rule?.takeIf { !it.custom }?.let { words.sentence(it.draft.copy(exit = null), now) }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Gap(72.dp)
             when (stop) {
@@ -135,7 +150,14 @@ private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Uni
                     Gap(20.dp)
                     Text("$name is open again", style = MastType.headline, color = colors.ink)
                     Gap(12.dp)
-                    Text("Nothing is holding it now.", style = MastType.body, color = colors.fog)
+                    val until = rule?.liftedUntil
+                    if (until != null) {
+                        Text("Until ${dayAndClock(until, now)}.", style = MastType.strong, color = colors.brass)
+                        Gap(8.dp)
+                        Text("Then the rule holds again.", style = MastType.body, color = colors.fog)
+                    } else {
+                        Text("Nothing is holding it now.", style = MastType.body, color = colors.fog)
+                    }
                 }
 
                 is Stop.Lock -> {
@@ -162,6 +184,7 @@ private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Uni
                         Heading("Still open")
                         for (allowed in open) AppRow(allowed, onClick = { onOpen(allowed) })
                     }
+                    if (rule != null) WayThrough(rule, words, now) { used++ }
                 }
 
                 is Stop.Block -> {
@@ -182,6 +205,7 @@ private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Uni
                         Gap(8.dp)
                         Quiet("Set on ${rule.senderName}.")
                     }
+                    if (rule != null) WayThrough(rule, words, now) { used++ }
                 }
 
                 is Stop.Friction -> Friction(app, name, stop, sentence, onOpen)
@@ -205,6 +229,100 @@ private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Uni
     }
 }
 
+/**
+ * The way through the rule was made with, where it stands, and the means to
+ * use it. Nothing is shown for a rule without one: there is no other way.
+ */
+@Composable
+private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -> Unit) {
+    val exit = rule.draft.exit ?: return
+    val state = rule.exit ?: return
+    val context = LocalContext.current
+    var error by remember(rule.id) { mutableStateOf<String?>(null) }
+    val opens = spoken(exit.opensMinutes.toLong() * 60_000)
+    val cap = exit.cap
+    val left = state.used?.let { used -> cap?.let { (it.count.toInt() - used.toInt()).coerceAtLeast(0) } }
+    val window = if (cap?.per == CapPer.DAY) "today" else "this week"
+    fun attempt(act: (Long) -> Unit) {
+        try {
+            act(System.currentTimeMillis())
+            error = null
+            onUsed()
+        } catch (problem: DeviceException) {
+            error = problem.message
+        }
+    }
+
+    Heading("A way through")
+    when (val how = exit.how) {
+        is ExitHow.Ask -> {
+            val asked = state.opensAt
+            val passes = how.waitMinutes == 0u
+            when {
+                asked != null -> {
+                    Text("You asked. It opens ${atTime(asked, now)}, for $opens.", style = MastType.body, color = colors.ink)
+                    Quiet("${timeLeft(asked - now).replaceFirstChar(Char::uppercase)} to go.", Modifier.padding(top = 4.dp))
+                }
+                left == 0 -> Text(
+                    if (passes) "No passes left $window." else "You've asked as often as this rule allows $window.",
+                    style = MastType.body,
+                    color = colors.fog,
+                )
+                passes -> {
+                    Text(
+                        "$left of ${cap?.count} ${if (cap?.count == 1u) "pass" else "passes"} left $window. A pass opens it for $opens.",
+                        style = MastType.body,
+                        color = colors.ink,
+                    )
+                    Gap(16.dp)
+                    HoldButton("Hold to use a pass") { attempt { Mast.device.askExit(rule.id, it) } }
+                }
+                else -> {
+                    val wait = how.waitMinutes.toLong() * 60_000
+                    val leftNote = left?.let { " You can ask ${if (it == 1) "once" else "$it times"} more $window." }.orEmpty()
+                    Text("Ask now and it opens ${atTime(now + wait, now)}, for $opens.$leftNote", style = MastType.body, color = colors.ink)
+                    TextAction("Ask to open it") { attempt { Mast.device.askExit(rule.id, it) } }
+                }
+            }
+        }
+
+        is ExitHow.Tag -> when {
+            !Tags.available(context) -> Text("This rule opens with an NFC tag, which this phone can't read.", style = MastType.body, color = colors.fog)
+            left == 0 -> Text("The tag has been used as often as this rule allows $window.", style = MastType.body, color = colors.fog)
+            !Tags.enabled(context) -> {
+                Text("Your tag opens it for $opens, but NFC is off.", style = MastType.body, color = colors.ink)
+                TextAction("Turn it on") { context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS)) }
+            }
+            else -> {
+                TagReader { read -> attempt { Mast.device.scanTag(rule.id, read, it) } }
+                val leftNote = left?.let { " ${if (it == 1) "Once" else "$it times"} more $window." }.orEmpty()
+                Text("Hold this phone to your tag to open it for $opens.$leftNote", style = MastType.body, color = colors.ink)
+            }
+        }
+
+        is ExitHow.Earn -> {
+            val needed = how.minutes.toLong() * 60
+            val earned = (state.earnedSeconds ?: 0u).toLong()
+            when {
+                (state.used ?: 0u) > 0u -> Text("Today's earned time has been used.", style = MastType.body, color = colors.fog)
+                earned >= needed -> {
+                    // Earned time waits here until it's wanted; it doesn't start by itself.
+                    Text("You've earned $opens of it today. It starts when you say.", style = MastType.body, color = colors.ink)
+                    Gap(16.dp)
+                    HoldButton("Hold to use it now") { attempt { Mast.device.askExit(rule.id, it) } }
+                }
+                else -> {
+                    Text(words.exit(exit), style = MastType.body, color = colors.ink)
+                    Gap(8.dp)
+                    Meter((earned.toFloat() / needed).coerceIn(0f, 1f))
+                    Quiet("${duration(earned / 60 * 60)} so far today.", Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+    }
+    error?.let { Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(top = 8.dp)) }
+}
+
 /** Why a block is holding, with its numbers: the limit used, and when it lifts. */
 private fun blockReason(stop: Stop.Block, rule: RuleView?, multiDevice: Boolean, now: Long): String {
     val until = stop.restriction.until
@@ -215,6 +333,7 @@ private fun blockReason(stop: Stop.Block, rule: RuleView?, multiDevice: Boolean,
         null -> null
         is Limit.Time -> progress?.let { "You've used ${duration(it.value.toLong())} of ${duration(it.limit.toLong())}$across." }
         is Limit.Opens -> "You've opened it ${limit.count} times$across."
+        is Limit.Unlocks -> "You've picked up this phone more than ${limit.count} times."
     }
     return listOfNotNull(used, lifts).joinToString(" ").ifEmpty { "A rule you set is holding it." }
 }
