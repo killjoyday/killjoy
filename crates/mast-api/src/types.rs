@@ -43,6 +43,17 @@ pub struct Status {
     pub account: Option<AccountStatus>,
     /// Events made here and not yet accepted by the relay.
     pub outbox: u64,
+    /// Events made here that the relay refused for good.
+    #[serde(default)]
+    pub rejected: u64,
+    /// Events from the relay dropped since the service started: the sender
+    /// held no valid grant, the signature didn't verify, or they couldn't be
+    /// decrypted.
+    #[serde(default)]
+    pub dropped: u64,
+    /// The last error talking to the relay, while the relay is failing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,12 +147,23 @@ pub struct DeviceInfo {
     pub person: PersonId,
     /// This is the device serving the API.
     pub this_device: bool,
+    /// It holds a grant that is valid now: false once it has been revoked or
+    /// its grant has expired.
+    pub valid: bool,
     /// The `received` time of its latest heartbeat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_heartbeat: Option<TimeMs>,
     /// Its latest `core/capabilities`, if it has published any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Capabilities>,
+}
+
+/// Response to `POST /devices/{id}/revoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceRevoked {
+    pub device: ClientId,
+    /// When the revocation took effect, on the relay's clock.
+    pub revoked_at: TimeMs,
 }
 
 // ---------------------------------------------------------------------------
@@ -168,8 +190,8 @@ impl GroupBy {
     }
 }
 
-/// `GET /usage/summary`. Covers `core/usage` intervals whose start (the body
-/// `time`) is in `[from, to)`.
+/// `GET /usage/summary`. Covers the parts of `core/usage` intervals that fall
+/// in `[from, to)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageSummaryQuery {
     pub from: TimeMs,
@@ -223,7 +245,8 @@ pub struct UsageDetail {
     pub intervals: Vec<Interval>,
 }
 
-/// One `core/usage` event.
+/// One `core/usage` event, clipped to the query's window: `start` and
+/// `usage.seconds` describe the part inside it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interval {
     pub event: EventId,

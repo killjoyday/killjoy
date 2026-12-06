@@ -121,6 +121,21 @@ fn account_pairing_and_devices() {
 
     let assert = server.mast().args(["--json", "devices"]).assert().success();
     assert_eq!(json(&assert)["devices"].as_array().unwrap().len(), 2);
+
+    let assert = server
+        .mast()
+        .args(["device", "revoke", OTHER_DEVICE])
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains(&format!("Revoked {OTHER_DEVICE}")));
+    let assert = server.mast().arg("devices").assert().success();
+    assert!(stdout(&assert).contains("revoked"));
+    let assert = server
+        .mast()
+        .args(["device", "revoke", "c_nonsense"])
+        .assert()
+        .failure();
+    assert!(!stderr(&assert).is_empty());
 }
 
 #[test]
@@ -336,6 +351,31 @@ fn templates_rules_and_retirement() {
         bedtime["rule"]["when"]["schedule"]["days"],
         serde_json::json!([1, 2, 3, 4, 5])
     );
+    // A commitment can't be dropped at once unless asked for.
+    assert_eq!(bedtime["rule"]["retire"]["delay_ms"], 86_400_000);
+    let assert = server
+        .mast()
+        .args([
+            "--json",
+            "limit",
+            "--target",
+            "app:game",
+            "--per-day",
+            "1m",
+            "--retire-delay",
+            "0s",
+            "--name",
+            "Games",
+        ])
+        .assert()
+        .success();
+    let limit = json(&assert);
+    assert_eq!(limit["rule"]["retire"]["delay_ms"], 0);
+    assert_eq!(limit["rule"]["name"], "Games");
+    assert_eq!(
+        limit["rule"]["action"],
+        serde_json::json!([{ "do": "block", "close": true }])
+    );
 
     server
         .mast()
@@ -415,7 +455,7 @@ fn templates_rules_and_retirement() {
 
     let assert = server.mast().args(["--json", "rules"]).assert().success();
     let rules = json(&assert);
-    assert_eq!(rules["rules"].as_array().unwrap().len(), 7);
+    assert_eq!(rules["rules"].as_array().unwrap().len(), 8);
     let limit_id = rules["rules"]
         .as_array()
         .unwrap()
@@ -603,4 +643,65 @@ fn watch_prints_messages_as_they_arrive() {
         }
     }
     let _ = std::io::stdout().flush();
+}
+
+#[test]
+fn service_install_writes_the_unit_and_uninstall_removes_it() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("service-unit");
+    let _ = std::fs::remove_dir_all(&dir);
+    let units = dir.join("units");
+    let mastd = dir.join("bin/mastd");
+    std::fs::create_dir_all(mastd.parent().unwrap()).unwrap();
+    std::fs::write(&mastd, "").unwrap();
+    let mast = || assert_cmd::Command::new(env!("CARGO_BIN_EXE_mast"));
+
+    let assert = mast()
+        .args(["service", "install", "--no-systemctl", "--unit-dir"])
+        .arg(&units)
+        .arg("--mastd")
+        .arg(&mastd)
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains("mastd.service"));
+    let unit = std::fs::read_to_string(units.join("mastd.service")).unwrap();
+    let exec = format!("ExecStart=\"{}\"", mastd.canonicalize().unwrap().display());
+    assert!(unit.contains(&exec), "{unit}");
+    assert!(unit.contains("Restart=on-failure"), "{unit}");
+
+    // Status works whether or not a user manager or service is there.
+    let assert = mast()
+        .args([
+            "--socket",
+            "/nonexistent/mast.sock",
+            "--json",
+            "service",
+            "status",
+            "--unit-dir",
+        ])
+        .arg(&units)
+        .assert()
+        .success();
+    let report = json(&assert);
+    assert_eq!(report["installed"], true);
+    assert!(report["api_error"]
+        .as_str()
+        .unwrap()
+        .contains("isn't running"));
+
+    let assert = mast()
+        .args(["service", "uninstall", "--no-systemctl", "--unit-dir"])
+        .arg(&units)
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains("Removed"));
+    assert!(!units.join("mastd.service").exists());
+
+    let assert = mast()
+        .args(["service", "install", "--no-systemctl", "--unit-dir"])
+        .arg(&units)
+        .args(["--mastd", "/nonexistent/mastd"])
+        .assert()
+        .failure();
+    assert!(stderr(&assert).contains("doesn't exist"));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

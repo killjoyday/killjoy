@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use mast_api::{StoredEvent, WatchMessage};
 use mast_catalog::Catalog;
 use mast_crypto::{new_event_id, open_event, seal_event, CryptoError};
 use mast_engine::{Activity, Engine, Facts, Now};
@@ -15,7 +16,6 @@ use mast_store::{DeliveredEvent, EventQuery, RejectedEvent, Store};
 use tokio::sync::{broadcast, Notify};
 
 use crate::account::Account;
-use crate::api::{EventView, WatchEvent};
 use crate::clock::{Clock, TimeKeeper};
 use crate::error::{NodeError, Result};
 use crate::labels::Labeler;
@@ -76,7 +76,7 @@ pub(crate) struct State {
     /// each time something else comes to the front.
     pub foreground: Option<Foreground>,
     pub foreground_instance: u64,
-    pub events: broadcast::Sender<WatchEvent>,
+    pub events: broadcast::Sender<WatchMessage>,
     pub outbox: Arc<Notify>,
 }
 
@@ -199,11 +199,11 @@ impl State {
             rules_changed = true;
         }
         if notify {
-            let _ = self.events.send(WatchEvent::Event {
-                event: self.view(event),
-            });
+            if let Some(event) = self.view(event) {
+                let _ = self.events.send(WatchMessage::Event { event });
+            }
             if rules_changed {
-                let _ = self.events.send(WatchEvent::Rules { at: self.now() });
+                let _ = self.events.send(WatchMessage::Rules);
             }
         }
     }
@@ -212,20 +212,11 @@ impl State {
         self.facts = self.account.facts(self.now());
     }
 
-    pub fn view(&self, event: &Decoded) -> EventView {
-        let class = self.facts.streams.get(&event.stream).map(|s| s.class);
-        EventView {
-            id: event.id.clone(),
-            stream: event.stream.clone(),
-            stream_class: class,
-            sender: event.sender.clone(),
-            seq: event.seq,
-            received: event.received,
-            kind: event.body.kind.clone(),
-            time: event.body.time,
-            data: event.body.data.clone(),
-            trusted: class.is_some() && class != Some(StreamClass::Ext),
-        }
+    /// The event as the local API shows it. `None` for an event in a stream
+    /// this device can't place, which doesn't count.
+    pub fn view(&self, event: &Decoded) -> Option<StoredEvent> {
+        let class = self.facts.streams.get(&event.stream)?.class;
+        Some(StoredEvent::new(event.clone(), class))
     }
 
     /// Verifies, decrypts, stores and applies one envelope from the relay.
@@ -408,7 +399,7 @@ impl State {
         if !gone.is_empty() {
             self.store.delete_events(&gone)?;
             self.rebuild_engine()?;
-            let _ = self.events.send(WatchEvent::Rules { at: self.now() });
+            let _ = self.events.send(WatchMessage::Rules);
         }
         Ok(gone.len())
     }
@@ -570,6 +561,33 @@ impl State {
             .into_iter()
             .map(|r| (r.rule.id, r.rule.name))
             .collect()
+    }
+
+    /// When the block `rule` is expected to stop being in force if no new
+    /// events arrive, for telling the person how long it lasts: the engine is
+    /// stepped through its own `next_change` times on a copy, up to a week
+    /// ahead. `None` if it would still be in force then.
+    pub fn block_ends(
+        &self,
+        rule: &mast_model::RuleId,
+        facts: &Facts,
+        now: &Now,
+    ) -> Option<TimeMs> {
+        const STEPS: usize = 200;
+        let horizon = now.time.plus(7 * TimeMs::DAY);
+        let mut engine = self.engine.clone();
+        let mut at = now.clone();
+        for _ in 0..STEPS {
+            let evaluation = engine.evaluate(facts, &at);
+            if !evaluation.blocks.iter().any(|b| &b.rule == rule) {
+                return Some(at.time);
+            }
+            match evaluation.next_change {
+                Some(next) if next > at.time && next <= horizon => at.time = next,
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// Whether this device has blocks, live or waiting to retire. A

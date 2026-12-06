@@ -7,6 +7,7 @@ mod format;
 mod mcp;
 mod native_host;
 mod parse;
+mod service;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -47,6 +48,11 @@ pub enum Command {
     },
     /// The account's devices, apps and agents.
     Devices,
+    /// Revoke a device, app or agent of the account.
+    Device {
+        #[command(subcommand)]
+        command: DeviceCommand,
+    },
     /// Time spent, grouped (default today, by category); `usage detail` lists intervals.
     #[command(args_conflicts_with_subcommands = true)]
     Usage {
@@ -118,6 +124,11 @@ pub enum Command {
         #[arg(long)]
         detail: Option<String>,
     },
+    /// Install, remove or check the systemd user service that runs mastd.
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
     /// Run the MCP server on stdin and stdout.
     Mcp {
         /// The longest retirement delay of a block an agent may add, in hours.
@@ -137,6 +148,36 @@ pub enum Command {
     Browser {
         #[command(subcommand)]
         command: BrowserCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServiceCommand {
+    /// Write the systemd user unit for mastd, then enable and start it.
+    Install {
+        /// The mastd to run. Default: the one next to this mast, or on PATH.
+        #[arg(long, value_name = "PATH")]
+        mastd: Option<PathBuf>,
+        /// Where to write mastd.service. Default ~/.config/systemd/user.
+        #[arg(long, value_name = "DIR")]
+        unit_dir: Option<PathBuf>,
+        /// Only write the unit; don't run systemctl.
+        #[arg(long)]
+        no_systemctl: bool,
+    },
+    /// Stop and disable the service and remove its unit. Data is kept.
+    Uninstall {
+        #[arg(long, value_name = "DIR")]
+        unit_dir: Option<PathBuf>,
+        /// Only remove the unit; don't run systemctl.
+        #[arg(long)]
+        no_systemctl: bool,
+    },
+    /// Whether the unit is installed, enabled and running, and whether the
+    /// service answers on its socket.
+    Status {
+        #[arg(long, value_name = "DIR")]
+        unit_dir: Option<PathBuf>,
     },
 }
 
@@ -164,6 +205,13 @@ pub enum PairCommand {
     },
     /// On a device already on the account: admit the device showing this code.
     Accept { code: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DeviceCommand {
+    /// Revoke a client: the relay stops accepting it at once, and every
+    /// stream key is rotated so it can't read anything new.
+    Revoke { id: String },
 }
 
 #[derive(Debug, Args)]
@@ -289,9 +337,14 @@ pub struct TargetArgs {
 /// What every template takes.
 #[derive(Debug, Args)]
 pub struct TermsArgs {
-    /// How long a retirement takes to apply, such as 24h. Default none.
+    /// How long a retirement takes to apply, such as 24h or 0s. Defaults to
+    /// 24h for limit, bedtime, loop and earn; focus sessions and locks can't
+    /// be retired before they end whatever this says.
     #[arg(long, value_name = "DURATION")]
     pub retire_delay: Option<String>,
+    /// A name for the rule, shown in listings and notices.
+    #[arg(long)]
+    pub name: Option<String>,
     /// The rule's time zone: an IANA name, or `device` (the default).
     #[arg(long)]
     pub zone: Option<String>,

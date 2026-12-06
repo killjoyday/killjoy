@@ -27,10 +27,11 @@
 | `mast-sync` | Relay client: signed HTTP requests and the subscribe WebSocket. Transport only. | `mast-model` |
 | `mast-platform` | Traits a platform implements: observing activity and enforcing actions. | `mast-model` |
 | `mast-linux` | Linux implementation of `mast-platform`. | `mast-platform` |
-| `mast-node` | The device node: wires store, engine, crypto, sync and a platform together, and serves the local API. | all of the above |
+| `mast-api` | The local API: its request and response types, the `Backend` trait, the Unix-socket server and the client. | `mast-model`, `mast-engine` |
+| `mast-node` | The device node: wires store, engine, crypto, sync and a platform together, and implements the local API's `Backend`. | all of the above, `mast-api` |
 | `mast-ffi` | UniFFI bindings over `mast-node` for Kotlin and, later, Swift. | `mast-node` |
-| `mastd` | The desktop service binary. | `mast-node`, a platform crate |
-| `mast-cli` | The `mast` command, a client of the local API. | `mast-model` |
+| `mastd` | The Linux service: the node on `mast-linux`, serving the local API on a Unix socket. Also `mastd-e2e`, the end-to-end harness. See `docs/linux.md`. | `mast-node`, `mast-api`, `mast-linux` |
+| `mast-cli` | The `mast` command, a client of the local API, the MCP server (`mast mcp`) and `mast service` for the systemd unit. | `mast-api`, `mast-model` |
 
 `mast-model`, `mast-crypto` and `mast-engine` must build for `wasm32-unknown-unknown`, so the browser extension and the relay can load them later.
 
@@ -39,6 +40,7 @@
 | Path | What |
 |---|---|
 | `relay/` | The Cloudflare Worker and Durable Object, in TypeScript. |
+| `packaging/` | Files for packagers, such as the systemd user unit for `mastd`. |
 | `android/` | The Android app, in Kotlin. It observes and enforces; everything else is the core through `mast-ffi`. |
 | `testdata/vectors/` | Test vectors for signatures, sealing and grants, shared by Rust and the relay. |
 | `tests/` | End-to-end tests across crates and the relay. |
