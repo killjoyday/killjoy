@@ -57,6 +57,10 @@ A grant ends when it expires or when a device revokes it. The relay then refuses
 
 **Add an allow or start a retirement**, if the grant has `rules.add_allow` or `rules.retire` and append on the `rules` stream: `addAllow()` and `retire(ruleId)`. Few grants have these, and devices still apply them on the rule's own terms: an allow counts only from when the relay stamped it, and a retirement takes the rule's full delay. Without the right, `propose` is the way to ask.
 
+**Cancel a retirement or change a category**, with `cancelRetirement(retireEventId)` (needs `rules.retire`) and `changeMapping(mapping)` (needs `rules.add_allow` and an uncapped `rules.add_block`, since taking something out of a category loosens every block on it).
+
+**Judge the account itself.** `accountRecords()` returns the roots, the account secret and the relay's list of grants and revocations, for a second implementation to check again. The web app hands them to the Rust core in WebAssembly. Each event carries its `slot`, the keyed hash the relay sees, so a reader that holds events can replace them as the relay does. `relayNow()` is the relay's clock as the client estimates it.
+
 **Know what it can't do.** Operations outside the grant fail with `NotAllowedError`, whose `needs` and `has` can be shown to the person or used to decide what to ask for.
 
 ## Trust
@@ -84,6 +88,7 @@ The adapters, and what each protects against:
 
 - **`FileStorage`** (Node, Deno, Bun): one JSON file, created with mode `0600` and replaced atomically. This protects against other users of the machine, not against other programs running as the same user. Keep the file out of version control, container images and shared backups. On a server, prefer a secret store and implement `Storage` over it.
 - **`IndexedDbStorage`** (browsers): readable by any script running on the page's origin. A cross-site scripting bug hands the identity to the attacker. Serve the page with a strict content security policy, and keep third-party scripts off that origin.
+- **`SealedIndexedDbStorage`** (browsers): the same, with every value encrypted with AES-GCM under a WebCrypto key that is made non-extractable and kept in the same database. A copy of the stored values alone is ciphertext, and no script can read the key's bytes. It does not stop a script on the page, which can decrypt through the key, nor a copy of the whole browser profile, which carries the key. `destroy()` deletes the database. The web app uses it ([web-app.md](web-app.md)).
 - **`MemoryStorage`**: nothing survives a restart. The client is a new one each time and must be admitted again. Use it for tests.
 
 For anything long-lived, implement `Storage` over what the platform offers: the system keychain, Android's Keystore-backed preferences, a Worker's secret binding or an encrypted Durable Object row.

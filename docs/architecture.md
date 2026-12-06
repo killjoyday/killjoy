@@ -43,6 +43,8 @@
 | Path | What |
 |---|---|
 | `relay/` | The Cloudflare Worker and Durable Object, in TypeScript. |
+| `web/` | The dashboard a device serves, and the same screens built as the web app (`build:app`), which reads the account through the relay with `mast-web` and the SDK. See [web-app.md](web-app.md). |
+| `sdk/ts/` | The TypeScript SDK for apps and agents. See [sdk.md](sdk.md). |
 | `packaging/` | Files for packagers, such as the systemd user unit for `mastd`. |
 | `android/` | The Android app, in Kotlin. It observes and enforces; everything else is the core through `mast-ffi`. |
 | `testdata/vectors/` | Test vectors for signatures, sealing and grants, shared by Rust and the relay. |

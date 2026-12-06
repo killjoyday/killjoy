@@ -73,7 +73,7 @@ impl Query {
 
     /// Whether `event` is one this query asks for.
     pub fn matches(&self, event: &Decoded) -> bool {
-        (self.kinds.is_empty() || self.kinds.iter().any(|k| *k == event.body.kind))
+        (self.kinds.is_empty() || self.kinds.contains(&event.body.kind))
             && self.from.is_none_or(|from| event.body.time >= from)
             && self.to.is_none_or(|to| event.body.time < to)
             && self.sender.as_ref().is_none_or(|s| *s == event.sender)

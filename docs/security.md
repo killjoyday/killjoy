@@ -180,6 +180,25 @@ Tests: `mast-crypto` `rules_log` (including a fixed hash), `mast-engine` `securi
 
 **Order of the work left.** Findings 1, 4, 5 and 7 and decisions A, C, D and F are done. Next B with H, since both change the grant format, and G after B. I before the relay is public.
 
+## The web app
+
+The web app ([web-app.md](web-app.md)) is a page served from any static host that joins the account as an `app` client and decrypts in the browser. It adds two parties to the threat model above.
+
+| Party | What they have | What they can do |
+|---|---|---|
+| **Whoever holds the browser's key** (stolen from the browser, a copy of its profile, or by a script on its page) | The client's identity, the account's root public keys and the account secret, until a device revokes the client or its grant expires | Exactly the grant. Read every event it allows, from the oldest the relay keeps until revocation; after that, devices rotate the stream keys and it reads nothing new. Under the recommended grant, add blocks retirable within a day and start retirements, each of which waits out its rule's full delay in view of every device, where the person can cancel it. File proposals, which change nothing until the person accepts them on a device. It can't add allows, change categories, admit or remove clients, or loosen anything early. |
+| **The host that serves the page** | The page's files | Serve a page that does anything the page can do: take the key and the account secret and use them as above. Subresource integrity doesn't stop this, because the host serves `index.html`. It gains nothing over accounts whose browsers never load its page, and nothing beyond each browser's grant. |
+
+What limits them:
+
+- **The grant.** The join screen suggests reading `summary,rules,state,detail`, adding blocks capped at a day, retiring, and a 30-day expiry. Allows and category changes stay on devices. A browser admitted with no flags can read nothing of the account and only file proposals; the app says so on every screen.
+- **The key at rest.** The identity and account secret are stored in IndexedDB encrypted with AES-GCM under a non-extractable WebCrypto key (`SealedIndexedDbStorage`). Stored values alone are ciphertext, and no script can read the wrapping key's bytes. This does not protect against a script on the page, which can decrypt through the key, nor against a copy of the whole browser profile, which carries the key's bytes. Holding the identity in non-extractable WebCrypto Ed25519 and X25519 keys, or an optional passphrase, would do better. Neither is built.
+- **The page's own origin.** A strict CSP with no inline script, `connect-src` limited to the relays the build names, Trusted Types required and `frame-ancestors 'none'`. Subresource integrity on the script, stylesheet and WebAssembly. No third-party requests, no analytics, no service worker. Keys, the pairing code and decrypted events are never logged or sent anywhere but as the protocol requires.
+- **Checking the host.** The build is reproducible (`scripts/web-build-app.sh` writes the hash of every file to `build.txt`), and the page shows its build hash. Self-hosting is a static copy.
+- **Revocation.** `mast device revoke <client>` on a device, with the client id shown on the browser's "This browser" screen. The relay refuses the browser at once and its open subscription is closed; the page then says it was removed. "Forget this browser" deletes the key locally and tells the person to revoke it too.
+
+A retirement started in the browser takes the rule's full delay, counted from the relay's stamp, like one from a device (`web/e2e-app/app.spec.ts`, "a retirement started in the browser waits out the rule's delay", against a real `mastd`; `mast-web` `a_retirement_from_the_web_waits_out_the_rules_delay`). A block beyond the browser's cap is refused by the SDK before sending and dropped by devices if sent anyway (`mast-web` `a_block_beyond_the_web_apps_cap_is_dropped`).
+
 ## Examined and found sound
 
 - **Event encryption.** HPKE base mode with X25519, HKDF-SHA256 and ChaCha20-Poly1305, a fresh ephemeral key per event, and associated data that binds id, stream, sender, epoch and slot. The relay stores only ciphertext, and no code path sends or logs a body, the account secret or a private key.
