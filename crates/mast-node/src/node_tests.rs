@@ -3029,6 +3029,56 @@ async fn a_growing_count_goes_out_once_a_minute_and_promptly_when_counting_stops
     assert!(sent_contributions(&mut rx).is_empty());
 }
 
+/// Sound that stops while the person is idle keeps counting for the hold,
+/// then stops. The node wakes when the hold runs out, so counting stops
+/// then and the count goes out as it does when counting stops, not at the
+/// next tick or the minute.
+#[tokio::test]
+async fn counting_stops_and_goes_out_when_a_sound_hold_runs_out() {
+    let f = fixture();
+    let mut rx = f.node.watch();
+    f.youtube_limit(3600).await;
+    f.front_with_sound(YOUTUBE, true).await;
+    f.signal(ObservationKind::Idle).await;
+    f.pass(20_000).await;
+    let sent = sent_contributions(&mut rx);
+    assert_eq!(sent.len(), 1, "the first count goes out at once: {sent:?}");
+    let first = sent[0].0;
+
+    // The sound stops 20 s in; the hold runs out at 50 s, before the
+    // minute (60 s) and between two ticks (45 s and 60 s).
+    f.front_with_sound(YOUTUBE, false).await;
+    let stopped = f.clock.now();
+    assert_eq!(f.next_change(), Some(stopped.plus(30_000)));
+    f.pass(15_000).await;
+    assert_eq!(f.next_change(), Some(stopped.plus(30_000)));
+    let woke = f.wake().await;
+    assert_eq!(woke, stopped.plus(30_000));
+    assert_eq!(sent_contributions(&mut rx), vec![(woke, 50.0)]);
+    assert_eq!(woke.since(first), 50_000);
+
+    // Nothing more while nothing is counted.
+    f.pass(5 * MINUTE).await;
+    assert!(sent_contributions(&mut rx).is_empty());
+}
+
+/// Going idle with no sound, and locking, stop counting too, and the count
+/// goes out at once when the last send was 5 s or more before.
+#[tokio::test]
+async fn going_idle_without_sound_or_locking_sends_the_count() {
+    for stop in [ObservationKind::Idle, ObservationKind::Locked] {
+        let f = fixture();
+        let mut rx = f.node.watch();
+        f.youtube_limit(3600).await;
+        f.front_with_sound(YOUTUBE, false).await;
+        f.pass(20_000).await;
+        assert_eq!(sent_contributions(&mut rx).len(), 1);
+        f.signal(stop.clone()).await;
+        let now = f.clock.now();
+        assert_eq!(sent_contributions(&mut rx), vec![(now, 20.0)], "{stop:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_device_wakes_when_its_own_count_reaches_a_limit() {
     let f = fixture();

@@ -1142,6 +1142,9 @@ impl State {
         let mut explained: BTreeMap<RuleId, Option<Explanation>> = BTreeMap::new();
         let open_ends = self.open_foreground_ends();
         let starting = self.starting_to_count();
+        // A piece that ends where the open interval ends has stopped
+        // growing all the same if the person just went idle without sound.
+        let counting = self.tracker.counting();
         for c in contributions {
             let key = (c.rule.clone(), c.aggregate);
             let sent = self.published.contributions.get(&key).copied();
@@ -1166,7 +1169,7 @@ impl State {
                     let growing = explained
                         .counted
                         .iter()
-                        .filter(|piece| open_ends.get(&piece.event) == Some(&piece.end))
+                        .filter(|piece| counting && open_ends.get(&piece.event) == Some(&piece.end))
                         .map(|piece| piece.end)
                         .max()
                         .or_else(|| {
