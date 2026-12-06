@@ -1082,3 +1082,117 @@ pub fn tick(backend: &FakeBackend, now: TimeMs, step: u64) {
         },
     });
 }
+
+/// Parses a `--now` value: Unix milliseconds (e.g. `1796617800000`) or an
+/// RFC 3339 timestamp (`2026-12-07T15:30:00+11:00` or `2026-12-07T04:30:00Z`).
+pub fn parse_now(input: &str) -> Result<TimeMs, String> {
+    let s = input.trim();
+    if let Ok(ms) = s.parse::<i64>() {
+        return Ok(TimeMs(ms));
+    }
+    parse_rfc3339(s).ok_or_else(|| {
+        format!("--now expects Unix milliseconds or RFC 3339 (e.g. 2026-12-07T15:30:00+11:00), got {input:?}")
+    })
+}
+
+fn parse_rfc3339(s: &str) -> Option<TimeMs> {
+    let (date, rest) = s.split_once('T').or_else(|| s.split_once('t'))?;
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: u32 = d.next()?.parse().ok()?;
+    let day: u32 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+
+    let (time_part, offset_ms) =
+        if let Some(t) = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z')) {
+            (t, 0i64)
+        } else {
+            let sign_pos = rest.rfind(['+', '-'])?;
+            let (t, off) = rest.split_at(sign_pos);
+            let sign = if off.starts_with('-') { -1i64 } else { 1i64 };
+            let (oh, om) = off[1..].split_once(':')?;
+            let oh: i64 = oh.parse().ok()?;
+            let om: i64 = om.parse().ok()?;
+            if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+                return None;
+            }
+            (t, sign * (oh * HOUR + om * MINUTE))
+        };
+
+    let (hms, frac_ms) = match time_part.split_once('.') {
+        Some((hms, frac)) if !frac.is_empty() && frac.chars().all(|c| c.is_ascii_digit()) => {
+            let mut padded = frac.chars().take(3).collect::<String>();
+            while padded.len() < 3 {
+                padded.push('0');
+            }
+            (hms, padded.parse::<i64>().ok()?)
+        }
+        Some(_) => return None,
+        None => (time_part, 0),
+    };
+    let mut t = hms.split(':');
+    let hour: i64 = t.next()?.parse().ok()?;
+    let minute: i64 = t.next()?.parse().ok()?;
+    let second: i64 = match t.next() {
+        Some(sec) => sec.parse().ok()?,
+        None => 0,
+    };
+    if t.next().is_some()
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+
+    let days = days_from_civil(year, month, day);
+    let utc_ms = days
+        .checked_mul(DAY)?
+        .checked_add(hour * HOUR + minute * MINUTE + second * 1_000 + frac_ms)?
+        .checked_sub(offset_ms)?;
+    Some(TimeMs(utc_ms))
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u32;
+    let m = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + i64::from(doe) - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Backend;
+
+    #[test]
+    fn parse_now_accepts_unix_ms_and_rfc3339() {
+        assert_eq!(parse_now("0").unwrap(), TimeMs(0));
+        assert_eq!(parse_now("1970-01-01T00:00:00Z").unwrap(), TimeMs(0));
+        assert_eq!(
+            parse_now("2026-12-07T15:30:00+11:00").unwrap(),
+            parse_now("2026-12-07T04:30:00Z").unwrap()
+        );
+        assert_eq!(
+            parse_now("2026-12-07T04:30:00.250Z").unwrap().0
+                - parse_now("2026-12-07T04:30:00Z").unwrap().0,
+            250
+        );
+        assert!(parse_now("not-a-time").is_err());
+        assert!(parse_now("2026-13-01T00:00:00Z").is_err());
+    }
+
+    #[tokio::test]
+    async fn pinned_clock_is_reported_by_status() {
+        let at = parse_now("2026-12-07T15:30:00+11:00").unwrap();
+        let backend = fortnight(at);
+        backend.set_now(Some(at));
+        let status = backend.status().await.unwrap();
+        assert_eq!(status.now, at);
+    }
+}

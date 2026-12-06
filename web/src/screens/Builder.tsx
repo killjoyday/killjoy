@@ -38,7 +38,7 @@ import {
 import { durationWords } from '../lib/format';
 import { go, href } from '../lib/route';
 import { browserZone, isZone, isoDateTime, parseIsoDateTime } from '../lib/time';
-import { api, connection, ctx, devices, refreshRules, rules, status, zone } from '../state/store';
+import { api, connection, ctx, currentNow, devices, refreshRules, rules, status, zone } from '../state/store';
 import { Confirm, DurationInput, Field, Segmented, TimeOfDay, Days } from '../ui/common';
 import { MatcherAdder, MatcherChips } from '../ui/matchers';
 import { addProblem } from '../state/rights';
@@ -149,7 +149,7 @@ function ConditionEditor({
               target={target}
             />
           ))}
-          <AddCondition label={`Add to this group`} onAdd={(k) => setRoot(addChild(root, node.id, newCondition(k)))} />
+          <AddCondition label={`Add to this group`} onAdd={(k) => setRoot(addChild(root, node.id, newCondition(k, currentNow())))} />
           {errors}
         </div>
       );
@@ -644,7 +644,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
 
         <Step id="when" title="When it applies" issues={issues} help="Combine amounts, times, fixed windows and context. Groups can nest.">
           <ConditionEditor node={draft.when} onChange={(n) => update({ when: n })} issues={issues} root={draft.when} setRoot={(n) => update({ when: n })} target={targetWord} />
-          <AddCondition label={draft.when.kind === 'always' ? 'Add a condition' : 'Add another condition'} onAdd={(k) => update({ when: addToRoot(draft.when, newCondition(k)) })} />
+          <AddCondition label={draft.when.kind === 'always' ? 'Add a condition' : 'Add another condition'} onAdd={(k) => update({ when: addToRoot(draft.when, newCondition(k, currentNow())) })} />
         </Step>
 
         {draft.kind === 'block' && (
@@ -661,7 +661,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
             {draft.hasExit && (
               <div class="stack" style={{ marginTop: '12px' }}>
                 <ConditionEditor node={draft.exit} onChange={(n) => update({ exit: n })} issues={issues} root={draft.exit} setRoot={(n) => update({ exit: n })} target={targetWord} />
-                <AddCondition label="Add an exit condition" onAdd={(k) => update({ exit: addToRoot(draft.exit, newCondition(k)) })} />
+                <AddCondition label="Add an exit condition" onAdd={(k) => update({ exit: addToRoot(draft.exit, newCondition(k, currentNow())) })} />
                 <fieldset>
                   <legend class="field-label">Once it holds</legend>
                   <div class="row">
@@ -825,7 +825,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
             <input type="checkbox" checked={retireOld} onChange={(e) => setRetireOld(e.currentTarget.checked)} style={{ marginTop: '4px' }} />
             <span>
               Also retire “{original.rule.name || 'the old rule'}”. Rules can’t be edited, so a change is a new rule plus a retirement of the old one.{' '}
-              {retireConsequence(original.rule, { ...c, now: Date.now() })}
+              {retireConsequence(original.rule, { ...c, now: currentNow() })}
             </span>
           </label>
         )}

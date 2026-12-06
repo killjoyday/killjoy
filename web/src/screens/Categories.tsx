@@ -25,7 +25,7 @@ import { ruleName } from '../lib/describe';
 import { durationWords, list, relative } from '../lib/format';
 import { href, route } from '../lib/route';
 import { useLoad, useWatch } from '../state/hooks';
-import { api, connection, ctx, now, rules } from '../state/store';
+import { api, connection, ctx, currentNow, now, rules } from '../state/store';
 import { Confirm, ErrorState, Field, Loading, Segmented, useId } from '../ui/common';
 import { mapProblem } from '../state/rights';
 
@@ -43,7 +43,7 @@ const KIND_WORDS: Record<MemberKind, string> = { service: 'Services', app: 'Apps
 
 export function Categories() {
   const label = parseLabel(route.value.query.get('label'));
-  const events = useLoad(() => api.allEvents({ type: 'core/mapping', stream_class: 'rules', from: 0, to: Date.now() + 60_000 }), []);
+  const events = useLoad(() => api.allEvents({ type: 'core/mapping', stream_class: 'rules', from: 0, to: currentNow() + 60_000 }), []);
   useWatch((m) => {
     if (m.kind === 'event' && m.event.type === 'core/mapping') events.reload();
   });

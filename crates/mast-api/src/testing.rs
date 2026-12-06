@@ -49,6 +49,7 @@ pub struct FakeBackend {
 }
 
 struct Inner {
+    clock: Option<TimeMs>,
     counter: u64,
     account: Option<AccountStatus>,
     pairing: Option<PairingState>,
@@ -165,6 +166,7 @@ impl FakeBackend {
         );
         Self {
             inner: Arc::new(Mutex::new(Inner {
+                clock: None,
                 // Starts high so fake event ids sort after any a test writes by hand.
                 counter: 1 << 40,
                 account: None,
@@ -196,6 +198,16 @@ impl FakeBackend {
         let mut inner = self.lock();
         *inner.calls.entry(endpoint).or_default() += 1;
         inner
+    }
+
+    /// Pins the fake's clock to `at`, or returns it to the system clock with `None`.
+    pub fn set_now(&self, at: Option<TimeMs>) {
+        self.lock().clock = at;
+    }
+
+    /// The fake's current time: the pinned clock if set, otherwise the system clock.
+    pub fn now(&self) -> TimeMs {
+        self.lock().now()
     }
 
     /// How often each endpoint has been called.
@@ -255,7 +267,7 @@ impl FakeBackend {
         }
         let event = self.record(
             StreamClass::Rules,
-            CoreEvent::Rule(rule.clone()).to_body(now()),
+            CoreEvent::Rule(rule.clone()).to_body(self.now()),
         );
         self.lock().rules.push(RuleState {
             rule: rule.clone(),
@@ -423,15 +435,20 @@ fn capabilities() -> Capabilities {
 }
 
 impl Inner {
+    fn now(&self) -> TimeMs {
+        self.clock.unwrap_or_else(now)
+    }
+
     fn store(&mut self, sender: ClientId, class: StreamClass, body: Body) -> StoredEvent {
         self.counter += 1;
+        let received = self.now();
         let event = StoredEvent::new(
             Decoded {
                 id: EventId::new_unchecked(encode(self.counter, CROCKFORD)),
                 stream: StreamId::new_unchecked(STREAM),
                 sender,
                 seq: Some(self.counter),
-                received: Some(now()),
+                received: Some(received),
                 body,
             },
             class,
@@ -464,7 +481,7 @@ impl Backend for FakeBackend {
             person: PersonId::new_unchecked(PERSON),
             capabilities: capabilities(),
             zone: Some("Australia/Melbourne".into()),
-            now: now(),
+            now: inner.now(),
             clock_offset_ms: 12,
             account: inner.account.clone(),
             outbox: inner.outbox,
@@ -486,7 +503,7 @@ impl Backend for FakeBackend {
             account: AccountId::new_unchecked(ACCOUNT),
             relay: request.relay,
             connected: true,
-            last_heard: Some(now()),
+            last_heard: Some(inner.now()),
             revoked: false,
         });
         Ok(AccountCreated {
@@ -501,7 +518,7 @@ impl Backend for FakeBackend {
         if inner.account.as_ref().is_some_and(|a| !a.revoked) {
             return Err(ApiError::conflict("this device already has an account"));
         }
-        let expires_at = now().plus(10 * TimeMs::MINUTE);
+        let expires_at = inner.now().plus(10 * TimeMs::MINUTE);
         inner.pairing = Some(PairingState::Waiting {
             code: PAIRING_CODE.into(),
             expires_at,
@@ -537,7 +554,7 @@ impl Backend for FakeBackend {
                     account: AccountId::new_unchecked(ACCOUNT),
                     relay,
                     connected: true,
-                    last_heard: Some(now()),
+                    last_heard: Some(inner.now()),
                     revoked: false,
                 });
                 inner.relay_error = None;
@@ -605,7 +622,7 @@ impl Backend for FakeBackend {
                 }
             }
             if let Some(exp) = spec.expires_at {
-                if exp <= now() {
+                if exp <= self.now() {
                     return Err(ApiError::bad_request("grant expiry must be in the future"));
                 }
             }
@@ -660,7 +677,7 @@ impl Backend for FakeBackend {
         entry.valid = false;
         Ok(DeviceRevoked {
             device,
-            revoked_at: now(),
+            revoked_at: inner.now(),
         })
     }
 
@@ -754,7 +771,7 @@ impl Backend for FakeBackend {
         drop(self.called("add_event"));
         let body = Body {
             kind: event.kind,
-            time: event.time.unwrap_or_else(now),
+            time: event.time.unwrap_or_else(|| self.now()),
             data: event.data,
         };
         Ok(Recorded {
@@ -792,8 +809,11 @@ impl Backend for FakeBackend {
 
     async fn add_from_template(&self, template: Template) -> Result<RuleAdded, ApiError> {
         drop(self.called("add_from_template"));
-        let rule =
-            template.into_rule(self.new_rule_id(), PersonId::new_unchecked(PERSON), now())?;
+        let rule = template.into_rule(
+            self.new_rule_id(),
+            PersonId::new_unchecked(PERSON),
+            self.now(),
+        )?;
         self.add(rule)
     }
 
@@ -809,11 +829,12 @@ impl Backend for FakeBackend {
         if state.retired.is_some() {
             return Err(ApiError::conflict(format!("rule {id} is already retired")));
         }
+        let at_now = self.now();
         let event = self.record(
             StreamClass::Rules,
-            CoreEvent::Retire(Retire { rule: id.clone() }).to_body(now()),
+            CoreEvent::Retire(Retire { rule: id.clone() }).to_body(at_now),
         );
-        let requested = event.received.unwrap_or_else(now);
+        let requested = event.received.unwrap_or(at_now);
         let terms = &state.rule.retire;
         let delay = i64::try_from(terms.delay_ms).unwrap_or(i64::MAX);
         let at = match state.rule.kind {
@@ -857,7 +878,7 @@ impl Backend for FakeBackend {
         drop(inner);
         let event = self.record(
             StreamClass::Rules,
-            CoreEvent::Cancel(mast_model::Cancel { retire }).to_body(now()),
+            CoreEvent::Cancel(mast_model::Cancel { retire }).to_body(self.now()),
         );
         self.notify(WatchMessage::Rules);
         Ok(Recorded { event: event.id })
@@ -875,7 +896,7 @@ impl Backend for FakeBackend {
         }
         let event = self.record(
             StreamClass::Rules,
-            CoreEvent::Mapping(mapping).to_body(now()),
+            CoreEvent::Mapping(mapping).to_body(self.now()),
         );
         Ok(Recorded { event: event.id })
     }
@@ -910,7 +931,7 @@ impl Backend for FakeBackend {
         drop(self.called("attest"));
         let event = self.record(
             StreamClass::State,
-            CoreEvent::Attestation(attestation).to_body(now()),
+            CoreEvent::Attestation(attestation).to_body(self.now()),
         );
         Ok(Recorded { event: event.id })
     }
@@ -1007,7 +1028,7 @@ impl Backend for FakeBackend {
     ) -> Result<BrowserHeartbeatAck, ApiError> {
         let mut inner = self.called("browser_heartbeat");
         inner.browser_heartbeats.push(heartbeat);
-        Ok(BrowserHeartbeatAck { now: now() })
+        Ok(BrowserHeartbeatAck { now: inner.now() })
     }
 
     async fn proposals(&self) -> Result<Proposals, ApiError> {
@@ -1093,7 +1114,7 @@ impl Backend for FakeBackend {
                 value: None,
                 detail: None,
             })
-            .to_body(now()),
+            .to_body(self.now()),
         );
         Ok(ProposalAccepted {
             proposal: event_id,
@@ -1140,7 +1161,7 @@ impl Backend for FakeBackend {
                 value: None,
                 detail: request.reason,
             })
-            .to_body(now()),
+            .to_body(self.now()),
         );
         Ok(Recorded { event: att.id })
     }

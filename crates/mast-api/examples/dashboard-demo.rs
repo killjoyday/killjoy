@@ -3,11 +3,12 @@
 //! without a running service.
 //!
 //! ```text
-//! dashboard-demo [--port 47311] [--token <64 characters>]
+//! dashboard-demo [--port 47311] [--token <64 characters>] [--now <ms|rfc3339>]
 //! ```
 //!
-//! It prints the URL to open. A new interval of activity arrives every
-//! fifteen seconds, so `/watch` has something to show. Stop it with Ctrl-C.
+//! It prints the URL to open. Unless `--now` pins the clock, a new interval of
+//! activity arrives every fifteen seconds so `/watch` has something to show.
+//! Stop it with Ctrl-C.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use std::time::Duration;
 use mast_api::demo;
 use mast_api::tcp::{serve_tcp, LoopbackOptions, Token};
 use mast_api::testing::now;
+use mast_model::TimeMs;
 
 /// The token the dashboard's development server and end-to-end tests use.
 const DEMO_TOKEN: &str = "demo-token-not-secret-demo-token-not-secret-0000";
@@ -24,6 +26,7 @@ const DEMO_TOKEN: &str = "demo-token-not-secret-demo-token-not-secret-0000";
 async fn main() -> std::io::Result<()> {
     let mut port = 47_311u16;
     let mut token = DEMO_TOKEN.to_owned();
+    let mut pinned_now: Option<TimeMs> = None;
     let mut revoked = false;
     let mut relay_error: Option<String> = None;
     let mut args = std::env::args().skip(1);
@@ -42,6 +45,12 @@ async fn main() -> std::io::Result<()> {
                     .next()
                     .ok_or_else(|| std::io::Error::other("--token takes a value"))?;
             }
+            "--now" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| std::io::Error::other("--now takes a timestamp"))?;
+                pinned_now = Some(demo::parse_now(&value).map_err(std::io::Error::other)?);
+            }
             "--revoked" => revoked = true,
             "--relay-error" => {
                 relay_error = Some(
@@ -51,7 +60,7 @@ async fn main() -> std::io::Result<()> {
             }
             _ => {
                 eprintln!(
-                    "usage: dashboard-demo [--port N] [--token T] [--revoked] [--relay-error MSG]"
+                    "usage: dashboard-demo [--port N] [--token T] [--now MS|RFC3339] [--revoked] [--relay-error MSG]"
                 );
                 std::process::exit(2);
             }
@@ -59,9 +68,13 @@ async fn main() -> std::io::Result<()> {
     }
     let token = Token::new(token)
         .ok_or_else(|| std::io::Error::other("a token is at least 32 letters, digits, - or _"))?;
-    let backend = demo::fortnight(now());
+    let at = pinned_now.unwrap_or_else(now);
+    let backend = demo::fortnight(at);
+    if pinned_now.is_some() {
+        backend.set_now(pinned_now);
+    }
     if revoked {
-        demo::set_revoked(&backend, now());
+        demo::set_revoked(&backend, at);
     }
     if let Some(error) = relay_error {
         backend.set_relay_error(Some(error));
@@ -69,15 +82,17 @@ async fn main() -> std::io::Result<()> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     println!("http://{addr}/?token={}", token.as_str());
 
-    let ticker = backend.clone();
-    tokio::spawn(async move {
-        let mut step = 0u64;
-        loop {
-            tokio::time::sleep(Duration::from_secs(15)).await;
-            demo::tick(&ticker, now(), step);
-            step += 1;
-        }
-    });
+    if pinned_now.is_none() {
+        let ticker = backend.clone();
+        tokio::spawn(async move {
+            let mut step = 0u64;
+            loop {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                demo::tick(&ticker, now(), step);
+                step += 1;
+            }
+        });
+    }
     serve_tcp(
         addr,
         Arc::new(backend),

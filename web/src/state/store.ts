@@ -29,8 +29,14 @@ export const proposalsError = signal<string | null>(null);
 export const current = signal<{ activity: Activity; decision: Decision; at: TimeMs } | null>(null);
 /** Goes up on every (re)connection, so screens fetch afresh. */
 export const epoch = signal(0);
-/** The time, moved on every 20 seconds so relative times stay true. */
+/** The time, kept on the service's clock from GET /status and moved on every 20 seconds. */
 export const now = signal(Date.now());
+let clockOffset = 0;
+
+/** Current time on the service's clock (from GET /status, advancing locally between refreshes). */
+export function currentNow(): TimeMs {
+  return Date.now() + clockOffset;
+}
 
 export const zone = computed(() => status.value?.zone ?? browserZone());
 
@@ -68,7 +74,10 @@ function debounce(fn: () => void, ms: number): () => void {
 
 export async function refreshStatus(): Promise<void> {
   try {
-    status.value = await api.status();
+    const s = await api.status();
+    clockOffset = s.now - Date.now();
+    now.value = s.now;
+    status.value = s;
   } catch {
     // Reachability is reported by the client.
   }
@@ -127,7 +136,7 @@ export function start(): void {
     else if (state === 'offline') connection.value = 'offline';
     else if (connection.value !== 'unauthorized') connection.value = 'ok';
   });
-  setInterval(() => (now.value = Date.now()), 20_000);
+  setInterval(() => (now.value = currentNow()), 20_000);
   follow(api, {
     onOpen: () => {
       epoch.value += 1;
@@ -141,7 +150,7 @@ export function start(): void {
     },
     onMessage: (message) => {
       if (message.kind === 'rules') void refreshRules();
-      if (message.kind === 'decision') current.value = { activity: message.activity, decision: message.decision, at: Date.now() };
+      if (message.kind === 'decision') current.value = { activity: message.activity, decision: message.decision, at: currentNow() };
       if (message.kind === 'event') {
         const type = message.event.type;
         if (type === 'core/heartbeat' || type === 'core/capabilities') devicesSoon();

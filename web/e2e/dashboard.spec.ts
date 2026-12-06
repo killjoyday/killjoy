@@ -1,11 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { expect, test } from '@playwright/test';
-import { TOKEN } from '../playwright.config';
+import { DEMO_NOW, TOKEN } from '../playwright.config';
 import { open, settled } from './screens';
 
 async function startDemo(port: number, extraArgs: string[]): Promise<ChildProcess> {
   const bin = process.env.MAST_DEMO_BIN ?? '../target/debug/examples/dashboard-demo';
-  const child = spawn(bin, ['--port', String(port), '--token', TOKEN, ...extraArgs], {
+  const child = spawn(bin, ['--port', String(port), '--token', TOKEN, '--now', DEMO_NOW, ...extraArgs], {
     stdio: 'ignore',
   });
   const url = `http://127.0.0.1:${port}/`;

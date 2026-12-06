@@ -14,7 +14,7 @@ import {
 } from '../lib/describe';
 import { durationWords, list, relative, when } from '../lib/format';
 import { href } from '../lib/route';
-import { api, connection, ctx, now, refreshRules, rules, rulesError } from '../state/store';
+import { api, connection, ctx, currentNow, now, refreshRules, rules, rulesError } from '../state/store';
 import { Confirm, Empty, Loading } from '../ui/common';
 import { proposals, retireProblem } from '../state/rights';
 import { RulesNote } from '../ui/rights';
@@ -199,11 +199,12 @@ export function RetireControls({ state, compact = false }: { state: RuleState; c
         setDone('Asked. A device will ask whether to retire it.');
       } else if (dialog === 'retire') {
         const r = await api.retireRule(state.rule.id);
+        const t = currentNow();
         setDone(
           r.at !== undefined
-            ? r.at <= Date.now() + 5000
+            ? r.at <= t + 5000
               ? 'Retired.'
-              : `Retiring ${when(r.at, c.zone, Date.now())}.`
+              : `Retiring ${when(r.at, c.zone, t)}.`
             : r.needs_approval
               ? 'Retirement requested; waiting for approval.'
               : 'Retirement requested.',
@@ -248,7 +249,7 @@ export function RetireControls({ state, compact = false }: { state: RuleState; c
         onClose={() => setDialog(null)}
       >
         {ask && <p>{barred} You can ask instead: a device shows the request, and the retirement starts only if it’s accepted there.</p>}
-        <p>{retireConsequence(state.rule, { ...c, now: Date.now() })}</p>
+        <p>{retireConsequence(state.rule, { ...c, now: currentNow() })}</p>
         {state.rule.kind === 'block' && (state.rule.retire?.delay_ms ?? 0) > 0 && (
           <p class="muted">
             This wait is the one you chose when you made the rule ({durationWords(state.rule.retire!.delay_ms!)}), so that a

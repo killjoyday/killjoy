@@ -8,7 +8,7 @@ import { durationWords } from '../lib/format';
 import { go, href, route } from '../lib/route';
 import { TEMPLATES, previewRule } from '../lib/templates';
 import { isoDateTime, parseIsoDateTime } from '../lib/time';
-import { api, connection, ctx, devices, refreshRules, status, zone } from '../state/store';
+import { api, connection, ctx, currentNow, devices, refreshRules, status, zone } from '../state/store';
 import { Confirm, Days, DurationInput, Field, Segmented, TimeOfDay } from '../ui/common';
 import { MatcherAdder, MatcherChips } from '../ui/matchers';
 import { ActionList, Builder } from './Builder';
@@ -175,7 +175,7 @@ export function TemplateForm({ name }: { name: TemplateName }) {
   const [days, setDays] = useState<number[]>([]);
   const [durationMs, setDurationMs] = useState(name === 'lock_now' ? 2 * 3600_000 : 50 * 60_000);
   const [startsNow, setStartsNow] = useState(true);
-  const [from, setFrom] = useState(() => Date.now() + 3600_000);
+  const [from, setFrom] = useState(() => currentNow() + 3600_000);
   const [opens, setOpens] = useState(4);
   const [withinMs, setWithinMs] = useState(10 * 60_000);
   const [earnType, setEarnType] = useState('app.focus/session');
@@ -211,7 +211,7 @@ export function TemplateForm({ name }: { name: TemplateName }) {
     }
   })();
 
-  const preview = previewRule(template, 'r_preview', c.person ?? 'p_you', Date.now());
+  const preview = previewRule(template, 'r_preview', c.person ?? 'p_you', currentNow());
   const problems: string[] = [];
   const needsTarget = name !== 'bedtime' && name !== 'lock_now';
   if (needsTarget && mode === 'any' && matchers.length === 0) problems.push('Choose what this rule covers.');
