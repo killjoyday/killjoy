@@ -58,7 +58,10 @@ fn status_in_both_modes() {
         "{out}"
     );
     assert!(out.contains("none (standalone)"), "{out}");
-    assert!(out.contains("+12 ms"), "{out}");
+    assert!(
+        out.contains("agrees with this device's clock; nothing corrects it"),
+        "{out}"
+    );
 
     let assert = server.mast().args(["status", "--json"]).assert().success();
     let status = json(&assert);
@@ -940,6 +943,36 @@ fn pair_cancel_stops_a_waiting_pairing() {
         .assert()
         .failure();
     assert!(stderr(&assert).contains("no pairing is waiting"));
+}
+
+#[test]
+fn time_relay_turns_keeping_time_on_and_off() {
+    let server = Server::start();
+    let assert = server
+        .mast()
+        .args(["time-relay", "https://relay.example"])
+        .assert()
+        .success();
+    assert!(
+        stdout(&assert).contains("asks https://relay.example the time, and nothing else"),
+        "{}",
+        stdout(&assert)
+    );
+    let assert = server.mast().arg("status").assert().success();
+    assert!(
+        stdout(&assert).contains("kept right by asking https://relay.example the time"),
+        "{}",
+        stdout(&assert)
+    );
+    let assert = server
+        .mast()
+        .args(["--json", "time-relay", "off"])
+        .assert()
+        .success();
+    let clock = json(&assert);
+    assert_eq!(clock["corrected"], false);
+    assert!(clock.get("time_relay").is_none());
+    assert!(server.backend.calls().contains_key("set_time_relay"));
 }
 
 #[test]

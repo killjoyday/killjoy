@@ -139,6 +139,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             })
         }
         Command::Devices => devices(&client, out).await,
+        Command::TimeRelay { relay } => time_relay(&client, out, relay).await,
         Command::Device {
             command: DeviceCommand::Revoke { id },
         } => {
@@ -533,10 +534,11 @@ async fn status(client: &Client, out: Out) -> Result<()> {
                 ]);
             }
         }
-        t.row(vec![
-            "Clock".into(),
-            format!("{} ms from the relay's", signed(s.clock_offset_ms)),
-        ]);
+        let (clock, advice) = clock_words(s);
+        t.row(vec!["Clock".into(), clock]);
+        if let Some(advice) = advice {
+            t.row(vec!["".into(), advice]);
+        }
         if let Some(zone) = &s.zone {
             t.row(vec!["Zone".into(), zone.clone()]);
         }
@@ -576,12 +578,45 @@ async fn status(client: &Client, out: Out) -> Result<()> {
     })
 }
 
-fn signed(n: i64) -> String {
-    if n >= 0 {
-        format!("+{n}")
+/// How Mast's clock compares with the device's, in words, and what to do
+/// when it is behind and nothing corrects it.
+fn clock_words(s: &Status) -> (String, Option<String>) {
+    let c = &s.clock;
+    let gap = format::duration_ms(c.ahead_ms.unsigned_abs());
+    let compared = if c.ahead_ms.abs() < 2 * TimeMs::SECOND {
+        "agrees with this device's clock".to_owned()
+    } else if c.ahead_ms > 0 {
+        format!("{gap} behind this device's clock")
     } else {
-        n.to_string()
-    }
+        format!("{gap} ahead of this device's clock")
+    };
+    let kept = match (&s.account, &c.time_relay) {
+        (Some(_), _) if c.corrected => "; the account's relay keeps it right".to_owned(),
+        (None, Some(relay)) => format!("; kept right by asking {relay} the time"),
+        _ => "; nothing corrects it".to_owned(),
+    };
+    let advice = (!c.corrected && c.ahead_ms >= TimeMs::MINUTE).then(|| {
+        "Mast counts only time this device is on, so after it has been off its clock \
+         runs behind and schedules and the daily reset come late. To keep it right, \
+         ask a relay the time (`mast time-relay <relay address>`; nothing else is sent) \
+         or set up an account."
+            .to_owned()
+    });
+    (format!("{compared}{kept}"), advice)
+}
+
+async fn time_relay(client: &Client, out: Out, relay: String) -> Result<()> {
+    let relay = (!relay.eq_ignore_ascii_case("off")).then_some(relay);
+    let clock = client.set_time_relay(&SetTimeRelay { relay }).await?;
+    out.emit(&clock, |c| match &c.time_relay {
+        Some(relay) => println!(
+            "While this device has no account, Mast asks {relay} the time, and nothing else."
+        ),
+        None => println!(
+            "Mast no longer asks a relay the time. Time this device is off stays lost until \
+             it has an account."
+        ),
+    })
 }
 
 fn plural(n: u64) -> &'static str {
@@ -1444,4 +1479,67 @@ async fn proposal_decline(
         .decline_proposal(&event, &DeclineProposal { reason })
         .await?;
     out.emit(&recorded, |_| println!("Declined proposal {event}."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(clock: ClockStatus, account: bool) -> Status {
+        let fake: Status = serde_json::from_value(serde_json::json!({
+            "version": "0", "model_version": 1, "device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device_name": "phone", "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "capabilities": {"platform": "linux", "observe": [], "enforce": []},
+            "now": 0, "clock_offset_ms": 0, "outbox": 0,
+        }))
+        .unwrap();
+        Status {
+            clock,
+            account: account.then(|| AccountStatus {
+                account: mast_model::AccountId::new_unchecked("a_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+                relay: "https://relay.example".into(),
+                connected: true,
+                last_heard: None,
+                revoked: false,
+            }),
+            ..fake
+        }
+    }
+
+    #[test]
+    fn the_clock_in_words() {
+        let behind = ClockStatus {
+            ahead_ms: 90 * TimeMs::MINUTE,
+            ..ClockStatus::default()
+        };
+        let (words, advice) = clock_words(&status(behind.clone(), false));
+        assert_eq!(
+            words,
+            "1h 30m behind this device's clock; nothing corrects it"
+        );
+        assert!(advice.unwrap().contains("mast time-relay <relay address>"));
+
+        let kept = ClockStatus {
+            corrected: true,
+            time_relay: Some("https://relay.example".into()),
+            ..behind
+        };
+        let (words, advice) = clock_words(&status(kept.clone(), false));
+        assert_eq!(
+            words,
+            "1h 30m behind this device's clock; kept right by asking https://relay.example the time"
+        );
+        assert_eq!(advice, None);
+
+        let account = ClockStatus {
+            ahead_ms: -5 * TimeMs::SECOND,
+            time_relay: None,
+            ..kept
+        };
+        let (words, _) = clock_words(&status(account, true));
+        assert_eq!(
+            words,
+            "5s ahead of this device's clock; the account's relay keeps it right"
+        );
+    }
 }

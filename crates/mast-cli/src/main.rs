@@ -55,6 +55,12 @@ pub enum Command {
     },
     /// The account's devices, apps and agents.
     Devices,
+    /// While this device has no account, ask a relay the time so that time
+    /// the device is off isn't lost; `off` stops. Only the time is asked.
+    TimeRelay {
+        /// The relay's address, such as https://relay.example.net, or `off`.
+        relay: String,
+    },
     /// Revoke a device, app or agent of the account.
     Device {
         #[command(subcommand)]
