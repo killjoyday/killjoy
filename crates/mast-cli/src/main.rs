@@ -1,0 +1,412 @@
+//! `mast`: the command line client of the local API, and `mast mcp`, the MCP
+//! server for agents. See `docs/local-api.md`.
+
+mod commands;
+mod format;
+mod mcp;
+mod parse;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Args, Parser, Subcommand};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "mast",
+    version,
+    about = "Mast screen time: status, usage, rules and the MCP server"
+)]
+pub struct Cli {
+    /// The local API socket. Defaults to $MAST_SOCKET, then
+    /// $XDG_RUNTIME_DIR/mast/mast.sock.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub socket: Option<PathBuf>,
+    /// Print the raw JSON response instead of text.
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// The service's state: device, account, relay connection, clock, outbox.
+    Status,
+    /// Create an account on a relay.
+    Account {
+        #[command(subcommand)]
+        command: AccountCommand,
+    },
+    /// Add this device to an account, or admit another device.
+    Pair {
+        #[command(subcommand)]
+        command: PairCommand,
+    },
+    /// The account's devices, apps and agents.
+    Devices,
+    /// Time spent, grouped (default today, by category); `usage detail` lists intervals.
+    #[command(args_conflicts_with_subcommands = true)]
+    Usage {
+        #[command(subcommand)]
+        command: Option<UsageCommand>,
+        #[command(flatten)]
+        range: Range,
+        /// Group by category, service, app or device.
+        #[arg(long, default_value = "category")]
+        by: String,
+    },
+    /// Stored events, decoded.
+    Events(EventsArgs),
+    /// Add an event.
+    Event {
+        #[command(subcommand)]
+        command: EventCommand,
+    },
+    /// Follow events, decisions and rule changes as they happen.
+    Watch {
+        /// Only events of this type; a trailing * matches a prefix.
+        #[arg(long = "type")]
+        kind: Option<String>,
+    },
+    /// Every rule and its state.
+    Rules,
+    /// Add a raw rule or retire one.
+    Rule {
+        #[command(subcommand)]
+        command: RuleCommand,
+    },
+    /// Cancel a pending retirement.
+    Retirement {
+        #[command(subcommand)]
+        command: RetirementCommand,
+    },
+    /// Daily limit: no more than this much of the target per day, across devices.
+    Limit(LimitArgs),
+    /// Bedtime: lock the device apart from an allowlist on a schedule.
+    Bedtime(BedtimeArgs),
+    /// Focus session: block the target for a while from now.
+    Focus(FocusArgs),
+    /// Break the loop: restrict the target after too many opens in a short time.
+    Loop(LoopArgs),
+    /// Earn it: a daily limit that lifts once something has been earned.
+    Earn(EarnArgs),
+    /// Lock now: lock the device apart from an allowlist for a while.
+    Lock(LockArgs),
+    /// Put an app, domain or service under a category or service, or take it out.
+    Map {
+        #[command(subcommand)]
+        command: MapCommand,
+    },
+    /// What would happen to this app or site right now.
+    Decide {
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long)]
+        domain: Option<String>,
+    },
+    /// Record that something happened on this device, such as a scanned tag.
+    Attest {
+        /// `scan`, `task`, `approval`, `payment`, or anything a rule names.
+        kind: String,
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long)]
+        value: Option<f64>,
+        #[arg(long)]
+        detail: Option<String>,
+    },
+    /// Run the MCP server on stdin and stdout.
+    Mcp {
+        /// The longest retirement delay of a block an agent may add, in hours.
+        #[arg(long, default_value_t = 24)]
+        max_retire_hours: u64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AccountCommand {
+    /// Create an account and make this device its first.
+    Create {
+        #[arg(long)]
+        relay: String,
+        #[arg(long)]
+        signup_token: String,
+        #[arg(long)]
+        device_name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PairCommand {
+    /// On a new device: show a code, then wait for another device to accept it.
+    Start {
+        #[arg(long)]
+        relay: String,
+        #[arg(long)]
+        device_name: String,
+    },
+    /// On a device already on the account: admit the device showing this code.
+    Accept { code: String },
+}
+
+#[derive(Debug, Args)]
+pub struct Range {
+    /// Start: now, today, yesterday, -2h, HH:MM, YYYY-MM-DD or YYYY-MM-DD HH:MM.
+    /// Defaults to the start of today.
+    #[arg(long, allow_hyphen_values = true)]
+    pub from: Option<String>,
+    /// End, in the same forms. Defaults to now.
+    #[arg(long, allow_hyphen_values = true)]
+    pub to: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UsageCommand {
+    /// Individual foreground intervals.
+    Detail {
+        #[command(flatten)]
+        range: Range,
+        #[arg(long)]
+        device: Option<String>,
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long)]
+        service: Option<String>,
+        #[arg(long)]
+        category: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct EventsArgs {
+    /// Only this type; a trailing * matches a prefix, as in app.focus/*.
+    #[arg(long = "type")]
+    pub kind: Option<String>,
+    /// summary, rules, state, detail or ext.
+    #[arg(long = "class")]
+    pub stream_class: Option<String>,
+    /// Only events from this client.
+    #[arg(long)]
+    pub sender: Option<String>,
+    /// Events whose time is at or after this (same forms as `usage --from`).
+    #[arg(long, allow_hyphen_values = true)]
+    pub from: Option<String>,
+    /// Events whose time is before this.
+    #[arg(long, allow_hyphen_values = true)]
+    pub to: Option<String>,
+    /// At most this many (default 100, at most 1000).
+    #[arg(long)]
+    pub limit: Option<u32>,
+    /// Newest first.
+    #[arg(long)]
+    pub latest: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum EventCommand {
+    /// Add an app.<name>/<event> event to this client's ext stream.
+    Add {
+        #[arg(value_name = "TYPE")]
+        kind: String,
+        /// The event's data, as JSON.
+        #[arg(long, default_value = "{}")]
+        data: String,
+        /// When it happened. Defaults to now.
+        #[arg(long, allow_hyphen_values = true)]
+        time: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RuleCommand {
+    /// Add a rule from a JSON file, or - for stdin. `id`, `owner` and
+    /// `subject` may be left out.
+    Add { file: String },
+    /// Ask to retire a rule. It stops applying on its own retirement terms.
+    Retire { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RetirementCommand {
+    /// Cancel a pending retirement, by its event id.
+    Cancel { event: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MapCommand {
+    /// Put a member under a label.
+    Add(MapArgs),
+    /// Take a member out from under a label.
+    Remove(MapArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct MapArgs {
+    /// app:…, domain:… or service:….
+    pub member: String,
+    /// The category to put it under.
+    #[arg(long, conflicts_with = "service", required_unless_present = "service")]
+    pub category: Option<String>,
+    /// The service to put it under.
+    #[arg(long)]
+    pub service: Option<String>,
+}
+
+/// What a rule applies to.
+#[derive(Debug, Args)]
+pub struct TargetArgs {
+    /// category:…, service:…, app:…, domain:…, section:service/section or
+    /// device:…. Repeat for several.
+    #[arg(long = "target", value_name = "MATCHER")]
+    pub any: Vec<String>,
+    /// Everything except these (repeatable). Instead of --target.
+    #[arg(long, value_name = "MATCHER", conflicts_with = "any")]
+    pub all_except: Vec<String>,
+    /// Everything. Instead of --target.
+    #[arg(long, conflicts_with_all = ["any", "all_except"])]
+    pub everything: bool,
+}
+
+/// What every template takes.
+#[derive(Debug, Args)]
+pub struct TermsArgs {
+    /// How long a retirement takes to apply, such as 24h. Default none.
+    #[arg(long, value_name = "DURATION")]
+    pub retire_delay: Option<String>,
+    /// The rule's time zone: an IANA name, or `device` (the default).
+    #[arg(long)]
+    pub zone: Option<String>,
+    /// When the rule's day starts, HH:MM. Default 04:00.
+    #[arg(long, value_name = "HH:MM")]
+    pub day_resets: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct LimitArgs {
+    #[command(flatten)]
+    pub target: TargetArgs,
+    /// The daily allowance, such as 45m.
+    #[arg(long, value_name = "DURATION")]
+    pub per_day: String,
+    /// What to do once it is used up, in order of preference (repeatable):
+    /// block, block-close, wait:30s, slow:150, grayscale, inform, ….
+    #[arg(long)]
+    pub action: Vec<String>,
+    #[command(flatten)]
+    pub terms: TermsArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct BedtimeArgs {
+    /// HH:MM.
+    #[arg(long)]
+    pub start: String,
+    /// HH:MM. Before the start means the next morning.
+    #[arg(long)]
+    pub end: String,
+    /// mon,tue,…, 1-7 list, weekdays or weekends. Default every day.
+    #[arg(long)]
+    pub days: Option<String>,
+    /// Still usable during bedtime (repeatable), such as app:dialer.
+    #[arg(long, value_name = "MATCHER")]
+    pub allow: Vec<String>,
+    #[command(flatten)]
+    pub terms: TermsArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct FocusArgs {
+    #[command(flatten)]
+    pub target: TargetArgs,
+    /// How long, such as 90m.
+    #[arg(long = "for", value_name = "DURATION")]
+    pub duration: String,
+    /// When it starts. Default now.
+    #[arg(long, allow_hyphen_values = true)]
+    pub from: Option<String>,
+    #[command(flatten)]
+    pub terms: TermsArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct LoopArgs {
+    #[command(flatten)]
+    pub target: TargetArgs,
+    /// This many opens…
+    #[arg(long)]
+    pub opens: u32,
+    /// …within this long, such as 10m.
+    #[arg(long, value_name = "DURATION")]
+    pub within: String,
+    /// What to do then (repeatable). Default block.
+    #[arg(long)]
+    pub action: Vec<String>,
+    #[command(flatten)]
+    pub terms: TermsArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct EarnArgs {
+    #[command(flatten)]
+    pub target: TargetArgs,
+    /// The daily allowance before anything is earned, such as 30m.
+    #[arg(long, value_name = "DURATION")]
+    pub per_day: String,
+    /// The event type that earns it, such as app.focus/session.
+    #[arg(long, value_name = "TYPE")]
+    pub earned_type: String,
+    /// Sum this field of the events' data. Default: count the events.
+    #[arg(long)]
+    pub earned_field: Option<String>,
+    /// Only events from this client count.
+    #[arg(long)]
+    pub earned_from: Option<String>,
+    /// How much must be earned today.
+    #[arg(long)]
+    pub at_least: f64,
+    /// How long the limit lifts once earned, such as 30m.
+    #[arg(long, value_name = "DURATION")]
+    pub grants: String,
+    #[command(flatten)]
+    pub terms: TermsArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct LockArgs {
+    /// How long, such as 2h.
+    #[arg(long = "for", value_name = "DURATION")]
+    pub duration: String,
+    /// Still usable during the lock (repeatable), such as app:dialer.
+    #[arg(long, value_name = "MATCHER")]
+    pub allow: Vec<String>,
+    #[command(flatten)]
+    pub terms: TermsArgs,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("mast: can't start: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = runtime.block_on(commands::run(cli));
+    // Reading stdin (for `mast mcp`) blocks a thread that can't be cancelled;
+    // don't wait for it.
+    runtime.shutdown_timeout(std::time::Duration::from_millis(100));
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("mast: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -1,0 +1,618 @@
+//! Request and response bodies for every endpoint in `docs/local-api.md`.
+//!
+//! Model types from `mast-model` (and, for decisions, `mast-engine`) are used
+//! as they are wherever one exists. Every list response is an object with one
+//! named array, so fields can be added later without breaking clients.
+
+use mast_model::{
+    Body, Capabilities, ClientId, ClientKind, Decoded, EventId, PersonId, Proposal, Rule, RuleId,
+    StreamClass, StreamId, TimeMs, Usage,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::ApiError;
+
+pub use mast_engine::{Activity, Restriction};
+
+// ---------------------------------------------------------------------------
+// Status and setup
+
+/// `GET /status`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    /// The node's software version.
+    pub version: String,
+    /// The rule model version the node understands ([`mast_model::MODEL_VERSION`]).
+    pub model_version: u32,
+    /// This device's client id.
+    pub device: ClientId,
+    pub device_name: String,
+    /// The person this device belongs to: the default owner and subject of new rules.
+    pub person: PersonId,
+    /// What this device's platform can observe and enforce.
+    pub capabilities: Capabilities,
+    /// The device's IANA time zone, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
+    /// The current time on the relay's clock, as the node estimates it.
+    pub now: TimeMs,
+    /// Milliseconds to add to the device's clock to get the relay's.
+    pub clock_offset_ms: i64,
+    /// `None` when the node runs standalone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountStatus>,
+    /// Events made here and not yet accepted by the relay.
+    pub outbox: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountStatus {
+    pub account: mast_model::AccountId,
+    /// The relay's base URL.
+    pub relay: String,
+    /// Whether the subscription to the relay is open now.
+    pub connected: bool,
+    /// When this device last heard from the relay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_heard: Option<TimeMs>,
+}
+
+/// `POST /account`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateAccount {
+    pub relay: String,
+    pub signup_token: String,
+    pub device_name: String,
+}
+
+/// Response to `POST /account`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountCreated {
+    pub account: mast_model::AccountId,
+    pub person: PersonId,
+    pub device: ClientId,
+}
+
+/// `POST /pairing/start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartPairing {
+    pub relay: String,
+    pub device_name: String,
+}
+
+/// Response to `POST /pairing/start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingStarted {
+    /// The code to show, for typing into `POST /pairing/accept` on a device
+    /// already on the account.
+    pub code: String,
+    /// When the relay forgets the pairing.
+    pub expires_at: TimeMs,
+}
+
+/// `GET /pairing`: the state of the pairing this device started.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PairingState {
+    Waiting {
+        code: String,
+        expires_at: TimeMs,
+    },
+    Done {
+        account: mast_model::AccountId,
+        person: PersonId,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+/// `POST /pairing/accept`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptPairing {
+    pub code: String,
+}
+
+/// Response to `POST /pairing/accept`: the device that was admitted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingAccepted {
+    pub device: ClientId,
+    pub name: String,
+}
+
+/// `GET /devices`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Devices {
+    pub devices: Vec<DeviceInfo>,
+}
+
+/// One client of the account. Despite the endpoint's name this includes apps
+/// and agents, told apart by `kind`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub id: ClientId,
+    pub kind: ClientKind,
+    pub name: String,
+    pub person: PersonId,
+    /// This is the device serving the API.
+    pub this_device: bool,
+    /// The `received` time of its latest heartbeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_heartbeat: Option<TimeMs>,
+    /// Its latest `core/capabilities`, if it has published any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Capabilities>,
+}
+
+// ---------------------------------------------------------------------------
+// Usage and events
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupBy {
+    #[default]
+    Category,
+    Service,
+    App,
+    Device,
+}
+
+impl GroupBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Category => "category",
+            Self::Service => "service",
+            Self::App => "app",
+            Self::Device => "device",
+        }
+    }
+}
+
+/// `GET /usage/summary`. Covers `core/usage` intervals whose start (the body
+/// `time`) is in `[from, to)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageSummaryQuery {
+    pub from: TimeMs,
+    pub to: TimeMs,
+    #[serde(default)]
+    pub group_by: GroupBy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageSummary {
+    pub from: TimeMs,
+    pub to: TimeMs,
+    pub group_by: GroupBy,
+    /// Largest first.
+    pub groups: Vec<UsageGroup>,
+    pub total_seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageGroup {
+    /// The category, service, app id or device id. `None` for intervals
+    /// without that label.
+    pub key: Option<String>,
+    /// A display name, for devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub seconds: u64,
+}
+
+/// `GET /usage/detail`. Filters are exact matches.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageDetailQuery {
+    pub from: TimeMs,
+    pub to: TimeMs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<ClientId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// At most this many intervals, the latest ones. Default 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageDetail {
+    /// Oldest first.
+    pub intervals: Vec<Interval>,
+}
+
+/// One `core/usage` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interval {
+    pub event: EventId,
+    pub device: ClientId,
+    /// When it started, by the device's clock.
+    pub start: TimeMs,
+    #[serde(flatten)]
+    pub usage: Usage,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    #[default]
+    Asc,
+    Desc,
+}
+
+/// `GET /events`. `from` and `to` bound the body `time`, `[from, to)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventsQuery {
+    /// An exact type, or a prefix ending in `*` such as `app.focus/*`.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_class: Option<StreamClass>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<ClientId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<TimeMs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<TimeMs>,
+    /// Default 100, at most 1000. With `order=asc` the earliest matching
+    /// events are returned, with `desc` the latest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// By body `time`, then event id. Default `asc`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Order>,
+}
+
+impl EventsQuery {
+    pub const DEFAULT_LIMIT: u32 = 100;
+    pub const MAX_LIMIT: u32 = 1000;
+
+    /// The limit to apply: the default when absent, capped at the maximum.
+    pub fn effective_limit(&self) -> usize {
+        self.limit
+            .unwrap_or(Self::DEFAULT_LIMIT)
+            .min(Self::MAX_LIMIT) as usize
+    }
+
+    /// Whether a stored event passes every filter except the limit.
+    pub fn matches(&self, event: &StoredEvent) -> bool {
+        self.kind
+            .as_deref()
+            .is_none_or(|pattern| type_matches(pattern, &event.body.kind))
+            && self.stream_class.is_none_or(|c| c == event.stream_class)
+            && self.sender.as_ref().is_none_or(|s| *s == event.sender)
+            && self.from.is_none_or(|from| event.body.time >= from)
+            && self.to.is_none_or(|to| event.body.time < to)
+    }
+}
+
+/// Whether an event type matches a filter: equal, or starting with the
+/// filter's text before a trailing `*`.
+pub fn type_matches(pattern: &str, kind: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => kind.starts_with(prefix),
+        None => pattern == kind,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Events {
+    pub events: Vec<StoredEvent>,
+}
+
+/// A stored event, decoded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredEvent {
+    pub id: EventId,
+    pub stream: StreamId,
+    pub stream_class: StreamClass,
+    pub sender: ClientId,
+    /// `None` for an event this device made and the relay hasn't accepted yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<TimeMs>,
+    /// `type`, `time` and `data`.
+    #[serde(flatten)]
+    pub body: Body,
+    /// False for events from `ext` streams, which apps and agents write and
+    /// which can't change a rule.
+    pub trusted: bool,
+}
+
+impl StoredEvent {
+    pub fn new(event: Decoded, stream_class: StreamClass) -> Self {
+        Self {
+            id: event.id,
+            stream: event.stream,
+            stream_class,
+            sender: event.sender,
+            seq: event.seq,
+            received: event.received,
+            body: event.body,
+            trusted: stream_class != StreamClass::Ext,
+        }
+    }
+}
+
+/// `POST /events`: an event for this client's `ext` stream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewEvent {
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// When it happened. Defaults to now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<TimeMs>,
+    #[serde(default)]
+    pub data: serde_json::Value,
+}
+
+impl NewEvent {
+    /// Checks what the API accepts: an `app.<name>/<event>` type, or a
+    /// `core/proposal` whose data is a valid proposal. Nothing else from
+    /// `core/` may be added here.
+    pub fn check(&self) -> Result<(), ApiError> {
+        if self.kind == "core/proposal" {
+            let proposal: Proposal = serde_json::from_value(self.data.clone())
+                .map_err(|e| ApiError::bad_request(format!("malformed core/proposal: {e}")))?;
+            if proposal.add.is_none() && proposal.retire.is_none() {
+                return Err(ApiError::bad_request(
+                    "a proposal needs a rule to add or one to retire",
+                ));
+            }
+            if let Some(rule) = &proposal.add {
+                rule.validate()
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            }
+            return Ok(());
+        }
+        let valid = self
+            .kind
+            .strip_prefix("app.")
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(app, name)| {
+                let ok = |s: &str| {
+                    !s.is_empty()
+                        && s.bytes().all(|b| {
+                            b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b)
+                        })
+                };
+                ok(app) && ok(name)
+            });
+        if !valid {
+            return Err(ApiError::bad_request(format!(
+                "{:?} is not an app.<name>/<event> type or core/proposal",
+                self.kind
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The response to a request that recorded one event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recorded {
+    pub event: EventId,
+}
+
+// ---------------------------------------------------------------------------
+// Watch
+
+/// `GET /watch?type`: one message of the server-sent event stream. The SSE
+/// `event` field is the message's `kind`; the `data` field is this, as JSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WatchMessage {
+    /// An event was stored: made here, or received from the relay.
+    Event { event: StoredEvent },
+    /// What the device enforces on the activity in front changed.
+    Decision {
+        activity: Activity,
+        decision: Decision,
+    },
+    /// The rule set or a rule's state changed. Fetch `GET /rules` again.
+    Rules,
+}
+
+impl WatchMessage {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Event { .. } => "event",
+            Self::Decision { .. } => "decision",
+            Self::Rules => "rules",
+        }
+    }
+}
+
+/// `GET /watch` query. The type filter applies to `event` messages only;
+/// `decision` and `rules` notices are always sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchQuery {
+    /// As in [`EventsQuery::kind`].
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+impl WatchQuery {
+    pub fn passes(&self, message: &WatchMessage) -> bool {
+        match (message, &self.kind) {
+            (WatchMessage::Event { event }, Some(pattern)) => {
+                type_matches(pattern, &event.body.kind)
+            }
+            _ => true,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rules
+
+/// `GET /rules`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rules {
+    /// Every rule the node knows that counts (see `docs/engine.md`, "Which
+    /// events count"), retired ones included, ordered by rule id.
+    pub rules: Vec<RuleState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleState {
+    pub rule: Rule,
+    /// The `core/rule` event that carries it.
+    pub event: EventId,
+    /// When the relay accepted it. `None` while unsent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<TimeMs>,
+    /// A block: it applies now (its `when` holds, it isn't lifted and it isn't
+    /// retired). An allow: it stands (it isn't retired), whatever it wins against.
+    pub in_force: bool,
+    /// The exit holds now, so the block doesn't apply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lifted: bool,
+    /// When a granted exit's lift ends. Absent if the lift lasts only as long
+    /// as the exit condition holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifted_until: Option<TimeMs>,
+    /// Pending retirements, earliest effective first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retiring: Vec<Retirement>,
+    /// When the rule stopped applying for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired: Option<TimeMs>,
+    /// Allows only: the blocks this allow currently wins against.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wins_against: Vec<RuleId>,
+    /// The rule needs a newer model or an unknown zone and is applied as a
+    /// plain block of its target.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
+}
+
+/// A pending `core/retire`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retirement {
+    /// The `core/retire` event, for `POST /retirements/{event}/cancel`.
+    pub event: EventId,
+    /// When the relay accepted it. `None` while unsent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<TimeMs>,
+    /// When it takes effect. `None` while it waits for the relay's time or
+    /// for an approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<TimeMs>,
+    /// The rule names an approver and no approval has arrived yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_approval: bool,
+}
+
+/// `POST /rules`: a [`Rule`] whose `id`, `owner` and `subject` may be left
+/// out. Kept as a JSON object until the backend fills those in.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NewRule(pub serde_json::Map<String, serde_json::Value>);
+
+impl NewRule {
+    pub fn from_value(value: serde_json::Value) -> Result<Self, ApiError> {
+        match value {
+            serde_json::Value::Object(map) => Ok(Self(map)),
+            _ => Err(ApiError::bad_request("a rule is a JSON object")),
+        }
+    }
+
+    pub fn from_rule(rule: &Rule) -> Self {
+        match serde_json::to_value(rule) {
+            Ok(serde_json::Value::Object(map)) => Self(map),
+            // A Rule is a struct and always serializes to an object.
+            _ => Self::default(),
+        }
+    }
+
+    pub fn get(&self, field: &str) -> Option<&serde_json::Value> {
+        self.0.get(field)
+    }
+
+    /// Fills in the defaults, parses and validates the rule.
+    pub fn into_rule(mut self, id: RuleId, person: &PersonId) -> Result<Rule, ApiError> {
+        let fill = |value: &str| serde_json::Value::String(value.to_owned());
+        self.0.entry("id").or_insert_with(|| fill(id.as_str()));
+        self.0
+            .entry("owner")
+            .or_insert_with(|| fill(person.as_str()));
+        self.0
+            .entry("subject")
+            .or_insert_with(|| fill(person.as_str()));
+        let rule: Rule = serde_json::from_value(serde_json::Value::Object(self.0))
+            .map_err(|e| ApiError::bad_request(format!("malformed rule: {e}")))?;
+        rule.validate()
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        Ok(rule)
+    }
+}
+
+/// Response to `POST /rules` and `POST /rules/from-template`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleAdded {
+    /// The rule as recorded, with every default filled in.
+    pub rule: Rule,
+    /// The `core/rule` event.
+    pub event: EventId,
+}
+
+/// Response to `POST /rules/{id}/retire`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetireStarted {
+    /// The `core/retire` event, for cancelling.
+    pub event: EventId,
+    /// When the rule stops applying, by the node's estimate of the relay's
+    /// clock. `None` if it also waits for an approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<TimeMs>,
+    pub needs_approval: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Decide
+
+/// `GET /decide`. At least one of `app` and `domain`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecideQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+}
+
+impl DecideQuery {
+    pub fn check(&self) -> Result<(), ApiError> {
+        if self.app.is_none() && self.domain.is_none() {
+            return Err(ApiError::bad_request("give an app or a domain"));
+        }
+        Ok(())
+    }
+}
+
+/// Response to `GET /decide`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Decision {
+    /// No block restricts the activity.
+    pub allowed: bool,
+    /// The activity as the node resolved it: the app or domain asked about,
+    /// with the service, category and section the catalogue and the
+    /// account's mappings give it.
+    pub activity: Activity,
+    /// Every block that restricts it, ordered by rule id. The device enforces
+    /// the first action of each that it can.
+    pub restrictions: Vec<Restriction>,
+}
+
+impl Decision {
+    pub fn new(activity: Activity, decision: mast_engine::Decision) -> Self {
+        Self {
+            allowed: decision.is_allowed(),
+            activity,
+            restrictions: decision.restrictions,
+        }
+    }
+}

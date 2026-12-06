@@ -1,0 +1,47 @@
+[package]
+name = "mast-api"
+description = "The local API: request and response types, the Backend trait, and (behind features) its Unix socket server and client."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# The axum server over a `Backend`, and `serve_unix`.
+server = ["dep:axum", "dep:tokio", "tokio/net", "tokio/fs", "tokio/rt"]
+# The client over the Unix socket.
+client = [
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:http-body-util",
+    "dep:tokio",
+    "dep:serde_urlencoded",
+    "tokio/net",
+    "tokio/rt",
+]
+# An in-memory `Backend` for tests of the server, the CLI and the MCP server.
+testing = ["dep:tokio", "tokio/sync"]
+
+[dependencies]
+mast-model.workspace = true
+mast-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+axum = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+serde_urlencoded = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Turns the features on for this crate's own tests.
+mast-api = { path = ".", features = ["server", "client", "testing"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "fs", "io-util"] }
+
+[lints]
+workspace = true

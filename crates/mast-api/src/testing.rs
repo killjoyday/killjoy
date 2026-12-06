@@ -1,0 +1,618 @@
+//! An in-memory [`Backend`] for tests of the server, the CLI and the MCP
+//! server. It keeps events in a list and answers plausibly; it doesn't run
+//! the engine, so rule states and decisions are simplified: every block is
+//! in force until retired, and a block restricts what its target names.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use futures_util::stream::{self, StreamExt};
+use mast_model::{
+    AccountId, Attestation, Body, Capabilities, ClientId, ClientKind, CoreEvent, Decoded, EventId,
+    Mapping, Matcher, PersonId, Retire, Rule, RuleId, RuleKind, StreamClass, StreamId, Target,
+    TimeMs, Usage,
+};
+use tokio::sync::broadcast;
+
+use crate::{
+    AcceptPairing, AccountCreated, AccountStatus, ApiError, Backend, CreateAccount, DecideQuery,
+    Decision, DeviceInfo, Devices, Events, EventsQuery, GroupBy, Interval, NewEvent, NewRule,
+    Order, PairingAccepted, PairingStarted, PairingState, Recorded, RetireStarted, Retirement,
+    RuleAdded, RuleState, Rules, StartPairing, Status, StoredEvent, Template, UsageDetail,
+    UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage, WatchStream,
+};
+
+pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const OTHER_DEVICE: &str = "c_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub const PERSON: &str = "p_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const ACCOUNT: &str = "a_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const PAIRING_CODE: &str = "WXYZ-2345";
+
+const STREAM: &str = "s_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// Every request the fake has served, by endpoint, for tests that check what
+/// a client called.
+pub type Calls = BTreeMap<&'static str, u32>;
+
+#[derive(Clone)]
+pub struct FakeBackend {
+    inner: Arc<Mutex<Inner>>,
+    watchers: broadcast::Sender<WatchMessage>,
+}
+
+struct Inner {
+    counter: u64,
+    account: Option<AccountStatus>,
+    pairing: Option<PairingState>,
+    pairing_polls: u32,
+    devices: Vec<DeviceInfo>,
+    events: Vec<StoredEvent>,
+    rules: Vec<RuleState>,
+    calls: Calls,
+}
+
+impl Default for FakeBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The current time by the system clock.
+pub fn now() -> TimeMs {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    TimeMs(i64::try_from(ms).unwrap_or(i64::MAX))
+}
+
+/// `count` encoded as 26 characters of `alphabet`, for well-formed fake ids.
+fn encode(mut count: u64, alphabet: &[u8; 32]) -> String {
+    let mut out = vec![alphabet[0]; 26];
+    for slot in out.iter_mut().rev() {
+        *slot = alphabet[(count % 32) as usize];
+        count /= 32;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+impl FakeBackend {
+    /// A standalone device with no events.
+    pub fn new() -> Self {
+        let (watchers, _) = broadcast::channel(256);
+        let this = DeviceInfo {
+            id: ClientId::new_unchecked(DEVICE),
+            kind: ClientKind::Device,
+            name: "laptop".into(),
+            person: PersonId::new_unchecked(PERSON),
+            this_device: true,
+            last_heartbeat: Some(now()),
+            capabilities: Some(capabilities()),
+        };
+        Self {
+            inner: Arc::new(Mutex::new(Inner {
+                // Starts high so fake event ids sort after any a test writes by hand.
+                counter: 1 << 40,
+                account: None,
+                pairing: None,
+                pairing_polls: 0,
+                devices: vec![this],
+                events: Vec::new(),
+                rules: Vec::new(),
+                calls: Calls::new(),
+            })),
+            watchers,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        // A test that panicked while holding the lock has already failed.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn called(&self, endpoint: &'static str) -> MutexGuard<'_, Inner> {
+        let mut inner = self.lock();
+        *inner.calls.entry(endpoint).or_default() += 1;
+        inner
+    }
+
+    /// How often each endpoint has been called.
+    pub fn calls(&self) -> Calls {
+        self.lock().calls.clone()
+    }
+
+    /// Sends a message to every open `/watch`.
+    pub fn notify(&self, message: WatchMessage) {
+        let _ = self.watchers.send(message);
+    }
+
+    /// Stores a `core/usage` interval from `device` that started at `start`.
+    pub fn add_usage(&self, device: &str, start: TimeMs, usage: Usage) -> EventId {
+        let mut inner = self.lock();
+        let event = inner.store(
+            ClientId::new_unchecked(device),
+            StreamClass::Detail,
+            CoreEvent::Usage(usage).to_body(start),
+        );
+        drop(inner);
+        self.notify(WatchMessage::Event {
+            event: event.clone(),
+        });
+        event.id
+    }
+
+    /// Adds another device to the account.
+    pub fn add_device(&self, id: &str, name: &str) {
+        self.lock().devices.push(DeviceInfo {
+            id: ClientId::new_unchecked(id),
+            kind: ClientKind::Device,
+            name: name.into(),
+            person: PersonId::new_unchecked(PERSON),
+            this_device: false,
+            last_heartbeat: None,
+            capabilities: None,
+        });
+    }
+
+    /// Records an event the way the node would and tells watchers.
+    fn record(&self, class: StreamClass, body: Body) -> StoredEvent {
+        let event = self
+            .lock()
+            .store(ClientId::new_unchecked(DEVICE), class, body);
+        self.notify(WatchMessage::Event {
+            event: event.clone(),
+        });
+        event
+    }
+
+    fn add(&self, rule: Rule) -> Result<RuleAdded, ApiError> {
+        if self.lock().rules.iter().any(|r| r.rule.id == rule.id) {
+            return Err(ApiError::conflict(format!("rule {} exists", rule.id)));
+        }
+        let event = self.record(
+            StreamClass::Rules,
+            CoreEvent::Rule(rule.clone()).to_body(now()),
+        );
+        self.lock().rules.push(RuleState {
+            rule: rule.clone(),
+            event: event.id.clone(),
+            received: event.received,
+            in_force: true,
+            lifted: false,
+            lifted_until: None,
+            retiring: Vec::new(),
+            retired: None,
+            wins_against: Vec::new(),
+            unreadable: false,
+        });
+        self.notify(WatchMessage::Rules);
+        Ok(RuleAdded {
+            rule,
+            event: event.id,
+        })
+    }
+
+    fn new_rule_id(&self) -> RuleId {
+        let mut inner = self.lock();
+        inner.counter += 1;
+        RuleId::new_unchecked(format!("r_{}", encode(inner.counter, BASE32)))
+    }
+}
+
+fn capabilities() -> Capabilities {
+    Capabilities {
+        platform: "linux".into(),
+        observe: vec!["foreground".into()],
+        enforce: vec!["block".into(), "lock_out".into()],
+    }
+}
+
+impl Inner {
+    fn store(&mut self, sender: ClientId, class: StreamClass, body: Body) -> StoredEvent {
+        self.counter += 1;
+        let event = StoredEvent::new(
+            Decoded {
+                id: EventId::new_unchecked(encode(self.counter, CROCKFORD)),
+                stream: StreamId::new_unchecked(STREAM),
+                sender,
+                seq: Some(self.counter),
+                received: Some(now()),
+                body,
+            },
+            class,
+        );
+        self.events.push(event.clone());
+        event
+    }
+}
+
+fn matches(matcher: &Matcher, query: &DecideQuery) -> bool {
+    match matcher {
+        Matcher::App(app) => query.app.as_ref() == Some(app),
+        Matcher::Domain(domain) => query
+            .domain
+            .as_deref()
+            .is_some_and(|d| d == domain || d.ends_with(&format!(".{domain}"))),
+        _ => false,
+    }
+}
+
+#[async_trait::async_trait]
+impl Backend for FakeBackend {
+    async fn status(&self) -> Result<Status, ApiError> {
+        let inner = self.called("status");
+        Ok(Status {
+            version: env!("CARGO_PKG_VERSION").into(),
+            model_version: mast_model::MODEL_VERSION,
+            device: ClientId::new_unchecked(DEVICE),
+            device_name: "laptop".into(),
+            person: PersonId::new_unchecked(PERSON),
+            capabilities: capabilities(),
+            zone: Some("Australia/Melbourne".into()),
+            now: now(),
+            clock_offset_ms: 12,
+            account: inner.account.clone(),
+            outbox: 0,
+        })
+    }
+
+    async fn create_account(&self, request: CreateAccount) -> Result<AccountCreated, ApiError> {
+        let mut inner = self.called("create_account");
+        if inner.account.is_some() {
+            return Err(ApiError::conflict("this device already has an account"));
+        }
+        if request.signup_token.is_empty() {
+            return Err(ApiError::forbidden("the relay refused the signup token"));
+        }
+        inner.account = Some(AccountStatus {
+            account: AccountId::new_unchecked(ACCOUNT),
+            relay: request.relay,
+            connected: true,
+            last_heard: Some(now()),
+        });
+        Ok(AccountCreated {
+            account: AccountId::new_unchecked(ACCOUNT),
+            person: PersonId::new_unchecked(PERSON),
+            device: ClientId::new_unchecked(DEVICE),
+        })
+    }
+
+    async fn start_pairing(&self, _request: StartPairing) -> Result<PairingStarted, ApiError> {
+        let mut inner = self.called("start_pairing");
+        if inner.account.is_some() {
+            return Err(ApiError::conflict("this device already has an account"));
+        }
+        let expires_at = now().plus(10 * TimeMs::MINUTE);
+        inner.pairing = Some(PairingState::Waiting {
+            code: PAIRING_CODE.into(),
+            expires_at,
+        });
+        inner.pairing_polls = 0;
+        Ok(PairingStarted {
+            code: PAIRING_CODE.into(),
+            expires_at,
+        })
+    }
+
+    /// Reports `waiting` once, then `done`.
+    async fn pairing(&self) -> Result<PairingState, ApiError> {
+        let mut inner = self.called("pairing");
+        let state = inner
+            .pairing
+            .clone()
+            .ok_or_else(|| ApiError::not_found("no pairing started on this device"))?;
+        inner.pairing_polls += 1;
+        let state = match state {
+            PairingState::Waiting { .. } if inner.pairing_polls > 1 => {
+                let done = PairingState::Done {
+                    account: AccountId::new_unchecked(ACCOUNT),
+                    person: PersonId::new_unchecked(PERSON),
+                };
+                inner.pairing = Some(done.clone());
+                inner.account = Some(AccountStatus {
+                    account: AccountId::new_unchecked(ACCOUNT),
+                    relay: "https://relay.example".into(),
+                    connected: true,
+                    last_heard: Some(now()),
+                });
+                done
+            }
+            state => state,
+        };
+        Ok(state)
+    }
+
+    async fn accept_pairing(&self, request: AcceptPairing) -> Result<PairingAccepted, ApiError> {
+        let inner = self.called("accept_pairing");
+        if inner.account.is_none() {
+            return Err(ApiError::unavailable("this device has no account"));
+        }
+        drop(inner);
+        if request.code != PAIRING_CODE {
+            return Err(ApiError::not_found("no device is waiting with that code"));
+        }
+        self.add_device(OTHER_DEVICE, "phone");
+        Ok(PairingAccepted {
+            device: ClientId::new_unchecked(OTHER_DEVICE),
+            name: "phone".into(),
+        })
+    }
+
+    async fn devices(&self) -> Result<Devices, ApiError> {
+        let inner = self.called("devices");
+        Ok(Devices {
+            devices: inner.devices.clone(),
+        })
+    }
+
+    async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<UsageSummary, ApiError> {
+        let inner = self.called("usage_summary");
+        let mut groups: BTreeMap<Option<String>, u64> = BTreeMap::new();
+        for (event, usage) in usage_in(&inner.events, query.from, query.to) {
+            let key = match query.group_by {
+                GroupBy::Category => usage.category,
+                GroupBy::Service => usage.service,
+                GroupBy::App => usage.app.or(usage.domain),
+                GroupBy::Device => Some(event.sender.to_string()),
+            };
+            *groups.entry(key).or_default() += u64::from(usage.seconds);
+        }
+        let mut groups: Vec<UsageGroup> = groups
+            .into_iter()
+            .map(|(key, seconds)| UsageGroup {
+                name: match query.group_by {
+                    GroupBy::Device => inner
+                        .devices
+                        .iter()
+                        .find(|d| Some(d.id.as_str()) == key.as_deref())
+                        .map(|d| d.name.clone()),
+                    _ => None,
+                },
+                key,
+                seconds,
+            })
+            .collect();
+        groups.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(a.key.cmp(&b.key)));
+        Ok(UsageSummary {
+            from: query.from,
+            to: query.to,
+            group_by: query.group_by,
+            total_seconds: groups.iter().map(|g| g.seconds).sum(),
+            groups,
+        })
+    }
+
+    async fn usage_detail(&self, query: UsageDetailQuery) -> Result<UsageDetail, ApiError> {
+        let inner = self.called("usage_detail");
+        let mut intervals: Vec<Interval> = usage_in(&inner.events, query.from, query.to)
+            .filter(|(event, usage)| {
+                query.device.as_ref().is_none_or(|d| *d == event.sender)
+                    && query
+                        .app
+                        .as_ref()
+                        .is_none_or(|a| usage.app.as_ref() == Some(a))
+                    && query
+                        .service
+                        .as_ref()
+                        .is_none_or(|s| usage.service.as_ref() == Some(s))
+                    && query
+                        .category
+                        .as_ref()
+                        .is_none_or(|c| usage.category.as_ref() == Some(c))
+            })
+            .map(|(event, usage)| Interval {
+                event: event.id.clone(),
+                device: event.sender.clone(),
+                start: event.body.time,
+                usage,
+            })
+            .collect();
+        intervals.sort_by_key(|i| (i.start, i.event.clone()));
+        let limit = query.limit.unwrap_or(1000) as usize;
+        let skip = intervals.len().saturating_sub(limit);
+        Ok(UsageDetail {
+            intervals: intervals.split_off(skip),
+        })
+    }
+
+    async fn events(&self, query: EventsQuery) -> Result<Events, ApiError> {
+        let inner = self.called("events");
+        let mut events: Vec<StoredEvent> = inner
+            .events
+            .iter()
+            .filter(|e| query.matches(e))
+            .cloned()
+            .collect();
+        events.sort_by(|a, b| a.body.time.cmp(&b.body.time).then(a.id.cmp(&b.id)));
+        if query.order == Some(Order::Desc) {
+            events.reverse();
+        }
+        events.truncate(query.effective_limit());
+        Ok(Events { events })
+    }
+
+    async fn add_event(&self, event: NewEvent) -> Result<Recorded, ApiError> {
+        drop(self.called("add_event"));
+        let body = Body {
+            kind: event.kind,
+            time: event.time.unwrap_or_else(now),
+            data: event.data,
+        };
+        Ok(Recorded {
+            event: self.record(StreamClass::Ext, body).id,
+        })
+    }
+
+    async fn watch(&self) -> Result<WatchStream, ApiError> {
+        drop(self.called("watch"));
+        let receiver = self.watchers.subscribe();
+        Ok(stream::unfold(receiver, |mut receiver| async move {
+            loop {
+                match receiver.recv().await {
+                    Ok(message) => return Some((message, receiver)),
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        })
+        .boxed())
+    }
+
+    async fn rules(&self) -> Result<Rules, ApiError> {
+        let inner = self.called("rules");
+        let mut rules = inner.rules.clone();
+        rules.sort_by(|a, b| a.rule.id.cmp(&b.rule.id));
+        Ok(Rules { rules })
+    }
+
+    async fn add_rule(&self, rule: NewRule) -> Result<RuleAdded, ApiError> {
+        drop(self.called("add_rule"));
+        let rule = rule.into_rule(self.new_rule_id(), &PersonId::new_unchecked(PERSON))?;
+        self.add(rule)
+    }
+
+    async fn add_from_template(&self, template: Template) -> Result<RuleAdded, ApiError> {
+        drop(self.called("add_from_template"));
+        let rule =
+            template.into_rule(self.new_rule_id(), PersonId::new_unchecked(PERSON), now())?;
+        self.add(rule)
+    }
+
+    async fn retire_rule(&self, id: RuleId) -> Result<RetireStarted, ApiError> {
+        let inner = self.called("retire_rule");
+        let state = inner
+            .rules
+            .iter()
+            .find(|r| r.rule.id == id)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found(format!("no rule {id}")))?;
+        drop(inner);
+        if state.retired.is_some() {
+            return Err(ApiError::conflict(format!("rule {id} is already retired")));
+        }
+        let event = self.record(
+            StreamClass::Rules,
+            CoreEvent::Retire(Retire { rule: id.clone() }).to_body(now()),
+        );
+        let requested = event.received.unwrap_or_else(now);
+        let terms = &state.rule.retire;
+        let delay = i64::try_from(terms.delay_ms).unwrap_or(i64::MAX);
+        let at = match state.rule.kind {
+            RuleKind::Allow => requested,
+            RuleKind::Block => requested
+                .plus(delay)
+                .max(terms.not_before.unwrap_or(requested)),
+        };
+        let needs_approval = state.rule.kind == RuleKind::Block && terms.approver.is_some();
+        let mut inner = self.lock();
+        if let Some(rule) = inner.rules.iter_mut().find(|r| r.rule.id == id) {
+            if state.rule.kind == RuleKind::Allow {
+                rule.retired = Some(at);
+                rule.in_force = false;
+            } else {
+                rule.retiring.push(Retirement {
+                    event: event.id.clone(),
+                    requested: Some(requested),
+                    at: (!needs_approval).then_some(at),
+                    needs_approval,
+                });
+            }
+        }
+        drop(inner);
+        self.notify(WatchMessage::Rules);
+        Ok(RetireStarted {
+            event: event.id,
+            at: (!needs_approval).then_some(at),
+            needs_approval,
+        })
+    }
+
+    async fn cancel_retirement(&self, retire: EventId) -> Result<Recorded, ApiError> {
+        let mut inner = self.called("cancel_retirement");
+        let rule = inner
+            .rules
+            .iter_mut()
+            .find(|r| r.retiring.iter().any(|p| p.event == retire))
+            .ok_or_else(|| ApiError::not_found(format!("no pending retirement {retire}")))?;
+        rule.retiring.retain(|p| p.event != retire);
+        drop(inner);
+        let event = self.record(
+            StreamClass::Rules,
+            CoreEvent::Cancel(mast_model::Cancel { retire }).to_body(now()),
+        );
+        self.notify(WatchMessage::Rules);
+        Ok(Recorded { event: event.id })
+    }
+
+    async fn change_mapping(&self, mapping: Mapping) -> Result<Recorded, ApiError> {
+        drop(self.called("change_mapping"));
+        if !matches!(
+            mapping.member,
+            Matcher::App(_) | Matcher::Domain(_) | Matcher::Service(_)
+        ) {
+            return Err(ApiError::bad_request(
+                "a mapping's member is an app, a domain or a service",
+            ));
+        }
+        let event = self.record(
+            StreamClass::Rules,
+            CoreEvent::Mapping(mapping).to_body(now()),
+        );
+        Ok(Recorded { event: event.id })
+    }
+
+    async fn decide(&self, query: DecideQuery) -> Result<Decision, ApiError> {
+        let inner = self.called("decide");
+        let restrictions = inner
+            .rules
+            .iter()
+            .filter(|r| r.rule.kind == RuleKind::Block && r.in_force && r.retired.is_none())
+            .filter(|r| match &r.rule.target {
+                Target::Any(matchers) => matchers.iter().any(|m| matches(m, &query)),
+                Target::AllExcept(matchers) => !matchers.iter().any(|m| matches(m, &query)),
+            })
+            .map(|r| mast_engine::Restriction {
+                rule: r.rule.id.clone(),
+                action: r.rule.action.clone(),
+            })
+            .collect();
+        let activity = mast_engine::Activity {
+            app: query.app,
+            domain: query.domain,
+            ..Default::default()
+        };
+        Ok(Decision::new(
+            activity,
+            mast_engine::Decision { restrictions },
+        ))
+    }
+
+    async fn attest(&self, attestation: Attestation) -> Result<Recorded, ApiError> {
+        drop(self.called("attest"));
+        let event = self.record(
+            StreamClass::State,
+            CoreEvent::Attestation(attestation).to_body(now()),
+        );
+        Ok(Recorded { event: event.id })
+    }
+}
+
+fn usage_in(
+    events: &[StoredEvent],
+    from: TimeMs,
+    to: TimeMs,
+) -> impl Iterator<Item = (&StoredEvent, Usage)> {
+    events.iter().filter_map(move |event| {
+        if event.body.kind != "core/usage" || event.body.time < from || event.body.time >= to {
+            return None;
+        }
+        match CoreEvent::from_body(&event.body) {
+            Ok(Some(CoreEvent::Usage(usage))) => Some((event, usage)),
+            _ => None,
+        }
+    })
+}
