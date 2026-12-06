@@ -351,7 +351,7 @@ impl Node {
         })
     }
 
-    fn state(&self) -> Result<MutexGuard<'_, State>> {
+    pub(crate) fn state(&self) -> Result<MutexGuard<'_, State>> {
         lock(&self.inner.state)
     }
 
