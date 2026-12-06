@@ -61,7 +61,7 @@ The decrypted body:
 
 | Type | Meaning | Behaviour |
 |---|---|---|
-| `core/foreground` | What was in front for an interval: app or domain, service, category, the section inside the app where it can be seen, whether it was playing sound, and items scrolled past | Appended |
+| `core/foreground` | What was in front for an interval: app or domain, service, category, the section inside the app where it can be seen, whether it was playing sound or a video in view, and items scrolled past | Appended |
 | `core/presence` | Whether the person was active or idle for an interval | Appended |
 | `core/usage` | A stretch of use, as devices recorded it before they recorded the two above. Still read as history | Appended |
 | `core/session` | An unlock or app open and what caused it: a notification, a link or nothing | Appended |

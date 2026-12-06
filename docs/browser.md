@@ -75,7 +75,7 @@ The desktop platform observer (`mast-linux`) remains the source of truth for **w
 - **When `POST /v1/browser/observation` arrives:**
   1. Record `last_observation` and `last_observation_at` for `canonical(obs.browser)`.
   2. Check whether the desktop platform's current foreground `app` is the same canonical browser.
-     - If **yes**: feed `Signal::Foreground(Some(Foreground { app: Some(desktop_app), domain: obs.domain.clone(), section: obs.section.clone(), title: obs.title.clone(), audible: obs.audible }))` into `Tracker`. (If `obs.incognito` is true, avoid persisting raw titles if privacy policy requires, while still counting `domain` and `section` so private windows cannot bypass rules.) Flush/record any events `Tracker::on` emits, then run `evaluate()`.
+     - If **yes**: feed `Signal::Foreground(Some(Foreground { app: Some(desktop_app), domain: obs.domain.clone(), section: obs.section.clone(), title: obs.title.clone(), audible: obs.audible, video: obs.video }))` into `Tracker`. (If `obs.incognito` is true, avoid persisting raw titles if privacy policy requires, while still counting `domain` and `section` so private windows cannot bypass rules.) Flush/record any events `Tracker::on` emits, then run `evaluate()`.
      - If **no** (another window is in front on the desktop, e.g. a background browser tab changed or navigated): do **not** replace the desktop's foreground in `Tracker`, so usage is not double-counted or misattributed. Still evaluate and return the `BrowserDecision` so background tabs enforce immediately when switched to.
 - **When the desktop platform reports a foreground change to a browser window (`catalog.is_browser(&app)`):**
   1. Look up `BrowserState` for `canonical(&app)`.
@@ -84,6 +84,7 @@ The desktop platform observer (`mast-linux`) remains the source of truth for **w
 - **When the desktop platform switches away from the browser** (to another app, idle, or locked):
   - `Tracker` already closes the browser's usage interval normally. Keep `BrowserState.last_observation` so switching back to the browser resumes the right domain immediately if the active tab did not change.
 - **Sound.** `obs.audible` says whether the active tab is playing sound (`tab.audible`, which is true for a muted tab that is playing too). The extension keeps reporting the active tab while the person is idle, and reports again when its sound starts or stops, so the foreground interval says whether idle time was passive watching. A change of sound alone ends the foreground interval but records no open. Only the active tab counts: music in a background tab doesn't make idle time use.
+- **Video.** `obs.video` says whether a video the person can plainly see is playing in the active tab, with or without sound; idle time counts while it is set, as for sound. See [Muted video](#muted-video).
 - **When `obs.domain` is `None`** (new tab page, `about:`/`chrome:` settings, or browser reported locked/unfocused):
   - Clear `domain` and `section` in `BrowserState`. If that browser is currently in front, feed `Foreground { app: Some(desktop_app), domain: None, section: None, title: obs.title }` to `Tracker`.
 
@@ -140,6 +141,38 @@ To make browser enforcement react promptly without polling:
 - `mast-node` must emit `WatchMessage::Rules` whenever a rule is added, retired, lifted, or crosses a scheduled/threshold transition (including when `Evaluation::next_change` triggers on `tick()`).
 - On receiving `recheck`, the extension immediately re-observes the active tab (bypassing its normal debounce) and re-evaluates any open block pages: if the original URL is now allowed, the block page automatically navigates back to it.
 
+## Muted video
+
+Idle time in front of a tab counts while it plays sound. A video muted in the page, or a muted autoplay player, makes no sound, so watching with captions and without touching anything used to stop counting once the platform reported idle: muting was a free way round a limit (`docs/security.md`, question B). The owner's decision is that a video the person is plainly watching counts, muted or not. The extension reports it as `video` on each observation, and the node treats it as it treats sound.
+
+**What "plainly watching" means** (`extension/src/video.ts`, `plainlyWatching`). The tab is the active tab of the focused window (the extension reports no other), and in one of its frames a `<video>`:
+
+- is playing: not paused, not ended, with a frame to show (`readyState` at least `HAVE_CURRENT_DATA`);
+- doesn't have the `loop` attribute;
+- is in a frame whose document is visible;
+- and covers at least a quarter of the viewport (`MIN_VIEWPORT_SHARE`), measured as its visible area inside the top-level viewport, or is fullscreen (it is, or is inside, the fullscreen element).
+
+A video in picture-in-picture counts whatever its size and its frame's visibility, since its window floats over everything. A watch page's player covers 40 to 100% of the viewport (more in theatre mode and fullscreen); a corner advert covers 2 to 8%, an inline article video 10 to 20%. A quarter sits between them.
+
+What it gets wrong:
+
+- **It counts too much** when a large video plays with nobody watching: a person who walks away from a watch page with autoplay on counts as watching until the playlist ends, as they already did with sound. A news page whose player is a quarter of the screen counts while its muted autoplay runs. A video under an overlay or a cookie banner still counts, since the extension doesn't look at what covers it. These are bounded by the video ending (and the hold), by locking, and by the window losing focus.
+- **It counts too little** for a small player someone does watch (a quarter of the viewport is about a 960×540 player on a 1920×1080 screen; a phone-sized player in a corner doesn't count), for looping clips (short-video players that loop one clip while idle), for videos drawn in a `<canvas>` or inside a shadow root (media events from a shadow root don't reach the document), and for a muted video in picture-in-picture over another app (the extension reports only while its browser is focused). Looping clips are left out because a landing page's full-screen background video loops, and counting it would make a page left open count for ever; scrolling short videos is active use anyway.
+
+**Picture-in-picture and fullscreen.** Chromium exposes `document.pictureInPictureElement` and fires `enterpictureinpicture` and `leavepictureinpicture`; the watcher uses them. Firefox's picture-in-picture is a browser feature the page can't see: the video stays in the page with its size, so it counts by area while its tab is visible. Fullscreen is read from `document.fullscreenElement` on `fullscreenchange`.
+
+**Iframes.** A YouTube embed is a cross-origin iframe, and the extension's content script ran only in the top frame. The watcher (`extension/src/watch.ts`) is a second content script with `all_frames: true` and the same `http://*/*` and `https://*/*` matches, so it needs no new permission and changes no install warning: the extension already had its content script on every site. It measures each playing video with an `IntersectionObserver` with the implicit root, which for an iframe, cross-origin or not, is the top-level viewport, clipped by the iframe. The top frame reports the viewport's size; the background combines the frames of the tab (`TabVideos`), keyed by `sender.frameId`. `chrome.webNavigation.getAllFrames` (the extension already has `webNavigation`) drops reports from frames that no longer exist, `webNavigation.onCommitted` from frames that navigated, and `pagehide` sends a last empty report. Videos in `about:blank` or `srcdoc` frames aren't seen.
+
+**Pages that swap the `<video>` element.** The watcher listens for media events (`play`, `playing`, `pause`, `ended`, `emptied`, `loadeddata`) in the capture phase on the document, so any video that starts playing is seen, whenever the page added it. A tracked video that is removed is dropped at the next report; while anything plays, a check every 30 seconds catches one removed without being paused.
+
+**How it travels.** The extension sends `video` beside `audible` in its observation; `mast native-host` and `POST /browser/observation` carry it, absent meaning false. The node puts it on the foreground it gives the tracker (`State::enrich_foreground`, `browser_observation`), and the tracker records it on the `core/foreground` interval as `video` (omitted when false). Usage derivation counts idle time while `audible` or `video` is set and calls the basis `video` when only `video` was, so "What counted" and `mast usage detail` say why the idle time counted. The tracker holds a video that stops for `SOUND_HOLD_MS` (30 seconds), as it holds sound, so the countdown between two videos changes nothing and at most 30 seconds of idle time count after the last one stops. Unmuting moves an interval from `video` to `audible` without an open.
+
+**Compatibility.** An extension that predates `video` never sends it, so a newer node sees what it always saw. A newer extension's `video` is an unknown field to an older native host or node, which serde ignores: idle time with a muted video doesn't count there, as before. A newer device's `core/foreground` interval with `video` reads, on an older device, as an interval with nothing playing, so that device's own summaries and explanations of the other device's history would leave out its muted-video idle time; limits aren't affected, because a shared limit adds each device's own count (its `core/contribution`), not a re-derivation of its intervals. The context key `audible` (`docs/engine.md`, "Context") stays sound only.
+
+**Cost.** Nothing polls. The watcher listens for media events, fullscreen, picture-in-picture, visibility and (top frame only) resizes, and observes only videos that have started playing with one `IntersectionObserver` (thresholds at tenths of the video's area). It debounces by half a second and sends a report only when it changes; an iframe where nothing has played never reports, and the top frame reports once when it loads (with the viewport size) and then only on change. The background re-observes the tab only when the tab's answer changes, so a page scrolled while a video plays costs messages inside the browser and at most one observation each time the answer flips. While a video plays, each frame with one re-checks every 30 seconds.
+
+**What remains.** Native apps playing muted video (a media player with its sound off) don't count while idle: the platform sees sound streams, not pictures. Neither does a browser without the extension, and nor do video in a `<canvas>` or a shadow root, a small player, or a looping clip, as above.
+
 ## Fail-closed semantics when the service is not running
 
 When the local Unix socket is missing or refuses connections (for example `mastd` is stopped, restarting, or not yet started):
@@ -164,3 +197,5 @@ node extension/scripts/e2e-mastd.mjs
 ```
 
 It verifies that visiting YouTube attributes usage to `youtube` in `mast usage --by service`, a domain block shows the extension's block page without closing the browser window, a YouTube Shorts section rule blocks `/shorts` while allowing `/watch`, and retiring a zero-delay rule automatically restores the blocked page via `GET /v1/watch`.
+
+`extension/scripts/e2e-chromium.mjs` runs the extension in Playwright's Chromium against `FakeBackend` (`rcargo --pull mast --pull debug/examples/fake_server build -p mast-cli --bin mast --example fake_server`, then `node scripts/e2e-chromium.mjs` in `extension/`). Among its checks: a small muted advert reports no `video`, a large muted video reports `video: true` with `audible` false, pausing it reports it stopped, and a large muted video in a cross-origin iframe reports `video: true`.

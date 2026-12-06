@@ -111,12 +111,12 @@ Body types are listed in `docs/spec.md` and defined in `crates/mast-model/src/ev
 ```jsonc
 // core/foreground
 { "duration_ms": 754250, "app": "org.mozilla.firefox", "domain": "youtube.com", "service": "youtube",
-  "category": "video", "section": "shorts", "title": "…", "audible": true, "items": 12 }
+  "category": "video", "section": "shorts", "title": "…", "audible": true, "video": true, "items": 12 }
 // core/presence: state is "active", "idle" or "locked"
 { "duration_ms": 300000, "state": "idle" }
 ```
 
-Only `duration_ms` (and `state`) are required. `audible` is omitted when false. `title` is sensitive and goes only in `detail` streams. Neither type may carry a slot.
+Only `duration_ms` (and `state`) are required. `audible` (it played sound) and `video` (a video the person could plainly see was playing, with or without sound; `docs/browser.md`, "Muted video") are omitted when false. A reader that predates `video` reads such an interval as playing nothing. `title` is sensitive and goes only in `detail` streams. Neither type may carry a slot.
 
 **Opens and unlocks.** A `core/session` of kind `open` says what came to the front at `time` and, in `from`, what was in front just before it. A device records one whenever the app, site or section in front changes (`docs/node.md`, "Observation").
 
