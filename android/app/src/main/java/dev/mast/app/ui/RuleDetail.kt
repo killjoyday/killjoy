@@ -1,0 +1,161 @@
+package dev.mast.app.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.mast.app.MastApp
+import dev.mast.app.core.Mast
+import dev.mast.app.platform.Apps
+import uniffi.mast_ffi.DeviceException
+import uniffi.mast_ffi.RuleView
+
+/** One rule: what it says, where it stands, and the only two things that can be done to it. */
+@Composable
+fun RuleDetail(nav: Nav, id: String) {
+    val context = LocalContext.current
+    val revision by Mast.revision.collectAsState()
+    // An empty list means the rule has gone; null means not read yet.
+    val found = rememberPolled(2_000, revision, id) { now -> Mast.device.rules(now).filter { it.id == id } }
+    val now = rememberNow(1_000)
+    val words = remember { RuleWords { Apps.label(context, it) } }
+    var removing by rememberSaveable { mutableStateOf(false) }
+    var showJson by rememberSaveable { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun change(act: (Long) -> Unit) {
+        try {
+            val at = System.currentTimeMillis()
+            act(at)
+            Mast.rulesChanged()
+            MastApp.enforcer.recheck(at)
+            error = null
+        } catch (problem: DeviceException) {
+            error = problem.message
+        }
+    }
+
+    Page(onBack = nav::back) {
+        if (found == null) return@Page
+        val rule: RuleView? = found.firstOrNull()
+        if (rule == null) {
+            Text("This rule has ended", style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+            Text("It no longer applies to anything.", style = MastType.body, color = colors.fog)
+            return@Page
+        }
+        val draft = rule.draft
+        val (status, holding) = ruleStatus(rule, now)
+        Text(words.title(draft, now), style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+        Text(
+            if (rule.custom) "This rule says more than these screens can show. Its JSON below is the whole of it." else words.sentence(draft, now),
+            style = MastType.sentence,
+            color = colors.ink,
+        )
+        Gap(20.dp)
+        Text(status.ifEmpty { "Always open" }, style = MastType.strong, color = if (holding) colors.brass else colors.fog)
+        rule.progress?.let { progress ->
+            Meter((progress.value / progress.limit).toFloat(), Modifier.padding(top = 10.dp), color = if (rule.inForce) colors.brass else colors.tide)
+        }
+
+        Gap(20.dp)
+        Divider()
+        Gap(8.dp)
+        Fact("Started", dayAndDate(rule.addedAt, now))
+        if (!draft.allow) {
+            Fact(
+                "To remove it",
+                when {
+                    draft.until != null -> "Ends by itself"
+                    draft.retireDelayMs == 0uL -> "At once"
+                    else -> "${spoken(draft.retireDelayMs.toLong())} after asking"
+                },
+            )
+        }
+        Gap(8.dp)
+        Divider()
+
+        val retiring = rule.retiringAt
+        val until = draft.until
+        when {
+            retiring != null -> {
+                Heading("Being removed")
+                Text(
+                    "It keeps holding until ${dayAndClock(retiring, now)}, ${timeLeft(retiring - now)} from now. Until then you can change your mind.",
+                    style = MastType.body,
+                    color = colors.ink,
+                )
+                Gap(16.dp)
+                PrimaryButton("Keep this rule") { change { Mast.device.keepRule(id, it) } }
+            }
+            until != null && !draft.allow -> {
+                Gap(20.dp)
+                Text(
+                    "It ends by itself and can't be ended early. That is what you chose when you started it.",
+                    style = MastType.body,
+                    color = colors.fog,
+                )
+            }
+            !removing -> {
+                Gap(12.dp)
+                TextAction("Remove this rule", color = colors.flare) { removing = true }
+            }
+            else -> {
+                val delay = draft.retireDelayMs.toLong()
+                Heading("Remove this rule?")
+                if (draft.allow || delay == 0L) {
+                    Text("It stops applying at once.", style = MastType.body, color = colors.ink)
+                    Gap(16.dp)
+                    PrimaryButton("Remove now") {
+                        change { Mast.device.retireRule(id, it) }
+                        // It is gone; there is nothing left here to look at.
+                        if (error == null) nav.back()
+                    }
+                } else {
+                    Text(
+                        "It keeps holding for ${spoken(delay)}, until ${dayAndClock(now + delay, now)}. That wait is the point of the rule. You can change your mind at any time before then.",
+                        style = MastType.body,
+                        color = colors.ink,
+                    )
+                    Gap(16.dp)
+                    HoldButton("Hold to ask for removal") {
+                        change { Mast.device.retireRule(id, it) }
+                        removing = false
+                    }
+                }
+                TextAction("Keep it", color = colors.fog) { removing = false }
+            }
+        }
+        error?.let { Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(top = 8.dp)) }
+
+        Gap(20.dp)
+        Quiet("A rule can't be changed once it has started. To change this one, start a new rule from it, then remove this one.")
+        if (!rule.custom) {
+            TextAction("Start a new rule from this") {
+                // A one-off rule's copy starts again with the same length.
+                val length = draft.until?.let { ((it - rule.addedAt) / 60_000L).toInt().coerceAtLeast(5) }
+                nav.go(Route.Editor("New rule", draft.copy(until = null), forMinutes = length))
+            }
+        }
+        TextAction(if (showJson) "Hide the JSON" else "See it as JSON") { showJson = !showJson }
+        if (showJson) {
+            Column {
+                Text(
+                    rule.json,
+                    style = MastType.small.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp),
+                    color = colors.fog,
+                )
+            }
+        }
+    }
+}

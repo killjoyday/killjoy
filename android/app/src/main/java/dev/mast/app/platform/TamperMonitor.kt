@@ -1,0 +1,32 @@
+package dev.mast.app.platform
+
+import android.content.Context
+import dev.mast.app.core.Mast
+import uniffi.mast_ffi.ReceiptOutcome
+
+/**
+ * Notices when a permission Mast had is taken away, and reports it to the
+ * core. What was granted is kept on disk, so a permission turned off while
+ * Mast wasn't running is noticed when it starts again.
+ */
+object TamperMonitor {
+    private const val PREFS = "tamper"
+    private const val GRANTED = "granted"
+
+    @Synchronized
+    fun check(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val wasGranted = prefs.getStringSet(GRANTED, emptySet()).orEmpty()
+        val granted = Requirement.entries.filter { it.isGranted(context) }.map { it.name }.toSet()
+        val now = System.currentTimeMillis()
+        for (lost in wasGranted - granted) {
+            report("${Requirement.valueOf(lost).title} was turned off", now)
+        }
+        if (granted != wasGranted) prefs.edit().putStringSet(GRANTED, granted).apply()
+    }
+
+    fun report(detail: String, at: Long) {
+        ServiceState.lastTamper = detail
+        Mast.device.receipt(ReceiptOutcome.TAMPER, null, null, null, detail, at)
+    }
+}

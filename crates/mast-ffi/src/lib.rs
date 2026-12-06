@@ -1,0 +1,107 @@
+//! UniFFI bindings over the Mast core, for the Android app (and later iOS).
+//!
+//! [`Device`] is what an app talks to: a standalone device running the real
+//! engine, tracker and catalogue (see `device.rs`). [`RuleDraft`] is a rule
+//! as a rule editor sees it (see `draft.rs`).
+
+mod device;
+mod draft;
+
+pub use device::{
+    AppStats, DayStats, DayTotal, Device, DeviceError, Observation, ObservationKind, Progress,
+    ReceiptOutcome, Restriction, RuleView,
+};
+pub use draft::{DraftAction, DraftSchedule, Limit, Per, RuleDraft};
+
+use mast_model::{PersonId, Rule, RuleId};
+
+uniffi::setup_scaffolding!();
+
+/// The rule model version this build understands, [`mast_model::MODEL_VERSION`].
+#[uniffi::export]
+pub fn model_version() -> u32 {
+    mast_model::MODEL_VERSION
+}
+
+/// Crosses to Kotlin as `RuleException.Invalid`, whose `message` is the text
+/// below. Flat, so Kotlin sees the message rather than a field named `message`.
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum RuleError {
+    /// The rule isn't valid JSON, doesn't have the rule's shape, or breaks a
+    /// constraint of the model. The message says which.
+    #[error("{message}")]
+    Invalid { message: String },
+}
+
+/// Checks a rule's JSON (the `data` of a `core/rule` event) and returns it in
+/// normal form: defaults filled in and fields in the model's order.
+#[uniffi::export]
+pub fn validate_rule(json: String) -> Result<String, RuleError> {
+    let invalid = |message: String| RuleError::Invalid { message };
+    let rule: Rule = serde_json::from_str(&json).map_err(|error| invalid(error.to_string()))?;
+    // Deserializing doesn't check the form of ids, so check the ones a rule
+    // must carry, as anything read from outside should be.
+    RuleId::parse(rule.id.as_str()).map_err(|error| invalid(error.to_string()))?;
+    PersonId::parse(rule.owner.as_str()).map_err(|error| invalid(error.to_string()))?;
+    PersonId::parse(rule.subject.as_str()).map_err(|error| invalid(error.to_string()))?;
+    rule.validate()
+        .map_err(|error| invalid(error.to_string()))?;
+    serde_json::to_string(&rule).map_err(|error| invalid(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PERSON: &str = "p_abcdefghijklmnopqrstuvwxyz";
+
+    fn block_youtube() -> serde_json::Value {
+        serde_json::json!({
+            "id": "r_abcdefghijklmnopqrstuvwxyz",
+            "kind": "block",
+            "owner": PERSON,
+            "subject": PERSON,
+            "target": { "any": [{ "app": "com.google.android.youtube" }] },
+            "action": [{ "do": "block" }]
+        })
+    }
+
+    #[test]
+    fn reports_the_model_version() {
+        assert_eq!(model_version(), mast_model::MODEL_VERSION);
+    }
+
+    #[test]
+    fn normalizes_a_valid_rule() {
+        let normal = validate_rule(block_youtube().to_string()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&normal).unwrap();
+        assert_eq!(value["when"], "always");
+        assert_eq!(value["time"]["day_resets"], 240);
+        assert_eq!(
+            value["action"][0],
+            serde_json::json!({ "do": "block", "close": false })
+        );
+        // Normal form is a fixed point.
+        assert_eq!(validate_rule(normal.clone()).unwrap(), normal);
+    }
+
+    #[test]
+    fn rejects_bad_json_shape_ids_and_constraints() {
+        assert!(validate_rule("not json".into()).is_err());
+
+        let mut no_target = block_youtube();
+        no_target.as_object_mut().unwrap().remove("target");
+        assert!(validate_rule(no_target.to_string()).is_err());
+
+        let mut bad_id = block_youtube();
+        bad_id["id"] = "r_short".into();
+        let RuleError::Invalid { message } = validate_rule(bad_id.to_string()).unwrap_err();
+        assert!(message.contains("RuleId"), "{message}");
+
+        let mut no_action = block_youtube();
+        no_action["action"] = serde_json::json!([]);
+        let RuleError::Invalid { message } = validate_rule(no_action.to_string()).unwrap_err();
+        assert!(message.contains("at least one action"), "{message}");
+    }
+}

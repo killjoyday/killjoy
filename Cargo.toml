@@ -50,6 +50,7 @@ rmcp = { version = "3.12", default-features = false, features = ["macros", "serv
 schemars = "1"
 assert_cmd = "2"
 mast-catalog = { path = "crates/mast-catalog" }
+uniffi = "0.33"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

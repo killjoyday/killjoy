@@ -1,0 +1,566 @@
+package dev.mast.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import dev.mast.app.MastApp
+import dev.mast.app.core.Mast
+import dev.mast.app.platform.Apps
+import dev.mast.app.platform.InstalledApp
+import java.time.Instant
+import java.time.ZoneId
+import uniffi.mast_ffi.DeviceException
+import uniffi.mast_ffi.DraftAction
+import uniffi.mast_ffi.DraftSchedule
+import uniffi.mast_ffi.Limit
+import uniffi.mast_ffi.Per
+
+/** Which list of apps the picker is filling in. */
+private enum class Picking { Covered, StillOpen }
+
+/**
+ * The rule editor. The sentence at the top is the rule as it stands, and
+ * changes as choices are made; the core checks the rule on every change and
+ * its own words are shown when something is missing.
+ */
+@Composable
+fun RuleEditor(nav: Nav, start: Route.Editor) {
+    val context = LocalContext.current
+    var draft by remember { mutableStateOf(start.draft) }
+    // A one-off rule's length. Its end is worked out from this when the rule starts.
+    var forMinutes by rememberSaveable { mutableStateOf(start.forMinutes) }
+    var picking by remember { mutableStateOf<Picking?>(null) }
+    var showJson by rememberSaveable { mutableStateOf(false) }
+    val now = rememberNow(10_000)
+    val words = remember { RuleWords { Apps.label(context, it) } }
+
+    val allow = draft.allow
+    val lock = draft.action as? DraftAction.LockOut
+    val built = draft.copy(until = forMinutes?.let { now + it * 60_000L })
+    val checked = remember(built) {
+        try {
+            Result.success(Mast.device.preview(built, now))
+        } catch (problem: DeviceException) {
+            Result.failure(problem)
+        }
+    }
+    val problem = checked.exceptionOrNull()?.message
+
+    picking?.let { which ->
+        val chosenApps = if (which == Picking.Covered) draft.apps else lock?.allow.orEmpty()
+        AppPicker(
+            title = when {
+                which == Picking.StillOpen -> "Still open during the lock"
+                draft.everythingExcept -> "Everything except"
+                allow -> "Always open"
+                else -> "What it covers"
+            },
+            apps = chosenApps,
+            categories = if (which == Picking.Covered) draft.categories else null,
+            onDone = { apps, categories ->
+                draft = if (which == Picking.Covered) {
+                    draft.copy(apps = apps, categories = categories)
+                } else {
+                    draft.copy(action = (lock ?: DraftAction.LockOut(emptyList(), true)).copy(allow = apps))
+                }
+                picking = null
+            },
+        )
+        return
+    }
+
+    fun commit() {
+        try {
+            val at = System.currentTimeMillis()
+            val id = Mast.device.addRule(draft.copy(until = forMinutes?.let { at + it * 60_000L }), at)
+            Mast.rulesChanged()
+            MastApp.enforcer.recheck(at)
+            nav.reset(Route.Rules, Route.Rule(id))
+        } catch (_: DeviceException) {
+            // The preview already shows what is wrong.
+        }
+    }
+
+    Page(
+        onBack = nav::back,
+        header = {
+            // The rule as it stands, kept in view while the choices below change it.
+            Quiet(start.heading, Modifier.padding(top = 4.dp, bottom = 6.dp))
+            Text(words.sentence(built, now), style = MastType.sentence, color = colors.ink)
+            Text(
+                problem ?: words.removal(built),
+                style = MastType.small,
+                color = if (problem != null) colors.flare else colors.fog,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        },
+        footer = {
+            // Anything that can't be undone at once takes a deliberate hold to start.
+            val binding = !allow && (draft.retireDelayMs > 0uL || forMinutes != null)
+            if (binding) {
+                HoldButton("Hold to start", enabled = problem == null, onDone = ::commit)
+            } else {
+                PrimaryButton("Start rule", enabled = problem == null, onClick = ::commit)
+            }
+        },
+    ) {
+        if (lock != null) {
+            Text("Still open during the lock", style = MastType.title, color = colors.ink, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
+            Chosen(lock.allow, emptyList(), "Only calls, and anything you've made always open.") { picking = Picking.StillOpen }
+            Toggle("Turn the screen off", "When the lock begins.", lock.screenOff) { on ->
+                draft = draft.copy(action = lock.copy(screenOff = on))
+            }
+        } else {
+            Text(if (allow) "Which apps" else "What it covers", style = MastType.title, color = colors.ink, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
+            if (!allow) {
+                ChipRow {
+                    Chip("These apps", !draft.everythingExcept) { draft = draft.copy(everythingExcept = false) }
+                    Chip("Everything except", draft.everythingExcept) { draft = draft.copy(everythingExcept = true) }
+                }
+                Gap(8.dp)
+            }
+            Chosen(draft.apps, draft.categories, if (draft.everythingExcept) "Nothing left out." else "Nothing chosen yet.") {
+                picking = Picking.Covered
+            }
+        }
+
+        Heading("When")
+        if (!allow) {
+            Toggle("After a limit", "Free until it's used up, then held until the limit starts again.", draft.limit != null) { on ->
+                draft = draft.copy(limit = if (on) Limit.Time(45u, Per.Day) else null)
+            }
+            draft.limit?.let { limit -> LimitControls(limit) { draft = draft.copy(limit = it) } }
+        }
+        Toggle("During set hours", "Only at certain times, on certain days.", draft.schedule != null) { on ->
+            draft = draft.copy(schedule = if (on) everyDay(9 * 60, 17 * 60) else null)
+        }
+        draft.schedule?.let { schedule -> ScheduleControls(schedule) { draft = draft.copy(schedule = it) } }
+        if (!allow) {
+            Toggle("For a while, then gone", "Starts now, ends by itself, and can't be ended early.", forMinutes != null) { on ->
+                forMinutes = if (on) 50 else null
+            }
+            forMinutes?.let { minutes -> LengthControls(minutes, now) { forMinutes = it } }
+        }
+        if (draft.limit == null && draft.schedule == null && forMinutes == null) {
+            Quiet("With none of these it holds all the time.", Modifier.padding(top = 6.dp))
+        }
+
+        if (!allow) {
+            Heading("Then")
+            val action = draft.action
+            Option("Block", "Sends you back to the home screen.", action is DraftAction.Block, {
+                draft = draft.copy(action = DraftAction.Block(close = false))
+            })
+            Option("Wait first", "A pause before it opens, every time.", action is DraftAction.Wait, {
+                draft = draft.copy(action = DraftAction.Wait(15u))
+            }) {
+                val seconds = (action as? DraftAction.Wait)?.seconds?.toInt() ?: 15
+                ChipRow {
+                    for (choice in listOf(5, 10, 15, 30, 60, 120)) {
+                        Chip(spokenShort(choice), seconds == choice) { draft = draft.copy(action = DraftAction.Wait(choice.toUInt())) }
+                    }
+                }
+            }
+            Option("Ask what for", "You type why you're opening it before it opens.", action is DraftAction.Intent, {
+                draft = draft.copy(action = DraftAction.Intent)
+            })
+            Option("Lock the phone", "Everything is off, apart from calls and the apps you leave open.", action is DraftAction.LockOut, {
+                draft = draft.copy(action = DraftAction.LockOut(emptyList(), true), everythingExcept = true, apps = emptyList(), categories = emptyList())
+            })
+            if (action is DraftAction.Other) Quiet("This rule uses \"${action.name}\", which this phone can't do.")
+
+            if (forMinutes == null) {
+                Heading("To remove it")
+                Text(
+                    "A rule is easy to add and slow to remove. Ask to remove it and it keeps holding for this long, which is what makes it hold when you want out.",
+                    style = MastType.small,
+                    color = colors.fog,
+                )
+                Gap(12.dp)
+                ChipRow {
+                    for ((ms, name) in removalChoices) {
+                        Chip(name, draft.retireDelayMs == ms) { draft = draft.copy(retireDelayMs = ms) }
+                    }
+                }
+            }
+        }
+
+        Heading("Name")
+        OutlinedTextField(
+            value = draft.name,
+            onValueChange = { draft = draft.copy(name = it.take(60)) },
+            placeholder = { Text(words.title(built.copy(name = ""), now), color = colors.fog) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Gap(8.dp)
+        TextAction(if (showJson) "Hide the JSON" else "See it as JSON") { showJson = !showJson }
+        if (showJson) {
+            Text(
+                checked.getOrNull() ?: problem.orEmpty(),
+                style = MastType.small.copy(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp),
+                color = colors.fog,
+            )
+        }
+    }
+}
+
+private val removalChoices = listOf(
+    0uL to "At once", 900_000uL to "15 min", 3_600_000uL to "1 hour", 86_400_000uL to "1 day",
+    259_200_000uL to "3 days", 604_800_000uL to "7 days",
+)
+
+private fun spokenShort(seconds: Int) = if (seconds < 60) "$seconds s" else "${seconds / 60} min"
+
+/** A setting that is on or off, with a line saying what on means. */
+@Composable
+fun Toggle(title: String, detail: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(value = on, role = Role.Switch, onValueChange = onChange)
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MastType.strong, color = colors.ink)
+            Quiet(detail)
+        }
+        Switch(checked = on, onCheckedChange = null)
+    }
+}
+
+/** The apps and kinds of app chosen so far, and the way to change them. */
+@Composable
+private fun Chosen(apps: List<String>, categories: List<String>, empty: String, onChange: () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        for (category in categories) {
+            Text(
+                categoryName(category).replaceFirstChar(Char::uppercase),
+                style = MastType.body,
+                color = colors.ink,
+                modifier = Modifier.padding(vertical = 8.dp),
+            )
+        }
+        for (app in apps) AppRow(app)
+        if (apps.isEmpty() && categories.isEmpty()) Quiet(empty, Modifier.padding(vertical = 6.dp))
+        TextAction(if (apps.isEmpty() && categories.isEmpty()) "Choose apps" else "Change", onClick = onChange)
+    }
+}
+
+@Composable
+private fun LimitControls(limit: Limit, onChange: (Limit) -> Unit) {
+    val per = when (limit) {
+        is Limit.Time -> limit.per
+        is Limit.Opens -> limit.per
+    }
+    Column(Modifier.padding(start = 0.dp, top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ChipRow {
+            Chip("Time", limit is Limit.Time) { onChange(Limit.Time(45u, per)) }
+            Chip("Opens", limit is Limit.Opens) { onChange(Limit.Opens(5u, per)) }
+        }
+        when (limit) {
+            is Limit.Time -> Stepper(
+                value = limit.minutes.toInt(),
+                range = 1..1440,
+                step = { if (it < 10) 1 else if (it < 60) 5 else if (it < 180) 15 else 30 },
+                label = { duration(it * 60L) },
+            ) { onChange(Limit.Time(it.toUInt(), per)) }
+            is Limit.Opens -> Stepper(
+                value = limit.count.toInt(),
+                range = 1..200,
+                step = { if (it < 10) 1 else 5 },
+                label = { if (it == 1) "1 open" else "$it opens" },
+            ) { onChange(Limit.Opens(it.toUInt(), per)) }
+        }
+        fun with(per: Per) = when (limit) {
+            is Limit.Time -> Limit.Time(limit.minutes, per)
+            is Limit.Opens -> Limit.Opens(limit.count, per)
+        }
+        ChipRow {
+            Chip("a day", per is Per.Day) { onChange(with(Per.Day)) }
+            Chip("a week", per is Per.Week) { onChange(with(Per.Week)) }
+            Chip("an hour", per is Per.Hour) { onChange(with(Per.Hour)) }
+            Chip("in any…", per is Per.Rolling) { onChange(with(Per.Rolling(120u))) }
+        }
+        if (per is Per.Rolling) {
+            ChipRow {
+                for (minutes in listOf(30, 60, 120, 180, 360, 720)) {
+                    Chip(duration(minutes * 60L), per.minutes.toInt() == minutes) { onChange(with(Per.Rolling(minutes.toUInt()))) }
+                }
+            }
+            Quiet("Counted over the time just gone, so it frees up gradually instead of all at once.")
+        } else {
+            Quiet(
+                when (per) {
+                    Per.Day -> "The day starts again at ${minuteOfDay(DAY_STARTS)}."
+                    Per.Week -> "The week starts again on Monday at ${minuteOfDay(DAY_STARTS)}."
+                    else -> "Starts again on the hour."
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScheduleControls(schedule: DraftSchedule, onChange: (DraftSchedule) -> Unit) {
+    var editing by remember { mutableStateOf<Boolean?>(null) } // true: the start, false: the end
+    val days = schedule.days.map { it.toInt() }.toSet().ifEmpty { (1..7).toSet() }
+    fun withDays(days: Set<Int>) {
+        // No days left would mean every day in the model, so the last one stays.
+        if (days.isEmpty()) return
+        val bytes = if (days.size == 7) byteArrayOf() else days.sorted().map { it.toByte() }.toByteArray()
+        onChange(DraftSchedule(bytes, schedule.start, schedule.end))
+    }
+    Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (day in 1..7) {
+                Chip(dayName(day).take(2), day in days, Modifier.weight(1f), compact = true) {
+                    withDays(if (day in days) days - day else days + day)
+                }
+            }
+        }
+        ChipRow {
+            Chip("Every day", days.size == 7) { withDays((1..7).toSet()) }
+            Chip("Weekdays", days == setOf(1, 2, 3, 4, 5)) { withDays(setOf(1, 2, 3, 4, 5)) }
+            Chip("Weekends", days == setOf(6, 7)) { withDays(setOf(6, 7)) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            TimeField("From", schedule.start.toInt(), Modifier.weight(1f)) { editing = true }
+            TimeField("To", schedule.end.toInt(), Modifier.weight(1f)) { editing = false }
+        }
+        if (schedule.end <= schedule.start) Quiet("Runs past midnight into the next day.")
+    }
+    editing?.let { start ->
+        TimeDialog(
+            minute = (if (start) schedule.start else schedule.end).toInt(),
+            onDismiss = { editing = null },
+            onPick = {
+                onChange(
+                    if (start) DraftSchedule(schedule.days, it.toUShort(), schedule.end)
+                    else DraftSchedule(schedule.days, schedule.start, it.toUShort()),
+                )
+                editing = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun TimeField(label: String, minute: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClickLabel = "Change", role = Role.Button, onClick = onClick)
+            .padding(vertical = 6.dp),
+    ) {
+        Quiet(label)
+        Text(minuteOfDay(minute), style = MastType.headline, color = colors.ink)
+    }
+}
+
+/** How long a one-off rule lasts: a few usual lengths, finer steps, or a time of day to end at. */
+@Composable
+private fun LengthControls(minutes: Int, now: Long, onChange: (Int) -> Unit) {
+    var choosingEnd by remember { mutableStateOf(false) }
+    Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ChipRow {
+            for (choice in listOf(15, 25, 50, 60, 120, 240)) {
+                Chip(duration(choice * 60L), minutes == choice) { onChange(choice) }
+            }
+        }
+        Stepper(
+            value = minutes,
+            range = 5..7 * 1440,
+            step = { if (it < 60) 5 else if (it < 240) 15 else if (it < 1440) 60 else 720 },
+            label = { duration(it * 60L) },
+            onChange = onChange,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Ends ${dayAndClock(now + minutes * 60_000L, now)}", style = MastType.body, color = colors.ink)
+            TextAction("Pick the time") { choosingEnd = true }
+        }
+    }
+    if (choosingEnd) {
+        val zone = ZoneId.systemDefault()
+        val current = Instant.ofEpochMilli(now + minutes * 60_000L).atZone(zone)
+        TimeDialog(
+            minute = current.hour * 60 + current.minute,
+            onDismiss = { choosingEnd = false },
+            onPick = { picked ->
+                // The next time the clock reads this, today or tomorrow.
+                val nowLocal = Instant.ofEpochMilli(now).atZone(zone)
+                var end = nowLocal.toLocalDate().atTime(picked / 60, picked % 60).atZone(zone)
+                if (!end.isAfter(nowLocal.plusMinutes(4))) end = end.plusDays(1)
+                onChange(((end.toInstant().toEpochMilli() - now) / 60_000L).toInt().coerceAtLeast(5))
+                choosingEnd = false
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TimeDialog(minute: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+    val state = rememberTimePickerState(
+        initialHour = minute / 60 % 24,
+        initialMinute = minute % 60,
+        is24Hour = android.text.format.DateFormat.is24HourFormat(LocalContext.current),
+    )
+    // Material's alert dialog is narrower than the clock face, so this is a plain dialog.
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            Modifier
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.page)
+                .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            TimePicker(state)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                TextAction("Cancel", color = colors.fog, onClick = onDismiss)
+                TextAction("Set") { onPick(state.hour * 60 + state.minute) }
+            }
+        }
+    }
+}
+
+/**
+ * Chooses apps, and kinds of app when [categories] isn't null. The apps
+ * used most today come first, since those are the ones rules are about.
+ */
+@Composable
+fun AppPicker(
+    title: String,
+    apps: List<String>,
+    categories: List<String>?,
+    done: String = "Done",
+    note: String? = null,
+    onBack: (() -> Unit)? = null,
+    onDone: (apps: List<String>, categories: List<String>) -> Unit,
+) {
+    val context = LocalContext.current
+    var chosen by remember { mutableStateOf(apps.toSet()) }
+    var kinds by remember { mutableStateOf(categories.orEmpty().toSet()) }
+    var search by rememberSaveable { mutableStateOf("") }
+    val installed = rememberPolled(600_000) { now ->
+        val used = Mast.device.day(now).apps.associate { it.app to it.seconds.toLong() }
+        val device = Mast.device
+        // Apps Mast never blocks (the phone app, the home screen) aren't offered.
+        Apps.launchable(context)
+            .filterNot { MastApp.enforcer.isExempt(it.app) }
+            .sortedWith(compareByDescending<InstalledApp> { used[it.app] ?: 0L }.thenBy { it.label.lowercase() })
+            .map { Triple(it, device.categoryOf(it.app), used[it.app] ?: 0L) }
+    }
+    // Going back keeps what was chosen, unless the caller has somewhere else for back to go.
+    BackHandler { if (onBack != null) onBack() else onDone(chosen.toList(), kinds.toList()) }
+    Page(
+        onBack = onBack,
+        scroll = false,
+        footer = {
+            val count = chosen.size + kinds.size
+            PrimaryButton(if (count == 0) done else "$done, $count chosen") { onDone(chosen.toList(), kinds.toList()) }
+        },
+    ) {
+        Text(title, style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = if (onBack != null) 4.dp else 20.dp, bottom = 12.dp))
+        if (note != null) Text(note, style = MastType.small, color = colors.fog, modifier = Modifier.padding(bottom = 12.dp))
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            placeholder = { Text("Search apps", color = colors.fog) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        val shown = installed.orEmpty().filter { search.isBlank() || it.first.label.contains(search.trim(), ignoreCase = true) }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            if (categories != null && search.isBlank()) {
+                item {
+                    Column {
+                        Heading("Kinds of app")
+                        Quiet("A kind covers every app of that sort, including ones you install later.", Modifier.padding(bottom = 12.dp))
+                        ChipRow {
+                            for (category in dev.mast.app.ui.categories) {
+                                Chip(categoryName(category).replaceFirstChar(Char::uppercase), category in kinds) {
+                                    kinds = if (category in kinds) kinds - category else kinds + category
+                                }
+                            }
+                        }
+                        Heading("Apps")
+                    }
+                }
+            } else {
+                item { Gap(12.dp) }
+            }
+            items(shown, key = { it.first.app }) { (app, category, used) ->
+                val selected = app.app in chosen
+                val covered = category != null && category in kinds
+                val detail = listOfNotNull(
+                    category?.let { categoryName(it).replaceFirstChar(Char::uppercase) },
+                    used.takeIf { it >= 60 }?.let { "${duration(it)} today" },
+                ).joinToString(", ").ifEmpty { null }
+                Box(
+                    Modifier.toggleable(value = selected, role = Role.Checkbox) {
+                        chosen = if (selected) chosen - app.app else chosen + app.app
+                    },
+                ) {
+                    AppRow(app.app, detail = detail) {
+                        Text(
+                            when {
+                                selected -> "Chosen"
+                                covered -> "By kind"
+                                else -> ""
+                            },
+                            style = MastType.label,
+                            color = if (selected) colors.tide else colors.fog,
+                            maxLines = 1,
+                            overflow = TextOverflow.Clip,
+                        )
+                    }
+                }
+            }
+            if (installed != null && shown.isEmpty()) {
+                item { Quiet("No app called \"${search.trim()}\".", Modifier.padding(vertical = 16.dp)) }
+            }
+        }
+    }
+}
