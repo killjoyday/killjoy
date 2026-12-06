@@ -56,6 +56,8 @@ Updated as work lands. Newest first.
 ## In progress
 
 - `lane/android-followups`: the Android app catching up with the core: keeping time with a relay, mappings in the Inbox, names and categories from the catalogue, a block-screen state for an ask that is due while the relay can't be reached, labels on text fields.
+- `lane/security2`: a second adversarial review of what landed since the first: grant version 2, acceptance, ways through a block, mappings, pruning, quotas, time, the web app and the local API.
+- `lane/engine-gaps`: opens of sites and sections counting toward limits, usage in a local selection, short intervals from fast page changes.
 
 ## Next
 
