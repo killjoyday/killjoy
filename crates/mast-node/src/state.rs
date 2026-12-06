@@ -1049,7 +1049,11 @@ impl State {
                 || rs.lifted
                 || !rs.applies_here
                 || rs.rule.on_silence.policy != SilencePolicy::CountAsUsage
-                || !browser::target_reachable_via_browser(&rs.rule.target, browser_app)
+                || !browser::target_reachable_via_browser(
+                    &rs.rule.target,
+                    browser_app,
+                    &self.labeler,
+                )
             {
                 continue;
             }

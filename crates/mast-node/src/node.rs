@@ -850,6 +850,7 @@ impl Node {
                         now.time,
                         &all_rules,
                         &desktop_app,
+                        &st.labeler,
                     ) {
                         next_change = Some(next_change.map_or(deadline, |c| c.min(deadline)));
                     }
@@ -893,8 +894,11 @@ impl Node {
                             if app_level_blocks.contains(&block.rule) {
                                 continue;
                             }
-                            if browser::target_reachable_via_browser(&block.target, &desktop_app)
-                                && enforce::first_supported(&block.action, &supported).is_none()
+                            if browser::target_reachable_via_browser(
+                                &block.target,
+                                &desktop_app,
+                                &st.labeler,
+                            ) && enforce::first_supported(&block.action, &supported).is_none()
                                 && block.action.iter().any(browser::browser_can_enforce)
                             {
                                 delegated_to_browser.insert(block.rule.clone());
@@ -911,7 +915,11 @@ impl Node {
                             || rs.lifted
                             || !rs.applies_here
                             || rs.rule.on_silence.policy != SilencePolicy::Enforce
-                            || !browser::target_reachable_via_browser(&rs.rule.target, &desktop_app)
+                            || !browser::target_reachable_via_browser(
+                                &rs.rule.target,
+                                &desktop_app,
+                                &st.labeler,
+                            )
                         {
                             continue;
                         }
