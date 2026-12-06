@@ -51,6 +51,7 @@ Updated as work lands. Newest first.
 - `lane/android-accept`: merging `lane/android` (more rule options and four ways through a block, built against the node before interval observation and running on a real phone as `net.callumalpass.mast`), then a screen for accepting a rule about you, then every Android flow since the Keystore upgrade walked on a fresh emulator.
 - `lane/relay-retention`: devices telling the relay what it may delete.
 - `lane/mappings`: decision F on devices, and mappings in proposals.
+- `lane/catalogue`: a default catalogue of a few hundred services, with identifiers checked against a source.
 - `lane/web-deployed`: the web app's suite against the published page and the deployed relay, WebKit, and per-device rule progress in the browser.
 
 ## Next
