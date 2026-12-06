@@ -1,6 +1,6 @@
 [package]
 name = "mast-api"
-description = "The local API: request and response types, the Backend trait, and (behind features) its Unix socket server and client."
+description = "The local API: request and response types, the Backend trait, and (behind features) its server and client over a Unix socket or, on Windows, a named pipe."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,9 +8,9 @@ publish.workspace = true
 
 [features]
 default = []
-# The axum server over a `Backend`, and `serve_unix`.
+# The axum server over a `Backend`, and `serve_unix` (`serve_pipe` on Windows).
 server = ["dep:axum", "dep:tokio", "dep:getrandom", "tokio/net", "tokio/fs", "tokio/rt"]
-# The client over the Unix socket.
+# The client over the Unix socket (the named pipe on Windows).
 client = [
     "dep:hyper",
     "dep:hyper-util",

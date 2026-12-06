@@ -5,16 +5,18 @@
 //!   Android can use them without any I/O.
 //! - [`Backend`] is what serves the API. The node implements it.
 //! - The `server` feature adds an axum router over a backend and
-//!   [`server::serve_unix`], and [`tcp::serve_tcp`], the same API on
-//!   `127.0.0.1` behind a bearer token, with the dashboard's files.
+//!   [`server::serve_unix`] (on Windows, `server::serve_pipe`), and
+//!   [`tcp::serve_tcp`], the same API on `127.0.0.1` behind a bearer token,
+//!   with the dashboard's files.
 //! - The `client` feature adds [`client::Client`], a typed client over the
-//!   Unix socket.
+//!   Unix socket (on Windows, the named pipe; see [`pipe`]).
 //! - The `testing` feature adds [`testing::FakeBackend`], an in-memory backend
 //!   for tests of the server and its clients.
 
 mod backend;
 mod browser;
 mod error;
+pub mod pipe;
 mod template;
 mod types;
 

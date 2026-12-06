@@ -1,0 +1,52 @@
+[package]
+name = "mast-windows"
+description = "Windows platform backend for Mast: foreground, idle and session observation, window blocking, lock-out, and the per-user named pipe."
+version.workspace = true
+edition.workspace = true
+# mast-node's dependencies need 1.88 (as in mast-cli).
+rust-version = "1.88"
+publish.workspace = true
+
+[[bin]]
+name = "mast-windows-probe"
+path = "src/bin/mast-windows-probe.rs"
+
+[[bin]]
+name = "mast-windows-service"
+path = "src/bin/mast-windows-service.rs"
+
+# Everything that decides what to do (app identity, idle tracking, the plan
+# for a directive, capabilities) is portable and is built and tested on every
+# target. Everything that talks to Windows is under `cfg(windows)`, so on
+# other targets this crate is that logic and nothing else.
+[dependencies]
+chrono = { workspace = true, features = ["clock"] }
+mast-model.workspace = true
+mast-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+anyhow = "1"
+# Maps the Windows time zone to its IANA name; already in the tree through chrono.
+iana-time-zone = "0.1"
+mast-api = { workspace = true, features = ["server"] }
+mast-node.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+windows.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+mast-api = { workspace = true, features = ["server", "client", "testing"] }
+
+# This crate doesn't take the workspace lints, because the workspace forbids
+# `unsafe` and a forbid can't be relaxed. Every call into the Windows API is
+# `unsafe` by declaration, so this one crate has to allow it. The code keeps
+# it to `src/sys`, in small blocks that each say why they are sound; on other
+# targets `lib.rs` forbids it again. The Clippy setting is the workspace's.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"

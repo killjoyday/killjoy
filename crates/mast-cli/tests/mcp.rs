@@ -1,6 +1,10 @@
 //! Drives `mast mcp` over stdio with JSON-RPC, against the real server over
 //! the fake backend.
 
+// The CLI's integration harness serves the local API over a Unix socket;
+// on Windows the CLI is exercised over its named pipe (see mast-windows).
+#![cfg(unix)]
+
 mod common;
 
 use std::io::{BufRead, BufReader, Write};

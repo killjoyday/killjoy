@@ -1,6 +1,8 @@
 //! Runs the real server on a temporary Unix socket over the fake backend and
 //! calls every endpoint through the real client.
 
+#![cfg(unix)]
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};

@@ -1,12 +1,21 @@
-//! The HTTP server over a [`Backend`]: an axum router, and [`serve_unix`] to
-//! run it on the local socket.
+//! The HTTP server over a [`Backend`]: an axum router, and [`serve_unix`]
+//! (or, on Windows, [`serve_pipe`]) to run it on the local socket.
 
 use std::convert::Infallible;
+#[cfg(unix)]
 use std::future::Future;
+#[cfg(unix)]
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::Arc;
+
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+pub use pipe::{plain_instances, serve_pipe};
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path as UrlPath, Query, State};
@@ -96,6 +105,7 @@ pub(crate) fn router_with_shutdown(
 /// stale socket left by a previous run, and refuses to start if another
 /// server answers on it or something other than a socket is there. The
 /// socket gets mode 600 and is removed on a clean shutdown.
+#[cfg(unix)]
 pub async fn serve_unix(
     path: impl AsRef<Path>,
     backend: Arc<dyn Backend>,
@@ -117,6 +127,7 @@ pub async fn serve_unix(
 }
 
 /// Prepares the directory and binds the socket with mode 600.
+#[cfg(unix)]
 pub async fn bind_unix(path: &Path) -> io::Result<tokio::net::UnixListener> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::DirBuilder::new()
