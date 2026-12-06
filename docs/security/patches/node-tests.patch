@@ -1,0 +1,106 @@
+diff --git a/crates/mast-node/src/account.rs b/crates/mast-node/src/account.rs
+index 3c0e8fb..8620d73 100644
+--- a/crates/mast-node/src/account.rs
++++ b/crates/mast-node/src/account.rs
+@@ -556,3 +556,63 @@ pub(crate) struct OwnKey {
+     pub pair: EncKeyPair,
+     pub record: String,
+ }
++
++#[cfg(test)]
++mod security_tests {
++    use super::*;
++
++    /// Finding of the security review (`docs/security.md`): what a client's
++    /// events may do is judged by the grant it held when the relay received
++    /// them. Registering a narrower grant for a client later must not take
++    /// back the blocks it already added.
++    #[test]
++    fn a_narrower_grant_does_not_reach_back() {
++        let root = Identity::generate();
++        let (mut account, _) =
++            Account::generate(root.clone(), "root".into(), None, TimeMs(1_000)).unwrap();
++        let agent = Identity::generate();
++        let (id, person) = (account.id.clone(), account.person.clone());
++        let grant = |rules: Option<RuleCaps>, at: i64| StoredGrant {
++            grant: sign_payload(
++                &root,
++                &GrantPayload {
++                    v: 1,
++                    account: id.clone(),
++                    client: agent.client_id().clone(),
++                    sign_key: agent.sign_key().to_b64(),
++                    enc_key: agent.enc_key().to_b64(),
++                    kind: ClientKind::Agent,
++                    person: person.clone(),
++                    name: "agent".into(),
++                    streams: device_streams(),
++                    rules,
++                    issue: false,
++                    issued_at: TimeMs(at),
++                    expires_at: None,
++                    issuer: root.client_id().clone(),
++                },
++            ),
++            registered_at: TimeMs(at),
++        };
++        let may_block = Some(RuleCaps {
++            add_block: Some(AddBlockCap {
++                max_retire_ms: None,
++            }),
++            add_allow: false,
++            retire: false,
++        });
++        account
++            .add_grants(&[grant(may_block.clone(), 2_000)])
++            .unwrap();
++        // The agent adds a block at 3 000. At 4 000 its grant is replaced by
++        // one with no rule rights.
++        account.add_grants(&[grant(None, 4_000)]).unwrap();
++
++        let facts = account.facts(TimeMs(5_000));
++        let rights_at_3000 = facts.clients[agent.client_id()].rules.clone();
++        assert_eq!(
++            rights_at_3000, may_block,
++            "the engine is told the agent has no rule rights, so its block from 3 000 stops counting"
++        );
++    }
++}
+diff --git a/crates/mast-node/src/clock.rs b/crates/mast-node/src/clock.rs
+index 4fb09bb..84cf12d 100644
+--- a/crates/mast-node/src/clock.rs
++++ b/crates/mast-node/src/clock.rs
+@@ -239,4 +239,33 @@ mod tests {
+         );
+         assert_eq!(keeper.now(&clock), TimeMs(1_000_700 + 3 * TimeMs::MINUTE));
+     }
++
++    /// Finding of the security review (`docs/security.md`): "changing a
++    /// device's clock doesn't shorten a wait". Between two measurements of
++    /// the relay's clock, the estimate may only move as fast as the
++    /// monotonic clock, or a person who goes offline and sets the clock a
++    /// week ahead has waited out a week's delay.
++    #[test]
++    fn setting_the_wall_clock_ahead_does_not_move_relay_time() {
++        let start = TimeMs(10 * TimeMs::DAY);
++        let clock = FakeClock::new(start);
++        let mut keeper = TimeKeeper::new(&clock, false, Some(0), None);
++        clock.advance(5_000);
++        clock.set_wall(start.plus(7 * TimeMs::DAY));
++        let _ = keeper.check(&clock);
++        assert!(keeper.now(&clock).since(start) < TimeMs::HOUR);
++    }
++
++    /// The same, standalone: nothing but the device's own clocks is known,
++    /// and the wall clock is the one a person can set.
++    #[test]
++    fn setting_the_wall_clock_ahead_does_not_move_standalone_time() {
++        let start = TimeMs(10 * TimeMs::DAY);
++        let clock = FakeClock::new(start);
++        let mut keeper = TimeKeeper::new(&clock, true, None, Some(start));
++        clock.advance(5_000);
++        clock.set_wall(start.plus(7 * TimeMs::DAY));
++        let _ = keeper.check(&clock);
++        assert!(keeper.now(&clock).since(start) < TimeMs::HOUR);
++    }
+ }
