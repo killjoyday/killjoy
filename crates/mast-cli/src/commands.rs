@@ -248,6 +248,51 @@ pub async fn run(cli: Cli) -> Result<()> {
             let explained = client.explain_rule(&id).await?;
             out.emit(&explained, print_explanation)
         }
+        Command::Rule {
+            command: RuleCommand::Way { id },
+        } => {
+            let id = RuleId::parse(id)?;
+            let rules = client.rules().await?;
+            let now = client.status().await?.now;
+            let state = rules
+                .rules
+                .into_iter()
+                .find(|r| r.rule.id == id && r.retired.is_none())
+                .ok_or_else(|| anyhow!("no rule {id} applies"))?;
+            let Some(way) = state.way_through else {
+                bail!("rule {id} has no way through");
+            };
+            out.emit(&way, |way| {
+                println!("{}", format::way(&way.way));
+                if !state.in_force && !state.lifted {
+                    println!("It isn't blocking anything now.");
+                }
+                for line in format::way_state(way, &id, now) {
+                    println!("{line}");
+                }
+            })
+        }
+        Command::Rule {
+            command:
+                command @ (RuleCommand::Pass { .. }
+                | RuleCommand::Ask { .. }
+                | RuleCommand::Claim { .. }),
+        } => {
+            let (id, use_) = match command {
+                RuleCommand::Pass { id } => (id, WayUse::Pass),
+                RuleCommand::Ask { id } => (id, WayUse::Ask),
+                RuleCommand::Claim { id } => (id, WayUse::Claim),
+                _ => unreachable!("matched above"),
+            };
+            let id = RuleId::parse(id)?;
+            let used = client.use_way(&id, use_).await?;
+            let now = client.status().await?.now;
+            out.emit(&used, |used| {
+                for line in format::way_state(&used.way, &id, now) {
+                    println!("{line}");
+                }
+            })
+        }
         Command::Retirement {
             command: RetirementCommand::Cancel { event },
         } => {
@@ -345,6 +390,12 @@ pub async fn run(cli: Cli) -> Result<()> {
             value,
             detail,
         } => {
+            if Attestation::WAYS_THROUGH.contains(&kind.as_str()) {
+                bail!(
+                    "{kind:?} is the use of a way through, which is recorded only once it is checked: \
+                     use mast rule pass, mast rule ask or mast rule claim"
+                );
+            }
             let recorded = client
                 .attest(&Attestation {
                     kind,
@@ -987,7 +1038,8 @@ async fn watch(client: &Client, out: Out, kind: Option<String>) -> Result<()> {
 
 async fn rules(client: &Client, out: Out) -> Result<()> {
     let rules = client.rules().await?;
-    let me = client.status().await?.person;
+    let status = client.status().await?;
+    let (me, now) = (status.person, status.now);
     out.emit(&rules, |r| {
         if r.rules.is_empty() {
             println!("No rules.");
@@ -1014,6 +1066,18 @@ async fn rules(client: &Client, out: Out) -> Result<()> {
             ]);
         }
         t.print();
+        for state in r.rules.iter().filter(|s| s.retired.is_none()) {
+            let Some(way) = &state.way_through else {
+                continue;
+            };
+            println!();
+            println!("{} way through: {}", state.rule.id, format::way(&way.way));
+            if state.in_force || state.lifted {
+                for line in format::way_state(way, &state.rule.id, now) {
+                    println!("  {line}");
+                }
+            }
+        }
         // Requests to the person: rules someone else made about them.
         for state in r
             .rules

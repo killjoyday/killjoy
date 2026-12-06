@@ -5,7 +5,8 @@
 //! blocks, whose retirement delay is at most the cap and which carry no
 //! fixed end or approver; it never adds allows or starts retirements. Those
 //! go through `propose`, which files a `core/proposal` for a person to
-//! confirm on a device.
+//! confirm on a device. It shows a block's way through but has no tool to
+//! use one: that is the person's own act.
 
 use anyhow::Result;
 use mast_api::client::{Client, ClientError};
@@ -270,7 +271,7 @@ impl MastMcp {
     }
 
     #[tool(
-        description = "Every rule with its state: whether it is in force or lifted, pending retirements, and for allows which blocks they win against."
+        description = "Every rule with its state: whether it is in force or lifted, pending retirements, for allows which blocks they win against, and for a block with a way through (way_through) how it opens and how much of it is used. Only the person can use a way through, on a device; an agent can't."
     )]
     async fn list_rules(&self) -> Result<CallToolResult, ErrorData> {
         Ok(api(self.client.rules().await))
