@@ -21,7 +21,7 @@ client = [
     "tokio/rt",
 ]
 # An in-memory `Backend` for tests of the server, the CLI and the MCP server.
-testing = ["dep:tokio", "tokio/sync"]
+testing = ["dep:tokio", "tokio/sync", "dep:mast-catalog"]
 
 [dependencies]
 mast-model.workspace = true
@@ -37,6 +37,7 @@ hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 serde_urlencoded = { workspace = true, optional = true }
+mast-catalog = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Turns the features on for this crate's own tests.

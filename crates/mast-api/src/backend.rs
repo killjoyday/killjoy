@@ -2,7 +2,8 @@ use futures_util::stream::BoxStream;
 use mast_model::{Attestation, EventId, Mapping, RuleId};
 
 use crate::{
-    AcceptPairing, AccountCreated, ApiError, CreateAccount, DecideQuery, Decision, Devices, Events,
+    AcceptPairing, AccountCreated, ApiError, BrowserDecision, BrowserHeartbeat,
+    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, Devices, Events,
     EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted, PairingState, Recorded,
     RetireStarted, RuleAdded, Rules, StartPairing, Status, Template, UsageDetail, UsageDetailQuery,
     UsageSummary, UsageSummaryQuery, WatchMessage,
@@ -59,4 +60,18 @@ pub trait Backend: Send + Sync + 'static {
     async fn decide(&self, query: DecideQuery) -> Result<Decision, ApiError>;
     /// `POST /attestations`. Recorded in this device's `state` stream.
     async fn attest(&self, attestation: Attestation) -> Result<Recorded, ApiError>;
+    /// `POST /browser/observation`.
+    async fn browser_observation(
+        &self,
+        _observation: BrowserObservation,
+    ) -> Result<BrowserDecision, ApiError> {
+        Err(ApiError::unavailable("browser endpoint not implemented"))
+    }
+    /// `POST /browser/heartbeat`.
+    async fn browser_heartbeat(
+        &self,
+        _heartbeat: BrowserHeartbeat,
+    ) -> Result<BrowserHeartbeatAck, ApiError> {
+        Err(ApiError::unavailable("browser endpoint not implemented"))
+    }
 }

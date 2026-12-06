@@ -12,6 +12,7 @@
 //!   for tests of the server and its clients.
 
 mod backend;
+mod browser;
 mod error;
 mod template;
 mod types;
@@ -24,6 +25,7 @@ pub mod server;
 pub mod testing;
 
 pub use backend::{Backend, WatchStream};
+pub use browser::*;
 pub use error::{ApiError, ErrorBody, ErrorCode};
 pub use template::{
     Bedtime, BreakTheLoop, DailyLimit, EarnIt, FocusSession, LockNow, Template, Terms,

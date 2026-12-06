@@ -20,7 +20,23 @@ struct Raw {
     #[serde(default)]
     sections: HashMap<String, Vec<String>>,
     #[serde(default)]
+    section_patterns: HashMap<String, HashMap<String, SectionPattern>>,
+    #[serde(default)]
     browsers: Vec<String>,
+}
+
+/// URL path patterns and optional CSS selectors for hiding entry points to a
+/// section inside a web service.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct SectionPattern {
+    /// Path patterns on the service's domains: an exact path such as
+    /// `"/shorts"` or a prefix ending in `/*` such as `"/shorts/*"`.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// CSS selectors matching entry points to this section, used by
+    /// `hide_section` in the browser extension.
+    #[serde(default)]
+    pub hide_selectors: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,6 +62,7 @@ pub struct Catalog {
     by_domain: HashMap<String, String>,
     category_of: HashMap<String, String>,
     sections: HashMap<String, Vec<String>>,
+    section_patterns: HashMap<String, HashMap<String, SectionPattern>>,
     browsers: Vec<String>,
 }
 
@@ -67,6 +84,7 @@ impl Catalog {
             by_domain: HashMap::new(),
             category_of: HashMap::new(),
             sections: raw.sections,
+            section_patterns: raw.section_patterns,
             browsers: raw.browsers,
         };
         for (service, entry) in raw.services {
@@ -107,6 +125,13 @@ impl Catalog {
     /// The sections of a service that platforms may be able to detect.
     pub fn sections_of(&self, service: &str) -> &[String] {
         self.sections.get(service).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// URL path patterns and CSS hide selectors for a service section, if any.
+    pub fn section_pattern(&self, service: &str, section: &str) -> Option<&SectionPattern> {
+        self.section_patterns
+            .get(service)
+            .and_then(|sections| sections.get(section))
     }
 
     pub fn is_browser(&self, app: &str) -> bool {
@@ -178,5 +203,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn section_patterns_match_declared_services_and_sections() {
+        let raw: Raw = serde_json::from_str(include_str!("../data/catalog.json")).unwrap();
+        for (service, patterns) in &raw.section_patterns {
+            assert!(
+                raw.services.contains_key(service),
+                "section_patterns references unknown service {service}"
+            );
+            let declared = raw
+                .sections
+                .get(service)
+                .unwrap_or_else(|| panic!("service {service} has patterns but no sections list"));
+            for (section, pattern) in patterns {
+                assert!(
+                    declared.contains(section),
+                    "section_patterns references undeclared section {service}/{section}"
+                );
+                assert!(
+                    !pattern.paths.is_empty(),
+                    "section_patterns {service}/{section} has no paths"
+                );
+                for path in &pattern.paths {
+                    assert!(
+                        path.starts_with('/'),
+                        "section pattern path {path:?} for {service}/{section} must start with '/'"
+                    );
+                }
+            }
+        }
+        let catalog = Catalog::builtin();
+        let shorts = catalog
+            .section_pattern("youtube", "shorts")
+            .expect("youtube/shorts pattern");
+        assert!(shorts.paths.iter().any(|p| p == "/shorts/*"));
+        assert!(!shorts.hide_selectors.is_empty());
     }
 }
