@@ -4283,7 +4283,8 @@ async fn a_proposed_mapping_shows_its_effect_and_counts_once_accepted() {
         .unwrap();
     let inbox = f.node.proposals().await.unwrap().proposals;
     let effect = inbox[0].mapping_effect.as_ref().unwrap();
-    assert_eq!(effect.category.as_deref(), Some("games"));
+    // The catalogue has Steam under `games/launchers`, which `games` covers.
+    assert_eq!(effect.category.as_deref(), Some("games/launchers"));
     assert!(effect.brings_under.is_empty());
     assert_eq!(
         effect
