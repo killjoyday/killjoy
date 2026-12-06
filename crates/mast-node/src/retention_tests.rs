@@ -602,6 +602,57 @@ async fn a_revoked_apps_own_stream_is_cleared_once() {
     assert!(!st.facts.rules_missing.contains(app.client_id()));
 }
 
+/// Third review, finding 5: a record clearing a revoked app's stream is
+/// signed for the client and the stream only; when the app was revoked is
+/// the relay's word. A relay that lists the revocation after the record, or
+/// withholds it, must not make this device count an honest issuer as missing
+/// rules for good. Only what the issuer signed can make it misuse.
+#[tokio::test]
+async fn a_relay_cannot_blame_an_issuer_by_listing_its_clear_before_the_revocation() {
+    use mast_model::StreamOp;
+    let f = fixture();
+    let app = Identity::generate();
+    let other = Identity::generate();
+    let (ext, account) = {
+        let mut st = f.node.state().unwrap();
+        let ext = mast_crypto::ext_stream_for(&st.account.id, app.client_id());
+        add_listed_grant(
+            &mut st,
+            &app,
+            ClientKind::App,
+            [(ext.to_string(), vec![StreamOp::Append, StreamOp::Read])].into(),
+            START,
+        );
+        add_listed_grant(&mut st, &other, ClientKind::Device, device_streams(), START);
+        st.refresh_facts();
+        (ext, st.account.id.clone())
+    };
+    let at = START.plus(2 * MINUTE);
+    let listed = RegisteredPrune {
+        prune: sign_payload(
+            &other,
+            &PrunePayload {
+                v: 1,
+                account,
+                client: app.client_id().clone(),
+                stream: ext,
+                before: CLEAR_ALL,
+                issued_at: at,
+                issuer: Some(other.client_id().clone()),
+            },
+        ),
+        registered_at: at,
+    };
+    let mut st = f.node.state().unwrap();
+    // The revocation withheld: the record waits.
+    assert!(!st.note_prunes(std::slice::from_ref(&listed)).unwrap());
+    // Then listed after the record.
+    add_listed_revocation(&mut st, &app, START.plus(3 * MINUTE));
+    assert!(!st.note_prunes(std::slice::from_ref(&listed)).unwrap());
+    st.refresh_facts();
+    assert!(!st.facts.rules_missing.contains(other.client_id()));
+}
+
 /// Second review, finding 4: the device saves the cut-off for version 1
 /// grants once it knows it and pins it on every load; a version 2 grant
 /// listed before it doesn't move it and is recorded as tampering.

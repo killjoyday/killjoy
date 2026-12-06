@@ -374,6 +374,20 @@ impl GrantSet {
             && *stream == ext_stream_for(&self.account, client)
     }
 
+    /// Whether a record clearing `stream` of `client` names something no
+    /// device may ever clear, whatever the relay says about when the client
+    /// was revoked: a stream other than the client's derived `ext` stream,
+    /// or a client that holds a device grant. Unlike [`GrantSet::clearable`]
+    /// this depends only on what the issuer signed and on grants, which a
+    /// relay can withhold but not change, so a relay can't use it to make an
+    /// honest issuer look as if it had misused a record.
+    pub fn never_clearable(&self, client: &ClientId, stream: &StreamId) -> bool {
+        *stream != ext_stream_for(&self.account, client)
+            || self.grants.iter().any(|grant| {
+                grant.payload.client == *client && grant.payload.kind == ClientKind::Device
+            })
+    }
+
     /// The newest grant of `client` valid at `at`. `known_before` limits the
     /// revocations considered to those registered strictly before it, which
     /// is how a revocation's own issuer is judged. `depth` is the position of
