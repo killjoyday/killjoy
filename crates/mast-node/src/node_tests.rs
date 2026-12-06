@@ -3277,6 +3277,9 @@ fn refused_as_not_a_new_person(result: Result<PairingAccepted>) {
     }
 }
 
+/// A change that makes an answer ask for less.
+type Weaken = Box<dyn FnOnce(&mut mast_model::GrantPayload)>;
+
 #[tokio::test]
 async fn a_root_refuses_to_admit_a_person_asking_for_less_than_a_full_device() {
     let (mailbox, relay) = Mailbox::start().await;
@@ -3284,7 +3287,7 @@ async fn a_root_refuses_to_admit_a_person_asking_for_less_than_a_full_device() {
     // A grant with fewer than every right can't let its device link others
     // (the grant format refuses that), so each lesser answer also drops
     // `issue`, as an honest one would.
-    let weakened: Vec<(&str, Box<dyn FnOnce(&mut mast_model::GrantPayload)>)> = vec![
+    let weakened: Vec<(&str, Weaken)> = vec![
         ("may not link devices", Box::new(|p| p.issue = false)),
         (
             "expires",
