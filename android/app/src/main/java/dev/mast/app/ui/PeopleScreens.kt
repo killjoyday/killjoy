@@ -34,6 +34,7 @@ fun InvitePersonScreen(nav: Nav) {
     var error by remember { mutableStateOf<String?>(null) }
     // Not saveable, as on the link screen: a later visit opens on a new invitation.
     var admitted by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
     val now = rememberNow(1_000)
 
     fun invite() {
@@ -45,6 +46,23 @@ fun InvitePersonScreen(nav: Nav) {
             result.onSuccess {
                 code = it.code
                 expiresAt = it.expiresAt
+            }.onFailure { error = AccountWords.friendlyError(it.message) }
+        }
+    }
+
+    fun withdraw(invitation: String) {
+        busy = true
+        error = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { Mast.device.withdrawInvitation(invitation) } }
+            busy = false
+            result.onSuccess {
+                code = null
+                notice = if (it.withdrawn) {
+                    "Withdrawn. The code no longer works, and nobody joins with it."
+                } else {
+                    "Withdrawn on this phone. The relay couldn't be reached to close the code, but nobody is admitted without you."
+                }
             }.onFailure { error = AccountWords.friendlyError(it.message) }
         }
     }
@@ -92,6 +110,10 @@ fun InvitePersonScreen(nav: Nav) {
             )
             Gap(12.dp)
             Quiet("To link another device of your own, use \"Link a device, app or agent\" instead.")
+            notice?.let {
+                Gap(16.dp)
+                Text(it, style = MastType.body, color = colors.ink)
+            }
         }
         return
     }
@@ -104,6 +126,7 @@ fun InvitePersonScreen(nav: Nav) {
             error?.let { Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
             if (left > 0L) {
                 PrimaryButton(if (busy) "Admitting…" else "Admit them", enabled = !busy) { admit(invitation) }
+                TextAction("Withdraw this invitation", color = colors.fog) { if (!busy) withdraw(invitation) }
             } else {
                 PrimaryButton(if (busy) "Making a code…" else "Get a new code", enabled = !busy, onClick = ::invite)
             }
@@ -130,6 +153,6 @@ fun InvitePersonScreen(nav: Nav) {
             color = if (left > 0L) colors.tide else colors.flare,
         )
         Gap(12.dp)
-        Quiet("Once their phone says it's waiting to be admitted, choose Admit them. The code lets whoever has it ask to join, so give it only to them.")
+        Quiet("Once their phone says it's waiting to be admitted, choose Admit them. The code lets whoever has it ask to join, so give it only to them. If it went to the wrong person, withdraw it.")
     }
 }

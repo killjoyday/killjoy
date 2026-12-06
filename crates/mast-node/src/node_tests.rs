@@ -3484,6 +3484,45 @@ async fn cancelling_a_wait_to_be_admitted_as_a_person_closes_the_grant_mailbox()
     assert!(f.node.status().await.unwrap().account.is_none());
 }
 
+#[tokio::test]
+async fn a_root_withdraws_an_invitation_and_nobody_can_join_on_it() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let root = root_on(&relay);
+    let invited = root.node.invite_person().await.unwrap();
+    let withdrawn = root.node.withdraw_invitation(&invited.code).await.unwrap();
+    assert!(withdrawn.withdrawn);
+    let secret = mast_crypto::PairingSecret::from_code(&invited.code).unwrap();
+    let closed = mailbox
+        .get(&secret.invite_grant_id(), "request")
+        .expect("closed");
+    assert!(secret.is_withdrawn_admission(&closed));
+    // Withdrawing again is as good.
+    assert!(
+        root.node
+            .withdraw_invitation(&invited.code)
+            .await
+            .unwrap()
+            .withdrawn
+    );
+
+    // A phone that tries the code is told, and answers nothing.
+    let joiner = fixture();
+    let refused = joiner
+        .node
+        .join_as_person(JoinAsPerson {
+            relay: relay.clone(),
+            code: invited.code.clone(),
+            device_name: "their phone".into(),
+        })
+        .await;
+    assert!(
+        matches!(&refused, Err(NodeError::Conflict(m)) if m.contains("withdrawn")),
+        "{refused:?}"
+    );
+    assert!(mailbox.get(&secret.invite_id(), "response").is_none());
+    assert!(joiner.node.status().await.unwrap().account.is_none());
+}
+
 /// A root standing by to admit a person through the fake relay at `relay`:
 /// the fixture's standalone account is a root's, pointed at that relay.
 fn root_on(relay: &str) -> Fixture {

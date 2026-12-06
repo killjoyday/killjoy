@@ -25,7 +25,6 @@ class AccountFormatTest {
         personId = "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
         zone = "Etc/UTC",
         now = now,
-        clockOffsetMs = 0L,
         account = account,
         outbox = outbox,
         rejected = 0uL,

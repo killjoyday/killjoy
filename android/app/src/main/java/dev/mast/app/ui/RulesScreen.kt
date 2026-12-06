@@ -251,6 +251,7 @@ fun JsonRuleScreen(nav: Nav) {
                 text = it
                 error = null
             },
+            label = { Text("The rule as JSON") },
             textStyle = MastType.small.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
             modifier = Modifier.fillMaxWidth().heightIn(min = 280.dp),

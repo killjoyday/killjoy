@@ -16,7 +16,7 @@ use mast_model::{
 use mast_node::api::{
     AcceptPairing, AdmitPerson, CreateAccount, DecideQuery, DeclineProposal, DeviceInfo,
     EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule, Order, PairingState, RuleState,
-    StartPairing, UsageDetailQuery, WatchMessage,
+    StartPairing, StoredEvent, UsageDetailQuery, WatchMessage,
 };
 use mast_node::clock::{Clock, SystemClock};
 use mast_node::{Node, NodeConfig};
@@ -41,7 +41,10 @@ use crate::migrate::{
 };
 use crate::platform::{view_action, CallbackPlatform, PlatformCallback};
 use crate::secrets::{CallbackSecretStore, SecretStoreCallback};
+mod ask;
 pub(crate) mod time;
+
+use ask::ask_progress;
 
 use crate::types::{
     AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
@@ -474,6 +477,11 @@ impl Device {
             if state.opens_at.is_some() {
                 return Err(DeviceError::Conflict("You've already asked.".into()));
             }
+            if state.waiting_for_relay.is_some() {
+                return Err(DeviceError::Conflict(
+                    "That's already in. It opens once this phone reaches the relay.".into(),
+                ));
+            }
             self.check_cap(&exit, &state)?;
             if let ExitHow::Earn { minutes, .. } = exit.how {
                 if state.earned_seconds.unwrap_or(0) < minutes.saturating_mul(60) {
@@ -647,7 +655,6 @@ impl Device {
                 person_id: status.person.to_string(),
                 zone: status.zone.or_else(|| Some(self.zone_string())),
                 now: status.now.0,
-                clock_offset_ms: status.clock_offset_ms,
                 account: status.account.map(|a| AccountStatusView {
                     account_id: a.account.to_string(),
                     relay: a.relay,
@@ -741,6 +748,18 @@ impl Device {
         Ok(PairingStartedView {
             code: started.code,
             expires_at: started.expires_at.0,
+        })
+    }
+
+    /// On a root: withdraws the invitation `code` it made, so nobody joins
+    /// on it, and a phone waiting on it stops. `withdrawn` is false when the
+    /// relay couldn't be reached. `Conflict` if the person was admitted.
+    pub fn withdraw_invitation(&self, code: String) -> Result<PairingCancelledView, DeviceError> {
+        let node = self.node();
+        let withdrawn = self.runtime.block_on(node.withdraw_invitation(&code))?;
+        Ok(PairingCancelledView {
+            code: withdrawn.code,
+            withdrawn: withdrawn.withdrawn,
         })
     }
 
@@ -858,6 +877,7 @@ impl Device {
             retiring: accepted.retired.is_some(),
             retiring_at: accepted.retired.as_ref().and_then(|r| r.at.map(|t| t.0)),
             retiring_needs_approval: accepted.retired.as_ref().is_some_and(|r| r.needs_approval),
+            mapped: accepted.mapped.is_some(),
         })
     }
 
@@ -1062,6 +1082,14 @@ impl Device {
         Arc::clone(&self.node)
     }
 
+    /// The node underneath, for Rust tests that need to set up what only a
+    /// relay or another device could (`mast_node::testing`). Not exported
+    /// to Kotlin.
+    #[doc(hidden)]
+    pub fn node_for_tests(&self) -> Arc<Node> {
+        self.node()
+    }
+
     fn zone_string(&self) -> String {
         self.zone.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -1125,6 +1153,7 @@ impl Device {
             used: None,
             opens_at: None,
             earned_seconds: None,
+            waiting_for_relay: None,
         };
         let (kind, subject, wait_ms) = match &exit.how {
             ExitHow::Ask { wait_minutes } => (
@@ -1202,36 +1231,56 @@ impl Device {
             // The query goes by the time an event states; the count goes by
             // when the relay took it, which can be a little later.
             - TimeMs::DAY;
-        let uses: Vec<i64> = node
-            .query_events(EventsQuery {
-                kind: Some("core/attestation".into()),
+        let events = |kind: &'static str| {
+            node.query_events(EventsQuery {
+                kind: Some(kind.into()),
                 from: Some(TimeMs(earliest)),
                 limit: Some(EventsQuery::MAX_LIMIT),
                 order: Some(Order::Desc),
                 ..EventsQuery::default()
             })
+        };
+        let field = |event: &StoredEvent, name: &str| -> Option<String> {
+            event
+                .body
+                .data
+                .get(name)
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        };
+        // When the relay took each use; `None` for one it hasn't yet.
+        let uses: Vec<Option<i64>> = events("core/attestation")
             .await
             .map(|listed| listed.events)
             .unwrap_or_default()
             .into_iter()
             .filter(|event| {
-                let field = |name: &str| event.body.data.get(name).and_then(|v| v.as_str());
-                field("kind") == Some(kind) && field("subject") == Some(subject.as_str())
+                field(event, "kind").as_deref() == Some(kind)
+                    && field(event, "subject").as_deref() == Some(subject.as_str())
             })
-            // An event the relay hasn't taken yet counts as happening now.
-            .map(|event| event.received.map_or(now, |t| t.0))
+            .map(|event| event.received.map(|t| t.0))
+            .collect();
+        // The receipts that record the rule opening, which lift it only once
+        // the relay has taken them (`docs/engine.md`, "Exits").
+        let rule_id = rule.id.to_string();
+        let receipts: Vec<Option<i64>> = events("core/receipt")
+            .await
+            .map(|listed| listed.events)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|event| {
+                field(event, "kind").as_deref() == Some("exit_used")
+                    && field(event, "rule").as_deref() == Some(rule_id.as_str())
+            })
+            .map(|event| event.received.map(|t| t.0))
             .collect();
         if let Some(start) = cap_start {
-            let used = uses.iter().filter(|at| **at >= start).count();
+            // A use the relay hasn't taken yet counts as happening now.
+            let used = uses.iter().filter(|at| at.unwrap_or(now) >= start).count();
             state.used = Some(u32::try_from(used).unwrap_or(u32::MAX));
         }
-        if wait_ms > 0 {
-            state.opens_at = uses
-                .iter()
-                .max()
-                .map(|asked| asked + wait_ms)
-                .filter(|opens| now < *opens);
-        }
+        (state.opens_at, state.waiting_for_relay) =
+            ask_progress(&uses, &receipts, wait_ms, good_for, now);
         state
     }
 

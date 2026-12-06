@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.core.graphics.drawable.toBitmap
+import uniffi.mast_ffi.appServiceName
 
 data class InstalledApp(val app: String, val label: String)
 
@@ -39,13 +40,18 @@ object Apps {
         return setOfNotNull(home?.takeIf { it != "android" })
     }
 
+    /**
+     * The app's name: its own label when it is installed here, otherwise the
+     * catalogue's name for its service (an app on another device, or one
+     * since uninstalled), and only then its package name.
+     */
     fun label(context: Context, app: String): String = synchronized(labels) {
         labels.getOrPut(app) {
             try {
                 val pm = context.packageManager
                 pm.getApplicationLabel(pm.getApplicationInfo(app, 0)).toString()
             } catch (_: PackageManager.NameNotFoundException) {
-                app
+                appServiceName(app) ?: app
             }
         }
     }

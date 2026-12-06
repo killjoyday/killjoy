@@ -143,6 +143,10 @@ object AccountWords {
                 "Their phone hasn't answered yet. Once they've entered the code there, try again."
             raw.contains("not an invitation code", ignoreCase = true) ->
                 "That doesn't look like an invitation code."
+            raw.contains("invitation was withdrawn", ignoreCase = true) ->
+                "The invitation was withdrawn. Ask them for a new code."
+            raw.contains("already been admitted", ignoreCase = true) ->
+                "They've already been admitted, so there's nothing to withdraw."
             raw.contains("new device cancelled", ignoreCase = true) ->
                 "The other device cancelled. Ask for a new code."
             raw.contains("already been answered", ignoreCase = true) ->

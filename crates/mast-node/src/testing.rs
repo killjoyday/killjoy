@@ -237,3 +237,73 @@ impl Platform for FakePlatform {
             })
     }
 }
+
+/// For tests of what wraps a node, such as `mast-ffi`: admits a second
+/// person to `node`'s account, with one device, and has that person add a
+/// block on `target` about `node`'s own person, as the relay would hand it
+/// over (stamped at `node`'s now). No relay is involved: the grant and the
+/// event go straight into the node's store. Returns the rule.
+pub fn another_persons_rule_about_me(
+    node: &crate::Node,
+    target: mast_model::Target,
+) -> crate::Result<mast_model::Rule> {
+    use mast_crypto::{new_event_id, new_rule_id, sign_grant, Identity, PersonKey};
+    use mast_model::{ClientKind, CoreEvent, Decoded, GrantPayload, Rule, RuleKind, StreamClass};
+
+    let partner_key = PersonKey::generate();
+    let partner_phone = Identity::generate();
+    let mut st = node.state()?;
+    let now = st.now();
+    // The root admits the partner's first device, with their signature.
+    let grant = sign_grant(
+        &st.account.identity,
+        &GrantPayload {
+            v: mast_model::GRANT_VERSION,
+            account: st.account.id.clone(),
+            client: partner_phone.client_id().clone(),
+            sign_key: partner_phone.sign_key().to_b64(),
+            enc_key: partner_phone.enc_key().to_b64(),
+            kind: ClientKind::Device,
+            person: partner_key.person_id(),
+            person_key: Some(partner_key.public_key().to_b64()),
+            streams: crate::account::device_streams(),
+            rules: Some(crate::account::device_rule_caps()),
+            issue: true,
+            issued_at: now,
+            expires_at: None,
+            issuer: st.me().clone(),
+        },
+        Some(&partner_key),
+    );
+    st.account.add_grants(&[mast_store::StoredGrant {
+        grant,
+        registered_at: now,
+    }])?;
+    st.refresh_facts();
+    let rule = Rule {
+        id: new_rule_id(),
+        kind: RuleKind::Block,
+        owner: partner_key.person_id(),
+        subject: st.account.person.clone(),
+        name: String::new(),
+        target,
+        when: mast_model::Condition::Always,
+        unless: None,
+        action: vec![Action::Block { close: false }],
+        time: Default::default(),
+        on_silence: Default::default(),
+        min_version: 1,
+        retire: Default::default(),
+    };
+    let event = Decoded {
+        id: new_event_id(now),
+        stream: st.account.stream(StreamClass::Rules, None),
+        sender: partner_phone.client_id().clone(),
+        seq: Some(1_000_000),
+        received: Some(now),
+        body: CoreEvent::Rule(rule.clone()).to_body(now),
+    };
+    st.store.put_event(&event, None)?;
+    st.after_store(&event, false);
+    Ok(rule)
+}

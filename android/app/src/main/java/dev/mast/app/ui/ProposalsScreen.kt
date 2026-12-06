@@ -43,7 +43,10 @@ fun proposalKind(item: ProposalView): String {
         add.allow -> "Add an allow"
         else -> "Add a block"
     }
+    val mapping = item.mapping
     return when {
+        mapping != null && (adds != null || item.retireId != null) -> "Change rules and categories"
+        mapping != null -> MappingWords { it }.kind(mapping)
         adds != null && item.retireId != null -> "$adds and remove a rule"
         adds != null -> adds
         item.retireId != null -> "Remove a rule"
@@ -102,7 +105,7 @@ fun ProposalsScreen(nav: Nav) {
         if (items.isEmpty()) {
             if (waiting.isNotEmpty()) return@Page
             Text(
-                "Nothing is waiting. When someone makes a rule about you, or an app or agent suggests adding a rule or removing one, it appears here, and nothing changes until you accept it.",
+                "Nothing is waiting. When someone makes a rule about you, or an app or agent suggests adding a rule, removing one, or what something counts as, it appears here, and nothing changes until you accept it.",
                 style = MastType.body,
                 color = colors.fog,
             )
@@ -158,6 +161,7 @@ private fun ProposalRow(item: ProposalView, now: Long, onClick: () -> Unit) {
         if (item.reason.isNotBlank()) Text("“${item.reason}”", style = MastType.body, color = colors.ink)
         val rule = item.add ?: item.retireRule
         if (rule != null) Quiet(words.title(rule.draft, now))
+        item.mapping?.let { Quiet(MappingWords { app -> Apps.label(context, app) }.sentence(it)) }
     }
 }
 
@@ -166,6 +170,7 @@ private fun ProposalRow(item: ProposalView, now: Long, onClick: () -> Unit) {
 fun ProposalScreen(nav: Nav, eventId: String) {
     val context = LocalContext.current
     val words = remember { RuleWords { Apps.label(context, it) } }
+    val mappingWords = remember { MappingWords { Apps.label(context, it) } }
     val revision by Mast.revision.collectAsState()
     val list = rememberPolled(5_000, revision, eventId) { runCatching { Mast.device.proposals() }.getOrNull() }
     val now = rememberNow(15_000)
@@ -219,7 +224,7 @@ fun ProposalScreen(nav: Nav, eventId: String) {
                     PrimaryButton(if (busy) "Accepting…" else "Accept", enabled = !busy) {
                         act {
                             val done = Mast.device.acceptProposal(item.eventId)
-                            acceptedWords(item, done.retiringAt, done.retiringNeedsApproval, words)
+                            acceptedWords(item, done.retiringAt, done.retiringNeedsApproval, done.mapped, words, mappingWords)
                         }
                     }
                     TextAction("Not now", color = colors.fog) { step = Step.Read }
@@ -263,18 +268,36 @@ fun ProposalScreen(nav: Nav, eventId: String) {
             }
         }
 
+        item.mapping?.let { mapping ->
+            Heading("The change it would make", Modifier.semantics { heading() })
+            Text(mappingWords.sentence(mapping), style = MastType.body, color = colors.ink)
+            // Once accepting, the same lines appear under "If you accept".
+            if (step != Step.Accept) {
+                for (line in mappingWords.effect(mapping, item.mappingEffect)) {
+                    Gap(4.dp)
+                    Quiet(line)
+                }
+            }
+        }
+
         when (step) {
             Step.Accept -> {
                 Gap(20.dp)
                 Divider()
                 Heading("If you accept")
-                Text(acceptWords(item, words, now), style = MastType.body, color = colors.ink)
+                Text(acceptWords(item, words, now, mappingWords), style = MastType.body, color = colors.ink)
+                item.mapping?.let { mapping ->
+                    for (line in mappingWords.effect(mapping, item.mappingEffect)) {
+                        Gap(4.dp)
+                        Text(line, style = MastType.body, color = colors.ink)
+                    }
+                }
             }
             Step.Decline -> {
                 Gap(20.dp)
                 Divider()
                 Heading("If you decline")
-                Text("No rules change. Your answer is recorded so the proposal leaves the inbox on all your devices.", style = MastType.body, color = colors.ink)
+                Text("No rules or categories change. Your answer is recorded so the proposal leaves the inbox on all your devices.", style = MastType.body, color = colors.ink)
                 Gap(12.dp)
                 OutlinedTextField(
                     value = reason,
@@ -312,7 +335,7 @@ private fun removalWords(rule: ProposedRule, words: RuleWords): String {
 }
 
 /** What will happen, said before the person confirms. */
-fun acceptWords(item: ProposalView, words: RuleWords, now: Long): String {
+fun acceptWords(item: ProposalView, words: RuleWords, now: Long, mappingWords: MappingWords = MappingWords { it }): String {
     val parts = mutableListOf<String>()
     item.add?.let { rule ->
         parts += if (rule.allow) {
@@ -329,10 +352,18 @@ fun acceptWords(item: ProposalView, words: RuleWords, now: Long): String {
             "Removal of ${words.title(rule.draft, now)} starts. ${retireTiming(rule.allow, rule.retire, now, rule.retiringAt)}"
         }
     }
+    item.mapping?.let { parts += mappingWords.beforeAccepting(it) }
     return parts.joinToString(" ")
 }
 
-private fun acceptedWords(item: ProposalView, retiringAt: Long?, needsApproval: Boolean, words: RuleWords): String {
+private fun acceptedWords(
+    item: ProposalView,
+    retiringAt: Long?,
+    needsApproval: Boolean,
+    mapped: Boolean,
+    words: RuleWords,
+    mappingWords: MappingWords,
+): String {
     val now = System.currentTimeMillis()
     val parts = mutableListOf("Accepted.")
     item.add?.let { parts += "${words.title(it.draft, now)} is added." }
@@ -344,5 +375,6 @@ private fun acceptedWords(item: ProposalView, retiringAt: Long?, needsApproval: 
             else -> "$name stops as soon as the relay receives your answer."
         }
     }
+    item.mapping?.takeIf { mapped }?.let { parts += mappingWords.accepted(it) }
     return parts.joinToString(" ")
 }

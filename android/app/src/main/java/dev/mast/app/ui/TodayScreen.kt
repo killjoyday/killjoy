@@ -329,6 +329,7 @@ fun ruleStatus(rule: RuleView, now: Long, names: Names = Names.nobody): Pair<Str
         retiring != null -> "removed ${atTime(retiring, now)}"
         rule.lifted && liftedUntil != null -> "open until ${dayAndClock(liftedUntil, now)}"
         rule.lifted -> "open for now"
+        rule.inForce && rule.exit?.waitingForRelay != null -> "asked, opens once this phone reaches the relay"
         rule.inForce && asked != null -> "you asked, opens ${atTime(asked, now)}"
         rule.inForce && earnedReady -> "earned, ready when you want it"
         rule.inForce && until != null -> "until ${dayAndClock(until, now)}"

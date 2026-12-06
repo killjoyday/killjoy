@@ -22,11 +22,25 @@ import dev.mast.app.core.Mast
 import dev.mast.app.platform.Apps
 import dev.mast.app.platform.Requirement
 import dev.mast.app.platform.ServiceState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.mast_ffi.ClockStatusView
+import uniffi.mast_ffi.DeviceException
 import uniffi.mast_ffi.DeviceInfoView
 import uniffi.mast_ffi.DeviceStatus
 
 private class SettingsAccountData(
     val status: DeviceStatus,
+    val clock: ClockStatusView,
     val devices: List<DeviceInfoView>,
     val hasBlocks: Boolean,
     val canInvite: Boolean,
@@ -41,6 +55,7 @@ fun SettingsScreen(nav: Nav) {
     val accountData = rememberPolled(4_000, revision) { at ->
         SettingsAccountData(
             status = Mast.device.status(),
+            clock = Mast.device.clockStatus(),
             devices = Mast.device.devices(),
             hasBlocks = Mast.device.rules(at).any { !it.draft.allow },
             canInvite = Mast.device.canInvitePerson(),
@@ -127,6 +142,8 @@ fun SettingsScreen(nav: Nav) {
         Fact("The day starts at", minuteOfDay(DAY_STARTS))
         MastApp.enforcer.dialer?.let { Fact("Always open", Apps.label(context, it)) }
 
+        if (accountData != null) ClockSection(accountData.clock, hasAccount = accountData.status.account != null, now) { Mast.rulesChanged() }
+
         Heading("About")
         val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() }
         Fact("Mast", version)
@@ -135,4 +152,64 @@ fun SettingsScreen(nav: Nav) {
         Gap(8.dp)
         TextAction("Go through setup again") { nav.go(Route.Onboarding) }
     }
+}
+
+/**
+ * Mast's clock against this phone's, and what keeps it right. With no
+ * account, keeping time with a relay can be turned on here; it is off until
+ * someone turns it on.
+ */
+@Composable
+private fun ClockSection(clock: ClockStatusView, hasAccount: Boolean, now: Long, onChanged: () -> Unit) {
+    var relay by rememberSaveable { mutableStateOf(Mast.DEFAULT_RELAY) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun set(address: String?) {
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { Mast.device.setTimeRelay(address) }
+                onChanged()
+            } catch (problem: DeviceException) {
+                error = problem.message
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Heading("Time")
+    Text(ClockWords.compared(clock, hasAccount), style = MastType.body, color = colors.ink)
+    if (ClockWords.needsAdvice(clock)) {
+        Gap(6.dp)
+        Quiet(ClockWords.advice(hasAccount))
+    }
+    if (hasAccount) return
+    Gap(8.dp)
+    val asking = clock.timeRelay
+    if (asking != null) {
+        Quiet(ClockWords.lastAnswer(clock, now))
+        TextAction("Stop keeping time with a relay", color = colors.fog) { if (!busy) set(null) }
+    } else {
+        Gap(4.dp)
+        Text("Keep time with a relay", style = MastType.strong, color = colors.ink)
+        Quiet("Off. A relay can tell Mast the time, so time this phone is off isn't lost.")
+        Gap(4.dp)
+        Quiet(ClockWords.WHAT_IT_SENDS)
+        Gap(10.dp)
+        OutlinedTextField(
+            value = relay,
+            onValueChange = { relay = it.take(200); error = null },
+            label = { Text("Relay address") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        TextAction(if (busy) "Turning it on…" else "Keep time with this relay") {
+            if (!busy && relay.isNotBlank()) set(relay.trim())
+        }
+    }
+    error?.let { Text(AccountWords.friendlyError(it), style = MastType.small, color = colors.flare) }
 }

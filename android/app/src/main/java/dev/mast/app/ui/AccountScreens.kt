@@ -87,31 +87,34 @@ fun CreateAccountScreen(nav: Nav) {
             style = MastType.body,
             color = colors.fog,
         )
-        Heading("This phone's name")
+        Gap(20.dp)
         OutlinedTextField(
             value = deviceName,
             onValueChange = { deviceName = it.take(48); error = null },
+            label = { Text("This phone's name") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
             modifier = Modifier.fillMaxWidth(),
         )
 
-        Heading("Relay address")
+        Gap(12.dp)
         OutlinedTextField(
             value = relay,
             onValueChange = { relay = it.take(200); error = null },
+            label = { Text("Relay address") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
             modifier = Modifier.fillMaxWidth(),
         )
 
-        Heading("Signup token")
-        Quiet("Needed on relays that require an invite token to create a new account.", Modifier.padding(bottom = 10.dp))
+        Gap(12.dp)
         OutlinedTextField(
             value = signupToken,
             onValueChange = { signupToken = it.take(128); error = null },
             singleLine = true,
+            label = { Text("Signup token") },
             placeholder = { Text("Token from your relay", color = colors.fog) },
+            supportingText = { Text("Needed on relays that require an invite token to create a new account.") },
             visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
             modifier = Modifier.fillMaxWidth(),
@@ -308,28 +311,31 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
                 Text(it, style = MastType.small, color = colors.ink)
             }
             if (asPerson) {
-                Heading("Invitation code")
+                Gap(20.dp)
                 OutlinedTextField(
                     value = invitation,
                     onValueChange = { invitation = it.take(24); error = null },
+                    label = { Text("Invitation code") },
                     placeholder = { Text("xxxx-xxxx-xxxx-xxxx", color = colors.fog) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            Heading("This phone's name")
+            Gap(if (asPerson) 12.dp else 20.dp)
             OutlinedTextField(
                 value = deviceName,
                 onValueChange = { deviceName = it.take(48); error = null },
+                label = { Text("This phone's name") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Heading("Relay address")
+            Gap(12.dp)
             OutlinedTextField(
                 value = relay,
                 onValueChange = { relay = it.take(200); error = null },
+                label = { Text("Relay address") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 modifier = Modifier.fillMaxWidth(),

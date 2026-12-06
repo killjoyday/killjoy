@@ -147,6 +147,23 @@ pub struct ExitState {
     /// Seconds earned so far in the rule's day, by whichever of the exit's
     /// apps and categories is furthest along.
     pub earned_seconds: Option<u32>,
+    /// The way through has been used and waits on the relay: the rule opens
+    /// only once the relay has stamped what this phone recorded, so while it
+    /// can't be reached the rule stays shut. Asking again then would only
+    /// start the wait over, and `Device::ask_exit` refuses it.
+    #[uniffi(default = None)]
+    pub waiting_for_relay: Option<RelayWait>,
+}
+
+/// What a used way through waits on the relay for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RelayWait {
+    /// An ask that waits first hasn't reached the relay. Its wait runs from
+    /// when the relay takes it, so it hasn't started.
+    Ask,
+    /// The ask's wait is over, or a pass, a tag or earned time was used: the
+    /// rule opens once the relay has taken that use.
+    Use,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -248,7 +265,6 @@ pub struct DeviceStatus {
     pub person_id: String,
     pub zone: Option<String>,
     pub now: i64,
-    pub clock_offset_ms: i64,
     /// Absent when running standalone.
     pub account: Option<AccountStatusView>,
     pub outbox: u64,

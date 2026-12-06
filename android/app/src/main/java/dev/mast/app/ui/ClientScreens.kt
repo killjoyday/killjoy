@@ -27,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -507,6 +509,8 @@ fun Check(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange)
+            // A node with no children gets the checkbox's class, so TalkBack names the role.
+            .clearAndSetSemantics { contentDescription = title }
             .padding(vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,

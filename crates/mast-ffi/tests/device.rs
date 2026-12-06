@@ -196,6 +196,55 @@ fn a_rule_of_your_own_needs_no_acceptance() {
 }
 
 #[test]
+fn a_rule_from_another_person_counts_once_accepted_here() {
+    // Decision G (docs/security.md): someone else's rule about this phone's
+    // person waits for a device of theirs to accept it. The other person and
+    // their rule are put straight into the store, as the relay would hand
+    // them over.
+    let (device, clock, _) = open("two-people");
+    let target = mast_model::Target::Any(vec![mast_model::Matcher::App(VIDEO.into())]);
+    let rule = mast_node::testing::another_persons_rule_about_me(&device.node_for_tests(), target)
+        .unwrap();
+    let id = rule.id.to_string();
+    advance_to(&clock, NOON + 1_000);
+    device.tick(NOON + 1_000);
+
+    let waiting = device
+        .rules(NOON + 1_000)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    assert!(waiting.awaiting_acceptance);
+    assert!(waiting.awaiting_you);
+    assert!(!waiting.in_force);
+    assert_eq!(waiting.owner_id, Some(rule.owner.to_string()));
+    assert_eq!(waiting.subject_id, None, "it is about this person");
+    assert!(device.decide(VIDEO.into(), NOON + 1_000).is_empty());
+
+    device.accept_rule(id.clone()).unwrap();
+    advance_to(&clock, NOON + 2_000);
+    let accepted = device
+        .rules(NOON + 2_000)
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    assert!(!accepted.awaiting_acceptance);
+    assert!(!accepted.awaiting_you);
+    assert!(accepted.in_force);
+    assert_eq!(device.decide(VIDEO.into(), NOON + 2_000).len(), 1);
+
+    // Accepted once and for all, and only its owner can remove it.
+    assert!(matches!(
+        device.accept_rule(id.clone()),
+        Err(DeviceError::NotFound(_))
+    ));
+    assert!(matches!(
+        device.retire_rule(id, NOON + 2_000),
+        Err(DeviceError::Forbidden(_))
+    ));
+}
+
+#[test]
 fn a_category_block_covers_apps_the_catalogue_knows() {
     let (device, clock, _) = open("category");
     let mut draft = block(&[]);

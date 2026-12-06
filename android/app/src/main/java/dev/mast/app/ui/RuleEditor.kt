@@ -37,6 +37,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -285,10 +290,11 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
             }
         }
 
-        Heading("Name")
+        Gap(24.dp)
         OutlinedTextField(
             value = draft.name,
             onValueChange = { draft = draft.copy(name = it.take(60)) },
+            label = { Text("Name") },
             placeholder = { Text(words.title(built.copy(name = ""), now), color = colors.fog) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
@@ -527,7 +533,7 @@ private fun ScheduleControls(schedule: DraftSchedule, onChange: (DraftSchedule) 
     Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (day in 1..7) {
-                Chip(dayName(day).take(2), day in days, Modifier.weight(1f), compact = true, spoken = dayName(day)) {
+                Chip(dayName(day).take(2), day in days, Modifier.weight(1f), compact = true, spoken = dayName(day), multiple = true) {
                     withDays(if (day in days) days - day else days + day)
                 }
             }
@@ -655,6 +661,10 @@ fun AppPicker(
     var chosen by remember { mutableStateOf(apps.toSet()) }
     var kinds by remember { mutableStateOf(categories.orEmpty().toSet()) }
     var search by rememberSaveable { mutableStateOf("") }
+    // The kinds are a tree of 35, so they stay folded away until wanted, and
+    // each kind with kinds under it opens onto them.
+    var showKinds by rememberSaveable { mutableStateOf(false) }
+    var opened by remember { mutableStateOf(setOf<String>()) }
     val installed = rememberPolled(600_000) { now ->
         val used = Mast.device.day(now).apps.associate { it.app to it.seconds.toLong() }
         val device = Mast.device
@@ -679,42 +689,95 @@ fun AppPicker(
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
-            placeholder = { Text("Search apps", color = colors.fog) },
+            label = { Text(if (categories != null) "Search apps and kinds" else "Search apps") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             modifier = Modifier.fillMaxWidth(),
         )
         val shown = installed.orEmpty().filter { search.isBlank() || it.first.label.contains(search.trim(), ignoreCase = true) }
+        val catalogue = Catalogue.builtin
+        fun toggle(path: String) {
+            kinds = if (path in kinds) kinds - path else kinds + path
+        }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             if (categories != null && search.isBlank()) {
                 item {
                     Column {
                         Heading("Kinds of app")
-                        Quiet("A kind covers every app of that sort, including ones you install later.", Modifier.padding(bottom = 12.dp))
-                        ChipRow {
-                            for (category in dev.mast.app.ui.categories) {
-                                Chip(categoryName(category).replaceFirstChar(Char::uppercase), category in kinds) {
-                                    kinds = if (category in kinds) kinds - category else kinds + category
-                                }
-                            }
-                        }
-                        Heading("Apps")
+                        Quiet(
+                            "A kind covers every app of that sort, including ones you install later, and the kinds under it.",
+                            Modifier.padding(bottom = 4.dp),
+                        )
                     }
                 }
+                if (!showKinds) {
+                    items(kinds.sorted(), key = { "chosen:$it" }) { path ->
+                        KindRow(catalogue.name(path), catalogue.about(path), chosen = true) { toggle(path) }
+                    }
+                    item { TextAction(if (kinds.isEmpty()) "Choose kinds of app" else "Choose more kinds") { showKinds = true } }
+                } else {
+                    // Chosen kinds the catalogue doesn't have, such as one a mapping made up.
+                    items(kinds.filter { catalogue.about(it) == null }.sorted(), key = { "own:$it" }) { path ->
+                        KindRow(catalogue.name(path), null, chosen = true) { toggle(path) }
+                    }
+                    for (top in catalogue.top) {
+                        val under = catalogue.under(top.path)
+                        val expanded = top.path in opened || under.any { it.path in kinds }
+                        item(key = "kind:${top.path}") {
+                            KindRow(
+                                top.name,
+                                top.about,
+                                chosen = top.path in kinds,
+                                more = under.size.takeIf { it > 0 && !expanded },
+                                onMore = { opened = opened + top.path },
+                            ) { toggle(top.path) }
+                        }
+                        if (expanded) {
+                            items(under, key = { "kind:${it.path}" }) { child ->
+                                KindRow(
+                                    child.name,
+                                    child.about,
+                                    chosen = child.path in kinds || top.path in kinds,
+                                    included = top.path in kinds,
+                                    indent = true,
+                                ) { toggle(child.path) }
+                            }
+                        }
+                    }
+                }
+                item { Heading("Apps") }
             } else {
+                if (categories != null) {
+                    val wanted = search.trim()
+                    val matching = catalogue.categories.filter { catalogue.name(it.path).contains(wanted, ignoreCase = true) }
+                    items(matching, key = { "found:${it.path}" }) { kind ->
+                        val parent = kinds.firstOrNull { it != kind.path && covers(it, kind.path) }
+                        KindRow(catalogue.name(kind.path), kind.about, chosen = kind.path in kinds || parent != null, included = parent != null) {
+                            toggle(kind.path)
+                        }
+                    }
+                }
                 item { Gap(12.dp) }
             }
             items(shown, key = { it.first.app }) { (app, category, used) ->
                 val selected = app.app in chosen
-                val covered = category != null && category in kinds
+                val covered = category != null && kinds.any { covers(it, category) }
                 val detail = listOfNotNull(
                     category?.let { categoryName(it).replaceFirstChar(Char::uppercase) },
                     used.takeIf { it >= 60 }?.let { "${duration(it)} today" },
                 ).joinToString(", ").ifEmpty { null }
+                val spoken = listOfNotNull(
+                    Apps.label(LocalContext.current, app.app),
+                    detail,
+                    "Covered by a kind you chose".takeIf { covered && !selected },
+                ).joinToString(", ")
                 Box(
-                    Modifier.toggleable(value = selected, role = Role.Checkbox) {
-                        chosen = if (selected) chosen - app.app else chosen + app.app
-                    },
+                    Modifier
+                        .toggleable(value = selected, role = Role.Checkbox) {
+                            chosen = if (selected) chosen - app.app else chosen + app.app
+                        }
+                        // A node with no children gets the checkbox's class, so TalkBack names the role.
+                        .clearAndSetSemantics { contentDescription = spoken },
                 ) {
                     AppRow(app.app, detail = detail) {
                         Text(
@@ -734,6 +797,73 @@ fun AppPicker(
             if (installed != null && shown.isEmpty()) {
                 item { Quiet("No app called \"${search.trim()}\".", Modifier.padding(vertical = 16.dp)) }
             }
+        }
+    }
+}
+
+/** Whether a rule on category [parent] covers [label]: `social` covers `social/messaging`. */
+fun covers(parent: String, label: String): Boolean = label == parent || label.startsWith("$parent/")
+
+/**
+ * A kind of app to choose, with what belongs in it. [included] when a kind
+ * above it is chosen, which covers it already. [more] counts the kinds under
+ * it while they are folded away, and [onMore] opens them.
+ */
+@Composable
+private fun KindRow(
+    name: String,
+    about: String?,
+    chosen: Boolean,
+    included: Boolean = false,
+    indent: Boolean = false,
+    more: Int? = null,
+    onMore: () -> Unit = {},
+    onToggle: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(start = if (indent) 24.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .toggleable(value = chosen, enabled = !included, role = Role.Checkbox) { onToggle() }
+                // A node with no children gets the checkbox's class, so TalkBack names the role.
+                // "Included" says why it can't be changed; the checkbox already says chosen.
+                .clearAndSetSemantics { contentDescription = listOfNotNull(name, about, "Included".takeIf { included }).joinToString(", ") }
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MastType.body, color = colors.ink)
+                about?.let { Quiet(it) }
+            }
+            Text(
+                when {
+                    included -> "Included"
+                    chosen -> "Chosen"
+                    else -> ""
+                },
+                style = MastType.label,
+                color = if (chosen && !included) colors.tide else colors.fog,
+            )
+        }
+        if (more != null) {
+            val spoken = if (more == 1) "Show the kind under $name" else "Show the $more kinds under $name"
+            Text(
+                if (more == 1) "1 under it" else "$more under it",
+                style = MastType.label,
+                color = colors.tide,
+                modifier = Modifier
+                    .padding(start = 12.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onMore)
+                    .clearAndSetSemantics {
+                        contentDescription = spoken
+                        role = Role.Button
+                        onClick { onMore(); true }
+                    }
+                    .padding(vertical = 12.dp),
+            )
         }
     }
 }
