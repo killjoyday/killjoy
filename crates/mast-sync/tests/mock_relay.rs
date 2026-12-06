@@ -17,53 +17,20 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
-use mast_model::{
-    request_signing_input, AccountId, ClientId, Envelope, EventId, Signer, StreamId, TimeMs,
-};
+use mast_crypto::{strip_auth_query, verify_request, Identity, RequestAuth, SignPublicKey};
+use mast_model::{AccountId, ClientId, Envelope, EventId, Signer, StreamId, TimeMs};
 use mast_sync::{
     FetchEventsParams, RelayClient, RelayErrorCode, SubscribeConfig, SubscribeMessage, SyncError,
     HEADER_CLIENT, HEADER_SIGNATURE, HEADER_TIME,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, Notify};
 
 // --- Real Ed25519 test signer ---
 
-struct TestSigner {
-    client: ClientId,
-    key: SigningKey,
-}
-
-impl TestSigner {
-    fn from_seed(seed: [u8; 32]) -> Self {
-        let key = SigningKey::from_bytes(&seed);
-        let pub_bytes = key.verifying_key().to_bytes();
-        let digest = Sha256::digest(pub_bytes);
-        let client = ClientId::parse(format!("c_{}", encode_base32_lower(&digest[..16]))).unwrap();
-        Self { client, key }
-    }
-
-    fn verifying_key(&self) -> VerifyingKey {
-        self.key.verifying_key()
-    }
-
-    fn public_key_b64(&self) -> String {
-        URL_SAFE_NO_PAD.encode(self.key.verifying_key().to_bytes())
-    }
-}
-
-impl Signer for TestSigner {
-    fn client(&self) -> &ClientId {
-        &self.client
-    }
-
-    fn sign(&self, message: &[u8]) -> Vec<u8> {
-        self.key.sign(message).to_bytes().to_vec()
-    }
+fn test_identity(seed: u8) -> Arc<Identity> {
+    Arc::new(Identity::from_seeds(&[seed; 32], &[seed; 32]))
 }
 
 /// A signer that produces a corrupted signature to test rejection.
@@ -81,27 +48,6 @@ impl Signer for BadSignatureSigner {
     }
 }
 
-fn encode_base32_lower(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
-    let mut out = String::new();
-    let mut buffer: u32 = 0;
-    let mut bits: u32 = 0;
-    for &b in bytes {
-        buffer = (buffer << 8) | u32::from(b);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            let idx = ((buffer >> bits) & 0x1f) as usize;
-            out.push(ALPHABET[idx] as char);
-        }
-    }
-    if bits > 0 {
-        let idx = ((buffer << (5 - bits)) & 0x1f) as usize;
-        out.push(ALPHABET[idx] as char);
-    }
-    out
-}
-
 fn now_ms() -> i64 {
     i64::try_from(
         SystemTime::now()
@@ -110,10 +56,6 @@ fn now_ms() -> i64 {
             .as_millis(),
     )
     .unwrap()
-}
-
-fn sha256_b64(bytes: &[u8]) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
 }
 
 // --- In-process mock relay ---
@@ -132,7 +74,7 @@ struct AccountData {
 }
 
 struct MockRelayState {
-    keys: Mutex<HashMap<ClientId, VerifyingKey>>,
+    keys: Mutex<HashMap<ClientId, SignPublicKey>>,
     forbidden_clients: Mutex<HashSet<ClientId>>,
     accounts: Mutex<HashMap<AccountId, AccountData>>,
     pairing_requests: Mutex<HashMap<String, String>>,
@@ -167,22 +109,20 @@ impl MockRelayState {
         })
     }
 
-    fn register_client(&self, signer: &TestSigner) {
+    fn register_client(&self, signer: &Identity) {
         self.keys
             .lock()
             .unwrap()
-            .insert(signer.client.clone(), signer.verifying_key());
+            .insert(signer.client_id().clone(), *signer.sign_key());
     }
 
     fn relay_now(&self) -> TimeMs {
         TimeMs(now_ms() + self.clock_offset_ms.load(Ordering::Relaxed))
     }
 
-    fn verify_request_signature(
+    fn verify_request_auth(
         &self,
-        client_str: &str,
-        time_str: &str,
-        sig_str: &str,
+        auth: &RequestAuth,
         method: &str,
         path_and_query: &str,
         body: &[u8],
@@ -194,34 +134,12 @@ impl MockRelayState {
                 "slow down".into(),
             ));
         }
-        let client = ClientId::parse(client_str).map_err(|_| {
-            (
-                StatusCode::UNAUTHORIZED,
-                "unauthenticated",
-                "bad client id".into(),
-            )
-        })?;
-        let time: i64 = time_str.parse().map_err(|_| {
-            (
-                StatusCode::UNAUTHORIZED,
-                "unauthenticated",
-                "bad time header".into(),
-            )
-        })?;
-        let drift = (time - now_ms()).abs();
-        if drift > 5 * TimeMs::MINUTE {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                "unauthenticated",
-                "timestamp skew too large".into(),
-            ));
-        }
 
         let verifying_key = self
             .keys
             .lock()
             .unwrap()
-            .get(&client)
+            .get(&auth.client)
             .copied()
             .ok_or_else(|| {
                 (
@@ -231,33 +149,22 @@ impl MockRelayState {
                 )
             })?;
 
-        let sig_bytes = URL_SAFE_NO_PAD.decode(sig_str).map_err(|_| {
-            (
-                StatusCode::UNAUTHORIZED,
-                "unauthenticated",
-                "bad signature encoding".into(),
-            )
-        })?;
-        let sig = Signature::from_slice(&sig_bytes).map_err(|_| {
-            (
-                StatusCode::UNAUTHORIZED,
-                "unauthenticated",
-                "bad signature length".into(),
-            )
-        })?;
+        verify_request(
+            auth,
+            &verifying_key,
+            method,
+            path_and_query,
+            body,
+            TimeMs(now_ms()),
+        )
+        .map_err(|err| (StatusCode::UNAUTHORIZED, "unauthenticated", err.to_string()))?;
 
-        let input = request_signing_input(method, path_and_query, TimeMs(time), &sha256_b64(body));
-        verifying_key
-            .verify_strict(input.as_bytes(), &sig)
-            .map_err(|_| {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    "unauthenticated",
-                    "signature verification failed".into(),
-                )
-            })?;
-
-        if self.forbidden_clients.lock().unwrap().contains(&client) {
+        if self
+            .forbidden_clients
+            .lock()
+            .unwrap()
+            .contains(&auth.client)
+        {
             return Err((
                 StatusCode::FORBIDDEN,
                 "forbidden",
@@ -265,7 +172,7 @@ impl MockRelayState {
             ));
         }
 
-        Ok(client)
+        Ok(auth.client.clone())
     }
 
     fn verify_headers(
@@ -287,14 +194,28 @@ impl MockRelayState {
                     )
                 })
         };
-        let client = get_hdr(HEADER_CLIENT)?;
-        let time = get_hdr(HEADER_TIME)?;
-        let sig = get_hdr(HEADER_SIGNATURE)?;
+        let client_str = get_hdr(HEADER_CLIENT)?;
+        let time_str = get_hdr(HEADER_TIME)?;
+        let sig_str = get_hdr(HEADER_SIGNATURE)?;
+        let client = ClientId::parse(client_str)
+            .map_err(|_| relay_err(StatusCode::UNAUTHORIZED, "unauthenticated", "bad client id"))?;
+        let time = time_str.parse::<i64>().map(TimeMs).map_err(|_| {
+            relay_err(
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                "bad time header",
+            )
+        })?;
+        let auth = RequestAuth {
+            client,
+            time,
+            signature: sig_str.to_owned(),
+        };
         let target = uri
             .path_and_query()
             .map(|pq| pq.as_str())
             .unwrap_or_else(|| uri.path());
-        self.verify_request_signature(client, time, sig, method.as_str(), target, body)
+        self.verify_request_auth(&auth, method.as_str(), target, body)
             .map_err(|(status, code, msg)| relay_err(status, code, msg))
     }
 }
@@ -393,7 +314,7 @@ async fn handle_create_account(
     if accounts.contains_key(&req.account) {
         return relay_err(StatusCode::CONFLICT, "conflict", "account already exists");
     }
-    let root_pk = URL_SAFE_NO_PAD.encode(state.keys.lock().unwrap()[&client].to_bytes());
+    let root_pk = state.keys.lock().unwrap()[&client].to_b64();
     let created_at = state.relay_now();
     let mut data = AccountData {
         roots: vec![root_pk],
@@ -718,13 +639,13 @@ async fn handle_fetch_events(
                     };
                 }
                 "limit" => {
-                    let parsed: usize = match v.parse() {
-                        Ok(n) if (1..=1000).contains(&n) => n,
+                    let parsed: usize = match v.parse::<usize>() {
+                        Ok(n) if n >= 1 => n.min(1000),
                         _ => {
                             return relay_err(
                                 StatusCode::BAD_REQUEST,
                                 "bad_request",
-                                "limit must be 1..=1000",
+                                "limit must be at least 1",
                             );
                         }
                     };
@@ -778,9 +699,6 @@ async fn handle_fetch_events(
 struct SubscribeQuery {
     #[serde(default)]
     after: u64,
-    mast_client: Option<String>,
-    mast_time: Option<String>,
-    mast_sig: Option<String>,
 }
 
 async fn handle_subscribe(
@@ -790,37 +708,16 @@ async fn handle_subscribe(
     uri: Uri,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let (Some(client), Some(time), Some(sig)) = (
-        query.mast_client.as_deref(),
-        query.mast_time.as_deref(),
-        query.mast_sig.as_deref(),
-    ) else {
-        return relay_err(
-            StatusCode::UNAUTHORIZED,
-            "unauthenticated",
-            "missing query auth params",
-        );
+    let target = uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or_else(|| uri.path());
+    let (signed_target, auth) = match strip_auth_query(target) {
+        Ok(parts) => parts,
+        Err(err) => return relay_err(StatusCode::UNAUTHORIZED, "unauthenticated", err.to_string()),
     };
 
-    // Strip mast_client, mast_time, mast_sig from query string to reconstruct signed path_and_query.
-    let mut ser = url::form_urlencoded::Serializer::new(String::new());
-    if let Some(q) = uri.query() {
-        for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
-            if !matches!(k.as_ref(), "mast_client" | "mast_time" | "mast_sig") {
-                ser.append_pair(&k, &v);
-            }
-        }
-    }
-    let filtered_q = ser.finish();
-    let signed_target = if filtered_q.is_empty() {
-        uri.path().to_owned()
-    } else {
-        format!("{}?{filtered_q}", uri.path())
-    };
-
-    if let Err((status, code, msg)) =
-        state.verify_request_signature(client, time, sig, "GET", &signed_target, b"")
-    {
+    if let Err((status, code, msg)) = state.verify_request_auth(&auth, "GET", &signed_target, b"") {
         return relay_err(status, code, msg);
     }
 
@@ -1034,8 +931,8 @@ fn make_envelope(id: EventId, stream: &StreamId, sender: &ClientId) -> Envelope 
 #[tokio::test]
 async fn all_http_endpoints_round_trip_with_real_signatures() {
     let state = MockRelayState::new();
-    let signer = Arc::new(TestSigner::from_seed([1u8; 32]));
-    let other_signer = Arc::new(TestSigner::from_seed([2u8; 32]));
+    let signer = test_identity(1);
+    let other_signer = test_identity(2);
     state.register_client(&signer);
     state.register_client(&other_signer);
     *state.signup_token.lock().unwrap() = Some("secret-signup".into());
@@ -1057,7 +954,7 @@ async fn all_http_endpoints_round_trip_with_real_signatures() {
         .unwrap();
     let acc = client.get_account(&account).await.unwrap();
     assert_eq!(acc.account, account);
-    assert_eq!(acc.roots, vec![signer.public_key_b64()]);
+    assert_eq!(acc.roots, vec![signer.sign_key().to_b64()]);
 
     // Grants & revocations
     client
@@ -1090,19 +987,19 @@ async fn all_http_endpoints_round_trip_with_real_signatures() {
     assert_eq!(streams.streams[0].record, "sk_s1_e1.sig");
 
     client
-        .put_wrapped_key(&account, &s1, 1, &other_signer.client, "wrapped_b64")
+        .put_wrapped_key(&account, &s1, 1, other_signer.client_id(), "wrapped_b64")
         .await
         .unwrap();
     let wrapped = client
-        .get_wrapped_key(&account, &s1, 1, &other_signer.client)
+        .get_wrapped_key(&account, &s1, 1, other_signer.client_id())
         .await
         .unwrap();
     assert_eq!(wrapped.wrapped, "wrapped_b64");
 
     // Append events: 2 valid + 1 wrong sender (rejected) + duplicate id check
-    let e1 = make_envelope(make_event_id(1), &s1, &signer.client);
-    let e2 = make_envelope(make_event_id(2), &s2, &signer.client);
-    let e_bad = make_envelope(make_event_id(3), &s1, &other_signer.client);
+    let e1 = make_envelope(make_event_id(1), &s1, signer.client_id());
+    let e2 = make_envelope(make_event_id(2), &s2, signer.client_id());
+    let e_bad = make_envelope(make_event_id(3), &s1, other_signer.client_id());
     let append = client
         .append_events(&account, &[e1.clone(), e2.clone(), e_bad])
         .await
@@ -1192,7 +1089,7 @@ async fn all_http_endpoints_round_trip_with_real_signatures() {
 #[tokio::test]
 async fn relay_error_codes_and_transport_errors() {
     let state = MockRelayState::new();
-    let signer = Arc::new(TestSigner::from_seed([3u8; 32]));
+    let signer = test_identity(3);
     state.register_client(&signer);
     *state.signup_token.lock().unwrap() = Some("good-token".into());
 
@@ -1205,7 +1102,7 @@ async fn relay_error_codes_and_transport_errors() {
     let bad_client = RelayClient::new(
         &base_url,
         Arc::new(BadSignatureSigner {
-            client: signer.client.clone(),
+            client: signer.client_id().clone(),
         }),
     )
     .unwrap();
@@ -1240,7 +1137,7 @@ async fn relay_error_codes_and_transport_errors() {
 
     // TooLarge (>256 events)
     let big_batch: Vec<Envelope> = (0..257)
-        .map(|i| make_envelope(make_event_id(i), &s1, &signer.client))
+        .map(|i| make_envelope(make_event_id(i), &s1, signer.client_id()))
         .collect();
     let err = client
         .append_events(&account, &big_batch)
@@ -1249,13 +1146,13 @@ async fn relay_error_codes_and_transport_errors() {
     assert_eq!(err.relay_code(), Some(RelayErrorCode::TooLarge));
     assert!(!err.is_retryable());
 
-    // BadRequest (limit > 1000)
+    // BadRequest (limit = 0)
     let err = client
         .fetch_events(
             &account,
             &FetchEventsParams {
                 after: 0,
-                limit: Some(1001),
+                limit: Some(0),
                 streams: vec![],
             },
         )
@@ -1286,7 +1183,7 @@ async fn clock_offset_estimation_accounts_for_rtt() {
     state.clock_offset_ms.store(5_000, Ordering::Relaxed);
     state.time_delay_ms.store(40, Ordering::Relaxed);
 
-    let signer = Arc::new(TestSigner::from_seed([4u8; 32]));
+    let signer = test_identity(4);
     let base_url = start_mock_relay(Arc::clone(&state)).await;
     let client = RelayClient::new(&base_url, signer).unwrap();
 
@@ -1302,7 +1199,7 @@ async fn clock_offset_estimation_accounts_for_rtt() {
 #[tokio::test]
 async fn subscribe_streams_hello_backlog_live_pings_and_disconnect() {
     let state = MockRelayState::new();
-    let signer = Arc::new(TestSigner::from_seed([5u8; 32]));
+    let signer = test_identity(5);
     state.register_client(&signer);
 
     let base_url = start_mock_relay(Arc::clone(&state)).await;
@@ -1314,7 +1211,7 @@ async fn subscribe_streams_hello_backlog_live_pings_and_disconnect() {
         .create_account(&account, "rg.sig", None)
         .await
         .unwrap();
-    let e1 = make_envelope(make_event_id(1), &s1, &signer.client);
+    let e1 = make_envelope(make_event_id(1), &s1, signer.client_id());
     client
         .append_events(&account, std::slice::from_ref(&e1))
         .await
@@ -1349,7 +1246,7 @@ async fn subscribe_streams_hello_backlog_live_pings_and_disconnect() {
     }
 
     // 3. Live event
-    let e2 = make_envelope(make_event_id(2), &s1, &signer.client);
+    let e2 = make_envelope(make_event_id(2), &s1, signer.client_id());
     client
         .append_events(&account, std::slice::from_ref(&e2))
         .await
@@ -1389,7 +1286,7 @@ async fn subscribe_streams_hello_backlog_live_pings_and_disconnect() {
 #[tokio::test]
 async fn subscribe_resuming_reconnects_and_resumes_from_last_seq() {
     let state = MockRelayState::new();
-    let signer = Arc::new(TestSigner::from_seed([6u8; 32]));
+    let signer = test_identity(6);
     state.register_client(&signer);
 
     let base_url = start_mock_relay(Arc::clone(&state)).await;
@@ -1401,8 +1298,8 @@ async fn subscribe_resuming_reconnects_and_resumes_from_last_seq() {
         .create_account(&account, "rg.sig", None)
         .await
         .unwrap();
-    let e1 = make_envelope(make_event_id(1), &s1, &signer.client);
-    let e2 = make_envelope(make_event_id(2), &s1, &signer.client);
+    let e1 = make_envelope(make_event_id(1), &s1, signer.client_id());
+    let e2 = make_envelope(make_event_id(2), &s1, signer.client_id());
     client
         .append_events(&account, &[e1.clone(), e2.clone()])
         .await
@@ -1442,7 +1339,7 @@ async fn subscribe_resuming_reconnects_and_resumes_from_last_seq() {
 
     // Force disconnect, then append e3 so it must be caught up on resume.
     state.disconnect_ws.notify_waiters();
-    let e3 = make_envelope(make_event_id(3), &s1, &signer.client);
+    let e3 = make_envelope(make_event_id(3), &s1, signer.client_id());
     client.append_events(&account, &[e3]).await.unwrap();
 
     // Wait for reconnected Hello and e3 (seq 3).
@@ -1465,7 +1362,7 @@ async fn subscribe_resuming_reconnects_and_resumes_from_last_seq() {
     assert_eq!(sub.last_seq(), 3);
 
     // Append a live e4 on the resumed connection.
-    let e4 = make_envelope(make_event_id(4), &s1, &signer.client);
+    let e4 = make_envelope(make_event_id(4), &s1, signer.client_id());
     client.append_events(&account, &[e4]).await.unwrap();
     let live = tokio::time::timeout(Duration::from_secs(2), sub.next())
         .await
@@ -1489,13 +1386,13 @@ async fn subscribe_resuming_reconnects_and_resumes_from_last_seq() {
 #[tokio::test]
 async fn subscribe_resuming_stops_on_non_retryable_relay_error() {
     let state = MockRelayState::new();
-    let signer = Arc::new(TestSigner::from_seed([7u8; 32]));
+    let signer = test_identity(7);
     state.register_client(&signer);
     state
         .forbidden_clients
         .lock()
         .unwrap()
-        .insert(signer.client.clone());
+        .insert(signer.client_id().clone());
 
     let base_url = start_mock_relay(Arc::clone(&state)).await;
     let client = RelayClient::new(&base_url, signer).unwrap();

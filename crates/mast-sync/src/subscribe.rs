@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::{
     auth::{build_signed_ws_url, local_now_ms},
-    error::error_from_http,
+    error::{code_from_status, error_from_http},
     types::{SubscribeConfig, SubscribeMessage},
     RelayClient, SyncError,
 };
@@ -171,6 +171,23 @@ fn map_connect_error(err: tungstenite::Error) -> SyncError {
         tungstenite::Error::Http(resp) => {
             let status = resp.status().as_u16();
             let body = resp.body().as_deref().unwrap_or(&[]);
+            if !body.is_empty() {
+                return error_from_http(status, body);
+            }
+            // tungstenite stops reading after the response headers when a server
+            // flushes headers before the body (as workerd/Cloudflare Workers does),
+            // leaving `body` empty. Fall back to the protocol's 1:1 HTTP status mapping.
+            if let Some(code) = code_from_status(status) {
+                return SyncError::Relay {
+                    code,
+                    message: resp
+                        .status()
+                        .canonical_reason()
+                        .unwrap_or("websocket upgrade rejected")
+                        .to_owned(),
+                    status,
+                };
+            }
             error_from_http(status, body)
         }
         other => SyncError::Transport(other.to_string()),
@@ -336,5 +353,30 @@ mod tests {
                 expected_cap / 2
             );
         }
+    }
+
+    #[test]
+    fn map_connect_error_falls_back_to_status_when_ws_body_is_empty() {
+        let resp = tungstenite::http::Response::builder()
+            .status(401)
+            .body(Some(Vec::new()))
+            .unwrap();
+        let err = map_connect_error(tungstenite::Error::Http(resp));
+        assert_eq!(
+            err.relay_code(),
+            Some(crate::RelayErrorCode::Unauthenticated)
+        );
+        assert!(!err.is_retryable());
+
+        let resp_502 = tungstenite::http::Response::builder()
+            .status(502)
+            .body(None)
+            .unwrap();
+        let err_502 = map_connect_error(tungstenite::Error::Http(resp_502));
+        assert!(matches!(
+            err_502,
+            SyncError::UnexpectedStatus { status: 502, .. }
+        ));
+        assert!(err_502.is_retryable());
     }
 }

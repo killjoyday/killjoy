@@ -1,0 +1,360 @@
+//! A typed client for the local API over its Unix socket.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use futures_util::stream::{self, BoxStream, StreamExt};
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::{Method, Request, Response};
+use hyper_util::rt::TokioIo;
+use mast_model::{Attestation, EventId, Mapping, RuleId};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use thiserror::Error;
+
+use crate::{
+    AcceptPairing, AccountCreated, ApiError, CreateAccount, DecideQuery, Decision, Devices,
+    ErrorBody, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted,
+    PairingState, Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template,
+    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WatchQuery,
+    PREFIX,
+};
+
+/// Environment variable that overrides the default socket path.
+pub const SOCKET_ENV: &str = "MAST_SOCKET";
+
+#[derive(Debug, Error)]
+pub enum ClientError {
+    #[error("{}", connect_message(socket, source))]
+    Connect { socket: PathBuf, source: io::Error },
+    #[error("{0}")]
+    Api(#[from] ApiError),
+    #[error("talking to the Mast service: {0}")]
+    Http(String),
+    #[error("unexpected response from the Mast service: {0}")]
+    Decode(String),
+    #[error("no socket path: set XDG_RUNTIME_DIR or {SOCKET_ENV}, or pass --socket")]
+    NoSocketPath,
+}
+
+fn connect_message(socket: &Path, source: &io::Error) -> String {
+    match source.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => format!(
+            "the Mast service isn't running (nothing is listening on {})",
+            socket.display()
+        ),
+        _ => format!("can't connect to {}: {source}", socket.display()),
+    }
+}
+
+/// `$MAST_SOCKET` if set, otherwise `$XDG_RUNTIME_DIR/mast/mast.sock`.
+pub fn default_socket_path() -> Result<PathBuf, ClientError> {
+    if let Some(path) = std::env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|p| !p.is_empty())
+        .map(|dir| PathBuf::from(dir).join("mast").join("mast.sock"))
+        .ok_or(ClientError::NoSocketPath)
+}
+
+/// One request per connection; the socket is local, so connecting is cheap.
+#[derive(Debug, Clone)]
+pub struct Client {
+    socket: PathBuf,
+}
+
+/// The messages of `GET /watch`, in order. Ends when the server closes the stream.
+pub type WatchMessages = BoxStream<'static, Result<WatchMessage, ClientError>>;
+
+impl Client {
+    pub fn new(socket: impl Into<PathBuf>) -> Self {
+        Self {
+            socket: socket.into(),
+        }
+    }
+
+    /// A client for [`default_socket_path`].
+    pub fn from_env() -> Result<Self, ClientError> {
+        default_socket_path().map(Self::new)
+    }
+
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<Response<Incoming>, ClientError> {
+        let stream = tokio::net::UnixStream::connect(&self.socket)
+            .await
+            .map_err(|source| ClientError::Connect {
+                socket: self.socket.clone(),
+                source,
+            })?;
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(|e| ClientError::Http(e.to_string()))?;
+        tokio::spawn(async move {
+            // Errors here also surface on the request, where they are reported.
+            let _ = connection.await;
+        });
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("{PREFIX}{path}"))
+            .header(hyper::header::HOST, "localhost");
+        if body.is_some() {
+            request = request.header(hyper::header::CONTENT_TYPE, "application/json");
+        }
+        let request = request
+            .body(Full::new(Bytes::from(body.unwrap_or_default())))
+            .map_err(|e| ClientError::Http(e.to_string()))?;
+        sender
+            .send_request(request)
+            .await
+            .map_err(|e| ClientError::Http(e.to_string()))
+    }
+
+    async fn call<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<T, ClientError> {
+        let response = self.send(method, path, body).await?;
+        let status = response.status();
+        let bytes = response
+            .into_body()
+            .collect()
+            .await
+            .map_err(|e| ClientError::Http(e.to_string()))?
+            .to_bytes();
+        if !status.is_success() {
+            return Err(error_from(status.as_u16(), &bytes));
+        }
+        serde_json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
+        self.call(Method::GET, path, None).await
+    }
+
+    async fn get_query<Q: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &Q,
+    ) -> Result<T, ClientError> {
+        let query =
+            serde_urlencoded::to_string(query).map_err(|e| ClientError::Http(e.to_string()))?;
+        let path = if query.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{query}")
+        };
+        self.get(&path).await
+    }
+
+    async fn post<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ClientError> {
+        let body = serde_json::to_vec(body).map_err(|e| ClientError::Http(e.to_string()))?;
+        self.call(Method::POST, path, Some(body)).await
+    }
+
+    pub async fn status(&self) -> Result<Status, ClientError> {
+        self.get("/status").await
+    }
+
+    pub async fn create_account(
+        &self,
+        request: &CreateAccount,
+    ) -> Result<AccountCreated, ClientError> {
+        self.post("/account", request).await
+    }
+
+    pub async fn start_pairing(
+        &self,
+        request: &StartPairing,
+    ) -> Result<PairingStarted, ClientError> {
+        self.post("/pairing/start", request).await
+    }
+
+    pub async fn pairing(&self) -> Result<PairingState, ClientError> {
+        self.get("/pairing").await
+    }
+
+    pub async fn accept_pairing(
+        &self,
+        request: &AcceptPairing,
+    ) -> Result<PairingAccepted, ClientError> {
+        self.post("/pairing/accept", request).await
+    }
+
+    pub async fn devices(&self) -> Result<Devices, ClientError> {
+        self.get("/devices").await
+    }
+
+    pub async fn usage_summary(
+        &self,
+        query: &UsageSummaryQuery,
+    ) -> Result<UsageSummary, ClientError> {
+        self.get_query("/usage/summary", query).await
+    }
+
+    pub async fn usage_detail(&self, query: &UsageDetailQuery) -> Result<UsageDetail, ClientError> {
+        self.get_query("/usage/detail", query).await
+    }
+
+    pub async fn events(&self, query: &EventsQuery) -> Result<Events, ClientError> {
+        self.get_query("/events", query).await
+    }
+
+    pub async fn add_event(&self, event: &NewEvent) -> Result<Recorded, ClientError> {
+        self.post("/events", event).await
+    }
+
+    pub async fn rules(&self) -> Result<Rules, ClientError> {
+        self.get("/rules").await
+    }
+
+    pub async fn add_rule(&self, rule: &NewRule) -> Result<RuleAdded, ClientError> {
+        self.post("/rules", rule).await
+    }
+
+    pub async fn add_from_template(&self, template: &Template) -> Result<RuleAdded, ClientError> {
+        self.post("/rules/from-template", template).await
+    }
+
+    pub async fn retire_rule(&self, rule: &RuleId) -> Result<RetireStarted, ClientError> {
+        self.post(&format!("/rules/{rule}/retire"), &serde_json::json!({}))
+            .await
+    }
+
+    pub async fn cancel_retirement(&self, event: &EventId) -> Result<Recorded, ClientError> {
+        self.post(
+            &format!("/retirements/{event}/cancel"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    pub async fn change_mapping(&self, mapping: &Mapping) -> Result<Recorded, ClientError> {
+        self.post("/mappings", mapping).await
+    }
+
+    pub async fn decide(&self, query: &DecideQuery) -> Result<Decision, ClientError> {
+        self.get_query("/decide", query).await
+    }
+
+    pub async fn attest(&self, attestation: &Attestation) -> Result<Recorded, ClientError> {
+        self.post("/attestations", attestation).await
+    }
+
+    /// Opens `GET /watch`. Returns once the server has accepted the
+    /// subscription, so anything stored after this returns is delivered.
+    pub async fn watch(&self, query: &WatchQuery) -> Result<WatchMessages, ClientError> {
+        let query =
+            serde_urlencoded::to_string(query).map_err(|e| ClientError::Http(e.to_string()))?;
+        let path = if query.is_empty() {
+            "/watch".to_owned()
+        } else {
+            format!("/watch?{query}")
+        };
+        let response = self.send(Method::GET, &path, None).await?;
+        let status = response.status();
+        if !status.is_success() {
+            let bytes = response
+                .into_body()
+                .collect()
+                .await
+                .map_err(|e| ClientError::Http(e.to_string()))?
+                .to_bytes();
+            return Err(error_from(status.as_u16(), &bytes));
+        }
+        let state = (response.into_body(), SseParser::default());
+        Ok(stream::unfold(state, |(mut body, mut parser)| async move {
+            loop {
+                if let Some(data) = parser.next_data() {
+                    let message = serde_json::from_str::<WatchMessage>(&data)
+                        .map_err(|e| ClientError::Decode(e.to_string()));
+                    return Some((message, (body, parser)));
+                }
+                match body.frame().await {
+                    Some(Ok(frame)) => {
+                        if let Ok(data) = frame.into_data() {
+                            parser.push(&data);
+                        }
+                    }
+                    Some(Err(e)) => {
+                        return Some((Err(ClientError::Http(e.to_string())), (body, parser)))
+                    }
+                    None => return None,
+                }
+            }
+        })
+        .boxed())
+    }
+}
+
+fn error_from(status: u16, bytes: &[u8]) -> ClientError {
+    match serde_json::from_slice::<ErrorBody>(bytes) {
+        Ok(body) => ClientError::Api(body.error),
+        Err(_) => ClientError::Http(format!(
+            "status {status}: {}",
+            String::from_utf8_lossy(bytes).trim()
+        )),
+    }
+}
+
+/// Splits a server-sent event stream into the `data` of each event.
+/// Comments (keep-alives) and events without data are skipped.
+#[derive(Debug, Default)]
+struct SseParser {
+    /// Bytes received and not yet parsed, without carriage returns. Kept as
+    /// bytes so a character split across two frames isn't damaged.
+    buffer: Vec<u8>,
+}
+
+impl SseParser {
+    fn push(&mut self, bytes: &[u8]) {
+        self.buffer.extend(bytes.iter().filter(|b| **b != b'\r'));
+    }
+
+    fn next_data(&mut self) -> Option<String> {
+        while let Some(end) = self.buffer.windows(2).position(|w| w == b"\n\n") {
+            let block: Vec<u8> = self.buffer.drain(..end + 2).collect();
+            let block = String::from_utf8_lossy(&block);
+            let data: Vec<&str> = block
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:"))
+                .map(|rest| rest.strip_prefix(' ').unwrap_or(rest))
+                .collect();
+            if !data.is_empty() {
+                return Some(data.join("\n"));
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_parser_splits_events_and_skips_comments() {
+        let mut parser = SseParser::default();
+        parser.push(b": keep-alive\n\nevent: rules\ndata: {\"kind\":");
+        assert_eq!(parser.next_data(), None);
+        parser.push(b"\"rules\"}\r\n\r\nevent: x\ndata: a\ndata: b\n\n");
+        assert_eq!(parser.next_data().as_deref(), Some("{\"kind\":\"rules\"}"));
+        assert_eq!(parser.next_data().as_deref(), Some("a\nb"));
+        assert_eq!(parser.next_data(), None);
+    }
+}

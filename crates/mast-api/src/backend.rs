@@ -1,0 +1,62 @@
+use futures_util::stream::BoxStream;
+use mast_model::{Attestation, EventId, Mapping, RuleId};
+
+use crate::{
+    AcceptPairing, AccountCreated, ApiError, CreateAccount, DecideQuery, Decision, Devices, Events,
+    EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted, PairingState, Recorded,
+    RetireStarted, RuleAdded, Rules, StartPairing, Status, Template, UsageDetail, UsageDetailQuery,
+    UsageSummary, UsageSummaryQuery, WatchMessage,
+};
+
+/// Every message the node produces, from the moment of subscribing. Ends
+/// when the node shuts down.
+pub type WatchStream = BoxStream<'static, WatchMessage>;
+
+/// What serves the local API: one method per endpoint. The node implements
+/// it; the server only translates HTTP to these calls.
+///
+/// The server checks request shapes before calling (`NewEvent::check`,
+/// `DecideQuery::check`), so implementations can rely on them. Everything
+/// else, including filling in a new rule's defaults with
+/// [`NewRule::into_rule`] and [`Template::into_rule`], is the backend's job.
+#[async_trait::async_trait]
+pub trait Backend: Send + Sync + 'static {
+    /// `GET /status`.
+    async fn status(&self) -> Result<Status, ApiError>;
+    /// `POST /account`.
+    async fn create_account(&self, request: CreateAccount) -> Result<AccountCreated, ApiError>;
+    /// `POST /pairing/start`.
+    async fn start_pairing(&self, request: StartPairing) -> Result<PairingStarted, ApiError>;
+    /// `GET /pairing`. `not_found` if this device never started one.
+    async fn pairing(&self) -> Result<PairingState, ApiError>;
+    /// `POST /pairing/accept`.
+    async fn accept_pairing(&self, request: AcceptPairing) -> Result<PairingAccepted, ApiError>;
+    /// `GET /devices`.
+    async fn devices(&self) -> Result<Devices, ApiError>;
+    /// `GET /usage/summary`.
+    async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<UsageSummary, ApiError>;
+    /// `GET /usage/detail`.
+    async fn usage_detail(&self, query: UsageDetailQuery) -> Result<UsageDetail, ApiError>;
+    /// `GET /events`.
+    async fn events(&self, query: EventsQuery) -> Result<Events, ApiError>;
+    /// `POST /events`. The event goes to this client's `ext` stream.
+    async fn add_event(&self, event: NewEvent) -> Result<Recorded, ApiError>;
+    /// `GET /watch`. Every message; the server applies the type filter.
+    async fn watch(&self) -> Result<WatchStream, ApiError>;
+    /// `GET /rules`.
+    async fn rules(&self) -> Result<Rules, ApiError>;
+    /// `POST /rules`.
+    async fn add_rule(&self, rule: NewRule) -> Result<RuleAdded, ApiError>;
+    /// `POST /rules/from-template`.
+    async fn add_from_template(&self, template: Template) -> Result<RuleAdded, ApiError>;
+    /// `POST /rules/{id}/retire`.
+    async fn retire_rule(&self, rule: RuleId) -> Result<RetireStarted, ApiError>;
+    /// `POST /retirements/{event}/cancel`. `event` is the `core/retire` event.
+    async fn cancel_retirement(&self, event: EventId) -> Result<Recorded, ApiError>;
+    /// `POST /mappings`.
+    async fn change_mapping(&self, mapping: Mapping) -> Result<Recorded, ApiError>;
+    /// `GET /decide`.
+    async fn decide(&self, query: DecideQuery) -> Result<Decision, ApiError>;
+    /// `POST /attestations`. Recorded in this device's `state` stream.
+    async fn attest(&self, attestation: Attestation) -> Result<Recorded, ApiError>;
+}

@@ -103,6 +103,114 @@ export function requestSigningInput(
   return `mast/request/v1\n${method}\n${pathAndQuery}\n${time}\n${bodySha256}`;
 }
 
+/**
+ * Strips `mast_client`, `mast_time` and `mast_sig` from a WebSocket upgrade
+ * `pathAndQuery`, leaving all other query parameters in their original order
+ * and encoding (and removing `?` if none remain).
+ */
+export function stripAuthQuery(pathAndQuery: string): {
+  pathAndQuery: string;
+  client: string | null;
+  time: string | null;
+  sig: string | null;
+} {
+  const q = pathAndQuery.indexOf("?");
+  if (q === -1) return { pathAndQuery, client: null, time: null, sig: null };
+  const path = pathAndQuery.slice(0, q);
+  const query = pathAndQuery.slice(q + 1);
+  let client: string | null = null;
+  let time: string | null = null;
+  let sig: string | null = null;
+  const kept: string[] = [];
+  for (const part of query.split("&")) {
+    if (part === "") continue;
+    const eq = part.indexOf("=");
+    const key = eq === -1 ? part : part.slice(0, eq);
+    const val = eq === -1 ? "" : part.slice(eq + 1);
+    if (key === "mast_client") client ??= val;
+    else if (key === "mast_time") time ??= val;
+    else if (key === "mast_sig") sig ??= val;
+    else kept.push(part);
+  }
+  return {
+    pathAndQuery: kept.length > 0 ? `${path}?${kept.join("&")}` : path,
+    client,
+    time,
+    sig,
+  };
+}
+
+export interface StoredGrant {
+  payload: GrantPayload;
+  registeredAt: number;
+}
+
+export interface GrantStore {
+  isRoot(signKey: string): boolean;
+  /** Grants for `client` registered at or before `at`, newest registration first. */
+  grantsFor(client: string, at: number): StoredGrant[];
+  /**
+   * Earliest effective revocation time `min(revoked_at, registered_at)` for
+   * `client` from valid revocations (optionally restricted to revocations
+   * registered strictly before `knownBefore`), or null if not revoked.
+   */
+  revokedAt(client: string, knownBefore?: number): number | null;
+}
+
+export function canIssue(grant: GrantPayload): boolean {
+  return grant.issue && grant.kind === "device";
+}
+
+/** Whether one grant's expiry and issuer chain are valid at `t` (revocation is checked by the caller). */
+export function grantChainValid(
+  store: GrantStore,
+  grant: GrantPayload,
+  registeredAt: number,
+  t: number,
+  depth = 1,
+  knownBefore?: number,
+): boolean {
+  if (depth > MAX_CHAIN) return false;
+  if (grant.expires_at !== null && grant.expires_at <= t) return false;
+  if (grant.issuer === grant.client) return store.isRoot(grant.sign_key);
+  return issuingGrantAt(store, grant.issuer, registeredAt, depth + 1, knownBefore) !== null;
+}
+
+/**
+ * The single grant of `client` that applies at time `t`, or null.
+ * Per docs/protocol.md, if several grants are valid at `t`, the most recently
+ * registered one applies.
+ */
+export function validGrantAt(
+  store: GrantStore,
+  client: string,
+  t: number,
+  depth = 1,
+  knownBefore?: number,
+): GrantPayload | null {
+  if (depth > MAX_CHAIN) return null;
+  const cutoff = store.revokedAt(client, knownBefore);
+  if (cutoff !== null && cutoff <= t) return null;
+  for (const { payload, registeredAt } of store.grantsFor(client, t)) {
+    if (grantChainValid(store, payload, registeredAt, t, depth, knownBefore)) {
+      return payload;
+    }
+  }
+  return null;
+}
+
+/** `validGrantAt` when the applying grant is a device grant with `issue: true`. */
+export function issuingGrantAt(
+  store: GrantStore,
+  client: string,
+  t: number,
+  depth = 1,
+  knownBefore?: number,
+): GrantPayload | null {
+  const grant = validGrantAt(store, client, t, depth, knownBefore);
+  return grant !== null && canIssue(grant) ? grant : null;
+}
+
 export function eventSigningInput(e: Envelope, bodySha256: string): string {
   return `mast/event/v1\n${e.id}\n${e.stream}\n${e.sender}\n${e.epoch}\n${e.slot ?? ""}\n${bodySha256}`;
 }

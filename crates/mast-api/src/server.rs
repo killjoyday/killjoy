@@ -1,0 +1,317 @@
+//! The HTTP server over a [`Backend`]: an axum router, and [`serve_unix`] to
+//! run it on the local socket.
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::{Stream, StreamExt};
+use mast_model::{Attestation, EventId, Mapping, RuleId};
+use tokio::sync::watch;
+
+use crate::{
+    AcceptPairing, AccountCreated, ApiError, Backend, CreateAccount, DecideQuery, Decision,
+    Devices, ErrorBody, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted,
+    PairingState, Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template,
+    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
+};
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = StatusCode::from_u16(self.code.http_status())
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        (status, Json(ErrorBody { error: self })).into_response()
+    }
+}
+
+#[derive(Clone)]
+struct AppState {
+    backend: Arc<dyn Backend>,
+    /// Becomes true when the server is shutting down, which ends open
+    /// `/watch` streams so a graceful shutdown doesn't wait on them.
+    shutdown: watch::Receiver<bool>,
+    /// Keeps the channel open for routers that are never shut down.
+    _sender: Arc<watch::Sender<bool>>,
+}
+
+/// The router for every endpoint, under `/v1`.
+pub fn router(backend: Arc<dyn Backend>) -> Router {
+    let (sender, shutdown) = watch::channel(false);
+    router_with_shutdown(backend, Arc::new(sender), shutdown)
+}
+
+fn router_with_shutdown(
+    backend: Arc<dyn Backend>,
+    sender: Arc<watch::Sender<bool>>,
+    shutdown: watch::Receiver<bool>,
+) -> Router {
+    let api = Router::new()
+        .route("/status", get(status))
+        .route("/account", post(create_account))
+        .route("/pairing", get(pairing))
+        .route("/pairing/start", post(start_pairing))
+        .route("/pairing/accept", post(accept_pairing))
+        .route("/devices", get(devices))
+        .route("/usage/summary", get(usage_summary))
+        .route("/usage/detail", get(usage_detail))
+        .route("/events", get(events).post(add_event))
+        .route("/watch", get(watch_events))
+        .route("/rules", get(rules).post(add_rule))
+        .route("/rules/from-template", post(add_from_template))
+        .route("/rules/{id}/retire", post(retire_rule))
+        .route("/retirements/{event}/cancel", post(cancel_retirement))
+        .route("/mappings", post(change_mapping))
+        .route("/decide", get(decide))
+        .route("/attestations", post(attest));
+    Router::new()
+        .nest(PREFIX, api)
+        .fallback(|| async { ApiError::not_found("no such endpoint") })
+        .method_not_allowed_fallback(|| async {
+            ApiError::new(crate::ErrorCode::BadRequest, "method not allowed")
+        })
+        .with_state(AppState {
+            backend,
+            shutdown,
+            _sender: sender,
+        })
+}
+
+/// Serves the API on a Unix socket at `path` until `shutdown` completes.
+///
+/// Creates the socket's directory (mode 700) if it is missing, removes a
+/// stale socket left by a previous run, and refuses to start if another
+/// server answers on it or something other than a socket is there. The
+/// socket gets mode 600 and is removed on a clean shutdown.
+pub async fn serve_unix(
+    path: impl AsRef<Path>,
+    backend: Arc<dyn Backend>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    let path = path.as_ref();
+    let listener = bind_unix(path).await?;
+    let (sender, receiver) = watch::channel(false);
+    let sender = Arc::new(sender);
+    let app = router_with_shutdown(backend, sender.clone(), receiver);
+    let result = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            sender.send_replace(true);
+        })
+        .await;
+    let _ = std::fs::remove_file(path);
+    result
+}
+
+/// Prepares the directory and binds the socket with mode 600.
+pub async fn bind_unix(path: &Path) -> io::Result<tokio::net::UnixListener> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => {
+            if tokio::net::UnixStream::connect(path).await.is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("another server is listening on {}", path.display()),
+                ));
+            }
+            std::fs::remove_file(path)?;
+        }
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} exists and is not a socket", path.display()),
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let listener = tokio::net::UnixListener::bind(path)?;
+    // The directory is private to this user, so nobody else can reach the
+    // socket in the moment before its own mode is set.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+type ApiResult<T> = Result<Json<T>, ApiError>;
+
+fn body<T>(input: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    input
+        .map(|Json(value)| value)
+        .map_err(|e| ApiError::bad_request(e.body_text()))
+}
+
+fn query<T>(input: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
+    input
+        .map(|Query(value)| value)
+        .map_err(|e| ApiError::bad_request(e.body_text()))
+}
+
+fn path_param(input: Result<UrlPath<String>, PathRejection>) -> Result<String, ApiError> {
+    input
+        .map(|UrlPath(value)| value)
+        .map_err(|e| ApiError::bad_request(e.body_text()))
+}
+
+async fn status(State(s): State<AppState>) -> ApiResult<Status> {
+    s.backend.status().await.map(Json)
+}
+
+async fn create_account(
+    State(s): State<AppState>,
+    input: Result<Json<CreateAccount>, JsonRejection>,
+) -> ApiResult<AccountCreated> {
+    s.backend.create_account(body(input)?).await.map(Json)
+}
+
+async fn start_pairing(
+    State(s): State<AppState>,
+    input: Result<Json<StartPairing>, JsonRejection>,
+) -> ApiResult<PairingStarted> {
+    s.backend.start_pairing(body(input)?).await.map(Json)
+}
+
+async fn pairing(State(s): State<AppState>) -> ApiResult<PairingState> {
+    s.backend.pairing().await.map(Json)
+}
+
+async fn accept_pairing(
+    State(s): State<AppState>,
+    input: Result<Json<AcceptPairing>, JsonRejection>,
+) -> ApiResult<PairingAccepted> {
+    s.backend.accept_pairing(body(input)?).await.map(Json)
+}
+
+async fn devices(State(s): State<AppState>) -> ApiResult<Devices> {
+    s.backend.devices().await.map(Json)
+}
+
+async fn usage_summary(
+    State(s): State<AppState>,
+    input: Result<Query<UsageSummaryQuery>, QueryRejection>,
+) -> ApiResult<UsageSummary> {
+    let q = query(input)?;
+    if q.to < q.from {
+        return Err(ApiError::bad_request("to is before from"));
+    }
+    s.backend.usage_summary(q).await.map(Json)
+}
+
+async fn usage_detail(
+    State(s): State<AppState>,
+    input: Result<Query<UsageDetailQuery>, QueryRejection>,
+) -> ApiResult<UsageDetail> {
+    let q = query(input)?;
+    if q.to < q.from {
+        return Err(ApiError::bad_request("to is before from"));
+    }
+    s.backend.usage_detail(q).await.map(Json)
+}
+
+async fn events(
+    State(s): State<AppState>,
+    input: Result<Query<EventsQuery>, QueryRejection>,
+) -> ApiResult<Events> {
+    s.backend.events(query(input)?).await.map(Json)
+}
+
+async fn add_event(
+    State(s): State<AppState>,
+    input: Result<Json<NewEvent>, JsonRejection>,
+) -> ApiResult<Recorded> {
+    let event = body(input)?;
+    event.check()?;
+    s.backend.add_event(event).await.map(Json)
+}
+
+async fn watch_events(
+    State(s): State<AppState>,
+    input: Result<Query<WatchQuery>, QueryRejection>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let filter = query(input)?;
+    let messages = s.backend.watch().await?;
+    let mut shutdown = s.shutdown.clone();
+    let stream = messages
+        .filter(move |message| std::future::ready(filter.passes(message)))
+        .map(|message| {
+            // These types have only string map keys, so serializing can't fail.
+            let data = serde_json::to_string(&message).unwrap_or_default();
+            Ok(Event::default().event(message.kind()).data(data))
+        })
+        .take_until(async move {
+            let _ = shutdown.wait_for(|stopping| *stopping).await;
+        });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+async fn rules(State(s): State<AppState>) -> ApiResult<Rules> {
+    s.backend.rules().await.map(Json)
+}
+
+async fn add_rule(
+    State(s): State<AppState>,
+    input: Result<Json<serde_json::Value>, JsonRejection>,
+) -> ApiResult<RuleAdded> {
+    let rule = NewRule::from_value(body(input)?)?;
+    s.backend.add_rule(rule).await.map(Json)
+}
+
+async fn add_from_template(
+    State(s): State<AppState>,
+    input: Result<Json<Template>, JsonRejection>,
+) -> ApiResult<RuleAdded> {
+    s.backend.add_from_template(body(input)?).await.map(Json)
+}
+
+async fn retire_rule(
+    State(s): State<AppState>,
+    id: Result<UrlPath<String>, PathRejection>,
+) -> ApiResult<RetireStarted> {
+    let id = RuleId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    s.backend.retire_rule(id).await.map(Json)
+}
+
+async fn cancel_retirement(
+    State(s): State<AppState>,
+    event: Result<UrlPath<String>, PathRejection>,
+) -> ApiResult<Recorded> {
+    let event =
+        EventId::parse(path_param(event)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    s.backend.cancel_retirement(event).await.map(Json)
+}
+
+async fn change_mapping(
+    State(s): State<AppState>,
+    input: Result<Json<Mapping>, JsonRejection>,
+) -> ApiResult<Recorded> {
+    s.backend.change_mapping(body(input)?).await.map(Json)
+}
+
+async fn decide(
+    State(s): State<AppState>,
+    input: Result<Query<DecideQuery>, QueryRejection>,
+) -> ApiResult<Decision> {
+    let q = query(input)?;
+    q.check()?;
+    s.backend.decide(q).await.map(Json)
+}
+
+async fn attest(
+    State(s): State<AppState>,
+    input: Result<Json<Attestation>, JsonRejection>,
+) -> ApiResult<Recorded> {
+    s.backend.attest(body(input)?).await.map(Json)
+}

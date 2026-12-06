@@ -1,0 +1,35 @@
+[package]
+name = "mast-cli"
+description = "The `mast` command: a client of the local API, and the MCP server."
+version.workspace = true
+edition.workspace = true
+# rmcp needs 1.88.
+rust-version = "1.88"
+publish.workspace = true
+
+[[bin]]
+name = "mast"
+path = "src/main.rs"
+
+[dependencies]
+mast-model.workspace = true
+mast-api = { workspace = true, features = ["client"] }
+anyhow = "1"
+clap.workspace = true
+chrono = { workspace = true, features = ["clock"] }
+futures-util.workspace = true
+rand.workspace = true
+data-encoding.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "signal"] }
+
+[dev-dependencies]
+mast-api = { workspace = true, features = ["server", "client", "testing"] }
+assert_cmd.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "process", "io-util"] }
+
+[lints]
+workspace = true

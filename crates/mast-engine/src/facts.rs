@@ -131,3 +131,34 @@ pub struct Evaluation {
     /// new event. `None` if nothing is pending.
     pub next_change: Option<TimeMs>,
 }
+
+/// One rule as [`crate::Engine::rules`] reports it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleState {
+    /// The rule as the engine reads it. For an unreadable rule, the plain
+    /// block of its target that is applied in its place.
+    pub rule: mast_model::Rule,
+    /// The `core/rule` event that carried it.
+    pub event: mast_model::EventId,
+    /// When the rule started: the relay's `received` time, or now for a block
+    /// this device made and hasn't sent yet.
+    pub received: TimeMs,
+    /// See [`ActiveBlock::unreadable`].
+    pub unreadable: bool,
+    /// Whether the rule covers this device's person.
+    pub applies_here: bool,
+    /// For a block: in force now, ignoring allows. For an allow: in force now.
+    pub in_force: bool,
+    /// For a block: lifted by its exit now.
+    pub lifted: bool,
+    /// For a block lifted by a granted exit: when that lift ends.
+    pub lifted_until: Option<TimeMs>,
+    /// When a pending retirement takes effect, if one counts and that is
+    /// still in the future.
+    pub retiring_at: Option<TimeMs>,
+    /// A retirement has taken effect.
+    pub retired: bool,
+    /// For an allow: the live blocks it currently wins against, for activity
+    /// both match.
+    pub wins_against: Vec<RuleId>,
+}
