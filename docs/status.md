@@ -52,19 +52,21 @@ Updated as work lands. Newest first.
 - The default catalogue has 489 services (it had 32) in a tree of 35 categories, with 1,048 identifiers: 413 Android packages, 155 Linux ids, 77 Windows ids and 403 domains, and 30 sections of sites. All but 8 were checked against a source (the Play Store listing, the site, Flathub, the Snap Store, Arch package lists, Scoop, winget, the Microsoft Store), recorded in `crates/mast-catalog/data/sources.json`; `tools/recheck.py` fetches them again. Every old category name still matches what it matched. Tests keep an identifier out of two services and the embedded file under 160 KiB (it is 72 KB; the WebAssembly core grew 16 KB gzipped). See `docs/catalogue.md`.
 - Shared limits block on time. A device's run loop slept out the plan it made before an evaluation outside the loop (another device's count arriving, a direct `observe`, an API request) brought its wake-up forward, so a shared limit could be passed by up to a 15-second tick; `mast-node-e2e` was late in about a third of runs at every commit since shared-limit wake-ups landed, and every time against the deployed relay. The loop now watches the plan while it sleeps: 0.03–0.42 s past the limit in 23 local runs and 0.27 s against the deployed relay. Counting also stops at once when the person goes idle without sound and when a 30-second sound hold runs out.
 - `mast rule add` says a rule about someone else waits for them, and `mast` leaves quietly when the reader of its output goes away (`mast usage | head`).
+- Android caught up with the core: Settings shows Mast's clock against the phone's and a phone with no account can keep time with a relay (off by default); the Inbox shows a proposed mapping and what it would change; category and service names come from the catalogue and the rule editor picks kinds from a tree; the block screen says when an ask is in but waiting for the relay, and refuses a second ask; a root can withdraw an invitation it made (`Node::withdraw_invitation`); chips, options and picker rows read as checkboxes or radio buttons to TalkBack and text fields carry their labels. Walked on the emulator, including a reboot to see the clock fall behind and the setting correct it. `mast-ffi` has a two-person `accept_rule` test.
+- A second security review (2026-12-07, at `b82fdf1`), in `docs/security.md`. The first review's nine findings are still fixed. Four new findings, each with a test that is ignored or skipped until its fix lands: an earned way through opens without earning, through `POST /attestations`; any app or agent of the person can use a way through; limited clients can fill an account's storage with no way to free it; a dishonest relay can cut off an upgraded account's version 1 grants. Five design questions, the largest being that one device can make every person's devices block everything for good.
 
 ## In progress
 
-- `lane/android-followups`: the Android app catching up with the core: keeping time with a relay, mappings in the Inbox, names and categories from the catalogue, a block-screen state for an ask that is due while the relay can't be reached, labels on text fields.
-- `lane/security2`: a second adversarial review of what landed since the first: grant version 2, acceptance, ways through a block, mappings, pruning, quotas, time, the web app and the local API.
+- `lane/exits`: findings 1 and 2 of the second review. Ways through a block move from `mast-ffi` into the node, so earning is checked wherever it is claimed, a use counts only from a device of the rule's subject, and every platform can use them.
+- `lane/quota-shares`: findings 3 and 4. Apps and agents get a share of an account's storage that can't crowd out devices, a revoked client's own stream can be cleared, and a device pins the grant order it has seen.
 - `lane/engine-gaps`: opens of sites and sections counting toward limits, usage in a local selection, short intervals from fast page changes.
 
 ## Next
 
 - An app icon: `design/icons/` holds the proposals and `design/icons/lashing.html` the variations on the one preferred so far; none is exported to the apps yet.
-- Android: screens for keeping time with a relay (`Device::clock_status`), for a mapping in a proposal and its effect, a block-screen state for an ask that is due while the relay can't be reached, labels on text fields for TalkBack, and a way for a root to cancel an invitation.
+- Android: the rule editor's app list ignores the account's own mappings; the app has not been used with TalkBack itself, only checked in the accessibility tree.
+- The browser extension reports a tab as playing only when it makes sound, so a muted video stops counting once the person is idle (second review, question B).
 - Sound from native apps, and mappings in proposals.
-- Android and `mast-ffi`: category names and service names from the catalogue (`Format.kt` hard-codes its own), so the app shows "Google Maps" and the new categories.
 - Who may bind a child (`docs/security.md`, decision G).
 
 ## Known gaps
@@ -75,10 +77,9 @@ Updated as work lands. Newest first.
 - Fast page changes produce many short foreground intervals when the browser briefly reports no site.
 - A shared limit across three or more devices is covered by node tests on a fake clock, not end to end.
 - A relay that withholds an account's first version 2 grant from a device moves that device's cut-off for needing acceptance later, so older rules about someone else count there unasked. The rules log doesn't catch it and nothing tests it.
-- `mast-ffi`'s `accept_rule` is tested on a device's own rule only; acceptance between two people is covered by the node tests, `mast-node-e2e` and the emulator walk.
 - Accounts made before grant version 2: clients a root already made for another person stay valid, a relay run by a root could backdate a version 1 grant, and names stay in the version 1 grants the relay already holds. A person who loses every device rejoins as a new person; key recovery is not built.
 - Nothing since the afternoon of 2026-12-06 has run on Windows: the ThinkPad was offline. Its installed service is on that day's build, which keeps its account but can't admit anything under grant version 2. Still to run there: the Windows test programs, the upgrade in place, interval observation, a block, the dashboard and its token file's access list, and pairing under version 2.
-- Android, not seen working: NFC tags (no NFC on an emulator), pickup counting (needs real unlocks), cancelling while joining an existing account, and anything on a real phone since `lane/android`'s own build. A waited ask opens only once the relay has stamped it, and while the relay can't be reached the block screen wrongly offers to ask again.
+- Android, not seen working: NFC tags (no NFC on an emulator), pickup counting (needs real unlocks), an ask made while the relay is already down (unit tests only), and anything on a real phone since `lane/android`'s own build.
 - Devices on older builds still drop mappings from capped clients and keep the lock-out allowlist hole; two devices on different builds can disagree about a capped add until both update, the older being the looser.
 - The node's catch-up read after a missing rules event is not tested against a relay that withholds an event and later delivers it.
 - Linux: lock out on KDE and GNOME under Wayland, screen off on real X11 hardware, and the systemd user unit across a real login are covered by unit tests and dry runs only.
