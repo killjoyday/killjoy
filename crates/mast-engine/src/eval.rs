@@ -174,7 +174,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// When the rule stops applying, if a retirement that counts exists.
-    fn retired_at(&self, r: &RuleEntry) -> Option<TimeMs> {
+    pub fn retired_at(&self, r: &RuleEntry) -> Option<TimeMs> {
         let owner = &r.rule.owner;
         let at =
             self.ix
@@ -239,6 +239,18 @@ impl<'a> Ctx<'a> {
                 start <= self.now && self.now < end
             }),
         }
+    }
+
+    /// When a granted exit that lifts the rule now ends. `None` if the rule
+    /// isn't lifted by a granted exit at the moment.
+    pub fn lifted_until(&self, r: &RuleEntry) -> Option<TimeMs> {
+        let grants = r.rule.unless.as_ref()?.grants_ms?;
+        self.exit_receipts(r)
+            .flatten()
+            .map(|start| (start, start.plus(ms(grants))))
+            .filter(|(start, end)| *start <= self.now && self.now < *end)
+            .map(|(_, end)| end)
+            .max()
     }
 
     /// `received` of each `exit_used` receipt for the rule from a device of its subject.

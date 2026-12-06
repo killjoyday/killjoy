@@ -26,7 +26,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use facts::{
-    ActiveBlock, Activity, ClientFacts, Decision, Evaluation, Facts, Now, Restriction, StreamFacts,
+    ActiveBlock, Activity, ClientFacts, Decision, Evaluation, Facts, Now, Restriction, RuleState,
+    StreamFacts,
 };
 use mast_model::{ClientId, EventId};
 pub use time::{day_start, week_start};
@@ -223,6 +224,53 @@ impl Engine {
             })
             .collect();
         Decision { restrictions }
+    }
+
+    /// Every rule that counts, with its state now, ordered by rule id. Unlike
+    /// [`Engine::evaluate`] this includes rules for other people and rules
+    /// that have retired, and it changes nothing.
+    pub fn rules(&self, facts: &Facts, now: &Now) -> Vec<RuleState> {
+        let ctx = self.context(facts, now);
+        let blocks: Vec<_> = ctx
+            .ix
+            .rules
+            .values()
+            .filter(|r| r.rule.kind == RuleKind::Block && ctx.live(r))
+            .collect();
+        ctx.ix
+            .rules
+            .values()
+            .map(|r| {
+                let retired_at = ctx.retired_at(r);
+                let block = r.rule.kind == RuleKind::Block;
+                let lifted = block && ctx.live(r) && ctx.lifted(r);
+                RuleState {
+                    rule: r.rule.clone(),
+                    event: r.event.clone(),
+                    received: r.received,
+                    unreadable: r.unreadable,
+                    applies_here: ctx.applies_here(r),
+                    in_force: if block {
+                        ctx.live(r) && ctx.when_holds(r) && !lifted
+                    } else {
+                        ctx.allow_in_force(r)
+                    },
+                    lifted,
+                    lifted_until: if lifted { ctx.lifted_until(r) } else { None },
+                    retiring_at: retired_at.filter(|at| *at > now.time),
+                    retired: retired_at.is_some_and(|at| at <= now.time),
+                    wins_against: if block || !ctx.live(r) {
+                        Vec::new()
+                    } else {
+                        blocks
+                            .iter()
+                            .filter(|b| ctx.allow_wins(r, b))
+                            .map(|b| b.rule.id.clone())
+                            .collect()
+                    },
+                }
+            })
+            .collect()
     }
 
     /// The engine's whole state, for a `core/snapshot` or local storage.

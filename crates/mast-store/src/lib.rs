@@ -315,6 +315,40 @@ mod tests {
     }
 
     #[test]
+    fn delete_events_removes_events_and_their_outbox_entries() {
+        let store = Store::open_in_memory().unwrap();
+        let kept = sample_decoded(
+            event_id("0001"),
+            stream_id('a'),
+            client_id('b'),
+            "core/usage",
+            1,
+            Some(1),
+            Some(1),
+        );
+        let gone = sample_decoded(
+            event_id("0002"),
+            stream_id('a'),
+            client_id('b'),
+            "core/usage",
+            2,
+            None,
+            None,
+        );
+        store.put_event(&kept, None).unwrap();
+        store
+            .record_local_event(&gone, &sample_envelope(&gone, None))
+            .unwrap();
+        assert_eq!(
+            store.delete_events(std::slice::from_ref(&gone.id)).unwrap(),
+            1
+        );
+        assert!(store.get_event(&gone.id).unwrap().is_none());
+        assert!(store.get_event(&kept.id).unwrap().is_some());
+        assert_eq!(store.pending_outbox_count().unwrap(), 0);
+    }
+
+    #[test]
     fn put_event_is_idempotent_and_fills_missing_seq_and_received() {
         let store = Store::open_in_memory().unwrap();
         let id = event_id("0001");
