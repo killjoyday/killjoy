@@ -37,6 +37,12 @@ Updated as work lands. Newest first.
 - Web: a pinned clock for the demo backend (the midnight e2e failure), a CI job that builds and tests the web app, "What counted" on a rule, nested categories and section mappings on the Categories screen, a sealed cache so a visit fetches only new events, and the web app's e2e suite passing in Firefox as well as Chromium.
 - `mast-node-e2e` spends real time on its shared limit, which interval observation needs, and passes against the deployed relay.
 
+## In progress
+
+- Rules about someone else (decision G), on `lane/subject-consent`.
+- Prompt contributions toward shared limits, cancelling a pairing, and Android screens for people, on `lane/node-followups`.
+- Bringing the Windows service on the ThinkPad up to `main` and grant version 2, on `lane/windows-v2`.
+
 ## Next
 
 - Sound from native apps, and mappings in proposals.
