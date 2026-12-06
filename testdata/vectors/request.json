@@ -37,5 +37,39 @@
       "signing_input": "mast/request/v1\nPOST\n/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/revocations\n1796100060000\nZvWA0XESzx0MCEvc2JGq9eN_0lWs579rgBlb8VXALU0",
       "time": 1796100060000
     }
+  ],
+  "websocket_requests": [
+    {
+      "body": "",
+      "body_sha256": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+      "method": "GET",
+      "path_and_query": "/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe?after=5",
+      "query": {
+        "mast_client": "c_zctrigqajxm7pzb2jv4bypjd2e",
+        "mast_sig": "g9Hiv7eXOs4pbgCImIPGoqaimAtaFIswiNdbHtPI0v3CPvt8NX8zaiB3XFgdnxqw4qXbTCVgGO_0JO7t73-4CQ",
+        "mast_time": "1796100060000"
+      },
+      "sent_path_and_query": "/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe?after=5&mast_client=c_zctrigqajxm7pzb2jv4bypjd2e&mast_time=1796100060000&mast_sig=g9Hiv7eXOs4pbgCImIPGoqaimAtaFIswiNdbHtPI0v3CPvt8NX8zaiB3XFgdnxqw4qXbTCVgGO_0JO7t73-4CQ",
+      "sig": "g9Hiv7eXOs4pbgCImIPGoqaimAtaFIswiNdbHtPI0v3CPvt8NX8zaiB3XFgdnxqw4qXbTCVgGO_0JO7t73-4CQ",
+      "signer_key": "xK7Rqu198NYmqD92XEN9C0Q9EKzSw2_wj0xO8uMGsGk",
+      "signing_input": "mast/request/v1\nGET\n/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe?after=5\n1796100060000\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+      "time": 1796100060000
+    },
+    {
+      "body": "",
+      "body_sha256": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+      "method": "GET",
+      "path_and_query": "/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe",
+      "query": {
+        "mast_client": "c_zctrigqajxm7pzb2jv4bypjd2e",
+        "mast_sig": "oIdXjLRB0flXCCk0V6MTek_5xiWfvARctPtwuMU2lzSR82xqPxIItj2nyzCLlccAhgnPJ06d63iguAxvrER1Cw",
+        "mast_time": "1796100060000"
+      },
+      "sent_path_and_query": "/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe?mast_client=c_zctrigqajxm7pzb2jv4bypjd2e&mast_time=1796100060000&mast_sig=oIdXjLRB0flXCCk0V6MTek_5xiWfvARctPtwuMU2lzSR82xqPxIItj2nyzCLlccAhgnPJ06d63iguAxvrER1Cw",
+      "sig": "oIdXjLRB0flXCCk0V6MTek_5xiWfvARctPtwuMU2lzSR82xqPxIItj2nyzCLlccAhgnPJ06d63iguAxvrER1Cw",
+      "signer_key": "xK7Rqu198NYmqD92XEN9C0Q9EKzSw2_wj0xO8uMGsGk",
+      "signing_input": "mast/request/v1\nGET\n/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe\n1796100060000\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+      "time": 1796100060000
+    }
   ]
 }

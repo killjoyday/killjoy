@@ -61,7 +61,7 @@ Each stream epoch has an X25519 key pair. A device announces the public key with
 { "v": 1, "account": "a_…", "stream": "s_…", "epoch": 1, "enc_key": "b64", "issued_at": 0, "issuer": "c_…" }
 ```
 
-carried as `payload_b64 + "." + sig_b64`, where the signature is Ed25519 over `"mast/streamkey/v1\n" + payload_b64` by the issuer, who must hold a valid device grant. Clients verify this before encrypting to the key, so the relay can't substitute its own.
+carried as `payload_b64 + "." + sig_b64`, where the signature is Ed25519 over `"mast/streamkey/v1\n" + payload_b64` by the issuer, who must hold a valid device grant with `issue: true`. Clients verify this before encrypting to the key, so the relay can't substitute its own.
 
 The private key is wrapped to each reader with HPKE: `info = "mast/keywrap/v1"`, `aad = stream + "\n" + epoch + "\n" + reader client id`, plaintext = the 32-byte private key.
 
@@ -118,7 +118,7 @@ A grant says what one client may do. It is `payload_b64 + "." + sig_b64`, with t
 - Any other grant is valid if its signature verifies under the issuer's `sign_key`, the issuer's own grant is valid and has `issue: true`, it has not expired and its client has not been revoked. Chains are at most 4 long, counting the root grant and the client's own.
 - "Valid" for an issuer means valid when the relay registered the grant it issued, using the `registered_at` times from `GET /accounts/{a}/grants`. A grant stays valid after its issuer expires or is revoked, as long as the issuer was valid at that moment.
 - `rules` is absent for clients that may not touch rules. `add_block.max_retire_ms` caps the retirement delay of blocks the client adds; `null` means no cap. The relay ignores `rules`; devices enforce it.
-- A **revocation** is `payload_b64 + "." + sig_b64` over `"mast/revoke/v1\n" + payload_b64`, with payload `{ "v": 1, "account", "client", "revoked_at", "issuer" }`, issued by a device. A revoked client is refused at once. Grants a revoked device issued before it was revoked stay valid, where "before" means the relay registered the grant before `revoked_at`, or before it registered the revocation if that is earlier. `issued_at` is the issuer's own claim and doesn't count, so a stolen key can't backdate grants, and a backdated `revoked_at` also cuts off grants registered since then. A grant registered in the same millisecond as the revocation counts as after it.
+- A **revocation** is `payload_b64 + "." + sig_b64` over `"mast/revoke/v1\n" + payload_b64`, with payload `{ "v": 1, "account", "client", "revoked_at", "issuer" }`, issued by a device with `issue: true`. A revoked client is refused at once. Grants a revoked device issued before it was revoked stay valid, where "before" means the relay registered the grant before `revoked_at`, or before it registered the revocation if that is earlier. `issued_at` is the issuer's own claim and doesn't count, so a stolen key can't backdate grants, and a backdated `revoked_at` also cuts off grants registered since then. A grant registered in the same millisecond as the revocation counts as after it.
 
 Precisely, whether a client holds a valid grant at time T is decided from the relay's `registered_at` times (as `GET /accounts/{a}/grants` lists them), because `issued_at` and `revoked_at` are only the issuer's claims. `testdata/vectors/grants.json` has a worked example.
 
@@ -143,7 +143,7 @@ over `"mast/request/v1\n" + METHOD + "\n" + path-and-query + "\n" + time + "\n" 
 
 ## Relay API
 
-All paths are under `/v1`. Errors are `{ "error": { "code": "…", "message": "…" } }` with a matching HTTP status. Codes: `bad_request`, `unauthenticated`, `forbidden`, `not_found`, `conflict`, `too_large`, `rate_limited`.
+All paths are under `/v1`. Errors are `{ "error": { "code": "…", "message": "…" } }` with a matching HTTP status: `bad_request` (400), `unauthenticated` (401), `forbidden` (403), `not_found` (404), `conflict` (409), `too_large` (413), `rate_limited` (429).
 
 | Method and path | Purpose |
 |---|---|
@@ -163,7 +163,7 @@ All paths are under `/v1`. Errors are `{ "error": { "code": "…", "message": "�
 
 For each appended event the relay checks that the sender is the authenticated client, its grant allows `append` on the stream, the signature verifies and the stream epoch has been announced. A rejected event's `code` is `bad_request` (malformed), `too_large`, `forbidden` (another sender, no `append` grant, or a bad signature), `not_found` (epoch not announced) or `conflict` (the id is already used in another stream or by another sender). An id that was replaced through its slot still counts as existing: sending it again returns its original `seq` and `received` and doesn't bring it back.
 
-Reads: asking for a `stream` the caller may not read is `forbidden`. The relay may return fewer than `limit` events; `more` says whether more follow, and `next` is the `seq` of the last event returned (or `after` if none).
+Reads: asking for a `stream` the caller may not read is `forbidden`. `limit` of 0 is `bad_request`; values above 1000 are clamped to 1000. The relay may return fewer than `limit` events; `more` says whether more follow, and `next` is the `seq` of the last event returned (or `after` if none).
 
 Writes return `{ "registered_at": ms }` (account creation returns the same shape as `GET /accounts/{a}`). Registering the same grant, revocation or stream key record again returns its original `registered_at`; a different record for an epoch that already has one is a `conflict`. A wrapped key may be replaced.
 

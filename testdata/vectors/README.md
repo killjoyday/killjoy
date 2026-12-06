@@ -53,6 +53,7 @@ Request authentication for one client.
 
 - `client`: the signing client.
 - `requests`: each has `method`, `path_and_query`, `time`, `body` (the UTF-8 body, empty for none), `body_sha256`, `signing_input`, `sig`, `signer_key` and `headers` (the three `Mast-*` header values).
+- `websocket_requests`: WebSocket upgrades authenticated with query parameters. Each has `method`, `path_and_query` (signed path, without the auth parameters), `sent_path_and_query` (the path sent on the wire with `mast_client`, `mast_time` and `mast_sig`), `time`, `body`, `body_sha256`, `signing_input`, `sig`, `signer_key` and `query`.
 
 ### `stream_key.json`
 

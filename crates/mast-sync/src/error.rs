@@ -87,3 +87,16 @@ pub(crate) fn error_from_http(status: u16, body: &[u8]) -> SyncError {
         body: String::from_utf8_lossy(body).into_owned(),
     }
 }
+
+pub(crate) fn code_from_status(status: u16) -> Option<RelayErrorCode> {
+    match status {
+        400 => Some(RelayErrorCode::BadRequest),
+        401 => Some(RelayErrorCode::Unauthenticated),
+        403 => Some(RelayErrorCode::Forbidden),
+        404 => Some(RelayErrorCode::NotFound),
+        409 => Some(RelayErrorCode::Conflict),
+        413 => Some(RelayErrorCode::TooLarge),
+        429 => Some(RelayErrorCode::RateLimited),
+        _ => None,
+    }
+}

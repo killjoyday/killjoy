@@ -215,6 +215,29 @@ describe("grants", () => {
     await sleep(1100);
     expect((await t.client.registerGrant(t.account, grant)).status).toBe(403);
   });
+
+  it("applies only the most recently registered valid grant for a client", async () => {
+    const t = await newAccount();
+    const device = await addClient(t, rootOf(t), { kind: "device", issue: true, streams: { "*": ["append", "read"] } });
+    // Narrow the device with a newer temporary grant that removes `issue` and stream access.
+    const narrowed = await signGrant(t.root, device.identity, {
+      account: t.account,
+      person: t.person,
+      kind: "device",
+      issue: false,
+      streams: {},
+      expires_at: Date.now() + 1000,
+    });
+    expect((await t.client.registerGrant(t.account, narrowed)).status).toBe(201);
+    // While the narrowed grant is valid, the device cannot issue grants or revocations.
+    await addClient(t, device, {}, 403);
+    const victim = await addClient(t, rootOf(t), {});
+    expect((await device.client.revoke(t.account, await signRevocation(device.identity, t.account, victim.identity.client))).status).toBe(403);
+
+    // Once the narrowed grant expires, the older grant applies again.
+    await sleep(1100);
+    await addClient(t, device, {}, 201);
+  });
 });
 
 describe("revocations", () => {
@@ -256,11 +279,15 @@ describe("revocations", () => {
     expect((await after.client.getAccount(t.account)).status).toBe(401);
   });
 
-  it("only accepts revocations from devices, signed by them", async () => {
+  it("only accepts revocations from issuing devices, signed by them", async () => {
     const t = await newAccount();
     const app = await addClient(t, rootOf(t), {});
+    const plainDevice = await addClient(t, rootOf(t), { kind: "device", issue: false });
     const victim = await addClient(t, rootOf(t), {});
     expect((await app.client.revoke(t.account, await signRevocation(app.identity, t.account, victim.identity.client))).status).toBe(403);
+    expect(
+      (await plainDevice.client.revoke(t.account, await signRevocation(plainDevice.identity, t.account, victim.identity.client))).status,
+    ).toBe(403);
 
     const forged = await signRevocation(app.identity, t.account, victim.identity.client);
     const payload = JSON.parse(atob(forged.split(".")[0]!.replace(/-/g, "+").replace(/_/g, "/")));

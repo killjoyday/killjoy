@@ -1,16 +1,14 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use mast_crypto::sign_request;
 use mast_model::{AccountId, ClientId, Envelope, Signer, StreamId, TimeMs};
 use reqwest::Method;
 use serde::{de::DeserializeOwned, Serialize};
 use url::Url;
 
 use crate::{
-    auth::{
-        join_api_url, local_now_ms, path_and_query, sign_request, HEADER_CLIENT, HEADER_SIGNATURE,
-        HEADER_TIME,
-    },
+    auth::{join_api_url, local_now_ms, path_and_query},
     error::error_from_http,
     subscribe::{connect_subscription, ResumingSubscription, Subscription},
     types::{
@@ -378,10 +376,9 @@ impl RelayClient {
                 local_now_ms(),
                 body_bytes,
             );
-            req = req
-                .header(HEADER_CLIENT, auth.client)
-                .header(HEADER_TIME, auth.time)
-                .header(HEADER_SIGNATURE, auth.signature);
+            for (name, value) in auth.headers() {
+                req = req.header(name, value);
+            }
         }
         if let Some(bytes) = body {
             req = req.body(bytes);

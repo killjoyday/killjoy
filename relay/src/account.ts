@@ -11,7 +11,7 @@ import {
   CLIENT_ID,
   type Envelope,
   type GrantPayload,
-  MAX_CHAIN,
+  type GrantStore,
   MAX_CLOCK_SKEW_MS,
   MAX_ENVELOPE_BYTES,
   MAX_EPOCH,
@@ -20,11 +20,15 @@ import {
   STREAM_ID,
   type StreamOp,
   grantAllows,
+  grantChainValid,
+  issuingGrantAt,
   parseEnvelope,
   parseGrant,
   parseRevocation,
   parseStreamKey,
   requestSigningInput,
+  stripAuthQuery,
+  validGrantAt,
   verifyEd25519,
   verifyEvent,
 } from "./protocol";
@@ -96,10 +100,10 @@ CREATE TABLE replaced (
 );
 `;
 
-/** An authenticated request's client and its grants that are valid now. */
+/** An authenticated request's client and the single grant that applies now. */
 interface Caller {
   client: string;
-  grants: GrantPayload[];
+  grant: GrantPayload;
 }
 
 type Meta = {
@@ -118,21 +122,21 @@ interface Attachment {
 }
 
 function isDevice(caller: Caller): boolean {
-  return caller.grants.some((g) => g.kind === "device");
+  return caller.grant.kind === "device";
 }
 
 function can(caller: Caller, stream: string, op: StreamOp): boolean {
-  return caller.grants.some((g) => grantAllows(g, stream, op));
+  return grantAllows(caller.grant, stream, op);
 }
 
-/** Streams a set of grants allows reading: every stream, or the listed ones. */
-function readableStreams(grants: GrantPayload[]): "*" | string[] {
-  if (grants.some((g) => g.streams["*"]?.includes("read"))) return "*";
-  const streams = new Set<string>();
-  for (const g of grants) {
-    for (const [stream, ops] of Object.entries(g.streams)) if (ops.includes("read")) streams.add(stream);
+/** Streams a grant allows reading: every stream, or the listed ones. */
+function readableStreams(grant: GrantPayload): "*" | string[] {
+  if (grant.streams["*"]?.includes("read")) return "*";
+  const streams: string[] = [];
+  for (const [stream, ops] of Object.entries(grant.streams)) {
+    if (ops.includes("read")) streams.push(stream);
   }
-  return [...streams];
+  return streams;
 }
 
 function parseUint(value: string | null, name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
@@ -234,30 +238,25 @@ export class Account extends DurableObject<Env> {
     let sig = request.headers.get("mast-signature");
     let pathAndQuery = url.pathname + url.search;
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket" && url.searchParams.has("mast_sig")) {
-      client = url.searchParams.get("mast_client");
-      time = url.searchParams.get("mast_time");
-      sig = url.searchParams.get("mast_sig");
-      // The three parameters are left out of the signed path; the rest keep
-      // their order and encoding.
-      const kept = url.search
-        .slice(1)
-        .split("&")
-        .filter((p) => !["mast_client", "mast_time", "mast_sig"].includes(p.split("=")[0]!));
-      pathAndQuery = url.pathname + (kept.length > 0 ? `?${kept.join("&")}` : "");
+      const parsed = stripAuthQuery(url.pathname + url.search);
+      client = parsed.client;
+      time = parsed.time;
+      sig = parsed.sig;
+      pathAndQuery = parsed.pathAndQuery;
     }
     if (!client || !time || !sig) throw new HttpError("unauthenticated", "missing Mast-Client, Mast-Time or Mast-Signature");
     const now = Date.now();
     if (!/^\d{1,16}$/.test(time) || Math.abs(Number(time) - now) > MAX_CLOCK_SKEW_MS) {
       throw new HttpError("unauthenticated", "Mast-Time is more than 5 minutes from the relay's clock");
     }
-    const grants = this.validGrants(client, now);
-    if (grants.length === 0) throw new HttpError("unauthenticated", "client has no valid grant");
+    const grant = this.validGrant(client, now);
+    if (!grant) throw new HttpError("unauthenticated", "client has no valid grant");
     const signature = b64decode(sig);
     const input = requestSigningInput(request.method, pathAndQuery, time, b64encode(await sha256(body)));
-    if (!signature || !(await verifyEd25519(b64decode(grants[0]!.sign_key)!, signature, input))) {
+    if (!signature || !(await verifyEd25519(b64decode(grant.sign_key)!, signature, input))) {
       throw new HttpError("unauthenticated", "bad request signature");
     }
-    return { client, grants };
+    return { client, grant };
   }
 
   // --- Grants and their chains ---------------------------------------------
@@ -266,6 +265,37 @@ export class Account extends DurableObject<Env> {
   // registered, and only checked values are stored. Validity is re-evaluated
   // from stored data on every use, because it changes with time and
   // revocations.
+
+  private readonly grantStore: GrantStore = {
+    isRoot: (signKey) => this.isRoot(signKey),
+    grantsFor: (client, at) =>
+      this.sql
+        .exec<{ payload: string; registered_at: number }>(
+          "SELECT payload, registered_at FROM grants WHERE client = ? AND registered_at <= ? ORDER BY registered_at DESC, rowid DESC",
+          client,
+          at,
+        )
+        .toArray()
+        .map((row) => ({ payload: JSON.parse(row.payload) as GrantPayload, registeredAt: row.registered_at })),
+    revokedAt: (client, knownBefore) => {
+      const row =
+        knownBefore === undefined
+          ? this.sql
+              .exec<{ cutoff: number | null }>(
+                "SELECT MIN(min(revoked_at, registered_at)) AS cutoff FROM revocations WHERE client = ?",
+                client,
+              )
+              .one()
+          : this.sql
+              .exec<{ cutoff: number | null }>(
+                "SELECT MIN(min(revoked_at, registered_at)) AS cutoff FROM revocations WHERE client = ? AND registered_at < ?",
+                client,
+                knownBefore,
+              )
+              .one();
+      return row.cutoff;
+    },
+  };
 
   private roots(): string[] {
     return this.sql.exec<{ sign_key: string }>("SELECT sign_key FROM roots").toArray().map((r) => r.sign_key);
@@ -281,46 +311,21 @@ export class Account extends DurableObject<Env> {
    * so a revoked device can't backdate one.
    */
   private isRevoked(client: string, t: number): boolean {
-    const { cutoff } = this.sql
-      .exec<{ cutoff: number | null }>(
-        "SELECT MIN(min(revoked_at, registered_at)) AS cutoff FROM revocations WHERE client = ?",
-        client,
-      )
-      .one();
+    const cutoff = this.grantStore.revokedAt(client);
     return cutoff !== null && cutoff <= t;
   }
 
   /**
-   * The grants of `client` that are valid at time `t`. A grant is valid if its
-   * client isn't revoked, it hasn't expired, and either it is a root grant
-   * whose key is one of the account's roots, or its issuer held a valid
-   * issuing device grant at the time this grant was registered. So grants a
-   * device registered before it was revoked stay valid.
+   * The single grant of `client` that applies at time `t`, or null.
+   * Per docs/protocol.md, if several grants are valid at `t`, the most
+   * recently registered one applies.
    */
-  private validGrants(client: string, t: number, depth = 1): GrantPayload[] {
-    if (depth > MAX_CHAIN || this.isRevoked(client, t)) return [];
-    const rows = this.sql
-      .exec<{ payload: string; registered_at: number }>(
-        "SELECT payload, registered_at FROM grants WHERE client = ? AND registered_at <= ? ORDER BY registered_at",
-        client,
-        t,
-      )
-      .toArray();
-    return rows
-      .map((row) => ({ grant: JSON.parse(row.payload) as GrantPayload, registeredAt: row.registered_at }))
-      .filter(({ grant, registeredAt }) => this.chainValid(grant, registeredAt, t, depth))
-      .map(({ grant }) => grant);
+  private validGrant(client: string, t: number, depth = 1): GrantPayload | null {
+    return validGrantAt(this.grantStore, client, t, depth);
   }
 
-  /** Validity of one grant (expiry and chain; revocation is checked by the caller). */
-  private chainValid(grant: GrantPayload, registeredAt: number, t: number, depth: number): boolean {
-    if (grant.expires_at !== null && grant.expires_at <= t) return false;
-    if (grant.issuer === grant.client) return this.isRoot(grant.sign_key);
-    return this.issuingGrants(grant.issuer, registeredAt, depth + 1).length > 0;
-  }
-
-  private issuingGrants(client: string, t: number, depth = 1): GrantPayload[] {
-    return this.validGrants(client, t, depth).filter((g) => g.issue && g.kind === "device");
+  private issuingGrant(client: string, t: number, depth = 1): GrantPayload | null {
+    return issuingGrantAt(this.grantStore, client, t, depth);
   }
 
   private listGrants(): Response {
@@ -345,10 +350,10 @@ export class Account extends DurableObject<Env> {
     if (existing !== null) return Response.json({ registered_at: existing });
 
     const now = Date.now();
-    const signKey = p.issuer === p.client ? p.sign_key : this.issuingGrants(p.issuer, now, 2)[0]?.sign_key;
+    const signKey = p.issuer === p.client ? p.sign_key : this.issuingGrant(p.issuer, now, 2)?.sign_key;
     if (signKey === undefined) throw new HttpError("forbidden", "issuer has no valid grant that may issue");
     if (!(await grant.verify(signKey))) throw new HttpError("forbidden", "grant signature does not verify");
-    if (this.isRevoked(p.client, now) || !this.chainValid(p, now, now, 1)) {
+    if (this.isRevoked(p.client, now) || !grantChainValid(this.grantStore, p, now, now, 1)) {
       throw new HttpError("forbidden", "grant is expired, revoked, not a root, or its chain is too long");
     }
     this.sql.exec(
@@ -369,8 +374,8 @@ export class Account extends DurableObject<Env> {
     if (existing !== null) return Response.json({ registered_at: existing });
 
     const now = Date.now();
-    const issuer = this.validGrants(p.issuer, now).find((g) => g.kind === "device");
-    if (!issuer) throw new HttpError("forbidden", "revocations must be issued by a device with a valid grant");
+    const issuer = this.issuingGrant(p.issuer, now);
+    if (!issuer) throw new HttpError("forbidden", "revocations must be issued by a device with a valid issuing grant");
     if (!(await revocation.verify(issuer.sign_key))) throw new HttpError("forbidden", "revocation signature does not verify");
     this.sql.exec(
       "INSERT INTO revocations (value, client, revoked_at, registered_at) VALUES (?, ?, ?, ?)",
@@ -480,7 +485,7 @@ export class Account extends DurableObject<Env> {
       return Response.json({ registered_at: existing.registered_at });
     }
     const now = Date.now();
-    const issuer = this.issuingGrants(p.issuer, now)[0];
+    const issuer = this.issuingGrant(p.issuer, now);
     if (!issuer) throw new HttpError("forbidden", "record issuer has no valid grant that may issue");
     if (!(await record.verify(issuer.sign_key))) throw new HttpError("forbidden", "record signature does not verify");
     if (this.announced(stream, epoch)) throw new HttpError("conflict", "this epoch already has a key");
@@ -570,7 +575,7 @@ export class Account extends DurableObject<Env> {
         rejected.push({ id, code: "too_large" });
       } else if (envelope.sender !== caller.client || !can(caller, envelope.stream, "append")) {
         rejected.push({ id, code: "forbidden" });
-      } else if (!(await verifyEvent(envelope, caller.grants[0]!.sign_key))) {
+      } else if (!(await verifyEvent(envelope, caller.grant.sign_key))) {
         rejected.push({ id, code: "forbidden" });
       } else {
         checked.push({ index, envelope });
@@ -675,7 +680,7 @@ export class Account extends DurableObject<Env> {
       if (!STREAM_ID.test(stream)) throw new HttpError("bad_request", "bad stream id");
       if (!can(caller, stream, "read")) throw new HttpError("forbidden", `may not read ${stream}`);
     }
-    const streams = requested.length > 0 ? requested : readableStreams(caller.grants);
+    const streams = requested.length > 0 ? requested : readableStreams(caller.grant);
 
     const events: string[] = [];
     let next = after;
@@ -709,7 +714,7 @@ export class Account extends DurableObject<Env> {
     server.serializeAttachment({ client: caller.client } satisfies Attachment);
     // Nothing below awaits, so no append can slip between the backlog and live events.
     server.send(JSON.stringify({ t: "hello", now: Date.now(), head: this.meta!.seq }));
-    const streams = readableStreams(caller.grants);
+    const streams = readableStreams(caller.grant);
     if (streams === "*" || streams.length > 0) {
       const backlog = this.eventsAfter(after, streams, Number.MAX_SAFE_INTEGER);
       let batch: string[] = [];
@@ -729,19 +734,19 @@ export class Account extends DurableObject<Env> {
   private broadcast(fresh: Array<{ stream: string; json: string }>): void {
     if (fresh.length === 0) return;
     const now = Date.now();
-    const grantsByClient = new Map<string, GrantPayload[]>();
+    const grantsByClient = new Map<string, GrantPayload | null>();
     for (const ws of this.ctx.getWebSockets()) {
       const { client } = ws.deserializeAttachment() as Attachment;
-      let grants = grantsByClient.get(client);
-      if (!grants) {
-        grants = this.validGrants(client, now);
-        grantsByClient.set(client, grants);
+      let grant = grantsByClient.get(client);
+      if (grant === undefined) {
+        grant = this.validGrant(client, now);
+        grantsByClient.set(client, grant);
       }
-      if (grants.length === 0) {
+      if (grant === null) {
         ws.close(4003, "client no longer has a valid grant");
         continue;
       }
-      const readable = fresh.filter((e) => grants.some((g) => grantAllows(g, e.stream, "read")));
+      const readable = fresh.filter((e) => grantAllows(grant, e.stream, "read"));
       sendEvents(
         ws,
         readable.map((e) => e.json),
@@ -753,7 +758,7 @@ export class Account extends DurableObject<Env> {
     const now = Date.now();
     for (const ws of this.ctx.getWebSockets()) {
       const { client } = ws.deserializeAttachment() as Attachment;
-      if (this.validGrants(client, now).length === 0) ws.close(4003, "client no longer has a valid grant");
+      if (this.validGrant(client, now) === null) ws.close(4003, "client no longer has a valid grant");
     }
   }
 
@@ -766,7 +771,7 @@ export class Account extends DurableObject<Env> {
     }
     if ((parsed as { t?: unknown } | null)?.t !== "ping") return;
     const { client } = ws.deserializeAttachment() as Attachment;
-    if (this.validGrants(client, Date.now()).length === 0) {
+    if (this.validGrant(client, Date.now()) === null) {
       ws.close(4003, "client no longer has a valid grant");
       return;
     }
