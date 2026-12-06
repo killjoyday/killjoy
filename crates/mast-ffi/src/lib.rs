@@ -14,7 +14,10 @@ pub fn model_version() -> u32 {
     mast_model::MODEL_VERSION
 }
 
+/// Crosses to Kotlin as `RuleException.Invalid`, whose `message` is the text
+/// below. Flat, so Kotlin sees the message rather than a field named `message`.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
 pub enum RuleError {
     /// The rule isn't valid JSON, doesn't have the rule's shape, or breaks a
     /// constraint of the model. The message says which.
