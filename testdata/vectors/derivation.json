@@ -1,0 +1,47 @@
+{
+  "account_secret": "bEsrAW00y5gDr-oi-kCHCiYmRjUCxWjxtcve0xgCj4Y",
+  "client": {
+    "client": "c_gghazvp7f3qxwkellwp4lgycqi",
+    "enc_key": "rPKOIMvTQj_zBMxwNjWi3dmMgMH2dmq2uM5gUR8FzW4",
+    "enc_secret": "JTCj54dHP11PSP9D5rAwwWFs2IqYZAHnNb79K9evvjM",
+    "sign_key": "pB_Psw62IKTFDzUeeS6u3K2txK2eZaCEt9GRtPeM_No",
+    "sign_seed": "90ao0sjECTVnerMl7HRwTGt0OI_3Ak6yi0XtdqBQhmY"
+  },
+  "event_id": {
+    "id": "01M8QYE2809BY9ZMPV2H3GW7AA",
+    "randomness": "Svyf0tsURw4dSg",
+    "time": 1796100000000
+  },
+  "slot": {
+    "logical_key": "total/2026-12-01",
+    "sign_seed": "90ao0sjECTVnerMl7HRwTGt0OI_3Ak6yi0XtdqBQhmY",
+    "slot": "gHcu_2BrAhFvAu9I92j7pg",
+    "slot_secret": "m6-nBJsPdtX2eTSNO2TY0XaaQ4HRPdlKU-C75y98IFI"
+  },
+  "streams": [
+    {
+      "class": "summary",
+      "id": "s_sco7hhpwpbr6zpcecnw6gkragu",
+      "input": "mast/stream/v1\nsummary\n",
+      "owner": null
+    },
+    {
+      "class": "rules",
+      "id": "s_32n7aefux57owcnu666aqglaai",
+      "input": "mast/stream/v1\nrules\n",
+      "owner": null
+    },
+    {
+      "class": "state",
+      "id": "s_d4aago2zezx3kmkj225xpiji6a",
+      "input": "mast/stream/v1\nstate\n",
+      "owner": null
+    },
+    {
+      "class": "detail",
+      "id": "s_jhkxxspavqgkdprqa2wftndjua",
+      "input": "mast/stream/v1\ndetail\nc_gghazvp7f3qxwkellwp4lgycqi",
+      "owner": "c_gghazvp7f3qxwkellwp4lgycqi"
+    }
+  ]
+}
