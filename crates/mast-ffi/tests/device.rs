@@ -345,6 +345,42 @@ fn the_day_adds_up_use_opens_unlocks_and_notifications() {
     assert_eq!(summary.opens, 2);
 }
 
+/// Usage comes from `core/foreground` and `core/presence` intervals: time
+/// with the screen off never counts, and the phone's figures agree with each
+/// other however they are asked for.
+#[test]
+fn locked_time_is_not_use() {
+    let (device, clock, _) = open("locked");
+    let end = use_app(&device, &clock, VIDEO, NOON, 2);
+    device.foreground(Some(VIDEO.into()), end);
+    advance_to(&clock, end + 15_000);
+    device.tick(end + 15_000);
+    device.locked(end + 15_000);
+    let back = end + 15_000 + 10 * MINUTE;
+    let mut at = end + 15_000;
+    while at < back {
+        at += 15_000;
+        advance_to(&clock, at);
+        device.tick(at);
+    }
+    device.unlocked(back);
+    let done = use_app(&device, &clock, VIDEO, back, 1);
+
+    let day = device.day(done);
+    assert_eq!(day.total_seconds, 3 * 60 + 15);
+    assert_eq!(day.unlocks, 1);
+    assert_eq!(day.hours.iter().sum::<u32>(), day.total_seconds);
+    assert_eq!(day.apps[0].seconds, day.total_seconds);
+    assert_eq!(
+        device.app_usage(VIDEO.into(), 7, done).today_seconds,
+        day.total_seconds
+    );
+    assert_eq!(
+        device.daily_totals(None, 1, done)[0].seconds,
+        day.total_seconds
+    );
+}
+
 #[test]
 fn rules_and_history_survive_a_restart() {
     let path = dir("restart");

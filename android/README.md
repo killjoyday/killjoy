@@ -64,10 +64,29 @@ All code is in `app/src/main/java/dev/mast/app/`:
     04:00 to 04:00 day, with rule hours under it).
   - `MainActivity.kt` holds the stack of screens. The screens are Today
     (including the multi-device total, device filter, and per-device
-    breakdown when linked), Rules, the new-rule templates, the rule editor and
-    app picker, a rule's page, an app's page, Settings, the account and device
-    screens (`AccountScreens.kt`, `AccountFormat.kt`), and the first-run
-    walk-through.
+    breakdown when linked), Rules, the Inbox of proposals, the new-rule
+    templates, the rule editor and app picker, a rule's page, an app's page,
+    Settings, the account screens (`AccountScreens.kt`, `AccountFormat.kt`),
+    the clients screens (`ClientScreens.kt`), and the first-run walk-through.
+  - `ClientScreens.kt` lists the account's devices, apps and agents, each
+    with what it may do and removed or expired ones apart, and admits
+    whatever shows a pairing code: it reads the code first (name, kind, id),
+    links a device with full access, and for an app or agent offers the
+    dashboard's presets, individual controls under "Details", an expiry, and
+    the whole grant in words before "Allow". The words come from
+    `GrantSummary::describe_capabilities` through `mast-ffi`
+    (`describeGrant`, `DeviceInfoView.access`); `Grants.kt` holds only the
+    presets and the expiry sentence. A refusal from the node is shown as the
+    node gave it.
+  - `ProposalsScreen.kt` is the inbox: who sent each proposal, when, the
+    reason and the rule read out by `RuleWords`, then accept or decline. A
+    removal shows how long the rule keeps holding, since it still waits out
+    its own delay. The tab shows how many are waiting, and
+    `platform/ProposalNotifier.kt` posts one notification (channel
+    "Proposals") when a new one arrives.
+  - When another device removes this phone, every screen carries a line
+    saying so; the rules it had still apply, and Settings and the devices
+    screen explain how to rejoin.
   - `BlockActivity.kt` is what appears in place of a held app.
 
 The app never works out whether a rule applies. It shows what the core says
@@ -117,9 +136,14 @@ From the `medium_phone` emulator (Android 16):
 - [Pause before an app opens](docs/pause-screen.png)
 - [Lock screen](docs/lock-screen.png)
 - [Settings with linked account (light)](docs/settings-account-light.png) and [(dark)](docs/settings-account-dark.png)
-- [Devices list (light)](docs/devices-light.png) and [(dark)](docs/devices-dark.png)
-- [Device detail and revocation (light)](docs/device-detail-light.png) and [(dark)](docs/device-detail-dark.png)
 - [Create account (light)](docs/create-account-light.png) and [(dark)](docs/create-account-dark.png)
 - [Join account pairing code (light)](docs/join-code-light.png) and [(dark)](docs/join-code-dark.png)
 - [Link another device (light)](docs/admit-device-light.png) and [(dark)](docs/admit-device-dark.png)
 - [Removed device notice (light)](docs/removed-device-light.png) and [(dark)](docs/removed-device-dark.png)
+- [Devices, apps and agents (light)](docs/clients-light.png) and [(dark)](docs/clients-dark.png)
+- [An agent's access (light)](docs/client-detail-light.png) and [(dark)](docs/client-detail-dark.png)
+- [Admitting an agent (light)](docs/admit-agent-light.png) and [(dark)](docs/admit-agent-dark.png), with [details open](docs/admit-agent-details-light.png)
+- [Admitting an app (dark)](docs/admit-app-dark.png), with [details open](docs/admit-app-details-dark.png)
+- [Proposals inbox (light)](docs/proposals-light.png) and [(dark)](docs/proposals-dark.png)
+- Accepting a proposal: [adding a block (light)](docs/proposal-accept-light.png) and [removing a rule (dark)](docs/proposal-accept-dark.png)
+- [Removed phone banner (light)](docs/removed-banner-light.png) and [(dark)](docs/removed-banner-dark.png)

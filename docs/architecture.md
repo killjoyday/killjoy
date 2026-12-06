@@ -32,7 +32,7 @@
 | `mast-view` | What a client makes of its events: the roster of clients and the engine's facts, the checks before an event counts, labels, and usage derived from devices' observed intervals, and the local API's read views (rules with their state, progress and explanation, usage, devices, events, proposals). No I/O; events come through a `History` trait. | `mast-model`, `mast-crypto`, `mast-engine`, `mast-api`, `mast-catalog` |
 | `mast-web` | The web app's account in the browser, compiled to WebAssembly: events the SDK verified and decrypted, held in memory and read through `mast-view`. See `docs/web-app.md`. | `mast-view` |
 | `mast-node` | The device node: wires store, engine, crypto, sync and a platform together, and implements the local API's `Backend`, serving its reads through `mast-view`. | all of the above except `mast-web` |
-| `mast-ffi` | UniFFI bindings over `mast-node` for Kotlin and, later, Swift. | `mast-node` |
+| `mast-ffi` | UniFFI bindings over `mast-node` for Kotlin and, later, Swift: status, usage, rules and the rule editor's drafts, pairing, admitting apps and agents with a grant, clients' access in words, and the proposals inbox. | `mast-node` |
 | `mastd` | The Linux service: the node on `mast-linux`, serving the local API on a Unix socket. Also `mastd-e2e`, the end-to-end harness. See `docs/linux.md`. | `mast-node`, `mast-api`, `mast-linux` |
 | `mast-cli` | The `mast` command, a client of the local API, the MCP server (`mast mcp`) and `mast service` for the systemd unit. | `mast-api`, `mast-model` |
 
