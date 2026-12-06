@@ -16,9 +16,9 @@ pub use error::{RelayErrorCode, SyncError};
 pub use subscribe::{ResumingSubscription, Subscription};
 pub use types::{
     AcceptedEvent, AccountResponse, AppendResponse, ClockOffset, FetchEventsParams,
-    FetchEventsResponse, GrantsResponse, PairingBoxResponse, RegisteredGrant, RegisteredRevocation,
-    RejectedEvent, StreamKeyRecord, StreamsResponse, SubscribeConfig, SubscribeMessage,
-    TimeResponse, WrappedKeyResponse,
+    FetchEventsResponse, GrantsResponse, PairingBoxResponse, PruneResponse, RegisteredGrant,
+    RegisteredPrune, RegisteredRevocation, RejectedEvent, StreamKeyRecord, StreamsResponse,
+    SubscribeConfig, SubscribeMessage, TimeResponse, WrappedKeyResponse,
 };
 
 #[cfg(test)]

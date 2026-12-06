@@ -217,6 +217,25 @@ impl RelayClient {
             .await
     }
 
+    /// `POST /v1/accounts/{a}/prunes`: asks the relay to delete this client's
+    /// own old events below a signed watermark (`docs/protocol.md`,
+    /// "Pruning"). A relay from before pruning answers `not_found`.
+    pub async fn register_prune(
+        &self,
+        account: &AccountId,
+        prune: &str,
+    ) -> Result<PruneResponse, SyncError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            prune: &'a str,
+        }
+        let url = join_api_url(&self.base_url, &format!("v1/accounts/{account}/prunes"))?;
+        let body = serde_json::to_vec(&Body { prune })
+            .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
+        self.send_json_response(Method::POST, url, Some(body), true)
+            .await
+    }
+
     /// `PUT /v1/accounts/{a}/streams/{s}/keys/{epoch}`
     pub async fn put_stream_key(
         &self,
