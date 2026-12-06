@@ -120,7 +120,7 @@ Revoke it from a device: `mast device revoke <client id>`, or Remove on a device
   default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' <relays>; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'
   ```
 
-  The `_headers` version also has `frame-ancestors 'none'`. There is no inline script or style and nothing from another origin. `connect-src` names only the relays the build was configured for (`MAST_RELAYS`), so even an injected script can't send anything elsewhere with `fetch` or a WebSocket. `'wasm-unsafe-eval'` allows compiling WebAssembly and nothing else.
+  The `_headers` version also has `frame-ancestors 'none'`, and `_headers` sends `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`, so the page is cross-origin isolated (with COOP alone WebKit warns about it on every load). There is no inline script or style and nothing from another origin. `connect-src` names only the relays the build was configured for (`MAST_RELAYS`), so even an injected script can't send anything elsewhere with `fetch` or a WebSocket. `'wasm-unsafe-eval'` allows compiling WebAssembly and nothing else.
 - **No third-party requests.** The page uses system fonts, an icon of its own and no analytics. The end-to-end test fails on any request to another origin.
 - **Subresource integrity.** The script and stylesheet carry `integrity` hashes, and the script fetches the WebAssembly with its own `integrity` hash. A copy of the files changed anywhere but `index.html` won't run.
 - **Nothing secret is logged or sent.** Keys, the account secret, the pairing code and decrypted events go to the relay only as the protocol says (the pairing code never does; decrypted bodies never do) and are never logged.
@@ -142,7 +142,7 @@ Hosting is copying `web/build-app/` to any static host. Hosts that read `_header
 pnpm exec wrangler deploy --config ../web/wrangler.app.jsonc
 ```
 
-To try it locally: `pnpm preview:app` in `web/` serves `build-app/` on port 5175 (without the headers file; the `<meta>` CSP applies).
+To try it locally: `pnpm preview:app` in `web/` serves `build-app/` on port 5175 (without the headers file; the `<meta>` CSP applies). The end-to-end suite serves it with `wrangler dev` and `web/wrangler.app.jsonc` instead, so the headers apply as on Cloudflare.
 
 ## Tests
 

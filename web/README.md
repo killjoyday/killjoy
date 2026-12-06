@@ -44,7 +44,10 @@ Its end-to-end tests run the built page against a local relay and a real `mastd`
 # once: pnpm install in ../relay and SIGNUP_TOKEN=test in ../relay/.dev.vars
 rcargo --pull mastd --pull mast build -p mastd -p mast-cli   # from the repository root
 MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app
-pnpm e2e:app                                     # starts wrangler dev on :8789 if nothing answers there
+pnpm e2e:app                                     # starts wrangler dev on :8789 if nothing answers there (another
+                                                 # worktree's relay there gets reused: set MAST_E2E_RELAY=http://127.0.0.1:<port>
+                                                 # and build with the same MAST_RELAYS to use one of your own), and
+                                                 # serves build-app/ with its _headers through wrangler dev on :5175
 pnpm e2e:app --browser=firefox                   # the same suite in Playwright Firefox
 pnpm e2e:app --browser=webkit                    # and in WebKit, where it starts on this host
 pnpm e2e:app:webkit                              # WebKit from Playwright's container (needs Docker), for hosts
