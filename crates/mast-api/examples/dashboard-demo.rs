@@ -28,6 +28,7 @@ async fn main() -> std::io::Result<()> {
     let mut token = DEMO_TOKEN.to_owned();
     let mut pinned_now: Option<TimeMs> = None;
     let mut revoked = false;
+    let mut standalone = false;
     let mut relay_error: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -52,6 +53,7 @@ async fn main() -> std::io::Result<()> {
                 pinned_now = Some(demo::parse_now(&value).map_err(std::io::Error::other)?);
             }
             "--revoked" => revoked = true,
+            "--standalone" => standalone = true,
             "--relay-error" => {
                 relay_error = Some(
                     args.next()
@@ -60,7 +62,7 @@ async fn main() -> std::io::Result<()> {
             }
             _ => {
                 eprintln!(
-                    "usage: dashboard-demo [--port N] [--token T] [--now MS|RFC3339] [--revoked] [--relay-error MSG]"
+                    "usage: dashboard-demo [--port N] [--token T] [--now MS|RFC3339] [--revoked] [--standalone] [--relay-error MSG]"
                 );
                 std::process::exit(2);
             }
@@ -75,6 +77,12 @@ async fn main() -> std::io::Result<()> {
     }
     if revoked {
         demo::set_revoked(&backend, at);
+    }
+    if standalone {
+        // No account, and Mast's clock an hour and a half behind the
+        // device's after time switched off.
+        backend.set_account(None);
+        backend.set_clock_ahead(90 * 60 * 1000);
     }
     if let Some(error) = relay_error {
         backend.set_relay_error(Some(error));

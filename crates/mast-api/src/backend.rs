@@ -3,12 +3,12 @@ use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
 
 use crate::{
     AcceptPairing, AccountCreated, AdmitPerson, ApiError, BrowserDecision, BrowserHeartbeat,
-    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
-    DeviceRevoked, Devices, Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule,
-    PairingAccepted, PairingCancelled, PairingPreview, PairingStarted, PairingState,
-    ProposalAccepted, Proposals, Recorded, RetireStarted, RuleAccepted, RuleAdded, RuleExplanation,
-    Rules, StartPairing, Status, Template, UsageDetail, UsageDetailQuery, UsageSummary,
-    UsageSummaryQuery, WatchMessage,
+    BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount, DecideQuery, Decision,
+    DeclineProposal, DeviceRevoked, Devices, Events, EventsQuery, InspectPairing, JoinAsPerson,
+    NewEvent, NewRule, PairingAccepted, PairingCancelled, PairingPreview, PairingStarted,
+    PairingState, ProposalAccepted, Proposals, Recorded, RetireStarted, RuleAccepted, RuleAdded,
+    RuleExplanation, Rules, SetTimeRelay, StartPairing, Status, Template, UsageDetail,
+    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage,
 };
 
 /// Every message the node produces, from the moment of subscribing. Ends
@@ -99,6 +99,13 @@ pub trait Backend: Send + Sync + 'static {
     async fn cancel_pairing(&self) -> Result<PairingCancelled, ApiError> {
         Err(ApiError::unavailable(
             "cancelling a pairing not implemented",
+        ))
+    }
+    /// `POST /clock/relay`: turns keeping time with a relay on or off for a
+    /// device with no account.
+    async fn set_time_relay(&self, _request: SetTimeRelay) -> Result<ClockStatus, ApiError> {
+        Err(ApiError::unavailable(
+            "keeping time with a relay not implemented",
         ))
     }
     /// `POST /pairing/join`: joins as a new person with an invitation code.

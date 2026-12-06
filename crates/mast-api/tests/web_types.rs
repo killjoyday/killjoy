@@ -136,8 +136,33 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
                 "capabilities": { "platform": "linux", "observe": ["foreground"], "enforce": ["block", "lock_out"] },
                 "zone": "Australia/Melbourne", "now": NOW.0, "clock_offset_ms": -12,
                 "account": { "account": "a_aaaaaaaaaaaaaaaaaaaaaaaaaa", "relay": "https://relay.example", "connected": true, "last_heard": NOW.0 },
-                "outbox": 3, "rejected": 1, "dropped": 2, "relay_error": "connection timed out"
+                "outbox": 3, "rejected": 1, "dropped": 2, "relay_error": "connection timed out",
+                "clock": { "ahead_ms": 12, "corrected": true, "measured_at": NOW.0 - 60_000 }
             })),
+        ),
+        (
+            "statusStandaloneBehind",
+            "Status",
+            parse::<Status>(json!({
+                "version": "0.1.0", "model_version": 1, "device": testing::DEVICE, "device_name": "phone",
+                "person": testing::PERSON,
+                "capabilities": { "platform": "android", "observe": ["foreground"], "enforce": ["block"] },
+                "zone": "Australia/Melbourne", "now": NOW.0, "clock_offset_ms": -4_500_000,
+                "outbox": 0, "rejected": 0, "dropped": 0,
+                "clock": { "ahead_ms": 4_500_000, "corrected": false }
+            })),
+        ),
+        (
+            "clockKeptByRelay",
+            "ClockStatus",
+            parse::<ClockStatus>(json!({
+                "ahead_ms": 0, "corrected": true, "measured_at": NOW.0, "time_relay": "https://relay.example"
+            })),
+        ),
+        (
+            "setTimeRelay",
+            "SetTimeRelay",
+            parse::<SetTimeRelay>(json!({ "relay": "https://relay.example" })),
         ),
         (
             "statusRevoked",

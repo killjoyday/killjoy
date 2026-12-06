@@ -22,6 +22,11 @@ export const status: T.Status = {
     ],
     "platform": "linux"
   },
+  "clock": {
+    "ahead_ms": 12,
+    "corrected": true,
+    "measured_at": 1796499940000
+  },
   "clock_offset_ms": -12,
   "device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
   "device_name": "laptop",
@@ -34,6 +39,44 @@ export const status: T.Status = {
   "relay_error": "connection timed out",
   "version": "0.1.0",
   "zone": "Australia/Melbourne"
+};
+
+export const statusStandaloneBehind: T.Status = {
+  "capabilities": {
+    "enforce": [
+      "block"
+    ],
+    "observe": [
+      "foreground"
+    ],
+    "platform": "android"
+  },
+  "clock": {
+    "ahead_ms": 4500000,
+    "corrected": false
+  },
+  "clock_offset_ms": -4500000,
+  "device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "device_name": "phone",
+  "dropped": 0,
+  "model_version": 1,
+  "now": 1796500000000,
+  "outbox": 0,
+  "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "rejected": 0,
+  "version": "0.1.0",
+  "zone": "Australia/Melbourne"
+};
+
+export const clockKeptByRelay: T.ClockStatus = {
+  "ahead_ms": 0,
+  "corrected": true,
+  "measured_at": 1796500000000,
+  "time_relay": "https://relay.example"
+};
+
+export const setTimeRelay: T.SetTimeRelay = {
+  "relay": "https://relay.example"
 };
 
 export const statusRevoked: T.Status = {
@@ -53,6 +96,10 @@ export const statusRevoked: T.Status = {
       "foreground"
     ],
     "platform": "linux"
+  },
+  "clock": {
+    "ahead_ms": 0,
+    "corrected": false
   },
   "clock_offset_ms": 0,
   "device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",

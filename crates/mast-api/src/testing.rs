@@ -20,13 +20,13 @@ use tokio::sync::broadcast;
 use crate::{
     AcceptPairing, AccountCreated, AccountStatus, AggregateExplanation, ApiError, Backend,
     BrowserDecision, BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, BrowserRestriction,
-    CountedPiece, CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceContribution,
-    DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery, GrantSummary, GroupBy, InspectPairing,
-    Interval, NewEvent, NewRule, Order, PairingAccepted, PairingCancelled, PairingPreview,
-    PairingStarted, PairingState, ProposalAccepted, ProposalItem, Proposals, Recorded,
-    RetireStarted, Retirement, RuleAccepted, RuleAdded, RuleExplanation, RuleState, Rules,
-    StartPairing, Status, StoredEvent, Template, UsageDetail, UsageDetailQuery, UsageGroup,
-    UsageSummary, UsageSummaryQuery, WatchMessage, WatchStream,
+    ClockStatus, CountedPiece, CreateAccount, DecideQuery, Decision, DeclineProposal,
+    DeviceContribution, DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery, GrantSummary,
+    GroupBy, InspectPairing, Interval, NewEvent, NewRule, Order, PairingAccepted, PairingCancelled,
+    PairingPreview, PairingStarted, PairingState, ProposalAccepted, ProposalItem, Proposals,
+    Recorded, RetireStarted, Retirement, RuleAccepted, RuleAdded, RuleExplanation, RuleState,
+    Rules, SetTimeRelay, StartPairing, Status, StoredEvent, Template, UsageDetail,
+    UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage, WatchStream,
 };
 
 pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -65,6 +65,8 @@ struct Inner {
     rejected: u64,
     dropped: u64,
     relay_error: Option<String>,
+    time_relay: Option<String>,
+    clock_ahead: i64,
     calls: Calls,
     browser_observations: Vec<BrowserObservation>,
     browser_heartbeats: Vec<BrowserHeartbeat>,
@@ -183,6 +185,8 @@ impl FakeBackend {
                 rejected: 0,
                 dropped: 0,
                 relay_error: None,
+                time_relay: None,
+                clock_ahead: -12,
                 calls: Calls::new(),
                 browser_observations: Vec::new(),
                 browser_heartbeats: Vec::new(),
@@ -420,6 +424,12 @@ impl FakeBackend {
         self.lock().relay_error = error;
     }
 
+    /// Sets how far the device's clock is ahead of the node's estimate in
+    /// `GET /status` (default -12 ms, as `clock_offset_ms` says).
+    pub fn set_clock_ahead(&self, ms: i64) {
+        self.lock().clock_ahead = ms;
+    }
+
     /// Registers or replaces a waiting pairing request for `code`.
     pub fn set_waiting_pairing(&self, code: &str, client: &str, name: &str, kind: ClientKind) {
         self.lock().waiting_pairings.insert(
@@ -444,6 +454,17 @@ fn capabilities() -> Capabilities {
 impl Inner {
     fn now(&self) -> TimeMs {
         self.clock.unwrap_or_else(now)
+    }
+
+    /// Corrected by the account's relay or the time relay.
+    fn clock_status(&self) -> ClockStatus {
+        let corrected = self.account.is_some() || self.time_relay.is_some();
+        ClockStatus {
+            ahead_ms: self.clock_ahead,
+            corrected,
+            measured_at: corrected.then(|| self.now()),
+            time_relay: self.time_relay.clone(),
+        }
     }
 
     fn store(&mut self, sender: ClientId, class: StreamClass, body: Body) -> StoredEvent {
@@ -495,6 +516,7 @@ impl Backend for FakeBackend {
             rejected: inner.rejected,
             dropped: inner.dropped,
             relay_error: inner.relay_error.clone(),
+            clock: inner.clock_status(),
         })
     }
 
@@ -573,6 +595,12 @@ impl Backend for FakeBackend {
             state => state,
         };
         Ok(state)
+    }
+
+    async fn set_time_relay(&self, request: SetTimeRelay) -> Result<ClockStatus, ApiError> {
+        let mut inner = self.called("set_time_relay");
+        inner.time_relay = request.relay;
+        Ok(inner.clock_status())
     }
 
     async fn cancel_pairing(&self) -> Result<PairingCancelled, ApiError> {

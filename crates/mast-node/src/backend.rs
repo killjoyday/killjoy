@@ -42,6 +42,10 @@ impl Backend for Node {
         Ok(Node::cancel_pairing(self).await?)
     }
 
+    async fn set_time_relay(&self, request: SetTimeRelay) -> Result<ClockStatus, ApiError> {
+        Ok(Node::set_time_relay(self, request.relay).await?)
+    }
+
     async fn accept_pairing(&self, request: AcceptPairing) -> Result<PairingAccepted, ApiError> {
         Ok(Node::accept_pairing(self, request).await?)
     }

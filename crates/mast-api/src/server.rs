@@ -30,12 +30,13 @@ use tokio::sync::watch;
 
 use crate::{
     AcceptPairing, AccountCreated, AdmitPerson, ApiError, Backend, BrowserDecision,
-    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery,
-    Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery,
+    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount,
+    DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery,
     InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled,
     PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded,
-    RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules, StartPairing, Status, Template,
-    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
+    RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartPairing,
+    Status, Template, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery,
+    PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -75,6 +76,7 @@ pub(crate) fn router_with_shutdown(
         .route("/pairing/accept", post(accept_pairing))
         .route("/pairing/join", post(join_as_person))
         .route("/pairing/cancel", post(cancel_pairing))
+        .route("/clock/relay", post(set_time_relay))
         .route("/persons/invite", post(invite_person))
         .route("/persons/admit", post(admit_person))
         .route("/devices", get(devices))
@@ -407,6 +409,13 @@ async fn join_as_person(
 
 async fn cancel_pairing(State(s): State<AppState>) -> ApiResult<PairingCancelled> {
     s.backend.cancel_pairing().await.map(Json)
+}
+
+async fn set_time_relay(
+    State(s): State<AppState>,
+    input: Result<Json<SetTimeRelay>, JsonRejection>,
+) -> ApiResult<ClockStatus> {
+    s.backend.set_time_relay(body(input)?).await.map(Json)
 }
 
 async fn invite_person(State(s): State<AppState>) -> ApiResult<PairingStarted> {

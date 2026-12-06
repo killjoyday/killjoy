@@ -16,12 +16,13 @@ use thiserror::Error;
 
 use crate::{
     AcceptPairing, AccountCreated, AdmitPerson, ApiError, BrowserDecision, BrowserHeartbeat,
-    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
-    DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent,
-    NewRule, PairingAccepted, PairingCancelled, PairingPreview, PairingStarted, PairingState,
-    ProposalAccepted, Proposals, Recorded, RetireStarted, RuleAccepted, RuleAdded, RuleExplanation,
-    Rules, StartPairing, Status, Template, UsageDetail, UsageDetailQuery, UsageSummary,
-    UsageSummaryQuery, WatchMessage, WatchQuery, PREFIX,
+    BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount, DecideQuery, Decision,
+    DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing,
+    JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled, PairingPreview,
+    PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded, RetireStarted,
+    RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartPairing, Status, Template,
+    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WatchQuery,
+    PREFIX,
 };
 
 /// Environment variable that overrides the default socket path.
@@ -218,6 +219,11 @@ impl Client {
 
     pub async fn cancel_pairing(&self) -> Result<PairingCancelled, ClientError> {
         self.post("/pairing/cancel", &serde_json::json!({})).await
+    }
+
+    /// `POST /clock/relay`.
+    pub async fn set_time_relay(&self, request: &SetTimeRelay) -> Result<ClockStatus, ClientError> {
+        self.post("/clock/relay", request).await
     }
 
     pub async fn inspect_pairing(

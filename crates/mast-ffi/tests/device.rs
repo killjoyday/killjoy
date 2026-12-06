@@ -834,3 +834,25 @@ fn secret_store_callback_migrates_existing_sqlite_secrets() {
     assert_eq!(reopened.status().unwrap().device_id, old_id);
     assert_eq!(reopened.decide(VIDEO.into(), NOON).len(), 1);
 }
+
+#[test]
+fn keeping_time_with_a_relay_can_be_turned_on_and_off() {
+    let (device, clock, _) = open("time-relay");
+    let off = device.clock_status().unwrap();
+    assert_eq!(off.ahead_ms, 0);
+    assert!(!off.corrected);
+    assert_eq!(off.time_relay, None);
+
+    // Nothing listens there: turning it on doesn't need the relay.
+    let on = device
+        .set_time_relay(Some("http://127.0.0.1:9".into()))
+        .unwrap();
+    assert!(on.corrected);
+    assert_eq!(on.time_relay.as_deref(), Some("http://127.0.0.1:9"));
+    assert!(device.set_time_relay(Some("not a url".into())).is_err());
+    assert!(!device.set_time_relay(None).unwrap().corrected);
+
+    // The device's clock set an hour ahead shows as Mast being behind.
+    clock.set_wall(TimeMs(NOON + HOUR));
+    assert_eq!(device.clock_status().unwrap().ahead_ms, HOUR);
+}

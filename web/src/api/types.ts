@@ -204,6 +204,24 @@ export interface Status {
   dropped: number;
   rejected: number;
   relay_error?: string;
+  clock: ClockStatus;
+}
+
+/** How the node keeps time. Mast's clock never follows the device's, which can be set. */
+export interface ClockStatus {
+  /** How far the device's clock is ahead of Mast's, in ms: positive when Mast's time is behind. For display only. */
+  ahead_ms: number;
+  /** Whether a relay's clock corrects Mast's: the account's relay, or with no account the time relay. */
+  corrected: boolean;
+  /** When a relay's clock was last measured since the service started. */
+  measured_at?: TimeMs;
+  /** With no account, the relay asked for the time, if keeping time with one is on. */
+  time_relay?: string;
+}
+
+/** `POST /clock/relay`: an address turns keeping time with a relay on, `null` turns it off. */
+export interface SetTimeRelay {
+  relay: string | null;
 }
 
 export interface CreateAccount {

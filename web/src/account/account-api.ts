@@ -117,6 +117,8 @@ export class AccountApi extends Api {
       outbox: 0,
       dropped: 0,
       rejected: 0,
+      // The web app reads the relay's clock whenever it is online.
+      clock: { ahead_ms: Date.now() - this.#now(), corrected: true },
     };
   };
 

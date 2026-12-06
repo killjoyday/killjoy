@@ -38,6 +38,8 @@ use crate::migrate::{
 };
 use crate::platform::{view_action, CallbackPlatform, PlatformCallback};
 use crate::secrets::{CallbackSecretStore, SecretStoreCallback};
+pub(crate) mod time;
+
 use crate::types::{
     AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
     DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,

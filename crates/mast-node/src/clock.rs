@@ -7,17 +7,21 @@
 //! The wall clock never moves it, so setting the device's clock ahead doesn't
 //! shorten a wait (`docs/security.md`, finding 1).
 //!
-//! - **Across restarts** the estimate resumes from the time saved before and
-//!   counts only time the device was running (decision A). Standalone, that is
-//!   the whole story: a device that is often off takes longer to wait out a
-//!   delay.
+//! - **Across restarts** the estimate resumes from the time saved before,
+//!   plus whatever the running clock can vouch for since (decision A). A
+//!   restart within the same boot loses nothing: the running clock kept
+//!   counting. After a reboot the running clock counts from the boot, so the
+//!   time from the save to the boot is lost; that is time this device
+//!   couldn't count.
 //! - **A measurement of the relay's clock** may move the estimate back as far
 //!   as it likes, which is stricter, but forward beyond the elapsed time only
 //!   by a small allowance for the two clocks running at different rates, plus
 //!   the time this device couldn't count: how long it was off, by the wall
 //!   clock at the restart (decision C). A relay that is ahead by more is not
 //!   followed, and that is recorded as tampering. A relay that lies, even one
-//!   the bound person runs, gains no more than this.
+//!   the bound person runs, gains no more than this. A device with no account
+//!   may measure a relay the same way, under the same bounds, if the person
+//!   turns that on; otherwise nothing makes up the time it couldn't count.
 //! - **A stamp** far ahead of what the device can account for is refused.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -51,17 +55,27 @@ pub trait Clock: Send + Sync + 'static {
     fn counts_suspend(&self) -> bool {
         true
     }
+    /// Something that names this boot of the device and changes when it
+    /// reboots, if the platform offers one. With it, a restart can tell
+    /// whether [`Clock::monotonic_ms`] still counts from the same start.
+    fn boot_id(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The operating system's clocks. On Linux and Android the monotonic clock
-/// is `CLOCK_BOOTTIME`, which counts suspend; elsewhere it is [`Instant`],
-/// which may not.
+/// is `CLOCK_BOOTTIME`, which counts suspend, and the boot is named by
+/// `/proc/sys/kernel/random/boot_id` where that can be read. Elsewhere the
+/// monotonic clock is [`Instant`] counted from when this value was made,
+/// which may not count suspend, and there is no boot id: every start of the
+/// process counts from zero, so a restart there is treated like a reboot.
 ///
 /// [`Instant`]: std::time::Instant
 #[derive(Debug)]
 pub struct SystemClock {
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     start: std::time::Instant,
+    boot: Option<String>,
 }
 
 impl SystemClock {
@@ -69,7 +83,21 @@ impl SystemClock {
         Self {
             #[cfg(not(any(target_os = "linux", target_os = "android")))]
             start: std::time::Instant::now(),
+            boot: Self::read_boot_id(),
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn read_boot_id() -> Option<String> {
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn read_boot_id() -> Option<String> {
+        None
     }
 }
 
@@ -100,6 +128,10 @@ impl Clock for SystemClock {
     fn counts_suspend(&self) -> bool {
         cfg!(any(target_os = "linux", target_os = "android"))
     }
+
+    fn boot_id(&self) -> Option<String> {
+        self.boot.clone()
+    }
 }
 
 /// A clock tests move by hand. Clones share the same time.
@@ -108,6 +140,9 @@ pub struct FakeClock {
     wall: Arc<AtomicI64>,
     monotonic: Arc<AtomicI64>,
     counts_suspend: Arc<AtomicBool>,
+    /// The number of reboots, which names the boot; negative for a clock
+    /// with no boot id.
+    boot: Arc<AtomicI64>,
 }
 
 impl FakeClock {
@@ -116,6 +151,7 @@ impl FakeClock {
             wall: Arc::new(AtomicI64::new(start.0)),
             monotonic: Arc::new(AtomicI64::new(0)),
             counts_suspend: Arc::new(AtomicBool::new(true)),
+            boot: Arc::new(AtomicI64::new(0)),
         }
     }
 
@@ -133,11 +169,22 @@ impl FakeClock {
     /// Restarts the monotonic clock from zero, as rebooting the device does.
     pub fn reboot(&self) {
         self.monotonic.store(0, Ordering::SeqCst);
+        let _ = self
+            .boot
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |b| {
+                Some(if b < 0 { b } else { b + 1 })
+            });
     }
 
     /// Makes the monotonic clock one that doesn't count suspend.
     pub fn without_suspend(self) -> Self {
         self.counts_suspend.store(false, Ordering::SeqCst);
+        self
+    }
+
+    /// Makes the clock one with no boot id, as on Windows and macOS.
+    pub fn without_boot_id(self) -> Self {
+        self.boot.store(-1, Ordering::SeqCst);
         self
     }
 }
@@ -154,6 +201,11 @@ impl Clock for FakeClock {
     fn counts_suspend(&self) -> bool {
         self.counts_suspend.load(Ordering::SeqCst)
     }
+
+    fn boot_id(&self) -> Option<String> {
+        let boot = self.boot.load(Ordering::SeqCst);
+        (boot >= 0).then(|| format!("boot-{boot}"))
+    }
 }
 
 /// What a check of the wall clock against the monotonic clock found.
@@ -167,7 +219,7 @@ pub(crate) enum Jump {
 }
 
 /// What the node saves of its time, so a restart resumes from it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SavedTime {
     /// The estimate of the relay's time when saved.
     pub time: TimeMs,
@@ -178,6 +230,43 @@ pub(crate) struct SavedTime {
     /// Time this device couldn't count and a measurement hasn't yet made up.
     /// `None` until the relay has been measured on a new account.
     pub uncounted: Option<i64>,
+    /// The boot the save was made in ([`Clock::boot_id`]), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
+    /// The monotonic clock when saved. Missing in state saved before it was
+    /// added, which then resumes as it did then, counting nothing since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mono: Option<i64>,
+}
+
+impl SavedTime {
+    /// How much of the time since this save the monotonic clock, at `mono`
+    /// now, can vouch for. Never more than really passed:
+    ///
+    /// - In the same boot the clock kept counting, so all of it.
+    /// - In a later boot the clock counts from that boot, which came after
+    ///   the save, so the time since the boot.
+    /// - With no boot id to tell, a clock behind the saved one must have
+    ///   started again after the save, so the time since it started; a clock
+    ///   at or ahead of it gives the difference, which is all of it if this is
+    ///   the same boot and less than really passed if it isn't.
+    ///
+    /// The wall clock plays no part, so setting it gains nothing.
+    fn counted(&self, mono: i64, boot: Option<&str>) -> i64 {
+        let Some(saved) = self.mono else {
+            return 0;
+        };
+        let same_boot = match (self.boot.as_deref(), boot) {
+            (Some(then), Some(now)) => Some(then == now),
+            _ => None,
+        };
+        match same_boot {
+            Some(true) => mono.saturating_sub(saved).max(0),
+            Some(false) => mono.max(0),
+            None if mono >= saved => mono.saturating_sub(saved),
+            None => mono.max(0),
+        }
+    }
 }
 
 /// What a measurement of the relay's clock did.
@@ -209,18 +298,38 @@ pub(crate) struct TimeKeeper {
 
 impl TimeKeeper {
     /// Starts from what was saved before a restart, or from the wall clock
-    /// on the first start, when there is nothing yet to protect. The time
-    /// between the save and now by the wall clock is what this device
-    /// couldn't count; a measurement may make it up, standalone nothing does.
+    /// on the first start, when there is nothing yet to protect. The saved
+    /// time moves on by what the monotonic clock can vouch for since the save
+    /// ([`SavedTime::counted`]); the rest of the time between the save and now
+    /// by the wall clock is what this device couldn't count, which a
+    /// measurement of a relay's clock may make up.
+    ///
+    /// A device with no account always keeps that count, so that keeping time
+    /// with a relay, once turned on, can make up what it lost before. State
+    /// saved before it kept one (`uncounted` missing) starts from how far the
+    /// estimate is behind the wall clock now.
     pub fn new(clock: &dyn Clock, standalone: bool, saved: Option<SavedTime>) -> Self {
         let wall = clock.now();
         let mono = clock.monotonic_ms();
-        let (anchor, uncounted) = match saved {
-            None => (wall, None),
+        let boot = clock.boot_id();
+        let (anchor, uncounted, saved_wall) = match saved {
+            None => (wall, None, None),
             Some(saved) => {
-                let off = wall.since(saved.wall).max(0);
-                (saved.time, saved.uncounted.map(|u| u.saturating_add(off)))
+                let counted = saved.counted(mono, boot.as_deref());
+                let anchor = saved.time.plus(counted);
+                let off = wall.since(saved.wall).max(0).saturating_sub(counted).max(0);
+                let uncounted = match saved.uncounted {
+                    Some(uncounted) => Some(uncounted.saturating_add(off)),
+                    None if standalone => Some(wall.since(anchor).max(0)),
+                    None => None,
+                };
+                (anchor, uncounted, Some((saved.wall.plus(counted), mono)))
             }
+        };
+        let uncounted = if standalone {
+            Some(uncounted.unwrap_or(0))
+        } else {
+            uncounted
         };
         Self {
             standalone,
@@ -230,7 +339,7 @@ impl TimeKeeper {
             wall_mono: mono,
             measured_mono: None,
             uncounted,
-            saved_wall: saved.map(|s| (s.wall, mono)),
+            saved_wall,
         }
     }
 
@@ -263,7 +372,21 @@ impl TimeKeeper {
             time: self.now(clock),
             wall,
             uncounted: self.uncounted,
+            boot: clock.boot_id(),
+            mono: Some(mono),
         }
+    }
+
+    /// How far the wall clock is ahead of the estimate. Only for showing a
+    /// person: the wall clock can be set, so nothing else may use this.
+    pub fn wall_ahead(&self, clock: &dyn Clock) -> i64 {
+        clock.now().since(self.now(clock))
+    }
+
+    /// Takes the next measurement whole, as the first one on a new account
+    /// is. Only for a device with nothing to protect: no block in force.
+    pub fn trust_next(&mut self) {
+        self.uncounted = None;
     }
 
     /// Compares the wall clock with the monotonic clock since the last check.
@@ -515,5 +638,282 @@ mod tests {
         clock.set_wall(start.plus(7 * TimeMs::DAY));
         let _ = keeper.check(&clock);
         assert!(keeper.now(&clock).since(start) < TimeMs::HOUR);
+    }
+
+    fn same_boot(clock: &FakeClock, standalone: bool, saved: SavedTime) -> TimeKeeper {
+        TimeKeeper::new(clock, standalone, Some(saved))
+    }
+
+    /// A restart of the process within the same boot: the running clock kept
+    /// counting while it was stopped, so nothing is lost, and setting the
+    /// wall clock in between changes nothing.
+    #[test]
+    fn a_restart_within_the_same_boot_loses_nothing() {
+        let clock = FakeClock::new(START);
+        let mut keeper = TimeKeeper::new(&clock, true, None);
+        clock.advance(TimeMs::HOUR);
+        let saved = keeper.save(&clock);
+
+        // Stopped for ten minutes, while someone sets the clock a day ahead.
+        clock.advance(10 * TimeMs::MINUTE);
+        clock.set_wall(clock.now().plus(TimeMs::DAY));
+        let mut keeper = same_boot(&clock, true, saved);
+        let truth = START.plus(TimeMs::HOUR + 10 * TimeMs::MINUTE);
+        assert_eq!(keeper.now(&clock), truth);
+
+        // The wall clock claims a day off, so a relay may make up as much as
+        // that. Without the clock set ahead, the same restart leaves nothing
+        // uncounted, and a relay an hour ahead is not followed.
+        let mut honest = {
+            let clock = FakeClock::new(START);
+            let mut keeper = TimeKeeper::new(&clock, true, None);
+            clock.advance(TimeMs::HOUR);
+            let saved = keeper.save(&clock);
+            clock.advance(10 * TimeMs::MINUTE);
+            let keeper = same_boot(&clock, true, saved);
+            (clock, keeper)
+        };
+        let measured = honest.1.measure(&honest.0, truth.plus(TimeMs::HOUR));
+        assert_eq!(measured.refused, TimeMs::HOUR);
+        assert_eq!(honest.1.now(&honest.0), truth);
+        assert_eq!(keeper.measure(&clock, truth).refused, 0);
+    }
+
+    /// Several restarts in one boot add nothing to the lag.
+    #[test]
+    fn restarts_within_a_boot_do_not_add_up() {
+        let clock = FakeClock::new(START);
+        let mut keeper = TimeKeeper::new(&clock, true, None);
+        for _ in 0..20 {
+            clock.advance(TimeMs::MINUTE);
+            let saved = keeper.save(&clock);
+            clock.advance(7_000);
+            keeper = same_boot(&clock, true, saved);
+        }
+        assert_eq!(keeper.wall_ahead(&clock), 0);
+    }
+
+    /// After a reboot the running clock counts from the boot, which came
+    /// after the save, so the time since the boot counts and the time from
+    /// the save to the boot doesn't. Standalone with no relay that stays lost.
+    #[test]
+    fn after_a_reboot_the_time_since_the_boot_counts() {
+        let clock = FakeClock::new(START);
+        let mut keeper = TimeKeeper::new(&clock, true, None);
+        clock.advance(TimeMs::HOUR);
+        let saved = keeper.save(&clock);
+
+        // Off for eight hours, then five minutes from the boot to the start.
+        clock.set_wall(clock.now().plus(8 * TimeMs::HOUR));
+        clock.reboot();
+        clock.advance(5 * TimeMs::MINUTE);
+        let keeper = same_boot(&clock, true, saved);
+        let saved_at = START.plus(TimeMs::HOUR);
+        assert_eq!(keeper.now(&clock), saved_at.plus(5 * TimeMs::MINUTE));
+        assert_eq!(keeper.wall_ahead(&clock), 8 * TimeMs::HOUR);
+        assert_eq!(keeper.uncounted, Some(8 * TimeMs::HOUR));
+    }
+
+    /// With no boot id (Windows, macOS), a running clock that went back must
+    /// have started again after the save, and one that didn't gives the
+    /// difference, which is never more than really passed.
+    #[test]
+    fn without_a_boot_id_the_running_clock_still_counts() {
+        let clock = FakeClock::new(START).without_boot_id();
+        let mut keeper = TimeKeeper::new(&clock, true, None);
+        clock.advance(TimeMs::HOUR);
+        let saved = keeper.save(&clock);
+        assert_eq!(saved.boot, None);
+
+        // The same boot: all of it.
+        clock.advance(10 * TimeMs::MINUTE);
+        let mut keeper = same_boot(&clock, true, saved);
+        assert_eq!(keeper.wall_ahead(&clock), 0);
+
+        // A reboot, and a start two minutes later.
+        let saved = keeper.save(&clock);
+        clock.set_wall(clock.now().plus(TimeMs::HOUR));
+        clock.reboot();
+        clock.advance(2 * TimeMs::MINUTE);
+        let mut keeper = same_boot(&clock, true, saved);
+        assert_eq!(keeper.wall_ahead(&clock), TimeMs::HOUR);
+
+        // A reboot whose running clock has passed the saved one by the
+        // start: only the difference counts, less than really passed.
+        let saved = keeper.save(&clock);
+        clock.set_wall(clock.now().plus(TimeMs::HOUR));
+        clock.reboot();
+        clock.advance(3 * TimeMs::MINUTE);
+        let keeper = same_boot(&clock, true, saved);
+        assert_eq!(
+            keeper.wall_ahead(&clock),
+            2 * TimeMs::HOUR + 2 * TimeMs::MINUTE
+        );
+    }
+
+    /// A standalone device with keeping time turned on measures a relay the
+    /// way an account's device does: it makes up the time it was off, but
+    /// no more than the wall clock moved while it was.
+    #[test]
+    fn a_standalone_device_makes_up_the_time_it_was_off() {
+        let clock = FakeClock::new(START);
+        let mut keeper = TimeKeeper::new(&clock, true, None);
+        clock.advance(TimeMs::HOUR);
+        let saved = keeper.save(&clock);
+
+        clock.set_wall(clock.now().plus(8 * TimeMs::HOUR));
+        let mut keeper = restarted(&clock, true, saved);
+        let truth = START.plus(9 * TimeMs::HOUR);
+        assert_eq!(keeper.now(&clock), START.plus(TimeMs::HOUR));
+        assert_eq!(keeper.measure(&clock, truth).refused, 0);
+        assert_eq!(keeper.now(&clock), truth);
+        assert_eq!(keeper.wall_ahead(&clock), 0);
+
+        // The allowance is spent: an hour more is not followed.
+        assert_eq!(
+            keeper.measure(&clock, truth.plus(TimeMs::HOUR)).refused,
+            TimeMs::HOUR
+        );
+    }
+
+    #[test]
+    fn a_standalone_device_makes_up_no_more_than_the_wall_clock_moved() {
+        let clock = FakeClock::new(START);
+        let mut keeper = TimeKeeper::new(&clock, true, None);
+        clock.advance(TimeMs::HOUR);
+        let saved = keeper.save(&clock);
+
+        clock.set_wall(clock.now().plus(8 * TimeMs::HOUR));
+        let mut keeper = restarted(&clock, true, saved);
+        let claimed = START.plus(10 * TimeMs::HOUR);
+        assert_eq!(keeper.measure(&clock, claimed).refused, TimeMs::HOUR);
+        assert_eq!(keeper.now(&clock), START.plus(9 * TimeMs::HOUR));
+    }
+
+    /// Setting the wall clock ahead, while running or while off, gains
+    /// nothing from an honest relay: it answers the true time.
+    #[test]
+    fn setting_the_wall_clock_ahead_gains_nothing_from_an_honest_relay() {
+        let clock = FakeClock::new(START);
+        let mut keeper = TimeKeeper::new(&clock, true, None);
+        clock.advance(TimeMs::MINUTE);
+        let mut truth = START.plus(TimeMs::MINUTE);
+
+        // While running.
+        clock.set_wall(truth.plus(7 * TimeMs::DAY));
+        assert!(matches!(keeper.check(&clock), Jump::Forward(_)));
+        keeper.measure(&clock, truth);
+        assert_eq!(keeper.now(&clock), truth);
+        let saved = keeper.save(&clock);
+
+        // While off for an hour, then a restart.
+        clock.set_wall(clock.now().plus(TimeMs::HOUR));
+        truth = truth.plus(TimeMs::HOUR);
+        let mut keeper = restarted(&clock, true, saved);
+        keeper.measure(&clock, truth);
+        assert_eq!(keeper.now(&clock), truth);
+        assert_eq!(keeper.wall_ahead(&clock), 7 * TimeMs::DAY);
+
+        // Within a boot, with no reboot.
+        let saved = keeper.save(&clock);
+        clock.advance(TimeMs::MINUTE);
+        truth = truth.plus(TimeMs::MINUTE);
+        clock.set_wall(clock.now().plus(TimeMs::DAY));
+        let mut keeper = same_boot(&clock, true, saved);
+        assert_eq!(keeper.now(&clock), truth);
+        keeper.measure(&clock, truth);
+        assert_eq!(keeper.now(&clock), truth);
+    }
+
+    /// A relay that lies gains a standalone device no more than it gains an
+    /// account's device: the same script gives the same estimate.
+    #[test]
+    fn a_lying_relay_gains_no_more_standalone_than_with_an_account() {
+        fn script(standalone: bool) -> Vec<TimeMs> {
+            let clock = FakeClock::new(START);
+            let mut keeper = TimeKeeper::new(&clock, standalone, None);
+            keeper.measure(&clock, START);
+            let mut seen = Vec::new();
+            let lie = |clock: &FakeClock| clock.now().plus(TimeMs::DAY);
+            clock.advance(TimeMs::HOUR);
+            keeper.measure(&clock, lie(&clock));
+            seen.push(keeper.now(&clock));
+            let saved = keeper.save(&clock);
+            clock.set_wall(clock.now().plus(2 * TimeMs::HOUR));
+            let mut keeper = restarted(&clock, standalone, saved);
+            keeper.measure(&clock, lie(&clock));
+            seen.push(keeper.now(&clock));
+            clock.set_wall(clock.now().plus(TimeMs::DAY));
+            let _ = keeper.check(&clock);
+            keeper.measure(&clock, lie(&clock));
+            seen.push(keeper.now(&clock));
+            let saved = keeper.save(&clock);
+            clock.advance(TimeMs::MINUTE);
+            let mut keeper = same_boot(&clock, standalone, saved);
+            keeper.measure(&clock, lie(&clock));
+            seen.push(keeper.now(&clock));
+            seen
+        }
+        let standalone = script(true);
+        assert_eq!(standalone, script(false));
+        // An hour running, 2% of it for drift, two hours off, a minute stopped.
+        assert_eq!(
+            *standalone.last().unwrap(),
+            START.plus(
+                TimeMs::HOUR + TimeMs::HOUR / DRIFT_DIVISOR + 2 * TimeMs::HOUR + TimeMs::MINUTE
+            )
+        );
+    }
+
+    /// A device with no block in force has nothing to protect, so it may
+    /// take a measurement whole, as a new account's first one is.
+    #[test]
+    fn trusting_the_next_measurement_takes_it_whole() {
+        let clock = FakeClock::new(START);
+        let mut keeper = TimeKeeper::new(&clock, true, None);
+        keeper.trust_next();
+        assert_eq!(keeper.measure(&clock, START.plus(TimeMs::DAY)).refused, 0);
+        assert_eq!(keeper.now(&clock), START.plus(TimeMs::DAY));
+        assert_eq!(
+            keeper.measure(&clock, START.plus(2 * TimeMs::DAY)).refused,
+            TimeMs::DAY
+        );
+    }
+
+    /// State saved before the boot id and running clock were saved still
+    /// loads and resumes as it did. A standalone device then counts how far
+    /// it is behind the wall clock as uncounted, so turning on keeping time
+    /// can make up the lag it built up before.
+    #[test]
+    fn time_saved_before_still_loads() {
+        let old: SavedTime = serde_json::from_str(&format!(
+            r#"{{"time":{},"wall":{},"uncounted":null}}"#,
+            START.0,
+            START.plus(TimeMs::MINUTE).0
+        ))
+        .unwrap();
+        assert_eq!((old.boot.clone(), old.mono), (None, None));
+
+        let clock = FakeClock::new(START.plus(TimeMs::HOUR));
+        clock.advance(TimeMs::HOUR);
+        let mut keeper = TimeKeeper::new(&clock, true, Some(old.clone()));
+        assert_eq!(keeper.now(&clock), START);
+        assert_eq!(keeper.uncounted, Some(2 * TimeMs::HOUR));
+        assert_eq!(
+            keeper.measure(&clock, START.plus(2 * TimeMs::HOUR)).refused,
+            0
+        );
+
+        let account = TimeKeeper::new(&clock, false, Some(old));
+        assert_eq!(account.now(&clock), START);
+        assert_eq!(account.uncounted, None);
+
+        let measured: SavedTime = serde_json::from_str(&format!(
+            r#"{{"time":{},"wall":{},"uncounted":5}}"#,
+            START.0, START.0
+        ))
+        .unwrap();
+        let account = TimeKeeper::new(&clock, false, Some(measured));
+        assert_eq!(account.uncounted, Some(5 + 2 * TimeMs::HOUR));
     }
 }
