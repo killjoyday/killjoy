@@ -19,6 +19,7 @@ import type {
   Mapping,
   NewRule,
   PairingAccepted,
+  PairingCancelled,
   PairingPreview,
   PairingStarted,
   PairingState,
@@ -190,6 +191,7 @@ export class Api {
   createAccount = (body: CreateAccount) => this.post<AccountCreated>('/account', body);
   startPairing = (body: StartPairing) => this.post<PairingStarted>('/pairing/start', body);
   pairing = () => this.get<PairingState>('/pairing');
+  cancelPairing = () => this.post<PairingCancelled>('/pairing/cancel', {});
   inspectPairing = (body: InspectPairing) => this.post<PairingPreview>('/pairing/inspect', body);
   acceptPairing = (body: AcceptPairing) => this.post<PairingAccepted>('/pairing/accept', body);
   devices = () => this.get<Devices>('/devices');

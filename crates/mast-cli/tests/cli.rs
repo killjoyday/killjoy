@@ -913,3 +913,31 @@ fn proposals_cli_lists_accepts_and_declines() {
         stdout(&server.mast().arg("proposals").assert().success()).contains("No open proposals.")
     );
 }
+
+#[test]
+fn pair_cancel_stops_a_waiting_pairing() {
+    use mast_api::Backend as _;
+    let server = Server::start();
+    let assert = server.mast().args(["pair", "cancel"]).assert().failure();
+    assert!(stderr(&assert).contains("no pairing is waiting"));
+
+    // A pairing started (here straight on the backend) and left waiting.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(server.backend.start_pairing(mast_api::StartPairing {
+        relay: "https://wrong.example".into(),
+        device_name: "laptop".into(),
+    }))
+    .unwrap();
+    let assert = server.mast().args(["pair", "cancel"]).assert().success();
+    assert!(
+        stdout(&assert).contains(&format!("Cancelled pairing {PAIRING_CODE}.")),
+        "{}",
+        stdout(&assert)
+    );
+    let assert = server
+        .mast()
+        .args(["--json", "pair", "cancel"])
+        .assert()
+        .failure();
+    assert!(stderr(&assert).contains("no pairing is waiting"));
+}

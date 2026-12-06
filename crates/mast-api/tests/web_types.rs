@@ -197,6 +197,11 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             parse::<PairingState>(json!({ "state": "failed", "reason": "expired" })),
         ),
         (
+            "pairingCancelled",
+            "PairingCancelled",
+            parse::<PairingCancelled>(json!({ "code": "WXYZ-2345", "withdrawn": true })),
+        ),
+        (
             "inspectPairing",
             "InspectPairing",
             parse::<InspectPairing>(json!({ "code": "AGNT-5678" })),
