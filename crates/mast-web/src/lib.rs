@@ -398,6 +398,11 @@ impl Core {
     /// grant at `received` and decrypted it. Returns whether the rules may
     /// have changed, or why it was dropped.
     fn accept(&mut self, event: Verified, logged: &mut BTreeSet<ClientId>) -> Result<bool, String> {
+        // The web app shows its own writes at once and then hears them again
+        // from the relay; the engine must see each event only once.
+        if self.history.get(&event.id).is_some() {
+            return Ok(false);
+        }
         let Some(class) = self.facts.streams.get(&event.stream).map(|s| s.class) else {
             return Err("unknown stream".into());
         };

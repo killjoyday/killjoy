@@ -230,6 +230,36 @@ fn a_retirement_from_the_web_waits_out_the_rules_delay() {
 }
 
 #[test]
+fn an_event_heard_twice_counts_once() {
+    let mut w = World::new();
+    let rule = w.block("org.example.game", 2 * HOUR);
+    let (device, web) = (w.device.clone(), w.web.clone());
+    let added = w.event(
+        &device,
+        StreamClass::Rules,
+        "core/rule",
+        10_000,
+        10_000,
+        rule.clone(),
+    );
+    let retire = w.event(
+        &web,
+        StreamClass::Rules,
+        "core/retire",
+        20_000,
+        20_000,
+        json!({ "rule": rule["id"] }),
+    );
+    w.ingest(vec![added, retire.clone()]);
+    // The echo of the web app's own write, from the relay.
+    let again = w.ingest(vec![retire]);
+    assert_eq!(again["stored"], 1);
+    assert_eq!(again["rules_changed"], false);
+    let rules = w.rules(30_000);
+    assert_eq!(rules[0]["retiring"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn a_block_beyond_the_web_apps_cap_is_dropped() {
     let mut w = World::new();
     let rule = w.block("org.example.game", 7 * 24 * HOUR);
