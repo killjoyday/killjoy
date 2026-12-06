@@ -215,7 +215,7 @@ impl Node {
         };
         let clock = config.clock.clone();
         let saved: Option<SavedTime> = store.kv_get_json(CLOCK_KEY)?;
-        let now = TimeKeeper::new(clock.as_ref(), true, saved).now(clock.as_ref());
+        let now = TimeKeeper::new(clock.as_ref(), true, saved.clone()).now(clock.as_ref());
         let account = match Account::load(&store, now)? {
             Some(account) => account,
             None => {
