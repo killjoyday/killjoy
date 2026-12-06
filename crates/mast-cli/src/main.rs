@@ -129,6 +129,7 @@ pub enum Command {
     Service {
         #[command(subcommand)]
         command: ServiceCommand,
+    },
     /// Open the dashboard in the browser, signed in with the loopback token.
     Open {
         /// Only print the URL.

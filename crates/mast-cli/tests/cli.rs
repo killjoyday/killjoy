@@ -704,6 +704,9 @@ fn service_install_writes_the_unit_and_uninstall_removes_it() {
         .failure();
     assert!(stderr(&assert).contains("doesn't exist"));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn open_prints_the_dashboard_url_with_the_token() {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("open-{}", std::process::id()));
