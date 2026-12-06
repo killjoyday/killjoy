@@ -63,6 +63,7 @@ object ProposalNotifier {
         val title = when {
             open.size == 1 -> newest.title
             open.all { !it.key.startsWith(RULE) } -> "${open.size} proposals are waiting"
+            open.all { it.key.startsWith(RULE) } -> "${open.size} rules about you are waiting"
             else -> "${open.size} things are waiting in your inbox"
         }
         val tap = PendingIntent.getActivity(

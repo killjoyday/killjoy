@@ -70,7 +70,7 @@ class PeopleTest {
         assertEquals("you", People.called(me, null, one))
         assertEquals("you", People.called(me, me, one))
         assertEquals("another person", People.called(me, "p_partner", one))
-        assertEquals("another person", People.called(me, "p_unlisted", one))
+        assertEquals("a person no longer on the account", People.called(me, "p_unlisted", one))
         val two = one + client("q", "p_third")
         assertEquals("Person 2", People.called(me, "p_partner", two))
     }

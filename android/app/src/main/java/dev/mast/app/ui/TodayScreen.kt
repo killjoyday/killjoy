@@ -293,6 +293,10 @@ private fun TodayRules(nav: Nav, rules: List<RuleView>, words: RuleWords, now: L
 fun ruleStatus(rule: RuleView, now: Long, names: Names = Names.nobody): Pair<String, Boolean> {
     // Until it is accepted nothing else about it is true yet: it doesn't count.
     if (rule.awaitingAcceptance) return Acceptance.waiting(rule, names) to false
+    // This phone doesn't see the other person's use or hours, so it says no more than whether it holds for them.
+    rule.subjectId?.let { subject ->
+        return (if (rule.inForce) "Holding for ${names.of(subject)}" else "Not holding for ${names.of(subject)} now") to false
+    }
     val retiring = rule.retiringAt
     if (rule.draft.allow) {
         val text = when {

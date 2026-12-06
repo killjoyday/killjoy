@@ -42,6 +42,7 @@ object Acceptance {
         val owner = rule.ownerId
         val subject = rule.subjectId
         return when {
+            owner != null && owner == subject -> "${names.start(owner)}'s own rule"
             owner != null && subject != null -> "Made by ${names.of(owner)} about ${names.of(subject)}"
             owner != null -> "Made by ${names.of(owner)}"
             subject != null -> "About ${names.of(subject)}"

@@ -94,7 +94,8 @@ fun RuleDetail(nav: Nav, id: String) {
                 when {
                     draft.until != null -> "Ends by itself"
                     draft.retireDelayMs == 0uL -> "At once"
-                    else -> "${spoken(draft.retireDelayMs.toLong())} after asking"
+                    Acceptance.mine(rule) -> "${spoken(draft.retireDelayMs.toLong())} after asking"
+                    else -> "${spoken(draft.retireDelayMs.toLong())} after ${names.of(rule.ownerId)} asks"
                 },
             )
             draft.keepUntil?.let { Fact("Not before", dayOfYear(it, now)) }
@@ -152,10 +153,12 @@ fun RuleDetail(nav: Nav, id: String) {
         val until = draft.until
         when {
             // Only the person who made a rule can remove it.
+            // While it waits for you, the step above already says who can remove it.
+            !Acceptance.mine(rule) && rule.awaitingYou -> {}
             !Acceptance.mine(rule) -> {
                 Gap(20.dp)
                 Text(
-                    "Only ${names.of(rule.ownerId)} can remove this rule${if (rule.awaitingAcceptance) " or take back the request" else ""}.",
+                    "Only ${names.of(rule.ownerId)} can remove this rule.",
                     style = MastType.body,
                     color = colors.fog,
                 )

@@ -341,10 +341,12 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
 
 /**
  * Shown when another device removed this phone from the account: what that
- * means, and how to come back. [onRejoin] opens the pairing screen.
+ * means, and how to come back. [onRejoin] opens the pairing screen, and
+ * [onJoinAsPerson] the invitation screen, for a phone that was its person's
+ * only device and so has no device of its own person to let it back in.
  */
 @Composable
-fun RemovedDeviceNotice(onRejoin: (() -> Unit)? = null) {
+fun RemovedDeviceNotice(onRejoin: (() -> Unit)? = null, onJoinAsPerson: (() -> Unit)? = null) {
     Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("This phone was removed from your account", style = MastType.strong, color = colors.flare)
         Text(
@@ -359,6 +361,14 @@ fun RemovedDeviceNotice(onRejoin: (() -> Unit)? = null) {
         )
         if (onRejoin != null) {
             TextAction("Rejoin the account", onClick = onRejoin)
+        }
+        if (onJoinAsPerson != null) {
+            Text(
+                "If this phone was your only device on the account, no device of yours is left to let it back in. Ask the person who runs the account for an invitation and join as a new person.",
+                style = MastType.small,
+                color = colors.fog,
+            )
+            TextAction("Join as a new person", onClick = onJoinAsPerson)
         }
     }
 }

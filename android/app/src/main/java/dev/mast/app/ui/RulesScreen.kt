@@ -63,7 +63,9 @@ fun RulesScreen(nav: Nav) {
         }
         // A rule waiting to be accepted doesn't count yet, wherever else it would go; yours to accept come first.
         val accepting = list.filter { it.awaitingAcceptance }.sortedByDescending { it.awaitingYou }
-        val counted = list.filter { !it.awaitingAcceptance }
+        val counted = list.filter { !it.awaitingAcceptance && it.subjectId == null }
+        // Rules about someone else hold or not for them, not for this phone.
+        val others = list.filter { !it.awaitingAcceptance && it.subjectId != null }
         val leaving = counted.filter { it.retiringAt != null || it.retiringPendingSync || it.retiringNeedsApproval }
         val staying = counted.filter { it.retiringAt == null && !it.retiringPendingSync && !it.retiringNeedsApproval }
         val groups = listOf(
@@ -72,6 +74,7 @@ fun RulesScreen(nav: Nav) {
             "Not holding now" to staying.filter { !it.draft.allow && !it.inForce },
             "Always open" to staying.filter { it.draft.allow },
             "Being removed" to leaving,
+            "About someone else" to others,
         )
         var first = true
         for ((name, group) in groups) {

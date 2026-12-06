@@ -340,10 +340,13 @@ fun AppRow(
     }
 }
 
-/** A label and its value on one line. */
+/** A label and its value on one line, read out together by TalkBack. */
 @Composable
 fun Fact(label: String, value: String, valueColor: Color = colors.fog) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    Row(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
         Text(label, style = MastType.body, color = colors.ink, modifier = Modifier.weight(1f))
         Text(value, style = MastType.number, color = valueColor, textAlign = TextAlign.End)
     }

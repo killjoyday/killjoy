@@ -69,7 +69,7 @@ fun SettingsScreen(nav: Nav) {
                 TextAction("Join someone's account as a new person") { nav.go(Route.JoinAsPerson) }
             }
             status.removed -> {
-                RemovedDeviceNotice { nav.go(Route.JoinAccount) }
+                RemovedDeviceNotice(onRejoin = { nav.go(Route.JoinAccount) }, onJoinAsPerson = { nav.go(Route.JoinAsPerson) })
             }
             else -> {
                 val activeCount = accountData.devices.count { it.valid && it.kind == "device" }

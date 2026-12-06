@@ -33,12 +33,13 @@ object People {
     /**
      * A person as a sentence names them: "you" for this phone's person (and
      * for null, which is how a rule says its owner or subject is you),
-     * otherwise as [groups] names them, "another person" when the account
-     * doesn't list them.
+     * otherwise as [groups] names them. Someone with no current device,
+     * such as a person whose only phone was removed, is "a person no longer
+     * on the account", so they aren't mistaken for the one other person.
      */
     fun called(me: String, person: String?, devices: List<DeviceInfoView>): String {
         if (person == null || person == me) return "you"
-        val name = names(me, devices)[person] ?: return "another person"
+        val name = names(me, devices)[person] ?: return "a person no longer on the account"
         return if (name == "Another person") "another person" else name
     }
 
@@ -49,8 +50,11 @@ object People {
 
 /** The people on the account as a screen names them, read with the rules it shows. */
 class Names(private val me: String, private val devices: List<DeviceInfoView>) {
-    /** "you", "another person", "Person 2". */
-    fun of(person: String?): String = People.called(me, person, devices)
+    /** "you", "another person", "Person 2". Without the account's devices to go by, anyone else is "another person". */
+    fun of(person: String?): String = when {
+        devices.isEmpty() && person != null && person != me -> "another person"
+        else -> People.called(me, person, devices)
+    }
 
     /** The same, to start a sentence with. */
     fun start(person: String?): String = of(person).replaceFirstChar(Char::uppercase)
