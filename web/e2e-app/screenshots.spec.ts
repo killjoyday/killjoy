@@ -1,5 +1,6 @@
 import { type Page, test } from '@playwright/test';
-import { Device, RELAY, SIGNUP_TOKEN } from './device';
+import { Device } from './device';
+import { RELAY, SIGNUP_TOKEN } from './target';
 
 // Screenshots of the web app: joining, and a few screens, light and dark,
 // narrow and wide. Only runs with SCREENSHOTS=1; they land in

@@ -114,6 +114,18 @@ web-typecheck:
 web-test *args:
     cd web && pnpm test {{args}}
 
+# Run the web app's end-to-end suite against a local relay (args go to Playwright, e.g. --browser=firefox).
+web-e2e-app *args:
+    cd web && pnpm e2e:app {{args}}
+
+# Run the web app's end-to-end suite in WebKit, in Playwright's container (for hosts where WebKit can't start).
+web-e2e-app-webkit *args:
+    scripts/web-e2e-webkit.sh {{args}}
+
+# Run the web app's end-to-end suite against the published page and the deployed relay. Makes accounts there.
+web-e2e-deployed *args:
+    scripts/web-e2e-deployed.sh {{args}}
+
 # --- Local service ---
 
 # Build the web dashboard and run `mastd` locally against a temporary data directory under target/ (forwards extra args to `mastd`).

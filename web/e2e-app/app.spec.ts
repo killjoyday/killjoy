@@ -1,6 +1,7 @@
 import { type Browser, type BrowserContext, type Page, expect, test } from '@playwright/test';
 import { duration } from '../src/lib/format';
-import { Device, RELAY, SIGNUP_TOKEN, until } from './device';
+import { Device, until } from './device';
+import { APP, RELAY, SIGNUP_TOKEN } from './target';
 
 // One person's account: a laptop running mastd, and the web app in a
 // browser, joined through the relay the way a person would.
@@ -15,7 +16,6 @@ let device: Device;
 let context: BrowserContext;
 let page: Page;
 const problems: string[] = [];
-const APP = `http://127.0.0.1:${process.env.MAST_E2E_APP_PORT ?? 5175}`;
 
 async function openApp(browser: Browser): Promise<void> {
   context = await browser.newContext();
@@ -29,7 +29,7 @@ async function openApp(browser: Browser): Promise<void> {
   // No request leaves for anywhere but the page's own origin and the relay.
   page.on('request', (r) => {
     const origin = new URL(r.url()).origin;
-    if (origin !== APP && origin !== new URL(RELAY).origin) problems.push(`request to ${r.url()}`);
+    if (origin !== new URL(APP).origin && origin !== new URL(RELAY).origin) problems.push(`request to ${r.url()}`);
   });
   page.on('response', (r) => {
     // Polling a pairing mailbox: 404 until a device answers.

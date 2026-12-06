@@ -14,6 +14,8 @@
     "typecheck:app": "tsc -p tsconfig.app.json --noEmit",
     "e2e": "playwright test",
     "e2e:app": "playwright test --config playwright.app.config.ts",
+    "e2e:app:webkit": "../scripts/web-e2e-webkit.sh",
+    "e2e:app:deployed": "../scripts/web-e2e-deployed.sh",
     "demo": "../target/debug/examples/dashboard-demo"
   },
   "dependencies": {

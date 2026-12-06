@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { type BrowserContext, type Page, expect, test } from '@playwright/test';
-import { Device, MAST, RELAY, SIGNUP_TOKEN, until } from './device';
+import { Device, MAST, until } from './device';
+import { RELAY, SIGNUP_TOKEN } from './target';
 
 // Two people in one account: this person's laptop, with the web app joined
 // to it, and a partner's phone. The partner makes a rule about this person;
