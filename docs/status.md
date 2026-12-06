@@ -32,13 +32,18 @@ Updated as work lands. Newest first.
 - The Windows cross-build compiles again (`scripts/windows-build.sh --check`).
 - The web app: the dashboard as static files that join the account as an `app` client and decrypt in the browser. The node's read side is now `mast-view`, shared with the node and compiled to WebAssembly as `mast-web`, so the browser derives usage and rule state with the code a device uses. Strict CSP, SRI, a reproducible build, and an end-to-end suite against a real `mastd`. It is published at `https://mast-web-app.callumalpass.workers.dev` (Worker `mast-web-app`, static files only), built from `eeabc56`; `build.txt` there lists the hash of every file. See `docs/web-app.md`.
 
+## In progress
+
+- Relay rate limits and quotas (decision I), on `lane/relay-limits`.
+- Person keys, with names moved out of grants (decisions B and H), on `lane/person-keys`.
+- Android screens for apps, agents and proposals, on `lane/android-clients`.
+- Web follow-ups on `lane/web-followups`: a pinned demo clock, a CI job for the web app, "what counted" on a rule, nested categories and section mappings, and not refetching every event on each visit.
+
 ## Next
 
-- A CI job that builds and tests the web app (it needs the wasm32 target and `wasm-bindgen` 0.2.130).
-- Android screens for grants, proposals and admitting apps and agents.
-- Sound from native apps, section mappings in the Categories screen, and mappings in proposals.
+- Sound from native apps, and mappings in proposals.
 - An app icon: `design/icons/` holds the proposals.
-- Person keys (decision B) with grant names moved out of the relay's sight (H), then rules about someone else (G).
+- Rules about someone else (decision G), once person keys land.
 
 ## Known gaps
 
