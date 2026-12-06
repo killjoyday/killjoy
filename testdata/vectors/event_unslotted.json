@@ -1,0 +1,28 @@
+{
+  "aad": "01M8QYF9A0FSPX9HFWAS86EDT9\ns_evtmvkytnqmb4ptyrag4vianme\nc_tnyjqzs3l27aqplberpe4yjcmi\n3\n",
+  "body_sha256": "ZPWBtY4kJ0Wtjwg1SmZRfYv-Ok0C-G0A18T1QaXLm94",
+  "envelope": {
+    "body": "8rdpqBxggvQVb9qGyhTqA5UzqzvenFcO7rL8k0phEmcUXs4t30vESR9YM_Uudintc7rclz3YuvzX2DudWz71FEyDXjCNJ5R5MeoGFPCkdibRkHUGY8WSfYQnrUaEwNr8DoozB-AIuWcA-z_CUWkC05YF2ssCby8",
+    "epoch": 3,
+    "id": "01M8QYF9A0FSPX9HFWAS86EDT9",
+    "sender": "c_tnyjqzs3l27aqplberpe4yjcmi",
+    "sig": "1mjxU9CqXzQ5aAqTW0wSsyKxLvLvzj16sK1wPPaB1_c52gu4-_SHquD6u0ENq7ki3PPTbIh4CkJpkMU3xfAlAw",
+    "stream": "s_evtmvkytnqmb4ptyrag4vianme"
+  },
+  "ikm_e": "gsw9SwfvpG4HVjQhXc1zwv6mf10ToLR8Q3xN0-3oZ1c",
+  "plaintext": "{\"type\":\"app.focus/session\",\"time\":1796100039000,\"data\":{\"minutes\":25}}",
+  "sender": {
+    "client": "c_tnyjqzs3l27aqplberpe4yjcmi",
+    "enc_key": "K8RDtiYwX8Hd5EXiZLO8-g4HR3sbGTRLd79ai6DUlDA",
+    "enc_secret": "sEJU6VQDtv_Ga6tM8L15XFmL1zjgY0h71GVi3UTXEQk",
+    "sign_key": "LpwMiOFQfB3gjWjdmCkvGRMmr4lA-9L7Dga8D1DI_OA",
+    "sign_seed": "0nfTgH2PK8bmXfYdBYeuiPmkKj8pK5EsyX3kmFR9Da0"
+  },
+  "sig": "1mjxU9CqXzQ5aAqTW0wSsyKxLvLvzj16sK1wPPaB1_c52gu4-_SHquD6u0ENq7ki3PPTbIh4CkJpkMU3xfAlAw",
+  "signer_key": "LpwMiOFQfB3gjWjdmCkvGRMmr4lA-9L7Dga8D1DI_OA",
+  "signing_input": "mast/event/v1\n01M8QYF9A0FSPX9HFWAS86EDT9\ns_evtmvkytnqmb4ptyrag4vianme\nc_tnyjqzs3l27aqplberpe4yjcmi\n3\n\nZPWBtY4kJ0Wtjwg1SmZRfYv-Ok0C-G0A18T1QaXLm94",
+  "stream_key": {
+    "public": "Kb0TataOtBsAhtq7byIupaFd8DzSKn6wfUZnWST0MGY",
+    "secret": "HQ2CdcPt1T4W2p5EIUBYz11aWQ-_eBlFvx56dz08BLM"
+  }
+}

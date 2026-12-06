@@ -1,0 +1,12 @@
+{
+  // The core: everything a browser, a Worker, Node and Deno run. No Node
+  // types are visible here, so a Node-only API fails the typecheck.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": []
+  },
+  "include": ["src"],
+  "exclude": ["src/storage-file.ts"]
+}

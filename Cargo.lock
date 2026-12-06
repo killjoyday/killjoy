@@ -1574,8 +1574,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "mast-crypto",
+ "mast-engine",
  "mast-model",
  "mast-sync",
+ "serde",
  "serde_json",
  "tokio",
 ]

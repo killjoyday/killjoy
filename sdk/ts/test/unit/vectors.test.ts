@@ -1,0 +1,346 @@
+// Every file in testdata/vectors, which the Rust core generates. For each
+// value the SDK both checks what Rust produced (verifies, decrypts) and
+// reproduces it from the inputs (ids, derivations, signing inputs,
+// signatures, and ciphertexts where the vector fixes the randomness).
+
+import { describe, expect, it } from "vitest";
+import {
+  AccountSecret,
+  EncKeyPair,
+  GRANT,
+  GrantSet,
+  Identity,
+  KEYWRAP_CONTEXT,
+  PairingSecret,
+  REVOCATION,
+  STREAM_KEY,
+  type SignedKind,
+  authHeaders,
+  b64,
+  clientIdFor,
+  decodeEvent,
+  eventAad,
+  eventSigningInput,
+  fromB64,
+  hkdf32,
+  keywrapAad,
+  openEvent,
+  parseSigned,
+  requestSigningInput,
+  sealEvent,
+  sha256B64,
+  signPayload,
+  signRequest,
+  signWebSocketRequest,
+  signedInput,
+  streamIdInput,
+  stripAuthQuery,
+  ulid,
+  unwrapStreamKey,
+  utf8,
+  verifyEvent,
+  verifyRequest,
+  verifySignatureB64,
+  verifySigned,
+  wrapStreamKey,
+} from "../../src/protocol.ts";
+import {
+  ALL_VECTORS,
+  type VectorClient,
+  derivation,
+  event,
+  eventUnslotted,
+  grants,
+  identityOf,
+  pairing,
+  request,
+  streamKey,
+} from "../support/vectors.ts";
+
+interface SignedVector {
+  payload: unknown;
+  payload_b64: string;
+  signing_input: string;
+  sig: string;
+  signer_key: string;
+  value: string;
+}
+
+/** Checks a signed value and reproduces it byte for byte from its payload. */
+function checkSigned<T extends { v: number; account: string; issuer: string }, In>(
+  kind: SignedKind<T, In>,
+  vector: SignedVector,
+  account: string,
+  issuer: Identity,
+): T {
+  expect(vector.value).toBe(`${vector.payload_b64}.${vector.sig}`);
+  expect(signedInput(kind.context, vector.payload_b64)).toBe(vector.signing_input);
+  const signed = parseSigned(kind, vector.value, account);
+  verifySigned(kind, signed, fromB64(vector.signer_key));
+  expect(signed.payload).toEqual(vector.payload);
+  // The same payload, serialized and signed here, is the same bytes.
+  expect(signPayload(issuer, kind, vector.payload as In)).toBe(vector.value);
+  return signed.payload;
+}
+
+function checkClient(client: VectorClient): Identity {
+  const identity = identityOf(client);
+  expect(identity.signKeyB64).toBe(client.sign_key);
+  expect(identity.encKeyB64).toBe(client.enc_key);
+  expect(identity.client).toBe(client.client);
+  expect(clientIdFor(fromB64(client.sign_key))).toBe(client.client);
+  expect(Identity.fromBytes(identity.toBytes()).client).toBe(client.client);
+  return identity;
+}
+
+describe("derivation.json", () => {
+  it("derives core stream ids from the account secret", () => {
+    const secret = AccountSecret.fromB64(derivation.account_secret);
+    for (const stream of derivation.streams) {
+      const streamClass = stream.class as "summary" | "rules" | "state" | "detail";
+      expect(streamIdInput(streamClass, stream.owner ?? undefined)).toBe(stream.input);
+      expect(secret.streamId(streamClass, stream.owner ?? undefined)).toBe(stream.id);
+    }
+    expect(derivation.streams.map((s) => s.class)).toEqual(["summary", "rules", "state", "detail"]);
+  });
+
+  it("derives the client's keys and id", () => {
+    checkClient(derivation.client);
+  });
+
+  it("derives slots", () => {
+    const { slot } = derivation;
+    expect(b64(hkdf32(fromB64(slot.sign_seed), "mast/slot/v1"))).toBe(slot.slot_secret);
+    const identity = identityOf(derivation.client);
+    expect(b64(identity.slotSecret())).toBe(slot.slot_secret);
+    expect(identity.slot(slot.logical_key)).toBe(slot.slot);
+  });
+
+  it("builds event ids", () => {
+    const { time, randomness, id } = derivation.event_id;
+    expect(ulid(time, fromB64(randomness))).toBe(id);
+  });
+});
+
+describe.each([
+  ["event.json", event as typeof eventUnslotted & { slot_key?: string }],
+  ["event_unslotted.json", eventUnslotted as typeof eventUnslotted & { slot_key?: string }],
+])("%s", (_name, vector) => {
+  const sender = identityOf(vector.sender);
+  const key = EncKeyPair.fromBytes(fromB64(vector.stream_key.secret));
+  const envelope = vector.envelope as typeof vector.envelope & { slot?: string };
+
+  it("has the sender and stream key it says", () => {
+    checkClient(vector.sender);
+    expect(key.publicKeyB64).toBe(vector.stream_key.public);
+  });
+
+  it("rebuilds the associated data and the signing input", () => {
+    const { id, stream, sender: from, epoch, slot } = envelope;
+    expect(eventAad(id, stream, from, epoch, slot)).toBe(vector.aad);
+    expect(sha256B64(fromB64(envelope.body))).toBe(vector.body_sha256);
+    expect(eventSigningInput(envelope, vector.body_sha256)).toBe(vector.signing_input);
+    expect(slot).toBe(vector.slot_key === undefined ? undefined : sender.slot(vector.slot_key));
+  });
+
+  it("verifies and opens what Rust sealed", () => {
+    expect(verifySignatureB64(fromB64(vector.signer_key), utf8(vector.signing_input), vector.sig)).toBe(true);
+    verifyEvent(envelope, sender.signKey);
+    const body = openEvent(envelope, key);
+    expect(body).toEqual(JSON.parse(vector.plaintext));
+    expect(JSON.stringify(body)).toBe(vector.plaintext);
+    expect(decodeEvent(envelope, sender.signKey, key).body).toEqual(body);
+  });
+
+  it("reproduces the envelope from the same inputs", () => {
+    const sealed = sealEvent({
+      sender,
+      stream: envelope.stream,
+      epoch: envelope.epoch,
+      streamKey: fromB64(vector.stream_key.public),
+      id: envelope.id,
+      slotKey: vector.slot_key,
+      body: JSON.parse(vector.plaintext),
+      ikmE: fromB64(vector.ikm_e),
+    });
+    expect(sealed).toEqual(envelope);
+  });
+
+  it("refuses a tampered envelope", () => {
+    const other = Identity.generate();
+    expect(() => verifyEvent(envelope, other.signKey)).toThrowError(/does not match the signing key/);
+    expect(() => verifyEvent({ ...envelope, epoch: envelope.epoch + 1 }, sender.signKey)).toThrowError(
+      "signature does not verify",
+    );
+    expect(() => verifyEvent({ ...envelope, slot: sender.slot("other") }, sender.signKey)).toThrowError(
+      "signature does not verify",
+    );
+    // Even with the signature ignored, the body is bound to its envelope.
+    expect(() => openEvent({ ...envelope, epoch: envelope.epoch + 1 }, key)).toThrowError("could not decrypt");
+    expect(() => openEvent(envelope, EncKeyPair.generate())).toThrowError("could not decrypt");
+    // `seq` and `received` are the relay's and are not signed.
+    verifyEvent({ ...envelope, seq: 7, received: 1 }, sender.signKey);
+  });
+});
+
+describe("grants.json", () => {
+  const clients = grants.clients as Record<string, VectorClient>;
+  const byClient = new Map(Object.values(clients).map((c) => [c.client, identityOf(c)]));
+
+  it("describes its clients", () => {
+    for (const client of Object.values(clients)) checkClient(client);
+    expect(grants.roots).toEqual([clients.root!.sign_key]);
+  });
+
+  it("verifies and reproduces every grant and revocation", () => {
+    for (const grant of grants.grants) {
+      const payload = checkSigned(GRANT, grant, grants.account, byClient.get(grant.payload.issuer)!);
+      expect(payload.client).toBe(clients[grant.label]!.client);
+    }
+    for (const revocation of grants.revocations) {
+      checkSigned(REVOCATION, revocation, grants.account, byClient.get(revocation.payload.issuer)!);
+    }
+  });
+
+  it("reaches the expected result for every check", () => {
+    const set = new GrantSet(grants.account, grants.roots);
+    for (const grant of grants.grants) set.addGrant(grant.value, grant.registered_at);
+    for (const revocation of grants.revocations) set.addRevocation(revocation.value, revocation.registered_at);
+    expect(grants.checks.length).toBeGreaterThan(0);
+    for (const check of grants.checks) {
+      expect(set.grantAt(check.client, check.at) !== undefined, `${check.label} at ${check.at}`).toBe(check.valid);
+    }
+  });
+});
+
+describe("request.json", () => {
+  const client = identityOf(request.client);
+
+  it("signs header requests", () => {
+    checkClient(request.client);
+    for (const r of request.requests) {
+      const body = utf8(r.body);
+      expect(sha256B64(body)).toBe(r.body_sha256);
+      expect(requestSigningInput(r.method, r.path_and_query, r.time, r.body_sha256)).toBe(r.signing_input);
+      expect(verifySignatureB64(fromB64(r.signer_key), utf8(r.signing_input), r.sig)).toBe(true);
+      const auth = signRequest(client, r.method, r.path_and_query, r.time, body);
+      expect(auth.signature).toBe(r.sig);
+      expect(authHeaders(auth)).toEqual(r.headers);
+      verifyRequest(auth, client.signKey, r.method, r.path_and_query, body, r.time + 60_000);
+      expect(() => verifyRequest(auth, client.signKey, r.method, r.path_and_query, body, r.time + 301_000)).toThrow();
+      expect(() => verifyRequest(auth, client.signKey, "PUT", r.path_and_query, body, r.time)).toThrowError(
+        "signature does not verify",
+      );
+    }
+  });
+
+  it("signs WebSocket upgrades in the query", () => {
+    for (const r of request.websocket_requests) {
+      expect(requestSigningInput("GET", r.path_and_query, r.time, r.body_sha256)).toBe(r.signing_input);
+      expect(signWebSocketRequest(client, r.path_and_query, r.time)).toBe(r.sent_path_and_query);
+      const stripped = stripAuthQuery(r.sent_path_and_query);
+      expect(stripped.pathAndQuery).toBe(r.path_and_query);
+      expect(stripped.auth).toEqual({
+        client: r.query.mast_client,
+        time: Number(r.query.mast_time),
+        signature: r.query.mast_sig,
+      });
+      verifyRequest(stripped.auth, client.signKey, "GET", stripped.pathAndQuery, new Uint8Array(), r.time);
+    }
+  });
+});
+
+describe("stream_key.json", () => {
+  const issuer = identityOf(streamKey.issuer);
+  const reader = identityOf(streamKey.reader);
+  const key = EncKeyPair.fromBytes(fromB64(streamKey.stream_key.secret));
+
+  it("verifies and reproduces the record", () => {
+    checkClient(streamKey.issuer);
+    checkClient(streamKey.reader);
+    expect(key.publicKeyB64).toBe(streamKey.stream_key.public);
+    const payload = checkSigned(STREAM_KEY, streamKey.record, streamKey.account, issuer);
+    expect(payload).toMatchObject({ stream: streamKey.stream, epoch: streamKey.epoch, enc_key: key.publicKeyB64 });
+  });
+
+  it("is accepted from an issuing device and refused from anyone else", () => {
+    const set = new GrantSet(grants.account, grants.roots);
+    for (const grant of grants.grants) set.addGrant(grant.value, grant.registered_at);
+    for (const revocation of grants.revocations) set.addRevocation(revocation.value, revocation.registered_at);
+    // The issuer is the device of grants.json, valid until it is revoked.
+    const { issued_at } = streamKey.record.payload;
+    expect(set.verifyStreamKey(streamKey.record.value, issued_at).enc_key).toBe(key.publicKeyB64);
+    expect(() => set.verifyStreamKey(streamKey.record.value, issued_at + 60_000)).toThrowError(/no valid grant/);
+  });
+
+  it("unwraps what Rust wrapped and reproduces it", () => {
+    const { wrap } = streamKey;
+    expect(wrap.info).toBe(KEYWRAP_CONTEXT);
+    expect(keywrapAad(streamKey.stream, streamKey.epoch, reader.client)).toBe(wrap.aad);
+    // The wrapped plaintext is the clamped private key.
+    expect(b64(key.toBytes())).toBe(wrap.plaintext);
+    const unwrapped = unwrapStreamKey(reader, wrap.wrapped, streamKey.stream, streamKey.epoch);
+    expect(unwrapped.publicKeyB64).toBe(streamKey.stream_key.public);
+    expect(b64(unwrapped.toBytes())).toBe(wrap.plaintext);
+    expect(
+      wrapStreamKey(key, streamKey.stream, streamKey.epoch, reader.client, reader.encKey, fromB64(wrap.ikm_e)),
+    ).toBe(wrap.wrapped);
+    expect(() => unwrapStreamKey(reader, wrap.wrapped, streamKey.stream, streamKey.epoch + 1)).toThrowError(
+      "could not decrypt",
+    );
+    expect(() => unwrapStreamKey(issuer, wrap.wrapped, streamKey.stream, streamKey.epoch)).toThrowError(
+      "could not decrypt",
+    );
+  });
+});
+
+describe("pairing.json", () => {
+  const secret = PairingSecret.fromBytes(fromB64(pairing.secret));
+
+  it("derives the code, the mailbox id and the key", () => {
+    expect(secret.code()).toBe(pairing.code);
+    expect(secret.id()).toBe(pairing.id);
+    expect(b64(secret.key())).toBe(pairing.key);
+    expect(PairingSecret.fromCode(pairing.code).id()).toBe(pairing.id);
+    const typed = `${pairing.code.slice(0, 4).toUpperCase()}-${pairing.code.slice(4, 8)} ${pairing.code.slice(8)}`;
+    expect(PairingSecret.fromCode(typed).id()).toBe(pairing.id);
+    expect(PairingSecret.fromCode(secret.formattedCode()).id()).toBe(pairing.id);
+    expect(() => PairingSecret.fromCode(pairing.code.slice(0, 15))).toThrow();
+    expect(() => PairingSecret.fromCode("0000000000000000")).toThrow();
+  });
+
+  it("opens and reproduces both boxes", () => {
+    const request = secret.openRequest(pairing.request.box);
+    expect(JSON.stringify(request)).toBe(pairing.request.plaintext);
+    expect(secret.sealRequest(request, fromB64(pairing.request.nonce))).toBe(pairing.request.box);
+    const response = secret.openResponse(pairing.response.box);
+    expect(JSON.stringify(response)).toBe(pairing.response.plaintext);
+    expect(secret.sealResponse(response, fromB64(pairing.response.nonce))).toBe(pairing.response.box);
+    expect(() => PairingSecret.generate().openRequest(pairing.request.box)).toThrowError("could not decrypt");
+    // A request box doesn't parse as a response.
+    expect(() => secret.openResponse(pairing.request.box)).toThrowError(/malformed/);
+  });
+});
+
+describe("every vector file", () => {
+  it("has signatures that verify from their own public fields", () => {
+    let count = 0;
+    const walk = (value: unknown): void => {
+      if (Array.isArray(value)) return value.forEach(walk);
+      if (typeof value !== "object" || value === null) return;
+      const map = value as Record<string, unknown>;
+      if (typeof map.signing_input === "string") {
+        expect(
+          verifySignatureB64(fromB64(map.signer_key as string), utf8(map.signing_input), map.sig as string),
+        ).toBe(true);
+        count += 1;
+      }
+      Object.values(map).forEach(walk);
+    };
+    walk(ALL_VECTORS);
+    // Two events, four grants, one revocation, two header requests, two
+    // WebSocket requests and one stream key record: the count the Rust
+    // generator asserts.
+    expect(count).toBe(12);
+  });
+});

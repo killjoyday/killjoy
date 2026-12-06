@@ -1,0 +1,56 @@
+{
+  "name": "@mast/client",
+  "version": "0.1.0",
+  "description": "TypeScript client for Mast: join an account with a limited grant, read the events it allows and write your own.",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol.d.ts",
+      "default": "./dist/protocol.js"
+    },
+    "./file": {
+      "types": "./dist/storage-file.d.ts",
+      "default": "./dist/storage-file.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
+    "test": "vitest run --project node",
+    "test:browser": "vitest run --project browser",
+    "test:workerd": "vitest run --config vitest.workerd.config.ts",
+    "test:live": "vitest run --config vitest.live.config.ts",
+    "test:all": "pnpm test && pnpm test:browser && pnpm test:workerd",
+    "size": "node scripts/size.ts"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.4.0",
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.3",
+    "@types/node": "^26.6.11",
+    "@vitest/browser-playwright": "^5.1.2",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.65.2",
+    "typescript": "^7.0.2",
+    "vite": "8.4.1",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
+  }
+}

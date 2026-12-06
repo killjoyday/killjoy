@@ -18,3 +18,8 @@ extension/src/generated/
 web/test-results/
 web/playwright-report/
 target-windows/
+# TypeScript SDK: Playwright and vitest leave these behind.
+sdk/ts/test-results/
+sdk/ts/.vitest-attachments/
+__screenshots__/
+sdk/ts/.scratch*/
