@@ -330,6 +330,18 @@ impl Outcome {
     }
 }
 
+/// Explains why a platform capability is degraded or missing (for example,
+/// a required compositor extension is not installed or has been disabled),
+/// so silence policies and diagnostics can act on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilityGap {
+    /// Machine-readable reason code (e.g. `"gnome_extension_not_installed"`,
+    /// `"gnome_extension_disabled"`).
+    pub code: String,
+    /// Human-readable explanation.
+    pub detail: String,
+}
+
 /// Applies enforcement directives on the host OS.
 pub trait Enforcer: Send + Sync {
     fn apply<'a>(&'a self, directive: &'a Directive) -> BoxFuture<'a, Outcome>;
@@ -338,6 +350,12 @@ pub trait Enforcer: Send + Sync {
 /// A complete platform backend combining observation, enforcement and capability reporting.
 pub trait Platform: Observer + Enforcer {
     fn capabilities(&self) -> Capabilities;
+
+    /// Reports any active capability gaps (such as a missing or disabled
+    /// desktop integration) that silence policies or diagnostics can act on.
+    fn capability_gaps(&self) -> Vec<CapabilityGap> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
