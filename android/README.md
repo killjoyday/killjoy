@@ -69,7 +69,10 @@ All code is in `app/src/main/java/dev/mast/app/`:
     Settings, the account screens (`AccountScreens.kt`, `AccountFormat.kt`),
     the clients screens (`ClientScreens.kt`), and the first-run walk-through.
   - `ClientScreens.kt` lists the account's devices, apps and agents, each
-    with what it may do and removed or expired ones apart, and admits
+    with what it may do and removed or expired ones apart. Devices are
+    grouped by whose they are (`People.kt`): yours first, then "Another
+    person's devices", or "Person 2", "Person 3" when there are several,
+    since grants carry no names for people. It also admits
     whatever shows a pairing code: it reads the code first (name, kind, id),
     links a device with full access, and for an app or agent offers the
     dashboard's presets, individual controls under "Details", an expiry, and
@@ -78,6 +81,17 @@ All code is in `app/src/main/java/dev/mast/app/`:
     (`describeGrant`, `DeviceInfoView.access`); `Grants.kt` holds only the
     presets and the expiry sentence. A refusal from the node is shown as the
     node gave it.
+  - `PeopleScreens.kt` adds a person, on a root ("Add a person" in Settings
+    and the devices screen, shown when `canInvitePerson` says so): it shows
+    an invitation code, and once the new person's phone has answered,
+    "Admit them" calls `admitPerson`. On the new person's phone, "Join
+    someone's account as a new person" opens the join screen in its person
+    mode (`joinAsPerson`): the code, a name and the relay, then a wait to be
+    admitted.
+  - A waiting pairing, or a wait to be admitted, can be cancelled
+    (`cancelPairing`). The code stops working and the phone is left as it
+    was; if the relay can't be reached the screen says so, and the phone
+    still never takes up an answer.
   - `ProposalsScreen.kt` is the inbox: who sent each proposal, when, the
     reason and the rule read out by `RuleWords`, then accept or decline. A
     removal shows how long the rule keeps holding, since it still waits out
@@ -85,8 +99,8 @@ All code is in `app/src/main/java/dev/mast/app/`:
     `platform/ProposalNotifier.kt` posts one notification (channel
     "Proposals") when a new one arrives.
   - When another device removes this phone, every screen carries a line
-    saying so; the rules it had still apply, and Settings and the devices
-    screen explain how to rejoin.
+    saying so, except Settings and the devices screen, which explain at
+    length how to rejoin; the rules it had still apply.
   - `BlockActivity.kt` is what appears in place of a held app.
 
 The app never works out whether a rule applies. It shows what the core says

@@ -331,6 +331,24 @@ test('removed device state explains rules still apply and lets the device rejoin
   }
 });
 
+test('a waiting pairing can be cancelled, leaving the device as it was', async ({ page }) => {
+  const port = Number(process.env.MAST_E2E_PORT ?? 47312) + 2;
+  const child = await startDemo(port, ['--revoked']);
+  try {
+    await page.goto(`http://127.0.0.1:${port}/?token=${TOKEN}#/devices`);
+    await page.getByRole('button', { name: 'Show a pairing code' }).click();
+    await expect(page.locator('.pairing-code')).toContainText('WXYZ-2345');
+    await page.getByRole('button', { name: 'Cancel pairing' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Cancelled pairing WXYZ-2345.' })).toBeVisible();
+    await expect(page.locator('.pairing-code')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Show a pairing code' })).toBeVisible();
+    // The device is still removed: nothing was joined.
+    await expect(page.locator('.banner')).toContainText('This device was removed from the account.');
+  } finally {
+    child.kill('SIGTERM');
+  }
+});
+
 test('every screen is reachable from the keyboard', async ({ page }) => {
   await open(page, 'today');
   await page.keyboard.press('Tab');

@@ -23,6 +23,13 @@ object AccountWords {
         return letters.length >= 8
     }
 
+    /** What cancelling a waiting pairing did, for the line shown after it. */
+    fun cancelledWords(withdrawn: Boolean): String = if (withdrawn) {
+        "Cancelled. The code no longer works, and this phone is as it was."
+    } else {
+        "Cancelled. The relay couldn't be reached to close the code, but this phone won't take up any answer to it."
+    }
+
     /** Hostname of a relay URL for compact display, or the raw string if unparseable. */
     fun relayHost(url: String): String = try {
         URI(url).host?.takeIf { it.isNotBlank() } ?: url
@@ -130,6 +137,18 @@ object AccountWords {
                 "That doesn't look like a pairing code."
             raw.contains("already has an account", ignoreCase = true) ->
                 "This phone is already linked to an account."
+            raw.contains("no invitation is waiting", ignoreCase = true) ->
+                "No invitation is waiting with that code. Check the letters and the relay address, or ask for a new code."
+            raw.contains("nobody has answered that invitation", ignoreCase = true) ->
+                "Their phone hasn't answered yet. Once they've entered the code there, try again."
+            raw.contains("not an invitation code", ignoreCase = true) ->
+                "That doesn't look like an invitation code."
+            raw.contains("new device cancelled", ignoreCase = true) ->
+                "The other device cancelled. Ask for a new code."
+            raw.contains("already been answered", ignoreCase = true) ->
+                "That code has already been used. Ask for a new one."
+            raw.contains("this device is joining", ignoreCase = true) ->
+                "Too late to cancel: the other device has already answered, and this phone is joining."
             raw.contains("transport error", ignoreCase = true) || raw.contains("dns", ignoreCase = true) ->
                 "Couldn't reach the relay. Check your connection and relay address."
             else -> raw

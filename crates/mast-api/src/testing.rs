@@ -22,11 +22,11 @@ use crate::{
     BrowserDecision, BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, BrowserRestriction,
     CountedPiece, CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceContribution,
     DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery, GrantSummary, GroupBy, InspectPairing,
-    Interval, NewEvent, NewRule, Order, PairingAccepted, PairingPreview, PairingStarted,
-    PairingState, ProposalAccepted, ProposalItem, Proposals, Recorded, RetireStarted, Retirement,
-    RuleAdded, RuleExplanation, RuleState, Rules, StartPairing, Status, StoredEvent, Template,
-    UsageDetail, UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage,
-    WatchStream,
+    Interval, NewEvent, NewRule, Order, PairingAccepted, PairingCancelled, PairingPreview,
+    PairingStarted, PairingState, ProposalAccepted, ProposalItem, Proposals, Recorded,
+    RetireStarted, Retirement, RuleAdded, RuleExplanation, RuleState, Rules, StartPairing, Status,
+    StoredEvent, Template, UsageDetail, UsageDetailQuery, UsageGroup, UsageSummary,
+    UsageSummaryQuery, WatchMessage, WatchStream,
 };
 
 pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -569,6 +569,20 @@ impl Backend for FakeBackend {
             state => state,
         };
         Ok(state)
+    }
+
+    async fn cancel_pairing(&self) -> Result<PairingCancelled, ApiError> {
+        let mut inner = self.called("cancel_pairing");
+        match inner.pairing.take() {
+            Some(PairingState::Waiting { code, .. }) => Ok(PairingCancelled {
+                code,
+                withdrawn: true,
+            }),
+            other => {
+                inner.pairing = other;
+                Err(ApiError::not_found("no pairing is waiting"))
+            }
+        }
     }
 
     async fn inspect_pairing(&self, request: InspectPairing) -> Result<PairingPreview, ApiError> {

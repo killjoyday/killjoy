@@ -2705,3 +2705,679 @@ async fn rate_limit_and_quota_refusals_never_revoke_or_drop_outbox_events() {
         before_outbox
     );
 }
+
+// ---- Contributions to shared limits ----
+
+/// Another device of this device's person, as if the account had synced it,
+/// that can send contributions.
+struct OtherDevice {
+    identity: mast_crypto::Identity,
+    state: mast_model::StreamId,
+    epoch: u32,
+    key: mast_crypto::EncPublicKey,
+    seq: u64,
+}
+
+impl OtherDevice {
+    fn add(f: &Fixture) -> Self {
+        use mast_crypto::{sign_payload, Identity};
+        use mast_model::GrantPayload;
+
+        let identity = Identity::generate();
+        let mut st = f.node.state().unwrap();
+        let now = st.now();
+        let payload = GrantPayload {
+            v: mast_model::GRANT_VERSION,
+            account: st.account.id.clone(),
+            client: identity.client_id().clone(),
+            sign_key: identity.sign_key().to_b64(),
+            enc_key: identity.enc_key().to_b64(),
+            kind: ClientKind::Device,
+            person: st.account.person.clone(),
+            person_key: st.account.person_key().unwrap(),
+            streams: crate::account::device_streams(),
+            rules: Some(crate::account::device_rule_caps()),
+            issue: false,
+            issued_at: now,
+            expires_at: None,
+            issuer: st.me().clone(),
+        };
+        let stored = mast_store::StoredGrant {
+            grant: sign_payload(&st.account.identity, &payload),
+            registered_at: now,
+        };
+        st.store
+            .put_grants_and_revocations(std::slice::from_ref(&stored), &[])
+            .unwrap();
+        st.account.add_grants(&[stored]).unwrap();
+        st.refresh_facts();
+        let state = st.account.stream(StreamClass::State, None);
+        let (epoch, key) = st.account.public[&state].clone();
+        Self {
+            identity,
+            state,
+            epoch,
+            key,
+            seq: 1_000,
+        }
+    }
+
+    /// Delivers this device's contribution, received a millisecond from now
+    /// (so each is received after the one before).
+    async fn contribute(&mut self, f: &Fixture, rule: &RuleId, window_start: TimeMs, value: f64) {
+        f.clock.advance(1);
+        let now = f.node.status().await.unwrap().now;
+        self.seq += 1;
+        let body = CoreEvent::Contribution(mast_model::Contribution {
+            rule: rule.clone(),
+            aggregate: 0,
+            window_start,
+            value,
+        })
+        .to_body(now);
+        let mut envelope = mast_crypto::seal_event(
+            &self.identity,
+            &self.state,
+            self.epoch,
+            &self.key,
+            mast_crypto::new_event_id(now),
+            Some("contribution"),
+            &body,
+        )
+        .unwrap();
+        envelope.seq = Some(self.seq);
+        envelope.received = Some(now);
+        f.node.receive(vec![envelope]).await.unwrap();
+    }
+}
+
+/// The contributions this device recorded (those not yet stamped by the
+/// relay; the watch sees each as it is recorded), in order, as
+/// `(time, value)`.
+fn sent_contributions(rx: &mut broadcast::Receiver<WatchMessage>) -> Vec<(TimeMs, f64)> {
+    let mut out = Vec::new();
+    while let Ok(message) = rx.try_recv() {
+        if let WatchMessage::Event { event } = message {
+            if event.body.kind == "core/contribution" && event.received.is_none() {
+                out.push((
+                    event.body.time,
+                    event.body.data["value"].as_f64().unwrap_or(f64::NAN),
+                ));
+            }
+        }
+    }
+    out
+}
+
+impl Fixture {
+    fn next_change(&self) -> Option<TimeMs> {
+        *lock(&self.node.inner.next_change).unwrap()
+    }
+
+    /// Moves the clock to the run loop's next wake-up and ticks, as `run`
+    /// does when it sleeps until then.
+    async fn wake(&self) -> TimeMs {
+        let now = self.clock.now();
+        let next = self.next_change().expect("a wake-up is planned");
+        assert!(
+            next.since(now) <= 15_000,
+            "the wake-up {next:?} is within a tick of {now:?}"
+        );
+        self.clock.advance(next.since(now).max(0));
+        self.node.tick().await.expect("tick");
+        self.node.flush_outbox().await.expect("flush");
+        next
+    }
+
+    /// The window start of this device's first contribution to `rule`.
+    async fn window_start(&self) -> TimeMs {
+        let events = self
+            .node
+            .query_events(EventsQuery {
+                kind: Some("core/contribution".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .events;
+        TimeMs(events[0].body.data["window_start"].as_i64().unwrap())
+    }
+}
+
+#[tokio::test]
+async fn a_growing_count_goes_out_once_a_minute_and_promptly_when_counting_stops() {
+    let f = fixture();
+    let mut rx = f.node.watch();
+    f.youtube_limit(3600).await;
+    f.front(YOUTUBE).await;
+    f.pass(10 * MINUTE).await;
+    let sent = sent_contributions(&mut rx);
+    // The first goes out at once, then one a minute while counting.
+    assert_eq!(sent.len(), 11, "{sent:?}");
+    assert!(sent.windows(2).all(|w| w[1].0.since(w[0].0) == MINUTE));
+
+    // Counting stops a few seconds after the last send: the count goes out
+    // five seconds after that send, not a minute.
+    f.pass(3_000).await;
+    f.front("org.example.notes").await;
+    assert!(sent_contributions(&mut rx).is_empty());
+    let last = sent.last().unwrap().0;
+    assert_eq!(f.next_change(), Some(last.plus(5_000)));
+    f.wake().await;
+    let sent = sent_contributions(&mut rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1, 603.0);
+
+    // Nothing more while nothing is counted.
+    f.pass(5 * MINUTE).await;
+    assert!(sent_contributions(&mut rx).is_empty());
+}
+
+#[tokio::test]
+async fn a_device_wakes_when_its_own_count_reaches_a_limit() {
+    let f = fixture();
+    let start = f.clock.now();
+    f.youtube_limit(100).await;
+    f.front(YOUTUBE).await;
+    f.pass(90_000).await;
+    assert!(f.blocked_apps().is_empty());
+    // A tick would come at 105 s; the limit is passed at 100 s.
+    assert_eq!(f.next_change(), Some(start.plus(100_001)));
+    let mut rx = f.node.watch();
+    f.wake().await;
+    assert_eq!(f.blocked_apps(), vec![YOUTUBE.to_string()]);
+    let sent = sent_contributions(&mut rx);
+    assert_eq!(sent.len(), 1, "the crossing goes out at once");
+    assert!(sent[0].1 > 100.0);
+}
+
+#[tokio::test]
+async fn another_devices_count_near_the_limit_brings_this_devices_send_forward() {
+    let f = fixture();
+    let mut other = OtherDevice::add(&f);
+    let rule = f.youtube_limit(600).await.rule.id;
+    f.front(YOUTUBE).await;
+    f.pass(MINUTE).await;
+    let window = f.window_start().await;
+    f.pass(20_000).await;
+    let mut rx = f.node.watch();
+
+    // Far from the limit, the other device's count changes nothing.
+    other.contribute(&f, &rule, window, 100.0).await;
+    assert!(sent_contributions(&mut rx).is_empty());
+
+    // With 450 counted there, 70 s are left: a share is 35 s, and this
+    // device has 20 s unsent; it wakes when it reaches the share, so the
+    // other device hears before the total can pass the limit.
+    other.contribute(&f, &rule, window, 450.0).await;
+    assert!(sent_contributions(&mut rx).is_empty());
+    // u + x = (H - x) / 2 with u = 20 and H = 70: x = 10 s.
+    let woke = f.wake().await;
+    assert_eq!(woke, START.plus(90_000));
+    let sent = sent_contributions(&mut rx);
+    assert_eq!(sent, vec![(woke, 90.0)]);
+
+    // With 505 counted there, 5 s are left: the next five seconds go out
+    // when they are counted (the floor of a step), and the crossing a
+    // millisecond later, when this device blocks.
+    other.contribute(&f, &rule, window, 505.0).await;
+    let woke = f.wake().await;
+    assert_eq!(woke, START.plus(95_000));
+    assert_eq!(sent_contributions(&mut rx), vec![(woke, 95.0)]);
+    assert!(f.blocked_apps().is_empty());
+    let woke = f.wake().await;
+    assert_eq!(woke, START.plus(95_001));
+    assert_eq!(sent_contributions(&mut rx), vec![(woke, 95.001)]);
+    assert_eq!(f.blocked_apps(), vec![YOUTUBE.to_string()]);
+}
+
+#[tokio::test]
+async fn a_contribution_replaced_before_it_was_sent_leaves_the_engine() {
+    let f = fixture();
+    f.youtube_limit(3600).await;
+    f.front(YOUTUBE).await;
+    let held = |f: &Fixture| {
+        let st = f.node.state().unwrap();
+        st.engine.snapshot()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["body"]["type"] == "core/contribution")
+            .count()
+    };
+    // Ten minutes without reaching the relay: ten contributions recorded,
+    // each replacing the one before.
+    for _ in 0..40 {
+        f.clock.advance(15_000);
+        f.node.tick().await.unwrap();
+    }
+    assert_eq!(held(&f), 1);
+    let pending = f
+        .node
+        .state()
+        .unwrap()
+        .store
+        .pending_outbox_count()
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+    assert_eq!(held(&f), 1);
+    // Only the latest of them was sent.
+    let contributions = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/contribution".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(contributions.len(), 1);
+    assert!(pending < 40, "{pending} events were waiting");
+}
+
+#[tokio::test]
+async fn coming_to_the_front_plans_the_wake_at_the_limit() {
+    let f = fixture();
+    f.youtube_limit(10).await;
+    f.front(YOUTUBE).await;
+    // The interval has no length yet, but it will count: wake when the
+    // limit is passed, not at the next tick.
+    let start = f.clock.now();
+    assert_eq!(f.next_change(), Some(start.plus(10_001)));
+    f.wake().await;
+    assert_eq!(f.blocked_apps(), vec![YOUTUBE.to_string()]);
+
+    // Something the rule doesn't count plans nothing of the sort.
+    let g = fixture();
+    g.youtube_limit(10).await;
+    g.front("org.example.notes").await;
+    assert!(g
+        .next_change()
+        .is_none_or(|t| t.since(g.clock.now()) > 15_000));
+}
+
+// ---- Cancelling a waiting pairing ----
+
+/// A relay that knows only the pairing mailbox and the time, each side
+/// written once as the real one does, or that answers every request with a
+/// server error while `down`.
+#[derive(Clone, Default)]
+struct Mailbox {
+    sides: Arc<std::sync::Mutex<BTreeMap<String, String>>>,
+    down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Mailbox {
+    async fn start() -> (Self, String) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mailbox = Mailbox::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let served = mailbox.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mailbox = served.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    // Read the head, then as much body as it announces.
+                    let (head, body) = loop {
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&raw).to_string();
+                        if let Some(at) = text.find("\r\n\r\n") {
+                            let head = text[..at].to_string();
+                            let length = head
+                                .lines()
+                                .find_map(|l| {
+                                    let l = l.to_ascii_lowercase();
+                                    l.strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            if raw.len() >= at + 4 + length {
+                                break (head, text[at + 4..at + 4 + length].to_string());
+                            }
+                        }
+                    };
+                    let (status, reply) = mailbox.answer(&head, &body);
+                    let resp = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (mailbox, format!("http://{addr}"))
+    }
+
+    fn answer(&self, head: &str, body: &str) -> (u16, String) {
+        let error = |code: &str| format!(r#"{{"error":{{"code":"{code}","message":"{code}"}}}}"#);
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return (500, error("internal"));
+        }
+        let mut words = head.split_whitespace();
+        let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+        if path == "/v1/time" {
+            return (200, format!(r#"{{"now":{}}}"#, mast_platform::now_ms().0));
+        }
+        let Some(side) = path.strip_prefix("/v1/pairings/") else {
+            return (404, error("not_found"));
+        };
+        let mut sides = self.sides.lock().unwrap();
+        match method {
+            "GET" => match sides.get(side) {
+                Some(sealed) => (200, format!(r#"{{"box":"{sealed}"}}"#)),
+                None => (404, error("not_found")),
+            },
+            "PUT" => {
+                let sealed = serde_json::from_str::<serde_json::Value>(body).unwrap()["box"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                match sides.get(side) {
+                    Some(old) if *old != sealed => (409, error("conflict")),
+                    _ => {
+                        sides.insert(side.to_string(), sealed);
+                        (200, "{}".into())
+                    }
+                }
+            }
+            _ => (404, error("not_found")),
+        }
+    }
+
+    fn get(&self, mailbox: &str, side: &str) -> Option<String> {
+        self.sides
+            .lock()
+            .unwrap()
+            .get(&format!("{mailbox}/{side}"))
+            .cloned()
+    }
+
+    fn put(&self, mailbox: &str, side: &str, sealed: String) {
+        self.sides
+            .lock()
+            .unwrap()
+            .insert(format!("{mailbox}/{side}"), sealed);
+    }
+}
+
+fn start(relay: &str) -> StartPairing {
+    StartPairing {
+        relay: relay.into(),
+        device_name: "phone".into(),
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_waiting_pairing_closes_its_mailbox_and_lets_another_start() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let f = fixture();
+    let started = f.node.start_pairing(start(&relay)).await.unwrap();
+    assert!(matches!(
+        f.node.start_pairing(start(&relay)).await,
+        Err(NodeError::Conflict(_))
+    ));
+
+    let cancelled = f.node.cancel_pairing().await.unwrap();
+    assert_eq!(cancelled.code, started.code);
+    assert!(cancelled.withdrawn);
+    // The side an existing device would answer in now says so.
+    let secret = mast_crypto::PairingSecret::from_code(&started.code).unwrap();
+    let closed = mailbox.get(&secret.id(), "response").expect("closed");
+    assert!(secret.is_withdrawn_pairing(&closed));
+    // Nothing is left: no pairing, no account, the same identity.
+    tokio::task::yield_now().await;
+    assert!(matches!(
+        f.node.pairing_state().await,
+        Err(NodeError::NotFound(_))
+    ));
+    let status = f.node.status().await.unwrap();
+    assert!(status.account.is_none());
+    assert!(matches!(
+        f.node.cancel_pairing().await,
+        Err(NodeError::NotFound(_))
+    ));
+
+    // Another pairing can start, and its state isn't touched by the old one.
+    let again = f.node.start_pairing(start(&relay)).await.unwrap();
+    assert_ne!(again.code, started.code);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(matches!(
+        f.node.pairing_state().await.unwrap(),
+        PairingState::Waiting { code, .. } if code == again.code
+    ));
+    f.node.cancel_pairing().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_while_the_relay_is_unreachable_stops_all_the_same() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let f = fixture();
+    f.node.start_pairing(start(&relay)).await.unwrap();
+    mailbox
+        .down
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let cancelled = f.node.cancel_pairing().await.unwrap();
+    assert!(!cancelled.withdrawn, "the relay wasn't told");
+    assert!(matches!(
+        f.node.pairing_state().await,
+        Err(NodeError::NotFound(_))
+    ));
+    mailbox
+        .down
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    f.node.start_pairing(start(&relay)).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pairing_already_answered_is_not_cancelled() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let f = fixture();
+    let started = f.node.start_pairing(start(&relay)).await.unwrap();
+    let secret = mast_crypto::PairingSecret::from_code(&started.code).unwrap();
+    // Another device answered (here with something this one can't use).
+    mailbox.put(&secret.id(), "response", secret.seal_withdrawn_admission());
+    assert!(matches!(
+        f.node.cancel_pairing().await,
+        Err(NodeError::Conflict(_))
+    ));
+}
+
+#[tokio::test]
+async fn cancelling_a_wait_to_be_admitted_as_a_person_closes_the_grant_mailbox() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let root = mast_crypto::Identity::generate();
+    let secret = mast_crypto::PairingSecret::generate();
+    let invite = mast_model::PersonInvite {
+        relay: relay.clone(),
+        account: mast_model::AccountId::new_unchecked("a_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        roots: vec![root.sign_key().to_b64()],
+        account_secret: "A".repeat(43),
+        issuer: root.client_id().clone(),
+    };
+    mailbox.put(&secret.invite_id(), "request", secret.seal_invite(&invite));
+    let f = fixture();
+    let code = secret.code().to_string();
+    f.node
+        .join_as_person(JoinAsPerson {
+            relay: relay.clone(),
+            code: code.clone(),
+            device_name: "new phone".into(),
+        })
+        .await
+        .unwrap();
+    let cancelled = f.node.cancel_pairing().await.unwrap();
+    assert_eq!(cancelled.code, code);
+    assert!(cancelled.withdrawn);
+    // The root would find the grant mailbox closed and refuse to admit.
+    let closed = mailbox
+        .get(&secret.invite_grant_id(), "request")
+        .expect("closed");
+    assert!(secret.is_withdrawn_admission(&closed));
+    assert!(f.node.status().await.unwrap().account.is_none());
+}
+
+/// A root standing by to admit a person through the fake relay at `relay`:
+/// the fixture's standalone account is a root's, pointed at that relay.
+fn root_on(relay: &str) -> Fixture {
+    let f = fixture();
+    let (identity, account) = {
+        let st = f.node.state().unwrap();
+        (st.account.identity.clone(), st.account.id.clone())
+    };
+    let client = RelayClient::new(relay, Arc::new(identity)).unwrap();
+    *lock(&f.node.inner.relay).unwrap() = Some((client, account));
+    f
+}
+
+/// What a new person's device would answer the invitation `secret` with,
+/// after `change` has had its way with the payload. The person key signs
+/// it, as `join_as_person` would.
+fn answer_invitation(
+    f: &Fixture,
+    mailbox: &Mailbox,
+    secret: &mast_crypto::PairingSecret,
+    person_key: &mast_crypto::PersonKey,
+    change: impl FnOnce(&mut mast_model::GrantPayload),
+) {
+    let (account, issuer, now) = {
+        let st = f.node.state().unwrap();
+        (st.account.id.clone(), st.me().clone(), st.now())
+    };
+    let identity = mast_crypto::Identity::generate();
+    let mut payload =
+        crate::account::first_device_grant(&identity, &account, person_key, &issuer, now);
+    change(&mut payload);
+    let payload_b64 = encode_payload(&payload);
+    let answer = mast_model::PersonAnswer {
+        name: "their phone".into(),
+        person_sig: person_key.sign_grant(&payload_b64),
+        payload: payload_b64,
+    };
+    mailbox.put(&secret.invite_id(), "response", secret.seal_answer(&answer));
+}
+
+/// The fake relay has no grant routes, so a refusal that came from the
+/// relay rather than from the root's own checks would be `NotFound`.
+fn refused_as_not_a_new_person(result: Result<PairingAccepted>) {
+    match result {
+        Err(NodeError::BadRequest(message)) => assert!(
+            message.contains("doesn't ask for a new person's first device"),
+            "{message}"
+        ),
+        other => panic!("expected the root to refuse the answer, got {other:?}"),
+    }
+}
+
+/// A change that makes an answer ask for less.
+type Weaken = Box<dyn FnOnce(&mut mast_model::GrantPayload)>;
+
+#[tokio::test]
+async fn a_root_refuses_to_admit_a_person_asking_for_less_than_a_full_device() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let f = root_on(&relay);
+    // A grant with fewer than every right can't let its device link others
+    // (the grant format refuses that), so each lesser answer also drops
+    // `issue`, as an honest one would.
+    let weakened: Vec<(&str, Weaken)> = vec![
+        ("may not link devices", Box::new(|p| p.issue = false)),
+        (
+            "expires",
+            Box::new(|p| p.expires_at = Some(p.issued_at.plus(MINUTE))),
+        ),
+        (
+            "may only add blocks that retire within a day",
+            Box::new(|p| {
+                p.issue = false;
+                let rules = p.rules.as_mut().unwrap();
+                rules.add_block.as_mut().unwrap().max_retire_ms = Some(86_400_000);
+            }),
+        ),
+        (
+            "may not add allows",
+            Box::new(|p| {
+                p.issue = false;
+                p.rules.as_mut().unwrap().add_allow = false;
+            }),
+        ),
+        (
+            "may only read",
+            Box::new(|p| {
+                p.issue = false;
+                for ops in p.streams.values_mut() {
+                    ops.retain(|op| *op == mast_model::StreamOp::Read);
+                }
+            }),
+        ),
+    ];
+    for (what, change) in weakened {
+        let secret = mast_crypto::PairingSecret::generate();
+        let person_key = mast_crypto::PersonKey::generate();
+        answer_invitation(&f, &mailbox, &secret, &person_key, change);
+        let result = f
+            .node
+            .admit_person(AdmitPerson {
+                code: secret.code().to_string(),
+            })
+            .await;
+        eprintln!("an answer that {what}:");
+        refused_as_not_a_new_person(result);
+        // Nothing was answered: the new device is left waiting.
+        assert!(mailbox.get(&secret.invite_grant_id(), "request").is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_root_refuses_to_admit_an_answer_naming_its_own_person() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let f = root_on(&relay);
+
+    // An answer can name a person only under that person's key, and the
+    // root's person key was erased once it signed the root's grant. So
+    // claiming the root's person with another key fails the person
+    // signature check.
+    let secret = mast_crypto::PairingSecret::generate();
+    let root_person = f.node.state().unwrap().account.person.clone();
+    answer_invitation(
+        &f,
+        &mailbox,
+        &secret,
+        &mast_crypto::PersonKey::generate(),
+        |p| p.person = root_person,
+    );
+    let result = f
+        .node
+        .admit_person(AdmitPerson {
+            code: secret.code().to_string(),
+        })
+        .await;
+    assert!(
+        !matches!(result, Ok(_) | Err(NodeError::NotFound(_))),
+        "{result:?}"
+    );
+    assert!(mailbox.get(&secret.invite_grant_id(), "request").is_none());
+
+    // And were that key still about, the root refuses all the same: a new
+    // person is never the root's own. (Stand the root in that person's
+    // shoes by giving it the answering key's person.)
+    let secret = mast_crypto::PairingSecret::generate();
+    let person_key = mast_crypto::PersonKey::generate();
+    answer_invitation(&f, &mailbox, &secret, &person_key, |_| {});
+    f.node.state().unwrap().account.person = person_key.person_id();
+    let result = f
+        .node
+        .admit_person(AdmitPerson {
+            code: secret.code().to_string(),
+        })
+        .await;
+    refused_as_not_a_new_person(result);
+    assert!(mailbox.get(&secret.invite_grant_id(), "request").is_none());
+}

@@ -119,11 +119,13 @@ pub struct EventPage {
     pub next: Option<EventCursor>,
 }
 
+/// Inserts an event, replacing older events in its slot. Returns the ids of
+/// the events it replaced.
 pub(crate) fn insert_event_tx(
     tx: &Transaction<'_>,
     event: &Decoded,
     slot: Option<&str>,
-) -> Result<(), StoreError> {
+) -> Result<Vec<EventId>, StoreError> {
     let seq_i64 = event.seq.map(|s| u64_to_i64(s, "seq")).transpose()?;
     let received_i64 = event.received.map(|t| t.0);
 
@@ -148,7 +150,7 @@ pub(crate) fn insert_event_tx(
              WHERE id = ?3",
             params![seq_i64, received_i64, event.id.as_str()],
         )?;
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     // An event that must stand can't sit in a slot: a later event in the same
@@ -160,6 +162,7 @@ pub(crate) fn insert_event_tx(
         )));
     }
 
+    let mut replaced = Vec::new();
     if let Some(slot_val) = slot {
         let mut stmt = tx.prepare(
             "SELECT id, seq FROM events WHERE stream = ?1 AND sender = ?2 AND slot = ?3",
@@ -180,13 +183,14 @@ pub(crate) fn insert_event_tx(
                 (Some(_), None) | (None, None) => false,
             };
             if existing_is_newer {
-                return Ok(());
+                return Ok(Vec::new());
             }
             to_delete.push(existing_id);
         }
 
         for old_id in to_delete {
             tx.execute("DELETE FROM events WHERE id = ?1", params![old_id])?;
+            replaced.push(EventId::parse(old_id)?);
         }
     }
 
@@ -207,7 +211,7 @@ pub(crate) fn insert_event_tx(
         ],
     )?;
 
-    Ok(())
+    Ok(replaced)
 }
 
 fn row_to_decoded(row: &Row<'_>) -> Result<Decoded, StoreError> {

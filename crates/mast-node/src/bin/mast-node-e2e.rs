@@ -152,6 +152,11 @@ where
 
 const SYNC: Duration = Duration::from_secs(20);
 
+/// How far past a limit shared by two devices the total may go: one step of
+/// unsent use (`MIN_STEP_SECONDS`, 5 s) and the relay's delivery, given 2 s
+/// here (`docs/node.md`, "Shared limits").
+const SHARED_LIMIT_SLACK_S: u64 = 7;
+
 /// A rule time whose day starts twelve hours from now, so a scenario never
 /// straddles the start of a day.
 fn far_from_day_start() -> RuleTime {
@@ -208,6 +213,35 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     ok(format!("account {}", account.account));
     if a.node.status().await?.account.is_none() {
         bail!("A is not in relay mode after creating an account");
+    }
+
+    step("B starts a pairing and cancels it; A can't admit it");
+    let cancelled = b
+        .node
+        .start_pairing(StartPairing {
+            relay: relay.into(),
+            device_name: String::new(),
+        })
+        .await?;
+    let stopped = b.node.cancel_pairing().await?;
+    if stopped.code != cancelled.code || !stopped.withdrawn {
+        bail!("cancelling didn't close the mailbox: {stopped:?}");
+    }
+    ok(format!("B cancelled {}", cancelled.code));
+    match a
+        .node
+        .accept_pairing(AcceptPairing {
+            code: cancelled.code,
+            kind: None,
+            grant: None,
+        })
+        .await
+    {
+        Err(mast_node::NodeError::Conflict(reason)) => ok(format!("A refuses: {reason}")),
+        other => bail!("A admitted a cancelled pairing: {other:?}"),
+    }
+    if b.node.status().await?.account.is_some() {
+        bail!("B is half-joined after cancelling");
     }
 
     step("pair B; A admits it");
@@ -293,14 +327,46 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         bail!("A blocked youtube after 5 of 8 seconds");
     }
     ok("5 seconds on A: still allowed");
-    b.use_app(YOUTUBE, 5).await?;
-    // A device sends its count toward a limit at most once a minute.
+    // A sends its count when it stops counting, not a minute later.
+    let a_id = a.node.device()?;
     wait_for(
-        "A and B both block youtube after 5 + 5 seconds",
-        Duration::from_secs(90),
+        "B hears A's 5 seconds",
+        Duration::from_secs(SHARED_LIMIT_SLACK_S),
+        || async {
+            Ok(b.node.rules().await?.rules.iter().any(|r| {
+                r.rule.id == limit.rule.id
+                    && r.progress.as_ref().is_some_and(|p| {
+                        p.by_device
+                            .iter()
+                            .any(|d| d.device == a_id && d.value >= 5.0)
+                    })
+            }))
+        },
+    )
+    .await?;
+    // B reaches the limit after 3 more seconds. It wakes then and blocks,
+    // and sends the crossing at once, so A blocks as soon as it hears.
+    // `docs/node.md`, "Shared limits": with two devices the total passes
+    // the limit by at most a step (5 s) and the relay's delivery on each.
+    let now = b.now().await?;
+    b.node
+        .observe(FakePlatform::foreground(now, YOUTUBE))
+        .await?;
+    let started = Instant::now();
+    wait_for(
+        "A and B both block youtube once B has used the 3 seconds left",
+        Duration::from_secs(3 + SHARED_LIMIT_SLACK_S),
         || async { Ok(!a.allowed(YOUTUBE).await? && !b.allowed(YOUTUBE).await?) },
     )
     .await?;
+    let took = started.elapsed();
+    let now = b.now().await?;
+    b.node.observe(FakePlatform::foreground(now, NOTES)).await?;
+    ok(format!(
+        "both blocked {} ms after B started, {} ms past the limit",
+        took.as_millis(),
+        took.as_millis().saturating_sub(3_000)
+    ));
     let total: u64 = a
         .node
         .usage_summary(UsageSummaryQuery {

@@ -303,6 +303,9 @@ pub enum PairCommand {
         #[arg(long)]
         device_name: String,
     },
+    /// On the new device: stop waiting for the pairing or invitation it
+    /// started, so another can start (say, against the right relay).
+    Cancel,
 }
 
 #[derive(Debug, Subcommand)]

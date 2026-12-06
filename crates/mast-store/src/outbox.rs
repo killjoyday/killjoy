@@ -55,12 +55,15 @@ fn mark_rejected_tx(tx: &Transaction<'_>, item: &RejectedEvent) -> Result<(), St
 
 impl Store {
     /// Stores a locally created decoded event and its sealed envelope in the
-    /// outbox in a single transaction.
+    /// outbox in a single transaction. Returns the ids of the events it
+    /// replaced through its slot. Those that were still waiting to be sent
+    /// leave the outbox too: the relay would replace them with this one, so
+    /// sending them would only cost an event.
     pub fn record_local_event(
         &self,
         event: &Decoded,
         envelope: &Envelope,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Vec<EventId>, StoreError> {
         if event.id != envelope.id {
             return Err(StoreError::InvalidInput(
                 "decoded event id does not match envelope id".into(),
@@ -80,13 +83,19 @@ impl Store {
         let envelope_json = serde_json::to_string(envelope)?;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
-        insert_event_tx(&tx, event, envelope.slot.as_deref())?;
+        let replaced = insert_event_tx(&tx, event, envelope.slot.as_deref())?;
+        for id in &replaced {
+            tx.execute(
+                "DELETE FROM outbox WHERE id = ?1 AND status = 'pending'",
+                params![id.as_str()],
+            )?;
+        }
         tx.execute(
             "INSERT OR IGNORE INTO outbox (id, envelope, status) VALUES (?1, ?2, 'pending')",
             params![envelope.id.as_str(), envelope_json],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(replaced)
     }
 
     /// Returns up to `limit` pending outbox envelopes in creation order.

@@ -10,6 +10,7 @@ mod account;
 mod backend;
 mod browser;
 pub mod clock;
+mod contribute;
 mod enforce;
 pub mod error;
 mod node;

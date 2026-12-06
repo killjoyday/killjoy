@@ -295,6 +295,7 @@ function Join({ initialRelay = '', rejoin = false }: { initialRelay?: string; re
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pairing, setPairing] = useState<PairingState | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   // Ask the service once on arrival: a pairing may already be waiting.
   useEffect(() => {
@@ -323,11 +324,33 @@ function Join({ initialRelay = '', rejoin = false }: { initialRelay?: string; re
   const start = async () => {
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       const started = await api.startPairing({ relay: relay.trim(), device_name: name.trim() });
       setPairing({ state: 'waiting', ...started });
     } catch (e) {
       setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Stops the waiting pairing, say one started against the wrong relay, so
+  // another can start.
+  const cancel = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const cancelled = await api.cancelPairing();
+      setPairing(null);
+      setNotice(
+        cancelled.withdrawn
+          ? `Cancelled pairing ${cancelled.code}.`
+          : `Cancelled pairing ${cancelled.code}. The relay couldn’t be reached, so a device there could still accept the code until it expires, but this device won’t join.`,
+      );
+    } catch (e) {
+      if (e instanceof ApiError && e.kind === 'not_found') setPairing(null);
+      else setError(message(e));
     } finally {
       setBusy(false);
     }
@@ -345,9 +368,18 @@ function Join({ initialRelay = '', rejoin = false }: { initialRelay?: string; re
           {expired ? 'This code has expired.' : `Waiting. The code works until ${clock(pairing.expires_at, zone.value)} (${relative(pairing.expires_at, now.value)}).`} Or run{' '}
           <code>mast pair accept {pairing.code}</code> there.
         </p>
-        {expired && (
+        {error && (
+          <p class="error-text" role="alert">
+            {error}
+          </p>
+        )}
+        {expired ? (
           <button type="button" class="button" onClick={() => setPairing(null)}>
             Get a new code
+          </button>
+        ) : (
+          <button type="button" class="button" disabled={busy} onClick={() => void cancel()}>
+            {busy ? 'Cancelling…' : 'Cancel pairing'}
           </button>
         )}
       </div>
@@ -365,6 +397,11 @@ function Join({ initialRelay = '', rejoin = false }: { initialRelay?: string; re
       {pairing?.state === 'failed' && (
         <p class="error-text" role="alert">
           Pairing didn’t finish: {pairing.reason}. Try again with a new code.
+        </p>
+      )}
+      {notice && (
+        <p class="muted" role="status">
+          {notice}
         </p>
       )}
       {!rejoin && <p class="muted">This shows a code. Enter it on a device already in the account to let this one in.</p>}

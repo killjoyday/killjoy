@@ -140,6 +140,18 @@ pub enum PairingState {
     },
 }
 
+/// `POST /pairing/cancel`: the waiting pairing this device stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingCancelled {
+    /// The code of the pairing or invitation that was waiting.
+    pub code: String,
+    /// Whether the relay's mailbox was closed, so no device can answer it
+    /// now. `false` when the relay couldn't be reached: an answer may still
+    /// be registered there until the code expires, though this device will
+    /// never take it up.
+    pub withdrawn: bool,
+}
+
 /// `POST /pairing/inspect`: inspect a waiting pairing request before admitting it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InspectPairing {

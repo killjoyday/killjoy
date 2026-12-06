@@ -107,6 +107,11 @@ export const pairingFailed: T.PairingState = {
   "state": "failed"
 };
 
+export const pairingCancelled: T.PairingCancelled = {
+  "code": "WXYZ-2345",
+  "withdrawn": true
+};
+
 export const inspectPairing: T.InspectPairing = {
   "code": "AGNT-5678"
 };

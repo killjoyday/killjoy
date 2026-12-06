@@ -38,6 +38,10 @@ impl Backend for Node {
         Ok(self.pairing_state().await?)
     }
 
+    async fn cancel_pairing(&self) -> Result<PairingCancelled, ApiError> {
+        Ok(Node::cancel_pairing(self).await?)
+    }
+
     async fn accept_pairing(&self, request: AcceptPairing) -> Result<PairingAccepted, ApiError> {
         Ok(Node::accept_pairing(self, request).await?)
     }

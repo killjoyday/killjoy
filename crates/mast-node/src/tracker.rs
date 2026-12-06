@@ -205,6 +205,17 @@ impl Tracker {
         out
     }
 
+    /// The foreground interval that has only just started (it has no
+    /// length yet, so [`Tracker::open`] leaves it out) when its time will
+    /// count as use: the person is active, or it plays sound. When it
+    /// started and what is in front.
+    pub fn starting(&self) -> Option<(TimeMs, &Foreground)> {
+        let interval = self.shown.newest().filter(|i| i.len_ms() == 0)?;
+        let front = self.front.as_ref()?;
+        let counts = !self.locked && (!self.idle || front.audible);
+        counts.then_some((interval.start, front))
+    }
+
     /// Whether the person is there. Nothing is recorded while locked:
     /// locking ends the foreground interval, so there is nothing for a
     /// locked presence to exclude, and a locked device costs no events.

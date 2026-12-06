@@ -233,6 +233,12 @@ export type PairingState =
   | { state: 'done'; account: AccountId; person: PersonId }
   | { state: 'failed'; reason: string };
 
+/** `POST /pairing/cancel`. `withdrawn` is false when the relay couldn't be told. */
+export interface PairingCancelled {
+  code: string;
+  withdrawn: boolean;
+}
+
 export interface InspectPairing {
   code: string;
 }

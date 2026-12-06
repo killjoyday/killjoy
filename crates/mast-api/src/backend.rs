@@ -5,9 +5,10 @@ use crate::{
     AcceptPairing, AccountCreated, AdmitPerson, ApiError, BrowserDecision, BrowserHeartbeat,
     BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
     DeviceRevoked, Devices, Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule,
-    PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
-    Recorded, RetireStarted, RuleAdded, RuleExplanation, Rules, StartPairing, Status, Template,
-    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage,
+    PairingAccepted, PairingCancelled, PairingPreview, PairingStarted, PairingState,
+    ProposalAccepted, Proposals, Recorded, RetireStarted, RuleAdded, RuleExplanation, Rules,
+    StartPairing, Status, Template, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery,
+    WatchMessage,
 };
 
 /// Every message the node produces, from the moment of subscribing. Ends
@@ -89,6 +90,13 @@ pub trait Backend: Send + Sync + 'static {
     /// person's first device.
     async fn admit_person(&self, _request: AdmitPerson) -> Result<PairingAccepted, ApiError> {
         Err(ApiError::unavailable("admitting a person not implemented"))
+    }
+    /// `POST /pairing/cancel`: stops the pairing or invitation this device
+    /// is waiting on. `not_found` if none is waiting.
+    async fn cancel_pairing(&self) -> Result<PairingCancelled, ApiError> {
+        Err(ApiError::unavailable(
+            "cancelling a pairing not implemented",
+        ))
     }
     /// `POST /pairing/join`: joins as a new person with an invitation code.
     async fn join_as_person(&self, _request: JoinAsPerson) -> Result<PairingStarted, ApiError> {

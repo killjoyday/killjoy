@@ -741,6 +741,53 @@ mod tests {
     }
 
     #[test]
+    fn a_local_event_replaced_through_its_slot_before_it_was_sent_is_not_sent() {
+        let store = Store::open_in_memory().unwrap();
+        let (s, c) = (stream_id('a'), client_id('a'));
+        let local = |id: &str| {
+            let d = sample_decoded(
+                event_id(id),
+                s.clone(),
+                c.clone(),
+                "core/contribution",
+                1,
+                None,
+                None,
+            );
+            let e = sample_envelope(&d, Some("slot"));
+            (d, e)
+        };
+        let (first, first_env) = local("0001");
+        assert!(store
+            .record_local_event(&first, &first_env)
+            .unwrap()
+            .is_empty());
+        let (second, second_env) = local("0002");
+        assert_eq!(
+            store.record_local_event(&second, &second_env).unwrap(),
+            vec![first.id.clone()]
+        );
+        assert!(store.get_event(&first.id).unwrap().is_none());
+        let batch = store.take_outbox_batch(10).unwrap();
+        assert_eq!(
+            batch.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
+            vec![second.id.clone()]
+        );
+
+        // Once sent, the next one replaces it in the store; the outbox holds
+        // only the new one.
+        store
+            .mark_outbox_delivered(&second.id, 1, TimeMs(10))
+            .unwrap();
+        let (third, third_env) = local("0003");
+        assert_eq!(
+            store.record_local_event(&third, &third_env).unwrap(),
+            vec![second.id.clone()]
+        );
+        assert_eq!(store.pending_outbox_count().unwrap(), 1);
+    }
+
+    #[test]
     fn query_filters_ordering_limit_and_keyset_paging() {
         let store = Store::open_in_memory().unwrap();
         let s1 = stream_id('a');

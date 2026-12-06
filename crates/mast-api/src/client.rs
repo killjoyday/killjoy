@@ -18,10 +18,10 @@ use crate::{
     AcceptPairing, AccountCreated, AdmitPerson, ApiError, BrowserDecision, BrowserHeartbeat,
     BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
     DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent,
-    NewRule, PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted,
-    Proposals, Recorded, RetireStarted, RuleAdded, RuleExplanation, Rules, StartPairing, Status,
-    Template, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage,
-    WatchQuery, PREFIX,
+    NewRule, PairingAccepted, PairingCancelled, PairingPreview, PairingStarted, PairingState,
+    ProposalAccepted, Proposals, Recorded, RetireStarted, RuleAdded, RuleExplanation, Rules,
+    StartPairing, Status, Template, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery,
+    WatchMessage, WatchQuery, PREFIX,
 };
 
 /// Environment variable that overrides the default socket path.
@@ -214,6 +214,10 @@ impl Client {
 
     pub async fn pairing(&self) -> Result<PairingState, ClientError> {
         self.get("/pairing").await
+    }
+
+    pub async fn cancel_pairing(&self) -> Result<PairingCancelled, ClientError> {
+        self.post("/pairing/cancel", &serde_json::json!({})).await
     }
 
     pub async fn inspect_pairing(

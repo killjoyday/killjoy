@@ -235,6 +235,15 @@ pub struct PersonAdmitted {
     pub grant: String,
 }
 
+/// What a device that stops waiting for a pairing writes in the side of the
+/// mailbox the other device would answer in, so it can no longer be
+/// answered. See "Withdrawing" in `docs/protocol.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingWithdrawn {
+    /// Always `true`.
+    pub withdrawn: bool,
+}
+
 /// What a new device puts in the pairing mailbox.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingRequest {

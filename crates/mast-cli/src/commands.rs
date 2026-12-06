@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Local;
 use futures_util::StreamExt;
-use mast_api::client::Client;
+use mast_api::client::{Client, ClientError};
 use mast_api::*;
 use mast_model::{
     Action, AddBlockCap, Attestation, ClientId, ClientKind, EventId, Label, Mapping, MappingOp,
@@ -66,6 +66,20 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Pair {
             command: PairCommand::Accept(args),
         } => pair_accept(&client, out, args).await,
+        Command::Pair {
+            command: PairCommand::Cancel,
+        } => {
+            let cancelled = client.cancel_pairing().await?;
+            out.emit(&cancelled, |c| {
+                println!("Cancelled pairing {}.", c.code);
+                if !c.withdrawn {
+                    println!(
+                        "The relay couldn't be reached, so a device there could still answer \
+                         the code until it expires; this device won't take the answer up."
+                    );
+                }
+            })
+        }
         Command::Pair {
             command:
                 PairCommand::Join {
@@ -602,7 +616,13 @@ async fn wait_for_pairing(client: &Client, out: Out, started: &PairingStarted) -
     // Give up a little after the code expires, in case the node never says.
     let give_up = started.expires_at.plus(30 * TimeMs::SECOND);
     loop {
-        let state = client.pairing().await?;
+        let state = match client.pairing().await {
+            Ok(state) => state,
+            Err(ClientError::Api(error)) if error.code == ErrorCode::NotFound => {
+                bail!("the pairing was cancelled")
+            }
+            Err(error) => return Err(error.into()),
+        };
         match &state {
             PairingState::Waiting { .. } => {
                 if Local::now().timestamp_millis() > give_up.0 {

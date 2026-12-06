@@ -112,7 +112,11 @@ The state of the pairing this device started, tagged by `state`:
 { "state": "failed", "reason": "…" }
 ```
 
-`not_found` if this device never started one.
+`not_found` if this device never started one, or cancelled it.
+
+### `POST /pairing/cancel`
+
+On the new device: stop waiting for the pairing (`POST /pairing/start`) or invitation (`POST /pairing/join`) it started, so another can start, say against the right relay. No body. The node closes the side of the relay's mailbox the other device would answer in (`docs/protocol.md`, "Withdrawing"), stops waiting, and forgets the pairing; the device keeps its identity, account (if any) and everything else. Response `{ "code", "withdrawn" }`: `withdrawn` is `false` if the relay couldn't be reached, in which case a device there could still answer until the code expires, though this device never takes the answer up. A pairing that is already joining finishes before this answers. `not_found` if no pairing is waiting; `conflict` if the other device has already answered, since this device is then joining.
 
 ### `POST /pairing/inspect`
 
@@ -151,7 +155,7 @@ For `kind: "device"`, the admitted device gets full access (`issue: true`, all s
 { "device": "c_…", "name": "coach-agent", "kind": "agent", "grant": { …GrantSummary… } }
 ```
 
-`bad_request` if `kind` disagrees with the pairing request or `grant` is invalid; `not_found` if no client is waiting with that code; `unavailable` if this device has no account.
+`bad_request` if `kind` disagrees with the pairing request or `grant` is invalid; `not_found` if no client is waiting with that code; `conflict` if the new device cancelled the pairing or it was already answered; `unavailable` if this device has no account. If the new device cancels between the check and the answer, the node revokes the grant it has just registered and answers `conflict`.
 
 The admitted client's name goes in this device's `core/directory`, not in its grant (`docs/protocol.md`, "Names").
 
@@ -165,7 +169,7 @@ On the new person's first device: answer an invitation. Body `{ "relay", "code",
 
 ### `POST /persons/admit`
 
-On the root that made the invitation, once the new person's device has answered: admit it as the first device of a new person. Body `{ "code" }`. The node checks that the answer asks for exactly a new person's first device (every right, `issue`, no expiry, a person key that signed it, a person other than this device's), countersigns, registers the grant and wraps the stream keys to the device. Response as for `POST /pairing/accept`, with `kind: "device"`. `not_found` if nobody has answered; `bad_request` if the answer asks for anything else; `forbidden` if this device isn't a root.
+On the root that made the invitation, once the new person's device has answered: admit it as the first device of a new person. Body `{ "code" }`. The node checks that the answer asks for exactly a new person's first device (every right, `issue`, no expiry, a person key that signed it, a person other than this device's), countersigns, registers the grant and wraps the stream keys to the device. Response as for `POST /pairing/accept`, with `kind: "device"`. `not_found` if nobody has answered; `bad_request` if the answer asks for anything else; `forbidden` if this device isn't a root; `conflict` if the new device cancelled (with the grant revoked again, as for `POST /pairing/accept`).
 
 ### `GET /devices`
 
@@ -516,6 +520,7 @@ Response:
 | `mast pair start --relay --device-name` | `POST /pairing/start`, then polls `GET /pairing` each second until done, failed or expired |
 | `mast pair accept <code> [--kind --read --write --rule-cap --expires --yes]` | `POST /pairing/inspect` (displays kind, name and grant summary and prompts unless `--yes`), then `POST /pairing/accept` |
 | `mast pair join <code> --relay --device-name` | `POST /pairing/join`, then polls `GET /pairing` as `mast pair start` does |
+| `mast pair cancel` | `POST /pairing/cancel` |
 | `mast person invite` | `POST /persons/invite` |
 | `mast person admit <code>` | `POST /persons/admit` |
 | `mast devices` | `GET /devices` |

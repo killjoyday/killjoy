@@ -25,7 +25,12 @@ import dev.mast.app.platform.ServiceState
 import uniffi.mast_ffi.DeviceInfoView
 import uniffi.mast_ffi.DeviceStatus
 
-private class SettingsAccountData(val status: DeviceStatus, val devices: List<DeviceInfoView>, val hasBlocks: Boolean)
+private class SettingsAccountData(
+    val status: DeviceStatus,
+    val devices: List<DeviceInfoView>,
+    val hasBlocks: Boolean,
+    val canInvite: Boolean,
+)
 
 @Composable
 fun SettingsScreen(nav: Nav) {
@@ -38,6 +43,7 @@ fun SettingsScreen(nav: Nav) {
             status = Mast.device.status(),
             devices = Mast.device.devices(),
             hasBlocks = Mast.device.rules(at).any { !it.draft.allow },
+            canInvite = Mast.device.canInvitePerson(),
         )
     }
 
@@ -60,6 +66,7 @@ fun SettingsScreen(nav: Nav) {
                 Gap(8.dp)
                 TextAction("Join an existing account") { nav.go(Route.JoinAccount) }
                 TextAction("Create a new account") { nav.go(Route.CreateAccount) }
+                TextAction("Join someone's account as a new person") { nav.go(Route.JoinAsPerson) }
             }
             status.removed -> {
                 RemovedDeviceNotice { nav.go(Route.JoinAccount) }
@@ -89,6 +96,7 @@ fun SettingsScreen(nav: Nav) {
                 Gap(4.dp)
                 TextAction("Devices, apps and agents") { nav.go(Route.Devices) }
                 TextAction("Link a device, app or agent") { nav.go(Route.AdmitDevice) }
+                if (accountData.canInvite) TextAction("Add a person") { nav.go(Route.InvitePerson) }
             }
         }
 
