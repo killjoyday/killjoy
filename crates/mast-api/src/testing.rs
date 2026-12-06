@@ -1507,20 +1507,16 @@ fn derived_usage_in(
                 }
             }
             Ok(Some(CoreEvent::Usage(usage))) if !active_only => {
-                let start = event.body.time;
-                let end = start.plus(i64::from(usage.seconds) * TimeMs::SECOND);
-                let a = start.max(from);
-                let b = end.min(to);
-                if b <= a {
+                if event.body.time < from || event.body.time >= to {
                     continue;
                 }
-                let mut usage = usage;
-                usage.seconds = u32::try_from(b.since(a) / TimeMs::SECOND).unwrap_or(u32::MAX);
+                let start = event.body.time;
+                let end = start.plus(i64::from(usage.seconds) * TimeMs::SECOND);
                 out.push(Interval {
                     event: event.id.clone(),
                     device: event.sender.clone(),
-                    start: a,
-                    end: b,
+                    start,
+                    end,
                     basis: None,
                     usage,
                 });
