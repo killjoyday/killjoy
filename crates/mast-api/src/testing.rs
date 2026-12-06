@@ -66,6 +66,7 @@ struct Inner {
     dropped: u64,
     relay_error: Option<String>,
     time_relay: Option<String>,
+    clock_ahead: i64,
     calls: Calls,
     browser_observations: Vec<BrowserObservation>,
     browser_heartbeats: Vec<BrowserHeartbeat>,
@@ -185,6 +186,7 @@ impl FakeBackend {
                 dropped: 0,
                 relay_error: None,
                 time_relay: None,
+                clock_ahead: -12,
                 calls: Calls::new(),
                 browser_observations: Vec::new(),
                 browser_heartbeats: Vec::new(),
@@ -422,6 +424,12 @@ impl FakeBackend {
         self.lock().relay_error = error;
     }
 
+    /// Sets how far the device's clock is ahead of the node's estimate in
+    /// `GET /status` (default -12 ms, as `clock_offset_ms` says).
+    pub fn set_clock_ahead(&self, ms: i64) {
+        self.lock().clock_ahead = ms;
+    }
+
     /// Registers or replaces a waiting pairing request for `code`.
     pub fn set_waiting_pairing(&self, code: &str, client: &str, name: &str, kind: ClientKind) {
         self.lock().waiting_pairings.insert(
@@ -448,12 +456,11 @@ impl Inner {
         self.clock.unwrap_or_else(now)
     }
 
-    /// The device's clock 12 ms behind the estimate, as `clock_offset_ms`
-    /// says; corrected by the account's relay or the time relay.
+    /// Corrected by the account's relay or the time relay.
     fn clock_status(&self) -> ClockStatus {
         let corrected = self.account.is_some() || self.time_relay.is_some();
         ClockStatus {
-            ahead_ms: -12,
+            ahead_ms: self.clock_ahead,
             corrected,
             measured_at: corrected.then(|| self.now()),
             time_relay: self.time_relay.clone(),

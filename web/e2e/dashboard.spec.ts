@@ -375,6 +375,29 @@ test('a waiting pairing can be cancelled, leaving the device as it was', async (
   }
 });
 
+test('a device with no account says its clock is behind and can keep time with a relay', async ({ page }) => {
+  const port = Number(process.env.MAST_E2E_PORT ?? 47312) + 3;
+  const child = await startDemo(port, ['--standalone']);
+  try {
+    await page.goto(`http://127.0.0.1:${port}/?token=${TOKEN}#/devices`);
+    const clock = page.locator('dd', { hasText: 'behind this device’s clock' });
+    await expect(clock).toContainText('1 hour 30 minutes behind this device’s clock; nothing corrects it');
+    await expect(clock).toContainText('schedules and the daily reset come late');
+
+    await page.getByLabel('Relay address').first().fill('https://relay.example');
+    await page.getByRole('button', { name: 'Ask this relay the time' }).click();
+    await expect(page.getByText('Asks https://relay.example the time')).toBeVisible();
+    await expect(clock).toContainText('kept right by asking https://relay.example the time');
+    await expect(clock).not.toContainText('schedules and the daily reset come late');
+
+    await page.getByRole('button', { name: 'Stop asking' }).click();
+    await expect(page.getByRole('button', { name: 'Ask this relay the time' })).toBeVisible();
+    await expect(clock).toContainText('nothing corrects it');
+  } finally {
+    child.kill('SIGTERM');
+  }
+});
+
 test('every screen is reachable from the keyboard', async ({ page }) => {
   await open(page, 'today');
   await page.keyboard.press('Tab');
