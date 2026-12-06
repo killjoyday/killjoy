@@ -773,6 +773,7 @@ fn day<F: FnMut(Decoded)>(h: &mut History<F>, dice: &mut Dice, day: i64, until: 
                             version: MODEL_VERSION,
                             clock: at,
                             platform: "bench".into(),
+                            rules: None,
                         }),
                     );
                 }),

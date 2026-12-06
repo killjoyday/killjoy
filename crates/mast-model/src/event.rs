@@ -282,7 +282,28 @@ pub struct Heartbeat {
     /// The sender's own clock, to compare with the relay's `received`.
     pub clock: TimeMs,
     pub platform: String,
+    /// The events this device has sent to the `rules` stream, so a device
+    /// that holds fewer knows it is missing some. See [`RulesLog`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<RulesLog>,
 }
+
+/// How many `core/rule`, `core/retire`, `core/cancel` and `core/mapping`
+/// events a device has sent to the `rules` stream and the relay accepted,
+/// and a running hash of their ids and `received` times in the order of
+/// their `seq`: `h0` is 32 zero bytes,
+/// `h(n) = SHA-256("mast/rules-log/v1\n" || h(n-1) || id(n) || "\n" || received(n))`
+/// with `received` in decimal, and `hash` is `b64(h(count))`. A device that
+/// holds fewer of the sender's events, or other ones, treats that sender's
+/// rules as unreadable until it catches up (`docs/protocol.md`, "Rules log").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulesLog {
+    pub count: u64,
+    pub hash: String,
+}
+
+/// The event types a [`RulesLog`] counts.
+pub const RULES_LOG_TYPES: [&str; 4] = ["core/rule", "core/retire", "core/cancel", "core/mapping"];
 
 /// What a device can observe and enforce. Replaced through its slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -92,6 +92,24 @@ Rotating a stream key means announcing epoch N+1 and wrapping it to the remainin
 
 Body types are listed in `docs/spec.md` and defined in `crates/mast-model/src/event.rs`. A type only ever gains optional fields.
 
+### Rules log
+
+A relay could hold back one device's `rules` events from another: a retirement, an allow's cancellation or a stricter mapping. So each `core/heartbeat` carries a `rules` field counting what its sender has sent there:
+
+```json
+"rules": { "count": 3, "hash": "b64" }
+```
+
+`count` is how many `core/rule`, `core/retire`, `core/cancel` and `core/mapping` events the sender has in the `rules` stream with a `seq` and `received` from the relay. `hash` is `b64(h(count))` over those events in `seq` order, where `h(0)` is 32 zero bytes and
+
+```
+h(n) = SHA-256("mast/rules-log/v1\n" || h(n-1) || id(n) || "\n" || decimal received(n))
+```
+
+A device holds a sender's log when its own copies of that sender's counted events, in `seq` order, number at least `count` and the first `count` of them hash to `hash`. Events it read but refused (for example, a mapping from a client without the capability) count as held. An event it can't decrypt is not held. The log covers `received`, so a relay can't hand over a backdated copy of an event it held back.
+
+A device that doesn't hold the log in a device's latest heartbeat treats that device's rules as unreadable. Until it catches up, it enforces a block on everything that no allow lifts. It then reads the `rules` stream from the start and stores what it lacks. The relay sees only ciphertext and needs no change for this.
+
 ## Grants
 
 A grant says what one client may do. It is `payload_b64 + "." + sig_b64`, with the signature over `"mast/grant/v1\n" + payload_b64` by the issuer.

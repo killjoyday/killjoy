@@ -1480,3 +1480,116 @@ async fn revoked_device_stops_sync_keeps_enforcing_and_persists_state() {
             .allowed
     );
 }
+
+/// Decision D of `docs/security.md`: a device whose heartbeat counts `rules`
+/// events this device doesn't hold makes its rules unreadable here, which
+/// blocks everything, until this device holds them. A copy with another
+/// `received` time (a relay backdating an event it held back) doesn't count.
+#[tokio::test]
+async fn a_heartbeat_counting_rules_events_this_device_lacks_blocks_everything() {
+    use mast_crypto::{rules_log, sign_payload, Identity};
+    use mast_model::{Decoded, GrantPayload, Heartbeat, Retire};
+
+    let f = fixture();
+    let other = Identity::generate();
+    let youtube_allowed = || async {
+        f.node
+            .decide(DecideQuery {
+                app: Some(YOUTUBE.into()),
+                domain: None,
+            })
+            .await
+            .unwrap()
+            .allowed
+    };
+    let (state, rules, retire) = {
+        let mut st = f.node.state().unwrap();
+        let grant = sign_payload(
+            &st.account.identity,
+            &GrantPayload {
+                v: 1,
+                account: st.account.id.clone(),
+                client: other.client_id().clone(),
+                sign_key: other.sign_key().to_b64(),
+                enc_key: other.enc_key().to_b64(),
+                kind: ClientKind::Device,
+                person: st.account.person.clone(),
+                name: "other".into(),
+                streams: device_streams(),
+                rules: Some(device_rule_caps()),
+                issue: true,
+                issued_at: START,
+                expires_at: None,
+                issuer: st.me().clone(),
+            },
+        );
+        st.account
+            .add_grants(&[mast_store::StoredGrant {
+                grant,
+                registered_at: START,
+            }])
+            .unwrap();
+        st.refresh_facts();
+        let state = st.account.stream(StreamClass::State, None);
+        let rules = st.account.stream(StreamClass::Rules, None);
+        let retire = Decoded {
+            id: EventId::new_unchecked("01JRERE0000000000000000000"),
+            stream: rules.clone(),
+            sender: other.client_id().clone(),
+            seq: Some(900),
+            received: Some(START.plus(MINUTE)),
+            body: CoreEvent::Retire(Retire {
+                rule: RuleId::new_unchecked("r_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            })
+            .to_body(START),
+        };
+        (state, rules, retire)
+    };
+    assert!(youtube_allowed().await);
+
+    // The other device's heartbeat counts one retirement this one hasn't got.
+    let log = rules_log(&[(retire.id.clone(), retire.received.unwrap())]);
+    {
+        let mut st = f.node.state().unwrap();
+        let beat = Decoded {
+            id: EventId::new_unchecked("01JBEAT0000000000000000000"),
+            stream: state,
+            sender: other.client_id().clone(),
+            seq: Some(901),
+            received: Some(START.plus(2 * MINUTE)),
+            body: CoreEvent::Heartbeat(Heartbeat {
+                version: MODEL_VERSION,
+                clock: START,
+                platform: "test".into(),
+                rules: Some(log),
+            })
+            .to_body(START),
+        };
+        st.store.put_event(&beat, None).unwrap();
+        st.after_store(&beat, false);
+        assert!(st.facts.rules_missing.contains(other.client_id()));
+    }
+    assert!(!youtube_allowed().await);
+
+    // A backdated copy doesn't satisfy it.
+    {
+        let mut st = f.node.state().unwrap();
+        let mut backdated = retire.clone();
+        backdated.received = Some(START.minus(TimeMs::DAY));
+        st.store.put_event(&backdated, None).unwrap();
+        st.after_store(&backdated, false);
+        assert!(st.facts.rules_missing.contains(other.client_id()));
+        st.store.delete_events(&[backdated.id.clone()]).unwrap();
+    }
+    assert!(!youtube_allowed().await);
+
+    // The real one does.
+    {
+        let mut st = f.node.state().unwrap();
+        assert_eq!(retire.stream, rules);
+        st.store.put_event(&retire, None).unwrap();
+        st.after_store(&retire, false);
+        assert!(st.facts.rules_missing.is_empty());
+    }
+    assert!(youtube_allowed().await);
+}

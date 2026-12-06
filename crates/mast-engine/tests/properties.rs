@@ -100,7 +100,7 @@ fn facts(variant: u8, start: TimeMs) -> Facts {
             });
         }
     };
-    match variant % 6 {
+    match variant % 7 {
         1 => {
             // The agent's grant no longer covers rules.
             if let Some(agent) = facts.clients.get_mut(&agent()) {
@@ -119,6 +119,10 @@ fn facts(variant: u8, start: TimeMs) -> Facts {
             // Two hours in, the agent is given every right. What it sent
             // before is still judged by its old grant.
             regrant(&mut facts, device_caps());
+        }
+        6 => {
+            // This device knows it is missing rules events from the laptop.
+            facts.rules_missing.insert(laptop());
         }
         2 => {
             facts.clients.remove(&laptop());
@@ -674,7 +678,7 @@ fn op() -> impl Strategy<Value = Op> {
         6 => Just(Op::Decide),
         3 => Just(Op::Rules),
         1 => (0..ZONES.len() as u8).prop_map(Op::Zone),
-        1 => (0..6u8).prop_map(Op::Facts),
+        1 => (0..7u8).prop_map(Op::Facts),
         1 => (0..4u8).prop_map(Op::Heard),
         2 => (0..4u8).prop_map(Op::Prune),
         1 => Just(Op::Restore),
@@ -1148,6 +1152,7 @@ impl Play {
                     version: MODEL_VERSION,
                     clock: now,
                     platform: "test".into(),
+                    rules: None,
                 });
                 self.core(&device(*d), state_stream(), *recv, now, heartbeat);
             }

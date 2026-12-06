@@ -176,3 +176,44 @@ fn another_persons_app_cannot_open_an_unnamed_exit() {
     );
     assert!(!w.blocked(t().plus(4 * MIN), &youtube()));
 }
+
+/// Decision D: a device that knows it is missing `rules` events from
+/// another device (its heartbeat counts more than this device holds, or one
+/// didn't decrypt) treats what it is missing as a rule it can't read at
+/// all: a block on everything, which no allow, however old, and no mapping
+/// can lift, until it catches up.
+#[test]
+fn missing_rules_from_a_device_block_everything_until_caught_up() {
+    let mut w = World::new();
+    w.rule(
+        &phone(),
+        Some(t()),
+        &allow(
+            "always",
+            me(),
+            Target::Any(vec![Matcher::App(dialer().app.unwrap())]),
+        ),
+    );
+    assert!(!w.blocked(t().plus(HOUR), &youtube()));
+
+    w.facts.rules_missing.insert(laptop());
+    assert!(w.blocked(t().plus(HOUR), &youtube()));
+    assert!(
+        w.blocked(t().plus(HOUR), &dialer()),
+        "not even an older allow wins"
+    );
+    let missing = RuleId::new_unchecked(format!("r_{}", &laptop().as_str()[2..]));
+    assert_eq!(w.active(t().plus(HOUR)), vec![missing.clone()]);
+    let rules = w.engine.rules(&w.facts, &w.now(t().plus(HOUR)));
+    let listed = rules.iter().find(|r| r.rule.id == missing).unwrap();
+    assert!(listed.unreadable && listed.in_force && listed.retiring_at.is_none());
+
+    // It applies whoever the missing rules were about: here, the partner's
+    // phone is the one missing, and it still binds this device.
+    w.facts.rules_missing.clear();
+    w.facts.rules_missing.insert(partner_phone());
+    assert!(w.blocked(t().plus(HOUR), &youtube()));
+
+    w.facts.rules_missing.clear();
+    assert!(!w.blocked(t().plus(HOUR), &youtube()));
+}

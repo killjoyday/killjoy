@@ -103,6 +103,7 @@ A `context` condition holds while the latest `core/context` for the key from thi
 - **A rule whose zone can't be resolved** (a fixed zone this build doesn't know, or `device` while the device's zone is unknown) is treated like an unreadable block. An allow with an unresolvable zone is ignored.
 - **A rule that fails `Rule::validate` or doesn't parse** at a supported version is ignored. It was never a valid rule.
 - If this device is missing from `Facts`, every rule is treated as covering it.
+- **A device in `Facts::rules_missing`** has sent `rules` events this device doesn't hold (`docs/protocol.md`, "Rules log"). Each one stands for a block on everything, owned by that device's person and covering this device's person, always in force, received at the earliest possible time, unreadable and unretirable. No allow beats it, since an allow is never older than it. It lifts when the node finds the events and removes the device from the set.
 
 ## Time
 

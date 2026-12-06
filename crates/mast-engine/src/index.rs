@@ -264,6 +264,17 @@ impl Index {
         for event in events {
             index.update(None, Some(event));
         }
+        for (event, rule) in facts.missing_rules() {
+            index.cands.entry(rule.id.clone()).or_default().push(Cand {
+                event,
+                received: Some(crate::facts::MISSING_RECEIVED),
+                read: ReadRule {
+                    rule,
+                    unreadable: true,
+                    retirable: false,
+                },
+            });
+        }
         index.log.clear();
         index.dirty = Dirty {
             all: true,

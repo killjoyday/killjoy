@@ -264,6 +264,29 @@ impl<'a> Index<'a> {
         for event in events {
             index.add(event, facts, now, device_zone);
         }
+        // What this device is missing from a device stands for a block on
+        // everything that nothing can lift (decision D), received before
+        // anything else, so it wins its rule id.
+        for (event, rule) in facts.missing_rules() {
+            let received = crate::facts::MISSING_RECEIVED;
+            index
+                .claims
+                .entry(rule.id.clone())
+                .or_default()
+                .1
+                .push(received);
+            index.rules.insert(
+                rule.id.clone(),
+                RuleEntry {
+                    rule,
+                    event,
+                    received,
+                    unreadable: true,
+                    retirable: false,
+                    zone: Tz::UTC,
+                },
+            );
+        }
         index
     }
 

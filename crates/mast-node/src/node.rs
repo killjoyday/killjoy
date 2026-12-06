@@ -22,7 +22,9 @@ use mast_store::{
     DeliveredEvent, EventQuery, Order as StoreOrder, RejectedEvent, Store, StoredGrant,
     StoredRevocation, StoredStreamKey,
 };
-use mast_sync::{RelayClient, RelayErrorCode, SubscribeConfig, SubscribeMessage, SyncError};
+use mast_sync::{
+    FetchEventsParams, RelayClient, RelayErrorCode, SubscribeConfig, SubscribeMessage, SyncError,
+};
 use tokio::sync::{broadcast, watch, Notify};
 
 use crate::account::{device_rule_caps, device_streams, Account};
@@ -1097,11 +1099,54 @@ impl Node {
                 Err(error) => return Err(error.into()),
             }
         }
-        let mut st = self.state()?;
-        let now = st.now();
-        st.account.refresh_public(&records, now);
-        st.refresh_facts();
+        let behind = {
+            let mut st = self.state()?;
+            let now = st.now();
+            st.account.refresh_public(&records, now);
+            st.refresh_facts();
+            !st.facts.rules_missing.is_empty()
+        };
+        if behind {
+            self.catch_up_rules(&client, &account).await?;
+        }
         Ok(())
+    }
+
+    /// Reads the `rules` stream again from the start and takes in what this
+    /// device doesn't hold. A device missing another's rules events
+    /// (decision D) may be missing them because the relay held them back, or
+    /// because their key arrived late; this is how it catches up. A relay
+    /// that hands over a backdated copy gains nothing: the sender's rules log
+    /// covers `received`, so the device stays behind.
+    async fn catch_up_rules(&self, client: &RelayClient, account: &AccountId) -> Result<()> {
+        let rules = self.state()?.account.stream(StreamClass::Rules, None);
+        let mut after = 0;
+        loop {
+            let page = client
+                .fetch_events(
+                    account,
+                    &FetchEventsParams {
+                        after,
+                        limit: Some(1000),
+                        streams: vec![rules.clone()],
+                    },
+                )
+                .await?;
+            {
+                let mut st = self.state()?;
+                for envelope in &page.events {
+                    if !st.holds(&envelope.id)? {
+                        if let Accept::Dropped(_) = st.accept(envelope, true) {
+                            st.dropped += 1;
+                        }
+                    }
+                }
+            }
+            if !page.more || page.next <= after {
+                return Ok(());
+            }
+            after = page.next;
+        }
     }
 
     /// Measures the relay's clock. The estimate follows it back, and forward

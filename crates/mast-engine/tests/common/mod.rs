@@ -340,6 +340,7 @@ impl World {
                 version: MODEL_VERSION,
                 clock: received,
                 platform: "test".into(),
+                rules: None,
             }),
         )
     }

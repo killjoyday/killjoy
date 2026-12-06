@@ -19,6 +19,7 @@ mod ids;
 mod keys;
 mod pairing;
 mod request;
+mod rules_log;
 mod signed;
 mod stream_key;
 #[cfg(test)]
@@ -36,5 +37,6 @@ pub use request::{
     verify_websocket_request, RequestAuth, CLIENT_HEADER, CLIENT_QUERY, MAX_REQUEST_SKEW_MS,
     SIGNATURE_HEADER, SIGNATURE_QUERY, TIME_HEADER, TIME_QUERY,
 };
+pub use rules_log::{holds_rules_log, rules_log, Logged, RULES_LOG_CONTEXT};
 pub use signed::{sign_payload, Signed, SignedPayload, PAYLOAD_VERSION};
 pub use stream_key::{unwrap_stream_key, wrap_stream_key};

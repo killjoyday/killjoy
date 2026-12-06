@@ -1,8 +1,11 @@
 //! What the caller tells the engine besides events.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use mast_model::{ClientId, ClientKind, PersonId, RuleCaps, RuleId, StreamClass, StreamId, TimeMs};
+use mast_model::{
+    Action, ClientId, ClientKind, Condition, EventId, PersonId, RetireTerms, Rule, RuleCaps,
+    RuleId, RuleKind, RuleTime, Silence, StreamClass, StreamId, Target, TimeMs, MODEL_VERSION,
+};
 use serde::{Deserialize, Serialize};
 
 /// Facts the engine can't learn from events: who each client is and what its
@@ -17,6 +20,13 @@ pub struct Facts {
     pub this_device: ClientId,
     pub clients: BTreeMap<ClientId, ClientFacts>,
     pub streams: BTreeMap<StreamId, StreamFacts>,
+    /// Devices whose `rules` events this device knows it is missing: their
+    /// latest heartbeat says they sent events here that this device doesn't
+    /// hold, or that it couldn't decrypt. Each stands for a block on
+    /// everything that nothing can lift, until this device catches up
+    /// (`docs/security.md`, decision D).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub rules_missing: BTreeSet<ClientId>,
 }
 
 /// One client. Its kind and person are the same in every grant it holds;
@@ -82,7 +92,45 @@ impl Facts {
             this_device,
             clients: BTreeMap::new(),
             streams: BTreeMap::new(),
+            rules_missing: BTreeSet::new(),
         }
+    }
+
+    /// The rules that stand for what this device is missing from each device
+    /// in [`Facts::rules_missing`] that it knows. What it is missing could be
+    /// any rule, so each is read as an unreadable one would be when nothing
+    /// of it can be read: a block on everything, applying on this device
+    /// whoever it was about, with no exit and no retirement terms. Its
+    /// `received` is the earliest time there is, so no allow or mapping
+    /// removal is older than it or can ever win against it.
+    pub(crate) fn missing_rules(&self) -> Vec<(EventId, Rule)> {
+        self.rules_missing
+            .iter()
+            .filter_map(|sender| {
+                let owner = self.person(sender)?.clone();
+                let subject = self
+                    .person(&self.this_device)
+                    .cloned()
+                    .unwrap_or_else(|| owner.clone());
+                let id = RuleId::new_unchecked(format!("r_{}", &sender.as_str()[2..]));
+                let rule = Rule {
+                    id,
+                    kind: RuleKind::Block,
+                    owner,
+                    subject,
+                    name: format!("Rules from {sender} this device is missing"),
+                    target: Target::AllExcept(Vec::new()),
+                    when: Condition::Always,
+                    unless: None,
+                    action: vec![Action::Block { close: false }],
+                    time: RuleTime::default(),
+                    on_silence: Silence::default(),
+                    min_version: MODEL_VERSION,
+                    retire: RetireTerms::default(),
+                };
+                Some((EventId::new_unchecked(MISSING_EVENT), rule))
+            })
+            .collect()
     }
 
     pub(crate) fn person(&self, client: &ClientId) -> Option<&PersonId> {
@@ -95,6 +143,13 @@ impl Facts {
             .is_none_or(|me| me == subject)
     }
 }
+
+/// The event id given to a rule from [`Facts::missing_rules`], which no
+/// event carries.
+pub(crate) const MISSING_EVENT: &str = "00000000000000000000000000";
+
+/// When a rule from [`Facts::missing_rules`] counts as received.
+pub(crate) const MISSING_RECEIVED: TimeMs = TimeMs(i64::MIN);
 
 /// The moment an evaluation is for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
