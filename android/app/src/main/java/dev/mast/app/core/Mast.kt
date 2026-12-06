@@ -36,7 +36,8 @@ object Mast {
 
     fun open(context: Context, platform: PlatformCallback) {
         val dir = File(context.filesDir, "mast")
-        device = Device.open(dir.path, defaultDeviceName(context), zone(), platform)
+        val secrets = KeystoreSecretStore(context.applicationContext)
+        device = Device.open(dir.path, defaultDeviceName(context), zone(), platform, secrets)
     }
 
     fun rulesChanged() {

@@ -9,6 +9,7 @@ mod device;
 mod draft;
 mod migrate;
 mod platform;
+mod secrets;
 mod types;
 
 pub use device::Device;
@@ -16,6 +17,7 @@ pub use draft::{DraftAction, DraftSchedule, Limit, Per, RuleDraft};
 pub use platform::{
     ApplyOutcome, PlatformCallback, PlatformCapabilities, PlatformDirective, PlatformDirectiveKind,
 };
+pub use secrets::{SecretStoreCallback, SecretStoreError};
 pub use types::{
     AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
     DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,

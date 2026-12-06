@@ -19,8 +19,8 @@ use mast_model::{
 };
 use mast_platform::{Observation, ObservationKind, ObservationStream, Platform};
 use mast_store::{
-    DeliveredEvent, EventQuery, Order as StoreOrder, RejectedEvent, Store, StoredGrant,
-    StoredRevocation, StoredStreamKey,
+    DeliveredEvent, EventQuery, Order as StoreOrder, RejectedEvent, SecretStore, Store,
+    StoredGrant, StoredRevocation, StoredStreamKey,
 };
 use mast_sync::{RelayClient, RelayErrorCode, SubscribeConfig, SubscribeMessage, SyncError};
 use tokio::sync::{broadcast, watch, Notify};
@@ -65,6 +65,10 @@ pub struct NodeConfig {
     pub zone: String,
     pub platform: Arc<dyn Platform>,
     pub clock: Arc<dyn Clock>,
+    /// Optional storage for sensitive key bytes (device identity key, account
+    /// secret, stream private keys). When `None`, keys are kept in the SQLite
+    /// store's `secrets` table.
+    pub secrets: Option<Arc<dyn SecretStore>>,
 }
 
 impl NodeConfig {
@@ -80,11 +84,21 @@ impl NodeConfig {
             zone: zone.into(),
             platform,
             clock: Arc::new(SystemClock::new()),
+            secrets: None,
         }
     }
 
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Stores device private keys, the account secret and stream private keys
+    /// in `secrets` (for example an OS keystore) instead of SQLite. Any
+    /// secrets already present in SQLite's `secrets` table are migrated over
+    /// on open and deleted from SQLite.
+    pub fn with_secrets(mut self, secrets: Arc<dyn SecretStore>) -> Self {
+        self.secrets = Some(secrets);
         self
     }
 }
@@ -143,7 +157,15 @@ impl Node {
     /// cursor and rules; the engine is rebuilt by replaying the store.
     pub fn open(config: NodeConfig) -> Result<Node> {
         std::fs::create_dir_all(&config.data_dir)?;
-        let store = Store::open(config.data_dir.join("node.db"))?;
+        let db_path = config.data_dir.join("node.db");
+        let store = match config.secrets {
+            Some(secrets) => {
+                let store = Store::open_with_secrets(db_path, secrets)?;
+                store.migrate_sqlite_secrets()?;
+                store
+            }
+            None => Store::open(db_path)?,
+        };
         let clock = config.clock.clone();
         let high: Option<TimeMs> = store.kv_get_json(HIGH_WATER_KEY)?;
         let offset: Option<i64> = store.kv_get_json(OFFSET_KEY)?;

@@ -89,6 +89,7 @@ pub(crate) fn check_received_floor(
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
     secrets: Arc<dyn SecretStore>,
+    external_secrets: bool,
 }
 
 impl Store {
@@ -98,7 +99,11 @@ impl Store {
         let conn = open_file_connection(path.as_ref())?;
         let conn = Arc::new(Mutex::new(conn));
         let secrets = Arc::new(SqliteSecretStore::new(Arc::clone(&conn)));
-        Ok(Self { conn, secrets })
+        Ok(Self {
+            conn,
+            secrets,
+            external_secrets: false,
+        })
     }
 
     /// Opens or creates a SQLite database at `path` (mode `0600` on Unix) using
@@ -111,6 +116,7 @@ impl Store {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             secrets,
+            external_secrets: true,
         })
     }
 
@@ -122,7 +128,11 @@ impl Store {
         schema::migrate(&mut conn)?;
         let conn = Arc::new(Mutex::new(conn));
         let secrets = Arc::new(SqliteSecretStore::new(Arc::clone(&conn)));
-        Ok(Self { conn, secrets })
+        Ok(Self {
+            conn,
+            secrets,
+            external_secrets: false,
+        })
     }
 
     /// Opens an in-memory SQLite database using a caller-provided [`SecretStore`].
@@ -133,7 +143,39 @@ impl Store {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             secrets,
+            external_secrets: true,
         })
+    }
+
+    /// Moves any secret rows still in SQLite's `secrets` table into the
+    /// injected [`SecretStore`] and removes them from SQLite.
+    ///
+    /// A no-op when the store uses its built-in SQLite secret table. Each
+    /// secret is written to the external store before its SQLite row is
+    /// deleted (skipping the write if the external store already holds a value
+    /// for that key), so an interrupted migration resumes safely on next open.
+    pub fn migrate_sqlite_secrets(&self) -> Result<usize, StoreError> {
+        if !self.external_secrets {
+            return Ok(0);
+        }
+        let rows: Vec<(String, Vec<u8>)> = {
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare("SELECT key, value FROM secrets ORDER BY key ASC")?;
+            let mapped = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            mapped
+        };
+        let mut moved = 0;
+        for (key, value) in rows {
+            if self.secrets.get(&key)?.is_none() {
+                self.secrets.set(&key, &value)?;
+            }
+            let conn = self.lock_conn()?;
+            conn.execute("DELETE FROM secrets WHERE key = ?1", params![key])?;
+            moved += 1;
+        }
+        Ok(moved)
     }
 
     pub(crate) fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
@@ -1206,6 +1248,52 @@ mod tests {
             .unwrap();
         assert_eq!(count, 0);
         assert_eq!(custom.map.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn migrate_sqlite_secrets_moves_rows_to_external_store_and_clears_table() {
+        let dir = test_tmp_dir();
+        let db_path = dir.path().join("upgrade.sqlite");
+        let s = stream_id('d');
+
+        // Old install writes secrets into SQLite.
+        {
+            let old = Store::open(&db_path).unwrap();
+            old.set_identity_key(b"old-id").unwrap();
+            old.set_account_secret(b"old-acct").unwrap();
+            old.set_stream_private_key(&s, 1, b"old-stream").unwrap();
+            // Calling migrate on the default SQLite store is a safe no-op.
+            assert_eq!(old.migrate_sqlite_secrets().unwrap(), 0);
+        }
+
+        // Upgraded install opens with an external SecretStore and migrates.
+        let external = Arc::new(MemorySecretStore {
+            map: Mutex::new(HashMap::new()),
+        });
+        let upgraded = Store::open_with_secrets(&db_path, external.clone()).unwrap();
+        assert_eq!(upgraded.migrate_sqlite_secrets().unwrap(), 3);
+        assert_eq!(upgraded.migrate_sqlite_secrets().unwrap(), 0);
+
+        assert_eq!(
+            upgraded.get_identity_key().unwrap(),
+            Some(b"old-id".to_vec())
+        );
+        assert_eq!(
+            upgraded.get_account_secret().unwrap(),
+            Some(b"old-acct".to_vec())
+        );
+        assert_eq!(
+            upgraded.get_stream_private_key(&s, 1).unwrap(),
+            Some(b"old-stream".to_vec())
+        );
+
+        let remaining: i64 = upgraded
+            .lock_conn()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM secrets", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(external.map.lock().unwrap().len(), 3);
     }
 
     #[test]

@@ -46,6 +46,13 @@ Standalone, there is no relay to compare against. The node keeps time from a mon
 - Events in `ext` streams are served with `"trusted": false` and never change a rule. `core/proposal` events in `ext` streams surface in the proposals inbox and only take effect when accepted on a device.
 - The node never sends plaintext, the account secret or a private key anywhere but the local store.
 
+## Key storage
+
+Device private keys (signing and encryption), the account secret and stream private keys go through `mast_store::SecretStore`. Hosts can inject a platform-backed store with `NodeConfig::with_secrets`; if a database already has plaintext rows in SQLite's `secrets` table, `Node::open` migrates them into the injected store and deletes the SQLite rows before continuing.
+
+- **Android** (`android/` via `mast-ffi`'s `SecretStoreCallback`): secrets are wrapped with an AES-256-GCM key held in the Android Keystore (`KeystoreSecretStore`), with each key name bound as AAD, and stored as ciphertext in app-private preferences.
+- **Linux** (`mastd`): leaves the default `SqliteSecretStore`, keeping secrets in the `secrets` table of `$XDG_DATA_HOME/mast/node.db`. Today those keys are protected by Unix filesystem permissions (`node.db` is created mode `0600`, `mastd.service` sets `UMask=0077`), OS user isolation, and full-disk encryption where configured. Any process running as the same user can read `node.db`, just as it can already talk to the mode-`0600` local API socket. OS keyring or TPM backing can be plugged in later via `NodeConfig::with_secrets`.
+
 ## Account setup
 
 - **Create:** make an account id, person id and account secret (keeping the device identity); self-issue the root grant; create the account on the relay; derive the core stream ids; make, announce and self-wrap a key for `summary`, `rules`, `state` and this device's `detail` and `ext` streams.
@@ -63,6 +70,7 @@ Setup is serialised, and a node keeps its identity, account, keys, cursor and ru
 // Lifecycle
 NodeConfig::new(data_dir, device_name, zone, platform: Arc<dyn Platform>) -> NodeConfig
 NodeConfig::with_clock(self, clock: Arc<dyn Clock>) -> NodeConfig
+NodeConfig::with_secrets(self, secrets: Arc<dyn SecretStore>) -> NodeConfig
 Node::open(config: NodeConfig) -> Result<Node>
 Node::run(&self) -> Result<()>            // until shutdown; flushes the tracker and the outbox on the way out
 Node::shutdown(&self)

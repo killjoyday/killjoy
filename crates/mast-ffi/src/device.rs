@@ -25,7 +25,7 @@ use mast_platform::{
     Foreground as PlatformForeground, Observation as PlatformObservation,
     ObservationKind as PlatformObservationKind,
 };
-use mast_store::Store;
+use mast_store::{SecretStore, Store};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
@@ -34,6 +34,7 @@ use crate::migrate::{
     load_or_init_meta, migrate_legacy_into_store, needs_legacy_migration, save_meta, FfiMeta,
 };
 use crate::platform::{view_action, CallbackPlatform, PlatformCallback};
+use crate::secrets::{CallbackSecretStore, SecretStoreCallback};
 use crate::types::{
     AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
     DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
@@ -68,6 +69,7 @@ pub struct Device {
     zone: RwLock<String>,
     clock: Arc<dyn Clock>,
     platform: Arc<CallbackPlatform>,
+    secrets: Option<Arc<dyn SecretStore>>,
     runtime: Runtime,
     node: RwLock<Arc<Node>>,
     runner: Mutex<RunnerState>,
@@ -85,19 +87,25 @@ impl Drop for Device {
 impl Device {
     /// Opens the device node in `dir`, creating a standalone identity on first
     /// use or migrating an earlier `device.json` + `events.jsonl` install.
+    /// When `secrets` is supplied, sensitive keys live there instead of SQLite
+    /// and any existing SQLite secrets are migrated over on open.
     #[uniffi::constructor]
     pub fn open(
         dir: String,
         device_name: String,
         zone: String,
         platform: Box<dyn PlatformCallback>,
+        secrets: Option<Box<dyn SecretStoreCallback>>,
     ) -> Result<Arc<Self>, DeviceError> {
-        Self::open_with_clock(
+        let secret_store: Option<Arc<dyn SecretStore>> =
+            secrets.map(|cb| CallbackSecretStore::new(Arc::from(cb)) as Arc<dyn SecretStore>);
+        Self::open_with_clock_and_secrets(
             dir,
             device_name,
             zone,
             Arc::from(platform),
             Arc::new(SystemClock::new()),
+            secret_store,
         )
     }
 
@@ -828,6 +836,18 @@ impl Device {
         platform: Arc<dyn PlatformCallback>,
         clock: Arc<dyn Clock>,
     ) -> Result<Arc<Self>, DeviceError> {
+        Self::open_with_clock_and_secrets(dir, device_name, zone, platform, clock, None)
+    }
+
+    /// Opens a [`Device`] with caller-supplied [`Clock`] and [`SecretStore`].
+    pub fn open_with_clock_and_secrets(
+        dir: String,
+        device_name: String,
+        zone: String,
+        platform: Arc<dyn PlatformCallback>,
+        clock: Arc<dyn Clock>,
+        secrets: Option<Arc<dyn SecretStore>>,
+    ) -> Result<Arc<Self>, DeviceError> {
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir)?;
         let callback_platform = CallbackPlatform::new(platform);
@@ -838,8 +858,11 @@ impl Device {
             .build()
             .map_err(|error| DeviceError::Storage(format!("runtime: {error}")))?;
 
-        let config = NodeConfig::new(&dir, &device_name, &zone, callback_platform.clone())
+        let mut config = NodeConfig::new(&dir, &device_name, &zone, callback_platform.clone())
             .with_clock(clock.clone());
+        if let Some(store) = &secrets {
+            config = config.with_secrets(Arc::clone(store));
+        }
 
         let (node, meta) = if needs_legacy_migration(&dir) {
             let init_node = Node::open(config.clone())?;
@@ -861,6 +884,7 @@ impl Device {
             zone: RwLock::new(zone),
             clock,
             platform: callback_platform,
+            secrets,
             runtime,
             node: RwLock::new(Arc::new(node)),
             runner: Mutex::new(RunnerState::default()),
@@ -911,13 +935,17 @@ impl Device {
     }
 
     fn node_config(&self) -> NodeConfig {
-        NodeConfig::new(
+        let mut config = NodeConfig::new(
             &self.dir,
             &self.device_name,
             self.zone_string(),
             self.platform.clone(),
         )
-        .with_clock(self.clock.clone())
+        .with_clock(self.clock.clone());
+        if let Some(store) = &self.secrets {
+            config = config.with_secrets(Arc::clone(store));
+        }
+        config
     }
 
     fn send_observation(&self, observation: PlatformObservation) {

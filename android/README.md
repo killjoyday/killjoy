@@ -34,12 +34,18 @@ drift apart.
 
 All code is in `app/src/main/java/dev/mast/app/`:
 
-- `core/Mast.kt` opens the core: one `Device` from the generated bindings,
-  kept in the app's files directory. `crates/mast-ffi` wraps `mast-node`, so
-  the phone runs the same device node (SQLite store, device and stream keys,
-  relay sync, pairing, revocation, and rule engine) as Linux. Standalone
-  installs upgrade automatically from the earlier `device.json`/`events.jsonl`
-  format on first launch.
+- `core/Mast.kt` and `core/KeystoreSecretStore.kt` open the core: one `Device`
+  from the generated bindings, kept in the app's files directory.
+  `crates/mast-ffi` wraps `mast-node`, so the phone runs the same device node
+  (SQLite store, device and stream keys, relay sync, pairing, revocation, and
+  rule engine) as Linux. Device private keys, the account secret and stream
+  private keys are wrapped with an AES-256-GCM key in the Android Keystore
+  (`KeystoreSecretStore` via `SecretStoreCallback`, with each key name bound as
+  AAD) rather than stored in SQLite; upgrading from an earlier install moves
+  any plaintext rows from SQLite's `secrets` table into the Keystore on first
+  launch and deletes the SQLite rows. Standalone installs also upgrade
+  automatically from the earlier `device.json`/`events.jsonl` format on first
+  launch.
 - `platform/` is the Android side: `AndroidPlatform` bridges the node's
   `Observer` and `Enforcer` traits to the accessibility service, usage stats,
   notification listener, screen receiver, device admin, foreground service,

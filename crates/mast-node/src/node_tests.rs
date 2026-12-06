@@ -1615,3 +1615,82 @@ async fn pruning_runs_shortly_after_start_and_engine_time_never_regresses() {
         assert_eq!(st.engine_now().time, first_pruned.unwrap());
     }
 }
+
+struct MemorySecrets {
+    map: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+}
+
+impl MemorySecrets {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            map: std::sync::Mutex::new(std::collections::HashMap::new()),
+        })
+    }
+}
+
+impl mast_store::SecretStore for MemorySecrets {
+    fn get(&self, key: &str) -> std::result::Result<Option<Vec<u8>>, mast_store::StoreError> {
+        Ok(self.map.lock().unwrap().get(key).cloned())
+    }
+
+    fn set(&self, key: &str, value: &[u8]) -> std::result::Result<(), mast_store::StoreError> {
+        self.map
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), value.to_vec());
+        Ok(())
+    }
+
+    fn delete(&self, key: &str) -> std::result::Result<(), mast_store::StoreError> {
+        self.map.lock().unwrap().remove(key);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn injectable_secret_store_migrates_existing_sqlite_secrets_and_reopens() {
+    let f = fixture();
+    let original_device = f.node.device().unwrap();
+    let rule = f.youtube_limit(60).await;
+    drop(f.node);
+
+    // Upgrade the same data directory to an injected SecretStore.
+    let secrets = MemorySecrets::new();
+    let config = NodeConfig::new(f.dir.path(), "test device", "Etc/UTC", f.platform.clone())
+        .with_clock(Arc::new(f.clock.clone()))
+        .with_secrets(secrets.clone());
+    let upgraded = Node::open(config).unwrap();
+
+    assert_eq!(upgraded.device().unwrap(), original_device);
+    let rules = upgraded.rules().await.unwrap().rules;
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].rule.id, rule.rule.id);
+
+    // Secrets moved out of SQLite into the injected store.
+    let stored_keys: Vec<String> = secrets.map.lock().unwrap().keys().cloned().collect();
+    assert!(stored_keys.iter().any(|k| k == "identity_key"));
+    assert!(stored_keys.iter().any(|k| k == "account_secret"));
+    assert!(
+        stored_keys
+            .iter()
+            .any(|k| k.starts_with("stream_private_key/")),
+        "expected stream private keys, got {stored_keys:?}"
+    );
+    drop(upgraded);
+
+    // SQLite's secrets table is empty now.
+    let sqlite = Store::open(f.dir.path().join("node.db")).unwrap();
+    assert!(sqlite.get_identity_key().unwrap().is_none());
+    assert!(sqlite.get_account_secret().unwrap().is_none());
+    drop(sqlite);
+
+    // Reopening again with the same injected SecretStore keeps working.
+    let reopened = Node::open(
+        NodeConfig::new(f.dir.path(), "test device", "Etc/UTC", f.platform.clone())
+            .with_clock(Arc::new(f.clock.clone()))
+            .with_secrets(secrets),
+    )
+    .unwrap();
+    assert_eq!(reopened.device().unwrap(), original_device);
+    assert_eq!(reopened.rules().await.unwrap().rules.len(), 1);
+}
