@@ -17,6 +17,7 @@ pub use clients::{
     data_words, describe_grant, GrantChoice, PairingPreviewView, ProposalAcceptedView,
     ProposalView, ProposedRule, RetireTermsView,
 };
+pub use device::time::ClockStatusView;
 pub use device::Device;
 pub use draft::{DraftAction, DraftSchedule, Limit, Per, RuleDraft};
 pub use platform::{
