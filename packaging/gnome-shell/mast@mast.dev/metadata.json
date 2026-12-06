@@ -1,0 +1,7 @@
+{
+  "uuid": "mast@mast.dev",
+  "name": "Mast Screen Time Bridge",
+  "description": "Exposes the focused window, window closing, and grayscale mode over session D-Bus for the Mast screen time service.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "version": 1
+}

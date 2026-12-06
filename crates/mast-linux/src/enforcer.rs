@@ -1,6 +1,6 @@
 //! Enforcement engine for Linux directives, with an inspectable dry-run mode.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use mast_model::{Action, Matcher};
@@ -8,12 +8,13 @@ use mast_platform::{DeviceState, Directive, DirectiveKind, Outcome, PlatformErro
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::detect::{BackendKind, SessionProbe};
+use crate::detect::{BackendKind, GnomeExtensionState, KdeSession, SessionProbe};
 use crate::hyprland::{self, HyprlandClient};
-use crate::{idle_lock, notify, process, wlroots, x11};
+use crate::identity::ResolvedApp;
+use crate::{gnome, idle_lock, kde, notify, process, wlroots, x11};
 
 /// Grace period after requesting a window close before escalating to process termination.
-const CLOSE_GRACE: Duration = Duration::from_millis(350);
+const CLOSE_GRACE: Duration = Duration::from_millis(500);
 /// Grace period between `SIGTERM` and `SIGKILL`.
 const KILL_GRACE: Duration = Duration::from_millis(300);
 /// Sweep interval while device lockout is active.
@@ -97,6 +98,23 @@ pub fn matches_window(
     }
 }
 
+/// Returns `true` if a resolved window matches `target_app` (by canonical id or
+/// alias) and optional exact `target_title`.
+pub fn matches_resolved_window(
+    resolved: &ResolvedApp,
+    window_title: &str,
+    target_app: &str,
+    target_title: Option<&str>,
+) -> bool {
+    if !resolved.matches_target(target_app) {
+        return false;
+    }
+    match target_title {
+        Some(expected) => window_title == expected,
+        None => true,
+    }
+}
+
 /// Returns `true` if `app` is permitted during a `LockOut` allowlist sweep.
 ///
 /// Only explicit `Matcher::App` matchers can allow an app at the platform boundary;
@@ -108,12 +126,40 @@ pub fn is_allowlisted(app: &str, allow: &[Matcher]) -> bool {
         .any(|m| matches!(m, Matcher::App(allowed) if allowed == app))
 }
 
+/// Allowlist check accepting either canonical app id or any known alias of `resolved`.
+pub fn is_allowlisted_resolved(resolved: &ResolvedApp, allow: &[Matcher]) -> bool {
+    allow
+        .iter()
+        .any(|m| matches!(m, Matcher::App(allowed) if resolved.matches_target(allowed)))
+}
+
 /// Returns `true` if the chosen backend can close windows.
 pub fn can_close_windows(backend: &BackendKind, probe: &SessionProbe) -> bool {
     match backend {
         BackendKind::Hyprland { .. } | BackendKind::X11 { .. } => true,
         BackendKind::Wlroots { .. } => probe.wayland.wlr_foreign_toplevel,
-        BackendKind::UnsupportedWayland { .. } | BackendKind::None => false,
+        BackendKind::Kde {
+            session: KdeSession::Wayland { .. },
+        } => probe.kwin_scripting_available,
+        BackendKind::Kde {
+            session: KdeSession::X11 { .. },
+        } => true,
+        BackendKind::Gnome { .. } => probe.gnome_extension == GnomeExtensionState::Active,
+        BackendKind::None => false,
+    }
+}
+
+/// Returns `true` if a session locking mechanism (logind or D-Bus ScreenSaver) is available.
+pub fn can_lock_session(probe: &SessionProbe) -> bool {
+    probe.logind_available || probe.screensaver_lock_available
+}
+
+/// Returns `true` if grayscale enforcement is supported on `backend` + `probe`.
+pub fn can_grayscale(backend: &BackendKind, probe: &SessionProbe) -> bool {
+    match backend {
+        BackendKind::Hyprland { .. } => true,
+        BackendKind::Gnome { .. } => probe.gnome_extension == GnomeExtensionState::Active,
+        _ => false,
     }
 }
 
@@ -121,6 +167,8 @@ pub fn can_close_windows(backend: &BackendKind, probe: &SessionProbe) -> bool {
 pub struct LinuxEnforcer {
     backend: BackendKind,
     probe: SessionProbe,
+    hyprland_client: Option<HyprlandClient>,
+    gnome_state: Arc<RwLock<GnomeExtensionState>>,
     dry_run: Option<DryRunLog>,
     lockout_stop: Mutex<Option<watch::Sender<bool>>>,
     notices: notify::NoticeLimiter,
@@ -128,23 +176,59 @@ pub struct LinuxEnforcer {
 
 impl LinuxEnforcer {
     pub fn new(backend: BackendKind, probe: SessionProbe) -> Self {
+        let hyprland_client = match &backend {
+            BackendKind::Hyprland {
+                instance_signature,
+                runtime_dir,
+            } => Some(HyprlandClient::new(
+                runtime_dir.clone(),
+                instance_signature.clone(),
+            )),
+            _ => None,
+        };
+        let gnome_state = Arc::new(RwLock::new(probe.gnome_extension));
+        Self::with_shared(backend, probe, hyprland_client, gnome_state, None)
+    }
+
+    pub fn new_dry_run(backend: BackendKind, probe: SessionProbe, log: DryRunLog) -> Self {
+        let hyprland_client = match &backend {
+            BackendKind::Hyprland {
+                instance_signature,
+                runtime_dir,
+            } => Some(HyprlandClient::new(
+                runtime_dir.clone(),
+                instance_signature.clone(),
+            )),
+            _ => None,
+        };
+        let gnome_state = Arc::new(RwLock::new(probe.gnome_extension));
+        Self::with_shared(backend, probe, hyprland_client, gnome_state, Some(log))
+    }
+
+    pub(crate) fn with_shared(
+        backend: BackendKind,
+        probe: SessionProbe,
+        hyprland_client: Option<HyprlandClient>,
+        gnome_state: Arc<RwLock<GnomeExtensionState>>,
+        dry_run: Option<DryRunLog>,
+    ) -> Self {
         Self {
             backend,
             probe,
-            dry_run: None,
+            hyprland_client,
+            gnome_state,
+            dry_run,
             lockout_stop: Mutex::new(None),
             notices: notify::NoticeLimiter::default(),
         }
     }
 
-    pub fn new_dry_run(backend: BackendKind, probe: SessionProbe, log: DryRunLog) -> Self {
-        Self {
-            backend,
-            probe,
-            dry_run: Some(log),
-            lockout_stop: Mutex::new(None),
-            notices: notify::NoticeLimiter::default(),
+    fn effective_probe(&self) -> SessionProbe {
+        let mut probe = self.probe;
+        if let Ok(state) = self.gnome_state.read() {
+            probe.gnome_extension = *state;
         }
+        probe
     }
 
     pub fn stop_lockout_loop(&self) {
@@ -273,11 +357,15 @@ impl LinuxEnforcer {
         title: Option<&str>,
         close: bool,
     ) -> Outcome {
-        if !can_close_windows(&self.backend, &self.probe) {
+        let probe = self.effective_probe();
+        if !can_close_windows(&self.backend, &probe) {
             return match &self.backend {
-                BackendKind::UnsupportedWayland { desktop } => {
-                    Outcome::unsupported(desktop.reason())
+                BackendKind::Gnome { .. } => {
+                    Outcome::unsupported(gnome::extension_gap_reason(probe.gnome_extension))
                 }
+                BackendKind::Kde { .. } => Outcome::unsupported(
+                    "KWin scripting interface (org.kde.KWin /Scripting) is unavailable",
+                ),
                 BackendKind::Wlroots { .. } => Outcome::unsupported(
                     "compositor does not advertise zwlr_foreign_toplevel_manager_v1 \
                      (ext_foreign_toplevel_list_v1 is read-only)",
@@ -301,10 +389,16 @@ impl LinuxEnforcer {
                 BackendKind::Wlroots { .. } => {
                     format!("zwlr_foreign_toplevel_handle_v1.close (match app_id={app})")
                 }
+                BackendKind::Kde { .. } => {
+                    format!("KWin script window.closeWindow() (match app={app})")
+                }
+                BackendKind::Gnome { .. } => {
+                    format!("dev.mast.GnomeShell.CloseWindow (match app={app})")
+                }
                 BackendKind::X11 { .. } => {
                     format!("_NET_CLOSE_WINDOW (match WM_CLASS={app})")
                 }
-                _ => "unsupported".into(),
+                BackendKind::None => "unsupported".into(),
             };
             log.push(DryRunAction::CloseWindow {
                 backend: self.backend.name().into(),
@@ -326,12 +420,26 @@ impl LinuxEnforcer {
                 instance_signature,
                 runtime_dir,
             } => {
-                let client = HyprlandClient::new(runtime_dir.clone(), instance_signature.clone());
+                let client = self.hyprland_client.clone().unwrap_or_else(|| {
+                    HyprlandClient::new(runtime_dir.clone(), instance_signature.clone())
+                });
                 block_hyprland(&client, app, title, close).await
             }
             BackendKind::Wlroots { .. } => block_wlroots(app, title, close).await,
+            BackendKind::Kde { session } => {
+                if probe.kwin_scripting_available {
+                    block_kde(app, title, close).await
+                } else if let KdeSession::X11 { display } = session {
+                    block_x11(display, app, title, close).await
+                } else {
+                    Err(PlatformError::Unavailable(
+                        "KWin scripting interface unavailable".into(),
+                    ))
+                }
+            }
+            BackendKind::Gnome { .. } => block_gnome(app, title, close).await,
             BackendKind::X11 { display } => block_x11(display, app, title, close).await,
-            _ => unreachable!("checked by can_close_windows"),
+            BackendKind::None => unreachable!("checked by can_close_windows"),
         };
 
         // Tell the person why the window went away, once the close is done.
@@ -364,7 +472,9 @@ impl LinuxEnforcer {
                     });
                     return Outcome::enforced_with(format!("dry-run {cmd}"));
                 }
-                let client = HyprlandClient::new(runtime_dir.clone(), instance_signature.clone());
+                let client = self.hyprland_client.clone().unwrap_or_else(|| {
+                    HyprlandClient::new(runtime_dir.clone(), instance_signature.clone())
+                });
                 match client.set_dpms(off).await {
                     Ok(()) => Outcome::enforced_with(cmd),
                     Err(err) => Outcome::failed(err.to_string()),
@@ -397,7 +507,10 @@ impl LinuxEnforcer {
                     Err(err) => Outcome::failed(format!("dpms task failed: {err}")),
                 }
             }
-            BackendKind::X11 { display } => {
+            BackendKind::X11 { display }
+            | BackendKind::Kde {
+                session: KdeSession::X11 { display },
+            } => {
                 let cmd = if off {
                     "DPMSForceLevel(Off)"
                 } else {
@@ -405,7 +518,7 @@ impl LinuxEnforcer {
                 };
                 if let Some(log) = &self.dry_run {
                     log.push(DryRunAction::SetDpms {
-                        backend: "x11".into(),
+                        backend: self.backend.name().into(),
                         command: cmd.into(),
                         off,
                     });
@@ -419,15 +532,20 @@ impl LinuxEnforcer {
                     Err(err) => Outcome::failed(format!("dpms task failed: {err}")),
                 }
             }
-            BackendKind::UnsupportedWayland { desktop } => Outcome::unsupported(format!(
-                "DPMS control is not exposed by {}",
-                desktop.display_name()
-            )),
+            BackendKind::Kde {
+                session: KdeSession::Wayland { .. },
+            } => Outcome::unsupported(
+                "DPMS control is not exposed to unprivileged clients on KDE Plasma Wayland",
+            ),
+            BackendKind::Gnome { .. } => {
+                Outcome::unsupported("DPMS control is not exposed by GNOME on Wayland")
+            }
             BackendKind::None => Outcome::unsupported("no display server detected for DPMS"),
         }
     }
 
     async fn apply_grayscale(&self, enabled: bool) -> Outcome {
+        let probe = self.effective_probe();
         match &self.backend {
             BackendKind::Hyprland {
                 instance_signature,
@@ -447,14 +565,36 @@ impl LinuxEnforcer {
                     });
                     return Outcome::enforced_with(format!("dry-run {cmd}"));
                 }
-                let client = HyprlandClient::new(runtime_dir.clone(), instance_signature.clone());
+                let client = self.hyprland_client.clone().unwrap_or_else(|| {
+                    HyprlandClient::new(runtime_dir.clone(), instance_signature.clone())
+                });
                 match client.set_grayscale(enabled).await {
                     Ok(()) => Outcome::enforced_with(cmd),
                     Err(err) => Outcome::failed(err.to_string()),
                 }
             }
+            BackendKind::Gnome { .. } => {
+                if probe.gnome_extension != GnomeExtensionState::Active {
+                    return Outcome::unsupported(gnome::extension_gap_reason(
+                        probe.gnome_extension,
+                    ));
+                }
+                let cmd = format!("dev.mast.GnomeShell.SetGrayscale({enabled})");
+                if let Some(log) = &self.dry_run {
+                    log.push(DryRunAction::SetGrayscale {
+                        backend: "gnome-wayland".into(),
+                        command: cmd.clone(),
+                        enabled,
+                    });
+                    return Outcome::enforced_with(format!("dry-run {cmd}"));
+                }
+                match gnome::set_grayscale(enabled).await {
+                    Ok(()) => Outcome::enforced_with(cmd),
+                    Err(err) => Outcome::failed(err.to_string()),
+                }
+            }
             other => Outcome::unsupported(format!(
-                "grayscale screen shader is only supported on Hyprland (backend: {})",
+                "grayscale is not supported on backend {}",
                 other.name()
             )),
         }
@@ -469,15 +609,21 @@ impl LinuxEnforcer {
             return Outcome::enforced_with("lockout lifted");
         }
 
-        if !can_close_windows(&self.backend, &self.probe) {
-            return Outcome::unsupported(format!(
-                "lock_out requires window closing, which is unsupported on backend {}",
-                self.backend.name()
-            ));
+        let probe = self.effective_probe();
+        if !can_close_windows(&self.backend, &probe) {
+            return match &self.backend {
+                BackendKind::Gnome { .. } => {
+                    Outcome::unsupported(gnome::extension_gap_reason(probe.gnome_extension))
+                }
+                _ => Outcome::unsupported(format!(
+                    "lock_out requires window closing, which is unsupported on backend {}",
+                    self.backend.name()
+                )),
+            };
         }
-        if !self.probe.logind_available {
+        if !can_lock_session(&probe) {
             return Outcome::unsupported(
-                "lock_out requires systemd-logind D-Bus session locking, which is unavailable",
+                "lock_out requires systemd-logind or a session D-Bus ScreenSaver service, neither of which is available",
             );
         }
 
@@ -495,13 +641,17 @@ impl LinuxEnforcer {
             return Outcome::enforced_with("dry-run lockout active");
         }
 
-        let sweep_closed = sweep_disallowed_windows(&self.backend, allow).await;
+        let sweep_closed =
+            sweep_disallowed_windows(&self.backend, &probe, self.hyprland_client.as_ref(), allow)
+                .await;
         let (stop_tx, mut stop_rx) = watch::channel(false);
         if let Ok(mut guard) = self.lockout_stop.lock() {
             *guard = Some(stop_tx);
         }
 
         let backend_clone = self.backend.clone();
+        let probe_clone = probe;
+        let hypr_clone = self.hyprland_client.clone();
         let allow_clone = allow.to_vec();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(LOCKOUT_SWEEP_INTERVAL);
@@ -514,18 +664,27 @@ impl LinuxEnforcer {
                         }
                     }
                     _ = interval.tick() => {
-                        let _ = sweep_disallowed_windows(&backend_clone, &allow_clone).await;
+                        let _ = sweep_disallowed_windows(
+                            &backend_clone,
+                            &probe_clone,
+                            hypr_clone.as_ref(),
+                            &allow_clone,
+                        )
+                        .await;
                     }
                 }
             }
         });
 
-        if let Err(err) = idle_lock::lock_session().await {
-            return Outcome::failed(format!("failed to lock session via logind: {err}"));
-        }
+        let locker = match idle_lock::lock_session().await {
+            Ok(locker) => locker,
+            Err(err) => {
+                return Outcome::failed(format!("failed to lock session: {err}"));
+            }
+        };
 
         let mut detail = format!(
-            "locked session via logind; initial sweep closed {} window(s)",
+            "locked session via {locker}; initial sweep closed {} window(s)",
             sweep_closed.unwrap_or(0)
         );
         if screen_off {
@@ -559,7 +718,7 @@ async fn block_hyprland(
     let windows = client.clients().await?;
     let targets: Vec<_> = windows
         .into_iter()
-        .filter(|w| matches_window(&w.class, &w.title, app, title))
+        .filter(|w| matches_resolved_window(&w.resolve_identity(), &w.title, app, title))
         .collect();
 
     if targets.is_empty() {
@@ -640,6 +799,110 @@ async fn block_wlroots(
     }
 }
 
+async fn block_kde(app: &str, title: Option<&str>, close: bool) -> Result<String, PlatformError> {
+    let windows = kde::list_windows().await?;
+    let targets: Vec<_> = windows
+        .into_iter()
+        .filter(|w| matches_resolved_window(&w.resolved, &w.title, app, title))
+        .collect();
+
+    if targets.is_empty() {
+        return Ok(format!("no open KWin window matched app={app}"));
+    }
+
+    let ids: Vec<String> = targets.iter().map(|w| w.id.clone()).collect();
+    let closed_count = kde::close_windows(&ids).await?;
+
+    let mut killed_pids = Vec::new();
+    if close {
+        for win in &targets {
+            if let Some(pid) = win.pid {
+                if !killed_pids.contains(&pid) {
+                    let _ = process::terminate_pid(pid, KILL_GRACE).await;
+                    killed_pids.push(pid);
+                }
+            }
+        }
+    } else {
+        tokio::time::sleep(CLOSE_GRACE).await;
+        if let Ok(remaining) = kde::list_windows().await {
+            for win in &targets {
+                if remaining.iter().any(|r| r.id == win.id) {
+                    if let Some(pid) = win.pid {
+                        if !killed_pids.contains(&pid) {
+                            let _ = process::terminate_pid(pid, KILL_GRACE).await;
+                            killed_pids.push(pid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if killed_pids.is_empty() {
+        Ok(format!("closed {closed_count} KWin window(s) for {app}"))
+    } else {
+        Ok(format!(
+            "closed {closed_count} KWin window(s) and signaled {} pid(s) for {app}",
+            killed_pids.len()
+        ))
+    }
+}
+
+async fn block_gnome(app: &str, title: Option<&str>, close: bool) -> Result<String, PlatformError> {
+    let windows = gnome::list_windows().await?;
+    let targets: Vec<_> = windows
+        .into_iter()
+        .filter(|w| matches_resolved_window(&w.resolved, &w.title, app, title))
+        .collect();
+
+    if targets.is_empty() {
+        return Ok(format!("no open GNOME window matched app={app}"));
+    }
+
+    let mut closed_count = 0usize;
+    for win in &targets {
+        if gnome::close_window(win.id).await? {
+            closed_count += 1;
+        }
+    }
+
+    let mut killed_pids = Vec::new();
+    if close {
+        for win in &targets {
+            if let Some(pid) = win.pid {
+                if !killed_pids.contains(&pid) {
+                    let _ = process::terminate_pid(pid, KILL_GRACE).await;
+                    killed_pids.push(pid);
+                }
+            }
+        }
+    } else {
+        tokio::time::sleep(CLOSE_GRACE).await;
+        if let Ok(remaining) = gnome::list_windows().await {
+            for win in &targets {
+                if remaining.iter().any(|r| r.id == win.id) {
+                    if let Some(pid) = win.pid {
+                        if !killed_pids.contains(&pid) {
+                            let _ = process::terminate_pid(pid, KILL_GRACE).await;
+                            killed_pids.push(pid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if killed_pids.is_empty() {
+        Ok(format!("closed {closed_count} GNOME window(s) for {app}"))
+    } else {
+        Ok(format!(
+            "closed {closed_count} GNOME window(s) and signaled {} pid(s) for {app}",
+            killed_pids.len()
+        ))
+    }
+}
+
 async fn block_x11(
     display: &str,
     app: &str,
@@ -653,7 +916,7 @@ async fn block_x11(
 
     let targets: Vec<_> = windows
         .into_iter()
-        .filter(|w| matches_window(&w.app, &w.title, app, title))
+        .filter(|w| matches_resolved_window(&w.resolved, &w.title, app, title))
         .collect();
 
     if targets.is_empty() {
@@ -710,6 +973,8 @@ async fn block_x11(
 
 async fn sweep_disallowed_windows(
     backend: &BackendKind,
+    probe: &SessionProbe,
+    hyprland_client: Option<&HyprlandClient>,
     allow: &[Matcher],
 ) -> Result<usize, PlatformError> {
     match backend {
@@ -717,11 +982,18 @@ async fn sweep_disallowed_windows(
             instance_signature,
             runtime_dir,
         } => {
-            let client = HyprlandClient::new(runtime_dir.clone(), instance_signature.clone());
+            let owned;
+            let client = match hyprland_client {
+                Some(c) => c,
+                None => {
+                    owned = HyprlandClient::new(runtime_dir.clone(), instance_signature.clone());
+                    &owned
+                }
+            };
             let windows = client.clients().await?;
             let mut count = 0usize;
             for win in windows {
-                if !is_allowlisted(&win.class, allow) {
+                if !is_allowlisted_resolved(&win.resolve_identity(), allow) {
                     let _ = client.close_window(&win.address).await;
                     count += 1;
                 }
@@ -731,10 +1003,51 @@ async fn sweep_disallowed_windows(
         BackendKind::Wlroots { .. } => {
             let allow_owned = allow.to_vec();
             tokio::task::spawn_blocking(move || {
-                wlroots::close_where(|app, _| !is_allowlisted(app, &allow_owned))
+                wlroots::close_where(|resolved, _| !is_allowlisted_resolved(resolved, &allow_owned))
             })
             .await
             .map_err(|e| PlatformError::Backend(format!("wlroots sweep failed: {e}")))?
+        }
+        BackendKind::Kde { session } => {
+            if probe.kwin_scripting_available {
+                let windows = kde::list_windows().await?;
+                let ids: Vec<String> = windows
+                    .into_iter()
+                    .filter(|w| !is_allowlisted_resolved(&w.resolved, allow))
+                    .map(|w| w.id)
+                    .collect();
+                kde::close_windows(&ids).await
+            } else if let KdeSession::X11 { display } = session {
+                let disp = display.clone();
+                let allow_owned = allow.to_vec();
+                tokio::task::spawn_blocking(move || {
+                    let windows = x11::list_windows(&disp)?;
+                    let mut count = 0usize;
+                    for win in windows {
+                        if !is_allowlisted_resolved(&win.resolved, &allow_owned) {
+                            let _ = x11::send_close_window(&disp, win.id);
+                            count += 1;
+                        }
+                    }
+                    Ok(count)
+                })
+                .await
+                .map_err(|e| PlatformError::Backend(format!("X11 sweep failed: {e}")))?
+            } else {
+                Ok(0)
+            }
+        }
+        BackendKind::Gnome { .. } => {
+            let windows = gnome::list_windows().await?;
+            let mut count = 0usize;
+            for win in windows {
+                if !is_allowlisted_resolved(&win.resolved, allow)
+                    && gnome::close_window(win.id).await.unwrap_or(false)
+                {
+                    count += 1;
+                }
+            }
+            Ok(count)
         }
         BackendKind::X11 { display } => {
             let disp = display.clone();
@@ -743,7 +1056,7 @@ async fn sweep_disallowed_windows(
                 let windows = x11::list_windows(&disp)?;
                 let mut count = 0usize;
                 for win in windows {
-                    if !is_allowlisted(&win.app, &allow_owned) {
+                    if !is_allowlisted_resolved(&win.resolved, &allow_owned) {
                         let _ = x11::send_close_window(&disp, win.id);
                         count += 1;
                     }
@@ -753,7 +1066,7 @@ async fn sweep_disallowed_windows(
             .await
             .map_err(|e| PlatformError::Backend(format!("X11 sweep failed: {e}")))?
         }
-        _ => Ok(0),
+        BackendKind::None => Ok(0),
     }
 }
 
@@ -764,7 +1077,7 @@ mod tests {
     use mast_model::RuleId;
 
     use super::*;
-    use crate::detect::{UnsupportedDesktop, WaylandProtocols};
+    use crate::detect::WaylandProtocols;
 
     fn rule_id() -> RuleId {
         RuleId::parse("r_abcdefghijklmnopqrstuvwxyz").unwrap()
@@ -785,6 +1098,12 @@ mod tests {
                 ext_idle_notify: true,
                 wlr_output_power: true,
             },
+            x11_screensaver: true,
+            x11_dpms: true,
+            kwin_scripting_available: true,
+            gnome_extension: GnomeExtensionState::Active,
+            mutter_idle_available: true,
+            screensaver_lock_available: true,
             logind_available: true,
             notifications_available: true,
         }
@@ -955,25 +1274,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gnome_wayland_reports_block_lockout_grayscale_dpms_unsupported() {
+    async fn gnome_wayland_reports_unsupported_without_extension_and_enforces_with_it() {
         let log = DryRunLog::new();
-        let enforcer = LinuxEnforcer::new_dry_run(
-            BackendKind::UnsupportedWayland {
-                desktop: UnsupportedDesktop::Gnome,
+        let without_ext = LinuxEnforcer::new_dry_run(
+            BackendKind::Gnome {
+                wayland_display: "wayland-0".into(),
             },
             SessionProbe {
-                wayland: WaylandProtocols::default(),
+                gnome_extension: GnomeExtensionState::Disabled,
                 logind_available: true,
                 notifications_available: true,
+                ..SessionProbe::default()
             },
             log,
         );
 
         let block = Directive::app(rule_id(), "firefox", Action::Block { close: false });
-        assert!(matches!(
-            enforcer.apply_directive(&block).await,
-            Outcome::Unsupported { .. }
-        ));
+        match without_ext.apply_directive(&block).await {
+            Outcome::Unsupported { reason } => assert!(reason.contains("disabled"), "{reason}"),
+            other => panic!("expected Unsupported, got {other:?}"),
+        }
 
         let lockout = Directive::device(
             rule_id(),
@@ -984,18 +1304,82 @@ mod tests {
             },
         );
         assert!(matches!(
-            enforcer.apply_directive(&lockout).await,
+            without_ext.apply_directive(&lockout).await,
             Outcome::Unsupported { .. }
         ));
 
         let gray = Directive::device(rule_id(), DeviceState::Grayscale(true));
         assert!(matches!(
-            enforcer.apply_directive(&gray).await,
+            without_ext.apply_directive(&gray).await,
             Outcome::Unsupported { .. }
         ));
 
         let inform = Directive::app(rule_id(), "firefox", Action::Inform);
-        assert!(enforcer.apply_directive(&inform).await.is_enforced());
+        assert!(without_ext.apply_directive(&inform).await.is_enforced());
+
+        let with_ext_log = DryRunLog::new();
+        let with_ext = LinuxEnforcer::new_dry_run(
+            BackendKind::Gnome {
+                wayland_display: "wayland-0".into(),
+            },
+            SessionProbe {
+                gnome_extension: GnomeExtensionState::Active,
+                logind_available: true,
+                notifications_available: true,
+                ..SessionProbe::default()
+            },
+            with_ext_log.clone(),
+        );
+        assert!(with_ext.apply_directive(&block).await.is_enforced());
+        assert!(with_ext.apply_directive(&gray).await.is_enforced());
+        assert!(with_ext.apply_directive(&lockout).await.is_enforced());
+        assert!(matches!(
+            with_ext
+                .apply_directive(&Directive::device(rule_id(), DeviceState::ScreenOff(true)))
+                .await,
+            Outcome::Unsupported { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn kde_wayland_dry_run_enforces_block_and_lockout_via_kwin() {
+        let log = DryRunLog::new();
+        let kde = LinuxEnforcer::new_dry_run(
+            BackendKind::Kde {
+                session: KdeSession::Wayland {
+                    wayland_display: "wayland-0".into(),
+                },
+            },
+            SessionProbe {
+                kwin_scripting_available: true,
+                screensaver_lock_available: true,
+                notifications_available: true,
+                ..SessionProbe::default()
+            },
+            log.clone(),
+        );
+
+        let block = Directive::app(rule_id(), "firefox", Action::Block { close: true });
+        assert!(kde.apply_directive(&block).await.is_enforced());
+        let lockout = Directive::device(
+            rule_id(),
+            DeviceState::LockOut {
+                active: true,
+                allow: vec![],
+                screen_off: false,
+            },
+        );
+        assert!(kde.apply_directive(&lockout).await.is_enforced());
+        assert!(matches!(
+            kde.apply_directive(&Directive::device(rule_id(), DeviceState::Grayscale(true)))
+                .await,
+            Outcome::Unsupported { .. }
+        ));
+        assert!(matches!(
+            kde.apply_directive(&Directive::device(rule_id(), DeviceState::ScreenOff(true)))
+                .await,
+            Outcome::Unsupported { .. }
+        ));
     }
 
     #[tokio::test]
@@ -1014,6 +1398,7 @@ mod tests {
                 },
                 logind_available: true,
                 notifications_available: false,
+                ..SessionProbe::default()
             },
             log.clone(),
         );
@@ -1046,9 +1431,11 @@ mod tests {
                 display: ":0".into(),
             },
             SessionProbe {
-                wayland: WaylandProtocols::default(),
-                logind_available: true,
+                x11_dpms: true,
+                x11_screensaver: true,
+                screensaver_lock_available: true,
                 notifications_available: true,
+                ..SessionProbe::default()
             },
             x11_log.clone(),
         );

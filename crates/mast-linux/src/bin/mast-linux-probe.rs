@@ -67,18 +67,27 @@ COMMON ENFORCE OPTIONS:
 async fn run_capabilities() -> Result<()> {
     let platform = LinuxPlatform::detect().await;
     let caps = platform.capabilities();
+    let gaps = platform.capability_gaps();
+    let probe = platform.session_probe();
     let out = serde_json::json!({
         "backend": platform.backend().name(),
         "summary": platform.backend_summary(),
         "probe": {
-            "wayland_wlr_foreign_toplevel": platform.session_probe().wayland.wlr_foreign_toplevel,
-            "wayland_ext_foreign_toplevel_list": platform.session_probe().wayland.ext_foreign_toplevel_list,
-            "wayland_ext_idle_notify": platform.session_probe().wayland.ext_idle_notify,
-            "wayland_wlr_output_power": platform.session_probe().wayland.wlr_output_power,
-            "logind_available": platform.session_probe().logind_available,
-            "notifications_available": platform.session_probe().notifications_available,
+            "wayland_wlr_foreign_toplevel": probe.wayland.wlr_foreign_toplevel,
+            "wayland_ext_foreign_toplevel_list": probe.wayland.ext_foreign_toplevel_list,
+            "wayland_ext_idle_notify": probe.wayland.ext_idle_notify,
+            "wayland_wlr_output_power": probe.wayland.wlr_output_power,
+            "x11_screensaver": probe.x11_screensaver,
+            "x11_dpms": probe.x11_dpms,
+            "kwin_scripting_available": probe.kwin_scripting_available,
+            "gnome_extension_state": probe.gnome_extension.as_str(),
+            "mutter_idle_available": probe.mutter_idle_available,
+            "screensaver_lock_available": probe.screensaver_lock_available,
+            "logind_available": probe.logind_available,
+            "notifications_available": probe.notifications_available,
         },
         "capabilities": caps,
+        "capability_gaps": gaps,
     });
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())
