@@ -20,6 +20,7 @@ mast-sync = { path = "crates/mast-sync" }
 mast-platform = { path = "crates/mast-platform" }
 mast-linux = { path = "crates/mast-linux" }
 mast-node = { path = "crates/mast-node" }
+uniffi = "0.33"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
