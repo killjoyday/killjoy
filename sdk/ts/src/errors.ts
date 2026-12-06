@@ -55,7 +55,8 @@ export type RelayErrorCode =
   | "not_found"
   | "conflict"
   | "too_large"
-  | "rate_limited";
+  | "rate_limited"
+  | "quota_exceeded";
 
 export const RELAY_ERROR_STATUS: Readonly<Record<RelayErrorCode, number>> = {
   bad_request: 400,
@@ -65,6 +66,7 @@ export const RELAY_ERROR_STATUS: Readonly<Record<RelayErrorCode, number>> = {
   conflict: 409,
   too_large: 413,
   rate_limited: 429,
+  quota_exceeded: 507,
 };
 
 export function isRelayErrorCode(value: unknown): value is RelayErrorCode {
@@ -76,17 +78,20 @@ export class RelayError extends MastError {
   /** `null` when the response wasn't in the protocol's error shape. */
   readonly relayCode: RelayErrorCode | null;
   readonly status: number;
+  /** Parsed `Retry-After` wait in milliseconds, when the relay sent one. */
+  readonly retryAfterMs: number | undefined;
 
-  constructor(relayCode: RelayErrorCode | null, status: number, message: string) {
+  constructor(relayCode: RelayErrorCode | null, status: number, message: string, retryAfterMs?: number) {
     super("relay", `relay answered ${relayCode ?? `HTTP ${status}`}: ${message}`);
     this.name = "RelayError";
     this.relayCode = relayCode;
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
 
   /** Whether trying again later could work. */
   get retryable(): boolean {
-    return this.relayCode === "rate_limited" || this.status >= 500;
+    return this.relayCode === "rate_limited" || (this.relayCode === null && this.status >= 500);
   }
 }
 

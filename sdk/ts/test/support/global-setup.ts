@@ -21,7 +21,10 @@ export default async function setup(): Promise<() => Promise<void>> {
     throw new Error(`no relay answers at ${relayUrl}, and only a local one can be started`);
   }
   let output = "";
-  const child: ChildProcess = spawn("pnpm", ["exec", "wrangler", "dev", "--port", port, "--ip", "127.0.0.1"], {
+  const child: ChildProcess = spawn(
+    "pnpm",
+    ["exec", "wrangler", "dev", "--env", "test", "--port", port, "--ip", "127.0.0.1"],
+    {
     cwd: `${repoRoot}/relay`,
     // Its own process group, so wrangler and the workerd it starts stop together.
     detached: true,

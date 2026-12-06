@@ -172,10 +172,36 @@ function checkNotAhead(id: string, received: number, localNow: number): void {
   }
 }
 
+/** Upper bound on a parsed `Retry-After` header so a misbehaving server can't stall callers. */
+const MAX_RETRY_AFTER_MS = 5 * 60_000;
+/** Automatic retries on HTTP 429 inside `RelayClient.#send`. */
+const MAX_RATE_LIMIT_RETRIES = 2;
+const DEFAULT_RATE_LIMIT_WAIT_MS = 1_000;
+const MAX_AUTO_RETRY_WAIT_MS = 60_000;
+
+/** Parses an HTTP `Retry-After` header (delta-seconds or HTTP-date) to milliseconds. */
+export function parseRetryAfterMs(header: string | null, nowMs: number): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (trimmed === "") return undefined;
+  if (/^\d{1,12}$/.test(trimmed)) {
+    return Math.min(Number(trimmed) * 1_000, MAX_RETRY_AFTER_MS);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (!Number.isFinite(dateMs)) return undefined;
+  return Math.min(Math.max(0, dateMs - nowMs), MAX_RETRY_AFTER_MS);
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 interface SendOptions {
   body?: unknown;
   /** Sign the request. False only for the clock and the pairing mailbox. */
   auth?: boolean;
+  /** Automatically wait and retry on HTTP 429. Defaults to true. */
+  retryRateLimit?: boolean;
 }
 
 export class RelayClient {
@@ -261,6 +287,11 @@ export class RelayClient {
   /** `GET /accounts/{a}`. */
   async getAccount(account: string): Promise<AccountInfo> {
     return this.#send("GET", `/v1/accounts/${account}`, AccountInfo);
+  }
+
+  /** Single-shot `GET /accounts/{a}` used by `Subscription` to probe why a socket failed. */
+  probeAccount(account: string): Promise<AccountInfo> {
+    return this.#send("GET", `/v1/accounts/${account}`, AccountInfo, { retryRateLimit: false });
   }
 
   /** `POST /accounts/{a}/grants`. Returns the relay's `registered_at`. */
@@ -356,20 +387,37 @@ export class RelayClient {
   // --- Transport -----------------------------------------------------------------
 
   async #send<T>(method: string, path: string, schema: Schema<T, any>, options: SendOptions = {}): Promise<T> {
-    try {
-      return await this.#sendOnce(method, path, schema, options);
-    } catch (error) {
-      // A refused signature can mean this clock is far from the relay's.
-      // Measure the difference once and try again if that was it.
-      if (options.auth === false || !(error instanceof RelayError) || error.relayCode !== "unauthenticated") throw error;
-      const before = this.offsetMs;
+    let clockSynced = false;
+    for (let attempt = 0; ; ) {
       try {
-        await this.syncClock();
-      } catch {
-        throw error;
+        return await this.#sendOnce(method, path, schema, options);
+      } catch (error) {
+        if (!(error instanceof RelayError)) throw error;
+        // Honour HTTP 429 + Retry-After with bounded automatic retries.
+        if (
+          options.retryRateLimit !== false &&
+          (error.relayCode === "rate_limited" || error.status === 429) &&
+          attempt < MAX_RATE_LIMIT_RETRIES
+        ) {
+          const waitMs = error.retryAfterMs ?? DEFAULT_RATE_LIMIT_WAIT_MS * (attempt + 1);
+          if (waitMs <= MAX_AUTO_RETRY_WAIT_MS) {
+            attempt += 1;
+            await delayMs(waitMs);
+            continue;
+          }
+        }
+        // A refused signature can mean this clock is far from the relay's.
+        // Measure the difference once and try again if that was it.
+        if (clockSynced || options.auth === false || error.relayCode !== "unauthenticated") throw error;
+        clockSynced = true;
+        const before = this.offsetMs;
+        try {
+          await this.syncClock();
+        } catch {
+          throw error;
+        }
+        if (Math.abs(this.offsetMs - before) < 1_000) throw error;
       }
-      if (Math.abs(this.offsetMs - before) < 1_000) throw error;
-      return this.#sendOnce(method, path, schema, options);
     }
   }
 
@@ -402,11 +450,17 @@ export class RelayClient {
       parsed = undefined;
     }
     if (!response.ok) {
+      const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"), this.#localNow());
       const error = (parsed as { error?: { code?: unknown; message?: unknown } } | undefined)?.error;
       if (isRelayErrorCode(error?.code)) {
-        throw new RelayError(error.code, response.status, typeof error.message === "string" ? error.message : "");
+        throw new RelayError(
+          error.code,
+          response.status,
+          typeof error.message === "string" ? error.message : "",
+          retryAfterMs,
+        );
       }
-      throw new RelayError(null, response.status, `unexpected response to ${method} ${path}`);
+      throw new RelayError(null, response.status, `unexpected response to ${method} ${path}`, retryAfterMs);
     }
     try {
       return schema.parse(parsed, "response");
@@ -580,9 +634,9 @@ class Subscription implements RelaySubscription {
     } catch {
       // Already closed.
     }
-    const retry = () => {
+    const retry = (minWaitMs = 0) => {
       // Full jitter, so many clients don't reconnect in step.
-      const wait = Math.round(this.#backoffMs * (0.5 + Math.random() / 2));
+      const wait = Math.max(Math.round(this.#backoffMs * (0.5 + Math.random() / 2)), minWaitMs);
       this.#backoffMs = Math.min(this.#backoffMs * 2, this.#maxBackoffMs);
       this.#options.onDisconnect?.(error, wait);
       this.#later(wait, () => this.#connect());
@@ -593,13 +647,16 @@ class Subscription implements RelaySubscription {
     }
     // A WebSocket that never opened says nothing about why. Ask over HTTP:
     // if the relay refuses this client there too, retrying is pointless.
-    this.#relay.getAccount(this.#account).then(retry, (probe: unknown) => {
-      if (probe instanceof RelayError && probe.relayCode !== null && !probe.retryable) {
-        const code = probe.relayCode === "unauthenticated" || probe.relayCode === "forbidden" ? "revoked" : "relay";
-        this.#stop(code === "revoked" ? new MastError("revoked", `the relay refuses this client: ${probe.message}`) : probe);
-      } else {
-        retry();
-      }
-    });
+    this.#relay.probeAccount(this.#account).then(
+      () => retry(),
+      (probe: unknown) => {
+        if (probe instanceof RelayError && probe.relayCode !== null && !probe.retryable) {
+          const code = probe.relayCode === "unauthenticated" || probe.relayCode === "forbidden" ? "revoked" : "relay";
+          this.#stop(code === "revoked" ? new MastError("revoked", `the relay refuses this client: ${probe.message}`) : probe);
+        } else {
+          retry(probe instanceof RelayError ? (probe.retryAfterMs ?? 0) : 0);
+        }
+      },
+    );
   }
 }
