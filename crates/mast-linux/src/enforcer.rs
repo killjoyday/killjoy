@@ -299,6 +299,9 @@ impl LinuxEnforcer {
             DeviceState::SlowNetwork { .. } => Outcome::unsupported(
                 "slow_network requires root privileges (nftables/tc); see mast-linux README",
             ),
+            DeviceState::BlockDomains { .. } => {
+                Outcome::unsupported("domain blocking is enforced through mast-guard via hold")
+            }
         }
     }
 

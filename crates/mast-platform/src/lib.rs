@@ -273,6 +273,11 @@ pub enum DeviceState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kbps: Option<u32>,
     },
+    /// Block network traffic to domains matching `matchers`.
+    BlockDomains {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        matchers: Vec<Matcher>,
+    },
 }
 
 impl DeviceState {
@@ -283,8 +288,30 @@ impl DeviceState {
             Self::Grayscale(_) => "grayscale",
             Self::HoldNotifications(_) => "hold_notifications",
             Self::SlowNetwork { .. } => "slow_network",
+            Self::BlockDomains { .. } => "block",
         }
     }
+}
+
+/// One restriction in force, before blocks are merged, handed to a platform
+/// that can hold restrictions on its own (such as the Linux guard).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standing {
+    pub rule: RuleId,
+    pub state: DeviceState,
+    /// Relay-clock time until which it is certain to last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds_until: Option<TimeMs>,
+}
+
+/// What a platform's [`Enforcer::hold`] call enforced and observed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldReport {
+    pub outcomes: Vec<(RuleId, Outcome)>,
+    /// Things the platform saw that should become `tamper` receipts:
+    /// `(id, at, detail)`. Once recorded, the node passes the highest
+    /// non-zero id to [`Enforcer::tamper_recorded`].
+    pub tamper: Vec<(u64, TimeMs, String)>,
 }
 
 /// Result of applying a [`Directive`].
@@ -345,6 +372,22 @@ pub struct CapabilityGap {
 /// Applies enforcement directives on the host OS.
 pub trait Enforcer: Send + Sync {
     fn apply<'a>(&'a self, directive: &'a Directive) -> BoxFuture<'a, Outcome>;
+
+    /// Tells a platform that can hold restrictions independently (such as the
+    /// Linux guard) the complete set of restrictions in force at `now`.
+    /// Default body does nothing.
+    fn hold<'a>(&'a self, now: TimeMs, standing: &'a [Standing]) -> BoxFuture<'a, HoldReport> {
+        let _ = (now, standing);
+        Box::pin(async { HoldReport::default() })
+    }
+
+    /// Acknowledges tamper records returned by [`Enforcer::hold`] up through
+    /// `through`, once the node has stored them as `core/receipt` events.
+    /// Default body does nothing.
+    fn tamper_recorded(&self, through: u64) -> BoxFuture<'_, ()> {
+        let _ = through;
+        Box::pin(async {})
+    }
 }
 
 /// A complete platform backend combining observation, enforcement and capability reporting.
@@ -436,6 +479,39 @@ mod tests {
             DeviceState::SlowNetwork { kbps: Some(64) }.action_name(),
             Action::SlowNetwork { kbps: 64 }.name()
         );
+        assert_eq!(
+            DeviceState::BlockDomains {
+                matchers: vec![Matcher::Domain("example.com".into())],
+            }
+            .action_name(),
+            Action::Block { close: false }.name()
+        );
+    }
+
+    #[test]
+    fn standing_and_hold_report_round_trip_json() {
+        let standing = Standing {
+            rule: test_rule(),
+            state: DeviceState::BlockDomains {
+                matchers: vec![Matcher::Domain("youtube.com".into())],
+            },
+            holds_until: Some(TimeMs(1_796_500_000_000)),
+        };
+        let json = serde_json::to_string(&standing).unwrap();
+        let back: Standing = serde_json::from_str(&json).unwrap();
+        assert_eq!(standing, back);
+
+        let report = HoldReport {
+            outcomes: vec![(test_rule(), Outcome::enforced_with("network"))],
+            tamper: vec![(
+                1,
+                TimeMs(1_796_500_000_000),
+                "guard: ruleset_changed".into(),
+            )],
+        };
+        let back_report: HoldReport =
+            serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+        assert_eq!(report, back_report);
     }
 
     #[tokio::test]
