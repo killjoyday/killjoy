@@ -2,7 +2,7 @@
 
 A review of Mast's own design and code against what it claims, made on 2026-12-06 at commit `e5e5836`. It covers the relay (`relay/src`), `mast-crypto`, `mast-model`, `mast-store`, `mast-sync`, and, read-only, `mast-node` and `mast-engine`.
 
-Every finding below was shown with a test that failed before its fix. Findings in the relay, the model, the cryptography, the store and the sync client are fixed. Findings in the node and the engine were other people's code to change while this review ran: for those, the failing tests are in `docs/security/patches/` and the fix is described here. They are **not fixed yet**.
+Every finding below was shown with a test that failed before its fix. Findings in the relay, the model, the cryptography, the store and the sync client were fixed with the review. Findings in the node and the engine were fixed afterwards, on `lane/security-fixes`, with the review's failing tests added to the tree unchanged in what they check.
 
 ## Threat model
 
@@ -27,9 +27,9 @@ Every finding below was shown with a test that failed before its fix. Findings i
 
 ## Findings
 
-Ordered by severity. "Fixed" means fixed on this branch with the named test. "Proposed" means the test is in `docs/security/patches/` and the code is not changed.
+Ordered by severity. Every finding is fixed, with the named tests.
 
-### 1. Setting the device's clock ahead ends every delay (high, proposed)
+### 1. Setting the device's clock ahead ends every delay (high, fixed)
 
 The spec says "changing a device's clock doesn't shorten a wait". The node evaluates rules at its estimate of the relay's time, which is the device's wall clock plus the last measured offset (`crates/mast-node/src/clock.rs`, `TimeKeeper::now`). The offset is only measured when the relay answers.
 
@@ -37,15 +37,16 @@ The spec says "changing a device's clock doesn't shorten a wait". The node evalu
 
 A relay can do the same to every device at once by lying in `GET /v1/time`: the node takes the new offset and records a tamper receipt, but evaluates with it.
 
-**Test.** `node-tests.patch`: `setting_the_wall_clock_ahead_does_not_move_relay_time` and `setting_the_wall_clock_ahead_does_not_move_standalone_time`.
+**Fix.** Relay time is an anchor plus time elapsed on a clock a person can't set (`crates/mast-node/src/clock.rs`, `TimeKeeper`), never wall clock plus offset.
+- The running clock is `CLOCK_BOOTTIME` on Linux and Android, which counts suspend and can't be set. Elsewhere it is `Instant`; there a forward jump of the wall clock while running counts only as time the device couldn't count (below).
+- The estimate is saved every tick and after each measurement (`node/clock`). After a restart it resumes from the saved value and advances only with the running clock (decision A).
+- A measurement from the relay moves the estimate back whenever the relay is behind it, which is stricter. It moves it forward at most by 2% of the running time since the previous measurement, plus the time the device couldn't count: how long it was off according to the wall clock across a restart (never more than the wall clock moved forward since the last save), and, where the running clock doesn't count suspend, a forward jump of the wall clock. The first measurement after creating or joining an account is taken whole. A relay further ahead than that, or more than two minutes behind, is recorded as a `tamper` receipt, as before (decision C).
+- An event stamped more than 5 minutes ahead of the estimate plus the uncounted time is dropped.
+- Windows and schedules use the same estimate.
 
-**Proposed fix.** Keep relay time as an anchor (the relay's time at the last measurement) plus time elapsed on a clock a person can't set, and never as wall clock plus offset.
-- Use a clock that counts suspend (`CLOCK_BOOTTIME` on Linux and Android). `Instant` doesn't on Linux, which is why the current code lets a forward jump through.
-- Persist the anchor. After a restart, relay time starts from the persisted value and doesn't advance past it until the relay is heard again (or, standalone, advances only with the boot-time clock). Delays that can't be verified don't run.
-- When a new measurement is more than a few minutes ahead of anchor plus elapsed time, don't jump: move forward at most by the elapsed time, and record the tamper receipt as now. A relay that is truly ahead is caught up with over time, and one that lies gains nothing.
-- Daily windows and schedules can keep using the wall clock; only delays and "has this started" must not.
+**Tests.** `mast-node` `clock`: the review's `setting_the_wall_clock_ahead_does_not_move_relay_time` and `setting_the_wall_clock_ahead_does_not_move_standalone_time`, and `a_restart_resumes_from_the_saved_time`, `a_relay_ahead_of_the_running_clock_is_not_followed`, `a_relay_close_to_the_estimate_is_followed`, `a_relay_makes_up_the_time_a_device_was_off`, `setting_the_clock_back_before_a_restart_gains_nothing`, `without_suspend_a_forward_jump_counts_as_time_off`, `stamps_far_ahead_of_the_estimate_are_not_believed`. `mast-node` node: `setting_the_clock_ahead_and_restarting_does_not_end_a_delay`.
 
-See decision A for standalone devices across a reboot.
+**Left over.** A device that is off for a long time and has an honest relay catches up all of it on the first measurement after the restart, which is how a device off for a week sees the week's delays end. The allowance comes from the wall clock, which the person can set while the device is off, but it is only an upper bound: the estimate moves only as far as the relay's answer, and an honest relay answers the true time. A relay run by the bound person, together with a wall clock set ahead before a restart, can therefore move a device's estimate ahead by as much as they like, once per restart. A device whose running clock doesn't count suspend (none in this repository yet) trusts the wall clock for time asleep.
 
 ### 2. A rule could be deleted through its slot (high, fixed)
 
@@ -65,11 +66,11 @@ A revocation took effect from `min(revoked_at, registered_at)`, where `revoked_a
 
 **Fix.** A revocation takes effect when the relay registers it and never earlier, in `GrantSet` and in the relay. `revoked_at` stays in the payload, because the node still writes it, and decides nothing. The node's `purge` now only removes events stamped after the revocation was registered, which the relay should not have accepted anyway.
 
-**Tests.** `mast-crypto`: `a_backdated_revocation_does_not_reach_into_the_past`, `a_revocation_takes_effect_when_it_is_registered`, and the shared vector `testdata/vectors/grants.json`. Relay: "takes effect when registered, however far back revoked_at is dated". `mast-interop` revokes with a time an hour back and checks the device is still valid just before the registration. `node-e2e-revocation.patch` changes the node's end-to-end scenario, which relied on the old behaviour; with it applied, all scenarios pass against a local relay.
+**Tests.** `mast-crypto`: `a_backdated_revocation_does_not_reach_into_the_past`, `a_revocation_takes_effect_when_it_is_registered`, and the shared vector `testdata/vectors/grants.json`. Relay: "takes effect when registered, however far back revoked_at is dated". `mast-interop` revokes with a time an hour back and checks the device is still valid just before the registration. The node's end-to-end scenario, which relied on the old behaviour, now revokes with the registration time.
 
 **Left over.** `revoked_at` should be removed from the payload and from `RevokeDevice` (a node and API change). A relay could still lie about `registered_at`; see finding 5 and decision C.
 
-### 4. Re-issuing a client's grant rewrites what its past events may do (high, proposed)
+### 4. Re-issuing a client's grant rewrites what its past events may do (high, fixed)
 
 The node tells the engine what each client may do from that client's newest grant (`crates/mast-node/src/account.rs`, `clients` and `facts`). The engine then applies that to every event the client ever sent.
 
@@ -77,11 +78,13 @@ The node tells the engine what each client may do from that client's newest gran
 - Register a grant for the laptop with no `rules`. Every block the laptop ever added stops counting on every device, at once. Register a full grant again later if wanted.
 - The other way round: an agent that could not add allows sends one anyway (it is ignored). Much later its grant is widened. The old allow now counts with its old `received`, so it has already waited out any delay.
 
-**Test.** `node-tests.patch`: `a_narrower_grant_does_not_reach_back`.
+**Fix.** An event is judged by the grant its sender held at the event's `received`, as `GrantSet::verify_event` already judges stream rights. `ClientFacts.rules` is a list of `RulesFrom { from, rules }` built from the client's grants, their expiries and its revocation (`Account::rules_history`), and both engines look up the entry in force at each event's `received` (`ClientFacts::rules_at`). An event of this device not yet stamped uses the current grant. The node refuses a grant that changes a client's kind or person (`Account::add_grants`). Pruning keeps what this needs: the engine prunes only by the time of events, never by grant, and a grant registered after a prune changes nothing pruned.
 
-**Proposed fix.** Judge an event by the grant its sender held at the event's `received`, which is how `GrantSet::verify_event` already judges stream rights. `ClientFacts.rules` becomes a list of `(from, rules)` built from the grant list and the engine looks up the entry for the event's time; an unstamped event of this device uses the current grant. Kind and person can't differ between grants of one client once this is in, and the node should refuse a grant that changes them.
+**Tests.** `mast-node` `account`: the review's `a_narrower_grant_does_not_reach_back` (now asking for the rules at the block's time), and `a_grant_cannot_recast_a_client`. `mast-engine` `security`: `a_narrower_grant_does_not_take_back_earlier_blocks`, `a_wider_grant_does_not_make_an_old_allow_count`. `mast-engine` `pruning`: `a_grant_registered_after_a_prune_answers_as_without_it`. The property tests compare both engines with a client regranted part way through.
 
-### 5. The relay's time stamps were taken on trust (high, fixed in the store and sync client; one part proposed)
+**Left over.** Kind and person are fixed only by the node; `mast-crypto` and the relay still accept a grant that changes them, which the node then refuses to apply.
+
+### 5. The relay's time stamps were taken on trust (high, fixed)
 
 Every delay is measured on `received`, which the relay sets, and clients checked nothing about it.
 
@@ -96,7 +99,7 @@ Every delay is measured on `received`, which the relay sets, and clients checked
 
 **Tests.** `mast-sync`: `a_relay_that_stamps_an_event_in_the_future_is_refused`, `a_relay_that_stamps_events_out_of_order_is_refused`. `mast-store`: `a_relay_stamp_cannot_go_back_in_time`.
 
-**Proposed, in the engine.** A block should apply from the moment a device holds it, whatever its stamp. `received` should only order it against loosening changes. Test: `engine-tests.patch`, `a_block_stamped_in_the_future_still_applies`. Fix: in `live`, drop `r.received <= self.now` for blocks and keep it for allows.
+**In the engine.** A block applies from the moment a device holds it, whatever its stamp; `received` only orders it against loosening changes. Both engines drop `received <= now` for blocks and keep it for allows. Tests: `mast-engine` `security` `a_block_stamped_in_the_future_still_applies`, and `timing` `a_block_applies_as_soon_as_it_is_held`, which replaces a test that encoded the old rule.
 
 **Left over.** A relay can still stamp within 5 minutes of the truth either way, hold an event back and stamp it late (which only delays loosening), and lie consistently to a device that has never synced. These don't shorten a delay by more than minutes. The larger gap is the relay's clock itself: see finding 1 and decision C.
 
@@ -116,15 +119,15 @@ A grant's issuer only needed a valid device grant with `issue: true`. Nothing co
 
 **Left over.** Whoever holds a root key can still make clients for any person. In an account one person created, that person is the root. See decision B.
 
-### 7. Anyone's client could give an approval (medium, proposed)
+### 7. Anyone's client could give an approval (medium, fixed)
 
 The engine counts a `core/attestation` of kind `approval` from any client of the approver's person, of any kind, in any stream (`index.rs`).
 
 **What an attacker gains.** A focus app or an agent that belongs to the partner, holding only an append grant on its own `ext` stream, can approve the retirement of a rule the partner was meant to guard. Whoever controls that app (its vendor, or the bound person if they set it up on the partner's behalf) holds the approval.
 
-**Test.** `engine-tests.patch`: `only_a_device_of_the_approver_can_approve`.
+**Fix.** Both engines count an approval only from a `device` client of the approver in the shared `state` stream, as heartbeats and contributions already are. The node's retirement state, which looks for approvals in the store, asks the same.
 
-**Proposed fix.** Count an approval only from a `device` client in the shared `state` stream, as heartbeats and contributions already are.
+**Test.** `mast-engine` `security`: `only_a_device_of_the_approver_can_approve`.
 
 ### 8. A subscriber could make the relay hold an unbounded backlog in memory (medium, fixed)
 
@@ -148,19 +151,24 @@ An `Envelope` deserialized with any strings as `id`, `stream`, `sender` and `slo
 
 ## Decisions
 
-The review left ten questions open. They are decided as follows. "Done" means implemented on this branch; the rest is work to do, in the order given at the end.
+The review left ten questions open. They are decided as follows. "Done" means implemented; the rest is work to do, in the order given at the end.
 
-**A. Time on a standalone device after a reboot.** After a reboot the device resumes from its persisted time and counts only time it is running. Delays take longer on a device that is often off, and can't be skipped by setting the clock. A device with a relay does the same while it can't reach the relay. Trusting the wall clock was rejected because a person can set it, and a public time source because it adds a dependency for no gain over this. *To do, in the node, with finding 1.*
+**A. Time on a standalone device after a reboot.** After a reboot the device resumes from its persisted time and counts only time it is running. Delays take longer on a device that is often off, and can't be skipped by setting the clock. A device with a relay does the same while it can't reach the relay. Trusting the wall clock was rejected because a person can set it, and a public time source because it adds a dependency for no gain over this. *Done, with finding 1.* A device with a relay makes up the time it was off once the relay answers, bounded by how far the wall clock moved forward while it was off; see finding 1.
 
 **B. Who is a person.** Each person gets their own key, made on their first device, and a grant naming a person is valid only if that person's key signed for it. Until that exists, a root key holder can make a client for any person, so approval by a partner and rules owned by someone else bind only people who don't hold a root key. Partner approval and parent and child accounts are not to be offered as features before the person keys are built. Finding 6 already closes this for every device that isn't a root. *To do: protocol, model, relay and node together.*
 
-**C. Trust in the relay's clock.** The device bounds it: relay time never advances faster than the device's own boot-time clock since the last measurement, and a stamp far ahead of that is refused. A relay that lies, including one the bound person runs, then gains at most what the device's own clock allows. *To do, in the node; it is the same change as finding 1.*
+**C. Trust in the relay's clock.** The device bounds it: relay time never advances faster than the device's own boot-time clock since the last measurement, and a stamp far ahead of that is refused. A relay that lies, including one the bound person runs, then gains at most what the device's own clock allows. *Done, with finding 1,* with two allowances a strict bound lacks, since without them a device that restarted could never catch up with an honest relay: 2% of the running time since the previous measurement, for clocks that run at different rates, and the time the device couldn't count (off across a restart by the wall clock, or asleep where the running clock doesn't count suspend). The stamp limit is 5 minutes ahead of the estimate plus that uncounted time.
 
-**D. A relay that drops a block and passes everything else.** Each device's heartbeat will carry the count and a running hash of the events it has sent to the `rules` stream. A device that holds fewer than the heartbeat says treats that sender's rules as unreadable, which fails closed, until it catches up. An event in the `rules` stream that a device can't decrypt counts the same way instead of being dropped silently. *To do: model, node and engine.*
+**D. A relay that drops a block and passes everything else.** Each device's heartbeat will carry the count and a running hash of the events it has sent to the `rules` stream. A device that holds fewer than the heartbeat says treats that sender's rules as unreadable, which fails closed, until it catches up. An event in the `rules` stream that a device can't decrypt counts the same way instead of being dropped silently. *Done* (`docs/protocol.md`, "Rules log"):
+- `core/heartbeat` has an optional `rules` field with `count` and `hash`. The log counts the sender's `core/rule`, `core/retire`, `core/cancel` and `core/mapping` events in the `rules` stream that the relay has stamped, in `seq` order, and hashes each one's id and `received`, so a backdated copy doesn't match. An event read and refused counts as held; one that can't be decrypted doesn't.
+- A device that doesn't hold another device's latest log puts it in `Facts::rules_missing`. Rather than marking that sender's rules unreadable one by one (it can't know which are missing), both engines add a block on everything, owned by the sender's person and covering this device's person, unretirable and older than any allow. Holding none of the sender's rules, this is what "unreadable" comes to.
+- After each account refresh, while any device is missing, the node reads the `rules` stream from the start and stores what it lacks.
+- The relay sees only ciphertext and needed no change.
+Tests: `mast-crypto` `rules_log` (including a fixed hash), `mast-engine` `security` `missing_rules_from_a_device_block_everything_until_caught_up` and a property-test variant, and `mast-node` `a_heartbeat_counting_rules_events_this_device_lacks_blocks_everything`. Not tested: the node's catch-up read against a relay that withholds and then delivers.
 
 **E. Who may revoke whom.** Only a root may revoke a root, and a root holds its root grant and no other. *Done.* Before this, any device that may issue could revoke the root, or register a narrower grant for it that applied as the newest, so a stolen phone could take the account from its owner. Tests: `mast-crypto` `only_a_root_may_revoke_or_regrant_a_root`; relay "lets only a root revoke a root or register a grant for it". Revocation of other devices stays immediate and needs no second device: a lost phone has to be removable at once, and what it sent before stands (finding 3), so removing it takes no block away. An account with one root that loses it can't be recovered; that is the spec's open question on key recovery, and the person keys of decision B are the place to answer it.
 
-**F. Mappings from a capped client.** A mapping from a client with a capped `add_block` counts only against blocks whose retirement terms are within its cap, so a cap means what it says: an agent limited to blocks retirable within a day can't put the dialer under a week-long block. *To do, in the engine.* The existing test `adding_a_member_is_instant` uses the capped agent against a one-day block and still holds.
+**F. Mappings from a capped client.** A mapping from a client with a capped `add_block` counts only against blocks whose retirement terms are within its cap, so a cap means what it says: an agent limited to blocks retirable within a day can't put the dialer under a week-long block. *Done:* the engine keeps a mapping's `add_block` cap and counts the stricter side of it only against blocks within it. Test: `mast-engine` `mappings` `a_capped_mapping_counts_only_against_blocks_within_its_cap`. The existing test `adding_a_member_is_instant` uses the capped agent against a one-day block and still holds. The node is stricter still: it drops every mapping from a capped client, so on devices running this node F changes nothing yet.
 
 **G. Rules about someone else.** A rule whose subject is not its owner counts only once a device of the subject has accepted it, with an attestation naming the rule. Two people who choose this lose nothing, and one member of a larger account can't bind another unasked. Who may bind a child without the child's consent waits for decision B. *To do, in the engine and node.*
 
@@ -170,7 +178,7 @@ The review left ten questions open. They are decided as follows. "Done" means im
 
 **J. Replay of request signatures within 5 minutes.** Accepted. Replaying an append or a registration changes nothing, and a replayed read or subscription returns ciphertext its holder can't open. The relay must not log URLs, because the WebSocket signature is in the query.
 
-**Order of the work left.** First the node and engine findings that let a person out of a rule today: 1 (with A and C), 4, 5's engine part and 7. Then D and F. Then B with H, since both change the grant format, and G after B. I before the relay is public.
+**Order of the work left.** Findings 1, 4, 5 and 7 and decisions A, C, D and F are done. Next B with H, since both change the grant format, and G after B. I before the relay is public.
 
 ## Examined and found sound
 
@@ -184,4 +192,5 @@ The review left ten questions open. They are decided as follows. "Done" means im
 - **Revoked and expired clients.** Refused over HTTP at once. Open sockets are closed when the revocation is registered and checked again on every broadcast and ping.
 - **The relay otherwise.** SQL is parameterized throughout. CORS allows any origin but no cookie or ambient credential exists to ride on. The signup token is compared in constant time. Slot replacement is scoped to one stream and sender, and a replaced id can't be brought back.
 - **Leaving standalone mode.** A device refuses to join an account while it has blocks that are not retired, so joining can't be used to drop them.
+- **Rules with an `events` source.** A rule's `events` source that names no sender used to count matching events from any client of the account, so one person's app could open another person's exit. Both engines now count it only from clients of the rule's owner or subject (`mast-engine` `security` `another_persons_app_cannot_open_an_unnamed_exit`). The person's own apps can still satisfy it, which is what the source is for.
 - **Event signatures and accounts.** An event's signature doesn't name the account, only the stream id. Stream ids are derived from the account secret or random, so an event can't be moved between accounts.
