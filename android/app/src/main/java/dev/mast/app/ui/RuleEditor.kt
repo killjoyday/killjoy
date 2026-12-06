@@ -527,7 +527,7 @@ private fun ScheduleControls(schedule: DraftSchedule, onChange: (DraftSchedule) 
     Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (day in 1..7) {
-                Chip(dayName(day).take(2), day in days, Modifier.weight(1f), compact = true) {
+                Chip(dayName(day).take(2), day in days, Modifier.weight(1f), compact = true, spoken = dayName(day)) {
                     withDays(if (day in days) days - day else days + day)
                 }
             }

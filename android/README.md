@@ -205,7 +205,9 @@ person can flip in a second (Wi-Fi, charging, a focus mode) are not offered.
 - **Passes.** So many a day or a week. Holding the button on the block screen
   uses one.
 - **Ask, then wait.** Asking on the block screen opens the rule after a wait,
-  for the set time. It can be capped as well.
+  for the set time. It can be capped as well. The wait runs from when the
+  relay took the ask, and the rule opens only once the relay has taken its
+  use too, so a phone that can't reach the relay stays blocked past the wait.
 - **Scan a tag.** An NFC tag or card kept somewhere out of the way. Its id is
   read twice when the rule is made, and only the phone that made the rule can
   open it. Tag reading is not tested on hardware: the emulator has no NFC.
@@ -255,6 +257,7 @@ From the `mast_test` emulator (Android 16), against a local relay, with a
 - [A removed phone's notice, with joining as a new person](docs/removed-rejoin-light.png)
 - [Adding a person from a root](docs/add-person-light.png)
 - [The block screen with passes](docs/block-pass-light.png)
+- [Earned time claimed](docs/earn-claimed-dark.png) and [an ask waiting](docs/ask-wait-dark.png)
 
 From the `medium_phone` emulator (Android 16):
 

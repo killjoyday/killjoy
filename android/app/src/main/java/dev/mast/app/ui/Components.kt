@@ -213,7 +213,15 @@ private const val HOLD_MS = 1100
 
 /** One choice among a few, such as a number of minutes or a day of the week. */
 @Composable
-fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
+fun Chip(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    // What TalkBack says, when [text] is cut short, such as "Mo" for Monday.
+    spoken: String? = null,
+    onClick: () -> Unit,
+) {
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier
@@ -221,10 +229,17 @@ fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier, compact
             .clip(shape)
             .then(if (selected) Modifier.background(colors.ink) else Modifier.border(1.dp, colors.line, shape))
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .then(if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier)
             .padding(horizontal = if (compact) 2.dp else 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = MastType.label, color = if (selected) colors.page else colors.ink, maxLines = 1)
+        Text(
+            text,
+            style = MastType.label,
+            color = if (selected) colors.page else colors.ink,
+            maxLines = 1,
+            modifier = if (spoken != null) Modifier.clearAndSetSemantics {} else Modifier,
+        )
     }
 }
 
@@ -269,14 +284,16 @@ private fun StepButton(sign: String, description: String, enabled: Boolean, onCl
 /** One of a set of exclusive options, with a line saying what it means. */
 @Composable
 fun Option(title: String, detail: String, selected: Boolean, onClick: () -> Unit, extra: (@Composable () -> Unit)? = null) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(Corner)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .padding(vertical = 10.dp),
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    // Only the title row is the radio button. The option's own controls sit
+    // outside it, so TalkBack doesn't read their text as part of its label.
+    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(Corner)
+                .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
             val ring = if (selected) colors.tide else colors.fog
             Box(Modifier.padding(top = 3.dp).size(18.dp).border(2.dp, ring, CircleShape), contentAlignment = Alignment.Center) {
                 if (selected) Box(Modifier.size(8.dp).background(colors.tide, CircleShape))

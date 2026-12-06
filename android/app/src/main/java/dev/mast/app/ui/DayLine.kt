@@ -20,7 +20,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -171,7 +173,10 @@ fun WeekBars(
             Column(
                 Modifier
                     .weight(1f)
-                    .semantics { contentDescription = described }
+                    .semantics {
+                        contentDescription = described
+                        this.selected = isSelected
+                    }
                     .then(
                         if (onSelect != null) {
                             Modifier.clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Tab) { onSelect(total) }
@@ -191,7 +196,8 @@ fun WeekBars(
                     name.take(2),
                     style = if (isSelected) MastType.tick.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(700)) else MastType.tick,
                     color = if (isSelected) colors.ink else colors.fog,
-                    modifier = Modifier.padding(top = 6.dp),
+                    // The column's description already says the day in full.
+                    modifier = Modifier.padding(top = 6.dp).clearAndSetSemantics {},
                 )
             }
         }
