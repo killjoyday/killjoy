@@ -14,22 +14,30 @@ class UsageStatsSource(context: Context) {
             .filter { it.eventType == UsageEvents.Event.ACTIVITY_RESUMED }
             .map { it.packageName to it.timeStamp }
 
-    /** Foreground time per app in [from, to), as a cross-check on Mast's own count. */
+    /**
+     * Foreground time per app in [from, to), as a cross-check on Mast's own
+     * count. One app is in front at a time, so each app's time runs from its
+     * resume to the next app's resume or the screen going off.
+     */
     fun foregroundTotals(from: Long, to: Long): Map<String, Long> {
-        val resumed = mutableMapOf<Pair<String, String>, Long>()
         val totals = mutableMapOf<String, Long>()
-        fun add(app: String, ms: Long) {
-            totals[app] = (totals[app] ?: 0) + ms
+        var current: String? = null
+        var since = from
+        fun close(at: Long) {
+            current?.let { totals[it] = (totals[it] ?: 0) + (at - since) }
+            current = null
         }
         for (event in events(from, to)) {
-            val key = event.packageName to (event.className ?: "")
             when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> resumed[key] = event.timeStamp
-                UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED ->
-                    resumed.remove(key)?.let { add(event.packageName, event.timeStamp - it) }
+                UsageEvents.Event.ACTIVITY_RESUMED -> if (event.packageName != current) {
+                    close(event.timeStamp)
+                    current = event.packageName
+                    since = event.timeStamp
+                }
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE -> close(event.timeStamp)
             }
         }
-        for ((key, since) in resumed) add(key.first, to - since)
+        close(to)
         return totals
     }
 

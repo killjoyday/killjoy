@@ -1,5 +1,6 @@
 package dev.mast.app.platform
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -18,12 +19,19 @@ class ScreenReceiver : BroadcastReceiver() {
         val now = System.currentTimeMillis()
         val core = MastApp.core
         when (intent.action) {
-            Intent.ACTION_SCREEN_ON -> core.screenOn(now)
+            Intent.ACTION_SCREEN_ON -> {
+                core.screenOn(now)
+                // With no keyguard, Android sends no USER_PRESENT: the screen coming on is the unlock.
+                if (!context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) unlocked(now)
+            }
             Intent.ACTION_SCREEN_OFF -> core.screenOff(now)
-            Intent.ACTION_USER_PRESENT -> core.sessionStarted(SessionKind.Unlock, null, SessionCause.Unknown, now)
+            Intent.ACTION_USER_PRESENT -> unlocked(now)
             Intent.ACTION_TIME_CHANGED -> TamperMonitor.report("The clock was set", now)
         }
     }
+
+    private fun unlocked(at: Long) =
+        MastApp.core.sessionStarted(SessionKind.Unlock, null, SessionCause.Unknown, at)
 
     companion object {
         val filter = IntentFilter().apply {

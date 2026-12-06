@@ -67,6 +67,7 @@ class MastAccessibilityService : AccessibilityService() {
 
     private fun enforceIfRestricted(app: String) {
         val platform = MastApp.platform
+        if (app in Apps.homePackages(this)) platform.homeShown()
         if (platform.isExempt(app)) return
         val decision = MastApp.core.decide(app, System.currentTimeMillis())
         if (decision is Decision.Restricted) platform.enforce(app, decision)

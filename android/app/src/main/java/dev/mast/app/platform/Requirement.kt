@@ -1,5 +1,6 @@
 package dev.mast.app.platform
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.AppOpsManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
@@ -10,6 +11,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
 import androidx.core.app.NotificationManagerCompat
 
 /** A permission or setting Mast needs, how to tell it is granted, and where to grant it. */
@@ -40,14 +42,12 @@ enum class Requirement(val title: String, val why: String) {
     );
 
     fun isGranted(context: Context): Boolean = when (this) {
-        Accessibility -> {
-            val enabled = Settings.Secure.getString(
-                context.contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-            ) ?: ""
-            val ours = ComponentName(context, MastAccessibilityService::class.java)
-            enabled.split(':').any { ComponentName.unflattenFromString(it) == ours }
-        }
+        // What Settings shows. The secure setting can still list a service
+        // Android has dropped, for example after Mast was force-stopped.
+        Accessibility ->
+            context.getSystemService(AccessibilityManager::class.java)
+                .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                .any { it.resolveInfo.serviceInfo.packageName == context.packageName }
         UsageAccess -> {
             val appOps = context.getSystemService(AppOpsManager::class.java)
             // Both are deprecated at API 36, and the replacement needs API 36.

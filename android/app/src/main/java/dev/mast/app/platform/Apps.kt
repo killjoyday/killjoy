@@ -20,12 +20,17 @@ object Apps {
             .sortedBy { it.label.lowercase() }
     }
 
-    /** Home screens: where enforcement sends people, so never enforced on. */
+    /**
+     * The home screen in use: where enforcement sends people, so never
+     * enforced on. Only the default one counts; Settings also declares a
+     * fallback home activity, and that mustn't make Settings exempt.
+     */
     fun homePackages(context: Context): Set<String> {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        return context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
-            .map { it.activityInfo.packageName }
-            .toSet()
+        val home = context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName
+        // With no default chosen, the resolver ("android") answers instead.
+        return setOfNotNull(home?.takeIf { it != "android" })
     }
 
     fun label(context: Context, app: String): String = try {

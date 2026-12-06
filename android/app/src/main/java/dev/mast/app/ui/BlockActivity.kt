@@ -115,7 +115,7 @@ private fun BlockScreen(
             },
             style = MaterialTheme.typography.headlineMedium,
         )
-        Quiet(if (lockedOut) "$rule is in force." else "$rule applies to this app.")
+        Quiet("Because of your rule \u201c$rule\u201d.")
         until?.let {
             val left = it - now
             Quiet(if (left > 0) "Until ${formatClock(it)}, ${formatDuration(left)} from now." else "This lock has ended.")
