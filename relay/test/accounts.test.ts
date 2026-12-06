@@ -274,6 +274,9 @@ describe("grants", () => {
     const phone = await addClient(t, rootOf(t), { ...device, ...asPartner, personSigner: partner.signer });
     // The first device adds a second with no person signature: same person.
     const laptop = await addClient(t, phone, { ...device, ...asPartner });
+    // A grant registered in the same millisecond as its issuer's revocation
+    // counts as registered after it. The test clock only moves on timers.
+    await sleep(2);
     expect((await t.client.revoke(t.account, await signRevocation(t.root, t.account, phone.identity.client))).status).toBe(201);
     const agent = await addClient(t, laptop, { kind: "agent", ...asPartner });
     expect((await agent.client.getAccount(t.account)).status).toBe(200);

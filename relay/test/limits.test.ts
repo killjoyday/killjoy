@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { redactErrorForLog } from "../src/http";
 import worker from "../src/index";
 import { limiterKey } from "../src/limits";
-import { b64, base32, Identity, randomBytes, randomId, RelayClient, signEvent, signGrant, signRevocation } from "./client";
+import { b64, base32, Identity, newPerson, randomBytes, randomId, RelayClient, signEvent, signGrant, signRevocation } from "./client";
 import { addClient, BASE, fetchRelay, newAccount, newStream, rootOf, SIGNUP_TOKEN, sleep } from "./helpers";
 
 /**
@@ -99,9 +99,12 @@ describe("per-address edge rate limits", () => {
     const createFrom = async (ip: string) => {
       const root = await Identity.generate();
       const account = randomId("a_");
+      const me = await newPerson();
       const grant = await signGrant(root, root, {
         account,
-        person: randomId("p_"),
+        person: me.person,
+        person_key: me.person_key,
+        personSigner: me.signer,
         kind: "device",
         streams: { "*": ["append", "read"] },
         issue: true,
