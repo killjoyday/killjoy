@@ -115,11 +115,12 @@ fun joined(items: List<String>, limit: Int = 3): String = when {
 
 private val categoryNames = mapOf(
     "social" to "social apps", "video" to "video apps", "games" to "games", "news" to "news apps",
-    "shopping" to "shopping apps", "music" to "music apps", "messaging" to "messaging apps",
+    "shopping" to "shopping apps", "music" to "music apps", "social/messaging" to "messaging apps",
     "mail" to "mail apps", "work" to "work apps", "navigation" to "maps", "essential" to "essentials",
 )
 
-fun categoryName(category: String): String = categoryNames[category] ?: "$category apps"
+fun categoryName(category: String): String =
+    categoryNames[category] ?: "${category.substringAfterLast('/').replace('-', ' ')} apps"
 
 /** Every category the catalogue has, in the order the picker offers them. */
 val categories: List<String> = categoryNames.keys.toList()

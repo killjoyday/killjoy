@@ -13,9 +13,9 @@ use mast_engine::{Activity, Engine, Facts, Now, Retention};
 use mast_model::observe::PULSE_MS;
 use mast_model::{
     Aggregate, Body, Capabilities, ClientId, ClientKind, Condition, Contribution, CoreEvent,
-    Decoded, Envelope, EventId, GrantPayload, Heartbeat, Rule, RuleId, RuleKind, RuleTime, Scope,
-    SessionKind, SilencePolicy, Source, StreamClass, StreamId, TimeMs, Total, Window, Zone,
-    MODEL_VERSION, RULES_LOG_TYPES,
+    Decoded, Envelope, EventId, GrantPayload, Heartbeat, MappingOp, Rule, RuleId, RuleKind,
+    RuleTime, Scope, SessionKind, SilencePolicy, Source, StreamClass, StreamId, TimeMs, Total,
+    Window, Zone, MODEL_VERSION, RULES_LOG_TYPES,
 };
 use mast_store::{DeliveredEvent, EventMeta, EventQuery, RejectedEvent, Store};
 use serde::{Deserialize, Serialize};
@@ -298,7 +298,8 @@ impl State {
         if let Ok(Some(core)) = CoreEvent::from_body(&event.body) {
             match core {
                 CoreEvent::Mapping(mapping)
-                    if class == Some(StreamClass::Rules) && self.sender_can_map(&event.sender) =>
+                    if class == Some(StreamClass::Rules)
+                        && self.shows_mapping(&event.sender, mapping.op) =>
                 {
                     self.labeler.add(
                         event.received.unwrap_or(event.body.time),
@@ -632,7 +633,7 @@ impl State {
                     }
                     CoreEvent::Mapping(m)
                         if class == Some(StreamClass::Rules)
-                            && self.sender_can_map(&event.sender) =>
+                            && self.shows_mapping(&event.sender, m.op) =>
                     {
                         self.labeler.add(
                             event.received.unwrap_or(event.body.time),
@@ -872,9 +873,11 @@ impl State {
 
     /// Labels for an activity: the catalogue, then the account's mappings.
     pub fn activity(&self, foreground: &Foreground) -> Activity {
+        // The catalogue's labels only: the engine applies mappings itself,
+        // on each rule's terms.
         let labels = self
             .labeler
-            .labels(foreground.app.as_deref(), foreground.domain.as_deref());
+            .own(foreground.app.as_deref(), foreground.domain.as_deref());
         Activity {
             app: foreground.app.clone(),
             domain: foreground.domain.clone(),
@@ -993,23 +996,25 @@ impl State {
         Ok(())
     }
 
-    /// The tracker's event with the account's mappings applied to its labels.
+    /// The tracker's event with the catalogue's labels: recorded events
+    /// carry the catalogue's labels only, so that a mapping counts on each
+    /// rule's terms and nowhere else (`labels.rs`).
     pub fn relabel(&self, event: CoreEvent) -> CoreEvent {
         match event {
             CoreEvent::Foreground(mut f) => {
-                let labels = self.labeler.labels(f.app.as_deref(), f.domain.as_deref());
+                let labels = self.labeler.own(f.app.as_deref(), f.domain.as_deref());
                 f.service = labels.service;
                 f.category = labels.category;
                 CoreEvent::Foreground(f)
             }
             CoreEvent::Session(mut session) => {
-                let labels = self.labeler.labels(session.app.as_deref(), None);
+                let labels = self.labeler.own(session.app.as_deref(), None);
                 session.service = labels.service;
                 session.category = labels.category;
                 CoreEvent::Session(session)
             }
             CoreEvent::Notification(mut notification) => {
-                notification.service = self.labeler.labels(Some(&notification.app), None).service;
+                notification.service = self.labeler.own(Some(&notification.app), None).service;
                 CoreEvent::Notification(notification)
             }
             other => other,
@@ -1119,16 +1124,20 @@ impl State {
         Ok(())
     }
 
-    pub fn sender_can_map(&self, sender: &ClientId) -> bool {
+    /// Whether a mapping from `sender` changes the labels people see: an
+    /// add from a client that may add blocks, a removal from one that may
+    /// add allows, as for rules. Capped clients' adds are shown too; the
+    /// engine still counts them only against rules within their cap
+    /// (`docs/security.md`, decision F), since what is shown never reaches
+    /// rule matching (`labels.rs`).
+    pub fn shows_mapping(&self, sender: &ClientId, op: MappingOp) -> bool {
         let Some(client) = self.facts.clients.get(sender) else {
             return false;
         };
         client.kind == ClientKind::Device
-            || client.rules_at(None).is_some_and(|c| {
-                c.add_allow
-                    && c.add_block
-                        .as_ref()
-                        .is_some_and(|b| b.max_retire_ms.is_none())
+            || client.rules_at(None).is_some_and(|c| match op {
+                MappingOp::Add => c.add_block.is_some(),
+                MappingOp::Remove => c.add_allow,
             })
     }
 

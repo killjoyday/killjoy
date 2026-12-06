@@ -31,7 +31,8 @@ pub(crate) struct Used {
     /// Why it counted; `None` for a `core/usage` event.
     pub basis: Option<Basis>,
     /// Its labels and items, with `seconds` the whole seconds of
-    /// `[start, end)`. Labels are those recorded with it.
+    /// `[start, end)`. Labels are the catalogue's with the account's
+    /// mappings applied now.
     pub usage: Usage,
 }
 
@@ -113,6 +114,18 @@ pub(crate) fn used_in(st: &State, from: TimeMs, to: TimeMs) -> Result<Vec<Used>>
                 }
             }
             _ => {}
+        }
+    }
+    // Labels as people see them: the recorded ones are the catalogue's
+    // (`labels.rs`); the account's mappings apply here.
+    for used in &mut out {
+        let u = &mut used.usage;
+        if u.app.is_some() || u.domain.is_some() {
+            let labels =
+                st.labeler
+                    .labels(u.app.as_deref(), u.domain.as_deref(), u.section.as_deref());
+            u.service = labels.service;
+            u.category = labels.category;
         }
     }
     out.sort_by(|a, b| (a.start, &a.event).cmp(&(b.start, &b.event)));

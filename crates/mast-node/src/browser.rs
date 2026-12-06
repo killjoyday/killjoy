@@ -286,7 +286,7 @@ pub(crate) fn synthetic_usage_for_rule(
     for matcher in matchers {
         match matcher {
             Matcher::Domain(domain) => {
-                let labels = labeler.labels(Some(browser_app), Some(domain));
+                let labels = labeler.own(Some(browser_app), Some(domain));
                 return Some(Usage {
                     seconds,
                     app: Some(browser_app.to_owned()),
@@ -344,7 +344,7 @@ pub(crate) fn build_decision(
     obs: &BrowserObservation,
     block_ends: impl Fn(&mast_model::RuleId) -> Option<TimeMs>,
 ) -> BrowserDecision {
-    let labels = labeler.labels(Some(&obs.browser), obs.domain.as_deref());
+    let labels = labeler.own(Some(&obs.browser), obs.domain.as_deref());
     let activity = Activity {
         app: Some(obs.browser.clone()),
         domain: obs.domain.clone(),

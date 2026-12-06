@@ -31,6 +31,14 @@ The tracker (`crates/mast-node/src/tracker.rs`) keeps two streams of heartbeats 
 
 **Usage for people** (`GET /usage/*`, totals, rule progress) is derived with the engine's function from stored foreground and presence intervals plus the open ones (`crates/mast-node/src/usage.rs`), and `core/usage` events from before are read as they are. Progress toward a rule's aggregate over its target is the engine's own count, from `Engine::explain`.
 
+## Labels
+
+`crates/mast-node/src/labels.rs` gives an activity a service and a category from the catalogue and the account's mappings. Every source that names the activity is a candidate: the catalogue's domain, app and service entries, and the latest mapping for each member and label whose member identifies the activity. The most specific candidate wins (`Matcher::specificity`: a section, then a domain, then an app, then a service; within a kind the longer name, so a subdomain beats its parent). At equal specificity a person's mapping beats the catalogue, and of two mappings the later by `received` time, then event id, wins. A removal rules its label, and the categories under it, out for every less specific candidate.
+
+- **Own labels** (`Labeler::own`) are the catalogue's alone. They go on recorded events and on the activities the engine decides about, so a mapping reaches rules only through the engine, on each rule's terms. Before, recorded and decided labels had mappings applied, so a removal mapping loosened a block at once through the activity's own label.
+- **Labels people see** (`Labeler::labels`) apply the mappings when usage is read: summaries, detail, totals and explanations. A mapping changes them at once, for past usage too.
+- **Which mappings are shown.** An add if its sender may add blocks (capped or not), a removal if it may add allows, and anything a device sent. The engine applies its own checks, including decision F for capped clients.
+
 ## Pruning and retention
 
 The node runs `Engine::prune(&facts, &now, &Retention::default())` (9-day default retention window, plus any longer active rule windows) 30 seconds after start and once every 24 hours, persisting the prune timestamp (`node/pruned_at`) and exit memory. After a prune at time `T`, `State::engine_now()` clamps the time passed to the engine to at least `T` (across restarts too), upholding `Engine::prune`'s monotonicity assumption.

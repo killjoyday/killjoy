@@ -97,6 +97,8 @@ pub enum Target {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Matcher {
+    /// A category and every category under it: `video` covers
+    /// `video/short-form` (see [`category_covers`]).
     Category(String),
     Service(String),
     /// A platform app id: an Android package name, a desktop app id.
@@ -116,6 +118,33 @@ pub enum Matcher {
         device: ClientId,
         token: String,
     },
+}
+
+impl Matcher {
+    /// How specific this matcher is as a mapping member, for choosing among
+    /// several mappings that name one activity: higher is more specific.
+    /// A section is the most specific, then a domain (when an activity has
+    /// one its app is a browser, which says less), then an app, then a
+    /// service; within a kind the longer name is, so `m.youtube.com` beats
+    /// `youtube.com`. `None` for matchers that can't be mapping members.
+    pub fn specificity(&self) -> Option<(u8, usize)> {
+        match self {
+            Matcher::Section { service, section } => Some((4, service.len() + section.len())),
+            Matcher::Domain(name) => Some((3, name.len())),
+            Matcher::App(name) => Some((2, name.len())),
+            Matcher::Service(name) => Some((1, name.len())),
+            Matcher::Category(_) | Matcher::Device(_) | Matcher::Local { .. } => None,
+        }
+    }
+}
+
+/// Whether the category `label` is `parent` or under it. Categories are
+/// paths: `video/short-form` is under `video`, and a rule on `video` covers
+/// it. `videos` is not under `video`.
+pub fn category_covers(parent: &str, label: &str) -> bool {
+    label
+        .strip_prefix(parent)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -431,6 +460,35 @@ pub struct RetireTerms {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn categories_are_paths() {
+        assert!(category_covers("video", "video"));
+        assert!(category_covers("video", "video/short-form"));
+        assert!(category_covers(
+            "video/short-form",
+            "video/short-form/clips"
+        ));
+        assert!(!category_covers("video", "videos"));
+        assert!(!category_covers("video/short-form", "video"));
+    }
+
+    #[test]
+    fn sections_beat_domains_which_beat_apps_which_beat_services() {
+        let section = Matcher::Section {
+            service: "youtube".into(),
+            section: "shorts".into(),
+        };
+        let app = Matcher::App("com.google.android.youtube".into());
+        let sub = Matcher::Domain("m.youtube.com".into());
+        let domain = Matcher::Domain("youtube.com".into());
+        let service = Matcher::Service("youtube".into());
+        assert!(section.specificity() > sub.specificity());
+        assert!(sub.specificity() > domain.specificity());
+        assert!(domain.specificity() > app.specificity());
+        assert!(app.specificity() > service.specificity());
+        assert_eq!(Matcher::Category("video".into()).specificity(), None);
+    }
 
     fn video_budget() -> serde_json::Value {
         serde_json::json!({

@@ -294,3 +294,121 @@ fn mappings_feed_aggregates() {
     );
     assert!(w.blocked(t(), &youtube()));
 }
+
+fn category(name: &str) -> Target {
+    Target::Any(vec![Matcher::Category(name.into())])
+}
+
+/// Categories are paths: a rule on `video` covers `video/short-form`, by
+/// the activity's own label or by a mapping.
+#[test]
+fn a_category_covers_the_categories_under_it() {
+    let mut w = World::new();
+    let all_video = block("video", me(), video(), Condition::Always, DAY);
+    let short = block(
+        "short",
+        me(),
+        category("video/short-form"),
+        Condition::Always,
+        DAY,
+    );
+    w.rule(&phone(), Some(t()), &all_video);
+    w.rule(&phone(), Some(t()), &short);
+    let clips = labelled("org.clips", "clips", "video/short-form");
+    // Restrictions are listed by rule id.
+    assert_eq!(
+        w.restricted_by(t(), &clips),
+        vec![short.id.clone(), all_video.id.clone()]
+    );
+    // Plain video is under `video` but not under `video/short-form`.
+    assert_eq!(w.restricted_by(t(), &youtube()), vec![all_video.id.clone()]);
+    // `videos` is not under `video`.
+    assert!(w
+        .restricted_by(t(), &labelled("org.x", "x", "videos"))
+        .is_empty());
+
+    // A mapping into the subcategory reaches the rule on the parent at once.
+    w.mapping(
+        &agent(),
+        Some(t().plus(MIN)),
+        MappingOp::Add,
+        Matcher::App("org.reels".into()),
+        Label::Category("video/short-form".into()),
+    );
+    assert_eq!(
+        w.restricted_by(t().plus(MIN), &app("org.reels")),
+        vec![short.id.clone(), all_video.id.clone()]
+    );
+}
+
+/// A removal takes an activity out of the label it names and everything
+/// under it, once it matures; taking it out of a subcategory leaves it
+/// under the parent.
+#[test]
+fn a_removal_covers_the_categories_under_its_label() {
+    let mut w = World::new();
+    let all_video = block("video", me(), video(), Condition::Always, HOUR);
+    let short = block(
+        "short",
+        me(),
+        category("video/short-form"),
+        Condition::Always,
+        HOUR,
+    );
+    w.rule(&phone(), Some(t()), &all_video);
+    w.rule(&phone(), Some(t()), &short);
+    let clips = labelled("org.clips", "clips", "video/short-form");
+    w.mapping(
+        &phone(),
+        Some(t().plus(MIN)),
+        MappingOp::Remove,
+        Matcher::App("org.clips".into()),
+        Label::Category("video/short-form".into()),
+    );
+    let later = t().plus(2 * HOUR);
+    assert_eq!(w.restricted_by(later, &clips), vec![all_video.id.clone()]);
+    w.mapping(
+        &phone(),
+        Some(t().plus(2 * MIN)),
+        MappingOp::Remove,
+        Matcher::App("org.clips".into()),
+        Label::Category("video".into()),
+    );
+    // Not yet: each removal waits out each block's delay.
+    assert_eq!(w.restricted_by(t().plus(3 * MIN), &clips).len(), 2);
+    assert!(w.restricted_by(later, &clips).is_empty());
+}
+
+/// A section of a service can be a mapping member: YouTube Shorts under
+/// short-form video, the rest of YouTube not.
+#[test]
+fn a_section_can_be_mapped() {
+    let mut w = World::new();
+    let short = block(
+        "short",
+        me(),
+        category("video/short-form"),
+        Condition::Always,
+        DAY,
+    );
+    w.rule(&phone(), Some(t()), &short);
+    w.mapping(
+        &phone(),
+        Some(t()),
+        MappingOp::Add,
+        Matcher::Section {
+            service: "youtube".into(),
+            section: "shorts".into(),
+        },
+        Label::Category("video/short-form".into()),
+    );
+    let shorts = Activity {
+        section: Some("shorts".into()),
+        ..youtube()
+    };
+    assert_eq!(
+        w.restricted_by(t().plus(MIN), &shorts),
+        vec![short.id.clone()]
+    );
+    assert!(w.restricted_by(t().plus(MIN), &youtube()).is_empty());
+}

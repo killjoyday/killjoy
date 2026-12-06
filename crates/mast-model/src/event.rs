@@ -317,7 +317,9 @@ pub struct Cancel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mapping {
     pub op: MappingOp,
-    /// An app, domain or service.
+    /// An app, a domain (and its subdomains), a service, or a section of a
+    /// service. When several mappings name one activity, the most specific
+    /// member wins for labelling ([`Matcher::specificity`]).
     pub member: Matcher,
     pub label: Label,
 }

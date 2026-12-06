@@ -139,14 +139,25 @@ impl Catalog {
     }
 
     fn service_of_domain(&self, domain: &str) -> Option<&str> {
+        self.domain_entry(domain).map(|(_, service)| service)
+    }
+
+    /// The catalogue's entry a domain falls under (itself or its nearest
+    /// parent with an entry) and that entry's service.
+    pub fn domain_entry(&self, domain: &str) -> Option<(&str, &str)> {
         let domain = domain.trim_end_matches('.').to_ascii_lowercase();
         let mut rest = domain.as_str();
         loop {
-            if let Some(service) = self.by_domain.get(rest) {
-                return Some(service.as_str());
+            if let Some((entry, service)) = self.by_domain.get_key_value(rest) {
+                return Some((entry.as_str(), service.as_str()));
             }
             rest = rest.split_once('.')?.1;
         }
+    }
+
+    /// The service the catalogue gives an app id.
+    pub fn service_of_app(&self, app: &str) -> Option<&str> {
+        self.by_app.get(app).map(String::as_str)
     }
 }
 

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use mast_api::{DailyLimit, LockNow, Terms};
-use mast_model::{Action, Attestation, Matcher, Target, TimeMs};
+use mast_model::{Action, Attestation, Mapping, MappingOp, Matcher, Target, TimeMs};
 use mast_platform::{DeviceState, DirectiveKind};
 
 use super::*;
@@ -170,6 +170,60 @@ async fn usage_is_recorded() {
     assert_eq!(clipped.total_seconds, 60);
     assert_eq!(clipped.groups[0].name.as_deref(), Some("test device"));
     assert_eq!(f.node.status().await.unwrap().outbox, 0);
+}
+
+/// A mapping that takes an app out of a label loosens things, so it counts
+/// against a block only after that block's delay. The labels the node puts
+/// on activities are the catalogue's alone, so it can't take effect sooner
+/// by changing the activity's own label; the summaries show it at once.
+#[tokio::test]
+async fn a_removal_mapping_waits_even_though_summaries_show_it() {
+    let f = fixture();
+    f.youtube_limit(60).await;
+    f.front(YOUTUBE).await;
+    f.pass(2 * MINUTE).await;
+    let youtube_allowed = || async {
+        f.node
+            .decide(DecideQuery {
+                app: Some(YOUTUBE.into()),
+                domain: None,
+            })
+            .await
+            .unwrap()
+            .allowed
+    };
+    assert!(!youtube_allowed().await);
+    f.node
+        .change_mapping(Mapping {
+            op: MappingOp::Remove,
+            member: Matcher::App(YOUTUBE.into()),
+            label: mast_model::Label::Service("youtube".into()),
+        })
+        .await
+        .unwrap();
+    f.pass(MINUTE).await;
+    assert!(
+        !youtube_allowed().await,
+        "still blocked for the rule's delay"
+    );
+
+    let now = f.node.status().await.unwrap().now;
+    let summary = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: START,
+            to: now,
+            group_by: GroupBy::Service,
+        })
+        .await
+        .unwrap();
+    assert!(
+        summary
+            .groups
+            .iter()
+            .all(|g| g.key.as_deref() != Some("youtube")),
+        "people see the mapping at once"
+    );
 }
 
 #[tokio::test]

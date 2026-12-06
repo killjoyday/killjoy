@@ -356,7 +356,9 @@ Add or remove a member under a category or service. The body is a `mast_model::M
 { "op": "add", "member": { "domain": "nebula.tv" }, "label": { "category": "video" } }
 ```
 
-`op` is `add` or `remove`; `member` is an `app`, `domain` or `service` matcher; `label` is `{ "category" }` or `{ "service" }`. Response `{ "event": "01J…" }`.
+`op` is `add` or `remove`; `member` is an `app`, `domain`, `service` or `section` matcher (`{ "section": { "service": "youtube", "section": "shorts" } }`); `label` is `{ "category" }` or `{ "service" }`. Categories are paths: `video/short-form` is under `video`. Response `{ "event": "01J…" }`.
+
+The labels in `GET /usage/*` and totals follow mappings at once, resolved by specificity (`docs/node.md`, "Labels"). Rules follow them on each rule's terms: an add at once, a removal after each block's delay.
 
 ### `GET /decide?app&domain`
 

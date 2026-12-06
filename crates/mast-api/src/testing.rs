@@ -1100,7 +1100,10 @@ fn matches_activity(matcher: &Matcher, activity: &mast_engine::Activity) -> bool
             .as_deref()
             .is_some_and(|d| d == domain || d.ends_with(&format!(".{domain}"))),
         Matcher::Service(service) => activity.service.as_deref() == Some(service.as_str()),
-        Matcher::Category(category) => activity.category.as_deref() == Some(category.as_str()),
+        Matcher::Category(category) => activity
+            .category
+            .as_deref()
+            .is_some_and(|have| mast_model::category_covers(category, have)),
         Matcher::Section { service, section } => {
             activity.service.as_deref() == Some(service.as_str())
                 && activity.section.as_deref() == Some(section.as_str())

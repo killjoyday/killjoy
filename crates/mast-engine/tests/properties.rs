@@ -155,6 +155,8 @@ fn activities() -> Vec<Activity> {
             section: Some("shorts".into()),
             ..youtube()
         },
+        // Labelled with a category under `video`.
+        labelled("com.tiktok", "tiktok", "video/short-form"),
         Activity {
             app: Some("ios.opaque".into()),
             local: Some("tok1".into()),
@@ -167,6 +169,7 @@ fn activities() -> Vec<Activity> {
 fn matchers() -> Vec<Matcher> {
     vec![
         Matcher::Category("video".into()),
+        Matcher::Category("video/short-form".into()),
         Matcher::Category("social".into()),
         Matcher::Category("phone".into()),
         Matcher::Service("youtube".into()),
@@ -196,6 +199,10 @@ fn members() -> Vec<Matcher> {
         Matcher::Domain("example.org".into()),
         Matcher::Service("youtube".into()),
         Matcher::Service("tiktok".into()),
+        Matcher::Section {
+            service: "youtube".into(),
+            section: "shorts".into(),
+        },
         Matcher::Category("video".into()),
     ]
 }
@@ -203,6 +210,7 @@ fn members() -> Vec<Matcher> {
 fn labels() -> Vec<Label> {
     vec![
         Label::Category("video".into()),
+        Label::Category("video/short-form".into()),
         Label::Category("social".into()),
         Label::Category("phone".into()),
         Label::Service("youtube".into()),
