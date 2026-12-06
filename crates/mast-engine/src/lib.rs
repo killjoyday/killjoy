@@ -12,16 +12,30 @@
 //! 2. [`Engine::evaluate`] for the blocks in force, the contributions and
 //!    exit receipts to publish, and when to evaluate again.
 //! 3. [`Engine::decide`] whenever the platform asks about one activity.
+//! 4. [`Engine::prune`] now and then, to drop the events that can no longer
+//!    change an answer.
+//!
+//! Answers depend only on the set of events held, the facts and the time.
+//! Between calls the engine keeps an index of the events that count and each
+//! rule's state, so a call costs what the rules and the events inside their
+//! windows cost, not the whole history. None of that is visible from outside.
 
 mod eval;
 mod facts;
 mod index;
+mod prune;
+#[cfg(feature = "reference")]
+pub mod reference;
+mod store;
 pub mod templates;
 mod time;
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard};
 
-use mast_model::{Body, Contribution, Decoded, RuleId, RuleKind, TimeMs};
+use mast_model::{
+    Body, ClientId, Contribution, Decoded, EventId, RuleId, RuleKind, StreamId, TimeMs,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -29,11 +43,12 @@ pub use facts::{
     ActiveBlock, Activity, ClientFacts, Decision, Evaluation, Facts, Now, Restriction, RuleState,
     StreamFacts,
 };
-use mast_model::{ClientId, EventId};
+pub use prune::{Pruned, Retention};
 pub use time::{day_start, week_start};
 
-use eval::{aggregates, is_shared, Ctx, View};
-use index::{Act, Index, Parsed, Stored};
+use eval::{Act, Deps, Env, RuleCache, RuleEntry, View, Waker};
+use index::{Cand, Dirty, Index};
+use store::{plain_block, Stored};
 
 /// The version of the snapshot format [`Engine::snapshot`] writes.
 pub const SNAPSHOT_VERSION: u32 = 1;
@@ -52,6 +67,182 @@ pub enum EngineError {
 pub struct Engine {
     events: BTreeMap<EventId, Stored>,
     exit_closed_seen: BTreeMap<RuleId, TimeMs>,
+    /// What was worked out from `events` for the facts last given. It can be
+    /// thrown away at any time without changing an answer.
+    derived: Kept,
+}
+
+/// The derived state, behind a lock so [`Engine::decide`] and
+/// [`Engine::rules`] can fill it in through `&self`.
+#[derive(Debug, Default)]
+struct Kept(Mutex<Option<Derived>>);
+
+impl Clone for Kept {
+    /// A copy of an engine works its derived state out again.
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl Kept {
+    fn lock(&self) -> MutexGuard<'_, Option<Derived>> {
+        self.0.lock().unwrap_or_else(|poisoned| {
+            // A panic part-way through an update: start again from the events.
+            let mut guard = poisoned.into_inner();
+            *guard = None;
+            guard
+        })
+    }
+
+    fn get_mut(&mut self) -> &mut Option<Derived> {
+        self.0.get_mut().unwrap_or_else(|poisoned| {
+            let derived = poisoned.into_inner();
+            *derived = None;
+            derived
+        })
+    }
+}
+
+/// The index for one set of facts, and the rules that count in one device zone.
+#[derive(Debug)]
+struct Derived {
+    ix: Index,
+    zone: String,
+    slots: Vec<Slot>,
+    /// Per rule id, in order: the slots of the events that claim it.
+    by_rule: Vec<Vec<usize>>,
+}
+
+#[derive(Debug)]
+struct Slot {
+    entry: RuleEntry,
+    cache: RuleCache,
+}
+
+impl Derived {
+    /// Brings the derived state in line with the events, the facts and the
+    /// device's zone.
+    fn sync<'d>(
+        kept: &'d mut Option<Self>,
+        events: &BTreeMap<EventId, Stored>,
+        facts: &Facts,
+        zone: &str,
+    ) -> &'d mut Self {
+        let current = kept.take().filter(|derived| derived.ix.facts == *facts);
+        let derived = kept.insert(current.unwrap_or_else(|| Self {
+            ix: Index::build(events.values(), facts),
+            zone: zone.to_owned(),
+            slots: Vec::new(),
+            by_rule: Vec::new(),
+        }));
+        if derived.ix.dirty.all || derived.zone != zone {
+            derived.rebuild_rules(events, zone);
+        } else {
+            derived.touch();
+        }
+        derived
+    }
+
+    /// Reads the rules again after a change to the rules stream, the
+    /// approvals or the device's zone. Everything kept per rule goes.
+    fn rebuild_rules(&mut self, events: &BTreeMap<EventId, Stored>, zone: &str) {
+        let device_zone = time::parse_zone(zone);
+        self.zone = zone.to_owned();
+        self.ix.mappings.refresh();
+        self.slots.clear();
+        self.by_rule.clear();
+        for cands in self.ix.cands.values() {
+            let mut group = Vec::new();
+            for entry in cands.iter().filter_map(|c| rule_entry(c, device_zone)) {
+                group.push(self.slots.len());
+                self.slots.push(Slot {
+                    entry,
+                    cache: RuleCache::default(),
+                });
+            }
+            if !group.is_empty() {
+                self.by_rule.push(group);
+            }
+        }
+        for slot in &self.slots {
+            for kind in &slot.entry.deps.kinds {
+                self.ix.watch_kind(kind, events.values());
+            }
+        }
+        self.ix.dirty = Dirty::default();
+    }
+
+    /// Forgets the state of the rules that events applied since the last
+    /// call matter to.
+    fn touch(&mut self) {
+        let dirty = std::mem::take(&mut self.ix.dirty);
+        for slot in &mut self.slots {
+            let deps = &slot.entry.deps;
+            if (dirty.target && deps.target)
+                || (dirty.context && deps.context)
+                || (dirty.heartbeats && deps.heartbeats)
+                || dirty.rules.contains(&slot.entry.rule.id)
+                || deps.kinds.iter().any(|kind| dirty.kinds.contains(kind))
+            {
+                slot.cache.touch();
+            }
+        }
+    }
+
+    /// The slot of each rule that counts, ordered by rule id. Rule ids are
+    /// unique; if several events claim one, the first to arrive wins.
+    fn winners(&self, now: TimeMs) -> Vec<usize> {
+        let order = |slot: &usize| {
+            let entry = &self.slots[*slot].entry;
+            (entry.received_at(now), &entry.event)
+        };
+        self.by_rule
+            .iter()
+            .filter_map(|group| group.iter().copied().min_by(|a, b| order(a).cmp(&order(b))))
+            .collect()
+    }
+
+    /// An unsent rule counts as received now, so which event wins a
+    /// contested rule id changes as the clock passes the others' times.
+    fn note_contested_ids(&self, w: &Waker) {
+        for group in self.by_rule.iter().filter(|group| group.len() > 1) {
+            let received = || group.iter().map(|slot| self.slots[*slot].entry.received);
+            if received().any(|received| received.is_none()) {
+                for t in received().flatten() {
+                    w.note(t);
+                    w.note(t.plus(1));
+                }
+            }
+        }
+    }
+}
+
+/// The rule a `core/rule` event stands for in this device's zone, if any.
+fn rule_entry(cand: &Cand, device_zone: Option<chrono_tz::Tz>) -> Option<RuleEntry> {
+    let mut rule = cand.read.rule.clone();
+    let mut unreadable = cand.read.unreadable;
+    let mut zone = chrono_tz::Tz::UTC;
+    if !unreadable {
+        match time::rule_zone(&rule.time, device_zone) {
+            Some(resolved) => zone = resolved,
+            // An allow we can't place in time would only loosen things.
+            None if rule.kind == RuleKind::Allow => return None,
+            // A zone we can't resolve fails closed like an unreadable rule.
+            None => {
+                unreadable = true;
+                rule = plain_block(rule);
+            }
+        }
+    }
+    Some(RuleEntry {
+        deps: Deps::of(&rule, unreadable),
+        rule,
+        event: cand.event.clone(),
+        received: cand.received,
+        unreadable,
+        retirable: cand.read.retirable,
+        zone,
+    })
 }
 
 impl Engine {
@@ -68,17 +259,11 @@ impl Engine {
                 return false;
             }
         }
-        self.events.insert(
-            event.id.clone(),
-            Stored {
-                id: event.id.clone(),
-                stream: event.stream.clone(),
-                sender: event.sender.clone(),
-                received: event.received,
-                parsed: Parsed::of(&event.body),
-                body: event.body.clone(),
-            },
-        );
+        let stored = Stored::of(event);
+        if let Some(derived) = self.derived.get_mut() {
+            derived.ix.update(self.events.get(&event.id), Some(&stored));
+        }
+        self.events.insert(event.id.clone(), stored);
         true
     }
 
@@ -91,108 +276,105 @@ impl Engine {
         self.events.is_empty()
     }
 
-    fn context<'a>(&'a self, facts: &'a Facts, now: &Now) -> Ctx<'a> {
-        let zone = eval::device_zone(&now.zone);
-        let index = Index::build(self.events.values(), facts, now.time, zone);
-        Ctx::new(facts, now.time, now.last_heard, index)
-    }
-
     /// Works out what is in force now. Also remembers which exit conditions
     /// it saw closed, which is why it takes `&mut self`.
     pub fn evaluate(&mut self, facts: &Facts, now: &Now) -> Evaluation {
+        let derived = Derived::sync(self.derived.get_mut(), &self.events, facts, &now.zone);
+        let winners = derived.winners(now.time);
+        let w = Waker::new(now.time);
+        derived.note_contested_ids(&w);
+        let Derived { ix, slots, .. } = derived;
+        let env = Env {
+            facts,
+            ix,
+            events: &self.events,
+            now: now.time,
+            last_heard: now.last_heard,
+        };
         let mut out = Evaluation::default();
         let mut closed_seen = Vec::new();
-        {
-            let ctx = self.context(facts, now);
-            let rules: Vec<_> = ctx
-                .ix
-                .rules
-                .values()
-                .filter(|r| ctx.applies_here(r))
-                .collect();
-            for r in &rules {
-                if !ctx.live(r) {
-                    continue;
-                }
-                if ctx.block_in_force(r) {
-                    out.blocks.push(ActiveBlock {
-                        rule: r.rule.id.clone(),
-                        target: r.rule.target.clone(),
-                        action: r.rule.action.clone(),
-                        unreadable: r.unreadable,
-                    });
-                }
-                if r.rule.kind == RuleKind::Block && !r.unreadable {
-                    if let Some(exit_open) = ctx.exit_holds(r) {
-                        let granted = r.rule.unless.as_ref().and_then(|u| u.grants_ms).is_some();
-                        if granted && !exit_open {
-                            closed_seen.push(r.rule.id.clone());
-                        } else if granted
-                            && ctx.when_holds(r)
-                            && !ctx.lifted(r)
-                            && self.exit_armed(&ctx, r)
-                        {
-                            out.exits_used.push(r.rule.id.clone());
-                        }
-                    }
-                }
-                if !r.unreadable {
-                    for (index, aggregate) in aggregates(&r.rule).into_iter().enumerate() {
-                        if !is_shared(aggregate) {
-                            continue;
-                        }
-                        let index = u32::try_from(index).unwrap_or(u32::MAX);
-                        let (start, end) = ctx.window(r, aggregate.window);
-                        out.contributions.push(Contribution {
-                            rule: r.rule.id.clone(),
-                            aggregate: index,
-                            window_start: start,
-                            value: ctx.own_value(r, &aggregate.source, start, end, None),
-                        });
-                    }
+        // The rules that cover this device's person, and whether each is live.
+        let mut here: Vec<(usize, bool)> = Vec::new();
+        for i in winners {
+            let Slot { entry: r, cache } = &mut slots[i];
+            if !env.applies_here(r) {
+                continue;
+            }
+            let frame = env.frame(r, cache);
+            w.note_opt(frame.next_change(&env));
+            here.push((i, frame.live));
+            if !frame.live {
+                continue;
+            }
+            let block = r.rule.kind == RuleKind::Block;
+            if block && frame.when && !frame.lifted {
+                out.blocks.push(ActiveBlock {
+                    rule: r.rule.id.clone(),
+                    target: r.rule.target.clone(),
+                    action: r.rule.action.clone(),
+                    unreadable: r.unreadable,
+                });
+            }
+            let granted = r.rule.unless.as_ref().and_then(|u| u.grants_ms).is_some();
+            if let (true, Some(exit_open)) = (granted, frame.exit_open) {
+                if !exit_open {
+                    closed_seen.push(r.rule.id.clone());
+                } else if frame.when && !frame.lifted && exit_armed(&env, r, &self.exit_closed_seen)
+                {
+                    out.exits_used.push(r.rule.id.clone());
                 }
             }
-            // Report when allows and mapping removals mature against blocks,
-            // whichever activity they end up mattering for.
-            for b in rules.iter().filter(|r| r.rule.kind == RuleKind::Block) {
-                for a in rules.iter().filter(|r| r.rule.kind == RuleKind::Allow) {
-                    if ctx.live(a) {
-                        ctx.allow_wins(a, b);
-                    }
-                }
-                ctx.note_mapping_maturity(b);
+            for (aggregate, window_start, value) in &frame.contributions {
+                out.contributions.push(Contribution {
+                    rule: r.rule.id.clone(),
+                    aggregate: *aggregate,
+                    window_start: *window_start,
+                    value: *value,
+                });
             }
-            out.next_change = ctx.next_change();
         }
+        // Report when allows and mapping removals mature against blocks,
+        // whichever activity they end up mattering for.
+        let is = |i: usize, kind: RuleKind| slots[i].entry.rule.kind == kind;
+        let allows: Vec<usize> = here
+            .iter()
+            .filter(|(i, live)| *live && is(*i, RuleKind::Allow))
+            .map(|(i, _)| *i)
+            .collect();
+        let blocks: Vec<usize> = here
+            .iter()
+            .filter(|(i, _)| is(*i, RuleKind::Block))
+            .map(|(i, _)| *i)
+            .collect();
+        for b in blocks {
+            for a in &allows {
+                env.allow_wins(&slots[*a].entry, &slots[b].entry, &w);
+            }
+            let Slot { entry, cache } = &mut slots[b];
+            env.note_mapping_maturity(entry, cache, &w);
+        }
+        env.note_future_mappings(&w);
+        out.next_change = w.get();
         for rule in closed_seen {
             self.exit_closed_seen.insert(rule, now.time);
         }
         out
     }
 
-    /// An exit may fire if no receipt is pending for the rule and the
-    /// condition has been seen closed since the latest receipt.
-    fn exit_armed(&self, ctx: &Ctx, r: &index::RuleEntry) -> bool {
-        let mut latest: Option<TimeMs> = None;
-        for received in ctx.exit_receipts(r) {
-            match received {
-                None => return false,
-                Some(t) => latest = latest.max(Some(t)),
-            }
-        }
-        match latest {
-            None => true,
-            Some(t) => self
-                .exit_closed_seen
-                .get(&r.rule.id)
-                .is_some_and(|seen| *seen > t),
-        }
-    }
-
     /// Whether one activity on this device may be used now, and if not,
     /// which blocks restrict it with which actions.
     pub fn decide(&self, facts: &Facts, now: &Now, activity: &Activity) -> Decision {
-        let ctx = self.context(facts, now);
+        let mut kept = self.derived.lock();
+        let derived = Derived::sync(&mut kept, &self.events, facts, &now.zone);
+        let winners = derived.winners(now.time);
+        let Derived { ix, slots, .. } = derived;
+        let env = Env {
+            facts,
+            ix,
+            events: &self.events,
+            now: now.time,
+            last_heard: now.last_heard,
+        };
         let act = Act {
             device: &facts.this_device,
             app: activity.app.as_deref(),
@@ -202,20 +384,35 @@ impl Engine {
             section: activity.section.as_deref(),
             local: activity.local.as_deref(),
         };
-        let allows: Vec<_> = ctx
-            .ix
-            .rules
-            .values()
-            .filter(|r| ctx.allow_in_force(r))
-            .collect();
-        let restrictions = ctx
-            .ix
-            .rules
-            .values()
-            .filter(|b| ctx.block_in_force(b) && ctx.matches(&b.rule.target, &act, View::block(b)))
+        // The blocks and allows in force for this device's person.
+        let (mut blocks, mut allows) = (Vec::new(), Vec::new());
+        for i in winners {
+            let Slot { entry: r, cache } = &mut slots[i];
+            if !env.applies_here(r) {
+                continue;
+            }
+            let frame = env.frame(r, cache);
+            if !frame.live || !frame.when {
+                continue;
+            }
+            match r.rule.kind {
+                RuleKind::Block if !frame.lifted => blocks.push(i),
+                RuleKind::Block => {}
+                RuleKind::Allow => allows.push(i),
+            }
+        }
+        let entry = |i: usize| &slots[i].entry;
+        let allows: Vec<&RuleEntry> = allows.into_iter().map(entry).collect();
+        // Nothing is kept from matching one activity, so its wakes go nowhere.
+        let w = Waker::new(now.time);
+        let restrictions = blocks
+            .into_iter()
+            .map(entry)
+            .filter(|b| env.matches(&b.rule.target, &act, View::block(b), &w))
             .filter(|b| {
                 !allows.iter().any(|a| {
-                    ctx.matches(&a.rule.target, &act, View::allow(b)) && ctx.allow_wins(a, b)
+                    env.matches(&a.rule.target, &act, View::allow(b), &w)
+                        && env.allow_wins(a, b, &w)
                 })
             })
             .map(|b| Restriction {
@@ -230,72 +427,81 @@ impl Engine {
     /// [`Engine::evaluate`] this includes rules for other people and rules
     /// that have retired, and it changes nothing.
     pub fn rules(&self, facts: &Facts, now: &Now) -> Vec<RuleState> {
-        let ctx = self.context(facts, now);
-        let blocks: Vec<_> = ctx
-            .ix
-            .rules
-            .values()
-            .filter(|r| r.rule.kind == RuleKind::Block && ctx.live(r))
-            .collect();
-        ctx.ix
-            .rules
-            .values()
-            .map(|r| {
-                let retired_at = ctx.retired_at(r);
-                let block = r.rule.kind == RuleKind::Block;
-                let lifted = block && ctx.live(r) && ctx.lifted(r);
-                RuleState {
-                    rule: r.rule.clone(),
-                    event: r.event.clone(),
-                    received: r.received,
-                    unreadable: r.unreadable,
-                    applies_here: ctx.applies_here(r),
-                    in_force: if block {
-                        ctx.live(r) && ctx.when_holds(r) && !lifted
-                    } else {
-                        ctx.allow_in_force(r)
-                    },
-                    lifted,
-                    lifted_until: if lifted { ctx.lifted_until(r) } else { None },
-                    retiring_at: retired_at.filter(|at| *at > now.time),
-                    retired: retired_at.is_some_and(|at| at <= now.time),
-                    wins_against: if block || !ctx.live(r) {
-                        Vec::new()
-                    } else {
-                        blocks
-                            .iter()
-                            .filter(|b| ctx.allow_wins(r, b))
-                            .map(|b| b.rule.id.clone())
-                            .collect()
-                    },
-                }
-            })
-            .collect()
+        let mut kept = self.derived.lock();
+        let derived = Derived::sync(&mut kept, &self.events, facts, &now.zone);
+        let winners = derived.winners(now.time);
+        let Derived { ix, slots, .. } = derived;
+        let env = Env {
+            facts,
+            ix,
+            events: &self.events,
+            now: now.time,
+            last_heard: now.last_heard,
+        };
+        let mut states = Vec::new();
+        // The live blocks, and the live allows by their place in `states`.
+        let (mut blocks, mut allows) = (Vec::new(), Vec::new());
+        for i in winners {
+            let Slot { entry: r, cache } = &mut slots[i];
+            let frame = env.frame(r, cache);
+            let block = r.rule.kind == RuleKind::Block;
+            let here = env.applies_here(r);
+            match (frame.live, block) {
+                (true, true) => blocks.push(i),
+                (true, false) => allows.push((states.len(), i)),
+                _ => {}
+            }
+            states.push(RuleState {
+                rule: r.rule.clone(),
+                event: r.event.clone(),
+                received: r.received_at(now.time),
+                unreadable: r.unreadable,
+                applies_here: here,
+                in_force: frame.live && frame.when && if block { !frame.lifted } else { here },
+                lifted: frame.lifted,
+                lifted_until: frame.lifted_until,
+                retiring_at: frame.retired_at.filter(|at| *at > now.time),
+                retired: frame.retired_at.is_some_and(|at| at <= now.time),
+                wins_against: Vec::new(),
+            });
+        }
+        let w = Waker::new(now.time);
+        for (state, a) in allows {
+            states[state].wins_against = blocks
+                .iter()
+                .map(|b| &slots[*b].entry)
+                .filter(|b| env.allow_wins(&slots[a].entry, b, &w))
+                .map(|b| b.rule.id.clone())
+                .collect();
+        }
+        states
     }
 
-    /// The engine's whole state, for a `core/snapshot` or local storage.
+    /// The engine's whole state, for a `core/snapshot` or local storage: the
+    /// events it holds and its memory of exits. After [`Engine::prune`] that
+    /// is only what was kept.
     pub fn snapshot(&self) -> serde_json::Value {
-        let state = SnapshotState {
+        let state = SnapshotOut {
             version: SNAPSHOT_VERSION,
             events: self
                 .events
                 .values()
-                .map(|e| SnapshotEvent {
-                    id: e.id.clone(),
-                    stream: e.stream.clone(),
-                    sender: e.sender.clone(),
+                .map(|e| SnapshotEventOut {
+                    id: &e.id,
+                    stream: &e.stream,
+                    sender: &e.sender,
                     received: e.received,
-                    body: e.body.clone(),
+                    body: &e.body,
                 })
                 .collect(),
-            exit_closed_seen: self.exit_closed_seen.clone(),
+            exit_closed_seen: &self.exit_closed_seen,
         };
         serde_json::to_value(state).unwrap_or(serde_json::Value::Null)
     }
 
     /// Rebuilds an engine from [`Engine::snapshot`] output.
     pub fn restore(state: &serde_json::Value) -> Result<Self, EngineError> {
-        let state: SnapshotState = serde_json::from_value(state.clone())
+        let state = SnapshotState::deserialize(state)
             .map_err(|error| EngineError::Snapshot(error.to_string()))?;
         if state.version != SNAPSHOT_VERSION {
             return Err(EngineError::Snapshot(format!(
@@ -321,7 +527,40 @@ impl Engine {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// An exit may fire if no receipt is pending for the rule and the condition
+/// has been seen closed since the latest receipt.
+fn exit_armed(env: &Env, r: &RuleEntry, closed_seen: &BTreeMap<RuleId, TimeMs>) -> bool {
+    let mut latest: Option<TimeMs> = None;
+    for received in env.exit_receipts(r) {
+        match received {
+            None => return false,
+            Some(t) => latest = latest.max(Some(t)),
+        }
+    }
+    match latest {
+        None => true,
+        Some(t) => closed_seen.get(&r.rule.id).is_some_and(|seen| *seen > t),
+    }
+}
+
+#[derive(Serialize)]
+struct SnapshotOut<'a> {
+    version: u32,
+    events: Vec<SnapshotEventOut<'a>>,
+    exit_closed_seen: &'a BTreeMap<RuleId, TimeMs>,
+}
+
+#[derive(Serialize)]
+struct SnapshotEventOut<'a> {
+    id: &'a EventId,
+    stream: &'a StreamId,
+    sender: &'a ClientId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    received: Option<TimeMs>,
+    body: &'a Body,
+}
+
+#[derive(Deserialize)]
 struct SnapshotState {
     version: u32,
     events: Vec<SnapshotEvent>,
@@ -329,12 +568,12 @@ struct SnapshotState {
     exit_closed_seen: BTreeMap<RuleId, TimeMs>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct SnapshotEvent {
     id: EventId,
-    stream: mast_model::StreamId,
+    stream: StreamId,
     sender: ClientId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     received: Option<TimeMs>,
     body: Body,
 }

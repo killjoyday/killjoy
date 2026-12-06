@@ -77,6 +77,7 @@ toml = { version = "0.9", default-features = false, features = ["parse", "serde"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }
 mast-guard = { path = "crates/mast-guard" }
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

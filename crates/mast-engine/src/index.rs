@@ -1,261 +1,350 @@
-//! Sorting stored events into what evaluation needs, keeping only the ones
-//! that count.
+//! The events that count, sorted for evaluation and kept up to date as
+//! events arrive.
 //!
-//! The index is rebuilt from every stored event on each evaluation, so the
-//! answer depends only on the set of events and never on the order they came in.
+//! Which events count depends on [`Facts`], so an index belongs to one set of
+//! facts and is rebuilt when they change. Everything in it is a set keyed by
+//! event id (or sorted by time and then event id), so the order events were
+//! applied in can't matter, and an event can be taken out again when a
+//! stamped copy replaces it or pruning drops it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use chrono_tz::Tz;
 use mast_model::{
-    Action, Body, ClientId, ClientKind, Condition, Contribution, CoreEvent, EventId, Label,
-    MappingOp, Matcher, PersonId, ReceiptKind, RetireTerms, Rule, RuleId, RuleKind, RuleTime,
-    SessionKind, Silence, StreamClass, StreamId, Target, TimeMs, MODEL_VERSION,
+    ClientId, ClientKind, Contribution, EventId, Label, MappingOp, Matcher, PersonId, RuleId,
+    RuleKind, StreamClass, TimeMs,
 };
-use serde_json::Value;
 
 use crate::facts::Facts;
-use crate::time::rule_zone;
+use crate::store::{ActOwned, Parsed, ReadRule, Stored};
 
-/// An event as the engine keeps it, with its body parsed once.
-#[derive(Debug, Clone)]
-pub(crate) struct Stored {
-    pub id: EventId,
-    pub stream: StreamId,
-    pub sender: ClientId,
-    pub received: Option<TimeMs>,
-    pub body: Body,
-    pub parsed: Parsed,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum Parsed {
-    /// A `core/rule`, read as far as this build can. `None` if unusable.
-    Rule(Option<ReadRule>),
-    Core(CoreEvent),
-    /// An `app.*` type, a core type this build doesn't define, or a
-    /// malformed core body. Only `events` aggregate sources look at these.
-    Other,
-}
-
-impl Parsed {
-    pub fn of(body: &Body) -> Self {
-        if body.kind == "core/rule" {
-            return Self::Rule(read_rule(&body.data));
-        }
-        match CoreEvent::from_body(body) {
-            Ok(Some(event)) => Self::Core(event),
-            _ => Self::Other,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ReadRule {
-    pub rule: Rule,
-    pub unreadable: bool,
-    pub retirable: bool,
-}
-
-/// Reads a rule body. A rule this build understands must parse and validate.
-/// A rule for a newer model version is read leniently into a plain block of
-/// its target, so it can fail closed.
-fn read_rule(data: &Value) -> Option<ReadRule> {
-    let min_version = data.get("min_version").and_then(Value::as_u64).unwrap_or(1);
-    if min_version <= u64::from(MODEL_VERSION) {
-        let rule: Rule = serde_json::from_value(data.clone()).ok()?;
-        rule.validate().ok()?;
-        return Some(ReadRule {
-            rule,
-            unreadable: false,
-            retirable: true,
-        });
-    }
-    // An allow we can't read would only loosen things: ignore it.
-    if data.get("kind").and_then(Value::as_str) == Some("allow") {
-        return None;
-    }
-    let field = |name: &str| data.get(name).and_then(Value::as_str);
-    let id = RuleId::parse(field("id")?).ok()?;
-    let owner = PersonId::parse(field("owner")?).ok()?;
-    let subject = PersonId::parse(field("subject")?).ok()?;
-    // A target we can't read is everything.
-    let target = data
-        .get("target")
-        .and_then(|t| serde_json::from_value(t.clone()).ok())
-        .unwrap_or(Target::AllExcept(Vec::new()));
-    let (retire, retirable) = match data.get("retire") {
-        None => (RetireTerms::default(), true),
-        Some(terms) => match serde_json::from_value(terms.clone()) {
-            Ok(terms) => (terms, true),
-            Err(_) => (RetireTerms::default(), false),
-        },
-    };
-    Some(ReadRule {
-        rule: Rule {
-            id,
-            kind: RuleKind::Block,
-            owner,
-            subject,
-            name: String::new(),
-            target,
-            when: Condition::Always,
-            unless: None,
-            action: vec![Action::Block { close: false }],
-            time: RuleTime::default(),
-            on_silence: Silence::default(),
-            min_version: u32::try_from(min_version).unwrap_or(u32::MAX),
-            retire,
-        },
-        unreadable: true,
-        retirable,
-    })
-}
-
-/// A rule that counts.
-#[derive(Debug)]
-pub(crate) struct RuleEntry {
-    /// For an unreadable rule, a plain block of its target.
-    pub rule: Rule,
+/// A `core/rule` event its sender was allowed to add. Several can claim one
+/// rule id; evaluation picks the first to arrive.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Cand {
     pub event: EventId,
-    /// The relay's `received` time, or now for a block this device made and
-    /// hasn't sent yet.
-    pub received: TimeMs,
-    pub unreadable: bool,
-    /// False when the retirement terms of an unreadable rule couldn't be read.
-    pub retirable: bool,
-    /// The zone its calendar follows. UTC for unreadable rules, which don't use it.
-    pub zone: Tz,
+    /// `None` for a block this device made and hasn't sent yet.
+    pub received: Option<TimeMs>,
+    pub read: ReadRule,
 }
 
-#[derive(Debug)]
-pub(crate) struct RetireEntry<'a> {
-    pub event: &'a EventId,
-    pub rule: &'a RuleId,
-    pub person: &'a PersonId,
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RetireRec {
+    pub event: EventId,
+    pub person: PersonId,
     pub can_retire: bool,
     pub received: TimeMs,
 }
 
-#[derive(Debug)]
-pub(crate) struct CancelEntry<'a> {
-    pub retire: &'a EventId,
-    pub person: &'a PersonId,
-    /// Now, for a cancellation this device hasn't sent yet.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CancelRec {
+    pub event: EventId,
+    pub person: PersonId,
+    /// `None` for a cancellation this device hasn't sent yet.
+    pub received: Option<TimeMs>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ApprovalRec {
+    pub event: EventId,
+    pub person: PersonId,
     pub received: TimeMs,
 }
 
-#[derive(Debug)]
-pub(crate) struct Approval<'a> {
-    pub subject: &'a str,
-    pub person: &'a PersonId,
-    pub received: TimeMs,
-}
-
-#[derive(Debug)]
-pub(crate) struct MappingEntry<'a> {
-    pub event: &'a EventId,
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MappingRec {
+    pub event: EventId,
     pub op: MappingOp,
-    pub member: &'a Matcher,
-    pub label: &'a Label,
+    pub member: Matcher,
+    pub label: Label,
     /// `None` for a mapping this device hasn't sent yet.
     pub received: Option<TimeMs>,
     pub add_block: bool,
     pub add_allow: bool,
 }
 
-#[derive(Debug)]
-pub(crate) struct ExitReceipt<'a> {
-    pub rule: &'a RuleId,
-    pub person: &'a PersonId,
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ExitRec {
+    pub event: EventId,
+    pub person: PersonId,
     /// `None` for a receipt this device hasn't sent yet.
     pub received: Option<TimeMs>,
 }
 
-/// One activity's identity, borrowed from an event or an [`crate::Activity`].
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Act<'a> {
-    pub device: &'a ClientId,
-    pub app: Option<&'a str>,
-    pub domain: Option<&'a str>,
-    pub service: Option<&'a str>,
-    pub category: Option<&'a str>,
-    pub section: Option<&'a str>,
-    pub local: Option<&'a str>,
-}
-
-#[derive(Debug)]
-pub(crate) struct UsageEntry<'a> {
-    pub sender: &'a ClientId,
-    pub start: TimeMs,
+/// One of this device's usage intervals. Its start and event id are the key.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct UsageRec {
     pub end: TimeMs,
     pub items: u32,
-    pub act: Act<'a>,
+    /// Index into [`Index::acts`].
+    pub act: u32,
 }
 
-#[derive(Debug)]
-pub(crate) struct OpenEntry<'a> {
-    pub sender: &'a ClientId,
-    pub time: TimeMs,
-    pub act: Act<'a>,
+/// A change to this device's usage or opens, for aggregates that keep a
+/// running value to catch up on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Delta {
+    pub added: bool,
+    pub start: TimeMs,
+    /// `None` for an open, which has no length.
+    pub usage: Option<(TimeMs, u32)>,
+    pub act: u32,
 }
 
-/// An event that may feed an `events` aggregate source.
-#[derive(Debug)]
-pub(crate) struct Countable<'a> {
-    pub sender: &'a ClientId,
-    pub kind: &'a str,
-    /// The relay's time, or now for this device's unsent events.
-    pub time: TimeMs,
-    pub data: &'a Value,
+/// What an event is to the index, once the facts have been checked.
+#[derive(Debug, Clone, PartialEq)]
+enum Entry {
+    Rule(Box<Cand>, RuleId),
+    Retire(RuleId, RetireRec),
+    Cancel(EventId, CancelRec),
+    Mapping(MappingRec),
+    Approval(String, ApprovalRec),
+    Exit(RuleId, ExitRec),
+    Heartbeat(ClientId, TimeMs),
+    Contribution(ClientId, TimeMs, Contribution),
+    Usage {
+        start: TimeMs,
+        end: TimeMs,
+        items: u32,
+        act: ActOwned,
+    },
+    Open(TimeMs, ActOwned),
+    Unlock(TimeMs),
+    Context(String, TimeMs, String),
 }
 
-/// Sort key for "latest": received time, with unsent events at now, then id.
-type Order<'a> = (TimeMs, &'a EventId);
+/// What has changed since evaluation last looked, so it knows which rules to
+/// work out again.
+#[derive(Debug, Default)]
+pub(crate) struct Dirty {
+    /// A rule, retirement, cancellation, mapping or approval changed.
+    pub all: bool,
+    /// This device's usage, opens or unlocks changed.
+    pub target: bool,
+    pub context: bool,
+    pub heartbeats: bool,
+    /// Rules that got a contribution or an exit receipt.
+    pub rules: BTreeSet<RuleId>,
+    /// Event types, of those `events` sources name, that gained or lost an event.
+    pub kinds: BTreeSet<String>,
+}
+
+/// Events of one type, for `events` aggregate sources.
+#[derive(Debug, Default)]
+pub(crate) struct KindIndex {
+    /// By the relay's `received` time.
+    pub stamped: BTreeSet<(TimeMs, EventId)>,
+    /// This device's unsent events, which count as received now.
+    pub unsent: BTreeSet<EventId>,
+}
 
 #[derive(Debug, Default)]
-pub(crate) struct Index<'a> {
-    pub rules: BTreeMap<RuleId, RuleEntry>,
-    pub retires: Vec<RetireEntry<'a>>,
-    pub cancels: Vec<CancelEntry<'a>>,
-    pub approvals: Vec<Approval<'a>>,
-    pub mappings: Vec<MappingEntry<'a>>,
-    pub exits: Vec<ExitReceipt<'a>>,
-    /// Latest heartbeat `received` per device.
-    pub heartbeats: BTreeMap<&'a ClientId, TimeMs>,
-    /// Latest contribution per other device, rule and aggregate.
-    pub contributions: BTreeMap<(&'a ClientId, &'a RuleId, u32), (Order<'a>, &'a Contribution)>,
-    pub usage: Vec<UsageEntry<'a>>,
-    pub opens: Vec<OpenEntry<'a>>,
-    /// This device's unlock times, by its own clock.
-    pub unlocks: Vec<TimeMs>,
-    /// Latest context value per key on this device, by the event's own time.
-    pub context: BTreeMap<&'a str, ((TimeMs, &'a EventId), &'a str)>,
-    pub countable: Vec<Countable<'a>>,
+pub(crate) struct Mappings {
+    all: BTreeMap<EventId, MappingRec>,
+    /// The mappings in event order, and where to find them by label. Rebuilt
+    /// by [`Mappings::refresh`] after a change.
+    pub list: Vec<MappingRec>,
+    pub by_service: BTreeMap<String, Vec<usize>>,
+    pub by_category: BTreeMap<String, Vec<usize>>,
+    /// The services some mapping puts an app or a domain under.
+    pub services_of_app: BTreeMap<String, Vec<String>>,
+    pub services_of_domain: BTreeMap<String, Vec<String>>,
+    stale: bool,
 }
 
-impl<'a> Index<'a> {
-    pub fn build(
-        events: impl IntoIterator<Item = &'a Stored>,
-        facts: &'a Facts,
-        now: TimeMs,
-        device_zone: Option<Tz>,
-    ) -> Self {
-        let mut index = Self::default();
-        for event in events {
-            index.add(event, facts, now, device_zone);
+impl Mappings {
+    pub fn refresh(&mut self) {
+        if !self.stale {
+            return;
         }
+        self.stale = false;
+        self.list = self.all.values().cloned().collect();
+        self.by_service.clear();
+        self.by_category.clear();
+        self.services_of_app.clear();
+        self.services_of_domain.clear();
+        for (i, m) in self.list.iter().enumerate() {
+            match &m.label {
+                Label::Category(name) => self.by_category.entry(name.clone()).or_default().push(i),
+                Label::Service(name) => {
+                    self.by_service.entry(name.clone()).or_default().push(i);
+                    let of = match &m.member {
+                        Matcher::App(app) => self.services_of_app.entry(app.clone()),
+                        Matcher::Domain(domain) => self.services_of_domain.entry(domain.clone()),
+                        _ => continue,
+                    };
+                    let names = of.or_default();
+                    if !names.contains(name) {
+                        names.push(name.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Index {
+    pub facts: Facts,
+    pub cands: BTreeMap<RuleId, Vec<Cand>>,
+    pub retires: BTreeMap<RuleId, Vec<RetireRec>>,
+    /// By the retirement they cancel.
+    pub cancels: BTreeMap<EventId, Vec<CancelRec>>,
+    /// By what they approve: a retire event's id or an allow's rule id.
+    pub approvals: BTreeMap<String, Vec<ApprovalRec>>,
+    pub mappings: Mappings,
+    pub exits: BTreeMap<RuleId, Vec<ExitRec>>,
+    /// Heartbeats per device by `received`; the last is the latest.
+    pub heartbeats: BTreeMap<ClientId, BTreeSet<(TimeMs, EventId)>>,
+    /// Contributions per rule, aggregate and other device by `received`; the
+    /// last is the latest.
+    #[allow(clippy::type_complexity)]
+    pub contributions: BTreeMap<
+        RuleId,
+        BTreeMap<u32, BTreeMap<ClientId, BTreeMap<(TimeMs, EventId), Contribution>>>,
+    >,
+    /// This device's usage by start time.
+    pub usage: BTreeMap<(TimeMs, EventId), UsageRec>,
+    /// The longest usage interval ever indexed, to bound how far before a
+    /// window an interval reaching into it can start.
+    pub longest_usage_ms: i64,
+    /// This device's opens by time, with their activity.
+    pub opens: BTreeMap<(TimeMs, EventId), u32>,
+    /// This device's unlocks by its own clock.
+    pub unlocks: BTreeSet<(TimeMs, EventId)>,
+    /// This device's context values per key by the event's own time; the last
+    /// is the latest.
+    pub context: BTreeMap<String, BTreeMap<(TimeMs, EventId), String>>,
+    /// Only the event types some rule's `events` source names.
+    pub kinds: BTreeMap<String, KindIndex>,
+    /// Every distinct activity in `usage` and `opens`.
+    pub acts: Vec<ActOwned>,
+    act_ids: BTreeMap<ActOwned, u32>,
+    /// Changes to `usage` and `opens`, oldest first. `log[0]` is change
+    /// number `log_base`.
+    pub log: Vec<Delta>,
+    pub log_base: usize,
+    pub dirty: Dirty,
+}
+
+/// The smallest event id, for range bounds.
+pub(crate) fn first_id() -> EventId {
+    EventId::new_unchecked(String::new())
+}
+
+/// How many changes the log holds before it is cleared. Running values that
+/// fall behind a cleared log are worked out again from the events.
+const LOG_LIMIT: usize = 4096;
+
+impl Index {
+    pub fn build<'a>(events: impl IntoIterator<Item = &'a Stored>, facts: &Facts) -> Self {
+        let mut index = Self {
+            facts: facts.clone(),
+            cands: BTreeMap::new(),
+            retires: BTreeMap::new(),
+            cancels: BTreeMap::new(),
+            approvals: BTreeMap::new(),
+            mappings: Mappings::default(),
+            exits: BTreeMap::new(),
+            heartbeats: BTreeMap::new(),
+            contributions: BTreeMap::new(),
+            usage: BTreeMap::new(),
+            longest_usage_ms: 0,
+            opens: BTreeMap::new(),
+            unlocks: BTreeSet::new(),
+            context: BTreeMap::new(),
+            kinds: BTreeMap::new(),
+            acts: Vec::new(),
+            act_ids: BTreeMap::new(),
+            log: Vec::new(),
+            log_base: 0,
+            dirty: Dirty::default(),
+        };
+        for event in events {
+            index.update(None, Some(event));
+        }
+        index.log.clear();
+        index.dirty = Dirty {
+            all: true,
+            ..Dirty::default()
+        };
         index
     }
 
-    fn add(&mut self, e: &'a Stored, facts: &'a Facts, now: TimeMs, device_zone: Option<Tz>) {
-        let Some(client) = facts.clients.get(&e.sender) else {
+    /// The number of the next change to `usage` or `opens`.
+    pub fn log_end(&self) -> usize {
+        self.log_base + self.log.len()
+    }
+
+    /// Whether the event can feed an `events` aggregate source: its sender is
+    /// known, and the relay has stamped it unless this device made it.
+    fn countable(&self, e: &Stored) -> bool {
+        self.facts.clients.contains_key(&e.sender)
+            && (e.received.is_some() || e.sender == self.facts.this_device)
+    }
+
+    /// Starts indexing an event type, from the events held.
+    pub fn watch_kind<'a>(&mut self, kind: &str, events: impl IntoIterator<Item = &'a Stored>) {
+        if self.kinds.contains_key(kind) {
             return;
-        };
+        }
+        let mut index = KindIndex::default();
+        for e in events {
+            if e.body.kind == kind && self.countable(e) {
+                match e.received {
+                    Some(received) => index.stamped.insert((received, e.id.clone())),
+                    None => index.unsent.insert(e.id.clone()),
+                };
+            }
+        }
+        self.kinds.insert(kind.to_owned(), index);
+    }
+
+    /// Replaces `old` with `new`: either may be absent, and if both are
+    /// present they are the same event before and after the relay stamped it.
+    pub fn update(&mut self, old: Option<&Stored>, new: Option<&Stored>) {
+        let countable = |e: &Stored| self.countable(e).then_some((e.id.clone(), e.received));
+        let (was, is) = (old.and_then(countable), new.and_then(countable));
+        if was != is {
+            let kind = old.or(new).map(|e| e.body.kind.as_str()).unwrap_or("");
+            if let Some(index) = self.kinds.get_mut(kind) {
+                if let Some((id, received)) = was {
+                    match received {
+                        Some(received) => index.stamped.remove(&(received, id)),
+                        None => index.unsent.remove(&id),
+                    };
+                }
+                if let Some((id, received)) = is {
+                    match received {
+                        Some(received) => index.stamped.insert((received, id)),
+                        None => index.unsent.insert(id),
+                    };
+                }
+                self.dirty.kinds.insert(kind.to_owned());
+            }
+        }
+
+        let before = old.and_then(|e| self.classify(e));
+        let after = new.and_then(|e| self.classify(e));
+        if before == after {
+            return;
+        }
+        if let (Some(e), Some(entry)) = (old, before) {
+            self.remove(&e.id, entry);
+        }
+        if let (Some(e), Some(entry)) = (new, after) {
+            self.add(&e.id, entry);
+        }
+    }
+
+    /// Decides whether an event counts and as what. This is where the rules
+    /// in "Which events count" of `docs/engine.md` are applied.
+    fn classify(&self, e: &Stored) -> Option<Entry> {
+        let facts = &self.facts;
+        let client = facts.clients.get(&e.sender)?;
         let mine = e.sender == facts.this_device;
         // Only this device can hold events the relay hasn't stamped.
         if e.received.is_none() && !mine {
-            return;
+            return None;
         }
         let stream = facts.streams.get(&e.stream);
         let class = stream.map(|s| s.class);
@@ -264,197 +353,304 @@ impl<'a> Index<'a> {
             && client.kind == ClientKind::Device;
         let in_rules = class == Some(StreamClass::Rules);
         let in_state = class == Some(StreamClass::State) && client.kind == ClientKind::Device;
-        let at_now = e.received.unwrap_or(now);
-
-        self.countable.push(Countable {
-            sender: &e.sender,
-            kind: &e.body.kind,
-            time: at_now,
-            data: &e.body.data,
-        });
-
-        let event = match &e.parsed {
-            Parsed::Rule(Some(read)) if in_rules => {
-                self.add_rule(e, read, client, now, device_zone);
-                return;
-            }
-            Parsed::Core(event) => event,
-            _ => return,
-        };
         let caps = client.rules.as_ref();
-        match event {
-            CoreEvent::Retire(retire) if in_rules => {
-                if let Some(received) = e.received {
-                    self.retires.push(RetireEntry {
-                        event: &e.id,
-                        rule: &retire.rule,
-                        person: &client.person,
-                        can_retire: caps.is_some_and(|c| c.retire),
-                        received,
-                    });
+        let event = || e.id.clone();
+        let person = || client.person.clone();
+
+        Some(match &e.parsed {
+            Parsed::Rule(Some(read)) if in_rules => {
+                let rule = &read.rule;
+                if rule.owner != client.person {
+                    return None;
                 }
+                let caps = caps?;
+                match rule.kind {
+                    RuleKind::Block => {
+                        let cap = caps.add_block.as_ref()?;
+                        if let Some(max) = cap.max_retire_ms {
+                            let terms = &rule.retire;
+                            if !read.retirable
+                                || terms.delay_ms > max
+                                || terms.not_before.is_some()
+                                || terms.approver.is_some()
+                            {
+                                return None;
+                            }
+                        }
+                    }
+                    // An allow counts only once the relay has stamped it.
+                    RuleKind::Allow if !caps.add_allow || e.received.is_none() => return None,
+                    RuleKind::Allow => {}
+                }
+                Entry::Rule(
+                    Box::new(Cand {
+                        event: event(),
+                        received: e.received,
+                        read: (**read).clone(),
+                    }),
+                    rule.id.clone(),
+                )
             }
-            CoreEvent::Cancel(cancel) if in_rules => self.cancels.push(CancelEntry {
-                retire: &cancel.retire,
-                person: &client.person,
-                received: at_now,
-            }),
-            CoreEvent::Mapping(mapping) if in_rules => self.mappings.push(MappingEntry {
-                event: &e.id,
+            Parsed::Retire(retire) if in_rules => Entry::Retire(
+                retire.rule.clone(),
+                RetireRec {
+                    event: event(),
+                    person: person(),
+                    can_retire: caps.is_some_and(|c| c.retire),
+                    received: e.received?,
+                },
+            ),
+            Parsed::Cancel(cancel) if in_rules => Entry::Cancel(
+                cancel.retire.clone(),
+                CancelRec {
+                    event: event(),
+                    person: person(),
+                    received: e.received,
+                },
+            ),
+            Parsed::Mapping(mapping) if in_rules => Entry::Mapping(MappingRec {
+                event: event(),
                 op: mapping.op,
-                member: &mapping.member,
-                label: &mapping.label,
+                member: mapping.member.clone(),
+                label: mapping.label.clone(),
                 received: e.received,
                 add_block: caps.is_some_and(|c| c.add_block.is_some()),
                 add_allow: caps.is_some_and(|c| c.add_allow),
             }),
-            CoreEvent::Attestation(attestation) if attestation.kind == "approval" => {
-                if let (Some(subject), Some(received)) = (&attestation.subject, e.received) {
-                    self.approvals.push(Approval {
-                        subject,
-                        person: &client.person,
-                        received,
-                    });
-                }
+            Parsed::Approval { subject } => Entry::Approval(
+                subject.clone()?,
+                ApprovalRec {
+                    event: event(),
+                    person: person(),
+                    received: e.received?,
+                },
+            ),
+            Parsed::ExitReceipt { rule } if own_detail => Entry::Exit(
+                rule.clone()?,
+                ExitRec {
+                    event: event(),
+                    person: person(),
+                    received: e.received,
+                },
+            ),
+            Parsed::Heartbeat if in_state => Entry::Heartbeat(e.sender.clone(), e.received?),
+            Parsed::Contribution(contribution) if in_state && !mine => {
+                Entry::Contribution(e.sender.clone(), e.received?, contribution.clone())
             }
-            CoreEvent::Receipt(receipt) if own_detail && receipt.kind == ReceiptKind::ExitUsed => {
-                if let Some(rule) = &receipt.rule {
-                    self.exits.push(ExitReceipt {
-                        rule,
-                        person: &client.person,
-                        received: e.received,
-                    });
-                }
+            // Other devices' usage reaches this device only as contributions.
+            Parsed::Usage {
+                seconds,
+                items,
+                act,
+            } if own_detail && mine => Entry::Usage {
+                start: e.body.time,
+                end: e.body.time.plus(i64::from(*seconds) * TimeMs::SECOND),
+                items: *items,
+                act: act.clone(),
+            },
+            Parsed::Open { act } if own_detail && mine => Entry::Open(e.body.time, act.clone()),
+            Parsed::Unlock if own_detail && mine => Entry::Unlock(e.body.time),
+            Parsed::Context(context) if own_detail && mine => {
+                Entry::Context(context.key.clone(), e.body.time, context.value.clone())
             }
-            CoreEvent::Heartbeat(_) if in_state => {
-                if let Some(received) = e.received {
-                    let latest = self.heartbeats.entry(&e.sender).or_insert(received);
-                    *latest = (*latest).max(received);
-                }
+            _ => return None,
+        })
+    }
+
+    fn act_id(&mut self, act: ActOwned) -> u32 {
+        if let Some(id) = self.act_ids.get(&act) {
+            return *id;
+        }
+        let id = u32::try_from(self.acts.len()).unwrap_or(u32::MAX);
+        self.acts.push(act.clone());
+        self.act_ids.insert(act, id);
+        id
+    }
+
+    fn log(&mut self, delta: Delta) {
+        if self.log.len() >= LOG_LIMIT {
+            self.log_base += self.log.len();
+            self.log.clear();
+        }
+        self.log.push(delta);
+        self.dirty.target = true;
+    }
+
+    fn add(&mut self, id: &EventId, entry: Entry) {
+        match entry {
+            Entry::Rule(cand, rule) => {
+                self.cands.entry(rule).or_default().push(*cand);
+                self.dirty.all = true;
             }
-            CoreEvent::Contribution(contribution) if in_state && !mine => {
-                let order = (at_now, &e.id);
-                let key = (&e.sender, &contribution.rule, contribution.aggregate);
-                match self.contributions.get(&key) {
-                    Some((existing, _)) if *existing >= order => {}
-                    _ => {
-                        self.contributions.insert(key, (order, contribution));
-                    }
-                }
+            Entry::Retire(rule, rec) => {
+                self.retires.entry(rule).or_default().push(rec);
+                self.dirty.all = true;
             }
-            CoreEvent::Usage(usage) if own_detail => {
-                let seconds = i64::from(usage.seconds) * TimeMs::SECOND;
-                self.usage.push(UsageEntry {
-                    sender: &e.sender,
-                    start: e.body.time,
-                    end: e.body.time.plus(seconds),
-                    items: usage.items.unwrap_or(0),
-                    act: Act {
-                        device: &e.sender,
-                        app: usage.app.as_deref(),
-                        domain: usage.domain.as_deref(),
-                        service: usage.service.as_deref(),
-                        category: usage.category.as_deref(),
-                        section: usage.section.as_deref(),
-                        local: None,
-                    },
+            Entry::Cancel(retire, rec) => {
+                self.cancels.entry(retire).or_default().push(rec);
+                self.dirty.all = true;
+            }
+            Entry::Mapping(rec) => {
+                self.mappings.all.insert(id.clone(), rec);
+                self.mappings.stale = true;
+                self.dirty.all = true;
+            }
+            Entry::Approval(subject, rec) => {
+                self.approvals.entry(subject).or_default().push(rec);
+                self.dirty.all = true;
+            }
+            Entry::Exit(rule, rec) => {
+                self.exits.entry(rule.clone()).or_default().push(rec);
+                self.dirty.rules.insert(rule);
+            }
+            Entry::Heartbeat(sender, received) => {
+                self.heartbeats
+                    .entry(sender)
+                    .or_default()
+                    .insert((received, id.clone()));
+                self.dirty.heartbeats = true;
+            }
+            Entry::Contribution(sender, received, contribution) => {
+                self.dirty.rules.insert(contribution.rule.clone());
+                self.contributions
+                    .entry(contribution.rule.clone())
+                    .or_default()
+                    .entry(contribution.aggregate)
+                    .or_default()
+                    .entry(sender)
+                    .or_default()
+                    .insert((received, id.clone()), contribution);
+            }
+            Entry::Usage {
+                start,
+                end,
+                items,
+                act,
+            } => {
+                let act = self.act_id(act);
+                self.longest_usage_ms = self.longest_usage_ms.max(end.since(start));
+                self.usage
+                    .insert((start, id.clone()), UsageRec { end, items, act });
+                self.log(Delta {
+                    added: true,
+                    start,
+                    usage: Some((end, items)),
+                    act,
                 });
             }
-            CoreEvent::Session(session) if own_detail => match session.kind {
-                SessionKind::Open => self.opens.push(OpenEntry {
-                    sender: &e.sender,
-                    time: e.body.time,
-                    act: Act {
-                        device: &e.sender,
-                        app: session.app.as_deref(),
-                        domain: None,
-                        service: session.service.as_deref(),
-                        category: session.category.as_deref(),
-                        section: None,
-                        local: None,
-                    },
-                }),
-                SessionKind::Unlock if mine => self.unlocks.push(e.body.time),
-                SessionKind::Unlock => {}
-            },
-            CoreEvent::Context(context) if own_detail && mine => {
-                let order = (e.body.time, &e.id);
-                match self.context.get(context.key.as_str()) {
-                    Some((existing, _)) if *existing >= order => {}
-                    _ => {
-                        self.context.insert(&context.key, (order, &context.value));
-                    }
-                }
+            Entry::Open(time, act) => {
+                let act = self.act_id(act);
+                self.opens.insert((time, id.clone()), act);
+                self.log(Delta {
+                    added: true,
+                    start: time,
+                    usage: None,
+                    act,
+                });
             }
-            _ => {}
+            Entry::Unlock(time) => {
+                self.unlocks.insert((time, id.clone()));
+                self.dirty.target = true;
+            }
+            Entry::Context(key, time, value) => {
+                self.context
+                    .entry(key)
+                    .or_default()
+                    .insert((time, id.clone()), value);
+                self.dirty.context = true;
+            }
         }
     }
 
-    /// Admits a `core/rule` from the `rules` stream if its sender may add it.
-    fn add_rule(
-        &mut self,
-        e: &'a Stored,
-        read: &ReadRule,
-        client: &crate::facts::ClientFacts,
-        now: TimeMs,
-        device_zone: Option<Tz>,
-    ) {
-        let rule = &read.rule;
-        if rule.owner != client.person {
-            return;
+    fn remove(&mut self, id: &EventId, entry: Entry) {
+        fn drop_from<K: Ord, R>(map: &mut BTreeMap<K, Vec<R>>, key: &K, is: impl Fn(&R) -> bool) {
+            if let Some(list) = map.get_mut(key) {
+                list.retain(|r| !is(r));
+                if list.is_empty() {
+                    map.remove(key);
+                }
+            }
         }
-        let Some(caps) = &client.rules else {
-            return;
-        };
-        match rule.kind {
-            RuleKind::Block => {
-                let Some(cap) = &caps.add_block else {
-                    return;
-                };
-                if let Some(max) = cap.max_retire_ms {
-                    let terms = &rule.retire;
-                    if !read.retirable
-                        || terms.delay_ms > max
-                        || terms.not_before.is_some()
-                        || terms.approver.is_some()
-                    {
-                        return;
+        match entry {
+            Entry::Rule(_, rule) => {
+                drop_from(&mut self.cands, &rule, |c| &c.event == id);
+                self.dirty.all = true;
+            }
+            Entry::Retire(rule, _) => {
+                drop_from(&mut self.retires, &rule, |r| &r.event == id);
+                self.dirty.all = true;
+            }
+            Entry::Cancel(retire, _) => {
+                drop_from(&mut self.cancels, &retire, |c| &c.event == id);
+                self.dirty.all = true;
+            }
+            Entry::Mapping(_) => {
+                self.mappings.all.remove(id);
+                self.mappings.stale = true;
+                self.dirty.all = true;
+            }
+            Entry::Approval(subject, _) => {
+                drop_from(&mut self.approvals, &subject, |a| &a.event == id);
+                self.dirty.all = true;
+            }
+            Entry::Exit(rule, _) => {
+                drop_from(&mut self.exits, &rule, |x| &x.event == id);
+                self.dirty.rules.insert(rule);
+            }
+            Entry::Heartbeat(sender, received) => {
+                if let Some(set) = self.heartbeats.get_mut(&sender) {
+                    set.remove(&(received, id.clone()));
+                    if set.is_empty() {
+                        self.heartbeats.remove(&sender);
                     }
                 }
+                self.dirty.heartbeats = true;
             }
-            // An allow counts only once the relay has stamped it.
-            RuleKind::Allow if !caps.add_allow || e.received.is_none() => return,
-            RuleKind::Allow => {}
-        }
-
-        let mut entry = RuleEntry {
-            rule: rule.clone(),
-            event: e.id.clone(),
-            received: e.received.unwrap_or(now),
-            unreadable: read.unreadable,
-            retirable: read.retirable,
-            zone: Tz::UTC,
-        };
-        if !entry.unreadable {
-            match rule_zone(&rule.time, device_zone) {
-                Some(zone) => entry.zone = zone,
-                // A zone we can't resolve fails closed like an unreadable rule.
-                None if rule.kind == RuleKind::Allow => return,
-                None => {
-                    entry.unreadable = true;
-                    entry.rule.when = Condition::Always;
-                    entry.rule.unless = None;
-                    entry.rule.action = vec![Action::Block { close: false }];
+            Entry::Contribution(sender, received, contribution) => {
+                if let Some(set) = self
+                    .contributions
+                    .get_mut(&contribution.rule)
+                    .and_then(|by| by.get_mut(&contribution.aggregate))
+                    .and_then(|by| by.get_mut(&sender))
+                {
+                    set.remove(&(received, id.clone()));
                 }
+                self.dirty.rules.insert(contribution.rule);
             }
-        }
-
-        // Rule ids are unique; if two events claim one, the first to arrive wins.
-        match self.rules.get(&rule.id) {
-            Some(existing)
-                if (existing.received, &existing.event) <= (entry.received, &entry.event) => {}
-            _ => {
-                self.rules.insert(rule.id.clone(), entry);
+            Entry::Usage {
+                start,
+                end,
+                items,
+                act,
+            } => {
+                let act = self.act_id(act);
+                self.usage.remove(&(start, id.clone()));
+                self.log(Delta {
+                    added: false,
+                    start,
+                    usage: Some((end, items)),
+                    act,
+                });
+            }
+            Entry::Open(time, act) => {
+                let act = self.act_id(act);
+                self.opens.remove(&(time, id.clone()));
+                self.log(Delta {
+                    added: false,
+                    start: time,
+                    usage: None,
+                    act,
+                });
+            }
+            Entry::Unlock(time) => {
+                self.unlocks.remove(&(time, id.clone()));
+                self.dirty.target = true;
+            }
+            Entry::Context(key, time, _) => {
+                if let Some(values) = self.context.get_mut(&key) {
+                    values.remove(&(time, id.clone()));
+                }
+                self.dirty.context = true;
             }
         }
     }

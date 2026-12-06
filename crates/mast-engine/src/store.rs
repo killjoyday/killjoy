@@ -1,0 +1,206 @@
+//! Events as the engine keeps them: the envelope fields it needs, the body
+//! (for snapshots and for `events` aggregate sources) and the body read once
+//! into the few shapes evaluation uses.
+
+use mast_model::{
+    Action, Attestation, Body, Cancel, ClientId, Condition, Context, Contribution, Decoded,
+    EventId, Heartbeat, Mapping, PersonId, Receipt, ReceiptKind, Retire, RetireTerms, Rule, RuleId,
+    RuleKind, RuleTime, Session, SessionKind, Silence, StreamId, Target, TimeMs, Usage,
+    MODEL_VERSION,
+};
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Debug, Clone)]
+pub(crate) struct Stored {
+    pub id: EventId,
+    pub stream: StreamId,
+    pub sender: ClientId,
+    pub received: Option<TimeMs>,
+    pub body: Body,
+    pub parsed: Parsed,
+}
+
+impl Stored {
+    pub fn of(event: &Decoded) -> Self {
+        Self {
+            id: event.id.clone(),
+            stream: event.stream.clone(),
+            sender: event.sender.clone(),
+            received: event.received,
+            parsed: Parsed::of(&event.body),
+            body: event.body.clone(),
+        }
+    }
+}
+
+/// The identity of an activity, as usage and session events report it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ActOwned {
+    pub app: Option<String>,
+    pub domain: Option<String>,
+    pub service: Option<String>,
+    pub category: Option<String>,
+    pub section: Option<String>,
+}
+
+/// What a body means to the engine. A core body that doesn't parse, a core
+/// type evaluation never looks at and every `app.*` type are all `Other`:
+/// only `events` aggregate sources can see those.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Parsed {
+    /// A `core/rule`, read as far as this build can. `None` if unusable.
+    Rule(Option<Box<ReadRule>>),
+    Retire(Retire),
+    Cancel(Cancel),
+    Mapping(Mapping),
+    /// A `core/attestation` of kind `approval`.
+    Approval {
+        subject: Option<String>,
+    },
+    /// A `core/receipt` of kind `exit_used`.
+    ExitReceipt {
+        rule: Option<RuleId>,
+    },
+    Heartbeat,
+    Contribution(Contribution),
+    Usage {
+        seconds: u32,
+        items: u32,
+        act: ActOwned,
+    },
+    Open {
+        act: ActOwned,
+    },
+    Unlock,
+    Context(Context),
+    Other,
+}
+
+impl Parsed {
+    pub fn of(body: &Body) -> Self {
+        fn read<'de, T: Deserialize<'de>>(data: &'de Value) -> Option<T> {
+            T::deserialize(data).ok()
+        }
+        let data = &body.data;
+        let parsed = match body.kind.as_str() {
+            "core/rule" => Some(Self::Rule(read_rule(data).map(Box::new))),
+            "core/retire" => read(data).map(Self::Retire),
+            "core/cancel" => read(data).map(Self::Cancel),
+            "core/mapping" => read(data).map(Self::Mapping),
+            "core/attestation" => read::<Attestation>(data).map(|a| {
+                if a.kind == "approval" {
+                    Self::Approval { subject: a.subject }
+                } else {
+                    Self::Other
+                }
+            }),
+            "core/receipt" => read::<Receipt>(data).map(|r| {
+                if r.kind == ReceiptKind::ExitUsed {
+                    Self::ExitReceipt { rule: r.rule }
+                } else {
+                    Self::Other
+                }
+            }),
+            "core/heartbeat" => read::<Heartbeat>(data).map(|_| Self::Heartbeat),
+            "core/contribution" => read(data).map(Self::Contribution),
+            "core/usage" => read::<Usage>(data).map(|u| Self::Usage {
+                seconds: u.seconds,
+                items: u.items.unwrap_or(0),
+                act: ActOwned {
+                    app: u.app,
+                    domain: u.domain,
+                    service: u.service,
+                    category: u.category,
+                    section: u.section,
+                },
+            }),
+            "core/session" => read::<Session>(data).map(|s| match s.kind {
+                SessionKind::Open => Self::Open {
+                    act: ActOwned {
+                        app: s.app,
+                        domain: None,
+                        service: s.service,
+                        category: s.category,
+                        section: None,
+                    },
+                },
+                SessionKind::Unlock => Self::Unlock,
+            }),
+            "core/context" => read(data).map(Self::Context),
+            _ => None,
+        };
+        parsed.unwrap_or(Self::Other)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReadRule {
+    pub rule: Rule,
+    pub unreadable: bool,
+    pub retirable: bool,
+}
+
+/// Reads a rule body. A rule this build understands must parse and validate.
+/// A rule for a newer model version is read leniently into a plain block of
+/// its target, so it can fail closed.
+fn read_rule(data: &Value) -> Option<ReadRule> {
+    let min_version = data.get("min_version").and_then(Value::as_u64).unwrap_or(1);
+    if min_version <= u64::from(MODEL_VERSION) {
+        let rule = Rule::deserialize(data).ok()?;
+        rule.validate().ok()?;
+        return Some(ReadRule {
+            rule,
+            unreadable: false,
+            retirable: true,
+        });
+    }
+    // An allow we can't read would only loosen things: ignore it.
+    if data.get("kind").and_then(Value::as_str) == Some("allow") {
+        return None;
+    }
+    let field = |name: &str| data.get(name).and_then(Value::as_str);
+    let id = RuleId::parse(field("id")?).ok()?;
+    let owner = PersonId::parse(field("owner")?).ok()?;
+    let subject = PersonId::parse(field("subject")?).ok()?;
+    // A target we can't read is everything.
+    let target = data
+        .get("target")
+        .and_then(|t| Target::deserialize(t).ok())
+        .unwrap_or(Target::AllExcept(Vec::new()));
+    let (retire, retirable) = match data.get("retire") {
+        None => (RetireTerms::default(), true),
+        Some(terms) => match RetireTerms::deserialize(terms) {
+            Ok(terms) => (terms, true),
+            Err(_) => (RetireTerms::default(), false),
+        },
+    };
+    Some(ReadRule {
+        rule: plain_block(Rule {
+            id,
+            kind: RuleKind::Block,
+            owner,
+            subject,
+            name: String::new(),
+            target,
+            when: Condition::Always,
+            unless: None,
+            action: Vec::new(),
+            time: RuleTime::default(),
+            on_silence: Silence::default(),
+            min_version: u32::try_from(min_version).unwrap_or(u32::MAX),
+            retire,
+        }),
+        unreadable: true,
+        retirable,
+    })
+}
+
+/// The block applied in place of a rule this device can't evaluate: its
+/// target, always in force, with no exit.
+pub(crate) fn plain_block(mut rule: Rule) -> Rule {
+    rule.when = Condition::Always;
+    rule.unless = None;
+    rule.action = vec![Action::Block { close: false }];
+    rule
+}

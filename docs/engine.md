@@ -12,18 +12,31 @@ The node owns one `Engine` and:
 2. calls `Engine::evaluate(&facts, &now)` after new events arrive and at `next_change`. It returns the blocks in force, this device's contributions to publish, the rules whose exit this device must record, and the next time an answer could change without a new event;
 3. calls `Engine::decide(&facts, &now, &activity)` when the platform asks about one app, site or section.
 4. calls `Engine::rules(&facts, &now)` to list every rule with its state (in force, lifted, retiring, retired, and which blocks an allow wins against), for the local API. It changes nothing.
+5. calls `Engine::prune(&facts, &now, &Retention::default())` now and then (once a day is plenty) to drop the events that can no longer change an answer. See "Retention".
 
 `Facts` is what the engine can't learn from events: each client's kind, person and rule capabilities (from its verified grant), each stream's class and owner, and which client is this device. `Now` is the relay-clock time, the device's IANA zone, and when this device last heard from the relay.
 
-`Engine::snapshot` returns the whole state as JSON (every event plus the exit memory described below). `Engine::restore` rebuilds an engine that gives identical answers. Facts aren't part of the snapshot.
+`Engine::snapshot` returns the whole state as JSON (every event held plus the exit memory described below). `Engine::restore` rebuilds an engine that gives identical answers. Facts aren't part of the snapshot, and neither is anything the engine caches. The format is unchanged since the first engine, so older snapshots restore.
 
 `day_start` and `week_start` give the start of a rule's current day or week. `templates` builds the end-user templates (daily limit, bedtime, focus session, break the loop, earn it, lock now) as ordinary rules.
 
 ## Design
 
-- **Everything is derived from the set of events at evaluation time.** The engine keeps events in a map keyed by event id and rebuilds an index of the ones that count on each evaluation. Order of arrival and duplicates can't matter. There is no cache yet.
+- **Answers depend only on the set of events held, the facts and the time.** Order of arrival and duplicates can't matter. Everything else the engine keeps is a cache of something those three determine, and is rebuilt when it is missing.
 - **The one piece of memory** is, per rule, when this device last saw its granted exit condition false (see "Exits"). It is in the snapshot.
-- **`next_change`** comes from recording, at every comparison against the clock, the instant at which that comparison would flip. The earliest such instant after now is returned. It can be earlier than a real change (waking early is harmless) and, for a rolling window of usage seconds, slightly later than the exact threshold crossing (the engine wakes at the next interval boundary).
+- **`next_change`** comes from recording, at every comparison against the clock, the instant at which that comparison would flip. The earliest such instant after now is returned. The promise is that, with no new event, no change of facts and no change in `last_heard`, every answer of `evaluate` and `decide` stays the same until then. It can be earlier than a real change (waking early is harmless) but never later. For a rolling window of usage seconds it is the exact instant the sum crosses the threshold.
+- **Two engines.** `mast_engine::reference` (behind the `reference` feature, which the crate's own tests and benchmark turn on) is the first engine: it rebuilds everything from the events on every call. It is slow and obviously derived from the rules in this file. The engine proper must agree with it exactly; `tests/properties.rs` checks that over generated histories, along with the `next_change` promise, independence from arrival order, and that pruning changes nothing. A behaviour change is made in both, and `tests/regressions.rs` names every disagreement and bug those tests have found. Set `MAST_PROPTEST_CASES` for a longer run (the default is 96 histories per property).
+
+## What is indexed and cached
+
+A call costs what the rules and the events inside their windows cost, not the whole history.
+
+- **The index** is built once and updated by each `apply`: the rule, retirement, cancellation, approval and mapping events that pass the checks in "Which events count"; the latest heartbeat per device; contributions by rule, aggregate and device; this device's usage ordered by start, its opens and unlocks ordered by time; the latest context per key; exit receipts per rule; and, for event types some rule's `events` source names, those events ordered by `received`. Mappings have lookup tables by label and by member, so resolving an activity touches only the mappings that could name it. Replacing an unsent event with its stamped copy removes the old entry and adds the new one. A change of facts rebuilds the index.
+- **Each rule keeps its state** (in force, lifted, retired, what it contributes) together with the time until which that state holds. The state is worked out again only when that time comes, when an event the rule depends on arrives (usage, opens and unlocks for a rule with a target aggregate or a session window; context; heartbeats for a rule with a silence policy; its own contributions and exit receipts; the event types it names), when any rule, retirement, cancellation, approval or mapping arrives, or when `last_heard` moves across the rule's silence threshold. A state that depends on an unsent event is good only for the instant it was computed at.
+- **Aggregates are kept as running sums** per rule and window. A new usage event or open is added to the sums it falls in; a sum is started again only when its window moves on. Rolling windows find their events by time range.
+- **Whether an activity matches a rule's target** is remembered per rule and activity, with the time until which the answer holds (a loosening mapping can mature).
+- **Schedule and calendar windows** are remembered until their next boundary.
+- `decide` and `rules` take `&self` and still fill these caches, behind a lock. Cloning an engine or restoring a snapshot starts with empty caches; the first call afterwards builds the index from the events held.
 
 ## Which events count
 
@@ -99,8 +112,49 @@ Days, weeks and schedules use the rule's zone, or the device's when the rule say
 - `Evaluation::blocks` lists blocks in force regardless of allows, because allows work per activity. A platform applying a device-wide action (lock out, slow network, held notifications, grayscale) should still ask `decide` about each activity it is about to restrict; a lock-out's own allowlist travels with the action for the platform to honour.
 - `Decision` lists every restricting block, ordered by rule id. The engine doesn't choose an action: the platform uses the first action of each restriction it can enforce.
 
-## Not yet done
+## Retention
 
-- **No pruning.** The engine keeps every event it is given, and snapshots grow with history. Superseded heartbeats and contributions, and usage older than every rule's longest window, could be dropped. Until then the node should feed it a bounded history.
-- **No caching.** Each `evaluate` and `decide` rebuilds the index from every event.
-- **Sessions carry less identity than usage.** A `core/session` has no domain or section, so an `opens` aggregate on a domain or section target never counts anything.
+`Engine::prune(&facts, &now, &retention)` drops the events that can no longer change an answer and returns their ids (`Pruned::dropped`) and how many are left (`Pruned::kept`). A snapshot taken afterwards holds only what was kept. `Retention::keep_ms` (nine days by default, which covers every hour, day and week window) is how much recent history is kept whatever the rules say.
+
+What is kept:
+
+- **Forever:** every rule, retirement, cancellation, mapping and approval event, readable or not. They are few, and old ones still decide who holds a rule id, when an allow matured and whether a retirement stands.
+- **Until sent:** every event without a `received` time.
+- **The latest of each:** the latest heartbeat per sender; the latest contribution per sender, rule and aggregate; the latest context value per sender and key; per device, the latest unlock that is not ahead of the clock, and any dated after it; per rule, the latest exit receipt already received, and any after it. "Latest" is judged per sender and stream.
+- **This device's usage and opens** back to the longest window any rule reads them over, and never less than `keep_ms`: two hours for an hour window, 50 hours for a day, eight days and two hours for a week (the slack covers daylight-saving changes and zones that skipped a day), the length of a rolling window, and back to the current session's unlock for a session window (everything, if no unlock is known).
+- **Events of a type some rule's `events` source names,** back to that source's window in the same way.
+- **Everything received within `keep_ms`,** apart from heartbeats, contributions and the other types of which only the latest matters.
+
+Everything else goes. In particular other devices' usage, sessions and context are dropped once older than `keep_ms`: the engine never reads them (other devices count through contributions), and they are kept that long only so a change of facts doesn't surprise anyone.
+
+A rule stops pinning history once its retirement took effect at least `keep_ms` ago. A rule that lost its id to an earlier event, or that the sender had no right to add, still pins its windows: which rule counts can depend on facts.
+
+**The promise.** After a prune at time T, every `evaluate`, `decide` and `rules` call with a time at or after T answers exactly as it would have without the prune, including `next_change`, for the rules held at T. A rule that arrives later is evaluated exactly if its windows reach no further back than `keep_ms` before T; a rule with a longer window (a 30-day rolling limit added today) sees only the kept part of the past, so it undercounts until its window has passed. The promise assumes the facts don't change in a way that makes old events count differently, the clock isn't taken back before T, and no cancellation turns up later stamped before T for a retirement that had long taken effect.
+
+**For the node.** The ids in `Pruned::dropped` are events the engine will never need again. The node can delete them from the store it replays into the engine at start-up, or keep them for its own purposes (history for the local API, say) and just not replay them; replaying a dropped event is harmless, it only brings the memory back until the next prune. A node that restores the engine from a snapshot instead of replaying gets the pruned state for free.
+
+## Cost
+
+`rcargo bench -p mast-engine` (`benches/device.rs`) times each call on a phone with 90 days of history from three devices under 25 rules, for the reference and for the engine before and after a prune, and reports memory. It checks that all three agree before timing anything.
+
+On the shared build machine in December 2026, with 96,945 events (medians):
+
+| Call | Reference | Engine | Engine, pruned |
+| --- | --- | --- | --- |
+| `evaluate`, nothing new | 43 ms | 3.6 µs | 3.8 µs |
+| `evaluate` after a new usage event | 52 ms | 65 µs | 61 µs |
+| `decide` | 39 ms | 2.6 µs | 2.6 µs |
+| `decide` straight after a new usage event | 46 ms | 63 µs | 60 µs |
+| `rules` | 41 ms | 14 µs | 14 µs |
+| `apply`, a new usage event | 9.7 µs | 2.0 µs | 1.7 µs |
+| `snapshot` | 513 ms | 220 ms | 32 ms |
+| `restore` | 574 ms | 238 ms | 31 ms |
+| first `evaluate` after a restore | 49 ms | 46 ms | 6 ms |
+| memory, events and index | 240 MB | 173 MB | 30 MB |
+
+The first prune took 157 ms and kept 15,276 events (a 4.5 MB snapshot instead of 28 MB); the next day's took 4 ms. Almost all the memory is the events themselves, about 2 KB each, most of it their JSON bodies.
+
+## Open
+
+- **Opens on a domain or section target never count.** A `core/session` carries an app, a service and a category but no domain or section, so `target_opens` over a target that names a domain or a section finds nothing. The engine can't repair this from what it is given: guessing opens from usage would count a long visit, which the tracker reports a minute at a time, as many opens or as none, depending on a threshold nobody chose. The fix is in the model: give `Session` optional `domain` and `section` fields, as `Usage` has. The node's tracker already knows both when it records an open, and the engine then needs one change, carrying the two fields into the open's activity in `store.rs`. That touches `docs/protocol.md`, `mast-model` and the tracker, so it is left as a proposal here.
+- **Usage in a local selection is never counted.** `Matcher::Local` matches an `Activity` that carries the selection's token on its device, so blocks, allows and exceptions on a local selection work. Usage and session events carry no token, so an aggregate over a target made only of local selections stays at zero. On iOS the system counts such usage itself and reports thresholds, not usage, so this needs a design of its own rather than a field.
