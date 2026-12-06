@@ -620,7 +620,7 @@ impl Index {
                 state: *state,
             },
             Parsed::Open { act, from } if own_detail && mine => {
-                Entry::Open(e.body.time, act.clone(), from.clone())
+                Entry::Open(e.body.time, act.clone(), from.as_deref().cloned())
             }
             Parsed::Unlock if own_detail && mine => Entry::Unlock(e.body.time),
             Parsed::Context(context) if own_detail && mine => {

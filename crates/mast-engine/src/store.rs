@@ -97,10 +97,12 @@ pub(crate) enum Parsed {
         duration_ms: u64,
         state: PresenceState,
     },
-    /// What came to the front, and what was in front before it.
+    /// What came to the front, and what was in front before it. `from` is
+    /// boxed: every stored event carries a `Parsed`, so the largest variant
+    /// sets the size of all of them.
     Open {
         act: ActOwned,
-        from: Option<ActOwned>,
+        from: Option<Box<ActOwned>>,
     },
     Unlock,
     Context(Context),
@@ -168,7 +170,7 @@ impl Parsed {
             "core/session" => read::<Session>(data).map(|s| match s.kind {
                 SessionKind::Open => Self::Open {
                     act: ActOwned::from(s.front()),
-                    from: s.from.map(ActOwned::from),
+                    from: s.from.map(|from| Box::new(ActOwned::from(from))),
                 },
                 SessionKind::Unlock => Self::Unlock,
             }),
