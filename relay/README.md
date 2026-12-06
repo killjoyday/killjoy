@@ -28,7 +28,7 @@ pnpm typecheck   # wrangler types --check, then tsc for src, test and scripts
 
 The tests run with `SIGNUP_TOKEN=test-signup-token` (set in `vitest.config.ts`). The warning `Missing required secrets: SIGNUP_TOKEN` comes from reading `wrangler.jsonc` and is harmless.
 
-`test/vectors.test.ts` verifies the signatures in `../testdata/vectors/*.json` and is skipped when that directory has no JSON files. The format it expects is described at the top of that file.
+`test/vectors.test.ts` verifies the shared Rust test vectors in `../testdata/vectors/*.json` (client ids, header and WebSocket request signatures, event signatures, grants, revocations, grant chains, stream key records and pairing boxes) and fails if any expected file is missing.
 
 After changing `wrangler.jsonc`, run `pnpm types` to regenerate `worker-configuration.d.ts`.
 
