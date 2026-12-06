@@ -199,6 +199,9 @@ export interface Status {
   clock_offset_ms: number;
   account?: AccountStatus;
   outbox: number;
+  dropped: number;
+  rejected: number;
+  relay_error?: string;
 }
 
 export interface CreateAccount {
@@ -245,6 +248,7 @@ export interface DeviceInfo {
   name: string;
   person: PersonId;
   this_device: boolean;
+  valid: boolean;
   last_heartbeat?: TimeMs;
   capabilities?: Capabilities;
 }

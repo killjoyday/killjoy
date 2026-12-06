@@ -25,10 +25,12 @@ export const status: T.Status = {
   "clock_offset_ms": -12,
   "device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
   "device_name": "laptop",
+  "dropped": 0,
   "model_version": 1,
   "now": 1796500000000,
   "outbox": 3,
   "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "rejected": 0,
   "version": "0.1.0",
   "zone": "Australia/Melbourne"
 };
@@ -99,7 +101,8 @@ export const devices: T.Devices = {
       "last_heartbeat": 1796499960000,
       "name": "laptop",
       "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "this_device": true
+      "this_device": true,
+      "valid": true
     },
     {
       "capabilities": {
@@ -126,21 +129,24 @@ export const devices: T.Devices = {
       "last_heartbeat": 1796499808000,
       "name": "Pixel 8",
       "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "this_device": false
+      "this_device": false,
+      "valid": true
     },
     {
       "id": "c_focustimeraaaaaaaaaaaaaaa",
       "kind": "app",
       "name": "Focus timer",
       "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "this_device": false
+      "this_device": false,
+      "valid": true
     },
     {
       "id": "c_agentaaaaaaaaaaaaaaaaaaaa",
       "kind": "agent",
       "name": "Claude (coach)",
       "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "this_device": false
+      "this_device": false,
+      "valid": true
     }
   ]
 };
