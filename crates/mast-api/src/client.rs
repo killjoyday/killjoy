@@ -15,13 +15,13 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
-    AcceptPairing, AccountCreated, ApiError, BrowserDecision, BrowserHeartbeat,
+    AcceptPairing, AccountCreated, AdmitPerson, ApiError, BrowserDecision, BrowserHeartbeat,
     BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
-    DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing, NewEvent, NewRule,
-    PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
-    Recorded, RetireStarted, RuleAdded, RuleExplanation, Rules, StartPairing, Status, Template,
-    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WatchQuery,
-    PREFIX,
+    DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent,
+    NewRule, PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted,
+    Proposals, Recorded, RetireStarted, RuleAdded, RuleExplanation, Rules, StartPairing, Status,
+    Template, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage,
+    WatchQuery, PREFIX,
 };
 
 /// Environment variable that overrides the default socket path.
@@ -228,6 +228,24 @@ impl Client {
         request: &AcceptPairing,
     ) -> Result<PairingAccepted, ClientError> {
         self.post("/pairing/accept", request).await
+    }
+
+    pub async fn join_as_person(
+        &self,
+        request: &JoinAsPerson,
+    ) -> Result<PairingStarted, ClientError> {
+        self.post("/pairing/join", request).await
+    }
+
+    pub async fn invite_person(&self) -> Result<PairingStarted, ClientError> {
+        self.post("/persons/invite", &serde_json::json!({})).await
+    }
+
+    pub async fn admit_person(
+        &self,
+        request: &AdmitPerson,
+    ) -> Result<PairingAccepted, ClientError> {
+        self.post("/persons/admit", request).await
     }
 
     pub async fn devices(&self) -> Result<Devices, ClientError> {

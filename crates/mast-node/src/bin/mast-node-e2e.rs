@@ -83,6 +83,18 @@ impl Device {
         Ok(())
     }
 
+    /// The person this device belongs to, from its own row in `devices`.
+    async fn person(&self) -> Result<mast_model::PersonId> {
+        self.node
+            .devices()
+            .await?
+            .devices
+            .into_iter()
+            .find(|d| d.this_device)
+            .map(|d| d.person)
+            .context("this device isn't in its own device list")
+    }
+
     async fn allowed(&self, app: &str) -> Result<bool> {
         Ok(self
             .node
@@ -216,6 +228,9 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         Ok(on_a == 2 && on_b == 2)
     })
     .await?;
+
+    step("A invites a second person; their first device joins and adds a device of its own");
+    person_scenario(relay, dir, &a, &b).await?;
 
     step("a rule added on A is enforced on B");
     let focus = a
@@ -516,6 +531,90 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     for device in [a, b, c] {
         device.stop().await?;
     }
+    Ok(())
+}
+
+/// Adds a second person, as `docs/protocol.md` ("Adding a person")
+/// describes: B, a device of A's person but not a root, can't invite; A
+/// invites; D answers as the new person's first device and A admits it; D
+/// then pairs E as that person's second device. Everyone sees the names the
+/// devices gave in their directories, since grants carry none.
+async fn person_scenario(relay: &str, dir: &Path, a: &Device, b: &Device) -> Result<()> {
+    match b.node.invite_person().await {
+        Err(mast_node::NodeError::Forbidden(_)) => ok("B, not a root, can't invite a person"),
+        other => bail!("B invited a person: {other:?}"),
+    }
+    let d = Device::open(dir, "d")?;
+    let e = Device::open(dir, "e")?;
+    let invite = a.node.invite_person().await?;
+    ok(format!("A shows invitation code {}", invite.code));
+    let answered = d
+        .node
+        .join_as_person(JoinAsPerson {
+            relay: relay.into(),
+            code: invite.code.clone(),
+            device_name: String::new(),
+        })
+        .await?;
+    if answered.code != invite.code {
+        bail!("D answered with another code");
+    }
+    let admitted = a
+        .node
+        .admit_person(AdmitPerson {
+            code: invite.code.clone(),
+        })
+        .await?;
+    ok(format!(
+        "A admitted {} ({})",
+        admitted.name, admitted.device
+    ));
+    wait_for("D joins the account", SYNC, || async {
+        match d.node.pairing_state().await? {
+            PairingState::Failed { reason } => bail!("joining failed: {reason}"),
+            state => Ok(matches!(state, PairingState::Done { .. })),
+        }
+    })
+    .await?;
+    let a_person = a.person().await?;
+    let d_person = d.person().await?;
+    if a_person == d_person {
+        bail!("D joined as A's person");
+    }
+    ok(format!("D is the first device of {d_person}"));
+
+    pair(relay, &d, &e).await?;
+    let e_person = e.person().await?;
+    if e_person != d_person {
+        bail!("E joined as {e_person}, not D's person");
+    }
+    ok("D, not a root, admitted E for its own person");
+
+    wait_for(
+        "A lists D and E by name, as the new person's",
+        SYNC,
+        || async {
+            let devices = a.node.devices().await?.devices;
+            let named = |name: &str| {
+                devices
+                    .iter()
+                    .any(|x| x.valid && x.name == name && x.person == d_person)
+            };
+            Ok(named("d") && named("e"))
+        },
+    )
+    .await?;
+    wait_for("E lists A by name", SYNC, || async {
+        Ok(e.node
+            .devices()
+            .await?
+            .devices
+            .iter()
+            .any(|x| x.valid && x.name == "a" && x.person == a_person))
+    })
+    .await?;
+    d.stop().await?;
+    e.stop().await?;
     Ok(())
 }
 

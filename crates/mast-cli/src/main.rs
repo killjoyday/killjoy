@@ -48,6 +48,11 @@ pub enum Command {
         #[command(subcommand)]
         command: PairCommand,
     },
+    /// Add another person to the account.
+    Person {
+        #[command(subcommand)]
+        command: PersonCommand,
+    },
     /// The account's devices, apps and agents.
     Devices,
     /// Revoke a device, app or agent of the account.
@@ -289,6 +294,24 @@ pub enum PairCommand {
     },
     /// On a device already on the account: admit the device, app or agent showing this code.
     Accept(PairAcceptArgs),
+    /// On a new person's first device: answer the invitation code from
+    /// `mast person invite`, then wait for the inviting device to admit it.
+    Join {
+        code: String,
+        #[arg(long)]
+        relay: String,
+        #[arg(long)]
+        device_name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PersonCommand {
+    /// On a root device: show a code to give the new person.
+    Invite,
+    /// On the root device that made the invitation, once the new person has
+    /// run `mast pair join`: admit their device as a new person.
+    Admit { code: String },
 }
 
 #[derive(Debug, Args)]

@@ -9,13 +9,13 @@ use std::collections::BTreeMap;
 
 use mast_api::{GrantSpec, GrantSummary};
 use mast_crypto::{
-    new_account_id, new_ext_stream_id, new_person_id, sign_payload, unwrap_stream_key,
-    wrap_stream_key, AccountSecret, EncKeyPair, EncPublicKey, Identity, Signed,
+    new_account_id, new_ext_stream_id, sign_grant, sign_payload, unwrap_stream_key,
+    wrap_stream_key, AccountSecret, EncKeyPair, EncPublicKey, Identity, PersonKey, Signed,
 };
 use mast_engine::Facts;
 use mast_model::{
     AccountId, AddBlockCap, ClientId, ClientKind, DirectoryEntry, GrantPayload, PersonId, RuleCaps,
-    StreamClass, StreamId, StreamKeyPayload, StreamOp, TimeMs, ALL_STREAMS,
+    StreamClass, StreamId, StreamKeyPayload, StreamOp, TimeMs, ALL_STREAMS, GRANT_VERSION,
 };
 use mast_store::{AccountInfo, Store, StoredGrant, StoredRevocation, StoredStreamKey};
 use mast_view::Roster;
@@ -55,6 +55,33 @@ pub(crate) fn device_rule_caps() -> RuleCaps {
     }
 }
 
+/// The grant payload of a person's first device: a device grant with every
+/// right, for the person of `person_key`, issued by `issuer`.
+pub(crate) fn first_device_grant(
+    identity: &Identity,
+    account: &AccountId,
+    person_key: &PersonKey,
+    issuer: &ClientId,
+    now: TimeMs,
+) -> GrantPayload {
+    GrantPayload {
+        v: GRANT_VERSION,
+        account: account.clone(),
+        client: identity.client_id().clone(),
+        sign_key: identity.sign_key().to_b64(),
+        enc_key: identity.enc_key().to_b64(),
+        kind: ClientKind::Device,
+        person: person_key.person_id(),
+        person_key: Some(person_key.public_key().to_b64()),
+        streams: device_streams(),
+        rules: Some(device_rule_caps()),
+        issue: true,
+        issued_at: now,
+        expires_at: None,
+        issuer: issuer.clone(),
+    }
+}
+
 /// The account material, loaded from or saved to the store.
 pub(crate) struct Account {
     pub identity: Identity,
@@ -82,6 +109,21 @@ impl Account {
         self.settings.relay.is_none()
     }
 
+    /// The person key named in this device's own grant, which every grant
+    /// it issues for its person must name too. `None` for a person from
+    /// before grant version 2.
+    pub fn person_key(&self) -> Result<Option<String>> {
+        Ok(Signed::<GrantPayload>::parse(&self.grant, &self.id)?
+            .payload
+            .person_key)
+    }
+
+    /// Whether this device is one of the account's roots, the only devices
+    /// that may add a person.
+    pub fn is_root(&self) -> bool {
+        self.roots.contains(&self.identity.sign_key().to_b64())
+    }
+
     /// Makes everything account creation makes: ids, the account secret, a
     /// self-issued root grant and a key for each of this device's streams.
     /// Standalone (`relay` is `None`) the root grant is taken as registered at
@@ -94,25 +136,14 @@ impl Account {
     ) -> Result<(Self, Vec<OwnKey>)> {
         let registered_at = now;
         let id = new_account_id();
-        let person = new_person_id();
         let secret = AccountSecret::generate();
-        let payload = GrantPayload {
-            v: 1,
-            account: id.clone(),
-            client: identity.client_id().clone(),
-            sign_key: identity.sign_key().to_b64(),
-            enc_key: identity.enc_key().to_b64(),
-            kind: ClientKind::Device,
-            person: person.clone(),
-            name: device_name.clone(),
-            streams: device_streams(),
-            rules: Some(device_rule_caps()),
-            issue: true,
-            issued_at: registered_at,
-            expires_at: None,
-            issuer: identity.client_id().clone(),
-        };
-        let grant = sign_payload(&identity, &payload);
+        // The person key signs the root grant and is dropped at the end of
+        // this function: nothing needs it again. See "Persons" in
+        // docs/protocol.md.
+        let person_key = PersonKey::generate();
+        let person = person_key.person_id();
+        let payload = first_device_grant(&identity, &id, &person_key, identity.client_id(), now);
+        let grant = sign_grant(&identity, &payload, Some(&person_key));
         let roots = vec![identity.sign_key().to_b64()];
         let mut account = Self::assemble(
             identity,
@@ -158,13 +189,18 @@ impl Account {
         grant: String,
         settings: Settings,
     ) -> Result<Self> {
-        let roster = Roster::new(
+        let mut roster = Roster::new(
             id.clone(),
             &roots,
             identity.client_id().clone(),
             secret,
             Some(settings.ext_stream.clone()),
         )?;
+        // Grants carry no names; this device knows its own before any
+        // directory, including its own, comes back from the relay.
+        roster
+            .names
+            .insert(identity.client_id().clone(), settings.device_name.clone());
         Ok(Self {
             roster,
             identity,
@@ -540,8 +576,8 @@ impl Account {
                         entries.push(DirectoryEntry {
                             stream: stream_id,
                             class: StreamClass::Ext,
+                            name: self.roster.name(&client),
                             owner: Some(client.clone()),
-                            name: grant.name.clone(),
                         });
                     }
                 }
@@ -575,6 +611,8 @@ pub(crate) struct OwnKey {
 
 #[cfg(test)]
 mod security_tests {
+    use mast_crypto::new_person_id;
+
     use super::*;
 
     /// Finding of the security review (`docs/security.md`): what a client's
@@ -588,18 +626,19 @@ mod security_tests {
             Account::generate(root.clone(), "root".into(), None, TimeMs(1_000)).unwrap();
         let agent = Identity::generate();
         let (id, person) = (account.id.clone(), account.person.clone());
+        let person_key = account.person_key().unwrap();
         let grant = |rules: Option<RuleCaps>, at: i64| StoredGrant {
             grant: sign_payload(
                 &root,
                 &GrantPayload {
-                    v: 1,
+                    v: GRANT_VERSION,
                     account: id.clone(),
                     client: agent.client_id().clone(),
                     sign_key: agent.sign_key().to_b64(),
                     enc_key: agent.enc_key().to_b64(),
                     kind: ClientKind::Agent,
                     person: person.clone(),
-                    name: "agent".into(),
+                    person_key: person_key.clone(),
                     streams: device_streams(),
                     rules,
                     issue: false,
@@ -657,18 +696,19 @@ mod security_tests {
             Account::generate(root.clone(), "root".into(), None, TimeMs(1_000)).unwrap();
         let agent = Identity::generate();
         let id = account.id.clone();
+        let person_key = account.person_key().unwrap();
         let grant = |kind: ClientKind, person: PersonId, at: i64| StoredGrant {
             grant: sign_payload(
                 &root,
                 &GrantPayload {
-                    v: 1,
+                    v: GRANT_VERSION,
                     account: id.clone(),
                     client: agent.client_id().clone(),
                     sign_key: agent.sign_key().to_b64(),
                     enc_key: agent.enc_key().to_b64(),
                     kind,
                     person,
-                    name: "agent".into(),
+                    person_key: person_key.clone(),
                     streams: device_streams(),
                     rules: None,
                     issue: false,

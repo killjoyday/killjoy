@@ -29,12 +29,13 @@ use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
 use tokio::sync::watch;
 
 use crate::{
-    AcceptPairing, AccountCreated, ApiError, Backend, BrowserDecision, BrowserHeartbeat,
-    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
-    DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing, NewEvent, NewRule,
-    PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
-    Recorded, RetireStarted, RuleAdded, RuleExplanation, Rules, StartPairing, Status, Template,
-    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
+    AcceptPairing, AccountCreated, AdmitPerson, ApiError, Backend, BrowserDecision,
+    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery,
+    Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery,
+    InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingPreview,
+    PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded, RetireStarted, RuleAdded,
+    RuleExplanation, Rules, StartPairing, Status, Template, UsageDetail, UsageDetailQuery,
+    UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -72,6 +73,9 @@ pub(crate) fn router_with_shutdown(
         .route("/pairing", get(pairing))
         .route("/pairing/start", post(start_pairing))
         .route("/pairing/accept", post(accept_pairing))
+        .route("/pairing/join", post(join_as_person))
+        .route("/persons/invite", post(invite_person))
+        .route("/persons/admit", post(admit_person))
         .route("/devices", get(devices))
         .route("/devices/{id}/revoke", post(revoke_device))
         .route("/usage/summary", get(usage_summary))
@@ -382,6 +386,24 @@ async fn browser_heartbeat(
     let hb = body(input)?;
     hb.check()?;
     s.backend.browser_heartbeat(hb).await.map(Json)
+}
+
+async fn join_as_person(
+    State(s): State<AppState>,
+    input: Result<Json<JoinAsPerson>, JsonRejection>,
+) -> ApiResult<PairingStarted> {
+    s.backend.join_as_person(body(input)?).await.map(Json)
+}
+
+async fn invite_person(State(s): State<AppState>) -> ApiResult<PairingStarted> {
+    s.backend.invite_person().await.map(Json)
+}
+
+async fn admit_person(
+    State(s): State<AppState>,
+    input: Result<Json<AdmitPerson>, JsonRejection>,
+) -> ApiResult<PairingAccepted> {
+    s.backend.admit_person(body(input)?).await.map(Json)
 }
 
 async fn inspect_pairing(

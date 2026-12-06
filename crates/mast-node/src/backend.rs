@@ -22,6 +22,18 @@ impl Backend for Node {
         Ok(Node::start_pairing(self, request).await?)
     }
 
+    async fn join_as_person(&self, request: JoinAsPerson) -> Result<PairingStarted, ApiError> {
+        Ok(Node::join_as_person(self, request).await?)
+    }
+
+    async fn invite_person(&self) -> Result<PairingStarted, ApiError> {
+        Ok(Node::invite_person(self).await?)
+    }
+
+    async fn admit_person(&self, request: AdmitPerson) -> Result<PairingAccepted, ApiError> {
+        Ok(Node::admit_person(self, request).await?)
+    }
+
     async fn pairing(&self) -> Result<PairingState, ApiError> {
         Ok(self.pairing_state().await?)
     }

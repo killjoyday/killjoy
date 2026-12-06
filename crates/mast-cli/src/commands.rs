@@ -17,7 +17,9 @@ use serde::Serialize;
 use crate::{format, parse, AccountCommand, Cli, Command, DeviceCommand, EventCommand};
 use crate::{EventsArgs, PairAcceptArgs, ProposalCommand, UsageCommand};
 use crate::{MapArgs, MapCommand};
-use crate::{PairCommand, Range, RetirementCommand, RuleCommand, TargetArgs, TermsArgs};
+use crate::{
+    PairCommand, PersonCommand, Range, RetirementCommand, RuleCommand, TargetArgs, TermsArgs,
+};
 
 pub async fn run(cli: Cli) -> Result<()> {
     if let Command::Browser { command } = cli.command {
@@ -64,6 +66,63 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Pair {
             command: PairCommand::Accept(args),
         } => pair_accept(&client, out, args).await,
+        Command::Pair {
+            command:
+                PairCommand::Join {
+                    code,
+                    relay,
+                    device_name,
+                },
+        } => {
+            let started = client
+                .join_as_person(&JoinAsPerson {
+                    relay,
+                    code,
+                    device_name,
+                })
+                .await?;
+            if out.json {
+                println!("{}", serde_json::to_string_pretty(&started)?);
+            } else {
+                println!(
+                    "Answered the invitation. On the device that made it, run: mast person admit {}",
+                    started.code
+                );
+                println!(
+                    "Waiting (the code expires at {})…",
+                    format::time(started.expires_at)
+                );
+            }
+            wait_for_pairing(&client, out, &started).await
+        }
+        Command::Person {
+            command: PersonCommand::Invite,
+        } => {
+            let started = client.invite_person().await?;
+            out.emit(&started, |s| {
+                println!("Invitation code: {}", s.code);
+                println!(
+                    "On the new person's first device, run: mast pair join {} --relay <relay> --device-name <name>",
+                    s.code
+                );
+                println!(
+                    "Then here: mast person admit {} (the code expires at {}).",
+                    s.code,
+                    format::time(s.expires_at)
+                );
+            })
+        }
+        Command::Person {
+            command: PersonCommand::Admit { code },
+        } => {
+            let admitted = client.admit_person(&AdmitPerson { code }).await?;
+            out.emit(&admitted, |a| {
+                println!(
+                    "Admitted {} ({}) as the first device of a new person.",
+                    a.name, a.device
+                )
+            })
+        }
         Command::Devices => devices(&client, out).await,
         Command::Device {
             command: DeviceCommand::Revoke { id },
@@ -534,6 +593,12 @@ async fn pair_start(client: &Client, out: Out, relay: String, device_name: Strin
             format::time(started.expires_at)
         );
     }
+    wait_for_pairing(client, out, &started).await
+}
+
+/// Waits for the node to finish a pairing this device started, as a new
+/// device of the account or as a new person's first device.
+async fn wait_for_pairing(client: &Client, out: Out, started: &PairingStarted) -> Result<()> {
     // Give up a little after the code expires, in case the node never says.
     let give_up = started.expires_at.plus(30 * TimeMs::SECOND);
     loop {

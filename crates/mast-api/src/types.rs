@@ -105,6 +105,24 @@ pub struct PairingStarted {
     pub expires_at: TimeMs,
 }
 
+/// `POST /pairing/join`: on a new person's first device, joins an account
+/// with the invitation code a root showed (`POST /persons/invite`). The
+/// device makes its person key, answers the invitation and waits for the
+/// root to admit it; [`PairingState`] says how it went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinAsPerson {
+    pub relay: String,
+    pub code: String,
+    pub device_name: String,
+}
+
+/// `POST /persons/admit`: on the root that made an invitation, admits the
+/// new person's device that answered it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmitPerson {
+    pub code: String,
+}
+
 /// `GET /pairing`: the state of the pairing this device started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]

@@ -1532,14 +1532,14 @@ async fn remote_agent_caps_are_enforced_and_violations_dropped_and_counted() {
         );
         streams.insert(agent_ext.to_string(), vec![StreamOp::Append]);
         let payload = GrantPayload {
-            v: 1,
+            v: mast_model::GRANT_VERSION,
             account: st.account.id.clone(),
             client: agent.client_id().clone(),
             sign_key: agent.sign_key().to_b64(),
             enc_key: agent.enc_key().to_b64(),
             kind: ClientKind::Agent,
             person: st.account.person.clone(),
-            name: "coach".into(),
+            person_key: st.account.person_key().unwrap(),
             streams,
             rules: Some(RuleCaps {
                 add_block: Some(AddBlockCap {
@@ -1562,6 +1562,17 @@ async fn remote_agent_caps_are_enforced_and_violations_dropped_and_counted() {
             .put_grants_and_revocations(std::slice::from_ref(&stored), &[])
             .unwrap();
         st.account.add_grants(&[stored]).unwrap();
+        // The issuing device names the agent in its directory.
+        let me = st.me().clone();
+        st.account.note_directory(
+            &me,
+            &[mast_model::DirectoryEntry {
+                stream: agent_ext.clone(),
+                class: StreamClass::Ext,
+                owner: Some(agent.client_id().clone()),
+                name: "coach".into(),
+            }],
+        );
         let ext_key = st.account.new_key(agent_ext.clone(), 1, now);
         Account::save_key(&st.store, &ext_key).unwrap();
         st.refresh_facts();
@@ -1878,14 +1889,14 @@ async fn a_heartbeat_counting_rules_events_this_device_lacks_blocks_everything()
         let grant = sign_payload(
             &st.account.identity,
             &GrantPayload {
-                v: 1,
+                v: mast_model::GRANT_VERSION,
                 account: st.account.id.clone(),
                 client: other.client_id().clone(),
                 sign_key: other.sign_key().to_b64(),
                 enc_key: other.enc_key().to_b64(),
                 kind: ClientKind::Device,
                 person: st.account.person.clone(),
-                name: "other".into(),
+                person_key: st.account.person_key().unwrap(),
                 streams: device_streams(),
                 rules: Some(device_rule_caps()),
                 issue: true,
