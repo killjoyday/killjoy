@@ -22,10 +22,10 @@ Updated as work lands. Newest first.
 - Node: browser observation and heartbeat calls, admitting apps and agents with limited grants, a revoked device that stops retrying and can rejoin, a proposals inbox. See `docs/node.md`.
 - `mast-ffi` and the Android app on `mast-node`: accounts, pairing, sync, shared limits and revocation, checked in both directions through the deployed relay.
 - TypeScript SDK in `sdk/ts` for apps and agents. See `docs/sdk.md`.
+- Linux desktops beyond Hyprland: X11, KDE Plasma (a KWin script loaded at run time) and GNOME (a Shell extension in `packaging/gnome-shell/`), each checked live in a sandbox; recovery when the compositor restarts; app identity for Flatpak, Snap, Electron and terminal programs. See `docs/linux.md` for what each desktop can observe and enforce.
 
 ## In progress
 
-- Linux desktops beyond Hyprland (GNOME, KDE, X11, wlroots), checked in sandboxes.
 - The node and engine findings from the security review (`docs/security.md`: 1, 4, the engine part of 5, and 7; then decisions D and F).
 - Service wiring: the dashboard's loopback server in `mastd`, daily pruning, an injectable secret store, and the node API gaps the Android lane listed.
 - SDK catch-up with the tightened grant rules.
@@ -43,6 +43,7 @@ Updated as work lands. Newest first.
 - `mast-node-e2e` fails at its revocation step until `docs/security/patches/node-e2e-revocation.patch` is applied.
 - The node does not call `Engine::prune` yet, and `mastd` does not serve the dashboard yet.
 - `mast-guard` is built and tested but nothing calls it.
+- Linux: lock out on KDE and GNOME under Wayland, screen off on real X11 hardware, and the systemd user unit across a real login are covered by unit tests and dry runs only.
 - Android keeps keys in the app's private database, not the Keystore: `NodeConfig` can't take a secret store yet.
 - Opens on domain or section targets never count, and usage in a local selection is never counted (`docs/engine.md`, "Open").
 - The relay has no rate limiting (decision I).
