@@ -108,12 +108,12 @@ export function Activity() {
       </header>
 
       <form class="filters" role="search" aria-label="Filter events" onSubmit={(e) => e.preventDefault()}>
-        <Field label="Type" help="Exact, or a prefix ending in *">
+        <Field label="Type">
           <input
             type="search"
             list={typeList}
             spellcheck={false}
-            placeholder="All types"
+            placeholder="All, or a prefix like app.*"
             value={filters.type ?? ''}
             onChange={(e) => setQuery({ type: e.currentTarget.value.trim() || undefined })}
           />
@@ -213,7 +213,7 @@ function EventList({ events }: { events: StoredEvent[] }) {
                       {!e.trusted && <span title="From an app or agent: it can’t change rules"> · unverified</span>}
                     </span>
                   </summary>
-                  <dl class="facts small">
+                  <dl class="kv small">
                     <dt>Type</dt>
                     <dd class="mono">{e.type}</dd>
                     <dt>Stream</dt>

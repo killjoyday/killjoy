@@ -15,7 +15,7 @@ function str(v: unknown): string | undefined {
 function what(d: Data): string {
   const service = str(d.service);
   const where = str(d.domain) ?? str(d.app);
-  if (service && where) return `${serviceName(service)} (${where})`;
+  if (service && where) return serviceName(service).toLowerCase() === where.toLowerCase() ? serviceName(service) : `${serviceName(service)} (${where})`;
   return service ? serviceName(service) : (where ?? 'something');
 }
 

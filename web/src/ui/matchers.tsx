@@ -9,8 +9,7 @@ import {
   sectionsOf,
   serviceName,
   services,
-  servicesWithSections,
-} from '../lib/catalog';
+  servicesWithSections, cleanDomain } from '../lib/catalog';
 import { matcherLabel } from '../lib/describe';
 import { ctx, devices } from '../state/store';
 import { useId } from './common';
@@ -60,7 +59,7 @@ export function MatcherAdder({
       case 'app':
         return v ? { app: v } : null;
       case 'domain': {
-        const domain = v.replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase();
+        const domain = cleanDomain(v);
         return domain ? { domain } : null;
       }
       case 'section':

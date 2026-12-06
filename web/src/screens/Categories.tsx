@@ -5,6 +5,7 @@ import {
   blocksUsing,
   categories,
   categoryName,
+  cleanDomain,
   defaultCategoryOf,
   effectiveMembers,
   knownApps,
@@ -30,7 +31,7 @@ import { Confirm, ErrorState, Field, Loading, Segmented, useId } from '../ui/com
 function parseLabel(text: string | null): Label {
   if (text?.startsWith('service:')) return { service: text.slice(8) };
   if (text?.startsWith('category:')) return { category: text.slice(9) };
-  return { category: categories[0] ?? 'social' };
+  return { category: categories.includes('video') ? 'video' : (categories[0] ?? 'social') };
 }
 
 function memberText(m: Member): string {
@@ -156,7 +157,7 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
         return (
           <div key={k} style={{ marginTop: '20px' }}>
             <h3 class="label">{KIND_WORDS[k]}</h3>
-            <ul class="members">
+            <ul class="list tight members">
               {ms.map((m) => {
                 const changed = lastChange.get(memberKey(m));
                 return (
@@ -187,7 +188,7 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
       {removed.length > 0 && (
         <details style={{ marginTop: '20px' }}>
           <summary class="small">Removed from {name} ({removed.length})</summary>
-          <ul class="members">
+          <ul class="list tight members">
             {removed.map((e) => {
               const m = memberOf((e.data as Mapping).member)!;
               return (
@@ -262,7 +263,7 @@ function AddMember({ label, kinds }: { label: Label; kinds: MemberKind[] }) {
   const [done, setDone] = useState<string | null>(null);
   const listId = useId('members');
   const options = kind === 'service' ? services : kind === 'app' ? knownApps : knownDomains;
-  const clean = kind === 'domain' ? value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '') : value.trim();
+  const clean = kind === 'domain' ? cleanDomain(value) : value.trim();
   const name = labelText(label);
 
   const add = async () => {
@@ -345,7 +346,7 @@ function Lookup() {
     if (!v) return;
     setError(null);
     const isDomain = kind === 'domain';
-    const domain = v.replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase();
+    const domain = cleanDomain(v);
     try {
       const decision = await api.decide(isDomain ? { domain } : { app: v });
       setResult({ asked: isDomain ? domain : v, decision });
@@ -356,23 +357,33 @@ function Lookup() {
 
   const a = result?.decision.activity;
   return (
-    <section class="section" aria-labelledby="lookup">
+    <section class="section" aria-labelledby="lookup-head">
+      <h2 class="label" id="lookup-head">
+        Where does it go?
+      </h2>
       <form
         class="row"
-        style={{ alignItems: 'flex-end' }}
+        aria-labelledby="lookup-head"
         onSubmit={(e) => {
           e.preventDefault();
           void look();
         }}
       >
         <Segmented label="Look up a" value={kind} options={[['domain', 'Website'], ['app', 'App']]} onChange={setKind} />
-        <Field label="Where does it go?" help="As the service resolves it now, with your changes.">
-          <input id="lookup" type="search" spellcheck={false} placeholder={kind === 'domain' ? 'youtube.com' : 'org.mozilla.firefox'} value={text} onInput={(e) => setText(e.currentTarget.value)} />
-        </Field>
+        <input
+          id="lookup"
+          type="search"
+          aria-label={kind === 'domain' ? 'Website' : 'App id'}
+          spellcheck={false}
+          placeholder={kind === 'domain' ? 'youtube.com' : 'org.mozilla.firefox'}
+          value={text}
+          onInput={(e) => setText(e.currentTarget.value)}
+        />
         <button type="submit" class="button" disabled={!text.trim() || connection.value === 'offline'}>
           Look up
         </button>
       </form>
+      <p class="help">As the service resolves it now, including your changes below.</p>
       {error && <p class="error-text">{error}</p>}
       {result && a && (
         <p role="status" style={{ marginTop: '10px' }}>

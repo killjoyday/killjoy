@@ -1343,7 +1343,7 @@ svg.chart g:focus {
 details > summary {
   cursor: pointer;
   color: var(--text-2);
-  list-style-position: outside;
+  list-style-position: inside;
 }
 
 details > summary:hover {
@@ -1421,4 +1421,208 @@ details[open] > summary {
   font-size: 34px;
   letter-spacing: 0.08em;
   font-weight: 500;
+}
+
+/* ------------------------------------------------- shared small pieces */
+
+h2.label,
+h3.label,
+summary.label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin: 0 0 6px;
+}
+
+.measure {
+  max-width: 64ch;
+}
+
+@media (max-width: 640px) {
+  .hide-narrow {
+    display: none;
+  }
+}
+
+/* categories */
+
+.split {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 40px;
+  margin-top: 8px;
+}
+
+@media (max-width: 760px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+}
+
+.label-list ul {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+}
+
+.label-list a {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  margin: 0 -10px;
+  border-radius: var(--radius);
+  color: var(--text);
+}
+
+.label-list a:hover {
+  background: var(--fill);
+  text-decoration: none;
+}
+
+.label-list a[aria-current] {
+  background: var(--fill);
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  .label-list ul {
+    columns: 2;
+    column-gap: 24px;
+  }
+  .label-list li {
+    break-inside: avoid;
+  }
+  .label-list a {
+    margin: 0;
+  }
+}
+
+.members > li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.members > li > :first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* activity */
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 20px;
+  margin-bottom: 20px;
+}
+
+.log ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.log-day {
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  padding: 14px 0 6px;
+  margin: 0;
+  border-bottom: 1px solid var(--rule-2);
+  z-index: 1;
+}
+
+@media (max-width: 760px) {
+  .log-day {
+    top: 52px;
+  }
+}
+
+.log li {
+  border-bottom: 1px solid var(--rule);
+}
+
+.log summary {
+  display: grid;
+  grid-template-columns: 5em 9em minmax(0, 1fr) auto;
+  gap: 2px 14px;
+  padding: 7px 0;
+  color: var(--text);
+  list-style: none;
+}
+
+.log summary::-webkit-details-marker {
+  display: none;
+}
+
+.log details[open] > summary {
+  margin-bottom: 0;
+}
+
+.log details[open] {
+  padding-bottom: 12px;
+}
+
+.log-type {
+  color: var(--text-2);
+}
+
+.log-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.log-from {
+  font-size: 13px;
+  text-align: right;
+}
+
+@media (max-width: 760px) {
+  .log summary {
+    grid-template-columns: 4.5em minmax(0, 1fr);
+  }
+  .log-type,
+  .log-from {
+    grid-column: 2;
+    font-size: 13px;
+    text-align: left;
+  }
+  .log summary > time {
+    grid-row: span 3;
+  }
+  .log-text {
+    grid-column: 2;
+  }
+}
+
+@media (max-width: 640px) {
+  .figures {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px 24px;
+  }
+  .figure .value {
+    font-size: 30px;
+  }
+}
+
+/* devices */
+
+table.devices td:nth-child(2) {
+  white-space: nowrap;
+}
+
+table.devices td:last-child {
+  text-align: right;
+}
+
+table.devices tr.group th {
+  padding-top: 18px;
+  font-weight: 600;
+  border-bottom: 0;
 }

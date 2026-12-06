@@ -58,7 +58,7 @@ function ThisDevice() {
       <div class="section-head">
         <h2 id="this-device">This device</h2>
       </div>
-      <dl class="facts">
+      <dl class="kv">
         <dt>Name</dt>
         <dd>{s.device_name}</dd>
         <dt>Can do</dt>
@@ -228,7 +228,7 @@ function Join() {
     return (
       <div class="pairing measure" aria-live="polite">
         <p class="muted">On a device already in your account, open its dashboard, go to Devices, and enter:</p>
-        <p class="code" aria-label={`Pairing code ${pairing.code.split('').join(' ')}`}>
+        <p class="pairing-code" aria-label={`Pairing code ${pairing.code.split('').join(' ')}`}>
           {pairing.code}
         </p>
         <p class="muted">
@@ -401,30 +401,34 @@ function DeviceList() {
       ) : list_.length === 0 ? (
         <Empty title="No devices yet" />
       ) : (
-        groups.map(([kind, ds]) => (
-          <div key={kind} style={{ marginBottom: '20px' }}>
-            <h3 class="label">{KIND_NAMES[kind as keyof typeof KIND_NAMES]}s</h3>
-            <table class="table">
-              <thead>
-                <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">Last heard</th>
-                  <th scope="col" class="hide-narrow">
-                    Can do
-                  </th>
-                  <th scope="col">
-                    <span class="visually-hidden">Actions</span>
+        <div class="table-wrap">
+          <table class="devices">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Last heard</th>
+                <th scope="col" class="hide-narrow">
+                  Can do
+                </th>
+                <th scope="col">
+                  <span class="visually-hidden">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            {groups.map(([kind, ds]) => (
+              <tbody key={kind}>
+                <tr class="group">
+                  <th scope="rowgroup" colSpan={4}>
+                    {KIND_NAMES[kind as keyof typeof KIND_NAMES]}s
                   </th>
                 </tr>
-              </thead>
-              <tbody>
                 {ds.map((d) => (
                   <DeviceRow key={d.id} d={d} onRevoke={() => (setError(null), setRevoking(d))} />
                 ))}
               </tbody>
-            </table>
-          </div>
-        ))
+            ))}
+          </table>
+        </div>
       )}
       <Confirm
         open={revoking !== null}
@@ -463,11 +467,11 @@ function DeviceRow({ d, onRevoke }: { d: DeviceInfo; onRevoke: () => void }) {
   const quiet = d.kind === 'device' && !d.this_device && (!d.last_heartbeat || t - d.last_heartbeat > QUIET_MS);
   return (
     <tr>
-      <th scope="row">
+      <td>
         {d.name}
-        {d.this_device && <span class="muted"> (this device)</span>}
-      </th>
-      <td class={quiet ? 'warning-text' : ''}>
+        {d.this_device && <span class="faint"> · this device</span>}
+      </td>
+      <td class={quiet ? 'warn' : ''}>
         {d.this_device ? 'Now' : d.last_heartbeat ? <time title={date(d.last_heartbeat, zone.value, t) + ' ' + clock(d.last_heartbeat, zone.value)}>{relative(d.last_heartbeat, t)}</time> : d.kind === 'device' ? 'Never' : '—'}
         {quiet && d.last_heartbeat && <span class="visually-hidden"> (quiet)</span>}
       </td>

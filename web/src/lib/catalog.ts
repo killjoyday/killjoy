@@ -201,3 +201,19 @@ export function blocksUsing(label: Label, states: RuleState[]): RuleState[] {
       s.rule.target.any.some((m) => matcherNames(m, label)),
   );
 }
+
+/**
+ * A domain as rules and mappings name it, from whatever was typed or
+ * pasted: no scheme, path, port or `www.`, in lower case. A domain covers
+ * its subdomains, so `www.` would only narrow it by accident.
+ */
+export function cleanDomain(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z]+:\/\//, '')
+    .replace(/[/?#].*$/, '')
+    .replace(/:\d+$/, '')
+    .replace(/^www\./, '')
+    .replace(/\.$/, '');
+}

@@ -336,9 +336,9 @@ function DeviceTable({ data }: { data: DayData }) {
           <tr>
             <th>Device</th>
             <th class="r">Time</th>
-            <th class="r">Share</th>
+            <th class="r hide-narrow">Share</th>
             <th class="r">Opens</th>
-            <th class="r">Notifications</th>
+            <th class="r hide-narrow">Notifications</th>
             <th>Last heard</th>
           </tr>
         </thead>
@@ -351,12 +351,12 @@ function DeviceTable({ data }: { data: DayData }) {
               <tr key={d.id}>
                 <td>
                   {d.name}
-                  {d.this_device && <span class="faint"> · this device</span>}
+                  {d.this_device && <span class="faint hide-narrow"> · this device</span>}
                 </td>
                 <td class="r num">{duration(seconds)}</td>
-                <td class="r num">{total ? `${Math.round((seconds / total) * 100)}%` : '–'}</td>
+                <td class="r num hide-narrow">{total ? `${Math.round((seconds / total) * 100)}%` : '–'}</td>
                 <td class="r num">{count(opens)}</td>
-                <td class="r num">{count(notes)}</td>
+                <td class="r num hide-narrow">{count(notes)}</td>
                 <td>{d.last_heartbeat ? relative(d.last_heartbeat, now.value) : <span class="faint">never</span>}</td>
               </tr>
             );

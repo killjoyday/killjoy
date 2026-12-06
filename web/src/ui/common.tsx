@@ -115,6 +115,7 @@ export function Confirm({
   children: ComponentChildren;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const headingId = useId('dialog');
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
@@ -122,8 +123,8 @@ export function Confirm({
     if (!open && d.open) d.close();
   }, [open]);
   return (
-    <dialog ref={ref} onClose={onClose} aria-labelledby={`${title}-h`}>
-      <h2 id={`${title}-h`}>{title}</h2>
+    <dialog ref={ref} onClose={onClose} aria-labelledby={headingId}>
+      <h2 id={headingId}>{title}</h2>
       <div class="stack">{children}</div>
       {error && (
         <p class="error-text" role="alert" style={{ marginTop: '12px' }}>

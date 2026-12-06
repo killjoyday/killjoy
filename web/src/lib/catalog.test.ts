@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blocksUsing, effectiveMembers, mappingChanges } from './catalog';
+import { blocksUsing, cleanDomain, effectiveMembers, mappingChanges } from './catalog';
 import type { RuleState, StoredEvent } from '../api/types';
 
 function state(id: string, kind: 'block' | 'allow', target: RuleState['rule']['target'], extra: Partial<RuleState> = {}): RuleState {
@@ -33,5 +33,13 @@ describe('effectiveMembers', () => {
     const keys = effectiveMembers({ category: 'video' }, changes).map((m) => `${m.kind}:${m.value}`);
     expect(keys).toContain('domain:nebula.tv');
     expect(keys).toContain('service:youtube');
+  });
+});
+
+describe('cleanDomain', () => {
+  it('reduces a pasted address to the domain', () => {
+    expect(cleanDomain(' https://www.YouTube.com:443/watch?v=1 ')).toBe('youtube.com');
+    expect(cleanDomain('news.ycombinator.com/item')).toBe('news.ycombinator.com');
+    expect(cleanDomain('example.org.')).toBe('example.org');
   });
 });
