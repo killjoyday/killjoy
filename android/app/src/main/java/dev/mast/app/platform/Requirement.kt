@@ -34,7 +34,7 @@ enum class Requirement(val title: String, val why: String) {
     ),
     Notifications(
         "Notifications",
-        "Shows the quiet ongoing notification that keeps Mast running.",
+        "Tells you when an app or agent suggests a change, and shows the quiet notification that keeps Mast running.",
     ),
     Battery(
         "Unrestricted battery use",

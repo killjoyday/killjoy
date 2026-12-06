@@ -58,7 +58,10 @@ class GrantsTest {
     @Test
     fun expiry_words() {
         assertEquals("Its access lasts until you remove it.", Grants.expiryWords(null, now))
-        assertTrue(Grants.expiryWords(now + 7 * day, now).startsWith("Its access ends "))
+        assertTrue(Grants.expiryWords(now + 2 * day, now).startsWith("Its access ends "))
+        // Far off, a date rather than a weekday.
+        val month = Grants.expiryWords(now + 30 * day, now)
+        assertTrue(month, month.startsWith("Its access ends on ") && month.endsWith("in 30 days."))
         assertTrue(Grants.expiryWords(now - day, now).startsWith("Its access ended "))
     }
 

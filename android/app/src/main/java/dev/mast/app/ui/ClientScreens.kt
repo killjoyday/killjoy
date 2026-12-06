@@ -279,18 +279,24 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
 @Composable
 fun AdmitScreen(nav: Nav) {
     val scope = rememberCoroutineScope()
-    var code by rememberSaveable { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf<PairingPreviewView?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var linked by rememberSaveable { mutableStateOf<String?>(null) }
+    // Not saveable: a later visit to this screen at the same depth would
+    // otherwise open on the last result.
+    var linked by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-    linked?.let { name ->
+    linked?.let { (name, kind) ->
         Page(title = "Linked", footer = { PrimaryButton("Done") { nav.back() } }) {
             Text("$name is now on your account.", style = MastType.sentence, color = colors.ink)
             Gap(12.dp)
             Text(
-                "It can do what you allowed and nothing more. You can see or remove its access at any time under Devices, apps and agents.",
+                if (kind == "device") {
+                    "Keys have been shared with it. Its rules and usage will appear here as soon as it finishes syncing."
+                } else {
+                    "It can do what you allowed and nothing more. You can see or remove its access at any time under Devices, apps and agents."
+                },
                 style = MastType.body,
                 color = colors.fog,
             )
@@ -347,7 +353,7 @@ fun AdmitScreen(nav: Nav) {
                         busy = false
                         result.onSuccess {
                             Mast.rulesChanged()
-                            linked = it.name.ifBlank { name }
+                            linked = it.name.ifBlank { name } to "device"
                         }.onFailure { error = AccountWords.friendlyError(it.message) }
                     }
                 }
@@ -374,7 +380,7 @@ fun AdmitScreen(nav: Nav) {
             busy = false
             result.onSuccess {
                 Mast.rulesChanged()
-                linked = it.name.ifBlank { name }
+                linked = it.name.ifBlank { name } to found.kind
             }.onFailure {
                 // The node's refusal, as it gave it.
                 error = it.message ?: "Something went wrong."
@@ -462,7 +468,7 @@ private fun GrantScreen(
 
         Gap(20.dp)
         Divider()
-        Heading("$name will be able to")
+        Heading("What $name may do")
         Text(statement, style = MastType.sentence, color = colors.ink)
         Gap(8.dp)
         Text(Grants.expiryWords(draft.expiry.ms?.let { now + it }, now), style = MastType.body, color = colors.ink)

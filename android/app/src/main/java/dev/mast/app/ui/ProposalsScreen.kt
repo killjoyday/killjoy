@@ -201,8 +201,11 @@ fun ProposalScreen(nav: Nav, eventId: String) {
                 Quiet("This phone doesn't hold that rule any more ($id).")
             } else {
                 RuleReading(rule, words, now)
-                Gap(6.dp)
-                Text(retireTiming(rule.allow, rule.retire, now), style = MastType.body, color = colors.ink)
+                // Once accepting, the same words appear under "If you accept".
+                if (step != Step.Accept) {
+                    Gap(6.dp)
+                    Text(retireTiming(rule.allow, rule.retire, now), style = MastType.body, color = colors.ink)
+                }
             }
         }
 

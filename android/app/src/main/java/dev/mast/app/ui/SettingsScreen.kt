@@ -65,7 +65,7 @@ fun SettingsScreen(nav: Nav) {
                 RemovedDeviceNotice { nav.go(Route.JoinAccount) }
             }
             else -> {
-                val activeCount = accountData.devices.count { it.valid }
+                val activeCount = accountData.devices.count { it.valid && it.kind == "device" }
                 val (syncLabel, tone) = AccountWords.syncState(status, now)
                 Fact(
                     "Devices",

@@ -80,7 +80,8 @@ object Grants {
     fun expiryWords(expiresAt: Long?, now: Long): String = when {
         expiresAt == null -> "Its access lasts until you remove it."
         expiresAt <= now -> "Its access ended ${dayAndDate(expiresAt, now).replaceFirstChar(Char::lowercase)}."
-        else -> "Its access ends ${atTime(expiresAt, now)}, in ${timeLeft(expiresAt - now)}."
+        expiresAt - now < 6 * DAY_MS -> "Its access ends ${atTime(expiresAt, now)}, in ${timeLeft(expiresAt - now)}."
+        else -> "Its access ends on ${longDate(dateOf(expiresAt))}, in ${timeLeft(expiresAt - now)}."
     }
 
     /** "app" → "App"; an unknown kind reads as a client. */
