@@ -427,7 +427,7 @@ Endpoints called by the browser extension's native messaging host (`mast native-
 
 ### `POST /browser/observation`
 
-Report the active tab of the focused browser window and receive the decision for that activity in one round trip.
+Report the active tab of the focused browser window and receive the decision for that activity in one round trip. The extension reports it while the person is idle too, and sends a new observation when the tab starts or stops playing sound: idle time in front of an audible tab counts as use (`docs/engine.md`, "Usage from observation").
 
 Body:
 
@@ -438,7 +438,8 @@ Body:
   "section": "shorts",           // catalogue section id within the service, or null / absent
   "title": "Short title",        // optional tab title
   "at": 1796500000000,           // when observed (TimeMs)
-  "incognito": false             // whether the active tab is in a private/incognito window
+  "incognito": false,            // whether the active tab is in a private/incognito window
+  "audible": true                // whether the active tab is playing sound; absent means false
 }
 ```
 

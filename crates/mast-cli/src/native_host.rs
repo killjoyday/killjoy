@@ -39,6 +39,8 @@ pub enum HostRequest {
         at: TimeMs,
         #[serde(default)]
         incognito: bool,
+        #[serde(default)]
+        audible: bool,
     },
     Heartbeat {
         #[serde(default)]
@@ -381,6 +383,7 @@ async fn handle_request(
             title,
             at,
             incognito,
+            audible,
         } => {
             let browser = browser
                 .filter(|s| !s.trim().is_empty())
@@ -392,6 +395,7 @@ async fn handle_request(
                 title,
                 at,
                 incognito,
+                audible,
             };
             match client.browser_observation(&obs).await {
                 Ok(decision) => HostResponse::Decision {

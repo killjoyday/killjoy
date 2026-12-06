@@ -227,6 +227,103 @@ async fn a_removal_mapping_waits_even_though_summaries_show_it() {
 }
 
 #[tokio::test]
+async fn idle_time_counts_while_the_tab_plays_sound() {
+    use mast_model::observe::Basis;
+    let f = fixture();
+    // The extension sends a heartbeat every minute; without them the node
+    // stops trusting the site it reported.
+    let browse = |minutes: i64| {
+        let f = &f;
+        async move {
+            for minute in 0..=minutes {
+                let at = f.node.status().await.unwrap().now;
+                f.node
+                    .browser_heartbeat(BrowserHeartbeat {
+                        browser: "firefox".into(),
+                        enabled: true,
+                        incognito_allowed: true,
+                        extension_version: Some("0.1.0".into()),
+                        at,
+                    })
+                    .await
+                    .unwrap();
+                if minute < minutes {
+                    f.pass(MINUTE).await;
+                }
+            }
+        }
+    };
+    browse(0).await;
+    let now = f.node.status().await.unwrap().now;
+    f.front("org.mozilla.firefox").await;
+    let watch = |audible: bool, at: TimeMs| BrowserObservation {
+        browser: "firefox".into(),
+        domain: Some("youtube.com".into()),
+        section: Some("watch".into()),
+        title: Some("A long video".into()),
+        at,
+        incognito: false,
+        audible,
+    };
+    f.node.browser_observation(watch(true, now)).await.unwrap();
+    browse(1).await;
+    // Passive watching: idle, but the video plays.
+    f.signal(ObservationKind::Idle).await;
+    browse(5).await;
+    // The video ends; still idle, now silent.
+    let now = f.node.status().await.unwrap().now;
+    f.node.browser_observation(watch(false, now)).await.unwrap();
+    browse(3).await;
+    f.signal(ObservationKind::Active).await;
+    browse(1).await;
+    f.front("org.example.notes").await;
+    f.pass(MINUTE).await;
+
+    let now = f.node.status().await.unwrap().now;
+    let summary = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: START,
+            to: now,
+            group_by: GroupBy::Service,
+        })
+        .await
+        .unwrap();
+    let youtube = summary
+        .groups
+        .iter()
+        .find(|g| g.key.as_deref() == Some("youtube"))
+        .expect("youtube use");
+    assert_eq!(
+        youtube.seconds,
+        7 * 60,
+        "a minute active, five idle with sound, none idle and silent, a minute active"
+    );
+
+    let detail = f
+        .node
+        .usage_detail(UsageDetailQuery {
+            from: START,
+            to: now,
+            service: Some("youtube".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .intervals;
+    let audible: i64 = detail
+        .iter()
+        .filter(|d| d.basis == Some(Basis::Audible))
+        .map(|d| d.end.since(d.start))
+        .sum();
+    assert_eq!(
+        audible,
+        5 * MINUTE,
+        "the record says why the idle time counts"
+    );
+}
+
+#[tokio::test]
 async fn idle_time_is_not_use_and_the_record_says_why() {
     let f = fixture();
     f.front(YOUTUBE).await;
@@ -850,6 +947,7 @@ async fn browser_observation_enriches_focused_browser_and_ignores_background_bro
             title: Some("Fun Short".into()),
             at: now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -871,6 +969,7 @@ async fn browser_observation_enriches_focused_browser_and_ignores_background_bro
             title: Some("Reddit".into()),
             at: f.node.status().await.unwrap().now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -978,6 +1077,7 @@ async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enf
             title: Some("Reddit".into()),
             at: now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -1008,6 +1108,7 @@ async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enf
             title: Some("YouTube".into()),
             at: now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -1024,6 +1125,7 @@ async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enf
             title: Some("Shorts".into()),
             at: now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -1054,6 +1156,7 @@ async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enf
             title: Some("Shorts".into()),
             at: f.node.status().await.unwrap().now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -1131,6 +1234,7 @@ async fn browser_silence_enforces_fallback_and_counts_as_usage() {
             title: Some("Example".into()),
             at: now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -1171,6 +1275,7 @@ async fn browser_silence_enforces_fallback_and_counts_as_usage() {
             title: None,
             at: now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();

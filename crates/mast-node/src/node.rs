@@ -2995,7 +2995,7 @@ impl Node {
                     domain: observation.domain.clone(),
                     section: observation.section.clone(),
                     title,
-                    audible: false,
+                    audible: observation.audible,
                 };
                 st.set_effective_foreground(Some(fg.clone()));
                 let events = st.tracker.on(now, Signal::Foreground(Some(fg)));

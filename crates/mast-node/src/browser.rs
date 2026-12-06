@@ -596,6 +596,7 @@ mod tests {
             title: None,
             at: t0.plus(1_000),
             incognito: false,
+            audible: false,
         });
         assert_eq!(silence_reason(Some(&st), t0.plus(1_000), 150_000), None);
     }
