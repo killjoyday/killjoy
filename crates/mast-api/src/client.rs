@@ -28,7 +28,7 @@ pub const SOCKET_ENV: &str = "MAST_SOCKET";
 pub enum ClientError {
     #[error("{}", connect_message(socket, source))]
     Connect { socket: PathBuf, source: io::Error },
-    #[error("{0}")]
+    #[error(transparent)]
     Api(#[from] ApiError),
     #[error("talking to the Mast service: {0}")]
     Http(String),
