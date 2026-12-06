@@ -23,6 +23,7 @@
 | `mast-model` | Wire and rule types. No I/O, randomness or clock. | serde |
 | `mast-crypto` | Identities, event sealing and signing, grants and their chains, stream keys, pairing boxes, request signing. | `mast-model` |
 | `mast-engine` | Rule evaluation. Pure: events and the time go in, decisions and contributions come out. | `mast-model` |
+| `mast-catalog` | The default catalogue: which service an app or domain is, each service's category, the category tree and site sections, compiled in from `data/catalog.json`. See `docs/catalogue.md`. | serde |
 | `mast-store` | The device's SQLite database: decoded events, the outbox, sync cursor, keys. | `mast-model` |
 | `mast-sync` | Relay client: signed HTTP requests and the subscribe WebSocket. Transport only. | `mast-model` |
 | `mast-platform` | Traits a platform implements: observing activity and enforcing actions. | `mast-model` |
