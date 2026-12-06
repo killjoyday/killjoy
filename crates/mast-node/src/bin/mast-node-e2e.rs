@@ -71,12 +71,16 @@ impl Device {
         Ok(self.node.status().await?.now)
     }
 
-    /// Records `seconds` of use of `app` ending now, then puts notes in front.
-    async fn use_app(&self, app: &str, seconds: i64) -> Result<()> {
+    /// Keeps `app` in front for `seconds`, then puts notes in front. The
+    /// time really passes: a device measures an interval as it is observed,
+    /// so use can't be reported after the fact.
+    async fn use_app(&self, app: &str, seconds: u64) -> Result<()> {
         let now = self.now().await?;
         self.node
-            .observe(FakePlatform::foreground(now.minus(seconds * 1000), app))
+            .observe(FakePlatform::foreground(now, app))
             .await?;
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        let now = self.now().await?;
         self.node
             .observe(FakePlatform::foreground(now, NOTES))
             .await?;
@@ -262,12 +266,12 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     ok("B blocked reddit when it came to the front");
     b.node.observe(FakePlatform::foreground(now, NOTES)).await?;
 
-    step("usage on A and B counts toward one shared limit of 3 minutes");
+    step("usage on A and B counts toward one shared limit of 8 seconds");
     let limit = a
         .node
         .add_rule_from_template(Template::DailyLimit(DailyLimit {
             target: Target::Any(vec![Matcher::Service("youtube".into())]),
-            limit_seconds: 180,
+            limit_seconds: 8,
             action: vec![Action::Block { close: true }],
             terms: Terms {
                 time: far_from_day_start(),
@@ -284,15 +288,16 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
             .any(|r| r.rule.id == limit.rule.id))
     })
     .await?;
-    a.use_app(YOUTUBE, 120).await?;
+    a.use_app(YOUTUBE, 5).await?;
     if !a.allowed(YOUTUBE).await? {
-        bail!("A blocked youtube after 2 of 3 minutes");
+        bail!("A blocked youtube after 5 of 8 seconds");
     }
-    ok("2 minutes on A: still allowed");
-    b.use_app(YOUTUBE, 100).await?;
+    ok("5 seconds on A: still allowed");
+    b.use_app(YOUTUBE, 5).await?;
+    // A device sends its count toward a limit at most once a minute.
     wait_for(
-        "A and B both block youtube after 2 + 1⅔ minutes",
-        SYNC,
+        "A and B both block youtube after 5 + 5 seconds",
+        Duration::from_secs(90),
         || async { Ok(!a.allowed(YOUTUBE).await? && !b.allowed(YOUTUBE).await?) },
     )
     .await?;
