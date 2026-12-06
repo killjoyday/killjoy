@@ -1078,10 +1078,10 @@ impl Backend for FakeBackend {
         drop(self.called("change_mapping"));
         if !matches!(
             mapping.member,
-            Matcher::App(_) | Matcher::Domain(_) | Matcher::Service(_)
+            Matcher::App(_) | Matcher::Domain(_) | Matcher::Service(_) | Matcher::Section { .. }
         ) {
             return Err(ApiError::bad_request(
-                "a mapping's member is an app, a domain or a service",
+                "a mapping's member is an app, a domain, a service or a section",
             ));
         }
         let event = self.record(

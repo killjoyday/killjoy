@@ -2,9 +2,13 @@ import { useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
 import type { Decision, Label, Mapping, StoredEvent } from '../api/types';
 import {
+  allCategories,
   blocksUsing,
   categories,
   categoryName,
+  categoryParent,
+  categoryShortName,
+  categoryTree,
   cleanDomain,
   defaultCategoryOf,
   effectiveMembers,
@@ -16,8 +20,14 @@ import {
   memberKey,
   memberMatcher,
   memberOf,
+  sectionMappedCategories,
+  sectionName,
+  sectionsOf,
   services,
   serviceName,
+  servicesWithSections,
+  subcategoriesOf,
+  type CategoryNode,
   type Member,
   type MemberKind,
 } from '../lib/catalog';
@@ -36,10 +46,17 @@ function parseLabel(text: string | null): Label {
 }
 
 function memberText(m: Member): string {
-  return m.kind === 'service' ? serviceName(m.value) : m.value;
+  if (m.kind === 'service') return serviceName(m.value);
+  if (m.kind === 'section') return sectionName(m.service, m.section);
+  return m.value;
 }
 
-const KIND_WORDS: Record<MemberKind, string> = { service: 'Services', app: 'Apps', domain: 'Websites' };
+const KIND_WORDS: Record<MemberKind, string> = {
+  service: 'Services',
+  section: 'Sections',
+  app: 'Apps',
+  domain: 'Websites',
+};
 
 export function Categories() {
   const label = parseLabel(route.value.query.get('label'));
@@ -79,21 +96,41 @@ export function Categories() {
 function LabelList({ current, events }: { current: Label; events: StoredEvent[] }) {
   const changes = mappingChanges(events);
   const key = labelKey(current);
-  const link = (label: Label, text: string, n: number) => (
-    <li key={labelKey(label)}>
-      <a href={href('categories', { label: labelKey(label) })} aria-current={labelKey(label) === key ? 'true' : undefined}>
-        <span>{text}</span>
-        <span class="muted num">{n}</span>
-      </a>
-    </li>
-  );
+  const tree = categoryTree(allCategories(changes));
+
+  const renderCategory = (node: CategoryNode) => {
+    const label: Label = { category: node.path };
+    const n = effectiveMembers(label, changes).length;
+    return (
+      <li key={labelKey(label)}>
+        <a href={href('categories', { label: labelKey(label) })} aria-current={labelKey(label) === key ? 'true' : undefined}>
+          <span>{node.name}</span>
+          <span class="muted num">{n}</span>
+        </a>
+        {node.children.length > 0 && <ul class="label-sub">{node.children.map(renderCategory)}</ul>}
+      </li>
+    );
+  };
+
   return (
     <nav class="label-list" aria-label="Categories and services">
       <h2 class="label">Categories</h2>
-      <ul>{categories.map((c) => link({ category: c }, categoryName(c), effectiveMembers({ category: c }, changes).length))}</ul>
+      <ul>{tree.map(renderCategory)}</ul>
       <details open={'service' in current}>
         <summary class="label">Services</summary>
-        <ul>{services.map((s) => link({ service: s }, serviceName(s), effectiveMembers({ service: s }, changes).length))}</ul>
+        <ul>
+          {services.map((s) => {
+            const label: Label = { service: s };
+            return (
+              <li key={labelKey(label)}>
+                <a href={href('categories', { label: labelKey(label) })} aria-current={labelKey(label) === key ? 'true' : undefined}>
+                  <span>{serviceName(s)}</span>
+                  <span class="muted num">{effectiveMembers(label, changes).length}</span>
+                </a>
+              </li>
+            );
+          })}
+        </ul>
       </details>
     </nav>
   );
@@ -117,9 +154,13 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const kinds: MemberKind[] = 'category' in label ? ['service', 'app', 'domain'] : ['app', 'domain'];
+  const kinds: MemberKind[] = 'category' in label ? ['service', 'section', 'app', 'domain'] : ['app', 'domain'];
   const name = labelText(label);
-  const parent = 'service' in label ? defaultCategoryOf(label.service) : null;
+  const heading = 'category' in label ? categoryShortName(label.category) : serviceName(label.service);
+  const parentCat = 'category' in label ? categoryParent(label.category) : null;
+  const subcats = 'category' in label ? subcategoriesOf(label.category, allCategories(changes)) : [];
+  const serviceParent = 'service' in label ? defaultCategoryOf(label.service) : null;
+  const knownServiceSections = 'service' in label ? sectionsOf(label.service) : [];
 
   const remove = async () => {
     if (!removing) return;
@@ -138,13 +179,36 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
   return (
     <section aria-labelledby="label-name">
       <div class="section-head">
-        <h2 id="label-name">{name}</h2>
-        {parent && (
+        <h2 id="label-name">{heading}</h2>
+        {parentCat && (
           <span class="muted small">
-            in <a href={href('categories', { label: `category:${parent}` })}>{categoryName(parent)}</a>
+            under <a href={href('categories', { label: `category:${parentCat}` })}>{categoryName(parentCat)}</a>
+          </span>
+        )}
+        {serviceParent && (
+          <span class="muted small">
+            in <a href={href('categories', { label: `category:${serviceParent}` })}>{categoryName(serviceParent)}</a>
           </span>
         )}
       </div>
+      {parentCat && (
+        <p class="muted measure small" style={{ marginBottom: '6px' }}>
+          Subcategory of <a href={href('categories', { label: `category:${parentCat}` })}>{categoryName(parentCat)}</a>: rules on{' '}
+          {categoryName(parentCat)} cover {heading} too.
+        </p>
+      )}
+      {subcats.length > 0 && (
+        <p class="muted measure small" style={{ marginBottom: '6px' }}>
+          Includes {subcats.length === 1 ? 'subcategory' : 'subcategories'}:{' '}
+          {subcats.map((sub, i) => (
+            <span key={sub}>
+              {i > 0 && ', '}
+              <a href={href('categories', { label: `category:${sub}` })}>{categoryShortName(sub)}</a>
+            </span>
+          ))}
+          .
+        </p>
+      )}
       <p class="muted measure small">
         {blocks.length > 0 ? (
           <>
@@ -166,15 +230,17 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
             <ul class="list tight members">
               {ms.map((m) => {
                 const changed = lastChange.get(memberKey(m));
+                const removeBarred = mapProblem('remove');
                 return (
                   <li key={memberKey(m)}>
-                    <span class={m.kind === 'service' ? '' : 'mono'}>{memberText(m)}</span>
+                    <span class={m.kind === 'service' || m.kind === 'section' ? '' : 'mono'}>{memberText(m)}</span>
                     {changed && <span class="muted small">added {relative(changed.received ?? changed.time, now.value)}</span>}
                     <button
                       type="button"
                       class="button quiet small"
                       aria-label={`Remove ${memberText(m)} from ${name}`}
-                      disabled={connection.value === 'offline' || mapProblem('remove') !== null}
+                      disabled={connection.value === 'offline' || removeBarred !== null}
+                      title={removeBarred ?? undefined}
                       onClick={() => {
                         setError(null);
                         setRemoving(m);
@@ -191,6 +257,39 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
       })}
       {members.length === 0 && <p class="muted" style={{ marginTop: '16px' }}>Nothing is in {name}.</p>}
 
+      {'service' in label && knownServiceSections.length > 0 && (
+        <div style={{ marginTop: '20px' }}>
+          <h3 class="label">Known sections</h3>
+          <ul class="list tight members">
+            {knownServiceSections.map((sec) => {
+              const mapped = sectionMappedCategories(label.service, sec, changes);
+              return (
+                <li key={sec}>
+                  <span>{sectionName(label.service, sec)}</span>
+                  <span class="muted small">
+                    {mapped.length > 0 ? (
+                      <>
+                        mapped to{' '}
+                        {mapped.map((cat, i) => (
+                          <span key={cat}>
+                            {i > 0 && ', '}
+                            <a href={href('categories', { label: `category:${cat}` })}>{categoryName(cat)}</a>
+                          </span>
+                        ))}
+                      </>
+                    ) : serviceParent ? (
+                      `inherits ${categoryName(serviceParent)}`
+                    ) : (
+                      'unmapped'
+                    )}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+
       {removed.length > 0 && (
         <details style={{ marginTop: '20px' }}>
           <summary class="small">Removed from {name} ({removed.length})</summary>
@@ -199,7 +298,7 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
               const m = memberOf((e.data as Mapping).member)!;
               return (
                 <li key={e.id}>
-                  <span class={m.kind === 'service' ? '' : 'mono'}>{memberText(m)}</span>
+                  <span class={m.kind === 'service' || m.kind === 'section' ? '' : 'mono'}>{memberText(m)}</span>
                   <span class="muted small">removed {relative(e.received ?? e.time, now.value)}</span>
                   <AddBack label={label} member={m} />
                 </li>
@@ -246,11 +345,13 @@ function LabelDetail({ label, events }: { label: Label; events: StoredEvent[] })
 
 function AddBack({ label, member }: { label: Label; member: Member }) {
   const [busy, setBusy] = useState(false);
+  const barred = mapProblem('add');
   return (
     <button
       type="button"
       class="button quiet small"
-      disabled={busy || connection.value === 'offline' || mapProblem('add') !== null}
+      disabled={busy || connection.value === 'offline' || barred !== null}
+      title={barred ?? undefined}
       onClick={() => {
         setBusy(true);
         api.changeMapping({ op: 'add', member: memberMatcher(member), label }).finally(() => setBusy(false));
@@ -261,25 +362,37 @@ function AddBack({ label, member }: { label: Label; member: Member }) {
   );
 }
 
+const DEFAULT_SECTION_SERVICE = servicesWithSections.includes('youtube') ? 'youtube' : (servicesWithSections[0] ?? '');
+
 function AddMember({ label, kinds }: { label: Label; kinds: MemberKind[] }) {
   const [kind, setKind] = useState<MemberKind>(kinds.includes('domain') ? 'domain' : kinds[0]!);
   const [value, setValue] = useState('');
+  const [sectionService, setSectionService] = useState<string>(DEFAULT_SECTION_SERVICE);
+  const [sectionId, setSectionId] = useState<string>(() => sectionsOf(DEFAULT_SECTION_SERVICE)[0] ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const listId = useId('members');
   const options = kind === 'service' ? services : kind === 'app' ? knownApps : knownDomains;
   const clean = kind === 'domain' ? cleanDomain(value) : value.trim();
+  const knownSections = sectionsOf(sectionService);
+  const validSection = kind === 'section' && sectionService !== '' && knownSections.includes(sectionId);
+  const canAdd = kind === 'section' ? validSection : clean.length > 0;
   const name = labelText(label);
+  const addBarred = mapProblem('add');
 
   const add = async () => {
     setBusy(true);
     setError(null);
     setDone(null);
     try {
-      await api.changeMapping({ op: 'add', member: memberMatcher({ kind, value: clean }), label });
-      setDone(`${kind === 'service' ? serviceName(clean) : clean} now counts as ${name}.`);
-      setValue('');
+      const member: Member =
+        kind === 'section'
+          ? { kind: 'section', service: sectionService, section: sectionId, value: `${sectionService}/${sectionId}` }
+          : { kind, value: clean };
+      await api.changeMapping({ op: 'add', member: memberMatcher(member), label });
+      setDone(`${memberText(member)} now counts as ${name}.`);
+      if (kind !== 'section') setValue('');
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     } finally {
@@ -293,41 +406,93 @@ function AddMember({ label, kinds }: { label: Label; kinds: MemberKind[] }) {
       style={{ marginTop: '28px' }}
       onSubmit={(e) => {
         e.preventDefault();
-        if (clean) void add();
+        if (canAdd) void add();
       }}
     >
       <h3 class="label">Add to {name}</h3>
       <Segmented
         label="Kind"
         value={kind}
-        options={kinds.map((k): [MemberKind, string] => [k, k === 'service' ? 'Service' : k === 'app' ? 'App' : 'Website'])}
+        options={kinds.map((k): [MemberKind, string] => [
+          k,
+          k === 'service' ? 'Service' : k === 'section' ? 'Section' : k === 'app' ? 'App' : 'Website',
+        ])}
         onChange={(k) => {
           setKind(k);
           setValue('');
+          setError(null);
+          setDone(null);
         }}
       />
-      <div class="row" style={{ alignItems: 'flex-end' }}>
-        <Field label={kind === 'service' ? 'Service' : kind === 'app' ? 'App id' : 'Domain'}>
-          <input
-            type="text"
-            list={listId}
-            spellcheck={false}
-            autocomplete="off"
-            placeholder={kind === 'domain' ? 'example.com' : kind === 'app' ? 'org.example.app' : 'youtube'}
-            value={value}
-            onInput={(e) => setValue(e.currentTarget.value)}
-          />
-        </Field>
-        <datalist id={listId}>
-          {options.map((o) => (
-            <option key={o} value={o} />
-          ))}
-        </datalist>
-        <button type="submit" class="button" disabled={!clean || busy || connection.value === 'offline' || mapProblem('add') !== null}>
-          Add
-        </button>
-      </div>
-      <p class="muted small">Adding applies at once on every device. A website includes its subdomains.</p>
+      {kind === 'section' ? (
+        <div class="row" style={{ alignItems: 'flex-end' }}>
+          <Field label="Service">
+            <select
+              value={sectionService}
+              onChange={(e) => {
+                const next = e.currentTarget.value;
+                setSectionService(next);
+                setSectionId(sectionsOf(next)[0] ?? '');
+              }}
+            >
+              {servicesWithSections.map((s) => (
+                <option key={s} value={s}>
+                  {serviceName(s)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Section">
+            <select value={sectionId} onChange={(e) => setSectionId(e.currentTarget.value)}>
+              {knownSections.map((sec) => (
+                <option key={sec} value={sec}>
+                  {sec.replace(/[_-]+/g, ' ').replace(/^\w/, (ch) => ch.toUpperCase())}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <button
+            type="submit"
+            class="button"
+            disabled={!canAdd || busy || connection.value === 'offline' || addBarred !== null}
+            title={addBarred ?? undefined}
+          >
+            Add
+          </button>
+        </div>
+      ) : (
+        <div class="row" style={{ alignItems: 'flex-end' }}>
+          <Field label={kind === 'service' ? 'Service' : kind === 'app' ? 'App id' : 'Domain'}>
+            <input
+              type="text"
+              list={listId}
+              spellcheck={false}
+              autocomplete="off"
+              placeholder={kind === 'domain' ? 'example.com' : kind === 'app' ? 'org.example.app' : 'youtube'}
+              value={value}
+              onInput={(e) => setValue(e.currentTarget.value)}
+            />
+          </Field>
+          <datalist id={listId}>
+            {options.map((o) => (
+              <option key={o} value={o} />
+            ))}
+          </datalist>
+          <button
+            type="submit"
+            class="button"
+            disabled={!canAdd || busy || connection.value === 'offline' || addBarred !== null}
+            title={addBarred ?? undefined}
+          >
+            Add
+          </button>
+        </div>
+      )}
+      <p class="muted small">
+        {kind === 'section'
+          ? 'Adding applies at once on every device. Only sections the catalogue knows can be mapped.'
+          : 'Adding applies at once on every device. A website includes its subdomains.'}
+      </p>
       {error && (
         <p class="error-text" role="alert">
           {error}

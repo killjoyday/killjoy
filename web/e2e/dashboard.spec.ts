@@ -205,6 +205,29 @@ test('categories show members, take additions and resolve lookups', async ({ pag
   await page.getByRole('button', { name: 'Remove nebula.tv from Video' }).click();
   await expect(page.getByRole('dialog')).toContainText('Video budget: keeps covering it for 1 day');
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+
+  // Nested categories appear indented under their parent.
+  const nav = page.getByRole('navigation', { name: 'Categories and services' });
+  const nestedMessaging = nav.locator('ul.label-sub a', { hasText: 'Messaging' });
+  await expect(nestedMessaging).toBeVisible();
+  await nestedMessaging.click();
+  await expect(page.getByRole('heading', { name: 'Messaging', level: 2 })).toBeVisible();
+  await expect(page.getByText('under Social')).toBeVisible();
+
+  // Adding and removing a known section mapping (YouTube Shorts -> Social).
+  await nav.getByRole('link', { name: /^Social/ }).click();
+  await expect(page.getByRole('heading', { name: 'Social', level: 2 })).toBeVisible();
+  await page.getByRole('radio', { name: 'Section' }).check();
+  await page.getByRole('combobox', { name: 'Service', exact: true }).selectOption('youtube');
+  await page.getByRole('combobox', { name: 'Section', exact: true }).selectOption('shorts');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'YouTube Shorts' })).toContainText('YouTube Shorts now counts as Social');
+  await expect(page.locator('.members').getByText('YouTube Shorts', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Remove YouTube Shorts from Social' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove it' }).click();
+  await expect(page.getByRole('button', { name: 'Remove YouTube Shorts from Social' })).toHaveCount(0);
+  await expect(page.getByText('Removed from Social (1)')).toBeVisible();
 });
 
 test('devices list clients with access readings, admit an agent and remove an app', async ({ page }) => {

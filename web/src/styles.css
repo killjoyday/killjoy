@@ -1524,6 +1524,12 @@ summary.label {
   padding: 0;
 }
 
+.label-list ul.label-sub {
+  margin: 2px 0 4px 12px;
+  padding-left: 10px;
+  border-left: 1px solid var(--rule);
+}
+
 .label-list a {
   display: flex;
   justify-content: space-between;
@@ -1534,6 +1540,12 @@ summary.label {
   color: var(--text);
 }
 
+.label-list ul.label-sub a {
+  margin: 0;
+  padding-left: 8px;
+  color: var(--text-2);
+}
+
 .label-list a:hover {
   background: var(--fill);
   text-decoration: none;
@@ -1541,13 +1553,18 @@ summary.label {
 
 .label-list a[aria-current] {
   background: var(--fill);
+  color: var(--text);
   font-weight: 600;
 }
 
 @media (max-width: 760px) {
-  .label-list ul {
+  .label-list > ul,
+  .label-list details > ul {
     columns: 2;
     column-gap: 24px;
+  }
+  .label-list ul.label-sub {
+    columns: 1;
   }
   .label-list li {
     break-inside: avoid;

@@ -147,6 +147,21 @@ test('every screen agrees with the device', async () => {
   await expect(page.getByRole('heading', { name: 'Each day' })).toBeVisible();
   await page.goto('/#/activity');
   await expect(page.locator('.log').getByText(/No game/).first()).toBeVisible();
+
+  // Categories: nested tree, adding a section mapping works (add_block), and
+  // removing stays disabled without add_allow.
+  await page.goto('/#/categories');
+  const catNav = page.getByRole('navigation', { name: 'Categories and services' });
+  await expect(catNav.locator('ul.label-sub a', { hasText: 'Messaging' })).toBeVisible();
+  await catNav.getByRole('link', { name: /^Social/ }).click();
+  await page.getByRole('radio', { name: 'Section' }).check();
+  await page.getByRole('combobox', { name: 'Service', exact: true }).selectOption('youtube');
+  await page.getByRole('combobox', { name: 'Section', exact: true }).selectOption('shorts');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('YouTube Shorts now counts as Social');
+  await expect(page.locator('.members').getByText('YouTube Shorts', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove YouTube Shorts from Social' })).toBeDisabled();
+  await expect(page.getByRole('note')).toContainText('right to add allows');
   expect(problems).toEqual([]);
 });
 
