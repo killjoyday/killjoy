@@ -19,7 +19,9 @@ pub use clients::{
 };
 pub use device::time::ClockStatusView;
 pub use device::Device;
-pub use draft::{DraftAction, DraftSchedule, Limit, Per, RuleDraft};
+pub use draft::{
+    CapPer, DraftAction, DraftExit, DraftSchedule, ExitCap, ExitHow, Limit, Per, RuleDraft,
+};
 pub use platform::{
     ApplyOutcome, PlatformCallback, PlatformCapabilities, PlatformDirective, PlatformDirectiveKind,
 };
@@ -27,9 +29,9 @@ pub use secrets::{SecretStoreCallback, SecretStoreError};
 pub use types::{
     AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
     DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
-    DeviceUsage, EventView, EventsFilter, Observation, ObservationKind, PairingAcceptedView,
-    PairingCancelledView, PairingStartedView, PairingStateView, Progress, ReceiptOutcome,
-    Restriction, RuleView,
+    DeviceUsage, EventView, EventsFilter, ExitState, Observation, ObservationKind,
+    PairingAcceptedView, PairingCancelledView, PairingStartedView, PairingStateView, Progress,
+    ReceiptOutcome, Restriction, RuleView,
 };
 
 use mast_model::{PersonId, Rule, RuleId};

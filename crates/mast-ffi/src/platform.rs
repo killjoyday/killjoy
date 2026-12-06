@@ -193,6 +193,7 @@ pub(crate) fn view_action(action: &Action) -> DraftAction {
         Action::Block { close } => DraftAction::Block { close: *close },
         Action::Wait { seconds } => DraftAction::Wait { seconds: *seconds },
         Action::Intent => DraftAction::Intent,
+        Action::Inform => DraftAction::Inform,
         Action::LockOut { allow, screen_off } => DraftAction::LockOut {
             allow: allow
                 .iter()

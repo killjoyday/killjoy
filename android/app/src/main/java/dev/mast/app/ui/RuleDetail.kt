@@ -18,7 +18,9 @@ import androidx.compose.ui.unit.sp
 import dev.mast.app.MastApp
 import dev.mast.app.core.Mast
 import dev.mast.app.platform.Apps
+import uniffi.mast_ffi.CapPer
 import uniffi.mast_ffi.DeviceException
+import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.RuleView
 
 /** One rule: what it says, where it stands, and the only two things that can be done to it. */
@@ -27,10 +29,13 @@ fun RuleDetail(nav: Nav, id: String) {
     val context = LocalContext.current
     val revision by Mast.revision.collectAsState()
     // An empty list means the rule has gone; null means not read yet.
-    val found = rememberPolled(2_000, revision, id) { now -> Mast.device.rules(now).filter { it.id == id } }
+    val read = rememberPolled(2_000, revision, id) { now -> Mast.device.rules(now).filter { it.id == id } to Names.read() }
+    val found = read?.first
+    val names = read?.second ?: Names.nobody
     val now = rememberNow(1_000)
     val words = remember { RuleWords { Apps.label(context, it) } }
     var removing by rememberSaveable { mutableStateOf(false) }
+    var accepting by rememberSaveable { mutableStateOf(false) }
     var showJson by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -55,7 +60,7 @@ fun RuleDetail(nav: Nav, id: String) {
             return@Page
         }
         val draft = rule.draft
-        val (status, holding) = ruleStatus(rule, now)
+        val (status, holding) = ruleStatus(rule, now, names)
         Text(words.title(draft, now), style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
         Text(
             if (rule.custom) "This rule says more than these screens can show. Its JSON below is the whole of it." else words.sentence(draft, now),
@@ -71,7 +76,9 @@ fun RuleDetail(nav: Nav, id: String) {
         Gap(20.dp)
         Divider()
         Gap(8.dp)
-        Fact("Started", dayAndDate(rule.addedAt, now))
+        Fact(if (rule.awaitingAcceptance) "Made" else "Started", dayAndDate(rule.addedAt, now))
+        if (rule.ownerId != null) Fact("Made by", names.start(rule.ownerId))
+        if (rule.subjectId != null) Fact("About", names.start(rule.subjectId))
         if (!rule.fromThisDevice || rule.senderName != null) {
             Fact("Added on", if (rule.fromThisDevice) "This phone" else rule.senderName ?: "Another device")
         }
@@ -87,16 +94,75 @@ fun RuleDetail(nav: Nav, id: String) {
                 when {
                     draft.until != null -> "Ends by itself"
                     draft.retireDelayMs == 0uL -> "At once"
-                    else -> "${spoken(draft.retireDelayMs.toLong())} after asking"
+                    Acceptance.mine(rule) -> "${spoken(draft.retireDelayMs.toLong())} after asking"
+                    else -> "${spoken(draft.retireDelayMs.toLong())} after ${names.of(rule.ownerId)} asks"
                 },
             )
+            draft.keepUntil?.let { Fact("Not before", dayOfYear(it, now)) }
+            if (draft.dayStarts.toInt() != DAY_STARTS) Fact("Its day starts", minuteOfDay(draft.dayStarts.toInt()))
+            val exit = draft.exit
+            val cap = exit?.cap
+            val used = rule.exit?.used
+            if (cap != null && used != null) {
+                val left = (cap.count.toInt() - used.toInt()).coerceAtLeast(0)
+                Fact(
+                    if ((exit.how as? ExitHow.Ask)?.waitMinutes == 0u) "Passes left" else "Uses left",
+                    "$left of ${cap.count} ${if (cap.per == CapPer.DAY) "today" else "this week"}",
+                )
+            }
+            rule.exit?.earnedSeconds?.let { earned ->
+                val needed = (exit?.how as? ExitHow.Earn)?.minutes?.toLong() ?: return@let
+                Fact(
+                    "Earned today",
+                    when {
+                        (used ?: 0u) > 0u -> "Used"
+                        earned.toLong() >= needed * 60 -> "Yes, not used yet"
+                        else -> "${duration(earned.toLong() / 60 * 60)} of ${duration(needed * 60)}"
+                    },
+                )
+            }
         }
         Gap(8.dp)
         Divider()
 
+        if (rule.awaitingAcceptance) {
+            Heading(if (rule.awaitingYou) "Waiting for you" else "Not accepted yet")
+            Text(Acceptance.explain(rule, names), style = MastType.body, color = colors.ink)
+            if (rule.awaitingYou && !accepting) {
+                Gap(16.dp)
+                PrimaryButton("Accept…") {
+                    error = null
+                    accepting = true
+                }
+            } else if (rule.awaitingYou) {
+                Heading("If you accept")
+                for (line in Acceptance.ifAccepted(rule, names)) {
+                    Text(line, style = MastType.body, color = colors.ink, modifier = Modifier.padding(bottom = 8.dp))
+                }
+                Gap(8.dp)
+                PrimaryButton("Accept this rule") {
+                    change { Mast.device.acceptRule(id) }
+                    if (error == null) accepting = false
+                }
+                TextAction("Not now", color = colors.fog) { accepting = false }
+            }
+            Gap(8.dp)
+        }
+
         val retiring = rule.retiringAt
         val until = draft.until
         when {
+            // Only the person who made a rule can remove it.
+            // While it waits for you, the step above already says who can remove it.
+            !Acceptance.mine(rule) && rule.awaitingYou -> {}
+            !Acceptance.mine(rule) -> {
+                Gap(20.dp)
+                Text(
+                    "Only ${names.of(rule.ownerId)} can remove this rule.",
+                    style = MastType.body,
+                    color = colors.fog,
+                )
+            }
             retiring != null -> {
                 Heading("Being removed")
                 Text(
@@ -167,7 +233,9 @@ fun RuleDetail(nav: Nav, id: String) {
             TextAction("Start a new rule from this") {
                 // A one-off rule's copy starts again with the same length.
                 val length = draft.until?.let { ((it - rule.addedAt) / 60_000L).toInt().coerceAtLeast(5) }
-                nav.go(Route.Editor("New rule", draft.copy(until = null), forMinutes = length))
+                // A date that has gone by can't be the new rule's earliest removal.
+                val keep = draft.keepUntil?.takeIf { it > now }
+                nav.go(Route.Editor("New rule", draft.copy(until = null, keepUntil = keep), forMinutes = length))
             }
         }
         TextAction(if (showJson) "Hide the JSON" else "See it as JSON") { showJson = !showJson }

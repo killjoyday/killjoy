@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.mast_ffi.ProposalView
 import uniffi.mast_ffi.ProposedRule
+import uniffi.mast_ffi.RuleView
 
 /** What a proposal asks for, as a heading: "Add a block", "Remove a rule". */
 fun proposalKind(item: ProposalView): String {
@@ -56,34 +57,87 @@ fun proposalSender(item: ProposalView): String {
     return item.senderKind?.let { "$name (${Grants.kindName(it).lowercase()})" } ?: name
 }
 
-/** The open proposals from apps and agents, newest first. */
+/** What the inbox holds: rules about this person waiting for them, and open proposals. */
+private class Inbox(val waiting: List<RuleView>, val proposals: Result<List<ProposalView>>, val names: Names)
+
+/** The rules someone else made about this phone's person that wait for them to accept, oldest first. */
+fun rulesAwaitingYou(now: Long): List<RuleView> =
+    Mast.device.rules(now).filter { it.awaitingAcceptance && it.awaitingYou }.sortedBy { it.addedAt }
+
+/**
+ * The inbox: rules about you that wait for you to accept them, then the open
+ * proposals from apps and agents, newest first.
+ */
 @Composable
 fun ProposalsScreen(nav: Nav) {
+    val context = LocalContext.current
+    val words = remember { RuleWords { Apps.label(context, it) } }
     val revision by Mast.revision.collectAsState()
-    val list = rememberPolled(5_000, revision) { runCatching { Mast.device.proposals() } }
+    val inbox = rememberPolled(5_000, revision) { now ->
+        Inbox(rulesAwaitingYou(now), runCatching { Mast.device.proposals() }, Names.read())
+    }
     val now = rememberNow(30_000)
-    Page(title = "Proposals") {
-        val result = list ?: return@Page
-        val items = result.getOrElse { problem ->
+    Page(title = "Inbox") {
+        val read = inbox ?: return@Page
+        val waiting = read.waiting
+        if (waiting.isNotEmpty()) {
+            Text(
+                if (waiting.size == 1) {
+                    "Someone else made a rule about you. It doesn't count until you accept it."
+                } else {
+                    "Someone else made these rules about you. None of them counts until you accept it."
+                },
+                style = MastType.body,
+                color = colors.fog,
+            )
+            Heading("Rules waiting for you", Modifier.semantics { heading() })
+            for (rule in waiting) WaitingRuleRow(rule, words, read.names, now) { nav.go(Route.Rule(rule.id)) }
+        }
+        val items = read.proposals.getOrElse { problem ->
+            if (waiting.isNotEmpty()) Heading("Proposals", Modifier.semantics { heading() })
             Text("Can't read proposals", style = MastType.strong, color = colors.flare)
             Quiet(AccountWords.friendlyError(problem.message))
             return@Page
         }.sortedByDescending { it.received ?: it.time }
         if (items.isEmpty()) {
+            if (waiting.isNotEmpty()) return@Page
             Text(
-                "Nothing is waiting. When an app or agent suggests adding a rule or removing one, it appears here, and nothing changes until you accept it.",
+                "Nothing is waiting. When someone makes a rule about you, or an app or agent suggests adding a rule or removing one, it appears here, and nothing changes until you accept it.",
                 style = MastType.body,
                 color = colors.fog,
             )
             return@Page
         }
+        if (waiting.isNotEmpty()) Heading("Proposals", Modifier.semantics { heading() })
         Text(
-            "${if (items.size == 1) "1 suggestion is" else "${items.size} suggestions are"} waiting. Nothing changes until you accept it.",
+            "${if (items.size == 1) "1 suggestion from an app or agent is" else "${items.size} suggestions from apps and agents are"} waiting. Nothing changes until you accept it.",
             style = MastType.body,
             color = colors.fog,
         )
         Gap(12.dp)
         for (item in items) ProposalRow(item, now) { nav.go(Route.Proposal(item.eventId)) }
+    }
+}
+
+/** A rule about you that waits for you: what it says, who made it, and what accepting gives them. */
+@Composable
+private fun WaitingRuleRow(rule: RuleView, words: RuleWords, names: Names, now: Long, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClickLabel = "Open rule", role = Role.Button, onClick = onClick)
+            .padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(words.title(rule.draft, now), style = MastType.strong, color = colors.ink)
+        Quiet("From ${names.of(rule.ownerId)}, ${AccountWords.lastSeen(rule.addedAt, now).lowercase()}")
+        Text(
+            if (rule.custom) "It says more than these screens can show. Its page has the whole rule." else words.sentence(rule.draft, now),
+            style = MastType.body,
+            color = colors.ink,
+        )
+        Quiet("Only ${names.of(rule.ownerId)} can remove it once you accept.")
     }
 }
 

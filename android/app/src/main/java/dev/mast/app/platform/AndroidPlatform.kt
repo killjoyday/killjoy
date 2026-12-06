@@ -23,11 +23,7 @@ class AndroidPlatform(private val context: Context) : PlatformCallback {
             } else {
                 listOf("session", "notification")
             },
-            enforce = if (accessibility) {
-                listOf("block", "wait", "intent", "lock_out")
-            } else {
-                emptyList()
-            },
+            enforce = if (accessibility && MastApp.hasEnforcer) MastApp.enforcer.enforceable else emptyList(),
         )
     }
 

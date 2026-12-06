@@ -32,6 +32,8 @@ import uniffi.mast_ffi.DayStats
 import uniffi.mast_ffi.DayTotal
 import uniffi.mast_ffi.DeviceInfoView
 import uniffi.mast_ffi.DeviceStatus
+import uniffi.mast_ffi.DraftAction
+import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.RuleView
 
@@ -60,7 +62,8 @@ fun TodayScreen(nav: Nav) {
         TodayData(
             day = device.dayForDevice(selectedDevice, at ?: now),
             week = week,
-            rules = device.rules(now),
+            // Today is this person's day: rules about someone else don't apply to it.
+            rules = device.rules(now).filter { it.subjectId == null },
             status = device.status(),
             devices = device.devices(),
             isToday = at == null,
@@ -287,7 +290,13 @@ private fun TodayRules(nav: Nav, rules: List<RuleView>, words: RuleWords, now: L
 }
 
 /** Where a rule stands, in a few words, and whether those words deserve the holding colour. */
-fun ruleStatus(rule: RuleView, now: Long): Pair<String, Boolean> {
+fun ruleStatus(rule: RuleView, now: Long, names: Names = Names.nobody): Pair<String, Boolean> {
+    // Until it is accepted nothing else about it is true yet: it doesn't count.
+    if (rule.awaitingAcceptance) return Acceptance.waiting(rule, names) to false
+    // This phone doesn't see the other person's use or hours, so it says no more than whether it holds for them.
+    rule.subjectId?.let { subject ->
+        return (if (rule.inForce) "Holding for ${names.of(subject)}" else "Not holding for ${names.of(subject)} now") to false
+    }
     val retiring = rule.retiringAt
     if (rule.draft.allow) {
         val text = when {
@@ -303,8 +312,13 @@ fun ruleStatus(rule: RuleView, now: Long): Pair<String, Boolean> {
         null -> null
         is Limit.Time -> progress?.let { "${duration(it.value.toLong())} of ${duration(it.limit.toLong())}$across" }
         is Limit.Opens -> progress?.let { "${it.value.toInt()} of ${it.limit.toInt()} opens$across" }
+        is Limit.Unlocks -> progress?.let { "${it.value.toInt()} of ${it.limit.toInt()} pickups" }
     }
     val until = rule.inForceUntil
+    val liftedUntil = rule.liftedUntil
+    val asked = rule.exit?.opensAt
+    val earn = rule.draft.exit?.how as? ExitHow.Earn
+    val earnedReady = earn != null && rule.exit?.let { (it.used ?: 0u) == 0u && (it.earnedSeconds ?: 0u) >= earn.minutes * 60u } == true
     val next = rule.nextStart
     val ends = rule.draft.until
     val state = when {
@@ -313,9 +327,14 @@ fun ruleStatus(rule: RuleView, now: Long): Pair<String, Boolean> {
         rule.retiringPendingSync -> "removal waiting to sync"
         retiring != null && rule.inForce -> "holding until it's removed ${atTime(retiring, now)}"
         retiring != null -> "removed ${atTime(retiring, now)}"
-        rule.lifted -> "lifted"
+        rule.lifted && liftedUntil != null -> "open until ${dayAndClock(liftedUntil, now)}"
+        rule.lifted -> "open for now"
+        rule.inForce && asked != null -> "you asked, opens ${atTime(asked, now)}"
+        rule.inForce && earnedReady -> "earned, ready when you want it"
         rule.inForce && until != null -> "until ${dayAndClock(until, now)}"
         rule.inForce && used != null -> "limit reached"
+        // A rule that only tells you holds nothing.
+        rule.inForce && rule.draft.action is DraftAction.Inform -> "telling you"
         rule.inForce -> "holding"
         used != null -> null
         next != null -> "starts ${dayAndClock(next, now)}"
@@ -326,9 +345,10 @@ fun ruleStatus(rule: RuleView, now: Long): Pair<String, Boolean> {
 }
 
 @Composable
-fun RuleRow(rule: RuleView, words: RuleWords, now: Long, showSentence: Boolean = false, onClick: () -> Unit) {
-    val (status, holding) = ruleStatus(rule, now)
-    val origin = if (!rule.fromThisDevice && !rule.senderName.isNullOrBlank()) "From ${rule.senderName}" else null
+fun RuleRow(rule: RuleView, words: RuleWords, now: Long, showSentence: Boolean = false, names: Names = Names.nobody, onClick: () -> Unit) {
+    val (status, holding) = ruleStatus(rule, now, names)
+    val origin = Acceptance.origin(rule, names)
+        ?: if (!rule.fromThisDevice && !rule.senderName.isNullOrBlank()) "From ${rule.senderName}" else null
     Column(
         Modifier
             .fillMaxWidth()

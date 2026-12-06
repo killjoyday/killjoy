@@ -20,7 +20,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -57,7 +59,8 @@ fun bands(rules: List<RuleView>, dayStart: Long, dayEnd: Long): List<Band> {
     }
     for (rule in rules) {
         val draft = rule.draft
-        if (draft.allow || rule.retiringAt?.let { it <= dayStart } == true) continue
+        // A rule waiting to be accepted doesn't count, so it has no hours to show.
+        if (draft.allow || rule.awaitingAcceptance || rule.retiringAt?.let { it <= dayStart } == true) continue
         val until = draft.until
         if (until != null) {
             val length = (dayEnd - dayStart).toFloat()
@@ -66,14 +69,15 @@ fun bands(rules: List<RuleView>, dayStart: Long, dayEnd: Long): List<Band> {
             if (to > from) out += Band(from, to)
             continue
         }
-        val schedule = draft.schedule ?: continue
-        val startMinute = schedule.start.toInt()
-        val endMinute = schedule.end.toInt().let { if (it > startMinute) it else it + DAY_MINUTES }
-        // A window that started yesterday can run into this day, and one that starts after midnight belongs to tomorrow's date.
-        for (offset in -1..1) {
-            val weekday = date.plusDays(offset.toLong()).dayOfWeek.value
-            if (schedule.days.isNotEmpty() && weekday.toByte() !in schedule.days) continue
-            add(offset * DAY_MINUTES + startMinute, offset * DAY_MINUTES + endMinute)
+        for (schedule in draft.schedules) {
+            val startMinute = schedule.start.toInt()
+            val endMinute = schedule.end.toInt().let { if (it > startMinute) it else it + DAY_MINUTES }
+            // A window that started yesterday can run into this day, and one that starts after midnight belongs to tomorrow's date.
+            for (offset in -1..1) {
+                val weekday = date.plusDays(offset.toLong()).dayOfWeek.value
+                if (schedule.days.isNotEmpty() && weekday.toByte() !in schedule.days) continue
+                add(offset * DAY_MINUTES + startMinute, offset * DAY_MINUTES + endMinute)
+            }
         }
     }
     return out
@@ -169,7 +173,10 @@ fun WeekBars(
             Column(
                 Modifier
                     .weight(1f)
-                    .semantics { contentDescription = described }
+                    .semantics {
+                        contentDescription = described
+                        this.selected = isSelected
+                    }
                     .then(
                         if (onSelect != null) {
                             Modifier.clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Tab) { onSelect(total) }
@@ -189,7 +196,8 @@ fun WeekBars(
                     name.take(2),
                     style = if (isSelected) MastType.tick.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(700)) else MastType.tick,
                     color = if (isSelected) colors.ink else colors.fog,
-                    modifier = Modifier.padding(top = 6.dp),
+                    // The column's description already says the day in full.
+                    modifier = Modifier.padding(top = 6.dp).clearAndSetSemantics {},
                 )
             }
         }

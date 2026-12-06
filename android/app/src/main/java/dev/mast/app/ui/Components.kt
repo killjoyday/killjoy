@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -49,6 +50,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -65,12 +68,17 @@ import kotlinx.coroutines.withContext
 val Gutter = 24.dp
 private val Corner = RoundedCornerShape(12.dp)
 
-/** A page: an optional way back and title, then scrolling content inside the gutters. */
+/**
+ * A page: an optional way back and title, then scrolling content inside the
+ * gutters. A screen that swaps the page out for a while, and wants to come back
+ * to the same place, keeps the [scrollState] itself.
+ */
 @Composable
 fun Page(
     title: String? = null,
     onBack: (() -> Unit)? = null,
     scroll: Boolean = true,
+    scrollState: ScrollState = rememberScrollState(),
     header: (@Composable ColumnScope.() -> Unit)? = null,
     footer: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -96,7 +104,7 @@ fun Page(
         val body = Modifier
             .weight(1f)
             .fillMaxWidth()
-            .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+            .then(if (scroll) Modifier.verticalScroll(scrollState) else Modifier)
             .padding(horizontal = Gutter)
         Column(body) {
             if (title != null) {
@@ -205,7 +213,15 @@ private const val HOLD_MS = 1100
 
 /** One choice among a few, such as a number of minutes or a day of the week. */
 @Composable
-fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
+fun Chip(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    // What TalkBack says, when [text] is cut short, such as "Mo" for Monday.
+    spoken: String? = null,
+    onClick: () -> Unit,
+) {
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier
@@ -213,10 +229,17 @@ fun Chip(text: String, selected: Boolean, modifier: Modifier = Modifier, compact
             .clip(shape)
             .then(if (selected) Modifier.background(colors.ink) else Modifier.border(1.dp, colors.line, shape))
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .then(if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier)
             .padding(horizontal = if (compact) 2.dp else 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = MastType.label, color = if (selected) colors.page else colors.ink, maxLines = 1)
+        Text(
+            text,
+            style = MastType.label,
+            color = if (selected) colors.page else colors.ink,
+            maxLines = 1,
+            modifier = if (spoken != null) Modifier.clearAndSetSemantics {} else Modifier,
+        )
     }
 }
 
@@ -249,24 +272,28 @@ private fun StepButton(sign: String, description: String, enabled: Boolean, onCl
             .size(48.dp)
             .clip(shape)
             .border(1.dp, colors.line, shape)
-            .clickable(enabled = enabled, onClickLabel = description, role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, onClickLabel = description, role = Role.Button, onClick = onClick)
+            // TalkBack says "Less" or "More", not the sign.
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Text(sign, style = MastType.title, color = if (enabled) colors.ink else colors.line)
+        Text(sign, style = MastType.title, color = if (enabled) colors.ink else colors.line, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
 /** One of a set of exclusive options, with a line saying what it means. */
 @Composable
 fun Option(title: String, detail: String, selected: Boolean, onClick: () -> Unit, extra: (@Composable () -> Unit)? = null) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(Corner)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .padding(vertical = 10.dp),
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    // Only the title row is the radio button. The option's own controls sit
+    // outside it, so TalkBack doesn't read their text as part of its label.
+    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(Corner)
+                .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
             val ring = if (selected) colors.tide else colors.fog
             Box(Modifier.padding(top = 3.dp).size(18.dp).border(2.dp, ring, CircleShape), contentAlignment = Alignment.Center) {
                 if (selected) Box(Modifier.size(8.dp).background(colors.tide, CircleShape))
@@ -334,10 +361,13 @@ fun AppRow(
     }
 }
 
-/** A label and its value on one line. */
+/** A label and its value on one line, read out together by TalkBack. */
 @Composable
 fun Fact(label: String, value: String, valueColor: Color = colors.fog) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    Row(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.padding(vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
         Text(label, style = MastType.body, color = colors.ink, modifier = Modifier.weight(1f))
         Text(value, style = MastType.number, color = valueColor, textAlign = TextAlign.End)
     }

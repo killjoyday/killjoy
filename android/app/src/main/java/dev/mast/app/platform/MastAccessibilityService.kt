@@ -43,6 +43,20 @@ class MastAccessibilityService : AccessibilityService() {
         Mast.device.foreground(app.takeUnless { it in Apps.homePackages(this) }, now)
     }
 
+    /**
+     * The enforcer has sent the app in front home. The home screen doesn't
+     * always announce itself as a window change, and without one the core
+     * would go on believing the app was in front. It acts on an app when the
+     * app comes to the front, so it would not act when the app was opened
+     * again, or when a way through the rule ran out with the app still open.
+     */
+    fun sentHome(now: Long) {
+        current = null
+        ServiceState.foreground = null
+        ServiceState.foregroundSince = now
+        Mast.device.foreground(null, now)
+    }
+
     override fun onInterrupt() {}
 
     override fun onDestroy() {

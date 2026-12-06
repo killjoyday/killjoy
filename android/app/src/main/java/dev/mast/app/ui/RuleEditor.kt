@@ -11,17 +11,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,14 +51,17 @@ import dev.mast.app.platform.Apps
 import dev.mast.app.platform.InstalledApp
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 import uniffi.mast_ffi.DeviceException
 import uniffi.mast_ffi.DraftAction
 import uniffi.mast_ffi.DraftSchedule
+import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.Per
+import uniffi.mast_ffi.RuleDraft
 
 /** Which list of apps the picker is filling in. */
-private enum class Picking { Covered, StillOpen }
+private enum class Picking { Covered, StillOpen, Earners }
 
 /**
  * The rule editor. The sentence at the top is the rule as it stands, and
@@ -82,27 +91,45 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
     }
     val problem = checked.exceptionOrNull()?.message
 
+    val earn = draft.exit?.how as? ExitHow.Earn
+    // Kept here so that coming back from the app picker lands where it was left.
+    val scroll = rememberScrollState()
     picking?.let { which ->
-        val chosenApps = if (which == Picking.Covered) draft.apps else lock?.allow.orEmpty()
         AppPicker(
             title = when {
                 which == Picking.StillOpen -> "Still open during the lock"
+                which == Picking.Earners -> "What earns it"
                 draft.everythingExcept -> "Everything except"
                 allow -> "Always open"
                 else -> "What it covers"
             },
-            apps = chosenApps,
-            categories = if (which == Picking.Covered) draft.categories else null,
+            apps = when (which) {
+                Picking.Covered -> draft.apps
+                Picking.StillOpen -> lock?.allow.orEmpty()
+                Picking.Earners -> earn?.apps.orEmpty()
+            },
+            categories = when (which) {
+                Picking.Covered -> draft.categories
+                Picking.StillOpen -> null
+                Picking.Earners -> earn?.categories.orEmpty()
+            },
             onDone = { apps, categories ->
-                draft = if (which == Picking.Covered) {
-                    draft.copy(apps = apps, categories = categories)
-                } else {
-                    draft.copy(action = (lock ?: DraftAction.LockOut(emptyList(), true)).copy(allow = apps))
+                draft = when (which) {
+                    Picking.Covered -> draft.copy(apps = apps, categories = categories)
+                    Picking.StillOpen -> draft.copy(action = (lock ?: DraftAction.LockOut(emptyList(), true)).copy(allow = apps))
+                    Picking.Earners -> draft.copy(exit = draft.exit?.copy(how = (earn ?: ExitHow.Earn(emptyList(), emptyList(), 30u)).copy(apps = apps, categories = categories)))
                 }
                 picking = null
             },
         )
         return
+    }
+    val severalDevices = remember {
+        try {
+            Mast.device.devices().count { it.valid && it.kind == "device" } > 1
+        } catch (_: DeviceException) {
+            false
+        }
     }
 
     fun commit() {
@@ -119,12 +146,13 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
 
     Page(
         onBack = nav::back,
+        scrollState = scroll,
         header = {
             // The rule as it stands, kept in view while the choices below change it.
             Quiet(start.heading, Modifier.padding(top = 4.dp, bottom = 6.dp))
             Text(words.sentence(built, now), style = MastType.sentence, color = colors.ink)
             Text(
-                problem ?: words.removal(built),
+                problem ?: words.removal(built, now),
                 style = MastType.small,
                 color = if (problem != null) colors.flare else colors.fog,
                 modifier = Modifier.padding(top = 6.dp),
@@ -132,7 +160,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
         },
         footer = {
             // Anything that can't be undone at once takes a deliberate hold to start.
-            val binding = !allow && (draft.retireDelayMs > 0uL || forMinutes != null)
+            val binding = !allow && (draft.retireDelayMs > 0uL || forMinutes != null || draft.keepUntil != null)
             if (binding) {
                 HoldButton("Hold to start", enabled = problem == null, onDone = ::commit)
             } else {
@@ -165,20 +193,43 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
             Toggle("After a limit", "Free until it's used up, then held until the limit starts again.", draft.limit != null) { on ->
                 draft = draft.copy(limit = if (on) Limit.Time(45u, Per.Day) else null)
             }
-            draft.limit?.let { limit -> LimitControls(limit) { draft = draft.copy(limit = it) } }
+            draft.limit?.let { limit ->
+                LimitControls(
+                    limit, draft.limitHereOnly, draft.dayStarts.toInt(), severalDevices,
+                    onHereOnly = { draft = draft.copy(limitHereOnly = it) },
+                ) { draft = draft.copy(limit = it) }
+            }
         }
-        Toggle("During set hours", "Only at certain times, on certain days.", draft.schedule != null) { on ->
-            draft = draft.copy(schedule = if (on) everyDay(9 * 60, 17 * 60) else null)
+        Toggle("During set hours", "Only at certain times, on certain days.", draft.schedules.isNotEmpty()) { on ->
+            draft = draft.copy(schedules = if (on) listOf(everyDay(9 * 60, 17 * 60)) else emptyList())
         }
-        draft.schedule?.let { schedule -> ScheduleControls(schedule) { draft = draft.copy(schedule = it) } }
+        draft.schedules.forEachIndexed { index, schedule ->
+            key(index) {
+                if (index > 0) Quiet("And also", Modifier.padding(top = 4.dp))
+                ScheduleControls(schedule) { changed ->
+                    draft = draft.copy(schedules = draft.schedules.toMutableList().also { it[index] = changed })
+                }
+                if (draft.schedules.size > 1) {
+                    TextAction("Remove these hours", color = colors.fog) {
+                        draft = draft.copy(schedules = draft.schedules.filterIndexed { at, _ -> at != index })
+                    }
+                }
+            }
+        }
+        if (draft.schedules.isNotEmpty() && draft.schedules.size < 6) {
+            TextAction("Add more hours") { draft = draft.copy(schedules = draft.schedules + everyDay(18 * 60, 22 * 60)) }
+        }
         if (!allow) {
             Toggle("For a while, then gone", "Starts now, ends by itself, and can't be ended early.", forMinutes != null) { on ->
                 forMinutes = if (on) 50 else null
             }
             forMinutes?.let { minutes -> LengthControls(minutes, now) { forMinutes = it } }
         }
-        if (draft.limit == null && draft.schedule == null && forMinutes == null) {
+        if (draft.limit == null && draft.schedules.isEmpty() && forMinutes == null) {
             Quiet("With none of these it holds all the time.", Modifier.padding(top = 6.dp))
+        }
+        if (countsByDay(draft)) {
+            DayStart(draft.dayStarts.toInt()) { draft = draft.copy(dayStarts = it.toUShort()) }
         }
 
         if (!allow) {
@@ -188,7 +239,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
                 draft = draft.copy(action = DraftAction.Block(close = false))
             })
             Option("Wait first", "A pause before it opens, every time.", action is DraftAction.Wait, {
-                draft = draft.copy(action = DraftAction.Wait(15u))
+                if (action !is DraftAction.Wait) draft = draft.copy(action = DraftAction.Wait(15u), exit = null)
             }) {
                 val seconds = (action as? DraftAction.Wait)?.seconds?.toInt() ?: 15
                 ChipRow {
@@ -198,12 +249,20 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
                 }
             }
             Option("Ask what for", "You type why you're opening it before it opens.", action is DraftAction.Intent, {
-                draft = draft.copy(action = DraftAction.Intent)
+                draft = draft.copy(action = DraftAction.Intent, exit = null)
+            })
+            Option("Just tell me", "A notification says the rule is in force. Nothing is stopped.", action is DraftAction.Inform, {
+                draft = draft.copy(action = DraftAction.Inform, exit = null)
             })
             Option("Lock the phone", "Everything is off, apart from calls and the apps you leave open.", action is DraftAction.LockOut, {
                 draft = draft.copy(action = DraftAction.LockOut(emptyList(), true), everythingExcept = true, apps = emptyList(), categories = emptyList())
             })
             if (action is DraftAction.Other) Quiet("This rule uses \"${action.name}\", which this phone can't do.")
+
+            // Something that already lets you through has no use for a way through.
+            if (action is DraftAction.Block || action is DraftAction.LockOut) {
+                ExitControls(draft.exit, onPickEarners = { picking = Picking.Earners }) { draft = draft.copy(exit = it) }
+            }
 
             if (forMinutes == null) {
                 Heading("To remove it")
@@ -218,6 +277,11 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
                         Chip(name, draft.retireDelayMs == ms) { draft = draft.copy(retireDelayMs = ms) }
                     }
                 }
+                Gap(8.dp)
+                Toggle("Not before a date", "However long removing takes, it holds until at least this day.", draft.keepUntil != null) { on ->
+                    draft = draft.copy(keepUntil = if (on) startOfDayIn(30, now) else null)
+                }
+                draft.keepUntil?.let { keep -> KeepUntilControls(keep, now) { draft = draft.copy(keepUntil = it) } }
             }
         }
 
@@ -287,16 +351,109 @@ private fun Chosen(apps: List<String>, categories: List<String>, empty: String, 
     }
 }
 
+/** Whether anything in the rule is counted over a day or a week, so that when the day starts matters. */
+private fun countsByDay(draft: RuleDraft): Boolean {
+    val per = when (val limit = draft.limit) {
+        null -> null
+        is Limit.Time -> limit.per
+        is Limit.Opens -> limit.per
+        is Limit.Unlocks -> limit.per
+    }
+    val exit = draft.exit
+    return per == Per.Day || per == Per.Week || exit?.cap != null || exit?.how is ExitHow.Earn
+}
+
+/** The first moment of the day [days] from now. */
+private fun startOfDayIn(days: Long, now: Long): Long =
+    dateOf(now).plusDays(days).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+/** When this rule's days begin, which is when its daily and weekly counts start again. */
 @Composable
-private fun LimitControls(limit: Limit, onChange: (Limit) -> Unit) {
+private fun DayStart(minute: Int, onChange: (Int) -> Unit) {
+    var choosing by remember { mutableStateOf(false) }
+    Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Quiet("For this rule, a day starts at ${minuteOfDay(minute)}.", Modifier.weight(1f, fill = false))
+        TextAction("Change") { choosing = true }
+    }
+    if (choosing) {
+        TimeDialog(
+            minute = minute,
+            onDismiss = { choosing = false },
+            onPick = {
+                onChange(it)
+                choosing = false
+            },
+        )
+    }
+}
+
+/** The day before which a rule can't be removed: a few usual lengths, or a date. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun KeepUntilControls(keep: Long, now: Long, onChange: (Long) -> Unit) {
+    var choosing by remember { mutableStateOf(false) }
+    Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ChipRow {
+            for ((days, name) in listOf(7L to "A week", 30L to "A month", 90L to "3 months", 365L to "A year")) {
+                val day = startOfDayIn(days, now)
+                Chip(name, keep == day) { onChange(day) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Until ${dayOfYear(keep, now)}", style = MastType.body, color = colors.ink)
+            TextAction("Pick the date") { choosing = true }
+        }
+    }
+    if (choosing) {
+        // The picker works in UTC days; the rule wants the start of that day here.
+        val tomorrow = dateOf(now).plusDays(1)
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = dateOf(keep).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    !Instant.ofEpochMilli(utcTimeMillis).atZone(ZoneOffset.UTC).toLocalDate().isBefore(tomorrow)
+
+                override fun isSelectableYear(year: Int): Boolean = year >= tomorrow.year
+            },
+        )
+        DatePickerDialog(
+            onDismissRequest = { choosing = false },
+            confirmButton = {
+                TextAction("Set", Modifier.padding(horizontal = 16.dp)) {
+                    state.selectedDateMillis?.let { picked ->
+                        val date = Instant.ofEpochMilli(picked).atZone(ZoneOffset.UTC).toLocalDate()
+                        onChange(date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli())
+                    }
+                    choosing = false
+                }
+            },
+            dismissButton = { TextAction("Cancel", Modifier.padding(horizontal = 16.dp), color = colors.fog) { choosing = false } },
+        ) {
+            DatePicker(state, showModeToggle = false)
+        }
+    }
+}
+
+@Composable
+private fun LimitControls(
+    limit: Limit,
+    hereOnly: Boolean,
+    dayStarts: Int,
+    severalDevices: Boolean,
+    onHereOnly: (Boolean) -> Unit,
+    onChange: (Limit) -> Unit,
+) {
     val per = when (limit) {
         is Limit.Time -> limit.per
         is Limit.Opens -> limit.per
+        is Limit.Unlocks -> limit.per
     }
     Column(Modifier.padding(start = 0.dp, top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ChipRow {
             Chip("Time", limit is Limit.Time) { onChange(Limit.Time(45u, per)) }
             Chip("Opens", limit is Limit.Opens) { onChange(Limit.Opens(5u, per)) }
+            // A sitting begins with a pickup, so pickups can't be counted within one.
+            Chip("Pickups", limit is Limit.Unlocks) { onChange(Limit.Unlocks(60u, if (per == Per.Sitting) Per.Day else per)) }
         }
         when (limit) {
             is Limit.Time -> Stepper(
@@ -311,16 +468,25 @@ private fun LimitControls(limit: Limit, onChange: (Limit) -> Unit) {
                 step = { if (it < 10) 1 else 5 },
                 label = { if (it == 1) "1 open" else "$it opens" },
             ) { onChange(Limit.Opens(it.toUInt(), per)) }
+            is Limit.Unlocks -> Stepper(
+                value = limit.count.toInt(),
+                range = 1..500,
+                step = { if (it < 20) 1 else 5 },
+                label = { if (it == 1) "1 pickup" else "$it pickups" },
+            ) { onChange(Limit.Unlocks(it.toUInt(), per)) }
         }
+        if (limit is Limit.Unlocks) Quiet("Every time this phone is unlocked counts, whatever you open.")
         fun with(per: Per) = when (limit) {
             is Limit.Time -> Limit.Time(limit.minutes, per)
             is Limit.Opens -> Limit.Opens(limit.count, per)
+            is Limit.Unlocks -> Limit.Unlocks(limit.count, per)
         }
         ChipRow {
             Chip("a day", per is Per.Day) { onChange(with(Per.Day)) }
             Chip("a week", per is Per.Week) { onChange(with(Per.Week)) }
             Chip("an hour", per is Per.Hour) { onChange(with(Per.Hour)) }
             Chip("in any…", per is Per.Rolling) { onChange(with(Per.Rolling(120u))) }
+            if (limit !is Limit.Unlocks) Chip("in one sitting", per is Per.Sitting) { onChange(with(Per.Sitting)) }
         }
         if (per is Per.Rolling) {
             ChipRow {
@@ -332,11 +498,18 @@ private fun LimitControls(limit: Limit, onChange: (Limit) -> Unit) {
         } else {
             Quiet(
                 when (per) {
-                    Per.Day -> "The day starts again at ${minuteOfDay(DAY_STARTS)}."
-                    Per.Week -> "The week starts again on Monday at ${minuteOfDay(DAY_STARTS)}."
+                    Per.Day -> "Starts again each day at ${minuteOfDay(dayStarts)}."
+                    Per.Week -> "Starts again on Monday at ${minuteOfDay(dayStarts)}."
+                    Per.Sitting -> "A sitting runs from when you unlock the phone until you lock it."
                     else -> "Starts again on the hour."
                 },
             )
+        }
+        if (severalDevices && limit !is Limit.Unlocks && (per == Per.Day || per == Per.Week || per == Per.Hour)) {
+            ChipRow {
+                Chip("Count all my devices", !hereOnly) { onHereOnly(false) }
+                Chip("This phone only", hereOnly) { onHereOnly(true) }
+            }
         }
     }
 }
@@ -354,7 +527,7 @@ private fun ScheduleControls(schedule: DraftSchedule, onChange: (DraftSchedule) 
     Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (day in 1..7) {
-                Chip(dayName(day).take(2), day in days, Modifier.weight(1f), compact = true) {
+                Chip(dayName(day).take(2), day in days, Modifier.weight(1f), compact = true, spoken = dayName(day)) {
                     withDays(if (day in days) days - day else days + day)
                 }
             }

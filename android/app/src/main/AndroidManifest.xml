@@ -16,6 +16,11 @@
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
+    <!-- Read the id of an NFC tag, for rules that open when their tag is scanned. -->
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-feature
+        android:name="android.hardware.nfc"
+        android:required="false" />
     <!-- Close a blocked app's background process. -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
 

@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.mast_ffi.DeviceInfoView
 import uniffi.mast_ffi.DeviceUsage
 import uniffi.mast_ffi.DraftAction
 import uniffi.mast_ffi.Limit
@@ -22,10 +23,14 @@ class RuleStatusTest {
         categories = emptyList(),
         everythingExcept = false,
         limit = limit,
-        schedule = null,
+        limitHereOnly = false,
+        schedules = emptyList(),
         until = null,
         action = DraftAction.Block(close = false),
         retireDelayMs = 86_400_000uL,
+        keepUntil = null,
+        dayStarts = 240u,
+        exit = null,
     )
 
     private fun view(
@@ -37,6 +42,10 @@ class RuleStatusTest {
         retiringAt: Long? = null,
         pendingSync: Boolean = false,
         retiringPendingSync: Boolean = false,
+        awaitingAcceptance: Boolean = false,
+        awaitingYou: Boolean = false,
+        ownerId: String? = null,
+        subjectId: String? = null,
     ) = RuleView(
         id = "r_aaaaaaaaaaaaaaaaaaaaaaaaaa",
         draft = draft,
@@ -58,8 +67,53 @@ class RuleStatusTest {
         retiringNeedsApproval = false,
         lifted = false,
         liftedUntil = null,
+        exit = null,
         unreadable = false,
+        awaitingAcceptance = awaitingAcceptance,
+        awaitingYou = awaitingYou,
+        ownerId = ownerId,
+        subjectId = subjectId,
     )
+
+    private fun device(id: String, person: String) = DeviceInfoView(
+        id = id, kind = "device", name = id, personId = person, thisDevice = id == "phone", valid = true,
+        lastHeartbeat = null, capabilities = null, access = null, expiresAt = null,
+    )
+
+    private val names = Names("p_me", listOf(device("phone", "p_me"), device("partner-phone", "p_partner")))
+
+    @Test
+    fun aRuleWaitingForYouSaysSoWhateverElseIsTrue() {
+        val rule = view(draft = draft(), inForce = false, awaitingAcceptance = true, awaitingYou = true, ownerId = "p_partner")
+        assertEquals("Waiting for you to accept" to false, ruleStatus(rule, now, names))
+        assertEquals("Made by another person", Acceptance.origin(rule, names))
+        assertFalse(Acceptance.mine(rule))
+        assertEquals(
+            "Another person made this rule about you. It doesn't count until you accept it on one of your devices.",
+            Acceptance.explain(rule, names),
+        )
+        val ifAccepted = Acceptance.ifAccepted(rule, names)
+        assertTrue(ifAccepted[1], ifAccepted[1].startsWith("An acceptance can't be withdrawn. Only another person can remove the rule"))
+        assertTrue(ifAccepted[1], ifAccepted[1].contains("keeps holding for 1 day after they ask"))
+    }
+
+    @Test
+    fun aRuleYouMadeAboutSomeoneElseWaitsForThem() {
+        val rule = view(draft = draft(), awaitingAcceptance = true, subjectId = "p_partner")
+        assertEquals("Waiting for another person to accept" to false, ruleStatus(rule, now, names))
+        assertEquals("About another person", Acceptance.origin(rule, names))
+        assertTrue(Acceptance.mine(rule))
+        // Without the account's devices, the other person is still named plainly.
+        assertEquals("Waiting for another person to accept", ruleStatus(rule, now).first)
+    }
+
+    @Test
+    fun anAcceptedRuleSaysWhoMadeItAndNothingAboutWaiting() {
+        val rule = view(draft = draft(), inForce = true, ownerId = "p_partner")
+        assertEquals("Holding", ruleStatus(rule, now, names).first)
+        assertEquals("Made by another person", Acceptance.origin(rule, names))
+        assertEquals(null, Acceptance.origin(view(draft = draft()), names))
+    }
 
     @Test
     fun sharedDailyLimitMentionsAcrossDevicesWhenMultipleDevicesContributed() {

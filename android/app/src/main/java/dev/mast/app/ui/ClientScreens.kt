@@ -86,7 +86,7 @@ fun DevicesScreen(nav: Nav) {
         }
 
         if (status.removed) {
-            RemovedDeviceNotice { nav.go(Route.JoinAccount) }
+            RemovedDeviceNotice(onRejoin = { nav.go(Route.JoinAccount) }, onJoinAsPerson = { nav.go(Route.JoinAsPerson) })
             Gap(20.dp)
         } else {
             val (syncLabel, tone) = AccountWords.syncState(status, now)

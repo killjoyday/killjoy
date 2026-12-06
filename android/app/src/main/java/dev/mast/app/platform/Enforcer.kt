@@ -2,6 +2,10 @@ package dev.mast.app.platform
 
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
@@ -10,11 +14,16 @@ import android.os.Handler
 import android.os.Looper
 import android.telecom.TelecomManager
 import android.util.Log
+import androidx.core.app.NotificationManagerCompat
 import dev.mast.app.MastApp
+import dev.mast.app.R
 import dev.mast.app.ui.BlockActivity
+import dev.mast.app.ui.MainActivity
+import dev.mast.app.ui.duration
 import uniffi.mast_ffi.ApplyOutcome
 import uniffi.mast_ffi.DeviceInterface
 import uniffi.mast_ffi.DraftAction
+import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.PlatformDirective
 import uniffi.mast_ffi.PlatformDirectiveKind
 import uniffi.mast_ffi.Restriction
@@ -65,9 +74,20 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
     private var lastEnforcedApp: String? = null
     private var lastEnforcedAt: Long = 0L
 
-    /** What Android can do here, by the action's name in the core. */
+    /** When each rule last told someone about each app, so it doesn't say so again at every open. */
+    private val told = mutableMapOf<Pair<String, String>, Long>()
+
+    /**
+     * What Android can do here, by the action's name in the core. Everything
+     * needs the accessibility service, which is how Mast knows what is in
+     * front; telling also needs leave to post notifications.
+     */
     val enforceable: List<String>
-        get() = if (MastAccessibilityService.instance != null) listOf("block", "wait", "intent", "lock_out") else emptyList()
+        get() = when {
+            MastAccessibilityService.instance == null -> emptyList()
+            NotificationManagerCompat.from(context).areNotificationsEnabled() -> listOf("block", "wait", "intent", "inform", "lock_out")
+            else -> listOf("block", "wait", "intent", "lock_out")
+        }
 
     /**
      * Never restricted: Mast itself, the system UI, the home screen (where
@@ -90,9 +110,10 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
 
     private fun applyAppDirective(ruleId: String, app: String, action: DraftAction): ApplyOutcome {
         if (isExempt(app)) return ApplyOutcome.Enforced("exempt")
+        val now = System.currentTimeMillis()
+        if (action is DraftAction.Inform) return inform(ruleId, app, now)
         val service = MastAccessibilityService.instance
             ?: return ApplyOutcome.Unsupported("accessibility off")
-        val now = System.currentTimeMillis()
         synchronized(lock) {
             if (action is DraftAction.Wait || action is DraftAction.Intent) {
                 if (passes[app]?.rules?.contains(ruleId) == true) {
@@ -112,6 +133,43 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
                 main.postDelayed({ closeApp(app) }, CLOSE_DELAY_MS)
             }
         }
+        return ApplyOutcome.Enforced(null)
+    }
+
+    /** Says that [ruleId] is in force for [app], and stops nothing. */
+    private fun inform(ruleId: String, app: String, now: Long): ApplyOutcome {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            return ApplyOutcome.Unsupported("notifications off")
+        }
+        synchronized(lock) {
+            val last = told[ruleId to app]
+            if (last != null && now - last < TELL_AGAIN_MS) return ApplyOutcome.Enforced("already told")
+            told[ruleId to app] = now
+        }
+        val rule = device.rules(now).firstOrNull { it.id == ruleId }
+        val progress = rule?.progress
+        val text = when (val limit = rule?.draft?.limit) {
+            is Limit.Time -> progress?.let { "${duration(it.value.toLong())} used. You set ${duration(it.limit.toLong())}." }
+            is Limit.Opens -> progress?.let { "Opened ${it.value.toInt()} times. You set ${limit.count}." }
+            is Limit.Unlocks -> progress?.let { "This phone picked up ${it.value.toInt()} times. You set ${limit.count}." }
+            null -> null
+        } ?: "A rule you set says to tell you about this."
+        val manager = context.getSystemService(NotificationManager::class.java)
+        // High importance, so it shows over the app it is about.
+        manager.createNotificationChannel(NotificationChannel(NOTICE_CHANNEL, "Rule notices", NotificationManager.IMPORTANCE_HIGH))
+        val open = PendingIntent.getActivity(
+            context, ruleId.hashCode(), MainActivity.showRule(context, ruleId),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notice = Notification.Builder(context, NOTICE_CHANNEL)
+            .setContentTitle(Apps.label(context, app))
+            .setContentText(text)
+            .setSmallIcon(R.drawable.ic_stat_mast)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setTimeoutAfter(NOTICE_SHOWN_MS)
+            .build()
+        manager.notify(ruleId, NOTICE_ID, notice)
         return ApplyOutcome.Enforced(null)
     }
 
@@ -225,7 +283,7 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
                     frictionBy = frictionBy ?: restriction
                     frictionRules += restriction.ruleId
                 }
-                is DraftAction.Other -> Unit
+                is DraftAction.Inform, is DraftAction.Other -> Unit
             }
         }
         lockStop?.let { return it }
@@ -252,8 +310,11 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
             pendingBlockScreen?.let(main::removeCallbacks)
             pendingBlockScreen = show
             pendingBlockApp = app
+            front = null
         }
         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        // Posted, so it comes after whatever is still handling the app's arrival.
+        main.post { service.sentHome(System.currentTimeMillis()) }
         main.postDelayed(show, HOME_TIMEOUT_MS)
     }
 
@@ -287,5 +348,12 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
 
         /** A friction pass survives leaving the app for this long, such as for a share sheet. */
         const val PASS_GRACE_MS = 20_000L
+
+        const val NOTICE_CHANNEL = "notices"
+        const val NOTICE_ID = 2
+
+        /** A rule that only tells says so about one app no more often than this. */
+        const val TELL_AGAIN_MS = 15 * 60_000L
+        const val NOTICE_SHOWN_MS = 5 * 60_000L
     }
 }
