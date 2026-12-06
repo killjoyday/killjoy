@@ -45,7 +45,7 @@ A relay can do the same to every device at once by lying in `GET /v1/time`: the 
 - When a new measurement is more than a few minutes ahead of anchor plus elapsed time, don't jump: move forward at most by the elapsed time, and record the tamper receipt as now. A relay that is truly ahead is caught up with over time, and one that lies gains nothing.
 - Daily windows and schedules can keep using the wall clock; only delays and "has this started" must not.
 
-See open decision A for standalone devices across a reboot.
+See decision A for standalone devices across a reboot.
 
 ### 2. A rule could be deleted through its slot (high, fixed)
 
@@ -67,7 +67,7 @@ A revocation took effect from `min(revoked_at, registered_at)`, where `revoked_a
 
 **Tests.** `mast-crypto`: `a_backdated_revocation_does_not_reach_into_the_past`, `a_revocation_takes_effect_when_it_is_registered`, and the shared vector `testdata/vectors/grants.json`. Relay: "takes effect when registered, however far back revoked_at is dated". `mast-interop` revokes with a time an hour back and checks the device is still valid just before the registration. `node-e2e-revocation.patch` changes the node's end-to-end scenario, which relied on the old behaviour; with it applied, all scenarios pass against a local relay.
 
-**Left over.** `revoked_at` should be removed from the payload and from `RevokeDevice` (a node and API change). A relay could still lie about `registered_at`; see finding 5 and open decision C.
+**Left over.** `revoked_at` should be removed from the payload and from `RevokeDevice` (a node and API change). A relay could still lie about `registered_at`; see finding 5 and decision C.
 
 ### 4. Re-issuing a client's grant rewrites what its past events may do (high, proposed)
 
@@ -98,7 +98,7 @@ Every delay is measured on `received`, which the relay sets, and clients checked
 
 **Proposed, in the engine.** A block should apply from the moment a device holds it, whatever its stamp. `received` should only order it against loosening changes. Test: `engine-tests.patch`, `a_block_stamped_in_the_future_still_applies`. Fix: in `live`, drop `r.received <= self.now` for blocks and keep it for allows.
 
-**Left over.** A relay can still stamp within 5 minutes of the truth either way, hold an event back and stamp it late (which only delays loosening), and lie consistently to a device that has never synced. These don't shorten a delay by more than minutes. The larger gap is the relay's clock itself: see finding 1 and open decision C.
+**Left over.** A relay can still stamp within 5 minutes of the truth either way, hold an event back and stamp it late (which only delays loosening), and lie consistently to a device that has never synced. These don't shorten a delay by more than minutes. The larger gap is the relay's clock itself: see finding 1 and decision C.
 
 ### 6. A grant could hand out more than its issuer held, and a device could make a client for another person (medium, fixed)
 
@@ -114,7 +114,7 @@ A grant's issuer only needed a valid device grant with `issue: true`. Nothing co
 
 **Tests.** `mast-crypto`: `only_a_device_grant_with_every_right_may_issue`, `only_devices_with_issue_may_issue`, `only_the_root_may_issue_for_another_person`. Relay: "lets only a device grant with every right carry issue", "lets only the root issue a grant for another person". `mast-interop` checks both against a running relay.
 
-**Left over.** Whoever holds a root key can still make clients for any person. In an account one person created, that person is the root. See open decision B.
+**Left over.** Whoever holds a root key can still make clients for any person. In an account one person created, that person is the root. See decision B.
 
 ### 7. Anyone's client could give an approval (medium, proposed)
 
@@ -146,29 +146,31 @@ An `Envelope` deserialized with any strings as `id`, `stream`, `sender` and `slo
 
 **Tests.** `mast-model`: `one_signature_cannot_stand_for_two_envelopes`, `envelopes_with_malformed_fields_do_not_parse`. Relay: "refuses an empty slot, which would sign the same as no slot".
 
-## Open decisions
+## Decisions
 
-Each has a recommendation. None is implemented, except where it says so.
+The review left ten questions open. They are decided as follows. "Done" means implemented on this branch; the rest is work to do, in the order given at the end.
 
-**A. What time is it on a standalone device after a reboot?** With no relay, the only clock that survives a reboot is the one the person can set. Options: (1) trust the wall clock after a reboot, as now, and accept that reboot plus clock change ends a delay; (2) after a reboot, resume from the persisted time and count only time the device is running, so delays take longer for a device that is often off but can't be skipped; (3) ask a public time source. *Recommendation: 2.* It fails closed and needs nothing new. It should also be what a device with a relay does while it can't reach it.
+**A. Time on a standalone device after a reboot.** After a reboot the device resumes from its persisted time and counts only time it is running. Delays take longer on a device that is often off, and can't be skipped by setting the clock. A device with a relay does the same while it can't reach the relay. Trusting the wall clock was rejected because a person can set it, and a public time source because it adds a dependency for no gain over this. *To do, in the node, with finding 1.*
 
-**B. Who is a person?** A person id is a random string, and a root key holder can make a client for any of them. So in an account one person set up, "approval by my partner" and "a rule my parent owns" hold only as long as that person doesn't use the root key against them. Options: (1) accept and say so in the spec: approvals and other people's rules bind only people who don't hold a root key; (2) give each person their own key, made on their first device, and make a grant for a person valid only if that person's key signed for it. *Recommendation: 2 before partner approval or parent and child accounts are offered as features, 1 until then.* The fix in finding 6 already closes this for every device that isn't a root.
+**B. Who is a person.** Each person gets their own key, made on their first device, and a grant naming a person is valid only if that person's key signed for it. Until that exists, a root key holder can make a client for any person, so approval by a partner and rules owned by someone else bind only people who don't hold a root key. Partner approval and parent and child accounts are not to be offered as features before the person keys are built. Finding 6 already closes this for every device that isn't a root. *To do: protocol, model, relay and node together.*
 
-**C. How far is the relay's clock trusted?** After finding 5 a relay can still move its own clock, and with it every stamp and the answer to `/v1/time`, as long as it stays consistent. A person who runs their own relay can end a delay that way. Options: (1) accept: you were told not to run the relay of someone you are trying to bind, and a hosted relay has no reason to; (2) bound it on the device: relay time never advances faster than the device's own boot-time clock since the last measurement (finding 1), and a stamp far ahead of that is refused. *Recommendation: 2.* With finding 1's fix, a lying relay gains at most what the device's own clock allows, and it costs nothing new.
+**C. Trust in the relay's clock.** The device bounds it: relay time never advances faster than the device's own boot-time clock since the last measurement, and a stamp far ahead of that is refused. A relay that lies, including one the bound person runs, then gains at most what the device's own clock allows. *To do, in the node; it is the same change as finding 1.*
 
-**D. A relay can drop a block and pass everything else.** If the relay withholds one device's `core/rule` from the others, they never enforce it, and nothing looks wrong: heartbeats still arrive. Options: (1) accept; (2) each device's heartbeat carries the count and a running hash of the events it has sent to the `rules` stream, and a device that holds fewer than the heartbeat says treats the sender's rules as unreadable (fail closed) until it catches up. *Recommendation: 2.* It is small, and it turns silent dropping into the silence case the model already handles. The same goes for events a device can't decrypt in the `rules` stream, which are dropped silently today and should count as an unreadable rule from that sender.
+**D. A relay that drops a block and passes everything else.** Each device's heartbeat will carry the count and a running hash of the events it has sent to the `rules` stream. A device that holds fewer than the heartbeat says treats that sender's rules as unreadable, which fails closed, until it catches up. An event in the `rules` stream that a device can't decrypt counts the same way instead of being dropped silently. *To do: model, node and engine.*
 
-**E. Any issuing device can revoke any other, including the first.** A stolen phone can lock every other device out of the account, and the owner can do the same to the thief; whoever is first wins. And removing a device removes a source of counts (spec open question 3). Options: (1) accept; (2) only a root key may revoke a root; (3) a revocation of a device takes a delay unless a second device confirms it. *Recommendation: 2 now*, because it is cheap and stops a thief taking the account. Whether revocation needs a delay belongs with the spec's open question.
+**E. Who may revoke whom.** Only a root may revoke a root, and a root holds its root grant and no other. *Done.* Before this, any device that may issue could revoke the root, or register a narrower grant for it that applied as the newest, so a stolen phone could take the account from its owner. Tests: `mast-crypto` `only_a_root_may_revoke_or_regrant_a_root`; relay "lets only a root revoke a root or register a grant for it". Revocation of other devices stays immediate and needs no second device: a lost phone has to be removable at once, and what it sent before stands (finding 3), so removing it takes no block away. An account with one root that loses it can't be recovered; that is the spec's open question on key recovery, and the person keys of decision B are the place to answer it.
 
-**F. A capped agent can lock more than its cap through a mapping.** Adding a member to a category is instant and needs only `add_block`. An agent limited to blocks retirable within a day can add the dialer to a category that a week-long block covers, and only that block's terms get it out again. This is as designed (`adding_a_member_is_instant` uses the agent). Options: (1) accept; (2) a mapping from a capped client counts only against blocks whose retirement terms are within its cap. *Recommendation: 2*, so that a cap means what it says.
+**F. Mappings from a capped client.** A mapping from a client with a capped `add_block` counts only against blocks whose retirement terms are within its cap, so a cap means what it says: an agent limited to blocks retirable within a day can't put the dialer under a week-long block. *To do, in the engine.* The existing test `adding_a_member_is_instant` uses the capped agent against a one-day block and still holds.
 
-**G. A rule about someone else needs no authority.** A rule's owner must be the sender's person, but its subject can be anyone in the account, and nothing asks whether the owner may bind the subject. Between two people who chose this, that is the feature. In a larger account it lets any member bind any other. *Recommendation:* when a rule's subject is not its owner, require the subject's device to have accepted it once (an attestation naming the rule), and leave parent and child for decision B.
+**G. Rules about someone else.** A rule whose subject is not its owner counts only once a device of the subject has accepted it, with an attestation naming the rule. Two people who choose this lose nothing, and one member of a larger account can't bind another unasked. Who may bind a child without the child's consent waits for decision B. *To do, in the engine and node.*
 
-**H. What the relay learns from grants.** Grants are stored in the clear so the relay can check them. They contain each client's name ("Callum's phone"), kind, person id, stream ids and rule rights, and every client of the account can list them. Options: (1) accept; (2) move `name` out of the grant into an encrypted `core/directory` entry. *Recommendation: 2.* The relay needs none of it, and "the relay can't read events" reads more honestly without device names beside it.
+**H. What the relay learns from grants.** `name` moves out of the grant into the encrypted `core/directory` entry. The relay needs none of it, and device names don't belong beside "the relay can't read events". Kind, person id, stream ids and rule rights stay, because the relay checks grants with them. *To do: protocol, model, relay and node together.*
 
-**I. Rate limits and quotas.** There are none. Unauthenticated requests wake a Durable Object for any account or pairing id; an app with an append grant can fill the account's storage; nothing is ever deleted except through slots. *Recommendation:* a Cloudflare rate limiting rule per address on `/v1/pairings/*` and on unauthenticated account requests before the relay is public, and a per-client storage quota when retention is designed.
+**I. Rate limits and quotas.** Before the relay is offered to anyone else, a Cloudflare rate limiting rule per address goes on `/v1/pairings/*` and on requests that fail authentication. A per-client storage quota is designed together with retention, since both need to say what the relay may delete. *To do, in the relay's deployment.*
 
-**J. Request signatures can be replayed for 5 minutes.** A signed request has no nonce. Replaying an append changes nothing (ids are idempotent), nor does registering the same record. A replayed read needs the reader's private key to mean anything. The WebSocket signature is in the URL, where logs may keep it; within 5 minutes it opens a subscription whose contents the holder can't decrypt. *Recommendation: accept*, and keep URLs out of relay logs.
+**J. Replay of request signatures within 5 minutes.** Accepted. Replaying an append or a registration changes nothing, and a replayed read or subscription returns ciphertext its holder can't open. The relay must not log URLs, because the WebSocket signature is in the query.
+
+**Order of the work left.** First the node and engine findings that let a person out of a rule today: 1 (with A and C), 4, 5's engine part and 7. Then D and F. Then B with H, since both change the grant format, and G after B. I before the relay is public.
 
 ## Examined and found sound
 

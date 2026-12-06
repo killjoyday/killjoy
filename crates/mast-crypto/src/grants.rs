@@ -192,6 +192,11 @@ impl GrantSet {
             .filter(|grant| {
                 if grant.payload.is_root() {
                     self.roots.contains(&grant.key)
+                } else if self.roots.contains(&grant.key) {
+                    // A root holds its root grant and no other. Otherwise any
+                    // device could register a narrower grant for the root,
+                    // and as the newest it would apply.
+                    false
                 } else {
                     self.valid_at(
                         &grant.payload.issuer,
@@ -207,6 +212,11 @@ impl GrantSet {
                 }
             })
             .max_by_key(|grant| grant.registered_at)
+    }
+
+    fn is_root_client(&self, client: &ClientId) -> bool {
+        self.sign_key(client)
+            .is_some_and(|key| self.roots.contains(&key))
     }
 
     /// When `client` was revoked, if a valid revocation registered before
@@ -228,7 +238,12 @@ impl GrantSet {
                     Some(revocation.registered_at),
                     1,
                 )
-                .is_some_and(|issuer| can_issue(&issuer.payload))
+                .is_some_and(|issuer| {
+                    // Only a root may revoke a root, so a stolen device
+                    // can't take the account from its owner.
+                    can_issue(&issuer.payload)
+                        && (!self.is_root_client(client) || self.roots.contains(&issuer.key))
+                })
             })
             // `revoked_at` is the issuer's claim and decides nothing. If it
             // could move the cut-off back, revoking the device that made a
@@ -477,6 +492,30 @@ mod tests {
         account.revoke(&root, &device, 1_000, 40);
         assert!(account.valid(&device, 39));
         assert!(!account.valid(&device, 40));
+    }
+
+    #[test]
+    fn only_a_root_may_revoke_or_regrant_a_root() {
+        let mut account = Account::new();
+        let root = account.root.clone();
+        let device = account.grant(&root, ClientKind::Device, 1);
+
+        // A device that may issue can't revoke the root.
+        account.revoke(&device, &root, 2, 2);
+        assert!(account.valid(&root, 3));
+
+        // Nor can it replace the root's grant with a narrower one.
+        let mut narrower = account.payload(&root, &device, ClientKind::Device);
+        narrower.issue = false;
+        account.add(&device, narrower, 4);
+        assert!(account
+            .set
+            .grant_at(root.client_id(), TimeMs(5))
+            .is_some_and(|grant| grant.issue));
+
+        // The root can still revoke the device.
+        account.revoke(&root, &device, 6, 6);
+        assert!(!account.valid(&device, 6));
     }
 
     #[test]

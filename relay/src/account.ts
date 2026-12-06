@@ -317,6 +317,15 @@ export class Account extends DurableObject<Env> {
     return this.sql.exec("SELECT 1 FROM roots WHERE sign_key = ?", signKey).toArray().length > 0;
   }
 
+  /** Whether `client` is one of the account's roots. A root has only its root grant. */
+  private isRootClient(client: string): boolean {
+    return (
+      this.sql
+        .exec("SELECT 1 FROM grants g JOIN roots r ON r.sign_key = json_extract(g.payload, '$.sign_key') WHERE g.client = ? LIMIT 1", client)
+        .toArray().length > 0
+    );
+  }
+
   /**
    * Whether `client` counts as revoked at time `t`. A revocation takes effect
    * when the relay registered it, whatever its `revoked_at` says: if it could
@@ -365,6 +374,9 @@ export class Account extends DurableObject<Env> {
     const issuer = p.issuer === p.client ? p : this.issuingGrant(p.issuer, now, 2);
     if (!issuer) throw new HttpError("forbidden", "issuer has no valid grant that may issue");
     if (!(await grant.verify(issuer.sign_key))) throw new HttpError("forbidden", "grant signature does not verify");
+    if (p.issuer !== p.client && this.isRoot(p.sign_key)) {
+      throw new HttpError("forbidden", "a root holds its root grant and no other");
+    }
     if (!mayIssueFor(issuer, p)) throw new HttpError("forbidden", "only the root may issue a grant for another person");
     if (this.isRevoked(p.client, now) || !grantChainValid(this.grantStore, p, now, now, 1)) {
       throw new HttpError("forbidden", "grant is expired, revoked, not a root, or its chain is too long");
@@ -390,6 +402,9 @@ export class Account extends DurableObject<Env> {
     const issuer = this.issuingGrant(p.issuer, now);
     if (!issuer) throw new HttpError("forbidden", "revocations must be issued by a device with a valid issuing grant");
     if (!(await revocation.verify(issuer.sign_key))) throw new HttpError("forbidden", "revocation signature does not verify");
+    if (this.isRootClient(p.client) && !this.isRoot(issuer.sign_key)) {
+      throw new HttpError("forbidden", "only a root may revoke a root");
+    }
     this.sql.exec(
       "INSERT INTO revocations (value, client, revoked_at, registered_at) VALUES (?, ?, ?, ?)",
       revocation.value,

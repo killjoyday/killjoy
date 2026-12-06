@@ -317,6 +317,20 @@ describe("revocations", () => {
     expect(list.body.revocations).toEqual([{ revocation, registered_at: reply.body.registered_at }]);
   });
 
+  it("lets only a root revoke a root or register a grant for it", async () => {
+    const t = await newAccount();
+    const device = await addClient(t, rootOf(t), { kind: "device", issue: true });
+    // A stolen device that may issue can't take the account from its root.
+    const revocation = await signRevocation(device.identity, t.account, t.root.client);
+    expect((await device.client.revoke(t.account, revocation)).status).toBe(403);
+    // Nor replace the root's grant with a narrower one, which as the newest would apply.
+    const narrower = await signGrant(device.identity, t.root, { account: t.account, person: t.person, kind: "device", streams: {} });
+    expect((await device.client.registerGrant(t.account, narrower)).status).toBe(403);
+    expect((await t.client.getAccount(t.account)).status).toBe(200);
+    // The root can still revoke the device.
+    expect((await t.client.revoke(t.account, await signRevocation(t.root, t.account, device.identity.client))).status).toBe(201);
+  });
+
   it("takes effect when registered, however far back revoked_at is dated", async () => {
     const t = await newAccount();
     const stream = await newStream(t);
