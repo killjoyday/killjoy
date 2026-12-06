@@ -27,13 +27,13 @@ All operational limits live in `relay/wrangler.jsonc` (with fallback defaults in
 
 | Limit | Binding | Default | Scope | Answer when limited |
 |---|---|---|---|---|
-| Pairing mailbox (`/v1/pairings/*`, GET and PUT) | `RL_PAIRING` | `60` requests / `60` s | Per IP | `429 rate_limited`, `Retry-After: 60` |
+| Pairing mailbox (`/v1/pairings/*`, GET and PUT) | `RL_PAIRING` | `120` requests / `60` s | Per IP | `429 rate_limited`, `Retry-After: 60` |
 | Account creation (`POST /v1/accounts`) | `RL_SIGNUP` | `10` requests / `60` s | Per IP | `429 rate_limited`, `Retry-After: 60` |
 | Failed authentication (missing credentials, bad signature, unknown client, revoked/expired client) | `RL_AUTH_FAIL` | `20` failures / `60` s | Per IP | `429 rate_limited`, `Retry-After: 60` |
 
 Why these defaults:
 
-- **Pairing (`60 / 60s`):** a joining device polls `GET /v1/pairings/{id}/response` every 2 seconds (30/min) plus 1 `PUT`, and an admitting device on the same NAT adds 2 requests (~33/min for one pairing). `60 / 60s` leaves headroom while keeping code-guessing and unauthenticated mailbox creation slow (pairing codes are also 80 bits and expire after 10 minutes).
+- **Pairing (`120 / 60s`):** a joining device polls `GET /v1/pairings/{id}/response` every 2 seconds (30/min) plus 1 `PUT`, and an admitting device on the same NAT adds 2 requests (about 33/min for one pairing). `120 / 60s` lets a household pair two or three things at once, a phone, a laptop and a browser, without any of them waiting out a window, while keeping code-guessing and unauthenticated mailbox creation slow (pairing codes are also 80 bits and expire after 10 minutes).
 - **Account creation (`10 / 60s`):** account creation is rare; 10/min leaves room for retries or setting up family accounts behind one NAT while limiting signup spam even if `SIGNUP_TOKEN` is unset.
 - **Failed authentication (`20 / 60s`):** authenticated requests never increment `RL_AUTH_FAIL`. Twenty failures per minute leaves room for clock-skew retries (the SDK syncs clock and retries once) while slowing revoked or misconfigured clients that keep failing.
 - **`GET /v1/time`** is not limited by these rules so devices can always check clock skew (for example when distinguishing clock skew from revocation).

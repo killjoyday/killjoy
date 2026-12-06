@@ -67,6 +67,14 @@ export function clientAddress(request: Request): string {
 }
 
 /**
+ * The key a per-address limit counts under. Prefixed, so a namespace id
+ * another Worker on the account also uses would still not share a counter.
+ */
+export function limiterKey(address: string): string {
+  return `mast-relay:${address}`;
+}
+
+/**
  * Checks a Workers Rate Limiting binding and throws a 429 HttpError with
  * Retry-After when the caller is over the limit.
  */
@@ -77,7 +85,7 @@ export async function enforceRateLimit(
   message: string,
 ): Promise<void> {
   if (!limiter) return;
-  const { success } = await limiter.limit({ key });
+  const { success } = await limiter.limit({ key: limiterKey(key) });
   if (!success) throw new HttpError("rate_limited", message, periodSeconds);
 }
 

@@ -3,6 +3,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { redactErrorForLog } from "../src/http";
 import worker from "../src/index";
+import { limiterKey } from "../src/limits";
 import { b64, base32, Identity, randomBytes, randomId, RelayClient, signEvent, signGrant, signRevocation } from "./client";
 import { addClient, BASE, fetchRelay, newAccount, newStream, rootOf, SIGNUP_TOKEN, sleep } from "./helpers";
 
@@ -202,7 +203,7 @@ describe("per-address edge rate limits", () => {
     const ip = "203.0.113.55";
     const id = newPairingId();
     // Exhaust the high test-environment binding (100_000/60s) in a single delta call.
-    const exhausted = await env.RL_PAIRING.limit({ key: ip, delta: 100_000 });
+    const exhausted = await env.RL_PAIRING.limit({ key: limiterKey(ip), delta: 100_000 });
     expect(exhausted.success).toBe(true);
 
     const response = await fetchRelay(

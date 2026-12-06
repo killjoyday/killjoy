@@ -4,7 +4,7 @@
 
 import { b64decode } from "./encoding";
 import { CORS_HEADERS, HttpError, handleErrors, parseJsonObject, readBody } from "./http";
-import { clientAddress, edgeLimitPeriods, enforceRateLimit } from "./limits";
+import { clientAddress, edgeLimitPeriods, enforceRateLimit, limiterKey } from "./limits";
 import { MAX_BOX_BYTES, MIN_BOX_BYTES, type Side } from "./pairing";
 import { ACCOUNT_ID, PAIRING_ID } from "./protocol";
 
@@ -41,7 +41,7 @@ function hasAuthCredentials(request: Request, url: URL): boolean {
  */
 async function countAuthFailure(response: Response, env: Env, ip: string, periodSeconds: number): Promise<Response> {
   if (response.status !== 401 || !env.RL_AUTH_FAIL) return response;
-  const { success } = await env.RL_AUTH_FAIL.limit({ key: ip });
+  const { success } = await env.RL_AUTH_FAIL.limit({ key: limiterKey(ip) });
   if (success) return response;
   await response.body?.cancel();
   throw new HttpError("rate_limited", "too many authentication failures", periodSeconds);
