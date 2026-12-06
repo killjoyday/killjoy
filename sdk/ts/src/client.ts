@@ -7,7 +7,7 @@ import { b64, equalBytes, fromB64 } from "./encoding.ts";
 import { MastError, NotAllowedError, RELAY_ERROR_STATUS, RelayError, isRelayErrorCode } from "./errors.ts";
 import { type Envelope, openEvent, sealEvent } from "./event.ts";
 import { GrantSet } from "./grants.ts";
-import { ACCOUNT_ID, PERSON_ID, STREAM_ID, newEventId, newRuleId } from "./ids.ts";
+import { ACCOUNT_ID, PERSON_ID, RULE_ID, STREAM_ID, newEventId, newRuleId } from "./ids.ts";
 import { AccountSecret, type EncKeyPair, Identity, type StreamClass, parseEncKey } from "./keys.ts";
 import {
   APP_EVENT_TYPE,
@@ -15,6 +15,7 @@ import {
   type CoreEventData,
   type CoreEventType,
   Proposal,
+  Retire,
   Rule,
   type RuleInput,
   isCoreEventType,
@@ -246,6 +247,8 @@ export interface Published {
 export type NewRule = Omit<RuleInput, "id" | "owner" | "subject"> & { id?: string; owner?: string; subject?: string };
 /** A block to add: a `NewRule` whose kind is always `block`. */
 export type NewBlock = Omit<NewRule, "kind">;
+/** An allow to add: a `NewRule` whose kind is always `allow`. */
+export type NewAllow = Omit<NewRule, "kind">;
 
 export interface ProposalInput {
   /** A rule the person could add. */
@@ -1078,18 +1081,33 @@ export class MastClient {
    * instead of being sent and silently ignored. Use `propose` for those.
    */
   async addBlock(block: NewBlock, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<{ rule: Rule; event: Published }> {
+    return this.#addRule({ ...block, kind: "block" }, options);
+  }
+
+  /**
+   * Adds an allow, if the grant has `rules.add_allow`. Devices count it only
+   * when its owner is the grant's person, and only from the moment the relay
+   * stamped it: an allow loosens a block on that block's own terms, so its
+   * wait is measured from the allow's `received`. Without the right this
+   * refuses with `NotAllowedError`; `propose` asks the person instead.
+   */
+  async addAllow(allow: NewAllow, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<{ rule: Rule; event: Published }> {
+    return this.#addRule({ ...allow, kind: "allow" }, options);
+  }
+
+  async #addRule(input: NewRule, options: Omit<PublishOptions, "stream" | "slot">): Promise<{ rule: Rule; event: Published }> {
     const joined = await this.#fresh();
     const { grant } = joined;
     const has = this.#has(joined);
     const cap = grant.rules?.add_block;
-    if (!cap) throw new NotAllowedError("the rule capability add_block", has);
-    const stream = joined.secret.streamId("rules");
-    if (!grantAllows(grant, stream, "append")) throw new NotAllowedError(`append on rules stream ${stream}`, has);
-    const rule = this.#rule(joined, { ...block, kind: "block" });
+    if (input.kind === "block" && !cap) throw new NotAllowedError("the rule capability add_block", has);
+    if (input.kind === "allow" && !grant.rules?.add_allow) throw new NotAllowedError("the rule capability add_allow", has);
+    const stream = this.#rulesStream(joined, has);
+    const rule = this.#rule(joined, input);
     if (rule.owner !== grant.person) {
       throw new NotAllowedError(`to add a rule owned by ${rule.owner}`, `rules owned by its own person, ${grant.person}`);
     }
-    if (cap.max_retire_ms !== null) {
+    if (rule.kind === "block" && cap && cap.max_retire_ms !== null) {
       const { delay_ms, not_before, approver } = rule.retire;
       const limit = `blocks that can be retired within ${duration(cap.max_retire_ms)}`;
       if (delay_ms > cap.max_retire_ms) throw new NotAllowedError(`a block with a retirement delay of ${duration(delay_ms)}`, limit);
@@ -1098,6 +1116,30 @@ export class MastClient {
     }
     const event = await this.#append(joined, stream, "core/rule", rule, options);
     return { rule, event };
+  }
+
+  /**
+   * Starts retiring a rule, if the grant has `rules.retire`. This files a
+   * `core/retire`; the rule ends only on its own terms, such as after its
+   * delay counted from when the relay received this event. Devices act on
+   * it only when the rule's owner is this client's person. Without the
+   * right this refuses with `NotAllowedError`; `propose({ retire })` asks
+   * the person instead.
+   */
+  async retire(ruleId: string, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<Published> {
+    if (!RULE_ID.test(ruleId)) throw new MastError("invalid_argument", `not a rule id: ${ruleId}`);
+    const joined = await this.#fresh();
+    const has = this.#has(joined);
+    if (!joined.grant.rules?.retire) throw new NotAllowedError("the rule capability retire", has);
+    const stream = this.#rulesStream(joined, has);
+    return this.#append(joined, stream, "core/retire", Retire.parse({ rule: ruleId }, "retire"), options);
+  }
+
+  /** The rules stream, which adding or retiring a rule needs append on. */
+  #rulesStream(joined: Joined, has: string): string {
+    const stream = joined.secret.streamId("rules");
+    if (!grantAllows(joined.grant, stream, "append")) throw new NotAllowedError(`append on rules stream ${stream}`, has);
+    return stream;
   }
 }
 

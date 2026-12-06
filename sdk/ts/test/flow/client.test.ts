@@ -325,6 +325,49 @@ describe("writing", () => {
     const error = await failure(agent.addBlock(block(HOUR)));
     expect((error as NotAllowedError).needs).toContain("append on rules stream");
   });
+
+  test("adding an allow and starting a retirement need their own rights", async () => {
+    const device = await newDevice();
+    const blocker = await join(device, "agent", {
+      read: ["rules"],
+      append: ["rules"],
+      rules: { add_block: { max_retire_ms: null } },
+    });
+    const { rule } = await blocker.addBlock(block(HOUR));
+    const { action: _, ...rest } = block(HOUR);
+    const allow = { ...rest, name: "Video at lunch" };
+    // add_block alone gives neither.
+    let error = await failure(blocker.addAllow(allow));
+    expect(error).toBeInstanceOf(NotAllowedError);
+    expect((error as NotAllowedError).needs).toBe("the rule capability add_allow");
+    error = await failure(blocker.retire(rule.id));
+    expect((error as NotAllowedError).needs).toBe("the rule capability retire");
+
+    const helper = await join(device, "agent", {
+      read: ["rules"],
+      append: ["rules"],
+      rules: { add_allow: true, retire: true },
+    });
+    expect(helper.access().rules).toEqual({ addBlock: null, addAllow: true, retire: true });
+    const added = await helper.addAllow(allow);
+    expect(added.rule).toMatchObject({ kind: "allow", owner: device.person, name: "Video at lunch" });
+    expect(added.event.stream).toBe(device.streamId("rules"));
+    const retired = await helper.retire(rule.id);
+    expect(retired.stream).toBe(device.streamId("rules"));
+    expect((await failure(helper.retire("not a rule"))).code).toBe("invalid_argument");
+    expect((await failure(helper.addAllow({ ...allow, owner: "p_aaaaaaaaaaaaaaaaaaaaaaaaaa" }))).code).toBe("not_allowed");
+    // A device reads both as the helper's.
+    const read = (await device.events()).filter((e) => e.sender === helper.clientId);
+    expect(read.map((e) => [e.body.type, e.body.data])).toEqual([
+      ["core/rule", added.rule],
+      ["core/retire", { rule: rule.id }],
+    ]);
+
+    // The rights without append on the rules stream are reported as that.
+    const unwired = await join(device, "agent", { rules: { add_allow: true, retire: true } });
+    expect(((await failure(unwired.addAllow(allow))) as NotAllowedError).needs).toContain("append on rules stream");
+    expect(((await failure(unwired.retire(rule.id))) as NotAllowedError).needs).toContain("append on rules stream");
+  });
 });
 
 describe("following", () => {
