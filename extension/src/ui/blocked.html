@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Blocked — Mast</title>
+    <link rel="stylesheet" href="blocked.css" />
+  </head>
+  <body>
+    <main class="container" data-mast-blocked="true">
+      <div class="card">
+        <div class="badge">Mast</div>
+        <h1 id="rule-name">Blocked</h1>
+        <p class="target" id="blocked-target"></p>
+        <p class="reason" id="rule-reason"></p>
+        <div class="ends" id="ends-at"></div>
+        <div class="url-box">
+          <span class="url-label">Saved address (reloads when the block lifts)</span>
+          <code id="original-url"></code>
+        </div>
+      </div>
+    </main>
+    <script type="module" src="blocked.js"></script>
+  </body>
+</html>

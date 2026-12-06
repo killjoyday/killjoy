@@ -14,7 +14,8 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
-    AcceptPairing, AccountCreated, ApiError, CreateAccount, DecideQuery, Decision, Devices,
+    AcceptPairing, AccountCreated, ApiError, BrowserDecision, BrowserHeartbeat,
+    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, Devices,
     ErrorBody, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted,
     PairingState, Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template,
     UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WatchQuery,
@@ -254,6 +255,20 @@ impl Client {
 
     pub async fn attest(&self, attestation: &Attestation) -> Result<Recorded, ClientError> {
         self.post("/attestations", attestation).await
+    }
+
+    pub async fn browser_observation(
+        &self,
+        observation: &BrowserObservation,
+    ) -> Result<BrowserDecision, ClientError> {
+        self.post("/browser/observation", observation).await
+    }
+
+    pub async fn browser_heartbeat(
+        &self,
+        heartbeat: &BrowserHeartbeat,
+    ) -> Result<BrowserHeartbeatAck, ClientError> {
+        self.post("/browser/heartbeat", heartbeat).await
     }
 
     /// Opens `GET /watch`. Returns once the server has accepted the
