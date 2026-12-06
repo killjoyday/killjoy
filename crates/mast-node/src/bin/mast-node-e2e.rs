@@ -7,10 +7,11 @@
 //! Runs three nodes with fake platforms against the relay and checks: account
 //! creation and pairing, a rule added on one device enforced on another, usage
 //! on two devices counting towards one shared limit, an allow added later not
-//! winning until the block's retirement delay has passed, and a revoked
-//! device's events being dropped. Prints each step and exits non-zero on the
-//! first failure. Data goes in `data-dir` (default `target/mast-node-e2e`),
-//! which is removed afterwards.
+//! winning until the block's retirement delay has passed, a revoked device's
+//! events being dropped, and a rule one person makes about another counting
+//! only once a device of the other accepts it. Prints each step and exits
+//! non-zero on the first failure. Data goes in `data-dir` (default
+//! `target/mast-node-e2e`), which is removed afterwards.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,7 @@ const YOUTUBE: &str = "com.google.android.youtube";
 const REDDIT: &str = "com.reddit.frontpage";
 const TWITCH: &str = "tv.twitch.android.app";
 const NOTES: &str = "org.example.notes";
+const GAME: &str = "org.example.dinnergame";
 
 struct Device {
     name: &'static str,
@@ -618,8 +620,79 @@ async fn person_scenario(relay: &str, dir: &Path, a: &Device, b: &Device) -> Res
             .any(|x| x.valid && x.name == "a" && x.person == a_person))
     })
     .await?;
+
+    accept_scenario(a, b, &d, &a_person).await?;
     d.stop().await?;
     e.stop().await?;
+    Ok(())
+}
+
+/// D makes a rule about A's person. It doesn't count on A or B until a
+/// device of A's person accepts it (`docs/protocol.md`, "Accepting a rule
+/// about you"); D can't accept it for them. B, not a root, accepts, and both
+/// enforce it from then on.
+async fn accept_scenario(
+    a: &Device,
+    b: &Device,
+    d: &Device,
+    a_person: &mast_model::PersonId,
+) -> Result<()> {
+    let added = d
+        .node
+        .add_rule(NewRule::from_value(serde_json::json!({
+            "kind": "block",
+            "name": "No games at dinner",
+            "subject": a_person,
+            "target": { "any": [{ "app": GAME }] },
+            "action": [{ "do": "block" }],
+            "retire": { "delay_ms": 3_600_000 },
+        }))?)
+        .await?;
+    let id = added.rule.id;
+    ok(format!("D added {id} about A's person"));
+    for (device, name) in [(a, "A"), (b, "B")] {
+        wait_for(
+            &format!("{name} lists the rule as waiting for acceptance"),
+            SYNC,
+            || async {
+                Ok(device
+                    .node
+                    .rules()
+                    .await?
+                    .rules
+                    .iter()
+                    .any(|r| r.rule.id == id && r.awaiting_acceptance && !r.in_force))
+            },
+        )
+        .await?;
+        if !device.allowed(GAME).await? {
+            bail!("{name} blocked {GAME} before the rule was accepted");
+        }
+    }
+    ok("A and B list it as waiting and don't block the game");
+    match d.node.accept_rule(id.clone()).await {
+        Err(mast_node::NodeError::NotFound(_)) => ok("D can't accept a rule about A's person"),
+        other => bail!("D accepted a rule about A's person: {other:?}"),
+    }
+
+    let accepted = b.node.accept_rule(id.clone()).await?;
+    ok(format!("B accepted it with {}", accepted.event));
+    wait_for("A and B both block the game", SYNC, || async {
+        Ok(!a.allowed(GAME).await? && !b.allowed(GAME).await?)
+    })
+    .await?;
+    let on_a = a.node.rules().await?.rules;
+    match on_a.iter().find(|r| r.rule.id == id) {
+        Some(r) if !r.awaiting_acceptance && r.accepted.is_some() => {}
+        other => bail!("A doesn't show the rule as accepted: {other:?}"),
+    }
+    let now = a.now().await?;
+    a.node.observe(FakePlatform::foreground(now, GAME)).await?;
+    if !a.blocked(GAME) {
+        bail!("A did not block {GAME} once the rule was accepted");
+    }
+    a.node.observe(FakePlatform::foreground(now, NOTES)).await?;
+    ok("once B accepted it, A and B enforce it");
     Ok(())
 }
 
