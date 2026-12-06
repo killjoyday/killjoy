@@ -30,14 +30,11 @@ Updated as work lands. Newest first.
 - `mast-guard` is wired in: blocks carry `holds_until`, the node hands the platform its standing restrictions, and `mast-linux` turns them into guard leases that outlive `mastd` being killed. With the guard running, a desktop that can't close windows can still block and lock out through the network. `mast guard install | status | recover | uninstall`, and the systemd unit restarts always. See `docs/linux-guard.md`.
 - The dashboard caught up with the CLI: devices, apps and agents with their access in plain words, admitting an app or agent with a grant, a proposals inbox, the removed-device banner and rejoin flow, rule progress and timing read from the service, and quiet counts of dropped and refused events.
 - The Windows cross-build compiles again (`scripts/windows-build.sh --check`).
-
-## In progress
-
-- The hosted web app (`lane/web-app`): the dashboard as static files that join the account as an `app` client and decrypt in the browser, with the node's read side shared as `mast-view` and compiled to WebAssembly as `mast-web`. Built and tested end to end against a real `mastd`; being brought up to date with the three merges above before it lands.
+- The web app: the dashboard as static files that join the account as an `app` client and decrypt in the browser. The node's read side is now `mast-view`, shared with the node and compiled to WebAssembly as `mast-web`, so the browser derives usage and rule state with the code a device uses. Strict CSP, SRI, a reproducible build, and an end-to-end suite against a real `mastd`. It is published at `https://mast-web-app.callumalpass.workers.dev` (Worker `mast-web-app`, static files only), built from `eeabc56`; `build.txt` there lists the hash of every file. See `docs/web-app.md`.
 
 ## Next
 
-- Land the web app, then publish the page next to the relay and add a CI job that builds it.
+- A CI job that builds and tests the web app (it needs the wasm32 target and `wasm-bindgen` 0.2.130).
 - Android screens for grants, proposals and admitting apps and agents.
 - Sound from native apps, section mappings in the Categories screen, and mappings in proposals.
 - An app icon: `design/icons/` holds the proposals.
@@ -57,6 +54,8 @@ Updated as work lands. Newest first.
 - The relay has no rate limiting (decision I).
 - Moving a standalone device onto an account keeps its identity but its earlier events stop counting.
 - The dashboard restates rule readings, template building and catalogue membership in TypeScript for display; tests compare them with Rust output, but the service stays the authority.
+- The web app was tested in Chromium against a local relay only: not in Firefox or Safari, and the published page has not joined an account on the deployed relay. In the browser, proposals are read-only, rules counted per device show no progress, and every visit fetches and decrypts all events again.
+- One dashboard e2e test ("today shows time") fails shortly after midnight Melbourne time, because the demo backend has no usage for the new day and no way to pin its clock.
 - No licence is chosen, and the application id `dev.mast.app` is a placeholder.
 
 ## Not started
