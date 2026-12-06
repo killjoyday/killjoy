@@ -1314,7 +1314,14 @@ dependencies = [
 name = "mast-ffi"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "chrono-tz",
+ "mast-catalog",
+ "mast-engine",
  "mast-model",
+ "mast-node",
+ "rand 0.9.5",
+ "serde",
  "serde_json",
  "thiserror",
  "uniffi",

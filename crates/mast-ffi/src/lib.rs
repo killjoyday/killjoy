@@ -1,8 +1,17 @@
 //! UniFFI bindings over the Mast core, for the Android app (and later iOS).
 //!
-//! For now the surface is small: it proves the Rust-to-Kotlin pipeline with
-//! real calls into `mast-model`. The device node (`mast-node`) will be exposed
-//! here once it exists, and the Android app's stand-in core replaced by it.
+//! [`Device`] is what an app talks to: a standalone device running the real
+//! engine, tracker and catalogue (see `device.rs`). [`RuleDraft`] is a rule
+//! as a rule editor sees it (see `draft.rs`).
+
+mod device;
+mod draft;
+
+pub use device::{
+    AppStats, DayStats, DayTotal, Device, DeviceError, Observation, ObservationKind, Progress,
+    ReceiptOutcome, Restriction, RuleView,
+};
+pub use draft::{DraftAction, DraftSchedule, Limit, Per, RuleDraft};
 
 use mast_model::{PersonId, Rule, RuleId};
 
