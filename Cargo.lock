@@ -1596,6 +1596,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tracing",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
