@@ -96,6 +96,7 @@ fun ExitControls(exit: DraftExit?, onPickEarners: () -> Unit, onChange: (DraftEx
     }) {
         Controls {
             TagSetup((exit?.how as? ExitHow.Tag)?.id.orEmpty()) { onChange(exit?.copy(how = ExitHow.Tag(it))) }
+            Quiet("A tag is a speed bump, not a lock: a writable tag can be made to copy it. It makes opening the rule take a walk, not a key.")
             OpensFor(exit, onChange)
             CapControls(exit, onChange)
         }
