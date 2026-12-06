@@ -141,7 +141,7 @@ A block made on Android can have a way through: passes, an ask that opens after 
 - finds the rule among those that apply, and refuses one whose subject isn't this device's person;
 - refuses a use of the wrong kind, a tag other than the rule's, or a scan on a device other than the one that made the rule;
 - refuses an ask while one is waiting, a use while the last one waits for the relay, and a use past the cap;
-- refuses a claim of earned time until this device's own use of the earning apps or categories today reaches the rule's minutes;
+- refuses a claim of earned time until this device's own use of the earning apps or categories today reaches the rule's minutes. Categories are the catalogue's, without the account's mappings: an added mapping counts at once for blocks, as the stricter side, and would otherwise earn time with the day's use of whatever it adds;
 - then records the attestation in the account's `rules` stream, evaluates, and sends at once.
 
 The dashboard's "Use a pass…" is tested against a real standalone `mastd` (`web/e2e/device.spec.ts`): the pass opens the block on the device, the count on the page goes down, and `mast rules` agrees. "Ask to open it" and "Use it now" are tested against the demo's fake backend only.

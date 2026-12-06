@@ -4690,6 +4690,44 @@ async fn an_earned_way_through_cannot_be_claimed_without_earning_it() {
     );
 }
 
+/// Third review, finding 4: earned time counts use by category, and a
+/// mapping that adds an app to a category counts at once (for blocks an add
+/// is the stricter side). Earning is the other way round: mapping what was
+/// used today into the category that earns must not earn anything.
+#[tokio::test]
+async fn a_mapping_does_not_earn_time() {
+    let f = fixture();
+    let id = f
+        .way_through(mast_api::WayThrough {
+            how: mast_api::WayHow::Earn {
+                apps: Vec::new(),
+                categories: vec!["education".into()],
+                minutes: 30,
+            },
+            opens_minutes: 20,
+            cap: None,
+        })
+        .await;
+    // Half an hour of something that isn't education.
+    f.front("org.example.game").await;
+    f.pass(31 * MINUTE).await;
+    f.node
+        .change_mapping(Mapping {
+            op: MappingOp::Add,
+            member: Matcher::App("org.example.game".into()),
+            label: mast_model::Label::Category("education".into()),
+        })
+        .await
+        .unwrap();
+    let refused = f.node.use_way(id.clone(), WayUse::Claim).await;
+    assert!(
+        matches!(&refused, Err(NodeError::Conflict(m)) if m == "That isn't earned yet."),
+        "{refused:?}"
+    );
+    f.pass(15_000).await;
+    assert!(!f.youtube_allowed().await, "a mapping earned the time");
+}
+
 #[tokio::test]
 async fn passes_are_counted_against_their_cap() {
     let f = fixture();
