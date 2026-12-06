@@ -13,6 +13,7 @@ use mast_model::{
 };
 
 use super::index::{Act, Index, MappingEntry, RuleEntry};
+use crate::eval::Bound;
 use crate::facts::Facts;
 use crate::time;
 
@@ -226,13 +227,20 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn when_holds(&self, r: &RuleEntry) -> bool {
+        self.when_holds_and_bound(r).0
+    }
+
+    pub fn when_holds_and_bound(&self, r: &RuleEntry) -> (bool, Bound) {
         if r.unreadable {
-            return true;
+            return (true, Bound::Never);
         }
-        let holds = self.cond(r, &r.rule.when, &mut 0);
+        let (holds, mut bound) = self.cond_bound(r, &r.rule.when, &mut 0);
         let enforced =
             r.rule.on_silence.policy == SilencePolicy::Enforce && !self.silent_since(r).is_empty();
-        holds || enforced
+        if !holds && enforced {
+            bound = Bound::AnyMoment;
+        }
+        (holds || enforced, bound)
     }
 
     /// Whether the exit condition holds now. `None` if the rule has no exit.
@@ -240,7 +248,7 @@ impl<'a> Ctx<'a> {
         let exit = r.rule.unless.as_ref()?;
         let mut first = 0;
         walk_aggregates(&r.rule.when, &mut |_| first += 1);
-        Some(self.cond(r, &exit.when, &mut first))
+        Some(self.cond_bound(r, &exit.when, &mut first).0)
     }
 
     pub fn lifted(&self, r: &RuleEntry) -> bool {
@@ -297,7 +305,110 @@ impl<'a> Ctx<'a> {
         r.rule.kind == RuleKind::Allow
             && self.applies_here(r)
             && self.live(r)
-            && self.cond(r, &r.rule.when, &mut 0)
+            && self.cond_bound(r, &r.rule.when, &mut 0).0
+    }
+
+    /// Earliest relay-clock time block `b` (currently in force) could stop
+    /// being in force or be loosened on its own terms, or `None` if that could
+    /// happen at any moment.
+    pub fn holds_until(
+        &self,
+        b: &RuleEntry,
+        when_bound: Bound,
+        b_contested: bool,
+        contested_bound: Bound,
+        allows: &[(&RuleEntry, bool, Bound)],
+    ) -> Option<TimeMs> {
+        if b.event.as_str() == crate::facts::MISSING_EVENT || b.rule.unless.is_some() || b_contested
+        {
+            return None;
+        }
+        let mut bound = when_bound.min(contested_bound);
+
+        let without_approver = |since: TimeMs| -> TimeMs {
+            let mut at = since.plus(ms(b.rule.retire.delay_ms));
+            if let Some(not_before) = b.rule.retire.not_before {
+                at = at.max(not_before);
+            }
+            at
+        };
+
+        if b.retirable {
+            bound = bound.min(Bound::Until(without_approver(self.now)));
+            for x in self
+                .ix
+                .retires
+                .iter()
+                .filter(|x| x.rule == &b.rule.id && x.person == &b.rule.owner && x.can_retire)
+            {
+                let min_eff = without_approver(x.received);
+                let cancelled = self.ix.cancels.iter().any(|c| {
+                    c.retire == x.event
+                        && c.person == &b.rule.owner
+                        && !c.unsent
+                        && c.received < min_eff
+                });
+                if !cancelled {
+                    bound = bound.min(Bound::Until(min_eff));
+                }
+            }
+        }
+
+        for &(a, a_when, a_bound) in allows {
+            if a.received > self.now {
+                bound = bound.min(Bound::Until(a.received));
+                continue;
+            }
+            if self.allow_wins(a, b) {
+                if !a_when {
+                    bound = bound.min(a_bound);
+                }
+            } else if b.retirable {
+                let min_from = without_approver(a.received);
+                if min_from > self.now {
+                    bound = bound.min(Bound::Until(min_from));
+                } else {
+                    bound = Bound::AnyMoment;
+                }
+            }
+        }
+
+        let mut has_unsent_mapping = false;
+        let mut has_now_mapping = false;
+        for m in &self.ix.mappings {
+            let Some(m_recv) = m.received else {
+                has_unsent_mapping = true;
+                continue;
+            };
+            if m_recv > self.now {
+                bound = bound.min(Bound::Until(m_recv));
+                continue;
+            }
+            if m_recv == self.now {
+                has_now_mapping = true;
+            }
+            if m.add_allow && b.retirable && !b.unsent && m_recv > b.received {
+                let matured = self
+                    .loosening_from(m_recv, b, m.event.as_str())
+                    .is_some_and(|from| from <= self.now);
+                if !matured {
+                    let min_from = without_approver(m_recv);
+                    if min_from > self.now {
+                        bound = bound.min(Bound::Until(min_from));
+                    } else {
+                        bound = Bound::AnyMoment;
+                    }
+                }
+            }
+        }
+        if has_unsent_mapping && has_now_mapping {
+            bound = Bound::AnyMoment;
+        }
+
+        match bound {
+            Bound::Until(t) if t > self.now => Some(t),
+            _ => None,
+        }
     }
 
     /// Whether allow `a` beats block `b`. Both are assumed to match.
@@ -312,39 +423,80 @@ impl<'a> Ctx<'a> {
     // ---- conditions ----
 
     /// Evaluates every branch, without short-circuiting, so aggregates are
-    /// numbered consistently and every boundary is reported.
-    fn cond(&self, r: &RuleEntry, c: &Condition, next: &mut u32) -> bool {
+    /// numbered consistently and every boundary is reported. Returns whether
+    /// the condition holds and how long that truth value is certain to last.
+    pub fn cond_bound(&self, r: &RuleEntry, c: &Condition, next: &mut u32) -> (bool, Bound) {
         match c {
-            Condition::Always => true,
-            Condition::All(parts) => parts
-                .iter()
-                .fold(true, |all, p| self.cond(r, p, next) & all),
-            Condition::Any(parts) => parts
-                .iter()
-                .fold(false, |any, p| self.cond(r, p, next) | any),
-            Condition::Not(inner) => !self.cond(r, inner, next),
+            Condition::Always => (true, Bound::Never),
+            Condition::All(parts) => {
+                let mut all = true;
+                let mut min_all = Bound::Never;
+                let mut max_false = Bound::AnyMoment;
+                for p in parts {
+                    let (holds, bound) = self.cond_bound(r, p, next);
+                    min_all = min_all.min(bound);
+                    if !holds {
+                        all = false;
+                        max_false = max_false.max(bound);
+                    }
+                }
+                (all, if all { min_all } else { max_false })
+            }
+            Condition::Any(parts) => {
+                let mut any = false;
+                let mut min_all = Bound::Never;
+                let mut max_true = Bound::AnyMoment;
+                for p in parts {
+                    let (holds, bound) = self.cond_bound(r, p, next);
+                    min_all = min_all.min(bound);
+                    if holds {
+                        any = true;
+                        max_true = max_true.max(bound);
+                    }
+                }
+                (any, if any { max_true } else { min_all })
+            }
+            Condition::Not(inner) => {
+                let (holds, bound) = self.cond_bound(r, inner, next);
+                (!holds, bound)
+            }
             Condition::Aggregate(aggregate) => {
                 let index = *next;
                 *next += 1;
                 self.aggregate(r, aggregate, index)
             }
             Condition::Schedule(schedule) => {
-                time::schedule_holds(r.zone, schedule, self.now, |t| self.wake(t))
+                let mut next_b: Option<TimeMs> = None;
+                let holds = time::schedule_holds(r.zone, schedule, self.now, |t| {
+                    self.wake(t);
+                    if t > self.now && next_b.is_none_or(|n| t < n) {
+                        next_b = Some(t);
+                    }
+                });
+                (holds, next_b.map_or(Bound::AnyMoment, Bound::Until))
             }
             Condition::Between { from, to } => {
                 self.wake(*from);
                 self.wake(*to);
-                *from <= self.now && self.now < *to
+                if *from <= self.now && self.now < *to {
+                    (true, Bound::Until(*to))
+                } else if self.now < *from {
+                    (false, Bound::Until(*from))
+                } else {
+                    (false, Bound::Never)
+                }
             }
-            Condition::Context(context) => self
-                .ix
-                .context
-                .get(context.key.as_str())
-                .is_some_and(|(_, value)| *value == context.is),
+            Condition::Context(context) => (
+                self.ix
+                    .context
+                    .get(context.key.as_str())
+                    .is_some_and(|(_, value)| *value == context.is),
+                Bound::AnyMoment,
+            ),
         }
     }
 
-    fn aggregate(&self, r: &RuleEntry, a: &Aggregate, index: u32) -> bool {
+    fn aggregate(&self, r: &RuleEntry, a: &Aggregate, index: u32) -> (bool, Bound) {
         let compare = |value: f64| match a.cmp {
             Cmp::Over => value > a.value,
             Cmp::AtLeast => value >= a.value,
@@ -352,10 +504,11 @@ impl<'a> Ctx<'a> {
         };
         let (value, before_silence, silent) = self.aggregate_value(r, a, index);
         let holds = compare(value);
+        let (_, end) = self.window(r, a.window);
         // Silent time grows with the clock: wake at the first millisecond at
         // which the comparison comes out differently, if that is before the
         // window ends.
-        if let (false, (_, Some(end))) = (silent.is_empty(), self.window(r, a.window)) {
+        if let (false, Some(end)) = (silent.is_empty(), end) {
             let after = |wait: i64| {
                 let then = self.now.plus(wait);
                 let silence = silent
@@ -367,7 +520,17 @@ impl<'a> Ctx<'a> {
                 self.wake(self.now.plus(wait));
             }
         }
-        holds
+        let bound = if holds
+            && matches!(a.window, Window::Day | Window::Week | Window::Hour)
+            && matches!(a.cmp, Cmp::Over | Cmp::AtLeast)
+            && !matches!(a.source, Source::Events { field: Some(_), .. })
+            && compare(before_silence)
+        {
+            end.map_or(Bound::AnyMoment, Bound::Until)
+        } else {
+            Bound::AnyMoment
+        };
+        (holds, bound)
     }
 
     /// The window an aggregate covers now: `[start, end)`, open-ended for

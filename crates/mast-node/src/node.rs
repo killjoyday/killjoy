@@ -808,6 +808,7 @@ impl Node {
                                     target: rs.rule.target.clone(),
                                     action: rs.rule.action.clone(),
                                     unreadable: rs.unreadable,
+                                    holds_until: None,
                                 });
                             }
                             if let Some((_, _, dec)) = &mut front {

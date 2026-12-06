@@ -344,6 +344,7 @@ mod tests {
             target: Target::AllExcept(Vec::new()),
             action,
             unreadable: false,
+            holds_until: None,
         }
     }
 

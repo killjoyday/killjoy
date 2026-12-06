@@ -187,6 +187,12 @@ pub struct ActiveBlock {
     /// The rule needs a newer model version, or names a zone this build
     /// doesn't know, and is applied as a plain block of its target.
     pub unreadable: bool,
+    /// Earliest relay-clock time this block could stop being in force (or be
+    /// loosened by an allow or mapping) on its own terms, or `None` if that
+    /// could happen at any moment. Never later than the actual end in any
+    /// continuation with no new events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds_until: Option<TimeMs>,
 }
 
 /// Why an activity is restricted.

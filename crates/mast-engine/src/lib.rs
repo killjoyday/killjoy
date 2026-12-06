@@ -30,7 +30,7 @@ mod store;
 pub mod templates;
 mod time;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
 use mast_model::{
@@ -46,7 +46,7 @@ pub use facts::{
 pub use prune::{Pruned, Retention};
 pub use time::{day_start, week_start};
 
-use eval::{Act, Deps, Env, RuleCache, RuleEntry, View, Waker};
+use eval::{Act, Bound, Deps, Env, Frame, RuleCache, RuleEntry, View, Waker};
 use index::{Cand, Dirty, Index};
 use store::{plain_block, Stored};
 
@@ -215,6 +215,36 @@ impl Derived {
             }
         }
     }
+
+    /// Earliest time any contested rule id (with an unsent candidate) could
+    /// flip winners, and the rule ids that have both unsent and stamped claims.
+    fn contested(&self, now: TimeMs) -> (Bound, BTreeSet<RuleId>) {
+        let mut bound = Bound::Never;
+        let mut unsent_contested = BTreeSet::new();
+        for group in self.by_rule.iter().filter(|group| group.len() > 1) {
+            let has_unsent = group
+                .iter()
+                .any(|&slot| self.slots[slot].entry.received.is_none());
+            if !has_unsent {
+                continue;
+            }
+            let mut any_stamped = false;
+            for &slot in group {
+                if let Some(t) = self.slots[slot].entry.received {
+                    any_stamped = true;
+                    if t > now {
+                        bound = bound.min(Bound::Until(t));
+                    } else if t == now {
+                        bound = Bound::AnyMoment;
+                    }
+                }
+            }
+            if any_stamped {
+                unsent_contested.insert(self.slots[group[0]].entry.rule.id.clone());
+            }
+        }
+        (bound, unsent_contested)
+    }
 }
 
 /// The rule a `core/rule` event stands for in this device's zone, if any.
@@ -283,6 +313,7 @@ impl Engine {
         let winners = derived.winners(now.time);
         let w = Waker::new(now.time);
         derived.note_contested_ids(&w);
+        let (contested_bound, unsent_contested) = derived.contested(now.time);
         let Derived { ix, slots, .. } = derived;
         let env = Env {
             facts,
@@ -295,6 +326,11 @@ impl Engine {
         let mut closed_seen = Vec::new();
         // The rules that cover this device's person, and whether each is live.
         let mut here: Vec<(usize, bool)> = Vec::new();
+        // Active blocks' slot indices and `when_bound`, filled in after all
+        // frames (including allows) have been evaluated.
+        let mut active_blocks: Vec<(usize, Bound)> = Vec::new();
+        // Unretired allows covering this device's person (including future-stamped).
+        let mut unretired_allows: Vec<usize> = Vec::new();
         for i in winners {
             let Slot { entry: r, cache } = &mut slots[i];
             if !env.applies_here(r) {
@@ -303,17 +339,15 @@ impl Engine {
             let frame = env.frame(r, cache);
             w.note_opt(frame.next_change(&env));
             here.push((i, frame.live));
+            if r.rule.kind == RuleKind::Allow && frame.retired_at.is_none_or(|at| now.time < at) {
+                unretired_allows.push(i);
+            }
             if !frame.live {
                 continue;
             }
             let block = r.rule.kind == RuleKind::Block;
             if block && frame.when && !frame.lifted {
-                out.blocks.push(ActiveBlock {
-                    rule: r.rule.id.clone(),
-                    target: r.rule.target.clone(),
-                    action: r.rule.action.clone(),
-                    unreadable: r.unreadable,
-                });
+                active_blocks.push((i, frame.when_bound));
             }
             let granted = r.rule.unless.as_ref().and_then(|u| u.grants_ms).is_some();
             if let (true, Some(exit_open)) = (granted, frame.exit_open) {
@@ -332,6 +366,26 @@ impl Engine {
                     value: *value,
                 });
             }
+        }
+        let allow_frames: Vec<(&RuleEntry, &Frame)> = unretired_allows
+            .iter()
+            .filter_map(|&i| {
+                let slot = &slots[i];
+                Some((&slot.entry, slot.cache.cached_frame()?))
+            })
+            .collect();
+        for (i, when_bound) in active_blocks {
+            let r = &slots[i].entry;
+            let b_contested = r.received.is_none() && unsent_contested.contains(&r.rule.id);
+            let holds_until =
+                env.holds_until(r, when_bound, b_contested, contested_bound, &allow_frames);
+            out.blocks.push(ActiveBlock {
+                rule: r.rule.id.clone(),
+                target: r.rule.target.clone(),
+                action: r.rule.action.clone(),
+                unreadable: r.unreadable,
+                holds_until,
+            });
         }
         // Report when allows and mapping removals mature against blocks,
         // whichever activity they end up mattering for.

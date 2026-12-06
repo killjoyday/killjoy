@@ -10,10 +10,12 @@
 mod eval;
 mod index;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mast_model::{Body, ClientId, Contribution, Decoded, EventId, RuleId, RuleKind, TimeMs};
 use serde::{Deserialize, Serialize};
+
+use crate::eval::Bound;
 
 use crate::facts::{
     ActiveBlock, Activity, Decision, Evaluation, Facts, Now, Restriction, RuleState,
@@ -87,17 +89,55 @@ impl Engine {
                 .values()
                 .filter(|r| ctx.applies_here(r))
                 .collect();
+            let mut contested_bound = Bound::Never;
+            let mut unsent_contested = BTreeSet::new();
+            for (rule_id, (has_unsent, times)) in &ctx.ix.claims {
+                if !*has_unsent || times.is_empty() {
+                    continue;
+                }
+                unsent_contested.insert(rule_id.clone());
+                for &t in times {
+                    if t > now.time {
+                        contested_bound = contested_bound.min(Bound::Until(t));
+                    } else if t == now.time {
+                        contested_bound = Bound::AnyMoment;
+                    }
+                }
+            }
+            let allows: Vec<(&index::RuleEntry, bool, Bound)> = rules
+                .iter()
+                .copied()
+                .filter(|r| {
+                    r.rule.kind == RuleKind::Allow
+                        && ctx.retired_at(r).is_none_or(|at| now.time < at)
+                })
+                .map(|a| {
+                    if ctx.live(a) {
+                        let (when, bound) = ctx.cond_bound(a, &a.rule.when, &mut 0);
+                        (a, when, bound)
+                    } else {
+                        (a, false, Bound::AnyMoment)
+                    }
+                })
+                .collect();
             for r in &rules {
                 if !ctx.live(r) {
                     continue;
                 }
-                if ctx.block_in_force(r) {
-                    out.blocks.push(ActiveBlock {
-                        rule: r.rule.id.clone(),
-                        target: r.rule.target.clone(),
-                        action: r.rule.action.clone(),
-                        unreadable: r.unreadable,
-                    });
+                if r.rule.kind == RuleKind::Block {
+                    let (when, when_bound) = ctx.when_holds_and_bound(r);
+                    if when && !ctx.lifted(r) {
+                        let b_contested = r.unsent && unsent_contested.contains(&r.rule.id);
+                        let holds_until =
+                            ctx.holds_until(r, when_bound, b_contested, contested_bound, &allows);
+                        out.blocks.push(ActiveBlock {
+                            rule: r.rule.id.clone(),
+                            target: r.rule.target.clone(),
+                            action: r.rule.action.clone(),
+                            unreadable: r.unreadable,
+                            holds_until,
+                        });
+                    }
                 }
                 if r.rule.kind == RuleKind::Block && !r.unreadable {
                     if let Some(exit_open) = ctx.exit_holds(r) {
