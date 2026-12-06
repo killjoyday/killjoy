@@ -60,6 +60,8 @@ sealed interface Route {
     data class DeviceDetail(val id: String) : Route
     data object CreateAccount : Route
     data object JoinAccount : Route
+    data object JoinAsPerson : Route
+    data object InvitePerson : Route
     data object AdmitDevice : Route
     data object Proposals : Route
     data class Proposal(val id: String) : Route
@@ -157,7 +159,9 @@ private fun Screens(nav: Nav) {
             .background(colors.page)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        if (frame?.removed == true && nav.top != Route.JoinAccount && nav.top != Route.Onboarding) {
+        // Settings and the devices list explain the removal at length, so the banner would say it twice.
+        val explained = setOf(Route.JoinAccount, Route.Onboarding, Route.Settings, Route.Devices)
+        if (frame?.removed == true && nav.top !in explained) {
             RemovedBanner { nav.go(Route.JoinAccount) }
         }
         AnimatedContent(
@@ -183,6 +187,8 @@ private fun Screens(nav: Nav) {
                         is Route.DeviceDetail -> DeviceDetailScreen(nav, route.id)
                         Route.CreateAccount -> CreateAccountScreen(nav)
                         Route.JoinAccount -> JoinAccountScreen(nav)
+                        Route.JoinAsPerson -> JoinAccountScreen(nav, asPerson = true)
+                        Route.InvitePerson -> InvitePersonScreen(nav)
                         Route.AdmitDevice -> AdmitScreen(nav)
                         Route.Proposals -> ProposalsScreen(nav)
                         is Route.Proposal -> ProposalScreen(nav, route.id)

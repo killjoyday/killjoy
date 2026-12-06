@@ -120,13 +120,20 @@ fun CreateAccountScreen(nav: Nav) {
     }
 }
 
-/** Joins an existing account by showing a pairing code and waiting for another device to accept. */
+/**
+ * Joins an existing account. As a device of someone already on it, this
+ * phone shows a pairing code and waits for one of their devices to accept it.
+ * As a new person ([asPerson]), it takes the invitation code a root device
+ * showed and waits for that device to admit it. Either wait can be cancelled,
+ * which leaves the phone as it was.
+ */
 @Composable
-fun JoinAccountScreen(nav: Nav) {
+fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var deviceName by rememberSaveable { mutableStateOf(Mast.defaultDeviceName(context)) }
     var relay by rememberSaveable { mutableStateOf(Mast.DEFAULT_RELAY) }
+    var invitation by rememberSaveable { mutableStateOf("") }
     var pairing by remember { mutableStateOf<PairingStateView>(PairingStateView.None) }
     // A removed phone rejoins through the relay its account is on, under the name it had.
     LaunchedEffect(Unit) {
@@ -137,6 +144,7 @@ fun JoinAccountScreen(nav: Nav) {
     }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
     val now = rememberNow(1_000)
 
     // Poll the node's pairing state on open and while waiting.
@@ -154,18 +162,45 @@ fun JoinAccountScreen(nav: Nav) {
         }
     }
 
-    fun startPairing() {
+    fun start() {
         busy = true
         error = null
+        notice = null
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { Mast.device.startPairing(relay.trim(), deviceName.trim()) }
+                runCatching {
+                    if (asPerson) {
+                        Mast.device.joinAsPerson(relay.trim(), AccountWords.cleanPairingCode(invitation), deviceName.trim())
+                    } else {
+                        Mast.device.startPairing(relay.trim(), deviceName.trim())
+                    }
+                }
             }
             busy = false
             result.onSuccess { started ->
                 pairing = PairingStateView.Waiting(started.code, started.expiresAt)
             }.onFailure { problem ->
                 error = AccountWords.friendlyError(problem.message)
+            }
+        }
+    }
+
+    fun cancel() {
+        busy = true
+        error = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { Mast.device.cancelPairing() } }
+            busy = false
+            result.onSuccess { cancelled ->
+                pairing = PairingStateView.None
+                notice = AccountWords.cancelledWords(cancelled.withdrawn)
+            }.onFailure { problem ->
+                if (problem is DeviceException.NotFound) {
+                    // It had already ended (expired, or failed); show the form again.
+                    pairing = PairingStateView.None
+                } else {
+                    error = AccountWords.friendlyError(problem.message)
+                }
             }
         }
     }
@@ -188,55 +223,101 @@ fun JoinAccountScreen(nav: Nav) {
         }
 
         is PairingStateView.Waiting -> Page(
-            title = "Enter this code",
+            title = if (asPerson) "Waiting to be admitted" else "Enter this code",
             onBack = nav::back,
+            footer = {
+                error?.let {
+                    Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp))
+                }
+                TextAction(if (asPerson) "Cancel joining" else "Cancel pairing", color = colors.fog) { if (!busy) cancel() }
+            },
         ) {
-            Text(
-                "On a device already on your account, choose \"Link another device\" (or run mast pair accept) and enter this code:",
-                style = MastType.body,
-                color = colors.fog,
-            )
-            Gap(28.dp)
-            Text(
-                AccountWords.formatPairingCode(state.code),
-                style = MastType.headline.copy(fontSize = 34.sp, lineHeight = 42.sp, letterSpacing = 1.sp),
-                color = colors.ink,
-            )
-            Gap(16.dp)
             val left = (state.expiresAt - now).coerceAtLeast(0L)
-            Text(
-                if (left > 0L) "Waiting for the other device… expires in ${timeLeft(left)}." else "This code has expired.",
-                style = MastType.strong,
-                color = if (left > 0L) colors.tide else colors.flare,
-            )
+            if (asPerson) {
+                Text(
+                    "This phone has answered the invitation. Ask the person who gave you the code to admit you: on their device, they choose \"Add a person\" and then \"Admit them\" (or run mast person admit).",
+                    style = MastType.body,
+                    color = colors.fog,
+                )
+                Gap(16.dp)
+                Text(
+                    if (left > 0L) "Waiting to be admitted… the invitation expires in ${timeLeft(left)}." else "This invitation has expired.",
+                    style = MastType.strong,
+                    color = if (left > 0L) colors.tide else colors.flare,
+                )
+            } else {
+                Text(
+                    "On a device already on your account, choose \"Link another device\" (or run mast pair accept) and enter this code:",
+                    style = MastType.body,
+                    color = colors.fog,
+                )
+                Gap(28.dp)
+                Text(
+                    AccountWords.formatPairingCode(state.code),
+                    style = MastType.headline.copy(fontSize = 34.sp, lineHeight = 42.sp, letterSpacing = 1.sp),
+                    color = colors.ink,
+                )
+                Gap(16.dp)
+                Text(
+                    if (left > 0L) "Waiting for the other device… expires in ${timeLeft(left)}." else "This code has expired.",
+                    style = MastType.strong,
+                    color = if (left > 0L) colors.tide else colors.flare,
+                )
+            }
             Gap(20.dp)
             Quiet("Relay: ${AccountWords.relayHost(relay)}")
-            if (left == 0L) {
+            if (left == 0L && !asPerson) {
                 Gap(16.dp)
-                PrimaryButton("Get a new code", enabled = !busy, onClick = ::startPairing)
+                PrimaryButton("Get a new code", enabled = !busy, onClick = ::start)
             }
         }
 
         else -> Page(
-            title = "Join an account",
+            title = if (asPerson) "Join as a new person" else "Join an account",
             onBack = nav::back,
             footer = {
                 val failure = error ?: (state as? PairingStateView.Failed)?.reason?.let(AccountWords::friendlyError)
                 failure?.let {
                     Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp))
                 }
+                val ready = !busy && deviceName.isNotBlank() && relay.isNotBlank() &&
+                    (!asPerson || AccountWords.isCompletePairingCode(invitation))
                 PrimaryButton(
-                    if (busy) "Requesting code…" else "Get pairing code",
-                    enabled = !busy && deviceName.isNotBlank() && relay.isNotBlank(),
-                    onClick = ::startPairing,
+                    when {
+                        busy && asPerson -> "Answering…"
+                        busy -> "Requesting code…"
+                        asPerson -> "Join"
+                        else -> "Get pairing code"
+                    },
+                    enabled = ready,
+                    onClick = ::start,
                 )
             },
         ) {
             Text(
-                "Links this phone to an account you already set up on another device. You'll get a short code to enter there.",
+                if (asPerson) {
+                    "Joins someone's account as a new person, with this phone as your first device. They show an invitation code on their device; enter it here, then they admit you. Your rules and usage are your own."
+                } else {
+                    "Links this phone to an account you already set up on another device. You'll get a short code to enter there."
+                },
                 style = MastType.body,
                 color = colors.fog,
             )
+            notice?.let {
+                Gap(12.dp)
+                Text(it, style = MastType.small, color = colors.ink)
+            }
+            if (asPerson) {
+                Heading("Invitation code")
+                OutlinedTextField(
+                    value = invitation,
+                    onValueChange = { invitation = it.take(24); error = null },
+                    placeholder = { Text("xxxx-xxxx-xxxx-xxxx", color = colors.fog) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             Heading("This phone's name")
             OutlinedTextField(
                 value = deviceName,
@@ -253,6 +334,7 @@ fun JoinAccountScreen(nav: Nav) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (asPerson) Quiet("The same relay as the account you're joining.", Modifier.padding(top = 6.dp))
         }
     }
 }

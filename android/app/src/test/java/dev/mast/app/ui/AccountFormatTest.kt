@@ -118,5 +118,18 @@ class AccountFormatTest {
         assertTrue(AccountWords.friendlyError("standalone blocks that haven't retired").contains("standalone"))
         assertTrue(AccountWords.friendlyError("no device is waiting with that code").contains("waiting"))
         assertTrue(AccountWords.friendlyError("transport error: connection refused").contains("relay"))
+        assertTrue(AccountWords.friendlyError("nobody has answered that invitation yet").contains("hasn't answered"))
+        assertTrue(AccountWords.friendlyError("no invitation is waiting with that code").contains("No invitation"))
+        assertTrue(
+            AccountWords.friendlyError("the other device already answered pairing abcd; this device is joining")
+                .contains("Too late to cancel"),
+        )
+        assertTrue(AccountWords.friendlyError("the new device cancelled this pairing").contains("cancelled"))
+    }
+
+    @Test
+    fun cancellingSaysWhetherTheCodeWasClosed() {
+        assertTrue(AccountWords.cancelledWords(true).contains("no longer works"))
+        assertTrue(AccountWords.cancelledWords(false).contains("couldn't be reached"))
     }
 }

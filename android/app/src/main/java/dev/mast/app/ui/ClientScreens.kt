@@ -42,7 +42,7 @@ import uniffi.mast_ffi.PairingPreviewView
 import uniffi.mast_ffi.dataWords
 import uniffi.mast_ffi.describeGrant
 
-private class ClientsData(val status: DeviceStatus, val clients: List<DeviceInfoView>)
+private class ClientsData(val status: DeviceStatus, val clients: List<DeviceInfoView>, val canInvite: Boolean = false)
 
 /** Whether a client can't act any more because it was removed, or because its access ran out. */
 private fun DeviceInfoView.endedBy(now: Long): String? = when {
@@ -55,7 +55,9 @@ private fun DeviceInfoView.endedBy(now: Long): String? = when {
 @Composable
 fun DevicesScreen(nav: Nav) {
     val revision by Mast.revision.collectAsState()
-    val data = rememberPolled(4_000, revision) { ClientsData(Mast.device.status(), Mast.device.devices()) }
+    val data = rememberPolled(4_000, revision) {
+        ClientsData(Mast.device.status(), Mast.device.devices(), Mast.device.canInvitePerson())
+    }
     val now = rememberNow(15_000)
 
     Page(
@@ -79,6 +81,7 @@ fun DevicesScreen(nav: Nav) {
             PrimaryButton("Join an existing account") { nav.go(Route.JoinAccount) }
             Gap(6.dp)
             TextAction("Create a new account") { nav.go(Route.CreateAccount) }
+            TextAction("Join someone's account as a new person") { nav.go(Route.JoinAsPerson) }
             return@Page
         }
 
@@ -98,8 +101,17 @@ fun DevicesScreen(nav: Nav) {
         }
 
         val current = data.clients.filter { it.valid }
+        val me = status.personId
+        // Devices by whose they are; apps and agents say whose when it isn't yours.
+        val people = People.groups(me, data.clients)
+        for (person in people) {
+            Heading(person.heading, Modifier.semantics { heading() })
+            for (client in person.devices) ClientRow(client, now, null) { nav.go(Route.DeviceDetail(client.id)) }
+        }
+        if (data.canInvite && !status.removed) {
+            TextAction("Add a person") { nav.go(Route.InvitePerson) }
+        }
         val groups = listOf(
-            "Devices" to current.filter { it.kind == "device" },
             "Apps" to current.filter { it.kind == "app" },
             "Agents" to current.filter { it.kind == "agent" },
             "Removed and expired" to data.clients.filter { !it.valid },
@@ -107,7 +119,10 @@ fun DevicesScreen(nav: Nav) {
         for ((name, group) in groups) {
             if (group.isEmpty()) continue
             Heading(name, Modifier.semantics { heading() })
-            for (client in group) ClientRow(client, now) { nav.go(Route.DeviceDetail(client.id)) }
+            for (client in group) {
+                val whose = if (client.personId == me) null else People.owner(me, client, data.clients)
+                ClientRow(client, now, whose) { nav.go(Route.DeviceDetail(client.id)) }
+            }
         }
         if (current.none { it.kind != "device" }) {
             Gap(12.dp)
@@ -125,7 +140,7 @@ internal fun toneColor(tone: SyncTone) = when (tone) {
 }
 
 @Composable
-private fun ClientRow(client: DeviceInfoView, now: Long, onClick: () -> Unit) {
+private fun ClientRow(client: DeviceInfoView, now: Long, whose: String?, onClick: () -> Unit) {
     val ended = client.endedBy(now)
     Column(
         Modifier
@@ -165,6 +180,7 @@ private fun ClientRow(client: DeviceInfoView, now: Long, onClick: () -> Unit) {
                 if (!client.thisDevice) Quiet("Last seen ${AccountWords.lastSeen(client.lastHeartbeat, now).lowercase()}")
             }
             else -> {
+                whose?.let { Quiet("$it ${Grants.kindName(client.kind).lowercase()}") }
                 client.access?.let { Text(it, style = MastType.small, color = colors.ink) }
                 client.expiresAt?.let { Quiet(Grants.expiryWords(it, now)) }
             }
@@ -191,6 +207,7 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
             return@Page
         }
         val status = data.status
+        val mine = client.personId == status.personId
         val kind = Grants.kindName(client.kind).lowercase()
         val ended = client.endedBy(now)
         Text(client.name.ifBlank { client.id }, style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp))
@@ -199,6 +216,7 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
                 ended == "Expired" -> "An $kind whose access has ended."
                 ended != null -> "Removed from this account."
                 client.thisDevice -> "This phone."
+                client.kind == "device" && !mine -> "${People.owner(status.personId, client, data.clients)} device on your account."
                 client.kind == "device" -> "A device on your account."
                 else -> "An $kind on your account."
             }.replace("An device", "A device"),
@@ -216,7 +234,10 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
             Gap(6.dp)
             Quiet(Grants.expiryWords(client.expiresAt, now))
         }
-        if (client.kind == "device" && ended == null) {
+        if (client.kind == "device" && ended == null && !mine) {
+            Gap(6.dp)
+            Quiet("It acts for another person on the account: their rules and usage are their own, and it can't speak for you.")
+        } else if (client.kind == "device" && ended == null) {
             Gap(6.dp)
             Quiet("Every device on your account is an equal: it can read your usage and rules, add rules, ask to remove them on their own terms, and link or remove other devices.")
         }
@@ -225,6 +246,7 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
         Divider()
         Gap(8.dp)
         Fact("Status", ended ?: "Active", if (ended == null) colors.fog else colors.flare)
+        Fact("Whose", People.owner(status.personId, client, data.clients))
         if (client.kind == "device") Fact("Last seen", AccountWords.lastSeen(client.lastHeartbeat, now))
         client.capabilities?.let { caps ->
             Fact("Platform", AccountWords.platformName(caps.platform))
