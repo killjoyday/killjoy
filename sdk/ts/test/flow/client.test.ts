@@ -437,6 +437,9 @@ describe("cancelling and mapping", () => {
     expect(records).toMatchObject({ relay: RELAY, account: device.account, person: device.person, ownStream: mapper.access().ownStream });
     expect(records.roots.length).toBeGreaterThan(0);
     expect(records.grants.grants.length).toBeGreaterThanOrEqual(4);
+    // The cut-off it saved, which the web app pins in its own core: the
+    // account's first version 2 grant, the device's.
+    expect(records.firstV2).toBe(Math.min(...records.grants.grants.map((g) => g.registered_at)));
     expect(Math.abs(mapper.relayNow() - Date.now())).toBeLessThan(60_000);
   });
 });

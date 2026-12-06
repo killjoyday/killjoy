@@ -239,6 +239,13 @@ export interface AccountRecords {
   ownStream: string | null;
   /** As `GET /accounts/{a}/grants` returned them at the last load. */
   grants: GrantsResponse;
+  /**
+   * The cut-off for version 1 grants this client saved once it learned it
+   * (docs/protocol.md, "Grant version 1"), or null before it has. A second
+   * implementation pins it before taking in `grants`, so that it doesn't
+   * follow a listing this client refused.
+   */
+  firstV2: number | null;
 }
 
 /** A stream id, or a class name meaning every readable stream of that class. `own` is this client's stream. */
@@ -805,6 +812,7 @@ export class MastClient {
       accountSecret: joined.stored.account_secret,
       ownStream: this.#ownStream(joined),
       grants: joined.listed,
+      firstV2: joined.stored.first_v2 ?? null,
     };
   }
 

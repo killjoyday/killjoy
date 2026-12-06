@@ -798,3 +798,223 @@ fn the_web_apps_mapping_counts_only_against_blocks_within_its_cap() {
         .collect();
     assert_eq!(by, vec![&hour["id"]]);
 }
+
+/// An account that moved from version 1 grants to version 2, as the relay
+/// lists it to a browser: a root and a laptop under version 1, the web app
+/// under version 2, and `late`, a version 1 grant an honest relay would
+/// never list after the web app's.
+struct Upgraded {
+    device: Identity,
+    laptop: Identity,
+    late: Identity,
+    web: Identity,
+    person: PersonId,
+    secret: AccountSecret,
+    setup: Value,
+    root: String,
+    laptop_grant: String,
+    web_grant: String,
+    late_grant: String,
+}
+
+impl Upgraded {
+    fn new() -> Self {
+        let device = Identity::generate();
+        let laptop = Identity::generate();
+        let late = Identity::generate();
+        let web = Identity::generate();
+        let account = new_account_id();
+        let person = mast_crypto::new_person_id();
+        let secret = AccountSecret::generate();
+        let everything = |client: &Identity, issued_at: i64| GrantPayload {
+            v: 1,
+            account: account.clone(),
+            client: client.client_id().clone(),
+            sign_key: client.sign_key().to_b64(),
+            enc_key: client.enc_key().to_b64(),
+            kind: ClientKind::Device,
+            person: person.clone(),
+            person_key: None,
+            streams: [(
+                ALL_STREAMS.to_owned(),
+                vec![StreamOp::Append, StreamOp::Read],
+            )]
+            .into(),
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap {
+                    max_retire_ms: None,
+                }),
+                add_allow: true,
+                retire: true,
+            }),
+            issue: true,
+            issued_at: TimeMs(issued_at),
+            expires_at: None,
+            issuer: device.client_id().clone(),
+        };
+        let root = everything(&device, 1_000);
+        let web_grant = GrantPayload {
+            v: 2,
+            client: web.client_id().clone(),
+            sign_key: web.sign_key().to_b64(),
+            enc_key: web.enc_key().to_b64(),
+            kind: ClientKind::App,
+            issue: false,
+            issued_at: TimeMs(5_000),
+            ..root.clone()
+        };
+        let setup = json!({
+            "account": account,
+            "me": web.client_id(),
+            "person": person,
+            "roots": [device.sign_key().to_b64()],
+            "secret": secret.to_b64().to_string(),
+            "name": "web",
+            "zone": "Etc/UTC",
+        });
+        Upgraded {
+            root: sign_payload(&device, &root),
+            laptop_grant: sign_payload(&device, &everything(&laptop, 2_000)),
+            web_grant: sign_payload(&device, &web_grant),
+            late_grant: sign_payload(&device, &everything(&late, 6_000)),
+            device,
+            laptop,
+            late,
+            web,
+            person,
+            secret,
+            setup,
+        }
+    }
+
+    /// A visit: the core opened with what the browser saved before
+    /// (`first_v2`), given the relay's listing with these registration times
+    /// for the laptop's, the web app's and `late`'s grants.
+    fn visit(&self, first_v2: Option<i64>, laptop_at: i64, web_at: i64, late_at: i64) -> World {
+        let mut setup = self.setup.clone();
+        if let Some(first_v2) = first_v2 {
+            setup["first_v2"] = json!(first_v2);
+        }
+        let mut core = Core::new(&setup.to_string()).unwrap();
+        let listed = json!({
+            "grants": [
+                { "grant": self.root, "registered_at": 1_000 },
+                { "grant": self.laptop_grant, "registered_at": laptop_at },
+                { "grant": self.web_grant, "registered_at": web_at },
+                { "grant": self.late_grant, "registered_at": late_at },
+            ],
+            "revocations": [],
+        });
+        core.set_grants(&listed.to_string(), 20_000.0).unwrap();
+        World {
+            device: self.device.clone(),
+            web: self.web.clone(),
+            person: self.person.clone(),
+            secret: self.secret.clone(),
+            core,
+            seq: 0,
+        }
+    }
+
+    /// A block from the laptop at t=3000 and one from `late` at t=8000.
+    /// Returns which of their rule ids are in force at t=10000.
+    fn in_force(&self, w: &mut World) -> (bool, bool) {
+        let from_laptop = w.block("org.example.game", 2 * HOUR);
+        let from_late = w.block("org.example.chat", 2 * HOUR);
+        let a = w.event(
+            &self.laptop,
+            StreamClass::Rules,
+            "core/rule",
+            3_000,
+            3_000,
+            from_laptop.clone(),
+        );
+        let b = w.event(
+            &self.late,
+            StreamClass::Rules,
+            "core/rule",
+            8_000,
+            8_000,
+            from_late.clone(),
+        );
+        w.ingest(vec![a, b]);
+        let rules = w.rules(10_000);
+        let held = |rule: &Value| {
+            rules
+                .iter()
+                .any(|r| r["rule"]["id"] == rule["id"] && r["in_force"] == json!(true))
+        };
+        (held(&from_laptop), held(&from_late))
+    }
+}
+
+fn disputes(w: &World) -> Vec<Value> {
+    serde_json::from_str::<Vec<Value>>(&w.core.disputes().unwrap()).unwrap()
+}
+
+/// Second review, finding 4, in the browser: a relay that lists the first
+/// version 2 grant earlier on a later visit, to cut off a version 1 device,
+/// is not followed once the browser saved the cut-off, and the browser says
+/// so. A browser with nothing saved can't tell and takes the relay's order.
+#[test]
+fn a_saved_cut_off_holds_against_a_backdated_version_2_grant() {
+    let account = Upgraded::new();
+    // The first visit, listed honestly: the cut-off is the web app's grant.
+    let first = account.visit(None, 2_000, 5_000, 6_000);
+    assert_eq!(first.core.first_v2(), Some(5_000.0));
+    assert!(disputes(&first)
+        .iter()
+        .all(|d| d["kind"] == "late_version1"));
+
+    // A later visit: the relay lists the web app's grant before the laptop's.
+    let mut pinned = account.visit(Some(5_000), 2_000, 1_500, 6_000);
+    assert_eq!(pinned.core.first_v2(), Some(5_000.0));
+    assert_eq!(
+        account.in_force(&mut pinned),
+        (true, false),
+        "the laptop's block still counts"
+    );
+    let found = disputes(&pinned);
+    assert!(
+        found.iter().any(|d| d["kind"] == "earlier_version2"
+            && d["client"] == json!(account.web.client_id())
+            && d["listed_at"] == 1_500
+            && d["cut_off"] == 5_000),
+        "{found:?}"
+    );
+
+    // With nothing saved the same listing is the account's order: the
+    // laptop's grant is listed after the cut-off and its block doesn't count.
+    let mut fresh = account.visit(None, 2_000, 1_500, 6_000);
+    assert_eq!(fresh.core.first_v2(), Some(1_500.0));
+    assert_eq!(account.in_force(&mut fresh), (false, false));
+}
+
+/// The other direction: a relay that lists the first version 2 grant later
+/// on a later visit, to make a version 1 grant it made up count, is not
+/// followed either.
+#[test]
+fn a_saved_cut_off_holds_against_a_version_2_grant_moved_later() {
+    let account = Upgraded::new();
+    let mut pinned = account.visit(Some(5_000), 2_000, 9_000, 6_000);
+    assert_eq!(pinned.core.first_v2(), Some(5_000.0));
+    assert_eq!(
+        account.in_force(&mut pinned),
+        (true, false),
+        "the late version 1 grant still doesn't count"
+    );
+    // Listed after the cut-off, the web app's grant moves nothing and is no
+    // dispute in itself; the version 1 grant listed after the cut-off is.
+    let found = disputes(&pinned);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found.iter().any(|d| d["kind"] == "late_version1"
+        && d["client"] == json!(account.late.client_id())
+        && d["listed_at"] == 6_000
+        && d["cut_off"] == 5_000));
+
+    // Unpinned, the relay's order is taken and the made-up grant counts.
+    let mut fresh = account.visit(None, 2_000, 9_000, 6_000);
+    assert_eq!(fresh.core.first_v2(), Some(9_000.0));
+    assert_eq!(account.in_force(&mut fresh), (true, true));
+    assert!(disputes(&fresh).is_empty());
+}

@@ -40,6 +40,14 @@ impl Account {
         self.0.set_grants(listed, now).map_err(thrown)
     }
 
+    pub fn first_v2(&self) -> Option<f64> {
+        self.0.first_v2()
+    }
+
+    pub fn disputes(&self) -> Result<String, JsError> {
+        self.0.disputes().map_err(thrown)
+    }
+
     pub fn ingest(&mut self, events: &str) -> Result<String, JsError> {
         self.0.ingest(events).map_err(thrown)
     }

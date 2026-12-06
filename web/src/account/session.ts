@@ -44,6 +44,21 @@ export const online = signal(true);
 /** When the relay last answered. */
 export const lastHeard = signal<number | null>(null);
 
+/**
+ * A listing of the relay's that contradicted the order in which this browser
+ * saw devices and apps let in on an earlier visit (crates/mast-web,
+ * `Dispute`). The core kept what it saw first and didn't follow it.
+ */
+export interface GrantOrderDispute {
+  kind: 'earlier_version2' | 'late_version1';
+  client: string;
+  listed_at: number;
+  cut_off: number;
+}
+
+/** Every such listing seen on this visit. */
+export const grantOrderDisputes = signal<GrantOrderDispute[]>([]);
+
 /** What the web app calls itself when asking to join. */
 export const CLIENT_NAME = 'Web app';
 
@@ -129,6 +144,7 @@ export class Session {
     this.#core?.free();
     this.#core = null;
     rights.value = null;
+    grantOrderDisputes.value = [];
     await this.#cache.clear();
     await this.client.forget();
     await this.#storage.destroy();
@@ -168,6 +184,9 @@ export class Session {
           own_ext: records.ownStream ?? undefined,
           name: access.name,
           zone: browserZone(),
+          // The cut-off for version 1 grants this browser saved with its
+          // stored account, so the relay can't move it between visits.
+          first_v2: records.firstV2 ?? undefined,
         }),
       );
       this.#noteGrants();
@@ -332,7 +351,9 @@ export class Session {
     }
     if (text === this.#grantsSeen) return false;
     this.#grantsSeen = text;
-    return this.core.set_grants(text, this.client.relayNow());
+    const changed = this.core.set_grants(text, this.client.relayNow());
+    grantOrderDisputes.value = JSON.parse(this.core.disputes()) as GrantOrderDispute[];
+    return changed;
   }
 
   /** Hands events to the core; tells the screens what changed when `live`. */

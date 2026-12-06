@@ -111,6 +111,44 @@ test('joins with a pairing code a device accepts', async () => {
 });
 
 
+test('a relay that lists the grants in another order than before is noticed and not followed', async () => {
+  test.skip(!(await pageIsCurrent()), 'the page under test was built before the web app pinned the grant order');
+  // The visits above saved the cut-off for version 1 grants with the stored
+  // account. Now the relay lists every grant a day earlier than it did: the
+  // account's first version 2 grant (the laptop's) is listed before the
+  // cut-off the browser holds, which an honest relay never does.
+  const DAY = 86_400_000;
+  await page.route(/\/v1\/accounts\/[^/]+\/grants$/, async (route) => {
+    const response = await route.fetch();
+    const listed = (await response.json()) as { grants: { registered_at: number }[] };
+    for (const grant of listed.grants) grant.registered_at -= DAY;
+    await route.fulfill({ response, json: listed });
+  });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
+  const notice = page.getByTestId('grant-order-notice');
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('The relay’s record of your account doesn’t match what this browser saw before.');
+  await expect(notice).toContainText('kept what it saw first');
+  await notice.getByText('What changed').click();
+  await expect(notice.getByRole('listitem').first()).toContainText('but this browser saw nothing let in this way before');
+  // The SDK refuses the listing as well, and says so on "This browser".
+  await page.goto('/#/browser');
+  await expect(page.locator('ul.issues')).toContainText('before the cut-off');
+  // Not followed: the account reads as before, the laptop and its rules are
+  // still there.
+  await page.goto('/#/devices');
+  await expect(page.getByText('laptop').first()).toBeVisible();
+
+  // The relay listing the grants as before again: nothing to say.
+  await page.unroute(/\/v1\/accounts\/[^/]+\/grants$/);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Devices', level: 1 })).toBeVisible();
+  await expect(page.getByTestId('grant-order-notice')).toHaveCount(0);
+  expect(problems).toEqual([]);
+});
+
+
 test('every screen agrees with the device', async () => {
   // Finish the foreground and active presence intervals before adding the
   // limit so the device has closed and sent both and publishes a non-zero
