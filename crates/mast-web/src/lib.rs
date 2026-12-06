@@ -649,6 +649,13 @@ impl Core {
             {
                 rules_changed = true;
             }
+            // An acceptance (in `rules`) lets a rule about someone else count;
+            // an approval (in `state`) can bring a retirement forward.
+            Ok(Some(CoreEvent::Attestation(_)))
+                if matches!(class, StreamClass::Rules | StreamClass::State) =>
+            {
+                rules_changed = true;
+            }
             Err(_) | Ok(_) if decoded.body.kind == "core/rule" && class == StreamClass::Rules => {
                 rules_changed = true;
             }

@@ -82,7 +82,8 @@ test('a rule the partner makes about this person waits for them to accept it on 
 
   await laptop.mast('rule', 'accept', added.rule.id);
   await until(() => laptop.blocks(GAME), 'the laptop to block the app');
-  await expect(row).toBeHidden({ timeout: 30_000 });
+  // Live, not at the page's 30-second refresh.
+  await expect(row).toBeHidden({ timeout: 15_000 });
   await page.goto('/#/rules');
   const rule = page.locator('.rule', { hasText: 'No games at dinner' });
   await expect(rule).toBeVisible();

@@ -3,8 +3,8 @@ import type { GroupBy, Interval, TimeMs, UsageSummary } from '../api/types';
 import { date, duration, percent } from '../lib/format';
 import { route, setQuery } from '../lib/route';
 import { addDays, dayStart, isoDate, localParts, parseIsoDate } from '../lib/time';
-import { detailFilter, groupKey, groupName } from '../lib/usage';
-import { useLoad } from '../state/hooks';
+import { detailFilter, groupKey, groupName, USAGE_TYPES } from '../lib/usage';
+import { useDebounced, useLoad, useWatch } from '../state/hooks';
 import { api, clientName, now, zone } from '../state/store';
 import { Columns, Strip } from '../ui/charts';
 import { Empty, ErrorState, Loading, Segmented } from '../ui/common';
@@ -55,6 +55,11 @@ export function History() {
     const summaries = await Promise.all(days.map((d) => api.usageSummary(d, addDays(d, 1, tz), by, active)));
     return { days, summaries };
   }, [first, end, by, tz, active]);
+  // Usage a device sends while this is open, as on Today.
+  const reload = useDebounced(loaded.reload, 1500);
+  useWatch((m) => {
+    if (m.kind === 'event' && USAGE_TYPES.includes(m.event.type) && m.event.time < end) reload();
+  });
 
   const table = useMemo(() => {
     if (!loaded.data) return null;

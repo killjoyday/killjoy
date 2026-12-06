@@ -239,6 +239,32 @@ fn a_retirement_from_the_web_waits_out_the_rules_delay() {
     assert!(after[0]["retired"].is_number());
 }
 
+/// An acceptance or an approval changes what is in force, so the screens
+/// are told at once rather than at the next periodic refresh.
+#[test]
+fn an_attestation_changes_the_rules() {
+    let mut w = World::new();
+    let device = w.device.clone();
+    let accept = w.event(
+        &device,
+        StreamClass::Rules,
+        "core/attestation",
+        10_000,
+        10_000,
+        json!({ "kind": "accept", "subject": "0000000000000000000000000a" }),
+    );
+    assert_eq!(w.ingest(vec![accept])["rules_changed"], true);
+    let approval = w.event(
+        &device,
+        StreamClass::State,
+        "core/attestation",
+        11_000,
+        11_000,
+        json!({ "kind": "approval", "subject": "0000000000000000000000000b" }),
+    );
+    assert_eq!(w.ingest(vec![approval])["rules_changed"], true);
+}
+
 #[test]
 fn an_event_heard_twice_counts_once() {
     let mut w = World::new();
