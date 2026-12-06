@@ -36,7 +36,8 @@ function roundTrip(schema: Schema<any, any>, sample: unknown, what: string): voi
 
 // model.json also has `person_invites`, `person_answers` and
 // `person_admitted`: the messages of inviting another person, which only
-// devices send and read, so the SDK has no schemas for them.
+// devices send and read, and `prunes`, the prune records only devices sign
+// and check, so the SDK has no schemas for them.
 const groups: Array<[string, Schema<any, any>, unknown[]]> = [
   ["grants", GrantPayload, model.grants],
   ["revocations", RevocationPayload, model.revocations],
