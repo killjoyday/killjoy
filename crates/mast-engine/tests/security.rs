@@ -123,3 +123,56 @@ fn a_wider_grant_does_not_make_an_old_allow_count() {
     assert!(w.blocked(t().plus(3 * DAY).plus(HOUR), &youtube()));
     assert!(!w.blocked(t().plus(4 * DAY), &youtube()));
 }
+
+/// From the TypeScript SDK lane: an `events` source counts events from any
+/// stream. With no `from`, only clients of the rule's owner or subject
+/// count, so another person's app, writing in its own `ext` stream, can't
+/// open my rule's exit. My own app still can; naming `from` narrows it to
+/// one client.
+#[test]
+fn another_persons_app_cannot_open_an_unnamed_exit() {
+    let mut w = World::new();
+    let partner_app = client("partnerapp");
+    w.facts.clients.insert(
+        partner_app.clone(),
+        ClientFacts::new(ClientKind::App, partner(), None),
+    );
+    w.facts.streams.insert(
+        ext(&partner_app),
+        StreamFacts {
+            class: StreamClass::Ext,
+            owner: Some(partner_app.clone()),
+        },
+    );
+    let mut b = block("b", me(), video(), Condition::Always, DAY);
+    b.unless = Some(Exit {
+        when: Condition::Aggregate(Aggregate {
+            source: Source::Events {
+                kind: "app.tag/scan".into(),
+                from: None,
+                field: None,
+                matching: Default::default(),
+            },
+            window: Window::Day,
+            scope: Scope::Local,
+            cmp: Cmp::AtLeast,
+            value: 1.0,
+        }),
+        grants_ms: None,
+    });
+    w.rule(&phone(), Some(t()), &b);
+    w.app_event(
+        &partner_app,
+        t().plus(MIN),
+        "app.tag/scan",
+        serde_json::json!({}),
+    );
+    assert!(w.blocked(t().plus(2 * MIN), &youtube()));
+    w.app_event(
+        &focus_app(),
+        t().plus(3 * MIN),
+        "app.tag/scan",
+        serde_json::json!({}),
+    );
+    assert!(!w.blocked(t().plus(4 * MIN), &youtube()));
+}

@@ -1178,7 +1178,15 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         let mut values: Vec<(&EventId, f64)> = stamped
             .chain(unsent)
             .filter_map(|(id, time)| Some((env.events.get(id)?, time)))
-            .filter(|(e, _)| from.as_ref().is_none_or(|f| f == &e.sender))
+            .filter(|(e, _)| match from {
+                Some(from) => from == &e.sender,
+                // Unnamed: any client of the rule's owner or subject, so a
+                // third person's app can't satisfy or count towards it.
+                None => env
+                    .facts
+                    .person(&e.sender)
+                    .is_some_and(|p| *p == self.r.rule.owner || *p == self.r.rule.subject),
+            })
             .filter(|(e, _)| {
                 matching.iter().all(|(key, value)| {
                     e.body.data.get(key).and_then(|v| v.as_str()) == Some(value)
