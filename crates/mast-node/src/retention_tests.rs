@@ -94,7 +94,7 @@ impl Fixture {
 type Requests = Arc<Mutex<Vec<(String, String)>>>;
 
 /// A stub relay: `POST …/prunes` gets `prune_status` and `prune_body`,
-/// anything else `507 quota_exceeded`. Records every request.
+/// `GET /v1/time` the time, anything else `507 quota_exceeded`. Records every request.
 async fn stub_relay(prune_status: u16, prune_body: &'static str) -> (String, Requests) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -140,6 +140,8 @@ async fn stub_relay(prune_status: u16, prune_body: &'static str) -> (String, Req
                 let body = String::from_utf8_lossy(&data[head_end..]).to_string();
                 let (status, reply) = if path.ends_with("/prunes") {
                     (prune_status, prune_body)
+                } else if path.ends_with("/v1/time") {
+                    (200, r#"{"now":1796000000000}"#)
                 } else {
                     (
                         507,
@@ -209,7 +211,7 @@ async fn the_watermark_is_the_oldest_detail_event_this_device_still_keeps() {
     let st = f.node.state().unwrap();
     let me = st.me().clone();
     let detail = st.account.stream(StreamClass::Detail, Some(&me));
-    let watermark = st.prune_watermark().unwrap();
+    let watermark = st.prune_watermark(st.now()).unwrap();
     assert_eq!(watermark.client, me);
     assert_eq!(watermark.stream, detail);
     assert_eq!(watermark.account, st.account.id);
@@ -263,13 +265,15 @@ async fn the_watermark_is_signed_sent_and_resent_after_quota_refusals() {
         let st = f.node.state().unwrap();
         let record = Signed::<PrunePayload>::parse(&sent[0], &st.account.id).unwrap();
         record.verify(st.account.identity.sign_key()).unwrap();
-        let expected = st.prune_watermark().unwrap();
+        let expected = st.prune_watermark(st.now()).unwrap();
         assert_eq!(record.payload.client, *st.me());
         assert_eq!(
             record.payload.stream,
             st.account.stream(StreamClass::Detail, Some(st.me()))
         );
         assert_eq!(record.payload.before, expected.before);
+        // Stamped with the relay's time, not the device's estimate.
+        assert_eq!(record.payload.issued_at, TimeMs(1_796_000_000_000));
     }
 
     // A rule to send, which the stub refuses for quota. Whether adding it

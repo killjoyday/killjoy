@@ -41,11 +41,12 @@ pub(crate) struct MisusedPrune {
 }
 
 impl State {
-    /// The watermark this device would send now: its own `detail` stream and
+    /// The watermark this device would send: its own `detail` stream and
     /// the lowest `seq` it still stores there. If it stores none with a
     /// `seq`, everything it sent there and was stamped is gone from its own
     /// store, so the watermark is just past the newest `seq` it knows.
-    pub(crate) fn prune_watermark(&self) -> Result<PrunePayload> {
+    /// `issued_at` is the relay's time as the relay last said it.
+    pub(crate) fn prune_watermark(&self, issued_at: TimeMs) -> Result<PrunePayload> {
         let me = self.me().clone();
         let stream = self.account.stream(StreamClass::Detail, Some(&me));
         let before = match self.store.lowest_seq(&stream, &me)? {
@@ -61,7 +62,7 @@ impl State {
             client: me,
             stream,
             before,
-            issued_at: self.now(),
+            issued_at,
         })
     }
 
@@ -143,13 +144,22 @@ impl Node {
         let Some((client, account)) = self.relay()? else {
             return Ok(None);
         };
-        let record = {
+        {
             let st = self.state()?;
             if st.revoked {
                 return Ok(None);
             }
             st.store.kv_set_json(PRUNE_SENT_KEY, &st.now())?;
-            sign_payload(&st.account.identity, &st.prune_watermark()?)
+        }
+        // The relay refuses a record whose `issued_at` is more than five
+        // minutes from its clock. This device's own estimate of that clock
+        // may lag on purpose (it counts only time it was running until the
+        // relay answers), so take the relay's word for it: the time decides
+        // nothing but freshness.
+        let issued_at = client.get_time().await?.now;
+        let record = {
+            let st = self.state()?;
+            sign_payload(&st.account.identity, &st.prune_watermark(issued_at)?)
         };
         match client.register_prune(&account, &record).await {
             Ok(freed) => Ok(Some(freed)),
