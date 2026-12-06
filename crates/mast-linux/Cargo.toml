@@ -18,6 +18,7 @@ mast-catalog.workspace = true
 mast-guard = { workspace = true, features = ["platform"] }
 mast-model.workspace = true
 mast-platform.workspace = true
+pulseaudio = "0.3"
 rustix = { version = "1", features = ["event", "pipe", "process"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -32,3 +33,6 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3"

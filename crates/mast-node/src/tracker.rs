@@ -13,6 +13,10 @@
 //! Nothing is recorded while the device is locked: locking finishes both
 //! intervals.
 //!
+//! Sound that stops is held for [`SOUND_HOLD_MS`] before the foreground
+//! stops counting as audible, so a player pausing between tracks doesn't
+//! split the interval each time.
+//!
 //! Finished intervals come back from [`Tracker::on`] to be recorded. The two
 //! still growing are in [`Tracker::open`], for the node to show the engine
 //! as it goes. Intervals of no length are never recorded. Whether time
@@ -34,6 +38,16 @@ const NOTIFICATION_CAUSE_MS: i64 = 10_000;
 /// between two changes is one interval.
 pub const IMPORT_STEP_MS: i64 = PULSE_MS / 2;
 
+/// How long what is in front still counts as playing sound after its sound
+/// stops, as long as it stays in front. A gap between tracks, a seek or a
+/// moment of buffering is shorter than this and changes nothing; a pause
+/// longer than this ends the audible interval where the hold runs out. It
+/// costs at most this much idle time counted per real stop, and it bounds
+/// the intervals sound alone can make: each one but the first lasts at
+/// least this long, so at most 120 an hour however the sound flickers, and
+/// none at all for a player that never stops for longer.
+pub const SOUND_HOLD_MS: i64 = 30_000;
+
 /// What is in front of the person.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Foreground {
@@ -41,7 +55,8 @@ pub struct Foreground {
     pub domain: Option<String>,
     pub section: Option<String>,
     pub title: Option<String>,
-    /// It is playing sound (a browser tab with audio).
+    /// It is playing sound: a browser tab with audio, or an app with a
+    /// running stream (`mast_platform::sound`).
     pub audible: bool,
 }
 
@@ -51,12 +66,13 @@ impl Foreground {
         self.app == other.app && self.domain == other.domain && self.section == other.section
     }
 
-    fn shown(&self) -> Shown {
+    /// `held`: its sound has stopped, but less than [`SOUND_HOLD_MS`] ago.
+    fn shown(&self, held: bool) -> Shown {
         Shown {
             app: self.app.clone(),
             domain: self.domain.clone(),
             section: self.section.clone(),
-            audible: self.audible,
+            audible: self.audible || held,
         }
     }
 }
@@ -106,6 +122,9 @@ pub struct Tracker {
     title: Option<String>,
     presence: Beats<PresenceState>,
     last_notification: Option<(String, TimeMs)>,
+    /// What is in front stopped playing sound and counts as audible until
+    /// then (see [`SOUND_HOLD_MS`]).
+    held_until: Option<TimeMs>,
 }
 
 impl Tracker {
@@ -119,6 +138,7 @@ impl Tracker {
             title: None,
             presence: Beats::new(PULSE_MS),
             last_notification: None,
+            held_until: None,
         }
     }
 
@@ -127,6 +147,7 @@ impl Tracker {
     /// notifications.
     pub fn on(&mut self, at: TimeMs, signal: Signal) -> Vec<(TimeMs, CoreEvent)> {
         let mut out = Vec::new();
+        self.end_hold(at, &mut out);
         // The state until now, before anything changes.
         self.beat(at, &mut out);
         match signal {
@@ -141,11 +162,15 @@ impl Tracker {
                         out.push((at, self.session_open(at, next)));
                     }
                 }
+                self.held_until = self.hold(at, next.as_ref());
                 self.front = next;
             }
             Signal::Idle => self.idle = true,
             Signal::Active => self.idle = false,
-            Signal::Locked => self.locked = true,
+            Signal::Locked => {
+                self.locked = true;
+                self.held_until = None;
+            }
             Signal::Unlocked => {
                 self.locked = false;
                 self.idle = false;
@@ -181,6 +206,7 @@ impl Tracker {
     /// Finishes both intervals, for a clean shutdown.
     pub fn stop(&mut self, at: TimeMs) -> Vec<(TimeMs, CoreEvent)> {
         let mut out = Vec::new();
+        self.end_hold(at, &mut out);
         self.beat(at, &mut out);
         if let Some(interval) = self.shown.finish() {
             self.push_foreground(interval, &mut out);
@@ -212,8 +238,36 @@ impl Tracker {
     pub fn starting(&self) -> Option<(TimeMs, &Foreground)> {
         let interval = self.shown.newest().filter(|i| i.len_ms() == 0)?;
         let front = self.front.as_ref()?;
-        let counts = !self.locked && (!self.idle || front.audible);
+        let counts = !self.locked && (!self.idle || front.audible || self.held_until.is_some());
         counts.then_some((interval.start, front))
+    }
+
+    /// When the foreground that is about to replace the current one stops
+    /// counting as audible: the current hold goes on while the same thing
+    /// stays in front and is silent, and a new one starts when it falls
+    /// silent. Anything else in front has its own sound, and no hold.
+    fn hold(&self, at: TimeMs, next: Option<&Foreground>) -> Option<TimeMs> {
+        let current = self.front.as_ref()?;
+        let next = next?;
+        if !current.same_activity(next) || next.audible {
+            return None;
+        }
+        if current.audible {
+            Some(at.plus(SOUND_HOLD_MS))
+        } else {
+            self.held_until
+        }
+    }
+
+    /// Ends a hold that ran out by `at`, where it ran out: the audible
+    /// interval reaches that moment and a silent one starts there.
+    fn end_hold(&mut self, at: TimeMs, out: &mut Vec<(TimeMs, CoreEvent)>) {
+        let Some(until) = self.held_until.filter(|until| *until <= at) else {
+            return;
+        };
+        self.beat(until, out);
+        self.held_until = None;
+        self.beat(until, out);
     }
 
     /// Whether the person is there. Nothing is recorded while locked:
@@ -257,7 +311,7 @@ impl Tracker {
         let front = self.front.as_ref().filter(|_| !self.locked);
         match front {
             Some(front) => {
-                let shown = front.shown();
+                let shown = front.shown(self.held_until.is_some());
                 let title = front.title.clone();
                 let starts = self.shown.newest().is_none_or(|open| open.data != shown);
                 if let Some(finished) = self.shown.beat(at, shown.clone()) {
@@ -477,6 +531,104 @@ mod tests {
             panic!("the foreground interval comes first")
         };
         assert!(open.audible);
+    }
+
+    fn sound(name: &str, audible: bool) -> Signal {
+        Signal::Foreground(Some(Foreground {
+            app: Some(name.into()),
+            audible,
+            ..Foreground::default()
+        }))
+    }
+
+    /// Finished foreground intervals as (start, milliseconds, audible).
+    fn heard(events: &[(TimeMs, CoreEvent)]) -> Vec<(i64, u64, bool)> {
+        events
+            .iter()
+            .filter_map(|(at, event)| match event {
+                CoreEvent::Foreground(f) => Some((at.0, f.duration_ms, f.audible)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_short_pause_in_the_sound_changes_nothing() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), sound("mpv", true));
+        let mut out = ticks(&mut tracker, 15_000, 60_000);
+        // A second between tracks, several times.
+        for start in [61_000, 190_000, 320_000] {
+            out.extend(tracker.on(TimeMs(start), sound("mpv", false)));
+            out.extend(tracker.on(TimeMs(start + 1_500), sound("mpv", true)));
+            out.extend(ticks(&mut tracker, start + 15_000, start + 120_000));
+        }
+        assert!(heard(&out).is_empty(), "{out:?}");
+        assert_eq!(heard(&tracker.open()), vec![(0, 440_000, true)]);
+    }
+
+    #[test]
+    fn sound_that_stops_ends_the_audible_interval_after_the_hold() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), sound("mpv", true));
+        ticks(&mut tracker, 15_000, 60_000);
+        assert!(heard(&tracker.on(TimeMs(70_000), sound("mpv", false))).is_empty());
+        // Still held at the next tick.
+        assert!(heard(&tracker.on(TimeMs(85_000), Signal::Tick)).is_empty());
+        assert!(tracker.starting().is_none());
+        // The hold runs out at 100 s; the next tick finds it.
+        let events = ticks(&mut tracker, 100_000, 100_000);
+        assert_eq!(heard(&events), vec![(0, 100_000, true)]);
+        assert!(ticks(&mut tracker, 115_000, 115_000).is_empty());
+        assert_eq!(heard(&tracker.open()), vec![(100_000, 15_000, false)]);
+
+        // A tick that comes late still ends the interval where the hold ran out.
+        let mut tracker = super::Tracker::new(Catalog::builtin());
+        tracker.on(TimeMs(0), sound("mpv", true));
+        tracker.on(TimeMs(10_000), sound("mpv", false));
+        let events = tracker.on(TimeMs(45_000), Signal::Tick);
+        assert_eq!(heard(&events), vec![(0, 40_000, true)]);
+        assert_eq!(heard(&tracker.open()), vec![(40_000, 5_000, false)]);
+    }
+
+    #[test]
+    fn the_hold_belongs_to_what_was_in_front() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), sound("mpv", true));
+        tracker.on(TimeMs(10_000), sound("mpv", false));
+        // Another app comes to the front: its own silence, at once.
+        let events = tracker.on(TimeMs(12_000), sound("notes", false));
+        assert_eq!(heard(&events), vec![(0, 12_000, true)]);
+        tracker.on(TimeMs(20_000), Signal::Tick);
+        assert_eq!(heard(&tracker.open()), vec![(12_000, 8_000, false)]);
+        // Coming back doesn't bring the old hold back.
+        tracker.on(TimeMs(21_000), sound("mpv", false));
+        tracker.on(TimeMs(25_000), Signal::Tick);
+        assert_eq!(heard(&tracker.open()), vec![(21_000, 4_000, false)]);
+
+        // Locking ends a hold too.
+        tracker.on(TimeMs(30_000), sound("mpv", true));
+        tracker.on(TimeMs(40_000), sound("mpv", false));
+        tracker.on(TimeMs(41_000), Signal::Locked);
+        tracker.on(TimeMs(50_000), Signal::Unlocked);
+        tracker.on(TimeMs(55_000), Signal::Tick);
+        assert_eq!(heard(&tracker.open()), vec![(50_000, 5_000, false)]);
+    }
+
+    #[test]
+    fn sound_that_stops_while_idle_counts_until_the_hold_runs_out() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), sound("mpv", true));
+        tracker.on(TimeMs(10_000), Signal::Idle);
+        tracker.on(TimeMs(20_000), sound("mpv", false));
+        // Just started and silent, but held: its time counts.
+        let mut fresh = super::Tracker::new(Catalog::builtin());
+        fresh.on(TimeMs(0), Signal::Idle);
+        fresh.on(TimeMs(0), sound("mpv", true));
+        fresh.on(TimeMs(0), sound("mpv", false));
+        assert!(fresh.starting().is_some());
+        let events = ticks(&mut tracker, 30_000, 60_000);
+        assert_eq!(heard(&events), vec![(0, 50_000, true)]);
     }
 
     #[test]

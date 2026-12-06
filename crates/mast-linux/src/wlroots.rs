@@ -164,7 +164,7 @@ impl ToplevelEntry {
         Some(Foreground {
             app: resolved.id,
             title: (!self.title.is_empty()).then(|| self.title.clone()),
-            domain: None,
+            ..Foreground::default()
         })
     }
 }

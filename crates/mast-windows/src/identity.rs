@@ -45,6 +45,9 @@ pub struct WindowFacts {
 /// What Windows reports about a process.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessFacts {
+    /// The process id; 0 when not known.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pid: u32,
     /// Full path of the executable.
     pub exe: String,
     /// The Application User Model ID, if the process runs as a packaged app.
@@ -74,6 +77,10 @@ const SYSTEM_SURFACES: [&str; 7] = [
     "lockapp",
     "logonui",
 ];
+
+fn is_zero(pid: &u32) -> bool {
+    *pid == 0
+}
 
 const FRAME_CLASS: &str = "ApplicationFrameWindow";
 const FRAME_HOST: &str = "applicationframehost";
@@ -113,13 +120,20 @@ impl WindowFacts {
         SHELL_CLASSES.contains(&self.class.as_str())
     }
 
+    /// The process of the app the window belongs to: the hosted app's for a
+    /// window of `ApplicationFrameHost.exe` whose app is running, otherwise
+    /// the window's own.
+    pub fn app_process(&self) -> Option<&ProcessFacts> {
+        match (&self.hosted, &self.process) {
+            (Some(hosted), _) if self.is_frame() => Some(hosted),
+            (_, process) => process.as_ref(),
+        }
+    }
+
     /// Whether this window is part of Windows itself rather than an app:
     /// the desktop, the taskbar, or one of [`SYSTEM_SURFACES`].
     pub fn is_system_surface(&self) -> bool {
-        let program = match (&self.hosted, &self.process) {
-            (Some(hosted), _) if self.is_frame() => Some(hosted),
-            (_, process) => process.as_ref(),
-        };
+        let program = self.app_process();
         self.is_shell() || program.is_some_and(|p| SYSTEM_SURFACES.contains(&p.exe_stem().as_str()))
     }
 
@@ -155,7 +169,8 @@ impl WindowFacts {
         Some(Foreground {
             app: self.app_id(),
             title: (!self.title.is_empty()).then(|| self.title.clone()),
-            domain: None,
+            pid: self.app_process().map(|p| p.pid).filter(|&pid| pid != 0),
+            ..Foreground::default()
         })
     }
 }
@@ -213,10 +228,12 @@ mod tests {
             class: "ApplicationFrameWindow".into(),
             title: "Calculator".into(),
             process: Some(ProcessFacts {
+                pid: 900,
                 exe: r"C:\Windows\System32\ApplicationFrameHost.exe".into(),
                 aumid: None,
             }),
             hosted: Some(ProcessFacts {
+                pid: 4321,
                 exe: r"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator_11.2405.2.0_x64__8wekyb3d8bbwe\CalculatorApp.exe".into(),
                 aumid: Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()),
             }),
@@ -228,6 +245,8 @@ mod tests {
         );
         let fg = facts.foreground().unwrap();
         assert_eq!(fg.title.as_deref(), Some("Calculator"));
+        // Its sound is matched against the hosted app's process, not the host's.
+        assert_eq!(fg.pid, Some(4321));
     }
 
     #[test]
@@ -236,6 +255,7 @@ mod tests {
             class: "ApplicationFrameWindow".into(),
             title: String::new(),
             process: Some(ProcessFacts {
+                pid: 0,
                 exe: r"C:\Windows\System32\ApplicationFrameHost.exe".into(),
                 aumid: None,
             }),
@@ -252,6 +272,7 @@ mod tests {
             class: "ApplicationFrameWindow".into(),
             title: "Settings".into(),
             process: Some(ProcessFacts {
+                pid: 0,
                 exe: r"C:\Windows\System32\ApplicationFrameHost.exe".into(),
                 aumid: None,
             }),
@@ -273,6 +294,7 @@ mod tests {
             class: "X".into(),
             title: "t".into(),
             process: Some(ProcessFacts {
+                pid: 0,
                 exe: exe.into(),
                 aumid: None,
             }),
@@ -297,6 +319,7 @@ mod tests {
             class: "Notepad".into(),
             title: "Untitled - Notepad".into(),
             process: Some(ProcessFacts {
+                pid: 0,
                 exe: r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2410.21.0_x64__8wekyb3d8bbwe\Notepad\Notepad.exe".into(),
                 aumid: Some("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into()),
             }),
@@ -325,6 +348,7 @@ mod tests {
                 class: class.into(),
                 title: "Program Manager".into(),
                 process: Some(ProcessFacts {
+                    pid: 0,
                     exe: r"C:\Windows\explorer.exe".into(),
                     aumid: None,
                 }),
@@ -338,6 +362,7 @@ mod tests {
             class: "CabinetWClass".into(),
             title: "Documents".into(),
             process: Some(ProcessFacts {
+                pid: 0,
                 exe: r"C:\Windows\explorer.exe".into(),
                 aumid: None,
             }),
@@ -353,6 +378,7 @@ mod tests {
             class: class.into(),
             title: String::new(),
             process: Some(ProcessFacts {
+                pid: 0,
                 exe: exe.into(),
                 aumid: None,
             }),

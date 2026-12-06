@@ -11,6 +11,8 @@ use mast_model::{Action, Capabilities, Matcher, Receipt, ReceiptKind, RuleId, Ti
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
+pub mod sound;
+
 /// Standard signal names reported in [`Capabilities::observe`].
 pub mod observe_signal {
     pub const FOREGROUND: &str = "foreground";
@@ -85,6 +87,15 @@ pub struct Foreground {
     /// Registrable domain, when known (supplied by browser integrations).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
+    /// The process that owns the window, when the platform knows it. The
+    /// platform uses it to tell whether the app in front is playing sound
+    /// ([`sound::front_is_playing`]); the node ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// The app in front is playing sound, as [`sound`] defines it. A
+    /// platform that can't tell always reports `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audible: bool,
 }
 
 /// Running stream of [`Observation`] values from an [`Observer`].
@@ -416,7 +427,7 @@ mod tests {
             ObservationKind::Foreground(Some(Foreground {
                 app: "firefox".into(),
                 title: Some("Mast".into()),
-                domain: None,
+                ..Foreground::default()
             })),
         );
         let json = serde_json::to_string(&obs).unwrap();

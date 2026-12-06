@@ -19,6 +19,7 @@ pub mod idle_lock;
 pub mod kde;
 pub mod notify;
 pub mod process;
+pub mod sound;
 pub mod wlroots;
 pub mod x11;
 
@@ -462,7 +463,11 @@ impl LinuxPlatform {
 impl Observer for LinuxPlatform {
     fn start(&self) -> BoxFuture<'_, Result<ObservationStream, PlatformError>> {
         Box::pin(async move {
-            let (tx, rx) = mpsc::channel(OBSERVATION_BUFFER);
+            // The desktop's observers send to `tx`; what they send reaches
+            // the node through `sound::merge`, which adds whether the app in
+            // front is playing sound.
+            let (tx, inner_rx) = mpsc::channel(OBSERVATION_BUFFER);
+            let (out_tx, rx) = mpsc::channel(OBSERVATION_BUFFER);
             let (stop_tx, stop_rx) = watch::channel(false);
 
             let mut started_any = false;
@@ -615,6 +620,11 @@ impl Observer for LinuxPlatform {
                     ))
                 }));
             }
+
+            // 4. Sound: which app is playing, from PipeWire or PulseAudio. No
+            //    sound server only means nothing is known to be playing.
+            let streams = sound::spawn_watcher(stop_rx.clone());
+            tokio::spawn(sound::merge(inner_rx, streams, out_tx, sound::proc_parent));
 
             Ok(ObservationStream::new(rx, stop_tx))
         })

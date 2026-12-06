@@ -190,7 +190,7 @@ impl Device {
         let fg = app.map(|app| PlatformForeground {
             app,
             title: None,
-            domain: None,
+            ..Default::default()
         });
         self.send_observation(PlatformObservation::new(
             TimeMs(at),
@@ -512,7 +512,7 @@ impl Device {
                         PlatformObservationKind::Foreground(app.map(|app| PlatformForeground {
                             app,
                             title: None,
-                            domain: None,
+                            ..Default::default()
                         }))
                     }
                     ObservationKind::Locked => PlatformObservationKind::Locked,

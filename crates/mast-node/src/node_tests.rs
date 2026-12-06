@@ -300,8 +300,9 @@ async fn idle_time_counts_while_the_tab_plays_sound() {
         .expect("youtube use");
     assert_eq!(
         youtube.seconds,
-        7 * 60,
-        "a minute active, five idle with sound, none idle and silent, a minute active"
+        7 * 60 + 30,
+        "a minute active, five idle with sound and the half minute it is held \
+         after it stops (`tracker::SOUND_HOLD_MS`), none idle and silent, a minute active"
     );
 
     let detail = f
@@ -322,7 +323,7 @@ async fn idle_time_counts_while_the_tab_plays_sound() {
         .sum();
     assert_eq!(
         audible,
-        5 * MINUTE,
+        5 * MINUTE + tracker::SOUND_HOLD_MS,
         "the record says why the idle time counts"
     );
 
@@ -341,6 +342,161 @@ async fn idle_time_counts_while_the_tab_plays_sound() {
     assert_eq!(active.groups[0].key.as_deref(), Some("youtube/watch"));
     assert_eq!(active.groups[0].seconds, 2 * 60, "the two active minutes");
     assert_eq!(active.groups[1].key, None, "the notes app has no section");
+}
+
+impl Fixture {
+    /// The platform reports `app` in front, playing sound or not.
+    async fn front_with_sound(&self, app: &str, audible: bool) {
+        let at = self.node.status().await.expect("status").now;
+        self.node
+            .observe(FakePlatform::foreground_with_sound(at, app, audible))
+            .await
+            .expect("observe");
+    }
+
+    /// Seconds of use of `app` since `START`.
+    async fn seconds_of(&self, app: &str) -> u64 {
+        let now = self.node.status().await.unwrap().now;
+        let summary = self
+            .node
+            .usage_summary(UsageSummaryQuery {
+                from: START,
+                to: now,
+                group_by: GroupBy::App,
+                active: false,
+            })
+            .await
+            .unwrap();
+        summary
+            .groups
+            .iter()
+            .find(|g| g.key.as_deref() == Some(app))
+            .map_or(0, |g| g.seconds)
+    }
+}
+
+const PLAYER: &str = "mpv";
+
+#[tokio::test]
+async fn idle_time_counts_while_the_native_app_in_front_plays_sound() {
+    let f = fixture();
+    f.front_with_sound(PLAYER, true).await;
+    f.pass(MINUTE).await;
+    // A film: nobody touches anything for twenty minutes.
+    f.signal(ObservationKind::Idle).await;
+    f.pass(20 * MINUTE).await;
+    f.signal(ObservationKind::Active).await;
+    f.pass(MINUTE).await;
+    f.front("org.example.notes").await;
+    f.pass(MINUTE).await;
+    assert_eq!(f.seconds_of(PLAYER).await, 22 * 60);
+}
+
+#[tokio::test]
+async fn idle_time_does_not_count_for_sound_from_an_app_not_in_front() {
+    // Music plays in the background; the platform matches its stream to the
+    // player, not to the editor in front, so the editor is reported silent.
+    let f = fixture();
+    f.front_with_sound("org.example.notes", false).await;
+    f.pass(MINUTE).await;
+    f.signal(ObservationKind::Idle).await;
+    f.pass(10 * MINUTE).await;
+    f.signal(ObservationKind::Active).await;
+    f.pass(MINUTE).await;
+    assert_eq!(f.seconds_of("org.example.notes").await, 2 * 60);
+}
+
+#[tokio::test]
+async fn sound_that_stops_while_idle_counts_until_the_hold_runs_out() {
+    let f = fixture();
+    f.front_with_sound(PLAYER, true).await;
+    f.pass(MINUTE).await;
+    f.signal(ObservationKind::Idle).await;
+    f.pass(5 * MINUTE).await;
+    // Pauses of a few seconds between tracks change nothing.
+    for _ in 0..3 {
+        f.front_with_sound(PLAYER, false).await;
+        f.pass(5_000).await;
+        f.front_with_sound(PLAYER, true).await;
+        f.pass(2 * MINUTE).await;
+    }
+    // The playlist ends; the person is still away for ten minutes.
+    f.front_with_sound(PLAYER, false).await;
+    f.pass(10 * MINUTE).await;
+    f.signal(ObservationKind::Active).await;
+    f.pass(MINUTE).await;
+    f.front("org.example.notes").await;
+    f.pass(MINUTE).await;
+
+    let played = MINUTE + 5 * MINUTE + 3 * (5_000 + 2 * MINUTE);
+    let expected = played + tracker::SOUND_HOLD_MS + MINUTE;
+    assert_eq!(f.seconds_of(PLAYER).await * 1000, expected as u64);
+
+    // The pauses didn't split anything: the audible stretch is one interval.
+    let now = f.node.status().await.unwrap().now;
+    let detail = f
+        .node
+        .usage_detail(UsageDetailQuery {
+            from: START,
+            to: now,
+            app: Some(PLAYER.into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .intervals;
+    let heard: Vec<i64> = detail
+        .iter()
+        .filter(|d| d.basis == Some(mast_model::observe::Basis::Audible))
+        .map(|d| d.end.since(d.start))
+        .collect();
+    assert_eq!(
+        heard,
+        vec![played - MINUTE + tracker::SOUND_HOLD_MS],
+        "{detail:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_browser_s_sound_counts_only_as_its_extension_reports_the_tab() {
+    let f = fixture();
+    let heartbeat = |at| BrowserHeartbeat {
+        browser: "firefox".into(),
+        enabled: true,
+        incognito_allowed: true,
+        extension_version: Some("0.1.0".into()),
+        at,
+    };
+    let now = f.node.status().await.unwrap().now;
+    f.node.browser_heartbeat(heartbeat(now)).await.unwrap();
+    // The browser has a stream (music in a background tab), but the
+    // extension says the tab in front is silent.
+    f.front_with_sound("org.mozilla.firefox", true).await;
+    f.node
+        .browser_observation(BrowserObservation {
+            browser: "firefox".into(),
+            domain: Some("example.org".into()),
+            section: None,
+            title: None,
+            at: now,
+            incognito: false,
+            audible: false,
+        })
+        .await
+        .unwrap();
+    f.signal(ObservationKind::Idle).await;
+    for _ in 0..5 {
+        f.pass(MINUTE).await;
+        let at = f.node.status().await.unwrap().now;
+        f.node.browser_heartbeat(heartbeat(at)).await.unwrap();
+        // The platform's report comes again (its sound changed): the
+        // extension's still decides.
+        f.front_with_sound("org.mozilla.firefox", true).await;
+    }
+    f.signal(ObservationKind::Active).await;
+    f.front("org.example.notes").await;
+    f.pass(MINUTE).await;
+    assert_eq!(f.seconds_of("org.mozilla.firefox").await, 0);
 }
 
 #[tokio::test]

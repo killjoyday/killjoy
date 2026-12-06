@@ -235,7 +235,8 @@ fn window_to_foreground(win: &X11Window) -> Foreground {
     Foreground {
         app: win.app.clone(),
         title: (!win.title.is_empty()).then(|| win.title.clone()),
-        domain: None,
+        pid: win.pid,
+        ..Foreground::default()
     }
 }
 

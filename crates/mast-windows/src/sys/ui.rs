@@ -54,6 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
+use super::audio;
 use super::win::{self, Hwnd};
 use crate::idle::{IdleChange, IdleTracker};
 use crate::notice::{NoticeText, NOTICE_DURATION, NOTICE_INTERVAL};
@@ -234,6 +235,8 @@ struct Observing {
     no_window_polls: u32,
     /// Observations the channel had no room for yet.
     waiting: VecDeque<Observation>,
+    /// The latest audio sessions, for whether the app in front plays sound.
+    sound: audio::Latest,
 }
 
 impl Observing {
@@ -244,7 +247,7 @@ impl Observing {
     /// Looks at the foreground window and reports it if it changed.
     /// `polled` is false when called from the foreground hook.
     fn check_foreground(&mut self, polled: bool) {
-        let now = match win::foreground_window() {
+        let mut now = match win::foreground_window() {
             Some(hwnd) => {
                 self.no_window_polls = 0;
                 win::window_facts(hwnd).foreground()
@@ -259,6 +262,15 @@ impl Observing {
                 None
             }
         };
+        if let Some(front) = now.as_mut() {
+            front.audible = self
+                .sound
+                .lock()
+                .ok()
+                .and_then(|sessions| sessions.as_ref().map(|s| s.front_is_playing(front)))
+                .unwrap_or(false);
+        }
+        // A change of sound alone is reported too: the poll finds it.
         if self.last.as_ref() != Some(&now) {
             self.last = Some(now.clone());
             self.report(ObservationKind::Foreground(now));
@@ -340,6 +352,7 @@ impl Ui {
                         last: None,
                         no_window_polls: 0,
                         waiting: VecDeque::new(),
+                        sound: audio::spawn(),
                     };
                     observing.check_foreground(true);
                     observing.flush();

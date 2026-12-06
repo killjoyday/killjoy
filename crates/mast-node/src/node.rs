@@ -501,7 +501,7 @@ impl Node {
                         domain: fg.domain,
                         section: None,
                         title: fg.title,
-                        audible: false,
+                        audible: fg.audible,
                     }))
                 }
                 ObservationKind::Idle => Signal::Idle,
@@ -567,12 +567,15 @@ impl Node {
                         .and_then(|f| f.app.as_deref())
                         .filter(|a| browser::is_browser(State::catalog(), a))
                         .map(browser::canonical_browser);
+                    // The platform's word on sound stands for a native app;
+                    // for a browser, `enrich_foreground` puts the extension's
+                    // report of the tab in its place while it is reporting.
                     let desktop_fg = fg.map(|fg| tracker::Foreground {
                         app: (!fg.app.is_empty()).then_some(fg.app),
                         domain: fg.domain,
                         section: None,
                         title: fg.title,
-                        audible: false,
+                        audible: fg.audible,
                     });
                     let next_browser = desktop_fg
                         .as_ref()

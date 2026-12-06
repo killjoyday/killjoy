@@ -30,6 +30,7 @@ async fn main() -> Result<()> {
         "capabilities" | "caps" => run_capabilities().await,
         "observe" => run_observe(&args[1..]).await,
         "enforce" => run_enforce(&args[1..]).await,
+        "sound" => run_sound(&args[1..]).await,
         other => bail!("unknown subcommand `{other}` (try --help)"),
     }
 }
@@ -43,6 +44,7 @@ USAGE:
   mast-linux-probe capabilities
   mast-linux-probe observe [--idle-ms <ms>] [--max <n>] [--timeout <secs>] [--json]
   mast-linux-probe enforce <action> [options]
+  mast-linux-probe sound [--timeout <secs>] [--front-pid <pid>]   (what is playing)
 
 ENFORCE ACTIONS:
   inform --app <id>
@@ -182,6 +184,54 @@ async fn run_observe(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Prints what the sound server says is playing, each time it changes, for
+/// `--timeout` seconds (default 10). With `--front-pid`, also whether a
+/// window owned by that process would count as playing sound.
+async fn run_sound(args: &[String]) -> Result<()> {
+    let mut seconds: u64 = 10;
+    let mut front_pid: Option<u32> = None;
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        let value = rest
+            .next()
+            .ok_or_else(|| anyhow!("{flag} requires a value"))?;
+        match flag.as_str() {
+            "--timeout" => seconds = value.parse()?,
+            "--front-pid" => front_pid = Some(value.parse()?),
+            other => bail!("unknown option `{other}`"),
+        }
+    }
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let mut streams = mast_linux::sound::spawn_watcher(stop_rx);
+    let deadline = tokio::time::sleep(std::time::Duration::from_secs(seconds));
+    tokio::pin!(deadline);
+    loop {
+        let snapshot = streams.borrow_and_update().clone();
+        let front = front_pid.map(|pid| {
+            let window = mast_platform::Foreground {
+                pid: Some(pid),
+                ..Default::default()
+            };
+            mast_platform::sound::front_is_playing(
+                &window,
+                snapshot.as_deref().unwrap_or_default(),
+                mast_linux::sound::proc_parent,
+            )
+        });
+        println!(
+            "{} front_playing={:?}",
+            serde_json::to_string(&snapshot)?,
+            front
+        );
+        tokio::select! {
+            changed = streams.changed() => if changed.is_err() { break },
+            _ = &mut deadline => break,
+        }
+    }
+    let _ = stop_tx.send(true);
+    Ok(())
+}
+
 fn print_observation(obs: &Observation, json: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string(obs)?);
@@ -190,8 +240,8 @@ fn print_observation(obs: &Observation, json: bool) -> Result<()> {
     match &obs.kind {
         ObservationKind::Foreground(Some(fg)) => {
             println!(
-                "[{}] foreground app={:?} title={:?} domain={:?}",
-                obs.at.0, fg.app, fg.title, fg.domain
+                "[{}] foreground app={:?} title={:?} domain={:?} pid={:?} audible={}",
+                obs.at.0, fg.app, fg.title, fg.domain, fg.pid, fg.audible
             );
         }
         ObservationKind::Foreground(None) => {

@@ -211,8 +211,8 @@ COMMON ENFORCE OPTIONS:
             match &observation.kind {
                 ObservationKind::Foreground(Some(fg)) => writeln!(
                     out,
-                    "[{at}] foreground app={:?} title={:?}",
-                    fg.app, fg.title
+                    "[{at}] foreground app={:?} title={:?} pid={:?} audible={}",
+                    fg.app, fg.title, fg.pid, fg.audible
                 )?,
                 ObservationKind::Foreground(None) => writeln!(out, "[{at}] foreground <none>")?,
                 ObservationKind::Idle => writeln!(out, "[{at}] idle")?,
