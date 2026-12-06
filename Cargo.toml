@@ -17,7 +17,7 @@ chrono-tz = { version = "0.10", default-features = false }
 futures-util = "0.3"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 url = "2"
@@ -55,3 +55,29 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Release builds are shared by the desktop binaries (`mast`, `mastd`) and the
+# Android UniFFI shared library (`libmast_ffi.so`, built with `--release`).
+# - `opt-level = "s"` + thin LTO + single codegen unit keep the resident daemon
+#   and per-ABI Android `.so` small without hurting runtime throughput; crypto
+#   primitives stay at `opt-level = 3`.
+# - `strip = "debuginfo"` drops DWARF sections while preserving the symbol table
+#   that `uniffi-bindgen` reads from `target/<triple>/release/libmast_ffi.so`
+#   before `scripts/android-build-core.sh` runs `llvm-strip --strip-unneeded` on
+#   the packaged copies. Linux packagers (`makepkg`, `dpkg`) strip binaries too.
+# - `panic = "unwind"` (the default) is kept so UniFFI can catch Rust panics at
+#   the FFI boundary instead of aborting the Android app process.
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.release.package.mast-crypto]
+opt-level = 3
+
+[profile.release.package.curve25519-dalek]
+opt-level = 3
+
+[profile.release.package.chacha20poly1305]
+opt-level = 3
