@@ -1,0 +1,400 @@
+//! Keeps the dashboard's hand-written API types (`web/src/api/types.ts`) in
+//! step with the Rust types.
+//!
+//! This test serializes a value of every request and response type, filled
+//! in as fully as the type allows, and writes them as TypeScript constants
+//! annotated with the dashboard's types: `web/src/api/fixtures.gen.ts`. The
+//! test fails if the committed file differs from what Rust produces now, and
+//! the dashboard's `pnpm typecheck` fails if a fixture doesn't fit its type.
+//!
+//! To update the file after changing a type, run the ignored test
+//! `write_fixtures`, which only writes `target/tmp/api-fixtures.gen.ts`, and
+//! copy that over:
+//!
+//! ```text
+//! rcargo --pull tmp/api-fixtures.gen.ts test -p mast-api --test web_types -- --ignored write_fixtures
+//! cp target/tmp/api-fixtures.gen.ts web/src/api/fixtures.gen.ts
+//! ```
+
+use mast_api::testing;
+use mast_api::*;
+use mast_model::{Attestation, Mapping, TimeMs};
+use serde::Serialize;
+use serde_json::{json, Value};
+
+const NOW: TimeMs = TimeMs(1_796_500_000_000);
+
+fn parse<T: serde::de::DeserializeOwned + Serialize>(value: Value) -> Value {
+    // Through the Rust type and back, so the fixture is what Rust sends.
+    let typed: T = serde_json::from_value(value).expect("fixture parses as its Rust type");
+    serde_json::to_value(typed).unwrap()
+}
+
+/// A rule using every condition, matcher, source, window, action and term.
+fn everything_rule() -> Value {
+    json!({
+        "id": "r_everythingaaaaaaaaaaaaaaa",
+        "kind": "block",
+        "owner": testing::PERSON,
+        "subject": testing::PERSON,
+        "name": "Everything",
+        "target": { "all_except": [
+            { "category": "essential" }, { "service": "maps" }, { "app": "com.android.dialer" },
+            { "domain": "example.org" }, { "section": { "service": "youtube", "section": "shorts" } },
+            { "device": testing::DEVICE }, { "local": { "device": testing::OTHER_DEVICE, "token": "opaque" } }
+        ] },
+        "when": { "all": [
+            "always",
+            { "any": [
+                { "aggregate": { "source": "target_seconds", "window": "day", "scope": "shared", "cmp": "over", "value": 60.0 } },
+                { "aggregate": { "source": "target_opens", "window": "week", "scope": "local", "cmp": "at_least", "value": 3.0 } },
+                { "aggregate": { "source": "target_items", "window": "hour", "cmp": "under", "value": 15.0 } },
+                { "aggregate": { "source": "target_seconds", "window": "session", "cmp": "over", "value": 900.0 } },
+                { "aggregate": { "source": { "events": {
+                    "type": "app.strava/run", "from": testing::OTHER_DEVICE, "field": "km",
+                    "matching": { "kind": "outdoor" }
+                } }, "window": { "rolling_ms": 600_000 }, "cmp": "at_least", "value": 5.0 } }
+            ] },
+            { "not": { "context": { "key": "location", "is": "work" } } },
+            { "schedule": { "days": [1, 2, 3], "start": 1320, "end": 390 } },
+            { "between": { "from": NOW.0, "to": NOW.0 + 3_600_000 } }
+        ] },
+        "unless": {
+            "when": { "aggregate": { "source": { "events": { "type": "core/attestation", "matching": { "kind": "scan" } } }, "window": "day", "cmp": "at_least", "value": 1.0 } },
+            "grants_ms": 1_800_000
+        },
+        "action": [
+            { "do": "inform" }, { "do": "wait", "seconds": 30 }, { "do": "intent" },
+            { "do": "task", "kind": "math" }, { "do": "grayscale" }, { "do": "slow_network", "kbps": 150 },
+            { "do": "hide_section" }, { "do": "hold_notifications" }, { "do": "block", "close": true },
+            { "do": "lock_out", "allow": [{ "service": "phone" }], "screen_off": true }
+        ],
+        "time": { "zone": "Europe/Lisbon", "day_resets": 240 },
+        "on_silence": { "policy": "count_as_usage", "after_ms": 900_000 },
+        "min_version": 1,
+        "retire": { "delay_ms": 86_400_000, "not_before": NOW.0 + 7_200_000, "approver": "p_partneraaaaaaaaaaaaaaaaaa" }
+    })
+}
+
+fn usage_event() -> Value {
+    json!({
+        "id": "01JDEMAAAAAAAAAAAAAAAAAAAA", "stream": "s_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "stream_class": "detail", "sender": testing::DEVICE, "seq": 42, "received": NOW.0,
+        "type": "core/usage", "time": NOW.0 - 300_000,
+        "data": { "seconds": 300, "app": "firefox", "domain": "youtube.com" },
+        "trusted": true
+    })
+}
+
+fn activity() -> Value {
+    json!({ "app": "firefox", "domain": "youtube.com", "service": "youtube", "category": "video", "section": null, "local": null })
+}
+
+fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
+    let demo = mast_api::demo::fortnight(NOW);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let demo_rules = runtime.block_on(async { demo.rules().await.unwrap() });
+    let demo_devices = runtime.block_on(async { demo.devices().await.unwrap() });
+
+    let mut rules = serde_json::to_value(&demo_rules).unwrap();
+    rules["rules"].as_array_mut().unwrap().push(json!({
+        "rule": everything_rule(), "event": "01JDEMAAAAAAAAAAAAAAAAAAAB", "received": NOW.0,
+        "in_force": true, "lifted": true, "lifted_until": NOW.0 + 60_000,
+        "retiring": [{ "event": "01JDEMAAAAAAAAAAAAAAAAAAAC", "requested": NOW.0, "at": NOW.0 + 86_400_000, "needs_approval": true }],
+        "retired": NOW.0 + 90_000_000, "wins_against": ["r_otheraaaaaaaaaaaaaaaaaaaaa"], "unreadable": true
+    }));
+
+    let template = |name: &str, params: Value| json!({ "template": name, "params": params });
+    let terms = json!({ "time": { "zone": "device", "day_resets": 0 }, "retire": { "delay_ms": 86_400_000, "not_before": NOW.0, "approver": "p_partneraaaaaaaaaaaaaaaaaa" } });
+    let with_terms = |mut params: Value| {
+        params["time"] = terms["time"].clone();
+        params["retire"] = terms["retire"].clone();
+        params
+    };
+    let video = json!({ "any": [{ "category": "video" }] });
+
+    vec![
+        (
+            "status",
+            "Status",
+            parse::<Status>(json!({
+                "version": "0.1.0", "model_version": 1, "device": testing::DEVICE, "device_name": "laptop",
+                "person": testing::PERSON,
+                "capabilities": { "platform": "linux", "observe": ["foreground"], "enforce": ["block", "lock_out"] },
+                "zone": "Australia/Melbourne", "now": NOW.0, "clock_offset_ms": -12,
+                "account": { "account": "a_aaaaaaaaaaaaaaaaaaaaaaaaaa", "relay": "https://relay.example", "connected": true, "last_heard": NOW.0 },
+                "outbox": 3
+            })),
+        ),
+        (
+            "createAccount",
+            "CreateAccount",
+            parse::<CreateAccount>(
+                json!({ "relay": "https://relay.example", "signup_token": "t", "device_name": "laptop" }),
+            ),
+        ),
+        (
+            "accountCreated",
+            "AccountCreated",
+            parse::<AccountCreated>(
+                json!({ "account": "a_aaaaaaaaaaaaaaaaaaaaaaaaaa", "person": testing::PERSON, "device": testing::DEVICE }),
+            ),
+        ),
+        (
+            "startPairing",
+            "StartPairing",
+            parse::<StartPairing>(
+                json!({ "relay": "https://relay.example", "device_name": "phone" }),
+            ),
+        ),
+        (
+            "pairingStarted",
+            "PairingStarted",
+            parse::<PairingStarted>(json!({ "code": "WXYZ-2345", "expires_at": NOW.0 })),
+        ),
+        (
+            "pairingWaiting",
+            "PairingState",
+            parse::<PairingState>(
+                json!({ "state": "waiting", "code": "WXYZ-2345", "expires_at": NOW.0 }),
+            ),
+        ),
+        (
+            "pairingDone",
+            "PairingState",
+            parse::<PairingState>(
+                json!({ "state": "done", "account": "a_aaaaaaaaaaaaaaaaaaaaaaaaaa", "person": testing::PERSON }),
+            ),
+        ),
+        (
+            "pairingFailed",
+            "PairingState",
+            parse::<PairingState>(json!({ "state": "failed", "reason": "expired" })),
+        ),
+        (
+            "acceptPairing",
+            "AcceptPairing",
+            parse::<AcceptPairing>(json!({ "code": "WXYZ-2345" })),
+        ),
+        (
+            "pairingAccepted",
+            "PairingAccepted",
+            parse::<PairingAccepted>(json!({ "device": testing::OTHER_DEVICE, "name": "phone" })),
+        ),
+        (
+            "devices",
+            "Devices",
+            serde_json::to_value(&demo_devices).unwrap(),
+        ),
+        (
+            "usageSummary",
+            "UsageSummary",
+            parse::<UsageSummary>(json!({
+                "from": NOW.0 - 86_400_000, "to": NOW.0, "group_by": "device",
+                "groups": [{ "key": testing::DEVICE, "name": "laptop", "seconds": 600 }, { "key": null, "seconds": 30 }],
+                "total_seconds": 630
+            })),
+        ),
+        (
+            "usageDetail",
+            "UsageDetail",
+            parse::<UsageDetail>(json!({ "intervals": [{
+            "event": "01JDEMAAAAAAAAAAAAAAAAAAAD", "device": testing::OTHER_DEVICE, "start": NOW.0,
+            "seconds": 300, "app": "com.instagram.android", "domain": "instagram.com", "service": "instagram",
+            "category": "social", "section": "reels", "title": "Reels", "items": 31, "typing": false, "media": true
+        }] })),
+        ),
+        (
+            "events",
+            "Events",
+            parse::<Events>(json!({ "events": [usage_event(), {
+            "id": "01JDEMAAAAAAAAAAAAAAAAAAAE", "stream": "s_aaaaaaaaaaaaaaaaaaaaaaaaaa", "stream_class": "ext",
+            "sender": testing::OTHER_DEVICE, "type": "app.focus/session", "time": NOW.0,
+            "data": { "minutes": 25 }, "trusted": false
+        }] })),
+        ),
+        (
+            "newEvent",
+            "{ type: string; time?: TimeMs; data: unknown }",
+            parse::<NewEvent>(
+                json!({ "type": "app.focus/session", "time": NOW.0, "data": { "minutes": 25 } }),
+            ),
+        ),
+        (
+            "recorded",
+            "Recorded",
+            parse::<Recorded>(json!({ "event": "01JDEMAAAAAAAAAAAAAAAAAAAF" })),
+        ),
+        (
+            "watchEvent",
+            "WatchMessage",
+            parse::<WatchMessage>(json!({ "kind": "event", "event": usage_event() })),
+        ),
+        (
+            "watchDecision",
+            "WatchMessage",
+            parse::<WatchMessage>(json!({
+                "kind": "decision", "activity": activity(),
+                "decision": { "allowed": false, "activity": activity(), "restrictions": [{ "rule": "r_videobudgetaaaaaaaaaaaaaaa", "action": [{ "do": "block", "close": false }] }] }
+            })),
+        ),
+        (
+            "watchRules",
+            "WatchMessage",
+            parse::<WatchMessage>(json!({ "kind": "rules" })),
+        ),
+        ("rules", "Rules", parse::<Rules>(rules)),
+        (
+            "ruleAdded",
+            "RuleAdded",
+            parse::<RuleAdded>(
+                json!({ "rule": everything_rule(), "event": "01JDEMAAAAAAAAAAAAAAAAAAAG" }),
+            ),
+        ),
+        (
+            "retireStarted",
+            "RetireStarted",
+            parse::<RetireStarted>(
+                json!({ "event": "01JDEMAAAAAAAAAAAAAAAAAAAH", "at": NOW.0, "needs_approval": false }),
+            ),
+        ),
+        (
+            "decision",
+            "Decision",
+            parse::<Decision>(
+                json!({ "allowed": true, "activity": activity(), "restrictions": [] }),
+            ),
+        ),
+        (
+            "mapping",
+            "Mapping",
+            parse::<Mapping>(
+                json!({ "op": "remove", "member": { "domain": "nebula.tv" }, "label": { "service": "youtube" } }),
+            ),
+        ),
+        (
+            "attestation",
+            "Attestation",
+            parse::<Attestation>(
+                json!({ "kind": "scan", "subject": "desk-tag", "value": 1.0, "detail": "NFC" }),
+            ),
+        ),
+        (
+            "errorBody",
+            "ErrorBody",
+            parse::<ErrorBody>(
+                json!({ "error": { "code": "bad_request", "message": "a block needs at least one action" } }),
+            ),
+        ),
+        (
+            "dailyLimit",
+            "Template",
+            parse::<Template>(template(
+                "daily_limit",
+                with_terms(
+                    json!({ "target": video, "limit_seconds": 2700, "action": [{ "do": "block" }] }),
+                ),
+            )),
+        ),
+        (
+            "bedtime",
+            "Template",
+            parse::<Template>(template(
+                "bedtime",
+                with_terms(
+                    json!({ "days": [1, 2], "start": 1380, "end": 390, "allow": [{ "service": "phone" }] }),
+                ),
+            )),
+        ),
+        (
+            "focusSession",
+            "Template",
+            parse::<Template>(template(
+                "focus_session",
+                with_terms(json!({ "target": video, "from": NOW.0, "duration_ms": 3_000_000 })),
+            )),
+        ),
+        (
+            "breakTheLoop",
+            "Template",
+            parse::<Template>(template(
+                "break_the_loop",
+                with_terms(
+                    json!({ "target": video, "opens": 4, "within_ms": 600_000, "action": [{ "do": "wait", "seconds": 30 }] }),
+                ),
+            )),
+        ),
+        (
+            "earnIt",
+            "Template",
+            parse::<Template>(template(
+                "earn_it",
+                with_terms(
+                    json!({ "target": video, "limit_seconds": 1800, "earned": { "events": { "type": "app.focus/session", "field": "minutes" } }, "at_least": 50.0, "grants_ms": 1_800_000 }),
+                ),
+            )),
+        ),
+        (
+            "lockNow",
+            "Template",
+            parse::<Template>(template(
+                "lock_now",
+                with_terms(
+                    json!({ "duration_ms": 7_200_000, "allow": [{ "category": "essential" }] }),
+                ),
+            )),
+        ),
+    ]
+}
+
+fn render() -> String {
+    let mut out = String::from(
+        "// Generated by crates/mast-api/tests/web_types.rs. Do not edit.\n\
+         // Every value is what the Rust API sends or accepts; `pnpm typecheck`\n\
+         // checks each against the dashboard's hand-written type.\n\n\
+         import type * as T from './types';\n\
+         import type { TimeMs } from './types';\n\n",
+    );
+    for (name, ty, value) in fixtures() {
+        let ty = if ty.starts_with('{') {
+            ty.to_owned()
+        } else {
+            format!("T.{ty}")
+        };
+        let json = serde_json::to_string_pretty(&value).unwrap();
+        out.push_str(&format!("export const {name}: {ty} = {json};\n\n"));
+    }
+    out
+}
+
+fn fresh_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-fixtures.gen.ts")
+}
+
+/// Writes the fresh file for copying over the committed one.
+#[test]
+#[ignore = "run by hand to regenerate the fixtures"]
+fn write_fixtures() {
+    std::fs::write(fresh_path(), render()).unwrap();
+}
+
+#[test]
+fn dashboard_types_match_the_rust_types() {
+    let rendered = render();
+    let committed_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../web/src/api/fixtures.gen.ts"
+    );
+    let fresh = fresh_path();
+    std::fs::write(&fresh, &rendered).unwrap();
+    let committed = std::fs::read_to_string(committed_path).unwrap_or_default();
+    assert!(
+        committed == rendered,
+        "web/src/api/fixtures.gen.ts is out of date. Regenerate it as the comment at the top of \
+         crates/mast-api/tests/web_types.rs says (a fresh copy is at {}), update \
+         web/src/api/types.ts to match, and run `pnpm typecheck` in web/.",
+        fresh.display()
+    );
+}

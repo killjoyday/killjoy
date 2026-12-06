@@ -1,0 +1,442 @@
+// The local API's JSON, as `crates/mast-api` and `crates/mast-model`
+// serialize it. `docs/local-api.md` is the contract.
+//
+// These are written by hand. `fixtures.gen.ts` is produced by a Rust test
+// (`crates/mast-api/tests/web_types.rs`) from real values of every type, each
+// assigned to the type here, so `pnpm typecheck` fails when the two drift:
+// a field Rust adds is an excess property, one it drops is a missing one, and
+// a renamed variant doesn't match its union.
+
+/** Milliseconds since the Unix epoch. */
+export type TimeMs = number;
+export type ClientId = string;
+export type PersonId = string;
+export type RuleId = string;
+export type EventId = string;
+export type AccountId = string;
+export type StreamId = string;
+
+// ---------------------------------------------------------------------------
+// Rules (mast_model::rule)
+
+export type RuleKind = 'block' | 'allow';
+
+export type Matcher =
+  | { category: string }
+  | { service: string }
+  | { app: string }
+  | { domain: string }
+  | { section: { service: string; section: string } }
+  | { device: ClientId }
+  | { local: { device: ClientId; token: string } };
+
+export type Target = { any: Matcher[] } | { all_except: Matcher[] };
+
+export type Source =
+  | 'target_seconds'
+  | 'target_opens'
+  | 'target_items'
+  | {
+      events: {
+        type: string;
+        from?: ClientId;
+        field?: string;
+        matching?: Record<string, string>;
+      };
+    };
+
+export type Window = 'day' | 'week' | 'hour' | 'session' | { rolling_ms: number };
+export type Scope = 'shared' | 'local';
+export type Cmp = 'over' | 'at_least' | 'under';
+
+export interface Aggregate {
+  source: Source;
+  window: Window;
+  scope?: Scope;
+  cmp: Cmp;
+  value: number;
+}
+
+export interface Schedule {
+  days?: number[];
+  start: number;
+  end: number;
+}
+
+export interface ContextIs {
+  key: string;
+  is: string;
+}
+
+export type Condition =
+  | 'always'
+  | { all: Condition[] }
+  | { any: Condition[] }
+  | { not: Condition }
+  | { aggregate: Aggregate }
+  | { schedule: Schedule }
+  | { between: { from: TimeMs; to: TimeMs } }
+  | { context: ContextIs };
+
+export interface Exit {
+  when: Condition;
+  grants_ms?: number;
+}
+
+export type Action =
+  | { do: 'inform' }
+  | { do: 'wait'; seconds: number }
+  | { do: 'intent' }
+  | { do: 'task'; kind: string }
+  | { do: 'grayscale' }
+  | { do: 'slow_network'; kbps: number }
+  | { do: 'hide_section' }
+  | { do: 'hold_notifications' }
+  | { do: 'block'; close?: boolean }
+  | { do: 'lock_out'; allow?: Matcher[]; screen_off?: boolean };
+
+export type ActionName = Action['do'];
+
+export interface RuleTime {
+  /** `"device"` or an IANA zone. */
+  zone?: string;
+  /** Minute of the day. */
+  day_resets?: number;
+}
+
+export type SilencePolicy = 'ignore' | 'count_as_usage' | 'enforce';
+
+export interface Silence {
+  policy?: SilencePolicy;
+  after_ms?: number;
+}
+
+export interface RetireTerms {
+  delay_ms?: number;
+  not_before?: TimeMs;
+  approver?: PersonId;
+}
+
+export interface Rule {
+  id: RuleId;
+  kind: RuleKind;
+  owner: PersonId;
+  subject: PersonId;
+  name?: string;
+  target: Target;
+  when?: Condition;
+  unless?: Exit;
+  action?: Action[];
+  time?: RuleTime;
+  on_silence?: Silence;
+  min_version?: number;
+  retire?: RetireTerms;
+}
+
+/** `POST /rules`: a rule whose id, owner and subject may be left out. */
+export type NewRule = Omit<Rule, 'id' | 'owner' | 'subject'> &
+  Partial<Pick<Rule, 'id' | 'owner' | 'subject'>>;
+
+// ---------------------------------------------------------------------------
+// Events (mast_model::event)
+
+export type StreamClass = 'summary' | 'rules' | 'state' | 'detail' | 'ext';
+
+export interface Usage {
+  seconds: number;
+  app?: string;
+  domain?: string;
+  service?: string;
+  category?: string;
+  section?: string;
+  title?: string;
+  items?: number;
+  typing?: boolean;
+  media?: boolean;
+}
+
+export interface Capabilities {
+  platform: string;
+  observe: string[];
+  enforce: string[];
+}
+
+export type MappingOp = 'add' | 'remove';
+export type Label = { category: string } | { service: string };
+
+export interface Mapping {
+  op: MappingOp;
+  member: Matcher;
+  label: Label;
+}
+
+export interface Attestation {
+  kind: string;
+  subject?: string;
+  value?: number;
+  detail?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Status and setup (mast_api::types)
+
+export interface AccountStatus {
+  account: AccountId;
+  relay: string;
+  connected: boolean;
+  last_heard?: TimeMs;
+}
+
+export interface Status {
+  version: string;
+  model_version: number;
+  device: ClientId;
+  device_name: string;
+  person: PersonId;
+  capabilities: Capabilities;
+  zone?: string;
+  now: TimeMs;
+  clock_offset_ms: number;
+  account?: AccountStatus;
+  outbox: number;
+}
+
+export interface CreateAccount {
+  relay: string;
+  signup_token: string;
+  device_name: string;
+}
+
+export interface AccountCreated {
+  account: AccountId;
+  person: PersonId;
+  device: ClientId;
+}
+
+export interface StartPairing {
+  relay: string;
+  device_name: string;
+}
+
+export interface PairingStarted {
+  code: string;
+  expires_at: TimeMs;
+}
+
+export type PairingState =
+  | { state: 'waiting'; code: string; expires_at: TimeMs }
+  | { state: 'done'; account: AccountId; person: PersonId }
+  | { state: 'failed'; reason: string };
+
+export interface AcceptPairing {
+  code: string;
+}
+
+export interface PairingAccepted {
+  device: ClientId;
+  name: string;
+}
+
+export type ClientKind = 'device' | 'app' | 'agent';
+
+export interface DeviceInfo {
+  id: ClientId;
+  kind: ClientKind;
+  name: string;
+  person: PersonId;
+  this_device: boolean;
+  last_heartbeat?: TimeMs;
+  capabilities?: Capabilities;
+}
+
+export interface Devices {
+  devices: DeviceInfo[];
+}
+
+// ---------------------------------------------------------------------------
+// Usage and events
+
+export type GroupBy = 'category' | 'service' | 'app' | 'device';
+
+export interface UsageGroup {
+  key: string | null;
+  name?: string;
+  seconds: number;
+}
+
+export interface UsageSummary {
+  from: TimeMs;
+  to: TimeMs;
+  group_by: GroupBy;
+  groups: UsageGroup[];
+  total_seconds: number;
+}
+
+export interface Interval extends Usage {
+  event: EventId;
+  device: ClientId;
+  start: TimeMs;
+}
+
+export interface UsageDetail {
+  intervals: Interval[];
+}
+
+export interface StoredEvent {
+  id: EventId;
+  stream: StreamId;
+  stream_class: StreamClass;
+  sender: ClientId;
+  seq?: number;
+  received?: TimeMs;
+  type: string;
+  time: TimeMs;
+  data: unknown;
+  trusted: boolean;
+}
+
+export interface Events {
+  events: StoredEvent[];
+}
+
+export interface Recorded {
+  event: EventId;
+}
+
+// ---------------------------------------------------------------------------
+// Watch
+
+export interface Activity {
+  app: string | null;
+  domain: string | null;
+  service: string | null;
+  category: string | null;
+  section: string | null;
+  local: string | null;
+}
+
+export interface Restriction {
+  rule: RuleId;
+  action: Action[];
+}
+
+export interface Decision {
+  allowed: boolean;
+  activity: Activity;
+  restrictions: Restriction[];
+}
+
+export type WatchMessage =
+  | { kind: 'event'; event: StoredEvent }
+  | { kind: 'decision'; activity: Activity; decision: Decision }
+  | { kind: 'rules' };
+
+// ---------------------------------------------------------------------------
+// Rule state
+
+export interface Retirement {
+  event: EventId;
+  requested?: TimeMs;
+  at?: TimeMs;
+  needs_approval?: boolean;
+}
+
+export interface RuleState {
+  rule: Rule;
+  event: EventId;
+  received?: TimeMs;
+  in_force: boolean;
+  lifted?: boolean;
+  lifted_until?: TimeMs;
+  retiring?: Retirement[];
+  retired?: TimeMs;
+  wins_against?: RuleId[];
+  unreadable?: boolean;
+}
+
+export interface Rules {
+  rules: RuleState[];
+}
+
+export interface RuleAdded {
+  rule: Rule;
+  event: EventId;
+}
+
+export interface RetireStarted {
+  event: EventId;
+  at?: TimeMs;
+  needs_approval: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Templates (mast_api::template)
+
+export interface Terms {
+  time?: RuleTime;
+  retire?: RetireTerms;
+}
+
+export interface DailyLimit extends Terms {
+  target: Target;
+  limit_seconds: number;
+  action?: Action[];
+}
+
+export interface Bedtime extends Terms {
+  days?: number[];
+  start: number;
+  end: number;
+  allow?: Matcher[];
+}
+
+export interface FocusSession extends Terms {
+  target: Target;
+  from?: TimeMs;
+  duration_ms: number;
+}
+
+export interface BreakTheLoop extends Terms {
+  target: Target;
+  opens: number;
+  within_ms: number;
+  action?: Action[];
+}
+
+export interface EarnIt extends Terms {
+  target: Target;
+  limit_seconds: number;
+  earned: Source;
+  at_least: number;
+  grants_ms: number;
+}
+
+export interface LockNow extends Terms {
+  duration_ms: number;
+  allow?: Matcher[];
+}
+
+export type Template =
+  | { template: 'daily_limit'; params: DailyLimit }
+  | { template: 'bedtime'; params: Bedtime }
+  | { template: 'focus_session'; params: FocusSession }
+  | { template: 'break_the_loop'; params: BreakTheLoop }
+  | { template: 'earn_it'; params: EarnIt }
+  | { template: 'lock_now'; params: LockNow };
+
+export type TemplateName = Template['template'];
+
+// ---------------------------------------------------------------------------
+// Errors
+
+export type ErrorCode =
+  | 'bad_request'
+  | 'forbidden'
+  | 'not_found'
+  | 'conflict'
+  | 'unavailable'
+  | 'internal';
+
+export interface ErrorBody {
+  error: { code: ErrorCode; message: string };
+}
