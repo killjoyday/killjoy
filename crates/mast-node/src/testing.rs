@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use mast_model::{Action, Capabilities, TimeMs};
 use mast_platform::{
-    BoxFuture, Directive, Enforcer, Foreground, Observation, ObservationKind, ObservationStream,
-    Observer, Outcome, Platform, PlatformError,
+    BoxFuture, Directive, Enforcer, Foreground, HoldReport, Observation, ObservationKind,
+    ObservationStream, Observer, Outcome, Platform, PlatformError, Standing,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -16,6 +16,10 @@ pub struct FakePlatform {
     tx: Mutex<mpsc::Sender<Observation>>,
     rx: Mutex<Option<mpsc::Receiver<Observation>>>,
     directives: Mutex<Vec<Directive>>,
+    holds: Mutex<Vec<(TimeMs, Vec<Standing>)>>,
+    hold_outcomes: Mutex<Vec<Outcome>>,
+    hold_tamper: Mutex<Vec<(u64, TimeMs, String)>>,
+    acked: Mutex<Vec<u64>>,
 }
 
 impl FakePlatform {
@@ -32,6 +36,10 @@ impl FakePlatform {
             tx: Mutex::new(tx),
             rx: Mutex::new(Some(rx)),
             directives: Mutex::new(Vec::new()),
+            holds: Mutex::new(Vec::new()),
+            hold_outcomes: Mutex::new(Vec::new()),
+            hold_tamper: Mutex::new(Vec::new()),
+            acked: Mutex::new(Vec::new()),
         })
     }
 
@@ -90,6 +98,40 @@ impl FakePlatform {
         if let Ok(mut d) = self.directives.lock() {
             d.clear();
         }
+        if let Ok(mut h) = self.holds.lock() {
+            h.clear();
+        }
+        if let Ok(mut a) = self.acked.lock() {
+            a.clear();
+        }
+    }
+
+    /// Every `(now, standing)` passed to [`Enforcer::hold`].
+    pub fn holds(&self) -> Vec<(TimeMs, Vec<Standing>)> {
+        self.holds.lock().map(|h| h.clone()).unwrap_or_default()
+    }
+
+    /// Sets the outcomes returned for standing entries on future `hold` calls.
+    /// If non-empty, the last entry repeats for any additional standing rules.
+    pub fn set_hold_outcome(&self, outcome: Option<Outcome>) {
+        if let Ok(mut o) = self.hold_outcomes.lock() {
+            o.clear();
+            if let Some(outcome) = outcome {
+                o.push(outcome);
+            }
+        }
+    }
+
+    /// Queues tamper records to be returned on the next `hold` call (drained once returned).
+    pub fn push_hold_tamper(&self, id: u64, at: TimeMs, detail: impl Into<String>) {
+        if let Ok(mut t) = self.hold_tamper.lock() {
+            t.push((id, at, detail.into()));
+        }
+    }
+
+    /// Every `through` passed to [`Enforcer::tamper_recorded`].
+    pub fn tamper_acked(&self) -> Vec<u64> {
+        self.acked.lock().map(|a| a.clone()).unwrap_or_default()
     }
 }
 
@@ -131,6 +173,41 @@ impl Enforcer for FakePlatform {
                 Outcome::enforced()
             } else {
                 Outcome::unsupported("the fake platform can't do that")
+            }
+        })
+    }
+
+    fn hold<'a>(&'a self, now: TimeMs, standing: &'a [Standing]) -> BoxFuture<'a, HoldReport> {
+        let standing_owned = standing.to_vec();
+        Box::pin(async move {
+            if let Ok(mut h) = self.holds.lock() {
+                h.push((now, standing_owned.clone()));
+            }
+            let outcomes = self
+                .hold_outcomes
+                .lock()
+                .ok()
+                .and_then(|o| o.last().cloned())
+                .map(|outcome| {
+                    standing_owned
+                        .iter()
+                        .map(|s| (s.rule.clone(), outcome.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let tamper = self
+                .hold_tamper
+                .lock()
+                .map(|mut t| std::mem::take(&mut *t))
+                .unwrap_or_default();
+            HoldReport { outcomes, tamper }
+        })
+    }
+
+    fn tamper_recorded(&self, through: u64) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Ok(mut a) = self.acked.lock() {
+                a.push(through);
             }
         })
     }

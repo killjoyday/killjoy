@@ -14,9 +14,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mast_catalog::Catalog;
 use mast_engine::{ActiveBlock, Decision};
-use mast_model::{Action, Matcher, Receipt, ReceiptKind, RuleId, Target};
-use mast_platform::{DeviceState, Directive, Outcome};
+use mast_model::{
+    Action, Label, Mapping, MappingOp, Matcher, Receipt, ReceiptKind, RuleId, Target,
+};
+use mast_platform::{DeviceState, Directive, Outcome, Standing};
 
 use crate::tracker::Foreground;
 
@@ -152,6 +155,236 @@ pub(crate) fn plan(
         }
     }
     out
+}
+
+/// Builds the list of restrictions in force for [`mast_platform::Enforcer::hold`],
+/// one entry per block, before blocks are merged, using the first action the
+/// platform supports.
+///
+/// - `block` on `Target::Any(matchers)` -> `DeviceState::BlockDomains` (leaving
+///   out any domain that `restricts_domain` says this rule doesn't restrict,
+///   e.g. because an allow has won or a removal mapping matured).
+/// - `block` on `Target::AllExcept(matchers)` -> `DeviceState::LockOut`.
+/// - `lock_out { allow }` on `Target::AllExcept(except)` -> `DeviceState::LockOut`
+///   with `allow + except`.
+/// - `slow_network { kbps }` on `Target::AllExcept` -> `DeviceState::SlowNetwork`.
+/// - `lock_out` or `slow_network` on `Target::Any` -> held only while the target
+///   is in front, with `holds_until: None`.
+pub(crate) fn standing(
+    blocks: &[ActiveBlock],
+    front: Option<&Decision>,
+    supported: &BTreeSet<String>,
+    domains_of_label: impl Fn(&Matcher) -> Vec<String>,
+    restricts_domain: impl Fn(&RuleId, &str) -> bool,
+    winning_allow_matchers: impl Fn(&RuleId) -> Vec<Matcher>,
+) -> Vec<Standing> {
+    let restricting: BTreeSet<&RuleId> = front
+        .map(|decision| decision.restrictions.iter().map(|r| &r.rule).collect())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+
+    let expand_allow = |matchers: &[Matcher], filter_rule: Option<&RuleId>| -> Vec<Matcher> {
+        let mut expanded = Vec::new();
+        for matcher in matchers {
+            match matcher {
+                Matcher::Domain(domain) => {
+                    if filter_rule.is_none_or(|rule| !restricts_domain(rule, domain))
+                        && !expanded.contains(matcher)
+                    {
+                        expanded.push(matcher.clone());
+                    }
+                }
+                Matcher::Service(_) | Matcher::Category(_) => {
+                    for domain in domains_of_label(matcher) {
+                        if filter_rule.is_none_or(|rule| !restricts_domain(rule, &domain)) {
+                            let dm = Matcher::Domain(domain);
+                            if !expanded.contains(&dm) {
+                                expanded.push(dm);
+                            }
+                        }
+                    }
+                }
+                other => {
+                    if !expanded.contains(other) {
+                        expanded.push(other.clone());
+                    }
+                }
+            }
+        }
+        expanded
+    };
+
+    for block in blocks {
+        let Some(action) = first_supported(&block.action, supported) else {
+            continue;
+        };
+        match (action, &block.target) {
+            (Action::Block { .. }, Target::Any(matchers)) => {
+                let mut filtered = Vec::new();
+                for matcher in matchers {
+                    match matcher {
+                        Matcher::Domain(domain) => {
+                            if restricts_domain(&block.rule, domain) && !filtered.contains(matcher)
+                            {
+                                filtered.push(matcher.clone());
+                            }
+                        }
+                        Matcher::Service(_) | Matcher::Category(_) => {
+                            for domain in domains_of_label(matcher) {
+                                if restricts_domain(&block.rule, &domain) {
+                                    let dm = Matcher::Domain(domain);
+                                    if !filtered.contains(&dm) {
+                                        filtered.push(dm);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if !filtered.is_empty() {
+                    out.push(Standing {
+                        rule: block.rule.clone(),
+                        state: DeviceState::BlockDomains { matchers: filtered },
+                        holds_until: block.holds_until,
+                    });
+                }
+            }
+            (Action::Block { .. }, Target::AllExcept(except)) => {
+                let mut allow = expand_allow(except, Some(&block.rule));
+                for m in expand_allow(&winning_allow_matchers(&block.rule), Some(&block.rule)) {
+                    if !allow.contains(&m) {
+                        allow.push(m);
+                    }
+                }
+                out.push(Standing {
+                    rule: block.rule.clone(),
+                    state: DeviceState::LockOut {
+                        active: true,
+                        allow,
+                        screen_off: false,
+                    },
+                    holds_until: block.holds_until,
+                });
+            }
+            (Action::LockOut { allow, screen_off }, Target::AllExcept(except)) => {
+                // `allow` on the action itself isn't evaluated by `engine.decide`,
+                // so keep all of its domains; filter `except` and winning allows
+                // through `decide` so unmatured loosening mappings can't sneak in.
+                let mut combined = expand_allow(allow, None);
+                for m in expand_allow(except, Some(&block.rule)) {
+                    if !combined.contains(&m) {
+                        combined.push(m);
+                    }
+                }
+                for m in expand_allow(&winning_allow_matchers(&block.rule), Some(&block.rule)) {
+                    if !combined.contains(&m) {
+                        combined.push(m);
+                    }
+                }
+                out.push(Standing {
+                    rule: block.rule.clone(),
+                    state: DeviceState::LockOut {
+                        active: true,
+                        allow: combined,
+                        screen_off: *screen_off,
+                    },
+                    holds_until: block.holds_until,
+                });
+            }
+            (Action::SlowNetwork { kbps }, Target::AllExcept(_)) => {
+                out.push(Standing {
+                    rule: block.rule.clone(),
+                    state: DeviceState::SlowNetwork { kbps: Some(*kbps) },
+                    holds_until: block.holds_until,
+                });
+            }
+            (Action::LockOut { allow, screen_off }, Target::Any(_)) => {
+                if restricting.contains(&block.rule) {
+                    let combined = expand_allow(allow, None);
+                    out.push(Standing {
+                        rule: block.rule.clone(),
+                        state: DeviceState::LockOut {
+                            active: true,
+                            allow: combined,
+                            screen_off: *screen_off,
+                        },
+                        holds_until: None,
+                    });
+                }
+            }
+            (Action::SlowNetwork { kbps }, Target::Any(_)) => {
+                if restricting.contains(&block.rule) {
+                    out.push(Standing {
+                        rule: block.rule.clone(),
+                        state: DeviceState::SlowNetwork { kbps: Some(*kbps) },
+                        holds_until: None,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Candidate domains for a `Service` or `Category` matcher from the built-in
+/// catalogue plus any account `core/mapping` additions. Callers filter these
+/// through `Engine::decide` so matured removals and allows are honoured on
+/// each block's own terms.
+pub(crate) fn candidate_domains_for_label(
+    catalog: &Catalog,
+    mappings: &[Mapping],
+    matcher: &Matcher,
+) -> Vec<String> {
+    let mut domains: BTreeSet<String> = BTreeSet::new();
+    match matcher {
+        Matcher::Service(service) => {
+            for d in catalog.domains_of(service) {
+                domains.insert(d.clone());
+            }
+            for m in mappings {
+                if m.op == MappingOp::Add && m.label == Label::Service(service.clone()) {
+                    if let Matcher::Domain(d) = &m.member {
+                        domains.insert(d.clone());
+                    }
+                }
+            }
+        }
+        Matcher::Category(category) => {
+            for d in catalog.domains_of_category(category) {
+                domains.insert(d.to_owned());
+            }
+            let mut extra_services: BTreeSet<String> = BTreeSet::new();
+            for m in mappings {
+                if m.op == MappingOp::Add && m.label == Label::Category(category.clone()) {
+                    match &m.member {
+                        Matcher::Domain(d) => {
+                            domains.insert(d.clone());
+                        }
+                        Matcher::Service(s) => {
+                            extra_services.insert(s.clone());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            for service in &extra_services {
+                for d in catalog.domains_of(service) {
+                    domains.insert(d.clone());
+                }
+                for m in mappings {
+                    if m.op == MappingOp::Add && m.label == Label::Service(service.clone()) {
+                        if let Matcher::Domain(d) = &m.member {
+                            domains.insert(d.clone());
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    domains.into_iter().collect()
 }
 
 /// Combines two wants of one kind into the stricter.
@@ -538,6 +771,178 @@ mod tests {
         assert_eq!(
             sends[0].receipts(&Outcome::enforced())[0].kind,
             ReceiptKind::Enforced
+        );
+    }
+
+    #[test]
+    fn standing_maps_every_block_action_and_target_shape() {
+        use mast_model::TimeMs;
+
+        let until = Some(TimeMs(9_999));
+        let can = supported(&["block", "lock_out", "slow_network"]);
+        let labels = |m: &Matcher| match m {
+            Matcher::Service(s) if s == "youtube" => {
+                vec!["youtube.com".into(), "youtu.be".into()]
+            }
+            _ => Vec::new(),
+        };
+
+        // 1. block on Target::Any -> BlockDomains, leaving out domains allowed by decide.
+        let b_any = ActiveBlock {
+            rule: rule("a"),
+            target: Target::Any(vec![
+                Matcher::Service("youtube".into()),
+                Matcher::Domain("example.com".into()),
+                Matcher::App("vlc".into()),
+            ]),
+            action: vec![Action::Block { close: true }],
+            unreadable: false,
+            holds_until: until,
+        };
+        let out = standing(
+            &[b_any],
+            None,
+            &can,
+            labels,
+            |_, d| d != "youtu.be",
+            |_| Vec::new(),
+        );
+        assert_eq!(
+            out,
+            vec![Standing {
+                rule: rule("a"),
+                state: DeviceState::BlockDomains {
+                    matchers: vec![
+                        Matcher::Domain("youtube.com".into()),
+                        Matcher::Domain("example.com".into()),
+                    ]
+                },
+                holds_until: until,
+            }]
+        );
+
+        // 2. block on Target::AllExcept -> LockOut { active: true, allow: matchers }.
+        let b_except = ActiveBlock {
+            rule: rule("b"),
+            target: Target::AllExcept(vec![Matcher::Domain("docs.rs".into())]),
+            action: vec![Action::Block { close: false }],
+            unreadable: false,
+            holds_until: until,
+        };
+        let out = standing(
+            &[b_except],
+            None,
+            &can,
+            labels,
+            |_, _| false,
+            |_| Vec::new(),
+        );
+        assert_eq!(
+            out,
+            vec![Standing {
+                rule: rule("b"),
+                state: DeviceState::LockOut {
+                    active: true,
+                    allow: vec![Matcher::Domain("docs.rs".into())],
+                    screen_off: false,
+                },
+                holds_until: until,
+            }]
+        );
+
+        // 3. lock_out { allow } on AllExcept(except) -> LockOut with allow + except.
+        let b_lock = ActiveBlock {
+            rule: rule("c"),
+            target: Target::AllExcept(vec![Matcher::Domain("b.example.org".into())]),
+            action: vec![Action::LockOut {
+                allow: vec![Matcher::Domain("a.example.org".into())],
+                screen_off: true,
+            }],
+            unreadable: false,
+            holds_until: until,
+        };
+        let out = standing(&[b_lock], None, &can, labels, |_, _| false, |_| Vec::new());
+        assert_eq!(
+            out,
+            vec![Standing {
+                rule: rule("c"),
+                state: DeviceState::LockOut {
+                    active: true,
+                    allow: vec![
+                        Matcher::Domain("a.example.org".into()),
+                        Matcher::Domain("b.example.org".into()),
+                    ],
+                    screen_off: true,
+                },
+                holds_until: until,
+            }]
+        );
+
+        // 4. slow_network on AllExcept -> SlowNetwork with holds_until.
+        let b_slow = ActiveBlock {
+            rule: rule("d"),
+            target: Target::AllExcept(Vec::new()),
+            action: vec![Action::SlowNetwork { kbps: 64 }],
+            unreadable: false,
+            holds_until: until,
+        };
+        let out = standing(&[b_slow], None, &can, labels, |_, _| true, |_| Vec::new());
+        assert_eq!(
+            out,
+            vec![Standing {
+                rule: rule("d"),
+                state: DeviceState::SlowNetwork { kbps: Some(64) },
+                holds_until: until,
+            }]
+        );
+
+        // 5. lock_out and slow_network on Any -> only while in front, holds_until: None.
+        let b_any_slow = ActiveBlock {
+            rule: rule("e"),
+            target: Target::Any(vec![Matcher::Category("video".into())]),
+            action: vec![Action::SlowNetwork { kbps: 128 }],
+            unreadable: false,
+            holds_until: until,
+        };
+        let b_any_lock = ActiveBlock {
+            rule: rule("f"),
+            target: Target::Any(vec![Matcher::Category("video".into())]),
+            action: vec![Action::LockOut {
+                allow: vec![Matcher::Domain("maps.example.org".into())],
+                screen_off: false,
+            }],
+            unreadable: false,
+            holds_until: until,
+        };
+        let both = [b_any_slow, b_any_lock];
+        assert!(standing(&both, None, &can, labels, |_, _| true, |_| Vec::new()).is_empty());
+        let front = restricted_by(&["e", "f"], Vec::new());
+        let out = standing(
+            &both,
+            Some(&front),
+            &can,
+            labels,
+            |_, _| true,
+            |_| Vec::new(),
+        );
+        assert_eq!(
+            out,
+            vec![
+                Standing {
+                    rule: rule("e"),
+                    state: DeviceState::SlowNetwork { kbps: Some(128) },
+                    holds_until: None,
+                },
+                Standing {
+                    rule: rule("f"),
+                    state: DeviceState::LockOut {
+                        active: true,
+                        allow: vec![Matcher::Domain("maps.example.org".into())],
+                        screen_off: false,
+                    },
+                    holds_until: None,
+                },
+            ]
         );
     }
 }
