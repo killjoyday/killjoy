@@ -158,7 +158,12 @@ struct Inner {
     pairing: Mutex<Option<PairingState>>,
     /// The pairing still waiting, which `cancel_pairing` can stop.
     waiting: Mutex<Option<Waiting>>,
-    next_change: Mutex<Option<TimeMs>>,
+    /// When the run loop must next wake, as the last evaluation planned it.
+    /// Evaluations also run outside the loop (an observation passed to
+    /// [`Node::observe`], events arriving from the relay, a request), and
+    /// the loop watches this so it never sleeps past a wake-up one of them
+    /// brought forward.
+    next_change: watch::Sender<Option<TimeMs>>,
     run_lock: tokio::sync::Mutex<()>,
     send_lock: tokio::sync::Mutex<()>,
     refresh_lock: tokio::sync::Mutex<()>,
@@ -342,7 +347,7 @@ impl Node {
                 shutdown: watch::channel(false).0,
                 pairing: Mutex::new(None),
                 waiting: Mutex::new(None),
-                next_change: Mutex::new(None),
+                next_change: watch::Sender::new(None),
                 run_lock: tokio::sync::Mutex::new(()),
                 send_lock: tokio::sync::Mutex::new(()),
                 refresh_lock: tokio::sync::Mutex::new(()),
@@ -409,10 +414,17 @@ impl Node {
         });
         self.evaluate().await?;
 
+        let mut next_change = self.inner.next_change.subscribe();
+        let mut tick_due = tokio::time::Instant::now() + TICK;
         loop {
-            let pause = self.pause()?;
+            // Copied out first: the borrow holds the channel's lock, which
+            // `evaluate` takes to plan while it holds the state.
+            let next = *next_change.borrow_and_update();
+            let pause = self.pause(next, tick_due)?;
             tokio::select! {
                 _ = wait_shutdown(&mut shutdown) => break,
+                // Planned again while sleeping: sleep to the new plan.
+                _ = next_change.changed() => {}
                 observation = async {
                     match observations.as_mut() {
                         Some(stream) => stream.next().await,
@@ -424,6 +436,7 @@ impl Node {
                 },
                 _ = tokio::time::sleep(pause) => {
                     self.tick().await?;
+                    tick_due = tokio::time::Instant::now() + TICK;
                 }
                 _ = self.inner.wake.notified() => self.evaluate().await?,
             }
@@ -590,12 +603,12 @@ impl Node {
         Ok(imported)
     }
 
-    /// How long the run loop may sleep: until the next tick or the engine's
-    /// next change, whichever is sooner.
-    fn pause(&self) -> Result<Duration> {
+    /// How long the run loop may sleep: until the tick that is due or the
+    /// planned wake-up `next`, whichever is sooner.
+    fn pause(&self, next: Option<TimeMs>, tick_due: tokio::time::Instant) -> Result<Duration> {
         let now = self.state()?.now();
-        let next = *lock(&self.inner.next_change)?;
-        let tick = TICK.as_millis() as i64;
+        let tick = tick_due.saturating_duration_since(tokio::time::Instant::now());
+        let tick = i64::try_from(tick.as_millis()).unwrap_or(i64::MAX);
         let until = next.map_or(tick, |t| t.since(now).clamp(0, tick));
         Ok(Duration::from_millis(u64::try_from(until).unwrap_or(0) + 1))
     }
@@ -814,6 +827,12 @@ impl Node {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
+            // A sound hold running out may stop counting with nothing to
+            // report it: tick then, so the count stops there and goes out
+            // as it does when counting stops.
+            if let Some(until) = st.tracker.held_until() {
+                next_change = Some(next_change.map_or(until, |c| c.min(until)));
+            }
 
             // When a browser window is in front on the desktop, coordinate
             // between the browser extension and the desktop platform enforcer.
@@ -1118,7 +1137,11 @@ impl Node {
                 let _ = self.inner.events.send(WatchMessage::Rules);
             }
             enforcer.rules_digest = Some(rules_digest);
-            *lock(&self.inner.next_change)? = next_change;
+            self.inner.next_change.send_if_modified(|planned| {
+                let changed = *planned != next_change;
+                *planned = next_change;
+                changed
+            });
             (sends, standing, standing_actions, now.time)
         };
 

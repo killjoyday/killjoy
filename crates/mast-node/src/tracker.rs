@@ -238,8 +238,24 @@ impl Tracker {
     pub fn starting(&self) -> Option<(TimeMs, &Foreground)> {
         let interval = self.shown.newest().filter(|i| i.len_ms() == 0)?;
         let front = self.front.as_ref()?;
-        let counts = !self.locked && (!self.idle || front.audible || self.held_until.is_some());
-        counts.then_some((interval.start, front))
+        self.counting().then_some((interval.start, front))
+    }
+
+    /// Whether time from now on counts as use of what is in front: it is
+    /// unlocked, and the person is active or it plays sound (or is in its
+    /// hold). Going idle without sound stops counting at once, though the
+    /// foreground interval goes on.
+    pub fn counting(&self) -> bool {
+        self.front.as_ref().is_some_and(|front| {
+            !self.locked && (!self.idle || front.audible || self.held_until.is_some())
+        })
+    }
+
+    /// When the sound hold on what is in front runs out, if one is running.
+    /// Counting may stop then, which nothing reports, so the node wakes
+    /// for it.
+    pub fn held_until(&self) -> Option<TimeMs> {
+        self.held_until
     }
 
     /// When the foreground that is about to replace the current one stops

@@ -360,12 +360,33 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         .observe(FakePlatform::foreground(now, YOUTUBE))
         .await?;
     let started = Instant::now();
-    wait_for(
+    // When each device first blocks, to tell which one was late: B by its
+    // own count, A by hearing B's crossing.
+    let blocked_at = std::cell::Cell::new((None::<Duration>, None::<Duration>));
+    let result = wait_for(
         "A and B both block youtube once B has used the 3 seconds left",
         Duration::from_secs(3 + SHARED_LIMIT_SLACK_S),
-        || async { Ok(!a.allowed(YOUTUBE).await? && !b.allowed(YOUTUBE).await?) },
+        || async {
+            let (mut on_a, mut on_b) = blocked_at.get();
+            if on_a.is_none() && !a.allowed(YOUTUBE).await? {
+                on_a = Some(started.elapsed());
+            }
+            if on_b.is_none() && !b.allowed(YOUTUBE).await? {
+                on_b = Some(started.elapsed());
+            }
+            blocked_at.set((on_a, on_b));
+            Ok(on_a.is_some() && on_b.is_some())
+        },
     )
-    .await?;
+    .await;
+    let (on_a, on_b) = blocked_at.get();
+    let ms = |at: Option<Duration>| at.map_or("not".into(), |d| format!("{} ms", d.as_millis()));
+    println!(
+        "  · B blocked {} and A {} after B started (polled every 250 ms)",
+        ms(on_b),
+        ms(on_a)
+    );
+    result?;
     let took = started.elapsed();
     let now = b.now().await?;
     b.node.observe(FakePlatform::foreground(now, NOTES)).await?;

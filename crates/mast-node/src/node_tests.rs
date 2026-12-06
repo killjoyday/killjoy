@@ -2967,7 +2967,7 @@ fn sent_contributions(rx: &mut broadcast::Receiver<WatchMessage>) -> Vec<(TimeMs
 
 impl Fixture {
     fn next_change(&self) -> Option<TimeMs> {
-        *lock(&self.node.inner.next_change).unwrap()
+        *self.node.inner.next_change.borrow()
     }
 
     /// Moves the clock to the run loop's next wake-up and ticks, as `run`
@@ -3029,6 +3029,56 @@ async fn a_growing_count_goes_out_once_a_minute_and_promptly_when_counting_stops
     assert!(sent_contributions(&mut rx).is_empty());
 }
 
+/// Sound that stops while the person is idle keeps counting for the hold,
+/// then stops. The node wakes when the hold runs out, so counting stops
+/// then and the count goes out as it does when counting stops, not at the
+/// next tick or the minute.
+#[tokio::test]
+async fn counting_stops_and_goes_out_when_a_sound_hold_runs_out() {
+    let f = fixture();
+    let mut rx = f.node.watch();
+    f.youtube_limit(3600).await;
+    f.front_with_sound(YOUTUBE, true).await;
+    f.signal(ObservationKind::Idle).await;
+    f.pass(20_000).await;
+    let sent = sent_contributions(&mut rx);
+    assert_eq!(sent.len(), 1, "the first count goes out at once: {sent:?}");
+    let first = sent[0].0;
+
+    // The sound stops 20 s in; the hold runs out at 50 s, before the
+    // minute (60 s) and between two ticks (45 s and 60 s).
+    f.front_with_sound(YOUTUBE, false).await;
+    let stopped = f.clock.now();
+    assert_eq!(f.next_change(), Some(stopped.plus(30_000)));
+    f.pass(15_000).await;
+    assert_eq!(f.next_change(), Some(stopped.plus(30_000)));
+    let woke = f.wake().await;
+    assert_eq!(woke, stopped.plus(30_000));
+    assert_eq!(sent_contributions(&mut rx), vec![(woke, 50.0)]);
+    assert_eq!(woke.since(first), 50_000);
+
+    // Nothing more while nothing is counted.
+    f.pass(5 * MINUTE).await;
+    assert!(sent_contributions(&mut rx).is_empty());
+}
+
+/// Going idle with no sound, and locking, stop counting too, and the count
+/// goes out at once when the last send was 5 s or more before.
+#[tokio::test]
+async fn going_idle_without_sound_or_locking_sends_the_count() {
+    for stop in [ObservationKind::Idle, ObservationKind::Locked] {
+        let f = fixture();
+        let mut rx = f.node.watch();
+        f.youtube_limit(3600).await;
+        f.front_with_sound(YOUTUBE, false).await;
+        f.pass(20_000).await;
+        assert_eq!(sent_contributions(&mut rx).len(), 1);
+        f.signal(stop.clone()).await;
+        let now = f.clock.now();
+        assert_eq!(sent_contributions(&mut rx), vec![(now, 20.0)], "{stop:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_device_wakes_when_its_own_count_reaches_a_limit() {
     let f = fixture();
@@ -3085,6 +3135,59 @@ async fn another_devices_count_near_the_limit_brings_this_devices_send_forward()
     assert_eq!(woke, START.plus(95_001));
     assert_eq!(sent_contributions(&mut rx), vec![(woke, 95.001)]);
     assert_eq!(f.blocked_apps(), vec![YOUTUBE.to_string()]);
+}
+
+/// The run loop sleeps until the next tick or the next planned wake-up. An
+/// evaluation outside the loop can bring that wake-up forward: here the
+/// other device's count arrives from the relay while this device counts,
+/// leaving 5 s of the limit. The loop must wake for the new plan, not sleep
+/// out the tick it planned before; that slept up to 15 s past a shared
+/// limit (`mast-node-e2e`, "one shared limit of 8 seconds").
+#[tokio::test]
+async fn the_run_loop_wakes_for_a_wake_up_brought_forward_while_it_sleeps() {
+    let f = fixture();
+    let mut other = OtherDevice::add(&f);
+    let rule = f.youtube_limit(600).await.rule.id;
+    let node = f.node.clone();
+    let handle = tokio::spawn(async move { node.run().await });
+    // YouTube comes to the front through the platform, as on a device.
+    // Far from the limit the loop plans to sleep a whole tick.
+    let in_front = || {
+        f.node
+            .state()
+            .unwrap()
+            .foreground
+            .as_ref()
+            .and_then(|fg| fg.app.clone())
+            == Some(YOUTUBE.to_string())
+    };
+    for _ in 0..100 {
+        if in_front() {
+            break;
+        }
+        f.platform
+            .push(FakePlatform::foreground(f.clock.now(), YOUTUBE));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(in_front());
+    let window = f.window_start().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // The other device has counted 595 of 600 s. This device crosses the
+    // limit 5 s on.
+    other.contribute(&f, &rule, window, 595.0).await;
+    f.clock.advance(5_001);
+    let mut blocked = false;
+    for _ in 0..100 {
+        if f.blocked_apps() == vec![YOUTUBE.to_string()] {
+            blocked = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    f.node.shutdown();
+    handle.await.unwrap().unwrap();
+    assert!(blocked, "the loop slept through the limit");
 }
 
 #[tokio::test]
