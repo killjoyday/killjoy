@@ -8,6 +8,7 @@ This is the contract between devices, clients and the relay. `docs/spec.md` says
 - Binary values are base64url without padding (`b64`).
 - Times are integer milliseconds since the Unix epoch (`ms`). The spec draft showed ISO strings; integers are simpler to compare across Rust, TypeScript and Kotlin.
 - `base32` means RFC 4648 lower case without padding.
+- `HKDF-SHA256(ikm, info = …)` uses no salt and produces 32 bytes.
 - `\n` in a signing input is a single line feed. Signing inputs are UTF-8 strings built by concatenation, never serialized JSON, so no canonical JSON is needed.
 
 ## Identifiers
@@ -118,6 +119,15 @@ A grant says what one client may do. It is `payload_b64 + "." + sig_b64`, with t
 - `rules` is absent for clients that may not touch rules. `add_block.max_retire_ms` caps the retirement delay of blocks the client adds; `null` means no cap. The relay ignores `rules`; devices enforce it.
 - A **revocation** is `payload_b64 + "." + sig_b64` over `"mast/revoke/v1\n" + payload_b64`, with payload `{ "v": 1, "account", "client", "revoked_at", "issuer" }`, issued by a device. Grants a revoked device issued before it was revoked stay valid.
 
+Precisely, whether a client holds a valid grant at time T is decided from the relay's `registered_at` times (as `GET /accounts/{a}/grants` lists them), because `issued_at` and `revoked_at` are only the issuer's claims. `testdata/vectors/grants.json` has a worked example.
+
+- A grant registered after T is not valid at T. A grant is not valid at or after its `expires_at`.
+- The issuer's grant is judged at the grant's `registered_at`, not at T, and must be a `device` grant with `issue: true`. So a grant stays valid after its issuer is revoked or expires, if it was registered before.
+- A chain counts every grant up to and including the root grant: root alone is 1, root → device → app is 3.
+- A client is revoked from `min(revoked_at, registered_at)` of a valid revocation naming it. A revocation is valid if its signature verifies and its issuer held a valid `device` grant with `issue: true` at the revocation's `registered_at`, judged with only the revocations registered before it.
+- If several of a client's grants are valid at T, the most recently registered one applies.
+- A grant's `client` must equal the id derived from its `sign_key`, and its `account` must be the account it is registered to.
+
 ## Request authentication
 
 Every relay request except `GET /v1/time` and the pairing mailbox carries:
@@ -161,8 +171,8 @@ After the upgrade the relay sends `{ "t": "hello", "now": ms, "head": seq }`, th
 A new device has no grant, so pairing goes through a short-lived mailbox addressed by a secret.
 
 1. The new device makes a random 10-byte pairing secret `S` and shows it as 16 base32 characters.
-2. `pairing id = base32(SHA-256("mast/pairing/v1\n" + S)[0..10])` and `key = HKDF-SHA256(S, info = "mast/pairing/v1")`.
-3. The new device `PUT /pairings/{id}/request` with `{ "box": "b64" }`. A box is a 12-byte random nonce followed by ChaCha20-Poly1305 ciphertext under `key`. The plaintext is `{ "sign_key", "enc_key", "name", "kind" }`.
+2. `pairing id = base32(SHA-256("mast/pairing/v1\n" + S)[0..10])`, hashing the 10 raw bytes of `S`, and `key = HKDF-SHA256(S, info = "mast/pairing/v1")`.
+3. The new device `PUT /pairings/{id}/request` with `{ "box": "b64" }`. A box is a 12-byte random nonce followed by ChaCha20-Poly1305 ciphertext under `key`, with no associated data. The plaintext is `{ "sign_key", "enc_key", "name", "kind" }`.
 4. An existing device is given `S`, reads `GET /pairings/{id}/request`, issues a grant, registers it, wraps the stream keys, and `PUT /pairings/{id}/response` with a box holding `{ "relay", "account", "person", "grant", "roots", "account_secret" }`.
 5. The new device polls `GET /pairings/{id}/response`.
 
