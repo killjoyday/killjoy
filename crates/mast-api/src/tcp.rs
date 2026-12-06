@@ -157,6 +157,7 @@ fn write_private(path: &Path, contents: &str) -> io::Result<()> {
     let mut file = options.open(&temporary)?;
     file.write_all(contents.as_bytes())?;
     file.sync_all()?;
+    drop(file);
     std::fs::rename(&temporary, path)
 }
 
