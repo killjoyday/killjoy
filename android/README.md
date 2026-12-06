@@ -94,7 +94,15 @@ All code is in `app/src/main/java/dev/mast/app/`:
     Grotesque, under the OFL: see `licenses/`).
   - `Format.kt` writes times, durations and rules. `RuleWords` reads a rule
     out as a sentence, and every screen uses it, so a rule reads the same
-    everywhere.
+    everywhere. `Catalogue` names categories and services from the core's
+    catalogue (`catalogCategories`, `serviceName` in `mast-ffi`), so the
+    phone names them as the dashboard does: "Messaging (Social)", "anything
+    in Social or Video". An app the phone can't name itself (one on another
+    device, or uninstalled) takes its service's name (`appServiceName`)
+    before its package name.
+  - `ClockWords.kt` says how Mast's clock compares with the phone's, and
+    `MappingWords.kt` reads a proposed mapping and its effect, each in the
+    dashboard's words.
   - `Components.kt` and `DayLine.kt` are the shared pieces: the page layout,
     the hold-to-commit button, chips, and the day line (usage through the
     04:00 to 04:00 day, with rule hours under it).
@@ -102,7 +110,9 @@ All code is in `app/src/main/java/dev/mast/app/`:
     (including the multi-device total, device filter, and per-device
     breakdown when linked), Rules, the Inbox, the new-rule
     templates, the rule editor and app picker, a rule's page, an app's page,
-    Settings, the account screens (`AccountScreens.kt`, `AccountFormat.kt`),
+    Settings (including how far Mast's clock is behind and, with no
+    account, keeping time with a relay, off unless turned on), the account
+    screens (`AccountScreens.kt`, `AccountFormat.kt`),
     the clients screens (`ClientScreens.kt`), and the first-run walk-through.
   - `ClientScreens.kt` lists the account's devices, apps and agents, each
     with what it may do and removed or expired ones apart. Devices are
@@ -120,7 +130,9 @@ All code is in `app/src/main/java/dev/mast/app/`:
   - `PeopleScreens.kt` adds a person, on a root ("Add a person" in Settings
     and the devices screen, shown when `canInvitePerson` says so): it shows
     an invitation code, and once the new person's phone has answered,
-    "Admit them" calls `admitPerson`. On the new person's phone, "Join
+    "Admit them" calls `admitPerson`, and "Withdraw this invitation" calls
+    `withdrawInvitation`, after which nobody joins on the code and a phone
+    already waiting stops. On the new person's phone, "Join
     someone's account as a new person" opens the join screen in its person
     mode (`joinAsPerson`): the code, a name and the relay, then a wait to be
     admitted.
@@ -132,7 +144,11 @@ All code is in `app/src/main/java/dev/mast/app/`:
     about this phone's person that wait for them to accept (`RuleView`'s
     `awaitingYou`), each in `RuleWords`' words with who made it; tapping one
     opens its page. Then the proposals from apps and agents: who sent each,
-    when, the reason and the rule, then accept or decline. A removal shows
+    when, the reason and the rule, then accept or decline. A proposed
+    mapping ("put this app under Games") shows the change, what the thing
+    counts as now, and which blocks it would come under or leave and when
+    (`ProposalView.mappingEffect`), on the list, the proposal's page and in
+    the confirmation. A removal shows
     how long the rule keeps holding, since it still waits out its own delay.
     The tab counts both, and `platform/ProposalNotifier.kt` posts one
     notification (channel "Inbox") when a new one of either arrives.
@@ -182,7 +198,9 @@ as a sentence at the top while they change. `crates/mast-ffi/src/draft.rs`
 turns the choices into a rule of the shared model and reads one back; a rule
 it can't read back exactly is shown as its JSON instead.
 
-- **What it covers:** apps, kinds of app, or everything except some.
+- **What it covers:** apps, kinds of app, or everything except some. The
+  kinds are the catalogue's tree, folded away in the picker until wanted;
+  each kind opens onto those under it, and a chosen kind covers them.
 - **When:** after a limit, during set hours, for a while, or any mix. A limit
   is time, opens of the app, or pickups of this phone, counted in a day, a
   week, an hour, a rolling stretch, or one sitting (since the last unlock).
@@ -208,6 +226,10 @@ person can flip in a second (Wi-Fi, charging, a focus mode) are not offered.
   for the set time. It can be capped as well. The wait runs from when the
   relay took the ask, and the rule opens only once the relay has taken its
   use too, so a phone that can't reach the relay stays blocked past the wait.
+  The block screen then says the ask is in and opens once the phone reaches
+  the relay (`ExitState.waitingForRelay`), and asking again is refused,
+  since it would start the wait over. The same holds for a pass, a tag or
+  earned time used offline.
 - **Scan a tag.** An NFC tag or card kept somewhere out of the way. Its id is
   read twice when the rule is made, and only the phone that made the rule can
   open it. Tag reading is not tested on hardware: the emulator has no NFC.
@@ -258,6 +280,9 @@ From the `mast_test` emulator (Android 16), against a local relay, with a
 - [Adding a person from a root](docs/add-person-light.png)
 - [The block screen with passes](docs/block-pass-light.png)
 - [Earned time claimed](docs/earn-claimed-dark.png) and [an ask waiting](docs/ask-wait-dark.png)
+- [Mast's clock behind the phone's, in Settings](docs/clock-behind-light.png) and [kept right by a relay (dark)](docs/clock-kept-dark.png)
+- [A proposed mapping](docs/proposal-mapping-light.png) and [accepting it](docs/proposal-mapping-confirm-light.png)
+- [An ask waiting for the relay (dark)](docs/ask-relay-dark.png)
 
 From the `medium_phone` emulator (Android 16):
 
