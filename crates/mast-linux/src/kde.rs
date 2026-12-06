@@ -88,7 +88,8 @@ impl KWinRawWindow {
         Some(Foreground {
             app: resolved.id,
             title: (!self.caption.is_empty()).then(|| self.caption.clone()),
-            domain: None,
+            pid: self.pid_u32(),
+            ..Foreground::default()
         })
     }
 }

@@ -95,7 +95,8 @@ impl GnomeRawWindow {
         Some(Foreground {
             app: resolved.id,
             title: (!self.title.is_empty()).then(|| self.title.clone()),
-            domain: None,
+            pid: self.pid_u32(),
+            ..Foreground::default()
         })
     }
 }

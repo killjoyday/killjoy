@@ -81,7 +81,19 @@ impl FakePlatform {
             ObservationKind::Foreground(Some(Foreground {
                 app: app.into(),
                 title: None,
-                domain: None,
+                ..Default::default()
+            })),
+        )
+    }
+
+    /// An observation of `app` in front at `at`, playing sound or not.
+    pub fn foreground_with_sound(at: TimeMs, app: &str, audible: bool) -> Observation {
+        Observation::new(
+            at,
+            ObservationKind::Foreground(Some(Foreground {
+                app: app.into(),
+                audible,
+                ..Default::default()
             })),
         )
     }

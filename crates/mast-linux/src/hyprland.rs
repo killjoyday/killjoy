@@ -60,7 +60,8 @@ impl HyprWindow {
         Some(Foreground {
             app: resolved.id,
             title: (!self.title.is_empty()).then(|| self.title.clone()),
-            domain: None,
+            pid: self.pid_u32(),
+            ..Foreground::default()
         })
     }
 
@@ -455,7 +456,8 @@ fn resolve_activewindow_event(class: &str, title: &str, pid: Option<u32>) -> Opt
     Some(Foreground {
         app: resolved.id,
         title: (!title.is_empty()).then(|| title.to_owned()),
-        domain: None,
+        pid,
+        ..Foreground::default()
     })
 }
 
@@ -689,7 +691,8 @@ mod tests {
             Some(Foreground {
                 app: "foot".into(),
                 title: Some("shell".into()),
-                domain: None,
+                pid: Some(4242),
+                ..Foreground::default()
             })
         );
 
@@ -887,7 +890,7 @@ mod tests {
             ObservationKind::Foreground(Some(Foreground {
                 app: "mast-app-one".into(),
                 title: Some("First".into()),
-                domain: None,
+                ..Foreground::default()
             }))
         );
 
@@ -914,7 +917,7 @@ mod tests {
             ObservationKind::Foreground(Some(Foreground {
                 app: "mast-app-two".into(),
                 title: Some("Second".into()),
-                domain: None,
+                ..Foreground::default()
             }))
         );
 
@@ -933,7 +936,7 @@ mod tests {
             ObservationKind::Foreground(Some(Foreground {
                 app: "mast-app-three".into(),
                 title: Some("Third".into()),
-                domain: None,
+                ..Foreground::default()
             }))
         );
 
