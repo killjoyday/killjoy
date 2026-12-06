@@ -101,14 +101,9 @@ impl World {
     pub fn new() -> Self {
         let mut facts = Facts::new(phone());
         let mut add_client = |id: ClientId, kind, person: PersonId, rules| {
-            facts.clients.insert(
-                id,
-                ClientFacts {
-                    kind,
-                    person,
-                    rules,
-                },
-            );
+            facts
+                .clients
+                .insert(id, ClientFacts::new(kind, person, rules));
         };
         add_client(phone(), ClientKind::Device, me(), device_caps());
         add_client(laptop(), ClientKind::Device, me(), device_caps());

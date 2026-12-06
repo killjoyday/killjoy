@@ -41,7 +41,7 @@ use thiserror::Error;
 
 pub use facts::{
     ActiveBlock, Activity, ClientFacts, Decision, Evaluation, Facts, Now, Restriction, RuleState,
-    StreamFacts,
+    RulesFrom, StreamFacts,
 };
 pub use prune::{Pruned, Retention};
 pub use time::{day_start, week_start};

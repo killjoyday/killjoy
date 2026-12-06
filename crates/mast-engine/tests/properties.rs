@@ -19,7 +19,8 @@ use std::collections::BTreeMap;
 use common::*;
 use mast_engine::reference::Engine as Reference;
 use mast_engine::{
-    Activity, ClientFacts, Decision, Engine, Evaluation, Facts, Now, Retention, StreamFacts,
+    Activity, ClientFacts, Decision, Engine, Evaluation, Facts, Now, Retention, RulesFrom,
+    StreamFacts,
 };
 use mast_model::*;
 use proptest::collection::vec;
@@ -78,15 +79,11 @@ const STARTS: [&str; 4] = [
     "2026-12-06T21:00:00Z",
 ];
 
-fn facts(variant: u8) -> Facts {
+fn facts(variant: u8, start: TimeMs) -> Facts {
     let mut facts = World::new().facts;
     facts.clients.insert(
         tablet(),
-        ClientFacts {
-            kind: ClientKind::Device,
-            person: me(),
-            rules: device_caps(),
-        },
+        ClientFacts::new(ClientKind::Device, me(), device_caps()),
     );
     facts.streams.insert(
         detail(&tablet()),
@@ -95,12 +92,33 @@ fn facts(variant: u8) -> Facts {
             owner: Some(tablet()),
         },
     );
-    match variant % 4 {
+    let regrant = |facts: &mut Facts, rules: Option<RuleCaps>| {
+        if let Some(agent) = facts.clients.get_mut(&agent()) {
+            agent.rules.push(RulesFrom {
+                from: start.plus(2 * HOUR),
+                rules,
+            });
+        }
+    };
+    match variant % 6 {
         1 => {
             // The agent's grant no longer covers rules.
             if let Some(agent) = facts.clients.get_mut(&agent()) {
-                agent.rules = None;
+                agent.rules = vec![RulesFrom {
+                    from: TimeMs(i64::MIN),
+                    rules: None,
+                }];
             }
+        }
+        4 => {
+            // Two hours in, the agent's grant is replaced by one without
+            // rules. What it sent before still counts.
+            regrant(&mut facts, None);
+        }
+        5 => {
+            // Two hours in, the agent is given every right. What it sent
+            // before is still judged by its old grant.
+            regrant(&mut facts, device_caps());
         }
         2 => {
             facts.clients.remove(&laptop());
@@ -656,7 +674,7 @@ fn op() -> impl Strategy<Value = Op> {
         6 => Just(Op::Decide),
         3 => Just(Op::Rules),
         1 => (0..ZONES.len() as u8).prop_map(Op::Zone),
-        1 => (0..4u8).prop_map(Op::Facts),
+        1 => (0..6u8).prop_map(Op::Facts),
         1 => (0..4u8).prop_map(Op::Heard),
         2 => (0..4u8).prop_map(Op::Prune),
         1 => Just(Op::Restore),
@@ -859,7 +877,7 @@ impl Play {
             start,
             now: start,
             zone: ZONES[case.zone as usize % ZONES.len()].into(),
-            facts: facts(0),
+            facts: facts(0, start),
             heard: 0,
             reference: Reference::new(),
             engine: Engine::new(),
@@ -1239,7 +1257,7 @@ impl Play {
             Op::Zone(zone) => self.zone = ZONES[*zone as usize % ZONES.len()].into(),
             Op::Facts(variant) => {
                 if !settled {
-                    self.facts = facts(*variant);
+                    self.facts = facts(*variant, self.start);
                 }
             }
             Op::Heard(mode) => self.heard = *mode,

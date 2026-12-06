@@ -48,11 +48,7 @@ fn facts() -> Facts {
     let mut facts = World::new().facts;
     facts.clients.insert(
         tablet(),
-        ClientFacts {
-            kind: ClientKind::Device,
-            person: me(),
-            rules: device_caps(),
-        },
+        ClientFacts::new(ClientKind::Device, me(), device_caps()),
     );
     facts.streams.insert(
         detail(&tablet()),

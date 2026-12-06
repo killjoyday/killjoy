@@ -14,7 +14,7 @@ The node owns one `Engine` and:
 4. calls `Engine::rules(&facts, &now)` to list every rule with its state (in force, lifted, retiring, retired, and which blocks an allow wins against), for the local API. It changes nothing.
 5. calls `Engine::prune(&facts, &now, &Retention::default())` now and then (once a day is plenty) to drop the events that can no longer change an answer. See "Retention".
 
-`Facts` is what the engine can't learn from events: each client's kind, person and rule capabilities (from its verified grant), each stream's class and owner, and which client is this device. `Now` is the relay-clock time, the device's IANA zone, and when this device last heard from the relay.
+`Facts` is what the engine can't learn from events: each client's kind and person, the rule capabilities of each grant it has held with the time each took effect (`ClientFacts::rules`, a list of `RulesFrom`), each stream's class and owner, and which client is this device. `Now` is the relay-clock time, the device's IANA zone, and when this device last heard from the relay.
 
 `Engine::snapshot` returns the whole state as JSON (every event held plus the exit memory described below). `Engine::restore` rebuilds an engine that gives identical answers. Facts aren't part of the snapshot, and neither is anything the engine caches. The format is unchanged since the first engine, so older snapshots restore.
 
@@ -41,6 +41,7 @@ A call costs what the rules and the events inside their windows cost, not the wh
 ## Which events count
 
 - **Senders.** An event whose sender isn't in `Facts` is ignored. An event without a `received` time is ignored unless this device sent it.
+- **Rule rights are those of the grant in force when the relay received the event** (`ClientFacts::rules_at`), and those of the latest grant for this device's unsent events. A grant registered later can't take back what a client added, nor make something count that it had no right to send (`docs/security.md`, finding 4). Kind and person are the same in every grant of one client; the node refuses a grant that changes them.
 - **Rules** count only from the `rules` stream, if `Rule::validate` passes, `owner` is the sender's person, and the sender's grant allows it: `add_block` for a block, with `retire.delay_ms <= max_retire_ms` and no `not_before` or `approver` when the cap is set; `add_allow` for an allow.
 - **Duplicate rule ids.** If two events carry the same rule id, the first by `received` (then event id) wins and the other is ignored.
 - **Retirements, cancellations and mappings** count only from the `rules` stream. Nothing in an `ext` stream can change a rule.
@@ -129,7 +130,7 @@ Everything else goes. In particular other devices' usage, sessions and context a
 
 A rule stops pinning history once its retirement took effect at least `keep_ms` ago. A rule that lost its id to an earlier event, or that the sender had no right to add, still pins its windows: which rule counts can depend on facts.
 
-**The promise.** After a prune at time T, every `evaluate`, `decide` and `rules` call with a time at or after T answers exactly as it would have without the prune, including `next_change`, for the rules held at T. A rule that arrives later is evaluated exactly if its windows reach no further back than `keep_ms` before T; a rule with a longer window (a 30-day rolling limit added today) sees only the kept part of the past, so it undercounts until its window has passed. The promise assumes the facts don't change in a way that makes old events count differently, the clock isn't taken back before T, and no cancellation turns up later stamped before T for a retirement that had long taken effect.
+**The promise.** After a prune at time T, every `evaluate`, `decide` and `rules` call with a time at or after T answers exactly as it would have without the prune, including `next_change`, for the rules held at T. A rule that arrives later is evaluated exactly if its windows reach no further back than `keep_ms` before T; a rule with a longer window (a 30-day rolling limit added today) sees only the kept part of the past, so it undercounts until its window has passed. The promise assumes the facts don't change in a way that makes old events count differently (a newly registered grant doesn't: it applies from its registration on, and every event a grant can matter to is kept), the clock isn't taken back before T, and no cancellation turns up later stamped before T for a retirement that had long taken effect.
 
 **For the node.** The ids in `Pruned::dropped` are events the engine will never need again. The node can delete them from the store it replays into the engine at start-up, or keep them for its own purposes (history for the local API, say) and just not replay them; replaying a dropped event is harmless, it only brings the memory back until the next prune. A node that restores the engine from a snapshot instead of replaying gets the pruned state for free.
 

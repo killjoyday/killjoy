@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use mast_engine::{ClientFacts, StreamFacts};
+use mast_engine::{ClientFacts, RulesFrom, StreamFacts};
 use mast_model::*;
 
 fn t() -> TimeMs {
@@ -32,11 +32,7 @@ fn only_a_device_of_the_approver_can_approve() {
     let partner_app = client("partnerapp");
     w.facts.clients.insert(
         partner_app.clone(),
-        ClientFacts {
-            kind: ClientKind::App,
-            person: partner(),
-            rules: None,
-        },
+        ClientFacts::new(ClientKind::App, partner(), None),
     );
     w.facts.streams.insert(
         ext(&partner_app),
@@ -62,4 +58,68 @@ fn only_a_device_of_the_approver_can_approve() {
         }),
     );
     assert!(w.blocked(t().plus(2 * HOUR), &youtube()));
+}
+
+/// Finding 4: an event is judged by the grant its sender held when the relay
+/// received it. Re-issuing the agent's grant without rule rights must not
+/// take back the block it added before; a block it sends after that doesn't
+/// count.
+#[test]
+fn a_narrower_grant_does_not_take_back_earlier_blocks() {
+    let mut w = World::new();
+    let b = block("b", me(), video(), Condition::Always, HOUR);
+    w.rule(&agent(), Some(t()), &b);
+    w.facts
+        .clients
+        .get_mut(&agent())
+        .unwrap()
+        .rules
+        .push(RulesFrom {
+            from: t().plus(HOUR),
+            rules: None,
+        });
+    assert!(w.blocked(t().plus(2 * HOUR), &youtube()));
+
+    let late = block(
+        "late",
+        me(),
+        Target::Any(vec![Matcher::App("com.tiktok".into())]),
+        Condition::Always,
+        HOUR,
+    );
+    w.rule(&agent(), Some(t().plus(2 * HOUR)), &late);
+    assert!(!w.blocked(t().plus(3 * HOUR), &app("com.tiktok")));
+}
+
+/// Finding 4, the other way round: an allow the agent had no right to send
+/// doesn't start counting, with its old `received`, when the agent's grant
+/// is later widened. It would otherwise have waited out the block's delay.
+#[test]
+fn a_wider_grant_does_not_make_an_old_allow_count() {
+    let mut w = World::new();
+    w.rule(
+        &laptop(),
+        Some(t()),
+        &block("b", me(), video(), Condition::Always, DAY),
+    );
+    w.rule(&agent(), Some(t().plus(HOUR)), &allow("a", me(), video()));
+    w.facts
+        .clients
+        .get_mut(&agent())
+        .unwrap()
+        .rules
+        .push(RulesFrom {
+            from: t().plus(2 * HOUR),
+            rules: device_caps(),
+        });
+    assert!(w.blocked(t().plus(3 * DAY), &youtube()));
+
+    // Under the wider grant, a new allow counts on the block's terms.
+    w.rule(
+        &agent(),
+        Some(t().plus(3 * DAY)),
+        &allow("a2", me(), video()),
+    );
+    assert!(w.blocked(t().plus(3 * DAY).plus(HOUR), &youtube()));
+    assert!(!w.blocked(t().plus(4 * DAY), &youtube()));
 }

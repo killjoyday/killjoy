@@ -353,7 +353,8 @@ impl Index {
             && client.kind == ClientKind::Device;
         let in_rules = class == Some(StreamClass::Rules);
         let in_state = class == Some(StreamClass::State) && client.kind == ClientKind::Device;
-        let caps = client.rules.as_ref();
+        // What the sender's grant allowed when the relay received the event.
+        let caps = client.rules_at(e.received);
         let event = || e.id.clone();
         let person = || client.person.clone();
 

@@ -2142,7 +2142,8 @@ impl Node {
                 let counts = matches!(CoreEvent::from_body(&event.body),
                     Ok(Some(CoreEvent::Retire(x))) if x.rule == r.rule.id)
                     && st.facts.clients.get(&event.sender).is_some_and(|c| {
-                        c.person == r.rule.owner && c.rules.as_ref().is_some_and(|rc| rc.retire)
+                        c.person == r.rule.owner
+                            && c.rules_at(event.received).is_some_and(|rc| rc.retire)
                     })
                     && !cancelled.contains(&event.id);
                 if !counts {

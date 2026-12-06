@@ -13,7 +13,7 @@ use mast_crypto::{
     wrap_stream_key, AccountSecret, EncKeyPair, EncPublicKey, GrantSet, Identity, SignPublicKey,
     Signed,
 };
-use mast_engine::{ClientFacts, Facts, StreamFacts};
+use mast_engine::{ClientFacts, Facts, RulesFrom, StreamFacts};
 use mast_model::{
     AccountId, AddBlockCap, ClientId, ClientKind, DirectoryEntry, GrantPayload, PersonId,
     RevocationPayload, RuleCaps, StreamClass, StreamId, StreamKeyPayload, StreamOp, TimeMs,
@@ -336,6 +336,10 @@ impl Account {
 
     /// Adds grants in registration order. A grant whose issuer is unknown is
     /// retried after the others, and skipped if it still can't be placed.
+    /// A grant that gives a client another kind or person than its earlier
+    /// grants is refused: the engine knows one kind and person per client,
+    /// and judges each event by the rule rights in force when it was
+    /// received, so a re-issued grant can't recast what the client did.
     /// Returns whether anything was added.
     pub fn add_grants(&mut self, grants: &[StoredGrant]) -> Result<bool> {
         let mut pending: Vec<&StoredGrant> = grants
@@ -346,21 +350,38 @@ impl Account {
         let mut added = false;
         loop {
             let before = pending.len();
-            pending.retain(|g| match self.grants.add_grant(&g.grant, g.registered_at) {
-                Ok(()) => {
-                    if let Ok(signed) = Signed::<GrantPayload>::parse(&g.grant, &self.id) {
-                        self.grant_list.push((signed.payload, g.registered_at));
-                    }
+            pending.retain(|g| {
+                if self.recasts(g) {
                     self.grant_texts.insert(g.grant.clone());
-                    added = true;
-                    false
+                    return false;
                 }
-                Err(_) => true,
+                match self.grants.add_grant(&g.grant, g.registered_at) {
+                    Ok(()) => {
+                        if let Ok(signed) = Signed::<GrantPayload>::parse(&g.grant, &self.id) {
+                            self.grant_list.push((signed.payload, g.registered_at));
+                        }
+                        self.grant_texts.insert(g.grant.clone());
+                        added = true;
+                        false
+                    }
+                    Err(_) => true,
+                }
             });
             if pending.is_empty() || pending.len() == before {
                 return Ok(added);
             }
         }
+    }
+
+    /// Whether `grant` gives its client another kind or person than a grant
+    /// already held for it.
+    fn recasts(&self, grant: &StoredGrant) -> bool {
+        Signed::<GrantPayload>::parse(&grant.grant, &self.id).is_ok_and(|signed| {
+            let new = &signed.payload;
+            self.grant_list.iter().any(|(old, _)| {
+                old.client == new.client && (old.kind != new.kind || old.person != new.person)
+            })
+        })
     }
 
     /// Adds revocations whose issuer is known and whose signature verifies.
@@ -606,6 +627,39 @@ impl Account {
         out
     }
 
+    /// The rule rights `client` held over time, for the engine to judge each
+    /// of its events by the grant in force when the relay received it. The
+    /// grant in force can change only when one of its grants is registered
+    /// or expires, or when it is revoked, so those are the moments listed.
+    fn rules_history(&self, client: &ClientId) -> Vec<RulesFrom> {
+        let mut moments: Vec<TimeMs> = self
+            .grant_list
+            .iter()
+            .filter(|(grant, _)| &grant.client == client)
+            .flat_map(|(grant, registered_at)| [Some(*registered_at), grant.expires_at])
+            .chain(
+                self.revocations
+                    .iter()
+                    .filter(|(revocation, _)| &revocation.client == client)
+                    .map(|(_, registered_at)| Some(*registered_at)),
+            )
+            .flatten()
+            .collect();
+        moments.sort_unstable();
+        moments.dedup();
+        let mut history: Vec<RulesFrom> = Vec::new();
+        for from in moments {
+            let rules = self
+                .grants
+                .grant_at(client, from)
+                .and_then(|grant| grant.rules.clone());
+            if history.last().is_none_or(|last| last.rules != rules) {
+                history.push(RulesFrom { from, rules });
+            }
+        }
+        history
+    }
+
     /// What the engine needs to know about clients and streams.
     pub fn facts(&self, now: TimeMs) -> Facts {
         let mut facts = Facts::new(self.me().clone());
@@ -630,7 +684,7 @@ impl Account {
                 ClientFacts {
                     kind: grant.kind,
                     person: grant.person.clone(),
-                    rules: grant.rules.clone(),
+                    rules: self.rules_history(client),
                 },
             );
         }
@@ -755,4 +809,117 @@ pub(crate) struct OwnKey {
     pub epoch: u32,
     pub pair: EncKeyPair,
     pub record: String,
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    /// Finding of the security review (`docs/security.md`): what a client's
+    /// events may do is judged by the grant it held when the relay received
+    /// them. Registering a narrower grant for a client later must not take
+    /// back the blocks it already added.
+    #[test]
+    fn a_narrower_grant_does_not_reach_back() {
+        let root = Identity::generate();
+        let (mut account, _) =
+            Account::generate(root.clone(), "root".into(), None, TimeMs(1_000)).unwrap();
+        let agent = Identity::generate();
+        let (id, person) = (account.id.clone(), account.person.clone());
+        let grant = |rules: Option<RuleCaps>, at: i64| StoredGrant {
+            grant: sign_payload(
+                &root,
+                &GrantPayload {
+                    v: 1,
+                    account: id.clone(),
+                    client: agent.client_id().clone(),
+                    sign_key: agent.sign_key().to_b64(),
+                    enc_key: agent.enc_key().to_b64(),
+                    kind: ClientKind::Agent,
+                    person: person.clone(),
+                    name: "agent".into(),
+                    streams: device_streams(),
+                    rules,
+                    issue: false,
+                    issued_at: TimeMs(at),
+                    expires_at: None,
+                    issuer: root.client_id().clone(),
+                },
+            ),
+            registered_at: TimeMs(at),
+        };
+        let may_block = Some(RuleCaps {
+            add_block: Some(AddBlockCap {
+                max_retire_ms: None,
+            }),
+            add_allow: false,
+            retire: false,
+        });
+        account
+            .add_grants(&[grant(may_block.clone(), 2_000)])
+            .unwrap();
+        // The agent adds a block at 3 000. At 4 000 its grant is replaced by
+        // one with no rule rights.
+        account.add_grants(&[grant(None, 4_000)]).unwrap();
+
+        let facts = account.facts(TimeMs(5_000));
+        let rights_at_3000 = facts.clients[agent.client_id()]
+            .rules_at(Some(TimeMs(3_000)))
+            .cloned();
+        assert_eq!(
+            rights_at_3000, may_block,
+            "the engine is told the agent has no rule rights, so its block from 3 000 stops counting"
+        );
+    }
+
+    /// A client's kind and person are fixed by its first grant. A later grant
+    /// that makes an agent a device, or a client of one person another's, is
+    /// refused, so a re-issued grant can't recast what the client sent.
+    #[test]
+    fn a_grant_cannot_recast_a_client() {
+        let root = Identity::generate();
+        let (mut account, _) =
+            Account::generate(root.clone(), "root".into(), None, TimeMs(1_000)).unwrap();
+        let agent = Identity::generate();
+        let id = account.id.clone();
+        let grant = |kind: ClientKind, person: PersonId, at: i64| StoredGrant {
+            grant: sign_payload(
+                &root,
+                &GrantPayload {
+                    v: 1,
+                    account: id.clone(),
+                    client: agent.client_id().clone(),
+                    sign_key: agent.sign_key().to_b64(),
+                    enc_key: agent.enc_key().to_b64(),
+                    kind,
+                    person,
+                    name: "agent".into(),
+                    streams: device_streams(),
+                    rules: None,
+                    issue: false,
+                    issued_at: TimeMs(at),
+                    expires_at: None,
+                    issuer: root.client_id().clone(),
+                },
+            ),
+            registered_at: TimeMs(at),
+        };
+        let person = account.person.clone();
+        assert!(account
+            .add_grants(&[grant(ClientKind::Agent, person.clone(), 2_000)])
+            .unwrap());
+        // Both refused, whether they arrive one by one or together.
+        assert!(!account
+            .add_grants(&[grant(ClientKind::Device, person.clone(), 3_000)])
+            .unwrap());
+        assert!(!account
+            .add_grants(&[
+                grant(ClientKind::Agent, new_person_id(), 4_000),
+                grant(ClientKind::Device, person, 5_000),
+            ])
+            .unwrap());
+        let facts = account.facts(TimeMs(6_000));
+        assert_eq!(facts.clients[agent.client_id()].kind, ClientKind::Agent);
+        assert_eq!(facts.clients[agent.client_id()].person, account.person);
+    }
 }

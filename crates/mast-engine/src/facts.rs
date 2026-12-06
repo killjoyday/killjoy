@@ -19,12 +19,53 @@ pub struct Facts {
     pub streams: BTreeMap<StreamId, StreamFacts>,
 }
 
+/// One client. Its kind and person are the same in every grant it holds;
+/// its rule rights can change from one grant to the next.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientFacts {
     pub kind: ClientKind,
     pub person: PersonId,
-    /// The `rules` part of the client's grant. `None` if it may not touch rules.
+    /// The `rules` part of each grant the client has held, oldest first.
+    /// An event is judged by the entry in force when the relay received it,
+    /// so a later grant can neither take back what the client added nor
+    /// make something count that it had no right to add.
+    pub rules: Vec<RulesFrom>,
+}
+
+/// The rule rights a client held from one moment until the next entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulesFrom {
+    /// On the relay's clock: when the grant was registered, or when the
+    /// client stopped holding one (then `rules` is `None`).
+    pub from: TimeMs,
+    /// `None` if the client may not touch rules.
     pub rules: Option<RuleCaps>,
+}
+
+impl ClientFacts {
+    /// A client that has held the same rule rights all along.
+    pub fn new(kind: ClientKind, person: PersonId, rules: Option<RuleCaps>) -> Self {
+        Self {
+            kind,
+            person,
+            rules: vec![RulesFrom {
+                from: TimeMs(i64::MIN),
+                rules,
+            }],
+        }
+    }
+
+    /// The rule rights for an event the relay received at `received`: those
+    /// of the latest entry from no later than it. An event this device
+    /// hasn't sent yet (`None`) is judged by the latest entry, since that is
+    /// the grant it will be sent under.
+    pub fn rules_at(&self, received: Option<TimeMs>) -> Option<&RuleCaps> {
+        let entry = match received {
+            None => self.rules.last(),
+            Some(at) => self.rules.iter().rev().find(|entry| entry.from <= at),
+        };
+        entry.and_then(|entry| entry.rules.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

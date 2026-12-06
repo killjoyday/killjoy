@@ -285,7 +285,8 @@ impl<'a> Index<'a> {
             Parsed::Core(event) => event,
             _ => return,
         };
-        let caps = client.rules.as_ref();
+        // What the sender's grant allowed when the relay received the event.
+        let caps = client.rules_at(e.received);
         match event {
             CoreEvent::Retire(retire) if in_rules => {
                 if let Some(received) = e.received {
@@ -408,7 +409,7 @@ impl<'a> Index<'a> {
         if rule.owner != client.person {
             return;
         }
-        let Some(caps) = &client.rules else {
+        let Some(caps) = client.rules_at(e.received) else {
             return;
         };
         match rule.kind {

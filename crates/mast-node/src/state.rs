@@ -648,7 +648,7 @@ impl State {
             return false;
         };
         client.kind == ClientKind::Device
-            || client.rules.as_ref().is_some_and(|c| {
+            || client.rules_at(None).is_some_and(|c| {
                 c.add_allow
                     && c.add_block
                         .as_ref()
