@@ -17,12 +17,14 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(windows)]
 mod service {
-    use std::path::PathBuf;
+    use std::net::SocketAddr;
+    use std::path::{Path, PathBuf};
     use std::process::ExitCode;
     use std::sync::Arc;
     use std::time::Duration;
 
     use anyhow::{anyhow, bail, Context, Result};
+    use mast_api::{loopback, server, tcp};
     use mast_model::Capabilities;
     use mast_node::{Node, NodeConfig};
     use mast_platform::{
@@ -36,43 +38,66 @@ mod service {
 mast-windows-service - the Mast service for Windows, in the foreground
 
 Run it in the signed-in desktop session; it serves the `mast` command on
-this user's named pipe and stops on Ctrl+C or `mast-windows-service stop`.
+this user's named pipe, serves the dashboard on 127.0.0.1:47310, and stops
+on Ctrl+C or `mast-windows-service stop`.
 
 USAGE:
   mast-windows-service [options]
   mast-windows-service stop      Ask the running service to stop cleanly
 
 OPTIONS:
-  --data-dir <dir>      Where the device's database lives
-                        (default %LOCALAPPDATA%\\Mast)
-  --pipe <name>         The named pipe to serve on
-                        (default \\\\.\\pipe\\mast-<user name>)
-  --device-name <name>  This device's name (default the computer's name)
-  --zone <zone>         IANA time zone (default the system's)
-  --idle-ms <ms>        Time without input that counts as idle (default 60000)
-  --dry-run             Log what would be enforced instead of doing it";
+  --data-dir <dir>         Where the device's database lives
+                           (default %LOCALAPPDATA%\\Mast)
+  --pipe <name>            The named pipe to serve on
+                           (default \\\\.\\pipe\\mast-<user name>)
+  --device-name <name>     This device's name (default the computer's name)
+  --zone <zone>            IANA time zone (default the system's)
+  --idle-ms <ms>           Time without input that counts as idle (default 60000)
+  --dashboard-port <port>  Loopback TCP port for the dashboard (default 47310;
+                           0 picks any free port; also %MAST_DASHBOARD_PORT%)
+  --no-dashboard           Do not serve the loopback dashboard
+                           (also %MAST_NO_DASHBOARD%=1)
+  --dry-run                Log what would be enforced instead of doing it";
 
+    #[derive(Debug, PartialEq, Eq)]
     struct Options {
         data_dir: PathBuf,
         pipe: String,
         device_name: String,
         zone: String,
         idle_ms: Option<u32>,
+        dashboard_port: Option<u16>,
         dry_run: bool,
     }
 
+    #[derive(Debug, PartialEq, Eq)]
     enum Invocation {
         Run(Options),
         Stop,
         Help,
     }
 
+    fn env_truthy(value: &str) -> bool {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    }
+
     fn parse(args: &[String]) -> Result<Invocation> {
+        parse_with_env(args, |name| {
+            std::env::var(name).ok().filter(|v| !v.is_empty())
+        })
+    }
+
+    fn parse_with_env(args: &[String], env: impl Fn(&str) -> Option<String>) -> Result<Invocation> {
         let mut data_dir: Option<PathBuf> = None;
         let mut pipe: Option<String> = None;
         let mut device_name: Option<String> = None;
         let mut zone: Option<String> = None;
         let mut idle_ms: Option<u32> = None;
+        let mut dashboard_port: Option<u16> = None;
+        let mut no_dashboard = false;
         let mut dry_run = false;
 
         let mut i = 0;
@@ -97,13 +122,20 @@ OPTIONS:
                             .context("invalid --idle-ms")?,
                     )
                 }
+                "--dashboard-port" => {
+                    dashboard_port = Some(
+                        value(&mut i, "--dashboard-port")?
+                            .parse()
+                            .context("invalid --dashboard-port")?,
+                    )
+                }
+                "--no-dashboard" => no_dashboard = true,
                 "--dry-run" => dry_run = true,
                 other => bail!("unknown option `{other}` (try --help)"),
             }
             i += 1;
         }
 
-        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         let data_dir = match data_dir {
             Some(dir) => dir,
             None => PathBuf::from(
@@ -117,6 +149,18 @@ OPTIONS:
             None => mast_api::pipe::pipe_name(
                 &env("USERNAME").ok_or_else(|| anyhow!("USERNAME is not set; pass --pipe"))?,
             ),
+        };
+        let dashboard_port = if no_dashboard
+            || (dashboard_port.is_none()
+                && env("MAST_NO_DASHBOARD").is_some_and(|v| env_truthy(&v)))
+        {
+            None
+        } else if let Some(port) = dashboard_port {
+            Some(port)
+        } else if let Some(raw) = env("MAST_DASHBOARD_PORT") {
+            Some(raw.parse().context("invalid MAST_DASHBOARD_PORT")?)
+        } else {
+            Some(loopback::DEFAULT_PORT)
         };
         let zone = match zone.or_else(|| iana_time_zone::get_timezone().ok()) {
             Some(zone) => zone,
@@ -136,6 +180,7 @@ OPTIONS:
                 .unwrap_or_else(|| "Windows PC".to_owned()),
             zone,
             idle_ms,
+            dashboard_port,
             dry_run,
         }))
     }
@@ -221,15 +266,47 @@ OPTIONS:
         ))
         .with_context(|| format!("opening the node in {}", options.data_dir.display()))?;
 
-        // Making the pipe instances fails here if the access rule can't be
-        // built; the first instance, made when the server starts, fails if
-        // another service already answers on the pipe.
+        // Bind the first pipe instance before touching the loopback token or
+        // address file, so a duplicate service fails immediately without
+        // disturbing the running one.
         let instances = mast_windows::user_only_instances(options.pipe.clone())
             .context("preparing the named pipe")?;
+        let listener = server::bind_pipe(instances)
+            .with_context(|| format!("binding named pipe {}", options.pipe))?;
+
         let (stop_tx, stop) = watch::channel(false);
-        let mut server = tokio::spawn(mast_api::server::serve_pipe(
-            instances,
-            Arc::new(node.clone()),
+        let backend: Arc<dyn mast_api::Backend> = Arc::new(node.clone());
+        let pipe_path = Path::new(&options.pipe);
+        let address_path = loopback::address_path(pipe_path);
+        let dashboard = match options.dashboard_port {
+            None => {
+                let _ = std::fs::remove_file(&address_path);
+                None
+            }
+            Some(port) => match bind_dashboard(pipe_path, &address_path, port).await {
+                Ok(bound) => {
+                    log(format!(
+                        "dashboard listening on http://{}",
+                        bound.local_addr()
+                    ));
+                    Some(tokio::spawn(
+                        bound.serve(backend.clone(), wait_for(stop.clone())),
+                    ))
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_file(&address_path);
+                    log(format!(
+                        "dashboard unavailable on 127.0.0.1:{port}: {error}; \
+                         the service will keep running and enforcing \
+                         (use --dashboard-port or --no-dashboard to change this)"
+                    ));
+                    None
+                }
+            },
+        };
+        let mut server = tokio::spawn(server::serve_pipe_listener(
+            listener,
+            backend,
             wait_for(stop.clone()),
         ));
         let mut runner = tokio::spawn({
@@ -268,6 +345,16 @@ OPTIONS:
         if !server.is_finished() {
             let _ = tokio::time::timeout(Duration::from_secs(5), &mut server).await;
         }
+        if let Some(dashboard) = dashboard {
+            match tokio::time::timeout(Duration::from_secs(5), dashboard).await {
+                Ok(Ok(Err(error))) => {
+                    log(format!("dashboard server stopped with an error: {error}"))
+                }
+                Ok(Err(error)) => log(format!("dashboard server task panicked: {error}")),
+                Err(_) => log("dashboard server took too long to stop"),
+                Ok(Ok(Ok(()))) => {}
+            }
+        }
         match early {
             Some(error) => Err(error),
             None => {
@@ -275,6 +362,17 @@ OPTIONS:
                 Ok(())
             }
         }
+    }
+
+    async fn bind_dashboard(
+        pipe: &Path,
+        address_path: &Path,
+        port: u16,
+    ) -> std::io::Result<tcp::LoopbackServer> {
+        let token = tcp::Token::load_or_create(&loopback::token_path(pipe))?;
+        let options = tcp::LoopbackOptions::new(token).address_file(address_path);
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        tcp::LoopbackServer::bind(addr, options).await
     }
 
     fn describe<T: std::fmt::Debug, E: std::fmt::Display>(
@@ -317,6 +415,85 @@ OPTIONS:
     impl Platform for Logged {
         fn capabilities(&self) -> Capabilities {
             self.0.capabilities()
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn base_env(name: &str) -> Option<String> {
+            match name {
+                "LOCALAPPDATA" => Some(r"C:\Users\callu\AppData\Local".to_owned()),
+                "USERNAME" => Some("callu".to_owned()),
+                "COMPUTERNAME" => Some("THINKPAD".to_owned()),
+                _ => None,
+            }
+        }
+
+        fn strings(items: &[&str]) -> Vec<String> {
+            items.iter().map(|s| (*s).to_owned()).collect()
+        }
+
+        #[test]
+        fn dashboard_defaults_to_loopback_port_and_flags_override() {
+            let Invocation::Run(default) =
+                parse_with_env(&strings(&["--zone", "UTC"]), base_env).unwrap()
+            else {
+                panic!("expected Run");
+            };
+            assert_eq!(default.dashboard_port, Some(loopback::DEFAULT_PORT));
+
+            let Invocation::Run(custom) = parse_with_env(
+                &strings(&["--zone", "UTC", "--dashboard-port", "0"]),
+                base_env,
+            )
+            .unwrap() else {
+                panic!("expected Run");
+            };
+            assert_eq!(custom.dashboard_port, Some(0));
+
+            let Invocation::Run(disabled) =
+                parse_with_env(&strings(&["--zone", "UTC", "--no-dashboard"]), base_env).unwrap()
+            else {
+                panic!("expected Run");
+            };
+            assert_eq!(disabled.dashboard_port, None);
+        }
+
+        #[test]
+        fn dashboard_env_vars_are_honoured() {
+            let env_port = |name: &str| match name {
+                "MAST_DASHBOARD_PORT" => Some("48000".to_owned()),
+                other => base_env(other),
+            };
+            let Invocation::Run(opts) =
+                parse_with_env(&strings(&["--zone", "UTC"]), env_port).unwrap()
+            else {
+                panic!("expected Run");
+            };
+            assert_eq!(opts.dashboard_port, Some(48_000));
+
+            let env_off = |name: &str| match name {
+                "MAST_NO_DASHBOARD" => Some("true".to_owned()),
+                other => base_env(other),
+            };
+            let Invocation::Run(opts) =
+                parse_with_env(&strings(&["--zone", "UTC"]), env_off).unwrap()
+            else {
+                panic!("expected Run");
+            };
+            assert_eq!(opts.dashboard_port, None);
+
+            // Explicit CLI port overrides MAST_NO_DASHBOARD.
+            let Invocation::Run(opts) = parse_with_env(
+                &strings(&["--zone", "UTC", "--dashboard-port", "49000"]),
+                env_off,
+            )
+            .unwrap() else {
+                panic!("expected Run");
+            };
+            assert_eq!(opts.dashboard_port, Some(49_000));
         }
     }
 }
