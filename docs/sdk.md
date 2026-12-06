@@ -55,7 +55,7 @@ A grant ends when it expires or when a device revokes it. The relay then refuses
 
 **Add a block**, if the grant has `rules.add_block` and append on the `rules` stream. Devices count the rule only if its owner is the grant's person and, where the grant sets a cap, the rule can be retired within it: a `retire.delay_ms` no longer than the cap, and no `not_before` or `approver`. `addBlock()` checks the same conditions first and refuses with a `NotAllowedError` that says what the grant allows, instead of sending a rule that devices would silently ignore.
 
-Agents never add allows or start retirements on their own; that is what proposals are for.
+**Add an allow or start a retirement**, if the grant has `rules.add_allow` or `rules.retire` and append on the `rules` stream: `addAllow()` and `retire(ruleId)`. Few grants have these, and devices still apply them on the rule's own terms: an allow counts only from when the relay stamped it, and a retirement takes the rule's full delay. Without the right, `propose` is the way to ask.
 
 **Know what it can't do.** Operations outside the grant fail with `NotAllowedError`, whose `needs` and `has` can be shown to the person or used to decide what to ask for.
 
@@ -96,9 +96,11 @@ Practical rules:
 - If the identity may have leaked, revoke the client on a device and pair again.
 - `client.forget()` deletes the stored identity. The grant stays valid until a device revokes it, so revoke as well.
 
-## The stand-in device
+## Being admitted
 
-Mast devices admit only other devices so far. Until they can admit apps and agents, `TestDevice` (in `@mast/client/testing`) plays the device: it creates an account, announces stream keys, admits clients with whatever grant a test asks for, revokes them and rotates keys. `examples/dev-device.ts` wraps it in a small command-line program. It enforces no rules and shows no proposals.
+A Mast device admits an app or agent with `mast pair accept <code> --kind app|agent`, choosing what it may read (`--read summary,rules,state,detail,ext`), append to (`--write ext,rules`) and do to rules (`--rule-cap add-block:24h,add-allow,retire`). The device makes the client an `ext` stream of its own and names it in the pairing answer (`ext_stream`), and the SDK writes there. The device then enforces the grant on what the client sends: a rule beyond its rights is dropped and counted in `mast status`, and its proposals show in `mast proposals`. `sdk/ts/test/interop/mastd.test.ts` runs exactly this against a real `mastd`.
+
+For tests without a device, `TestDevice` (in `@mast/client/testing`) plays one: it creates an account, announces stream keys, admits clients with whatever grant a test asks for, revokes them and rotates keys. `examples/dev-device.ts` wraps it in a small command-line program. It enforces no rules and shows no proposals.
 
 ## Other languages
 
