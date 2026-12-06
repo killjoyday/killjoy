@@ -766,10 +766,18 @@ fun AppPicker(
                     category?.let { categoryName(it).replaceFirstChar(Char::uppercase) },
                     used.takeIf { it >= 60 }?.let { "${duration(it)} today" },
                 ).joinToString(", ").ifEmpty { null }
+                val spoken = listOfNotNull(
+                    Apps.label(LocalContext.current, app.app),
+                    detail,
+                    "Covered by a kind you chose".takeIf { covered && !selected },
+                ).joinToString(", ")
                 Box(
-                    Modifier.toggleable(value = selected, role = Role.Checkbox) {
-                        chosen = if (selected) chosen - app.app else chosen + app.app
-                    },
+                    Modifier
+                        .toggleable(value = selected, role = Role.Checkbox) {
+                            chosen = if (selected) chosen - app.app else chosen + app.app
+                        }
+                        // A node with no children gets the checkbox's class, so TalkBack names the role.
+                        .clearAndSetSemantics { contentDescription = spoken },
                 ) {
                     AppRow(app.app, detail = detail) {
                         Text(
@@ -818,6 +826,9 @@ private fun KindRow(
                 .weight(1f)
                 .clip(RoundedCornerShape(12.dp))
                 .toggleable(value = chosen, enabled = !included, role = Role.Checkbox) { onToggle() }
+                // A node with no children gets the checkbox's class, so TalkBack names the role.
+                // "Included" says why it can't be changed; the checkbox already says chosen.
+                .clearAndSetSemantics { contentDescription = listOfNotNull(name, about, "Included".takeIf { included }).joinToString(", ") }
                 .padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -834,8 +845,6 @@ private fun KindRow(
                 },
                 style = MastType.label,
                 color = if (chosen && !included) colors.tide else colors.fog,
-                // The checkbox already says chosen; "Included" says why it can't be changed.
-                modifier = if (included) Modifier else Modifier.clearAndSetSemantics {},
             )
         }
         if (more != null) {

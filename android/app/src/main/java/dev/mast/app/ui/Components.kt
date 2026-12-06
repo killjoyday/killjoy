@@ -235,7 +235,8 @@ fun Chip(
                 if (multiple) Modifier.toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
                 else Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
             )
-            .then(if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier)
+            // One node with no children, so Android gives it the role's class and TalkBack names the role.
+            .clearAndSetSemantics { contentDescription = spoken ?: text }
             .padding(horizontal = if (compact) 2.dp else 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -244,7 +245,6 @@ fun Chip(
             style = MastType.label,
             color = if (selected) colors.page else colors.ink,
             maxLines = 1,
-            modifier = if (spoken != null) Modifier.clearAndSetSemantics {} else Modifier,
         )
     }
 }
@@ -297,7 +297,9 @@ fun Option(title: String, detail: String, selected: Boolean, onClick: () -> Unit
             Modifier
                 .fillMaxWidth()
                 .clip(Corner)
-                .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+                .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+                // A node with no children gets the radio button's class, so TalkBack names the role.
+                .clearAndSetSemantics { contentDescription = "$title, $detail" },
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             val ring = if (selected) colors.tide else colors.fog
