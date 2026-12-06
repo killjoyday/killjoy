@@ -20,7 +20,9 @@ pub use history::{History, MemoryHistory, Query};
 pub use labels::{Labeler, Labels};
 pub use roster::Roster;
 pub use usage::Used;
-pub use view::{block_ends, block_next_start, one_off_end, Reader};
+pub use view::{
+    block_ends, block_next_start, first_aggregate, is_shared_aggregate, one_off_end, Reader,
+};
 
 use thiserror::Error;
 

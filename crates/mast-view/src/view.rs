@@ -200,7 +200,9 @@ impl Reader<'_> {
         let Some(explanation) = engine.explain(self.facts, now, &rule) else {
             return Ok(None);
         };
-        let me = self.me().clone();
+        // Whose usage the engine counted as its own: the facts' device, which
+        // is this client unless a caller asks as another device would.
+        let me = self.facts.this_device.clone();
         let names: BTreeMap<ClientId, String> = self
             .roster
             .clients(now.time)
@@ -1168,7 +1170,8 @@ fn has_timed_start(when: &Condition) -> bool {
     }
 }
 
-fn first_aggregate(when: &Condition) -> Option<&Aggregate> {
+/// The aggregate a rule's progress is reported for: its first.
+pub fn first_aggregate(when: &Condition) -> Option<&Aggregate> {
     match when {
         Condition::Aggregate(agg) => Some(agg),
         Condition::All(parts) | Condition::Any(parts) => parts.iter().find_map(first_aggregate),
@@ -1177,7 +1180,9 @@ fn first_aggregate(when: &Condition) -> Option<&Aggregate> {
     }
 }
 
-fn is_shared_aggregate(aggregate: &Aggregate) -> bool {
+/// Whether an aggregate is summed across devices through contributions.
+/// Otherwise each device counts it from its own events alone.
+pub fn is_shared_aggregate(aggregate: &Aggregate) -> bool {
     aggregate.scope == Scope::Shared
         && matches!(aggregate.window, Window::Day | Window::Week | Window::Hour)
         && !matches!(aggregate.source, Source::Events { .. })

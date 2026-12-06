@@ -7,12 +7,11 @@ import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { DEPLOYED, SIGNUP_TOKEN } from './target';
 
 const root = join(import.meta.dirname, '../..');
 export const MASTD = join(root, 'target/debug/mastd');
 export const MAST = join(root, 'target/debug/mast');
-export const RELAY = process.env.MAST_E2E_RELAY ?? 'http://127.0.0.1:8789';
-export const SIGNUP_TOKEN = 'test';
 
 export async function until<T>(check: () => T | undefined | false | Promise<T | undefined | false>, what: string, ms = 20_000): Promise<T> {
   const deadline = Date.now() + ms;
@@ -82,10 +81,17 @@ export class Device {
       // In UTC, as the device and the browser reckon days, so `today` agrees.
       const env = { ...process.env, TZ: 'Etc/UTC' };
       const { stdout } = await promisify(execFile)(MAST, ['--socket', this.socket, '--json', ...args], { timeout: 60_000, env });
+      if (DEPLOYED && args[0] === 'account' && args[1] === 'create') {
+        // An account on a deployed relay can't be deleted: say which.
+        const { account } = await this.mast<{ account?: { account: string; relay: string } }>('status');
+        console.log(`made account ${account?.account} on ${account?.relay}`);
+      }
       return (stdout.trim() ? JSON.parse(stdout) : {}) as T;
     } catch (error) {
       const stderr = (error as { stderr?: string }).stderr ?? '';
-      throw new Error(`mast ${args.join(' ')} failed: ${stderr.trim() || error}\nmastd log:\n${this.log.slice(-4_000)}`);
+      // The signup token is a credential against a deployed relay.
+      const hide = (text: string) => text.replaceAll(SIGNUP_TOKEN, '<signup token>');
+      throw new Error(hide(`mast ${args.join(' ')} failed: ${stderr.trim() || error}\nmastd log:\n${this.log.slice(-4_000)}`));
     }
   }
 

@@ -1,6 +1,7 @@
 import { type Browser, type BrowserContext, type Page, expect, test } from '@playwright/test';
 import { duration } from '../src/lib/format';
-import { Device, RELAY, SIGNUP_TOKEN, until } from './device';
+import { Device, until } from './device';
+import { APP, RELAY, SIGNUP_TOKEN, pageIsCurrent } from './target';
 
 // One person's account: a laptop running mastd, and the web app in a
 // browser, joined through the relay the way a person would.
@@ -15,21 +16,23 @@ let device: Device;
 let context: BrowserContext;
 let page: Page;
 const problems: string[] = [];
-const APP = `http://127.0.0.1:${process.env.MAST_E2E_APP_PORT ?? 5175}`;
 
 async function openApp(browser: Browser): Promise<void> {
+  // A page published before it sent COEP makes WebKit warn on every load.
+  const current = await pageIsCurrent();
   context = await browser.newContext();
   page = await context.newPage();
   page.on('console', (m) => {
     // The browser logs every 4xx; those are checked below by URL instead.
     if (m.text().startsWith('Failed to load resource')) return;
+    if (!current && m.text().includes('the Cross-Origin-Embedder-Policy header is missing')) return;
     if (m.type() === 'error' || m.type() === 'warning') problems.push(`${m.type()}: ${m.text()}`);
   });
   page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
   // No request leaves for anywhere but the page's own origin and the relay.
   page.on('request', (r) => {
     const origin = new URL(r.url()).origin;
-    if (origin !== APP && origin !== new URL(RELAY).origin) problems.push(`request to ${r.url()}`);
+    if (origin !== new URL(APP).origin && origin !== new URL(RELAY).origin) problems.push(`request to ${r.url()}`);
   });
   page.on('response', (r) => {
     // Polling a pairing mailbox: 404 until a device answers.
@@ -238,6 +241,7 @@ async function buildBlock(name: string, app: string, delayMinutes: number): Prom
 }
 
 const TETRIS = 'org.example.blocks';
+const NOTES = 'org.example.notes';
 
 test('the grant’s cap is shown before trying', async () => {
   // This browser may add blocks that can be retired within a day: not one of two days.
@@ -295,7 +299,6 @@ test('a retirement started in the browser waits out the rule’s delay', async (
 test('usage in the browser agrees with `mast usage` for interval-recorded time', async () => {
   // Some time in two more apps, then nothing in front, so that every
   // interval is finished and sent: the browser can't see one still growing.
-  const NOTES = 'org.example.notes';
   const MAPS = 'org.example.maps';
   device.observe('active');
   device.observe({ foreground: { app: NOTES } });
@@ -325,6 +328,34 @@ test('usage in the browser agrees with `mast usage` for interval-recorded time',
     await expect(table.locator('tr', { hasText: g.key ?? 'Unknown' }).first()).toContainText(duration(g.seconds));
   }
   await expect(page.locator('.figure').first()).toContainText(duration(usage.total_seconds));
+  expect(problems).toEqual([]);
+});
+
+test('a rule counted on each device shows the device’s count', async () => {
+  test.skip(!(await pageIsCurrent()), 'the published page is older than per-device progress');
+  // Counted on each device on its own: the browser has no usage, so it
+  // counts the rule as the laptop does, from the intervals the laptop sent.
+  await device.addRule({
+    name: 'Notes hour on each device',
+    kind: 'block',
+    target: { any: [{ app: NOTES }] },
+    when: { aggregate: { source: 'target_seconds', window: 'day', scope: 'local', cmp: 'over', value: 3600 } },
+    action: [{ do: 'block' }],
+    retire: { delay_ms: 0 },
+  });
+  await until(async () => (await device.mast<{ outbox: number }>('status')).outbox === 0, 'the device to send the rule');
+  const all = (await device.mast<{ rules: { rule: { name?: string }; progress?: { value: number } }[] }>('rules')).rules;
+  const value = all.find((r) => r.rule.name === 'Notes hour on each device')?.progress?.value;
+  expect(value).toBeGreaterThan(0);
+
+  await page.goto('/#/rules');
+  await expect(page.locator('.rule', { hasText: 'Notes hour on each device' })).toContainText(`${duration(value!)} of 1h used on laptop`);
+  await page.getByRole('link', { name: 'Notes hour on each device' }).click();
+  await expect(page.locator('.progress-box .num').first()).toHaveText(`${duration(value!)} of 1h used on laptop`);
+  const explain = page.locator('section.explain');
+  await expect(explain).toContainText('laptop');
+  await expect(explain).toContainText(NOTES);
+  await expect(explain.locator('.explain-total')).toContainText(duration(value!));
   expect(problems).toEqual([]);
 });
 

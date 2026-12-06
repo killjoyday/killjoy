@@ -44,10 +44,25 @@ Its end-to-end tests run the built page against a local relay and a real `mastd`
 # once: pnpm install in ../relay and SIGNUP_TOKEN=test in ../relay/.dev.vars
 rcargo --pull mastd --pull mast build -p mastd -p mast-cli   # from the repository root
 MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app
-pnpm e2e:app                                     # starts wrangler dev on :8789 if nothing answers there
-pnpm e2e:app -- --browser=firefox                # runs the same suite in Playwright Firefox
+pnpm e2e:app                                     # starts wrangler dev on :8789 if nothing answers there (another
+                                                 # worktree's relay there gets reused: set MAST_E2E_RELAY=http://127.0.0.1:<port>
+                                                 # and build with the same MAST_RELAYS to use one of your own), and
+                                                 # serves build-app/ with its _headers through wrangler dev on :5175
+pnpm e2e:app --browser=firefox                   # the same suite in Playwright Firefox
+pnpm e2e:app --browser=webkit                    # and in WebKit, where it starts on this host
+pnpm e2e:app:webkit                              # WebKit from Playwright's container (needs Docker), for hosts
+                                                 # where it doesn't, such as Arch (it needs ICU 74)
 SCREENSHOTS=1 pnpm e2e:app screenshots           # into test-results/app-screens/
 ```
+
+To run it against the published page and the deployed relay instead (nothing is served locally; only `mastd` runs here, joined to that relay):
+
+```sh
+pnpm e2e:app:deployed                            # or `just web-e2e-deployed`; add --browser=firefox
+MAST_E2E_DEPLOYED=1 pnpm e2e:app:webkit          # the same in WebKit
+```
+
+It reads `MAST_RELAY_URL` and `MAST_SIGNUP_TOKEN` from `~/.config/mast/relay.env` (or `$MAST_RELAY_ENV`), and the page's address from `$MAST_WEB_APP_URL` (default the published one). Underneath, the suite takes `MAST_E2E_APP_URL`, `MAST_E2E_RELAY` and `MAST_E2E_SIGNUP_TOKEN`; with a page address set it starts no servers. Each run makes two accounts on the deployed relay that can't be deleted, and prints their ids (`made account …`). Tests of features newer than the commit in the page's `build.txt` skip themselves.
 
 `docs/web-app-*.png` are a few of those screenshots.
 

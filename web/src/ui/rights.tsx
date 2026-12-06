@@ -2,7 +2,8 @@
 // dashboard a device serves they render nothing (`rights` is null there).
 
 import { useState } from 'preact/hooks';
-import type { NewRule, Template } from '../api/types';
+import type { NewRule, RuleState, Template } from '../api/types';
+import { countedPerDevice, firstAggregate } from '../lib/describe';
 import { href } from '../lib/route';
 import { addProblem, proposals, rights } from '../state/rights';
 import { devices } from '../state/store';
@@ -59,6 +60,27 @@ export function ProposalsNote() {
       <a href={href('browser')}>What this browser may do</a>
     </p>
   );
+}
+
+/**
+ * Said on a rule counted on each device on its own: such a rule's count is
+ * worked out from each device's usage, so this browser shows it only for
+ * devices whose usage it may read. `short` is for a rule's row in a list.
+ * Null on a device's dashboard, and when nothing is missing.
+ */
+export function perDeviceGap(state: RuleState, short = false): string | null {
+  const r = rights.value;
+  const agg = firstAggregate(state.rule.when);
+  if (!r || !agg || !countedPerDevice(agg) || state.awaiting_acceptance || state.retired !== undefined) return null;
+  const theirs = (devices.value ?? []).filter((d) => d.kind === 'device' && d.valid && d.person === state.rule.subject);
+  const hidden = theirs.filter((d) => !r.detail.includes(d.id));
+  if (!state.progress) {
+    return short
+      ? 'progress not shown: this browser may not read the usage it counts'
+      : 'Each device counts this rule from its own usage. This browser may not read usage from any device it applies to, so its progress isn’t shown here.';
+  }
+  if (short || hidden.length === 0) return null;
+  return `Each device counts this rule from its own usage. This browser may not read usage from ${hidden.map((d) => d.name).join(', ')}, so ${hidden.length === 1 ? 'that device isn’t' : 'those devices aren’t'} listed.`;
 }
 
 /** Said where rules are shown, when this browser can't read them. */

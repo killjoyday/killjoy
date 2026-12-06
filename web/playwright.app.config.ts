@@ -1,48 +1,70 @@
-import { defineConfig, devices } from '@playwright/test';
+import { defineConfig } from '@playwright/test';
+import { APP, DEPLOYED, RELAY } from './e2e-app/target';
 
-// The web app against a local relay and a real device. Before running:
+// The web app against a relay and a real device. By default everything is
+// local. Before running:
 //
 //   1. the relay: `pnpm install` in relay/ and `SIGNUP_TOKEN=test` in
 //      relay/.dev.vars; this starts `wrangler dev` if nothing answers;
 //   2. the device: `rcargo --pull mastd --pull mast build -p mastd -p mast-cli`;
 //   3. the page: `pnpm build:core`, then
-//      `MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app`.
+//      `MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app`; it is served
+//      by `wrangler dev` as Cloudflare serves it, headers and all.
 //
-// Then `pnpm e2e:app`. Each test file starts its own `mastd`.
-const port = Number(process.env.MAST_E2E_APP_PORT ?? 5175);
-const relayPort = new URL(process.env.MAST_E2E_RELAY ?? 'http://127.0.0.1:8789').port;
+// Then `pnpm e2e:app` (add `--browser=firefox` or `--browser=webkit`). Each
+// test file starts its own `mastd`.
+//
+// Against a published page and a deployed relay, set MAST_E2E_APP_URL,
+// MAST_E2E_RELAY and MAST_E2E_SIGNUP_TOKEN (`just web-e2e-deployed` does,
+// from ~/.config/mast/relay.env). Then no web server or relay is started
+// here; only `mastd` runs locally, joined to the deployed relay, and every
+// run makes new accounts there. See `e2e-app/target.ts`.
+//
+// MAST_E2E_BROWSER_SERVER=ws://… runs the browser in a Playwright browser
+// server instead of launching it here, which is how WebKit runs on a host
+// that lacks its libraries (`scripts/web-e2e-webkit.sh`).
+const port = new URL(APP).port;
+const relayPort = new URL(RELAY).port;
+const server = process.env.MAST_E2E_BROWSER_SERVER;
 
 export default defineConfig({
   testDir: 'e2e-app',
   fullyParallel: false,
   workers: 1,
-  timeout: 120_000,
-  expect: { timeout: 20_000 },
+  timeout: DEPLOYED ? 240_000 : 120_000,
+  expect: { timeout: DEPLOYED ? 45_000 : 20_000 },
   reporter: [['list']],
   use: {
-    baseURL: `http://127.0.0.1:${port}`,
-    ...devices['Desktop Chrome'],
+    baseURL: APP,
     viewport: { width: 1280, height: 900 },
     // The device reckons days in UTC; so does the browser, so days agree.
-    // 'UTC' (rather than 'Etc/UTC') is accepted by both Chromium and Firefox.
+    // 'UTC' (rather than 'Etc/UTC') is accepted by Chromium, Firefox and WebKit.
     timezoneId: 'UTC',
     locale: 'en-AU',
+    ...(server ? { connectOptions: { wsEndpoint: server } } : {}),
   },
-  webServer: [
-    {
-      command: `pnpm exec wrangler dev --port ${relayPort} --ip 127.0.0.1`,
-      cwd: '../relay',
-      url: `http://127.0.0.1:${relayPort}/v1/time`,
-      reuseExistingServer: true,
-      stdout: 'ignore',
-      env: { CI: '1', WRANGLER_SEND_METRICS: 'false' },
-      timeout: 60_000,
-    },
-    {
-      command: `pnpm exec vite preview --mode app --port ${port} --strictPort --host 127.0.0.1`,
-      url: `http://127.0.0.1:${port}/`,
-      reuseExistingServer: false,
-      stdout: 'ignore',
-    },
-  ],
+  webServer: DEPLOYED
+    ? []
+    : [
+        {
+          command: `pnpm exec wrangler dev --port ${relayPort} --ip 127.0.0.1`,
+          cwd: '../relay',
+          url: `http://127.0.0.1:${relayPort}/v1/time`,
+          reuseExistingServer: true,
+          stdout: 'ignore',
+          env: { CI: '1', WRANGLER_SEND_METRICS: 'false' },
+          timeout: 60_000,
+        },
+        // build-app/ as Cloudflare serves it, with its _headers (the CSP,
+        // COOP and COEP), which `vite preview` leaves out.
+        {
+          command: `pnpm exec wrangler dev --config ../web/wrangler.app.jsonc --port ${port} --ip 127.0.0.1`,
+          cwd: '../relay',
+          url: `http://127.0.0.1:${port}/`,
+          reuseExistingServer: false,
+          stdout: 'ignore',
+          env: { CI: '1', WRANGLER_SEND_METRICS: 'false' },
+          timeout: 60_000,
+        },
+      ],
 });

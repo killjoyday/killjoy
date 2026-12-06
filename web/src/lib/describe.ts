@@ -463,6 +463,17 @@ export function retireConsequence(rule: Rule, ctx: Context): string {
   return parts.join(' ');
 }
 
+/**
+ * Whether each device counts this aggregate from its own usage alone, rather
+ * than adding up devices' contributions or counting events. Matches
+ * `is_shared_aggregate` in `mast-view`.
+ */
+export function countedPerDevice(a: Aggregate): boolean {
+  if (typeof a.source === 'object') return false;
+  const sharedWindow = a.window === 'day' || a.window === 'week' || a.window === 'hour';
+  return (a.scope ?? 'shared') !== 'shared' || !sharedWindow;
+}
+
 /** First aggregate condition in a rule, matching `first_aggregate` in the node. */
 export function firstAggregate(c: Condition | undefined): Aggregate | null {
   if (!c || c === 'always') return null;
@@ -530,10 +541,14 @@ export function progressText(rule: Rule, progress: RuleProgress, ctx: Context): 
     value: d.value,
   }));
 
+  // Counted on each device on its own: the web app lists each device it can
+  // read, highest first, and the value is the highest.
+  const each = !progress.shared && devices.length > 0;
+  if (each) summary += ` on ${devices[0]!.name}`;
   const parts = [summary];
   if (remaining) parts.push(remaining);
   let inline = parts.join(', ');
-  if (progress.shared && devices.length > 0) {
+  if ((progress.shared && devices.length > 0) || devices.length > 1) {
     inline += ` (${devices.map((d) => `${d.name} ${d.text}`).join(', ')})`;
   }
   return { summary, remaining, devices, inline };
