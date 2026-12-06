@@ -830,9 +830,10 @@ impl Node {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
-            // A sound hold running out may stop counting with nothing to
-            // report it: tick then, so the count stops there and goes out
-            // as it does when counting stops.
+            // A hold running out changes what counts with nothing to report
+            // it: a sound hold may stop counting, and a site hold moves the
+            // count from the site to the browser. Tick then, so the count
+            // changes there and goes out as it does when counting stops.
             if let Some(until) = st.tracker.held_until() {
                 next_change = Some(next_change.map_or(until, |c| c.min(until)));
             }
@@ -853,6 +854,7 @@ impl Node {
                         now.time,
                         &all_rules,
                         &desktop_app,
+                        &st.labeler,
                     ) {
                         next_change = Some(next_change.map_or(deadline, |c| c.min(deadline)));
                     }
@@ -896,8 +898,11 @@ impl Node {
                             if app_level_blocks.contains(&block.rule) {
                                 continue;
                             }
-                            if browser::target_reachable_via_browser(&block.target, &desktop_app)
-                                && enforce::first_supported(&block.action, &supported).is_none()
+                            if browser::target_reachable_via_browser(
+                                &block.target,
+                                &desktop_app,
+                                &st.labeler,
+                            ) && enforce::first_supported(&block.action, &supported).is_none()
                                 && block.action.iter().any(browser::browser_can_enforce)
                             {
                                 delegated_to_browser.insert(block.rule.clone());
@@ -914,7 +919,11 @@ impl Node {
                             || rs.lifted
                             || !rs.applies_here
                             || rs.rule.on_silence.policy != SilencePolicy::Enforce
-                            || !browser::target_reachable_via_browser(&rs.rule.target, &desktop_app)
+                            || !browser::target_reachable_via_browser(
+                                &rs.rule.target,
+                                &desktop_app,
+                                &st.labeler,
+                            )
                         {
                             continue;
                         }

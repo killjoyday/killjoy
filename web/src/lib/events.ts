@@ -53,7 +53,7 @@ export function eventText(e: StoredEvent, ctx: Context): string {
     }
     case 'core/session': {
       const cause = CAUSES[str(d.cause) ?? ''];
-      const base = d.kind === 'unlock' ? 'Unlocked' : `Opened ${what(d)}`;
+      const base = d.kind === 'unlock' ? 'Unlocked' : `Opened ${what(d)}${d.section ? `, ${String(d.section)}` : ''}`;
       return cause ? `${base} ${cause}` : base;
     }
     case 'core/notification':

@@ -652,7 +652,16 @@ impl<'a> Ctx<'a> {
                 .opens
                 .iter()
                 .filter(|o| o.sender == me && inside(o.time))
-                .filter(|o| self.matches(&r.rule.target, &o.act, view))
+                // An open counts when it moves the front into the target:
+                // what it opened matches, and what was in front before
+                // doesn't.
+                .filter(|o| {
+                    self.matches(&r.rule.target, &o.act, view)
+                        && !o
+                            .from
+                            .as_ref()
+                            .is_some_and(|from| self.matches(&r.rule.target, from, view))
+                })
                 .map(|o| {
                     leaves(o.time);
                     1.0

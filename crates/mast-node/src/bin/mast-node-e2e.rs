@@ -41,6 +41,7 @@ const REDDIT: &str = "com.reddit.frontpage";
 const TWITCH: &str = "tv.twitch.android.app";
 const NOTES: &str = "org.example.notes";
 const GAME: &str = "org.example.dinnergame";
+const FIREFOX: &str = "firefox";
 
 struct Device {
     name: &'static str,
@@ -112,6 +113,47 @@ impl Device {
             .decide(DecideQuery {
                 app: Some(app.into()),
                 domain: None,
+            })
+            .await?
+            .allowed)
+    }
+
+    /// Puts Firefox in front, if it isn't, showing `domain`, as its
+    /// extension reports it.
+    async fn visit(&self, domain: Option<&str>) -> Result<BrowserDecision> {
+        let at = self.now().await?;
+        self.node
+            .browser_heartbeat(BrowserHeartbeat {
+                browser: "firefox".into(),
+                enabled: true,
+                incognito_allowed: true,
+                extension_version: None,
+                at,
+            })
+            .await?;
+        self.node
+            .observe(FakePlatform::foreground(at, FIREFOX))
+            .await?;
+        Ok(self
+            .node
+            .browser_observation(BrowserObservation {
+                browser: "firefox".into(),
+                domain: domain.map(str::to_owned),
+                section: None,
+                title: None,
+                at,
+                incognito: false,
+                audible: false,
+            })
+            .await?)
+    }
+
+    async fn site_allowed(&self, domain: &str) -> Result<bool> {
+        Ok(self
+            .node
+            .decide(DecideQuery {
+                app: Some(FIREFOX.into()),
+                domain: Some(domain.into()),
             })
             .await?
             .allowed)
@@ -410,6 +452,85 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         .map(|g| g.seconds)
         .sum();
     ok(format!("A's usage summary counts {total} s of youtube"));
+
+    step("opens of a site on A and B count toward one shared limit of 3");
+    let opens = a
+        .node
+        .add_rule(NewRule::from_value(serde_json::json!({
+            "kind": "block",
+            "name": "Reddit three times a day",
+            "target": { "any": [{ "domain": "reddit.com" }] },
+            "when": { "aggregate": { "source": "target_opens", "window": "day",
+                                     "scope": "shared", "cmp": "at_least", "value": 3.0 } },
+            "time": far_from_day_start(),
+            "action": [{ "do": "block", "close": false }],
+        }))?)
+        .await?;
+    wait_for("B has the limit on opens", SYNC, || async {
+        Ok(b.node
+            .rules()
+            .await?
+            .rules
+            .iter()
+            .any(|r| r.rule.id == opens.rule.id))
+    })
+    .await?;
+    // On A: Reddit, the next page (a moment with no site), another site,
+    // Reddit again. Two opens.
+    a.visit(Some("reddit.com")).await?;
+    a.visit(None).await?;
+    a.visit(Some("reddit.com")).await?;
+    a.visit(Some("example.org")).await?;
+    a.visit(Some("reddit.com")).await?;
+    let explained = a.node.explain_rule(opens.rule.id.clone()).await?;
+    if explained.aggregates[0].own != 2.0 {
+        bail!(
+            "A counted {} opens of reddit, not 2",
+            explained.aggregates[0].own
+        );
+    }
+    a.node
+        .observe(FakePlatform::foreground(a.now().await?, NOTES))
+        .await?;
+    if !a.site_allowed("reddit.com").await? {
+        bail!("A blocked reddit after 2 of 3 opens");
+    }
+    ok("two opens on A: still allowed");
+    // A sends its count when counting stops; B's third open reaches it.
+    let a_id = a.node.device()?;
+    wait_for("B hears A's two opens", SYNC, || async {
+        Ok(b.node.rules().await?.rules.iter().any(|r| {
+            r.rule.id == opens.rule.id
+                && r.progress.as_ref().is_some_and(|p| {
+                    p.by_device
+                        .iter()
+                        .any(|d| d.device == a_id && d.value >= 2.0)
+                })
+        }))
+    })
+    .await?;
+    let decision = b.visit(Some("reddit.com")).await?;
+    if decision.allowed {
+        bail!("B's open, the third, didn't reach the limit");
+    }
+    ok("B's open is the third: B blocks reddit");
+    wait_for("A blocks reddit", SYNC, || async {
+        Ok(!a.site_allowed("reddit.com").await?)
+    })
+    .await?;
+    let explained = b.node.explain_rule(opens.rule.id.clone()).await?;
+    let from_a = explained.aggregates[0]
+        .other_counted
+        .iter()
+        .filter(|p| p.device.as_ref() == Some(&a_id))
+        .count();
+    if from_a != 2 {
+        bail!("B's \"what counted\" shows {from_a} of A's opens, not 2");
+    }
+    b.node
+        .observe(FakePlatform::foreground(b.now().await?, NOTES))
+        .await?;
+    ok("A blocks reddit too, and B's \"what counted\" lists A's two opens");
 
     step("an allow added later waits out the block's 20 s retirement delay");
     let block = a

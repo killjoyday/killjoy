@@ -118,6 +118,18 @@ Body types are listed in `docs/spec.md` and defined in `crates/mast-model/src/ev
 
 Only `duration_ms` (and `state`) are required. `audible` is omitted when false. `title` is sensitive and goes only in `detail` streams. Neither type may carry a slot.
 
+**Opens and unlocks.** A `core/session` of kind `open` says what came to the front at `time` and, in `from`, what was in front just before it. A device records one whenever the app, site or section in front changes (`docs/node.md`, "Observation").
+
+```jsonc
+// core/session: kind is "open" or "unlock"; cause is "notification", "link", "launcher" or "unknown"
+{ "kind": "open", "app": "org.mozilla.firefox", "domain": "youtube.com", "service": "youtube",
+  "category": "video", "section": "shorts", "cause": "link",
+  "from": { "app": "org.mozilla.firefox", "domain": "youtube.com", "service": "youtube",
+            "category": "video", "section": "feed" } }
+```
+
+Only `kind` is required; an unlock names nothing. A limit on opens of a target counts an open that the target matches and whose `from` it doesn't match: the moments the front moves into the target from outside it (`docs/engine.md`, "Aggregates"). An open with no `from` (nothing was in front, or a device recorded it before `from` existed) counts for every target it matches.
+
 ### Rules log
 
 A relay could hold back one device's `rules` events from another: a retirement, an allow's cancellation or a stricter mapping. So each `core/heartbeat` carries a `rules` field counting what its sender has sent there:

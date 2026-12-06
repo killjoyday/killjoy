@@ -8,7 +8,7 @@ use mast_api::{BrowserDecision, BrowserHeartbeat, BrowserObservation, BrowserRes
 use mast_catalog::Catalog;
 use mast_engine::{Activity, Engine, Facts, Now, RuleState};
 use mast_model::{
-    Action, Body, ClientId, Condition, CoreEvent, Decoded, EventId, Matcher, Rule, RuleKind,
+    Action, Body, ClientId, Condition, CoreEvent, Decoded, EventId, Label, Matcher, Rule, RuleKind,
     SilencePolicy, StreamId, Target, TimeMs, Usage, Window,
 };
 use serde::{Deserialize, Serialize};
@@ -249,23 +249,30 @@ pub(crate) fn heartbeat_healthy(state: Option<&BrowserState>, now: TimeMs) -> bo
 }
 
 /// Whether a block rule's target could be reached through a browser.
-pub(crate) fn target_reachable_via_browser(target: &Target, browser_app: &str) -> bool {
+pub(crate) fn target_reachable_via_browser(
+    target: &Target,
+    browser_app: &str,
+    labeler: &Labeler,
+) -> bool {
     let canon = canonical_browser(browser_app);
     match target {
         Target::AllExcept(except) => !except
             .iter()
             .any(|m| matches!(m, Matcher::App(a) if canonical_browser(a) == canon)),
-        Target::Any(matchers) => matchers.iter().any(matcher_reachable_via_browser),
+        Target::Any(matchers) => matchers
+            .iter()
+            .any(|m| matcher_reachable_via_browser(m, labeler)),
     }
 }
 
-fn matcher_reachable_via_browser(matcher: &Matcher) -> bool {
+/// Whether a matcher could name a site: services and categories with no
+/// site in the catalogue or the account's mappings (the phone, the clock)
+/// can't. One the catalogue doesn't know could, so it fails closed.
+fn matcher_reachable_via_browser(matcher: &Matcher, labeler: &Labeler) -> bool {
     match matcher {
         Matcher::Domain(_) | Matcher::Section { .. } => true,
-        // Known native-only services in the built-in catalogue have no web domains;
-        // everything else fails closed as web-reachable.
-        Matcher::Service(svc) => !matches!(svc.as_str(), "signal" | "maps" | "phone" | "clock"),
-        Matcher::Category(cat) => !matches!(cat.as_str(), "essential" | "navigation"),
+        Matcher::Service(service) => labeler.may_name_a_site(&Label::Service(service.clone())),
+        Matcher::Category(category) => labeler.may_name_a_site(&Label::Category(category.clone())),
         Matcher::App(_) | Matcher::Device(_) | Matcher::Local { .. } => false,
     }
 }
@@ -309,7 +316,7 @@ pub(crate) fn synthetic_usage_for_rule(
                     ..Usage::default()
                 });
             }
-            Matcher::Service(service) if matcher_reachable_via_browser(matcher) => {
+            Matcher::Service(service) if matcher_reachable_via_browser(matcher, labeler) => {
                 let category = Catalog::builtin()
                     .category_of_service(service)
                     .map(str::to_owned);
@@ -321,7 +328,7 @@ pub(crate) fn synthetic_usage_for_rule(
                     ..Usage::default()
                 });
             }
-            Matcher::Category(category) if matcher_reachable_via_browser(matcher) => {
+            Matcher::Category(category) if matcher_reachable_via_browser(matcher, labeler) => {
                 return Some(Usage {
                     seconds,
                     app: Some(browser_app.to_owned()),
@@ -487,6 +494,7 @@ pub(crate) fn next_silence_deadline(
     now: TimeMs,
     rules: &[RuleState],
     browser_app: &str,
+    labeler: &Labeler,
 ) -> Option<TimeMs> {
     let state = state?;
     let (Some(hb), Some(hb_at)) = (&state.last_heartbeat, state.last_heartbeat_at) else {
@@ -501,7 +509,7 @@ pub(crate) fn next_silence_deadline(
             || rs.retired
             || !rs.applies_here
             || rs.rule.on_silence.policy == SilencePolicy::Ignore
-            || !target_reachable_via_browser(&rs.rule.target, browser_app)
+            || !target_reachable_via_browser(&rs.rule.target, browser_app, labeler)
         {
             continue;
         }
@@ -517,6 +525,56 @@ pub(crate) fn next_silence_deadline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mast_model::{Mapping, MappingOp};
+
+    #[test]
+    fn the_catalogue_says_which_services_and_categories_have_sites() {
+        let mut labeler = Labeler::new(Catalog::builtin());
+        let reachable = |labeler: &Labeler, m: Matcher| {
+            target_reachable_via_browser(&Target::Any(vec![m]), "firefox", labeler)
+        };
+        let service = |s: &str| Matcher::Service(s.into());
+        let category = |c: &str| Matcher::Category(c.into());
+        // No website in the catalogue.
+        for name in ["signal", "maps", "phone", "clock", "osmand"] {
+            assert!(!reachable(&labeler, service(name)), "{name}");
+        }
+        assert!(!reachable(&labeler, category("essential")));
+        // Sites, and names the catalogue doesn't know, which fail closed.
+        for name in ["youtube", "waze", "someones-own-service"] {
+            assert!(reachable(&labeler, service(name)), "{name}");
+        }
+        assert!(reachable(&labeler, category("navigation")), "waze.com");
+        assert!(reachable(&labeler, category("video")));
+        assert!(reachable(&labeler, category("made-up")));
+        assert!(!reachable(&labeler, Matcher::App("org.signal".into())));
+
+        // A mapping can put a site under a service that has none.
+        let map = |member: Matcher, label: Label| Mapping {
+            op: MappingOp::Add,
+            member,
+            label,
+        };
+        labeler.add(
+            TimeMs(1),
+            EventId::new_unchecked("e1"),
+            map(
+                Matcher::App("org.example.clock".into()),
+                Label::Service("clock".into()),
+            ),
+        );
+        assert!(!reachable(&labeler, service("clock")), "an app is no site");
+        labeler.add(
+            TimeMs(2),
+            EventId::new_unchecked("e2"),
+            map(
+                Matcher::Domain("time.example".into()),
+                Label::Category("essential/time".into()),
+            ),
+        );
+        assert!(reachable(&labeler, category("essential")));
+        assert!(!reachable(&labeler, service("clock")));
+    }
 
     #[test]
     fn canonicalizes_browser_names_across_compositors() {

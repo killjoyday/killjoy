@@ -15,7 +15,13 @@
 //!
 //! Sound that stops is held for [`SOUND_HOLD_MS`] before the foreground
 //! stops counting as audible, so a player pausing between tracks doesn't
-//! split the interval each time.
+//! split the interval each time. A browser that stops naming a site is held
+//! for [`SITE_HOLD_MS`] before the site leaves the front, so the moment
+//! between two pages doesn't split the site's interval or make an open.
+//!
+//! Each open records what came to the front and what was in front before
+//! it, so a limit on opens counts the moments the front moves into its
+//! target (`mast_model::Session`).
 //!
 //! Finished intervals come back from [`Tracker::on`] to be recorded. The two
 //! still growing are in [`Tracker::open`], for the node to show the engine
@@ -26,8 +32,8 @@
 use mast_catalog::Catalog;
 use mast_model::observe::{Beats, Interval, LONGEST_INTERVAL_MS, PULSE_MS};
 use mast_model::{
-    CoreEvent, Foreground as ForegroundEvent, Notification, Presence, PresenceState, Session,
-    SessionCause, SessionKind, TimeMs,
+    CoreEvent, Foreground as ForegroundEvent, Front, Notification, Presence, PresenceState,
+    Session, SessionCause, TimeMs,
 };
 
 /// An app opened this soon after one of its notifications was opened by it.
@@ -48,6 +54,14 @@ pub const IMPORT_STEP_MS: i64 = PULSE_MS / 2;
 /// none at all for a player that never stops for longer.
 pub const SOUND_HOLD_MS: i64 = 30_000;
 
+/// How long a browser showing a site can report no site before the site
+/// leaves the front. Between two pages, and while a tab is switched or a
+/// page starts loading, a browser briefly names no site; a report of a site
+/// within this time carries on as if nothing happened, so fast page changes
+/// cost no events. A real switch to a blank tab or the browser's own pages
+/// is counted as the site it left for this long.
+pub const SITE_HOLD_MS: i64 = 3_000;
+
 /// What is in front of the person.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Foreground {
@@ -64,6 +78,11 @@ impl Foreground {
     /// The same app, site and section: no new open.
     fn same_activity(&self, other: &Foreground) -> bool {
         self.app == other.app && self.domain == other.domain && self.section == other.section
+    }
+
+    /// `next` is this browser with no site: held for [`SITE_HOLD_MS`].
+    fn loses_its_site(&self, next: &Foreground) -> bool {
+        self.domain.is_some() && next.domain.is_none() && self.app == next.app
     }
 
     /// `held`: its sound has stopped, but less than [`SOUND_HOLD_MS`] ago.
@@ -125,6 +144,9 @@ pub struct Tracker {
     /// What is in front stopped playing sound and counts as audible until
     /// then (see [`SOUND_HOLD_MS`]).
     held_until: Option<TimeMs>,
+    /// The browser in front reported no site: it takes the front then,
+    /// unless a site is reported first (see [`SITE_HOLD_MS`]).
+    no_site: Option<(TimeMs, Foreground)>,
 }
 
 impl Tracker {
@@ -139,6 +161,7 @@ impl Tracker {
             presence: Beats::new(PULSE_MS),
             last_notification: None,
             held_until: None,
+            no_site: None,
         }
     }
 
@@ -147,43 +170,42 @@ impl Tracker {
     /// notifications.
     pub fn on(&mut self, at: TimeMs, signal: Signal) -> Vec<(TimeMs, CoreEvent)> {
         let mut out = Vec::new();
-        self.end_hold(at, &mut out);
+        self.end_holds(at, &mut out);
         // The state until now, before anything changes.
         self.beat(at, &mut out);
         match signal {
+            Signal::Foreground(Some(next))
+                if !self.locked
+                    && self
+                        .front
+                        .as_ref()
+                        .is_some_and(|current| current.loses_its_site(&next)) =>
+            {
+                // The site stays in front for now. A second report with no
+                // site keeps the time the first one came.
+                let until = self.no_site.as_ref().map_or(at.plus(SITE_HOLD_MS), |n| n.0);
+                self.no_site = Some((until, next));
+            }
             Signal::Foreground(next) => {
-                let opened = match (&self.front, &next) {
-                    (Some(current), Some(next)) => !current.same_activity(next),
-                    (None, Some(_)) => true,
-                    _ => false,
-                };
-                if opened {
-                    if let Some(next) = &next {
-                        out.push((at, self.session_open(at, next)));
-                    }
-                }
-                self.held_until = self.hold(at, next.as_ref());
-                self.front = next;
+                self.no_site = None;
+                self.change_front(at, next, &mut out);
             }
             Signal::Idle => self.idle = true,
             Signal::Active => self.idle = false,
             Signal::Locked => {
                 self.locked = true;
                 self.held_until = None;
+                // What the browser last reported is in front when it is
+                // unlocked; nothing is in front while it is locked, so the
+                // change makes no open.
+                if let Some((_, next)) = self.no_site.take() {
+                    self.front = Some(next);
+                }
             }
             Signal::Unlocked => {
                 self.locked = false;
                 self.idle = false;
-                out.push((
-                    at,
-                    CoreEvent::Session(Session {
-                        kind: SessionKind::Unlock,
-                        app: None,
-                        service: None,
-                        category: None,
-                        cause: SessionCause::Unknown,
-                    }),
-                ));
+                out.push((at, CoreEvent::Session(Session::unlock())));
             }
             Signal::Notification { app } => {
                 let labels = self.catalog.labels(Some(&app), None);
@@ -203,10 +225,31 @@ impl Tracker {
         out
     }
 
+    /// Puts `next` in front at `at`, recording an open if it is a different
+    /// app, site or section.
+    fn change_front(
+        &mut self,
+        at: TimeMs,
+        next: Option<Foreground>,
+        out: &mut Vec<(TimeMs, CoreEvent)>,
+    ) {
+        if let Some(next) = &next {
+            if self
+                .front
+                .as_ref()
+                .is_none_or(|current| !current.same_activity(next))
+            {
+                out.push((at, self.session_open(at, next)));
+            }
+        }
+        self.held_until = self.hold(at, next.as_ref());
+        self.front = next;
+    }
+
     /// Finishes both intervals, for a clean shutdown.
     pub fn stop(&mut self, at: TimeMs) -> Vec<(TimeMs, CoreEvent)> {
         let mut out = Vec::new();
-        self.end_hold(at, &mut out);
+        self.end_holds(at, &mut out);
         self.beat(at, &mut out);
         if let Some(interval) = self.shown.finish() {
             self.push_foreground(interval, &mut out);
@@ -251,11 +294,16 @@ impl Tracker {
         })
     }
 
-    /// When the sound hold on what is in front runs out, if one is running.
-    /// Counting may stop then, which nothing reports, so the node wakes
-    /// for it.
+    /// When the next hold runs out, if one is running: the sound hold on
+    /// what is in front, after which counting may stop, or the hold on a
+    /// site the browser no longer names, after which time counts toward
+    /// the browser instead. Nothing reports either, so the node wakes for
+    /// it.
     pub fn held_until(&self) -> Option<TimeMs> {
-        self.held_until
+        match (self.held_until, self.no_site.as_ref().map(|n| n.0)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// When the foreground that is about to replace the current one stops
@@ -275,14 +323,36 @@ impl Tracker {
         }
     }
 
-    /// Ends a hold that ran out by `at`, where it ran out: the audible
-    /// interval reaches that moment and a silent one starts there.
-    fn end_hold(&mut self, at: TimeMs, out: &mut Vec<(TimeMs, CoreEvent)>) {
-        let Some(until) = self.held_until.filter(|until| *until <= at) else {
-            return;
-        };
+    /// Ends the holds that ran out by `at`, in order, each where it ran
+    /// out. A sound hold: the audible interval reaches that moment and a
+    /// silent one starts there. A site hold: the site's interval reaches
+    /// that moment and the browser with no site comes to the front.
+    fn end_holds(&mut self, at: TimeMs, out: &mut Vec<(TimeMs, CoreEvent)>) {
+        loop {
+            let sound = self.held_until.filter(|until| *until <= at);
+            let site = self
+                .no_site
+                .as_ref()
+                .map(|n| n.0)
+                .filter(|until| *until <= at);
+            match (sound, site) {
+                (Some(sound), Some(site)) if site < sound => self.end_site_hold(site, out),
+                (Some(sound), _) => {
+                    self.beat(sound, out);
+                    self.held_until = None;
+                    self.beat(sound, out);
+                }
+                (None, Some(site)) => self.end_site_hold(site, out),
+                (None, None) => return,
+            }
+        }
+    }
+
+    /// The browser with no site comes to the front at `until`.
+    fn end_site_hold(&mut self, until: TimeMs, out: &mut Vec<(TimeMs, CoreEvent)>) {
         self.beat(until, out);
-        self.held_until = None;
+        let next = self.no_site.take().map(|n| n.1);
+        self.change_front(until, next, out);
         self.beat(until, out);
     }
 
@@ -380,27 +450,35 @@ impl Tracker {
         ));
     }
 
+    /// An open of `foreground`, from what is in front now.
     fn session_open(&self, at: TimeMs, foreground: &Foreground) -> CoreEvent {
-        let labels = self
-            .catalog
-            .labels(foreground.app.as_deref(), foreground.domain.as_deref());
         let from_notification = match (&self.last_notification, &foreground.app) {
             (Some((app, when)), Some(opened)) => {
                 app == opened && at.since(*when) <= NOTIFICATION_CAUSE_MS
             }
             _ => false,
         };
-        CoreEvent::Session(Session {
-            kind: SessionKind::Open,
+        let cause = if from_notification {
+            SessionCause::Notification
+        } else {
+            SessionCause::Unknown
+        };
+        let from = self.front.as_ref().map(|front| self.front_of(front));
+        CoreEvent::Session(Session::open(self.front_of(foreground), from, cause))
+    }
+
+    /// What `foreground` is, labelled from the catalogue.
+    fn front_of(&self, foreground: &Foreground) -> Front {
+        let labels = self
+            .catalog
+            .labels(foreground.app.as_deref(), foreground.domain.as_deref());
+        Front {
             app: foreground.app.clone(),
+            domain: foreground.domain.clone(),
             service: labels.service,
             category: labels.category,
-            cause: if from_notification {
-                SessionCause::Notification
-            } else {
-                SessionCause::Unknown
-            },
-        })
+            section: foreground.section.clone(),
+        }
     }
 }
 
@@ -421,6 +499,7 @@ fn push_presence(interval: Interval<PresenceState>, out: &mut Vec<(TimeMs, CoreE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mast_model::SessionKind;
 
     fn app(name: &str) -> Signal {
         Signal::Foreground(Some(Foreground {
@@ -774,5 +853,201 @@ mod tests {
         assert!(fgs(&events).is_empty());
         assert!(tracker.open().is_empty());
         assert!(tracker.stop(TimeMs(0)).is_empty());
+    }
+
+    fn page(domain: Option<&str>, section: Option<&str>) -> Signal {
+        Signal::Foreground(Some(Foreground {
+            app: Some("firefox".into()),
+            domain: domain.map(Into::into),
+            section: section.map(Into::into),
+            ..Foreground::default()
+        }))
+    }
+
+    /// Opens as (time, domain, section, the domain and section it came from).
+    #[allow(clippy::type_complexity)]
+    fn opens(
+        events: &[(TimeMs, CoreEvent)],
+    ) -> Vec<(
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<(Option<String>, Option<String>)>,
+    )> {
+        events
+            .iter()
+            .filter_map(|(at, event)| match event {
+                CoreEvent::Session(s) if s.kind == SessionKind::Open => Some((
+                    at.0,
+                    s.domain.clone(),
+                    s.section.clone(),
+                    s.from
+                        .as_ref()
+                        .map(|f| (f.domain.clone(), f.section.clone())),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn some(text: &str) -> Option<String> {
+        Some(text.into())
+    }
+
+    #[test]
+    fn an_open_names_the_site_and_section_and_what_was_in_front() {
+        let mut tracker = tracker();
+        let mut out = tracker.on(TimeMs(0), page(None, None));
+        out.extend(tracker.on(TimeMs(10_000), page(Some("youtube.com"), Some("feed"))));
+        out.extend(tracker.on(TimeMs(20_000), page(Some("youtube.com"), Some("shorts"))));
+        assert_eq!(
+            opens(&out),
+            vec![
+                (0, None, None, None),
+                (
+                    10_000,
+                    some("youtube.com"),
+                    some("feed"),
+                    Some((None, None))
+                ),
+                (
+                    20_000,
+                    some("youtube.com"),
+                    some("shorts"),
+                    Some((some("youtube.com"), some("feed")))
+                ),
+            ]
+        );
+        let shorts = out
+            .iter()
+            .rev()
+            .find_map(|(_, e)| match e {
+                CoreEvent::Session(s) => Some(s),
+                _ => None,
+            })
+            .expect("an open");
+        assert_eq!(shorts.service.as_deref(), Some("youtube"));
+        assert_eq!(
+            shorts.from.as_ref().and_then(|f| f.service.as_deref()),
+            Some("youtube")
+        );
+    }
+
+    #[test]
+    fn a_moment_with_no_site_between_pages_changes_nothing() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), page(Some("reddit.com"), None));
+        // The browser names no site while the next page loads, twice.
+        let mut out = tracker.on(TimeMs(10_000), page(None, None));
+        out.extend(tracker.on(TimeMs(10_400), page(Some("reddit.com"), None)));
+        out.extend(tracker.on(TimeMs(14_000), page(None, None)));
+        out.extend(tracker.on(
+            TimeMs(14_000 + SITE_HOLD_MS - 1),
+            page(Some("reddit.com"), None),
+        ));
+        out.extend(ticks(&mut tracker, 30_000, 60_000));
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(
+            fgs(&tracker.open()),
+            vec![(0, Some("firefox".into()), 60_000)]
+        );
+
+        // Between two sites, the next site comes from the first at once.
+        let out = tracker.on(TimeMs(61_000), page(None, None));
+        assert!(out.is_empty());
+        let out = tracker.on(TimeMs(62_000), page(Some("example.org"), None));
+        assert_eq!(fgs(&out), vec![(0, Some("firefox".into()), 62_000)]);
+        assert_eq!(
+            opens(&out),
+            vec![(
+                62_000,
+                some("example.org"),
+                None,
+                Some((some("reddit.com"), None))
+            )]
+        );
+    }
+
+    #[test]
+    fn a_site_the_browser_stops_naming_leaves_the_front_after_the_hold() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), page(Some("reddit.com"), None));
+        assert!(tracker.on(TimeMs(20_000), page(None, None)).is_empty());
+        assert_eq!(tracker.held_until(), Some(TimeMs(20_000 + SITE_HOLD_MS)));
+        // A second report with no site doesn't put it off.
+        assert!(tracker.on(TimeMs(21_000), page(None, None)).is_empty());
+        // The node wakes when the hold runs out; a late tick does the same.
+        let out = tracker.on(TimeMs(30_000), Signal::Tick);
+        let blank = 20_000 + SITE_HOLD_MS;
+        let ended: Vec<_> = out
+            .iter()
+            .filter_map(|(at, e)| match e {
+                CoreEvent::Foreground(f) => Some((at.0, f.domain.clone(), f.duration_ms)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ended, vec![(0, some("reddit.com"), blank as u64)]);
+        assert_eq!(
+            opens(&out),
+            vec![(blank, None, None, Some((some("reddit.com"), None)))]
+        );
+        assert_eq!(tracker.held_until(), None);
+        assert_eq!(
+            fgs(&tracker.open()),
+            vec![(blank, Some("firefox".into()), (30_000 - blank) as u64)]
+        );
+
+        // Locking during the hold: the browser with no site is in front
+        // when it is unlocked, with no open while locked.
+        let mut tracker = super::Tracker::new(Catalog::builtin());
+        tracker.on(TimeMs(0), page(Some("reddit.com"), None));
+        tracker.on(TimeMs(10_000), page(None, None));
+        let locked = tracker.on(TimeMs(11_000), Signal::Locked);
+        assert!(opens(&locked).is_empty());
+        assert_eq!(tracker.held_until(), None);
+        tracker.on(TimeMs(50_000), Signal::Unlocked);
+        let back = tracker.on(TimeMs(51_000), page(Some("reddit.com"), None));
+        assert_eq!(
+            opens(&back),
+            vec![(51_000, some("reddit.com"), None, Some((None, None)))]
+        );
+    }
+
+    /// What the hold saves in an hour of fast clicking: a page every ten
+    /// seconds, each preceded by half a second with no site, ticks every
+    /// fifteen seconds.
+    fn fast_clicking_hour(sites: &[&str]) -> (usize, usize) {
+        let mut tracker = tracker();
+        let mut out = tracker.on(TimeMs(0), page(Some(sites[0]), None));
+        let mut tick = 15_000;
+        for click in 1..360i64 {
+            let at = click * 10_000;
+            while tick < at {
+                out.extend(tracker.on(TimeMs(tick), Signal::Tick));
+                tick += 15_000;
+            }
+            out.extend(tracker.on(TimeMs(at), page(None, None)));
+            let site = sites[click as usize % sites.len()];
+            out.extend(tracker.on(TimeMs(at + 500), page(Some(site), None)));
+        }
+        out.extend(tracker.stop(TimeMs(3_600_000)));
+        let foreground = out
+            .iter()
+            .filter(|(_, e)| matches!(e, CoreEvent::Foreground(_)))
+            .count();
+        (foreground, opens(&out).len())
+    }
+
+    #[test]
+    fn fast_page_changes_cost_events_only_for_changes_of_site() {
+        // Within one site: one interval, one open. Without the hold this
+        // hour was 719 intervals and 719 opens.
+        assert_eq!(fast_clicking_hour(&["reddit.com"]), (1, 1));
+        // Between sites: an interval and an open per change. Without the
+        // hold, 719 of each: every change was two.
+        assert_eq!(
+            fast_clicking_hour(&["reddit.com", "example.org"]),
+            (360, 360)
+        );
     }
 }

@@ -109,10 +109,30 @@
     },
     {
       "data": {
+        "app": "org.mozilla.firefox",
+        "category": "video",
+        "cause": "link",
+        "domain": "youtube.com",
+        "from": {
+          "app": "org.mozilla.firefox",
+          "category": "video",
+          "domain": "youtube.com",
+          "section": "feed",
+          "service": "youtube"
+        },
+        "kind": "open",
+        "section": "shorts",
+        "service": "youtube"
+      },
+      "time": 1796100010000,
+      "type": "core/session"
+    },
+    {
+      "data": {
         "app": "org.signal",
         "service": "signal"
       },
-      "time": 1796100010000,
+      "time": 1796100011000,
       "type": "core/notification"
     },
     {
@@ -120,7 +140,7 @@
         "key": "location",
         "value": "home"
       },
-      "time": 1796100011000,
+      "time": 1796100012000,
       "type": "core/context"
     },
     {
@@ -131,7 +151,7 @@
         "kind": "enforced",
         "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
       },
-      "time": 1796100012000,
+      "time": 1796100013000,
       "type": "core/receipt"
     },
     {
@@ -142,7 +162,7 @@
         "kind": "attempt",
         "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
       },
-      "time": 1796100013000,
+      "time": 1796100014000,
       "type": "core/receipt"
     },
     {
@@ -153,7 +173,7 @@
         "kind": "exit_used",
         "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
       },
-      "time": 1796100014000,
+      "time": 1796100015000,
       "type": "core/receipt"
     },
     {
@@ -164,7 +184,7 @@
         "kind": "unenforced",
         "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
       },
-      "time": 1796100015000,
+      "time": 1796100016000,
       "type": "core/receipt"
     },
     {
@@ -175,7 +195,7 @@
         "kind": "tamper",
         "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
       },
-      "time": 1796100016000,
+      "time": 1796100017000,
       "type": "core/receipt"
     },
     {
@@ -185,7 +205,7 @@
         "text": "not worth it",
         "value": 2.5
       },
-      "time": 1796100017000,
+      "time": 1796100018000,
       "type": "core/report"
     },
     {
@@ -194,7 +214,7 @@
         "day": "2026-12-01",
         "seconds": 5400
       },
-      "time": 1796100018000,
+      "time": 1796100019000,
       "type": "core/total"
     },
     {
@@ -203,7 +223,7 @@
         "seconds": 3600,
         "service": "youtube"
       },
-      "time": 1796100019000,
+      "time": 1796100020000,
       "type": "core/total"
     },
     {
@@ -396,7 +416,7 @@
           ]
         }
       },
-      "time": 1796100020000,
+      "time": 1796100021000,
       "type": "core/rule"
     },
     {
@@ -427,7 +447,7 @@
         },
         "when": "always"
       },
-      "time": 1796100021000,
+      "time": 1796100022000,
       "type": "core/rule"
     },
     {
@@ -464,21 +484,21 @@
         },
         "when": "always"
       },
-      "time": 1796100022000,
+      "time": 1796100023000,
       "type": "core/rule"
     },
     {
       "data": {
         "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
       },
-      "time": 1796100023000,
+      "time": 1796100024000,
       "type": "core/retire"
     },
     {
       "data": {
         "retire": "01M8QYE280E50J4GTHE1R259DY"
       },
-      "time": 1796100024000,
+      "time": 1796100025000,
       "type": "core/cancel"
     },
     {
@@ -491,7 +511,7 @@
         },
         "op": "add"
       },
-      "time": 1796100025000,
+      "time": 1796100026000,
       "type": "core/mapping"
     },
     {
@@ -504,7 +524,7 @@
         },
         "op": "remove"
       },
-      "time": 1796100026000,
+      "time": 1796100027000,
       "type": "core/mapping"
     },
     {
@@ -514,7 +534,7 @@
         "value": 1234.5,
         "window_start": 1796097600000
       },
-      "time": 1796100027000,
+      "time": 1796100028000,
       "type": "core/contribution"
     },
     {
@@ -523,7 +543,7 @@
         "platform": "linux",
         "version": 1
       },
-      "time": 1796100028000,
+      "time": 1796100029000,
       "type": "core/heartbeat"
     },
     {
@@ -536,7 +556,7 @@
         },
         "version": 1
       },
-      "time": 1796100029000,
+      "time": 1796100030000,
       "type": "core/heartbeat"
     },
     {
@@ -551,7 +571,7 @@
         ],
         "platform": "linux"
       },
-      "time": 1796100030000,
+      "time": 1796100031000,
       "type": "core/capabilities"
     },
     {
@@ -561,7 +581,7 @@
         "subject": "01M8QYE280E50J4GTHE1R259DY",
         "value": 1.0
       },
-      "time": 1796100031000,
+      "time": 1796100032000,
       "type": "core/attestation"
     },
     {
@@ -569,7 +589,7 @@
         "kind": "accept",
         "subject": "01M8QYE2808Q0PEF540589HAF3"
       },
-      "time": 1796100032000,
+      "time": 1796100033000,
       "type": "core/attestation"
     },
     {
@@ -610,7 +630,7 @@
         "reason": "Video is over three hours today.",
         "retire": "r_cuxqftj5zhxif4ke5br6a573ku"
       },
-      "time": 1796100033000,
+      "time": 1796100034000,
       "type": "core/proposal"
     },
     {
@@ -626,7 +646,7 @@
         },
         "reason": "This new app is a game."
       },
-      "time": 1796100034000,
+      "time": 1796100035000,
       "type": "core/proposal"
     },
     {
@@ -637,7 +657,7 @@
         },
         "upto": 1042
       },
-      "time": 1796100035000,
+      "time": 1796100036000,
       "type": "core/snapshot"
     },
     {
@@ -672,7 +692,7 @@
           }
         ]
       },
-      "time": 1796100036000,
+      "time": 1796100037000,
       "type": "core/directory"
     }
   ],
