@@ -5,8 +5,11 @@
 //! the same sentences the desktop dashboard shows, so the phone never restates
 //! them. Expiry times are left to the app, which formats them in local time.
 
-use mast_model::{AddBlockCap, ClientKind, Rule, RuleCaps, RuleKind, StreamClass, TimeMs};
-use mast_node::api::{GrantSpec, GrantSummary, ProposalItem, RuleState};
+use mast_model::{
+    AddBlockCap, ClientKind, Label, Mapping, MappingOp, Matcher, Rule, RuleCaps, RuleKind,
+    StreamClass, TimeMs,
+};
+use mast_node::api::{GrantSpec, GrantSummary, MappingEffect, NamedRule, ProposalItem, RuleState};
 
 use crate::draft::{draft_from_rule, RuleDraft};
 use crate::types::DeviceError;
@@ -84,6 +87,67 @@ pub struct ProposalView {
     pub retire_id: Option<String>,
     /// That rule, if this phone still holds it.
     pub retire_rule: Option<ProposedRule>,
+    /// A change to what something counts as, such as "this app is a game".
+    /// Accepting makes it as this device's own mapping.
+    #[uniffi(default = None)]
+    pub mapping: Option<ProposedMapping>,
+    /// What that mapping would do if accepted now, worked out when the inbox
+    /// was read. Present with `mapping`.
+    #[uniffi(default = None)]
+    pub mapping_effect: Option<MappingEffectView>,
+}
+
+/// A proposed change to what something counts as.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProposedMapping {
+    /// Put the member under the label; `false` takes it out.
+    pub add: bool,
+    pub member: MemberView,
+    pub label: LabelView,
+}
+
+/// What a mapping names: an app, a domain, a service or a section of one.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum MemberView {
+    /// A platform app id, such as an Android package name.
+    App { app: String },
+    /// A domain and its subdomains.
+    Domain { domain: String },
+    /// A catalogue service id, such as `youtube`.
+    Service { service: String },
+    /// A section of a service, such as YouTube's `shorts`.
+    Section { service: String, section: String },
+}
+
+/// What a mapping puts something under: a category path or a service id.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum LabelView {
+    Category { path: String },
+    Service { service: String },
+}
+
+/// What a proposed mapping would do if accepted now: what the member counts
+/// as today, and which of this person's blocks it would come under or leave.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MappingEffectView {
+    /// The member's service now, for an app or a domain.
+    pub service: Option<String>,
+    /// The member's category now, for an app or a domain.
+    pub category: Option<String>,
+    /// Blocks it would come under as soon as it is accepted.
+    pub brings_under: Vec<NamedRuleView>,
+    /// Blocks it would leave, each once its own retirement delay has passed
+    /// after accepting. A block that can't be retired that way isn't listed.
+    pub takes_out_of: Vec<NamedRuleView>,
+}
+
+/// A rule named in a mapping's effect.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NamedRuleView {
+    pub id: String,
+    pub name: String,
+    /// Its retirement delay: how long a loosening change waits against it.
+    pub delay_ms: u64,
 }
 
 /// What accepting a proposal did.
@@ -96,6 +160,9 @@ pub struct ProposalAcceptedView {
     /// when it also waits for an approval, or nothing was removed.
     pub retiring_at: Option<i64>,
     pub retiring_needs_approval: bool,
+    /// A mapping was made.
+    #[uniffi(default = false)]
+    pub mapped: bool,
 }
 
 /// The plain-language statement of what `grant` lets a client of `kind` do,
@@ -203,6 +270,57 @@ pub(crate) fn proposal_view(item: ProposalItem, rules: &[RuleState]) -> Proposal
         add: item.proposal.add.as_ref().map(proposed_rule),
         retire_id: item.proposal.retire.map(|id| id.to_string()),
         retire_rule,
+        mapping: item.proposal.mapping.as_ref().and_then(proposed_mapping),
+        mapping_effect: item.mapping_effect.map(mapping_effect_view),
+    }
+}
+
+/// A mapping as the inbox shows it. `None` for a member no mapping can name,
+/// which the node would never offer: such a mapping names nothing.
+fn proposed_mapping(mapping: &Mapping) -> Option<ProposedMapping> {
+    let member = match &mapping.member {
+        Matcher::App(app) => MemberView::App { app: app.clone() },
+        Matcher::Domain(domain) => MemberView::Domain {
+            domain: domain.clone(),
+        },
+        Matcher::Service(service) => MemberView::Service {
+            service: service.clone(),
+        },
+        Matcher::Section { service, section } => MemberView::Section {
+            service: service.clone(),
+            section: section.clone(),
+        },
+        _ => return None,
+    };
+    let label = match &mapping.label {
+        Label::Category(path) => LabelView::Category { path: path.clone() },
+        Label::Service(service) => LabelView::Service {
+            service: service.clone(),
+        },
+    };
+    Some(ProposedMapping {
+        add: mapping.op == MappingOp::Add,
+        member,
+        label,
+    })
+}
+
+fn mapping_effect_view(effect: MappingEffect) -> MappingEffectView {
+    let named = |rules: Vec<NamedRule>| {
+        rules
+            .into_iter()
+            .map(|rule| NamedRuleView {
+                id: rule.id.to_string(),
+                name: rule.name,
+                delay_ms: rule.delay_ms,
+            })
+            .collect()
+    };
+    MappingEffectView {
+        service: effect.service,
+        category: effect.category,
+        brings_under: named(effect.brings_under),
+        takes_out_of: named(effect.takes_out_of),
     }
 }
 

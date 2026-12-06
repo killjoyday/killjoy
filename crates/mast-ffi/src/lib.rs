@@ -5,6 +5,7 @@
 //! `platform.rs`). [`RuleDraft`] is a rule as a rule editor sees it (see
 //! `draft.rs`).
 
+mod catalog;
 mod clients;
 mod device;
 mod draft;
@@ -13,9 +14,11 @@ mod platform;
 mod secrets;
 mod types;
 
+pub use catalog::{app_service_name, catalog_categories, service_name, CategoryView};
 pub use clients::{
-    data_words, describe_grant, GrantChoice, PairingPreviewView, ProposalAcceptedView,
-    ProposalView, ProposedRule, RetireTermsView,
+    data_words, describe_grant, GrantChoice, LabelView, MappingEffectView, MemberView,
+    NamedRuleView, PairingPreviewView, ProposalAcceptedView, ProposalView, ProposedMapping,
+    ProposedRule, RetireTermsView,
 };
 pub use device::time::ClockStatusView;
 pub use device::Device;
@@ -31,7 +34,7 @@ pub use types::{
     DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
     DeviceUsage, EventView, EventsFilter, ExitState, Observation, ObservationKind,
     PairingAcceptedView, PairingCancelledView, PairingStartedView, PairingStateView, Progress,
-    ReceiptOutcome, Restriction, RuleView,
+    ReceiptOutcome, RelayWait, Restriction, RuleView,
 };
 
 use mast_model::{PersonId, Rule, RuleId};
