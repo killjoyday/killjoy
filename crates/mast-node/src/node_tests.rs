@@ -2762,8 +2762,10 @@ impl OtherDevice {
         }
     }
 
-    /// Delivers this device's contribution, received now.
+    /// Delivers this device's contribution, received a millisecond from now
+    /// (so each is received after the one before).
     async fn contribute(&mut self, f: &Fixture, rule: &RuleId, window_start: TimeMs, value: f64) {
+        f.clock.advance(1);
         let now = f.node.status().await.unwrap().now;
         self.seq += 1;
         let body = CoreEvent::Contribution(mast_model::Contribution {
@@ -2817,7 +2819,10 @@ impl Fixture {
     async fn wake(&self) -> TimeMs {
         let now = self.clock.now();
         let next = self.next_change().expect("a wake-up is planned");
-        assert!(next.since(now) <= 15_000, "the wake-up is within a tick");
+        assert!(
+            next.since(now) <= 15_000,
+            "the wake-up {next:?} is within a tick of {now:?}"
+        );
         self.clock.advance(next.since(now).max(0));
         self.node.tick().await.expect("tick");
         self.node.flush_outbox().await.expect("flush");
@@ -2968,4 +2973,25 @@ async fn a_contribution_replaced_before_it_was_sent_leaves_the_engine() {
         .events;
     assert_eq!(contributions.len(), 1);
     assert!(pending < 40, "{pending} events were waiting");
+}
+
+#[tokio::test]
+async fn coming_to_the_front_plans_the_wake_at_the_limit() {
+    let f = fixture();
+    f.youtube_limit(10).await;
+    f.front(YOUTUBE).await;
+    // The interval has no length yet, but it will count: wake when the
+    // limit is passed, not at the next tick.
+    let start = f.clock.now();
+    assert_eq!(f.next_change(), Some(start.plus(10_001)));
+    f.wake().await;
+    assert_eq!(f.blocked_apps(), vec![YOUTUBE.to_string()]);
+
+    // Something the rule doesn't count plans nothing of the sort.
+    let g = fixture();
+    g.youtube_limit(10).await;
+    g.front("org.example.notes").await;
+    assert!(g
+        .next_change()
+        .is_none_or(|t| t.since(g.clock.now()) > 15_000));
 }

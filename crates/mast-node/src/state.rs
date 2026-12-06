@@ -1138,6 +1138,7 @@ impl State {
         let mut wake: Option<TimeMs> = None;
         let mut explained: BTreeMap<RuleId, Option<Explanation>> = BTreeMap::new();
         let open_ends = self.open_foreground_ends();
+        let starting = self.starting_to_count();
         for c in contributions {
             let key = (c.rule.clone(), c.aggregate);
             let sent = self.published.contributions.get(&key).copied();
@@ -1155,13 +1156,28 @@ impl State {
                         .iter()
                         .find(|a| a.index == c.aggregate)?;
                     // Still counting if a piece it counts is the interval
-                    // the tracker is growing, up to its end.
+                    // the tracker is growing, up to its end; or if that
+                    // interval has only just started (it has no length to
+                    // count yet) on something the rule counts, while the
+                    // person is there or it plays sound.
                     let growing = explained
                         .counted
                         .iter()
                         .filter(|piece| open_ends.get(&piece.event) == Some(&piece.end))
                         .map(|piece| piece.end)
-                        .max();
+                        .max()
+                        .or_else(|| {
+                            let (at, activity) = starting.as_ref()?;
+                            self.engine
+                                .rule_matches_activity(
+                                    &self.facts,
+                                    now,
+                                    &c.rule,
+                                    &self.facts.this_device,
+                                    activity,
+                                )
+                                .then_some(*at)
+                        });
                     Some(contribute::Reading {
                         now: now.time,
                         window_start: c.window_start,
@@ -1222,6 +1238,13 @@ impl State {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The foreground interval the tracker has only just started, if its
+    /// time will count as use: when it started and what is in front.
+    fn starting_to_count(&self) -> Option<(TimeMs, Activity)> {
+        let (at, front) = self.tracker.starting()?;
+        Some((at, self.activity(front)))
     }
 
     /// How many devices of `person` hold a grant now: the devices that may
