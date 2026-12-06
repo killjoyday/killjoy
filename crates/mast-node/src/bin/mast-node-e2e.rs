@@ -4,13 +4,13 @@
 //! mast-node-e2e <relay-url> <signup-token> [data-dir]
 //! ```
 //!
-//! Runs three nodes with fake platforms against the relay and checks: account
+//! Runs nodes with fake platforms against the relay and checks: account
 //! creation and pairing, a rule added on one device enforced on another, usage
 //! on two devices counting towards one shared limit, an allow added later not
 //! winning until the block's retirement delay has passed, a revoked device's
 //! events being dropped, and a rule one person makes about another counting
 //! only once a device of the other accepts it, and a device pruning its own
-//! old events from the relay. Prints each step and exits
+//! old events from the relay (a fourth node, on a fake clock). Prints each step and exits
 //! non-zero on the first failure. Data goes in `data-dir` (default
 //! `target/mast-node-e2e`), which is removed afterwards.
 
@@ -31,7 +31,7 @@ use mast_model::{
 };
 use mast_node::api::*;
 use mast_node::testing::FakePlatform;
-use mast_node::{Node, NodeConfig};
+use mast_node::{FakeClock, Node, NodeConfig};
 use mast_platform::DirectiveKind;
 use mast_sync::{FetchEventsParams, RelayClient, RelayErrorCode};
 use tokio::task::JoinHandle;
@@ -51,13 +51,17 @@ struct Device {
 
 impl Device {
     fn open(dir: &Path, name: &'static str) -> Result<Self> {
+        Self::open_with_clock(dir, name, None)
+    }
+
+    /// A device on `clock` instead of the system clock, if given.
+    fn open_with_clock(dir: &Path, name: &'static str, clock: Option<FakeClock>) -> Result<Self> {
         let platform = FakePlatform::new(&["block", "lock_out", "inform"]);
-        let node = Node::open(NodeConfig::new(
-            dir.join(name),
-            name,
-            "Etc/UTC",
-            platform.clone(),
-        ))?;
+        let mut config = NodeConfig::new(dir.join(name), name, "Etc/UTC", platform.clone());
+        if let Some(clock) = clock {
+            config = config.with_clock(Arc::new(clock));
+        }
+        let node = Node::open(config)?;
         let task = tokio::spawn({
             let node = node.clone();
             async move { node.run().await }
@@ -566,11 +570,6 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     step("headless agent pairs with limited grant, respects caps, sends untrusted ext + proposal, and can be revoked");
     agent_scenario(relay, &a, &b).await?;
 
-    step(
-        "A fills its detail stream with old events, prunes them, and the relay's storage goes down",
-    );
-    prune_scenario(&a, &b).await?;
-
     step("B restarts and resumes with the same identity, account and rules");
     let b_id = b.node.device()?;
     b.stop().await?;
@@ -606,6 +605,9 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     })
     .await?;
 
+    step("a fourth device of A's fills its detail stream, prunes 100 days later, and the relay's storage goes down");
+    prune_scenario(relay, dir, &a, &b).await?;
+
     step("shut down");
     for device in [a, b, c] {
         device.stop().await?;
@@ -613,22 +615,26 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Pruning (`docs/protocol.md`, "Pruning"): A records events dated 100 days
-/// ago, so they reach the relay now but A deletes them at its next prune. The
-/// watermark A sends before that prune frees nothing of them; the one after
-/// frees them, and the relay's count of what A and the account store goes
-/// down. B checks A's prune record and still holds every device's rules.
+/// Pruning (`docs/protocol.md`, "Pruning"). A device can't be made to wait
+/// 90 days, so a fourth device, "pruner" (D below), runs on a fake clock: it joins, records events in its
+/// `detail` stream and sends them, stops, and its clock moves 100 days on.
+/// Its own prune then deletes those events, and the watermark it sends
+/// after that frees them on the relay; the one it sent before freed
+/// nothing. B checks D's prune record and still holds every device's rules.
 ///
-/// The relay deletes only events it stamped at least `PRUNE_MIN_AGE_MS` ago
-/// (90 days when deployed). `just e2e-node` runs a relay with it set to 1 ms
-/// and sets `MAST_E2E_PRUNE_FLOOR_LOWERED`, and then storage must go down;
-/// against any other relay this step reports what it freed and goes on.
-async fn prune_scenario(a: &Device, b: &Device) -> Result<()> {
+/// The relay also keeps whatever it stamped less than `PRUNE_MIN_AGE_MS` ago
+/// (90 days when deployed), which no fake clock moves. `just e2e-node` runs a
+/// relay with it set to 1 ms and sets `MAST_E2E_PRUNE_FLOOR_LOWERED`, and then
+/// storage must go down; against any other relay this step reports what it
+/// freed and goes on.
+async fn prune_scenario(relay: &str, dir: &Path, a: &Device, b: &Device) -> Result<()> {
     const FILLER: usize = 200;
     let floor_lowered = std::env::var_os("MAST_E2E_PRUNE_FLOOR_LOWERED").is_some();
-    let old = a.now().await?.minus(100 * TimeMs::DAY);
+    let clock = FakeClock::new(a.now().await?);
+    let d = Device::open_with_clock(dir, "pruner", Some(clock.clone()))?;
+    pair(relay, a, &d).await?;
     for i in 0..FILLER {
-        a.node
+        d.node
             .record_receipt(
                 Receipt {
                     kind: ReceiptKind::Attempt,
@@ -637,29 +643,37 @@ async fn prune_scenario(a: &Device, b: &Device) -> Result<()> {
                     app: Some(YOUTUBE.into()),
                     detail: Some(format!("e2e filler {i}: {}", "x".repeat(500))),
                 },
-                Some(old.plus(i as i64)),
+                None,
             )
             .await?;
     }
-    a.node.flush_outbox().await?;
-    let Some(kept) = a.node.send_prune_watermark().await? else {
+    d.node.flush_outbox().await?;
+    let node = d.node.clone();
+    d.stop().await?;
+    let Some(kept) = node.send_prune_watermark().await? else {
         ok("skipped: this relay has no pruning (it answered not_found)");
         return Ok(());
     };
+    if kept.events != 0 {
+        bail!(
+            "D's first watermark freed {} events it still keeps",
+            kept.events
+        );
+    }
     ok(format!(
-        "while A still keeps them, the relay holds {} bytes of A's ({} in the account)",
+        "while D keeps them, the relay holds {} bytes of D's ({} in the account)",
         kept.client_bytes, kept.account_bytes
     ));
 
-    let report = a.node.prune().await?;
+    clock.advance(100 * TimeMs::DAY);
+    let report = node.prune().await?;
     if report.deleted_from_store < FILLER {
         bail!(
-            "A's prune deleted {} events, expected at least the {FILLER} old ones",
+            "D's prune 100 days on deleted {} events, expected at least its {FILLER}",
             report.deleted_from_store
         );
     }
-    let freed = a
-        .node
+    let freed = node
         .send_prune_watermark()
         .await?
         .context("the relay stopped answering prunes")?;
@@ -672,7 +686,7 @@ async fn prune_scenario(a: &Device, b: &Device) -> Result<()> {
         }
         if freed.client_bytes >= kept.client_bytes || freed.account_bytes >= kept.account_bytes {
             bail!(
-                "storage didn't go down: A {} -> {}, account {} -> {}",
+                "storage didn't go down: D {} -> {}, account {} -> {}",
                 kept.client_bytes,
                 freed.client_bytes,
                 kept.account_bytes,
@@ -681,7 +695,7 @@ async fn prune_scenario(a: &Device, b: &Device) -> Result<()> {
         }
     }
     ok(format!(
-        "the relay freed {} events ({} bytes, {} tombstones): A {} -> {} bytes, account {} -> {}",
+        "the relay freed {} events ({} bytes, {} tombstones): D {} -> {} bytes, account {} -> {}",
         freed.events,
         freed.bytes,
         freed.tombstones,
@@ -690,8 +704,7 @@ async fn prune_scenario(a: &Device, b: &Device) -> Result<()> {
         kept.account_bytes,
         freed.account_bytes
     ));
-    let again = a
-        .node
+    let again = node
         .send_prune_watermark()
         .await?
         .context("the relay stopped answering prunes")?;
@@ -700,14 +713,16 @@ async fn prune_scenario(a: &Device, b: &Device) -> Result<()> {
     }
     ok("a second watermark frees nothing more");
 
-    b.node.refresh_account().await?;
-    if !b.node.facts()?.rules_missing.is_empty() {
-        bail!("B treats a device as missing rules after A's prune");
+    for device in [a, b] {
+        device.node.refresh_account().await?;
+        if !device.node.facts()?.rules_missing.is_empty() {
+            bail!(
+                "{} treats a device as missing rules after D's prune",
+                device.name
+            );
+        }
     }
-    if !a.node.facts()?.rules_missing.is_empty() {
-        bail!("A treats a device as missing rules after its own prune");
-    }
-    ok("B checked A's prune record and still holds every device's rules");
+    ok("A and B checked D's prune record and still hold every device's rules");
     Ok(())
 }
 
