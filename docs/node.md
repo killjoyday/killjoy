@@ -114,12 +114,27 @@ Where the line sits between what the engine keeps and what SQLite keeps for loca
 
 - **Replayed into the engine on start-up (`engine_pruned = 0`):** everything `Engine::prune` keeps (rules, retirements, cancellations, mappings, approval attestations, unsent events, latest per-sender coordination state, the last 9 days of history, and any longer window an active rule reads), plus `core/directory` (which `rebuild_engine` reads to restore `ext` stream ownership).
 - **Kept in SQLite for local history views, skipped on engine replay (`engine_pruned = 1`):** detailed history (`core/foreground`, `core/presence`, `core/usage`, `core/session`, `core/notification`, `core/receipt`, `core/report`, answered `core/proposal`, `app.*`, etc.) for **90 days** (`HISTORY_RETENTION_MS`), matching the dashboard's 90-day History screen and `GET /usage/*` / `GET /events` queries.
+- **Never pruned:** attestations in the account's `rules` stream (acceptances and the uses of a way through). The rules log counts every event there, so deleting one would make this device look as if it were missing rules.
 - **Kept permanently in SQLite (skipped on engine replay):** `core/capabilities` (slotted, one per device, for `GET /devices`), `core/total` (slotted daily category/service totals for long-term summaries), open (unanswered) `core/proposal` events, and the `proposal_accepted`/`proposal_declined` attestations for any proposal still in the store.
 - **Deleted from SQLite:** ephemeral coordination events (`core/heartbeat`, `core/contribution`, `core/snapshot`, `core/context`) as soon as `Engine::prune` drops them, and detailed history events once they are older than 90 days. This keeps both start-up replay time and database size bounded.
 
 **On the relay** (`docs/protocol.md`, "Pruning"; `crates/mast-node/src/retention.rs`). After each daily prune the node signs a prune record for its own `detail` stream, with `before` at the lowest `seq` among its own events there that it still stores, and sends it with `Node::send_prune_watermark`. The record's `issued_at` is the relay's own `GET /time`, not the node's clock, so a device whose clock is far off can still prune. Everything it keeps, 90 days of history and whatever a long-window rule pins, is at or above that, and the relay also keeps anything it stamped in the last 90 days, so the relay deletes only what this device has already deleted. If it stores none of its own `detail` events with a `seq`, `before` is one past the newest `seq` it knows. When the relay refuses a send for quota, the send loop sends the watermark at once, at most once an hour (`node/prune_sent_at`), rather than waiting for the next day. A relay from before pruning answers `not_found`, which the node takes as nothing to do.
 
 The node also checks the prune records the relay lists with the grants, on each account refresh. A record that verifies under an issuing device grant its client held at registration, and names any stream other than that client's own `detail` stream, is kept under `node/misused_prunes`, and from then on that client counts as missing rules (`Facts::rules_missing`), which blocks everything no allow lifts. It is never forgotten: what the relay deleted can't be brought back.
+
+## Ways through
+
+A block made on Android can have a way through: passes, an ask that opens after a wait, an NFC tag, or time earned in other apps. The rule carries it as an `unless` over `core/attestation` events with an exit grant (`docs/engine.md`, "Exits"); `mast_view::ways` reads it back into a `WayThrough` (`way_of`, which accepts only exits that rebuild byte for byte) and works out its state for a screen (`Reader::way_state`): uses counted in the cap's day or week, when an ask opens, how much has been earned today, and whether a use waits for the relay. `rules` fills `RuleState::way_through` with that state for every live rule that has one.
+
+`use_way` (a pass, an ask, or a claim of earned time) and `scan_tag` are the only ways to record a use (`crates/mast-node/src/ways.rs`). Under one lock on the node's state, so two uses can't both pass the cap, the node:
+
+- finds the rule among those that apply, and refuses one whose subject isn't this device's person;
+- refuses a use of the wrong kind, a tag other than the rule's, or a scan on a device other than the one that made the rule;
+- refuses an ask while one is waiting, a use while the last one waits for the relay, and a use past the cap;
+- refuses a claim of earned time until this device's own use of the earning apps or categories today reaches the rule's minutes;
+- then records the attestation in the account's `rules` stream, evaluates, and sends at once.
+
+The engine counts such an attestation only from a device of the subject in `rules` (or `state`, where Android recorded them before), so nothing else can open a way through. What the node can't stop is a person forging their own device's events with its key or by editing `node.db` (`docs/security.md`, "What Mast does not try to stop"). A tag is a speed bump, not a lock: its id is in the rule, and a writable tag can copy it.
 
 ## Standalone mode
 
@@ -221,6 +236,8 @@ Node::cancel_retirement(&self, EventId) -> Result<Recorded>               // POS
 Node::change_mapping(&self, Mapping) -> Result<Recorded>                  // POST /mappings
 Node::decide(&self, DecideQuery) -> Result<Decision>                      // GET /decide
 Node::add_attestation(&self, Attestation) -> Result<Recorded>             // POST /attestations
+Node::use_way(&self, RuleId, WayUse) -> Result<WayUsed>                   // POST /rules/{id}/way
+Node::scan_tag(&self, RuleId, &str) -> Result<WayUsed>                    // Android's tag reader only
 
 // Proposals
 Node::proposals(&self) -> Result<Proposals>                               // GET /proposals
@@ -252,7 +269,7 @@ Details the local API leaves open:
 - **Retirement state.** The engine knows only whether a rule is retired, so the node works out each pending retirement from the store: a `core/retire` from the rule's owner that hasn't been cancelled takes effect at its `received` time plus the rule's delay, no earlier than `not_before`, and, with an approver, no earlier than the approver's approval (an approval attestation whose subject is the retire event). `retire_rule` reports that time estimated from now, or none while an approval is missing.
 - **Usage.** Totals and intervals come from each device's own `detail` stream and are clipped to `[from, to)`.
 - **App events** go to this device's `ext` stream, which is listed in its `core/directory`. `core/proposal` events go there too, after `NewEvent::check`.
-- **Attestations** go to the `state` stream.
+- **Attestations** go to the `state` stream. `add_attestation` refuses the kinds `pass`, `scan` and `earned`, which only `use_way` and `scan_tag` record (see "Ways through").
 - **Proposals.** `proposals` lists `core/proposal` events from `ext` streams that have no `proposal_accepted` or `proposal_declined` attestation in `state` from a device, with what a proposed mapping would do (see "Proposed mappings"). `accept_proposal` applies the proposed add, retirement and mapping with this device's rights and normal retirement delays and records `proposal_accepted`; `decline_proposal` records `proposal_declined`.
 - **Watch** sends `WatchMessage`s: each stored event, a `decision` when what is enforced on the app in front changes, and `rules` when rules or the blocks/allows in force change (including timer and lift transitions, so the browser native host pushes an immediate re-check). A slow subscriber that falls behind skips what it missed.
 - **When a block ends.** Each app directive carries `until`, the time the block is expected to stop restricting if nothing else changes, so the platform can tell the person ("until 04:00"). The node finds it by stepping a copy of the engine through its `next_change` times, up to a week ahead; none means until further notice, such as a block that lasts until it is retired.
