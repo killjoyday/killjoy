@@ -1,0 +1,26 @@
+{
+  "name": "mast-browser-extension",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mast cross-device screen time browser extension (Manifest V3 for Firefox and Chromium)",
+  "type": "module",
+  "scripts": {
+    "generate:catalog": "node scripts/generate-catalog.mjs",
+    "build": "pnpm run generate:catalog && node scripts/build.mjs",
+    "typecheck": "pnpm run generate:catalog && tsc --noEmit",
+    "test": "pnpm run generate:catalog && vitest run",
+    "lint:firefox": "pnpm run build && web-ext lint --source-dir dist/firefox"
+  },
+  "dependencies": {
+    "tldts": "^7.0.19"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.320",
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.4",
+    "playwright-core": "^1.52.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3",
+    "web-ext": "^8.5.0"
+  }
+}

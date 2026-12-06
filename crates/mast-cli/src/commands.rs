@@ -19,6 +19,9 @@ use crate::{EventsArgs, UsageCommand};
 use crate::{PairCommand, Range, RetirementCommand, RuleCommand, TargetArgs, TermsArgs};
 
 pub async fn run(cli: Cli) -> Result<()> {
+    if let Command::Browser { command } = cli.command {
+        return crate::browser::run(command, cli.socket, cli.json);
+    }
     let client = match cli.socket {
         Some(path) => Client::new(path),
         None => Client::from_env()?,
@@ -244,6 +247,8 @@ pub async fn run(cli: Cli) -> Result<()> {
                 .ok_or_else(|| anyhow!("--max-retire-hours is too large"))?;
             crate::mcp::serve(client, max_retire_ms).await
         }
+        Command::NativeHost { browser, .. } => crate::native_host::serve(client, browser).await,
+        Command::Browser { .. } => unreachable!("handled above"),
     }
 }
 

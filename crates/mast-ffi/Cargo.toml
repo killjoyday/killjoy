@@ -22,7 +22,7 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
-mast-catalog = { path = "../mast-catalog" }
+mast-catalog.workspace = true
 mast-engine.workspace = true
 mast-model.workspace = true
 mast-node.workspace = true

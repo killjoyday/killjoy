@@ -42,5 +42,109 @@
     "x": ["feed", "messages", "search"],
     "reddit": ["feed", "search"]
   },
+  "section_patterns": {
+    "youtube": {
+      "shorts": {
+        "paths": ["/shorts", "/shorts/*"],
+        "hide_selectors": [
+          "ytd-reel-shelf-renderer",
+          "ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts])",
+          "a[title='Shorts']",
+          "ytd-guide-entry-renderer:has(a[title='Shorts'])",
+          "ytd-mini-guide-entry-renderer:has(a[title='Shorts'])",
+          "ytm-pivot-bar-item-renderer:has(.pivot-shorts)",
+          "[data-mast-section='shorts']"
+        ]
+      },
+      "feed": {
+        "paths": ["/"],
+        "hide_selectors": [
+          "ytd-browse[page-subtype='home'] #contents",
+          "[data-mast-section='feed']"
+        ]
+      },
+      "search": {
+        "paths": ["/results"]
+      },
+      "subscriptions": {
+        "paths": ["/feed/subscriptions"]
+      },
+      "watch": {
+        "paths": ["/watch"]
+      }
+    },
+    "instagram": {
+      "reels": {
+        "paths": ["/reels", "/reels/*", "/reel/*"],
+        "hide_selectors": [
+          "a[href='/reels/']",
+          "a[href^='/reels/']",
+          "[data-mast-section='reels']"
+        ]
+      },
+      "feed": {
+        "paths": ["/"]
+      },
+      "stories": {
+        "paths": ["/stories/*"],
+        "hide_selectors": [
+          "div[role='menu'] + div [role='presentation']",
+          "[data-mast-section='stories']"
+        ]
+      },
+      "messages": {
+        "paths": ["/direct", "/direct/*"]
+      },
+      "search": {
+        "paths": ["/explore", "/explore/*"]
+      }
+    },
+    "facebook": {
+      "reels": {
+        "paths": ["/reel/*", "/reels", "/reels/*"],
+        "hide_selectors": [
+          "a[href*='/reel/']",
+          "a[href='/reels/']",
+          "[data-mast-section='reels']"
+        ]
+      },
+      "feed": {
+        "paths": ["/"]
+      },
+      "messages": {
+        "paths": ["/messages", "/messages/*"]
+      }
+    },
+    "tiktok": {
+      "feed": {
+        "paths": ["/", "/foryou", "/following"]
+      },
+      "messages": {
+        "paths": ["/messages", "/messages/*"]
+      },
+      "search": {
+        "paths": ["/search", "/search/*"]
+      }
+    },
+    "x": {
+      "feed": {
+        "paths": ["/home", "/"]
+      },
+      "messages": {
+        "paths": ["/messages", "/messages/*"]
+      },
+      "search": {
+        "paths": ["/search", "/explore", "/explore/*"]
+      }
+    },
+    "reddit": {
+      "feed": {
+        "paths": ["/", "/r/popular", "/r/popular/*", "/r/all", "/r/all/*"]
+      },
+      "search": {
+        "paths": ["/search", "/search/*"]
+      }
+    }
+  },
   "browsers": ["com.android.chrome", "org.mozilla.firefox", "org.mozilla.fenix", "com.brave.browser", "com.microsoft.emmx", "firefox", "Firefox", "google-chrome", "Google-chrome", "chromium", "Chromium", "brave-browser", "Brave-browser", "zen", "librewolf", "org.mozilla.firefox.desktop"]
 }

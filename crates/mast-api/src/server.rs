@@ -20,8 +20,9 @@ use mast_model::{Attestation, EventId, Mapping, RuleId};
 use tokio::sync::watch;
 
 use crate::{
-    AcceptPairing, AccountCreated, ApiError, Backend, CreateAccount, DecideQuery, Decision,
-    Devices, ErrorBody, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted,
+    AcceptPairing, AccountCreated, ApiError, Backend, BrowserDecision, BrowserHeartbeat,
+    BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, Devices,
+    ErrorBody, Events, EventsQuery, NewEvent, NewRule, PairingAccepted, PairingStarted,
     PairingState, Recorded, RetireStarted, RuleAdded, Rules, StartPairing, Status, Template,
     UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
 };
@@ -72,7 +73,9 @@ fn router_with_shutdown(
         .route("/retirements/{event}/cancel", post(cancel_retirement))
         .route("/mappings", post(change_mapping))
         .route("/decide", get(decide))
-        .route("/attestations", post(attest));
+        .route("/attestations", post(attest))
+        .route("/browser/observation", post(browser_observation))
+        .route("/browser/heartbeat", post(browser_heartbeat));
     Router::new()
         .nest(PREFIX, api)
         .fallback(|| async { ApiError::not_found("no such endpoint") })
@@ -314,4 +317,22 @@ async fn attest(
     input: Result<Json<Attestation>, JsonRejection>,
 ) -> ApiResult<Recorded> {
     s.backend.attest(body(input)?).await.map(Json)
+}
+
+async fn browser_observation(
+    State(s): State<AppState>,
+    input: Result<Json<BrowserObservation>, JsonRejection>,
+) -> ApiResult<BrowserDecision> {
+    let obs = body(input)?;
+    obs.check()?;
+    s.backend.browser_observation(obs).await.map(Json)
+}
+
+async fn browser_heartbeat(
+    State(s): State<AppState>,
+    input: Result<Json<BrowserHeartbeat>, JsonRejection>,
+) -> ApiResult<BrowserHeartbeatAck> {
+    let hb = body(input)?;
+    hb.check()?;
+    s.backend.browser_heartbeat(hb).await.map(Json)
 }

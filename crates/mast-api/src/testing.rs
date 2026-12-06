@@ -16,11 +16,13 @@ use mast_model::{
 use tokio::sync::broadcast;
 
 use crate::{
-    AcceptPairing, AccountCreated, AccountStatus, ApiError, Backend, CreateAccount, DecideQuery,
-    Decision, DeviceInfo, Devices, Events, EventsQuery, GroupBy, Interval, NewEvent, NewRule,
-    Order, PairingAccepted, PairingStarted, PairingState, Recorded, RetireStarted, Retirement,
-    RuleAdded, RuleState, Rules, StartPairing, Status, StoredEvent, Template, UsageDetail,
-    UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage, WatchStream,
+    AcceptPairing, AccountCreated, AccountStatus, ApiError, Backend, BrowserDecision,
+    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, BrowserRestriction, CreateAccount,
+    DecideQuery, Decision, DeviceInfo, Devices, Events, EventsQuery, GroupBy, Interval, NewEvent,
+    NewRule, Order, PairingAccepted, PairingStarted, PairingState, Recorded, RetireStarted,
+    Retirement, RuleAdded, RuleState, Rules, StartPairing, Status, StoredEvent, Template,
+    UsageDetail, UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage,
+    WatchStream,
 };
 
 pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -50,6 +52,9 @@ struct Inner {
     events: Vec<StoredEvent>,
     rules: Vec<RuleState>,
     calls: Calls,
+    browser_observations: Vec<BrowserObservation>,
+    browser_heartbeats: Vec<BrowserHeartbeat>,
+    browser_decisions: BTreeMap<(Option<String>, Option<String>), BrowserDecision>,
 }
 
 impl Default for FakeBackend {
@@ -104,6 +109,9 @@ impl FakeBackend {
                 events: Vec::new(),
                 rules: Vec::new(),
                 calls: Calls::new(),
+                browser_observations: Vec::new(),
+                browser_heartbeats: Vec::new(),
+                browser_decisions: BTreeMap::new(),
             })),
             watchers,
         }
@@ -200,6 +208,30 @@ impl FakeBackend {
         let mut inner = self.lock();
         inner.counter += 1;
         RuleId::new_unchecked(format!("r_{}", encode(inner.counter, BASE32)))
+    }
+
+    /// Script a fixed decision returned by `POST /v1/browser/observation` for
+    /// a `(domain, section)` pair. A `(domain, None)` entry acts as a fallback
+    /// for that domain when no section-specific entry matches.
+    pub fn set_browser_decision(
+        &self,
+        domain: Option<String>,
+        section: Option<String>,
+        decision: BrowserDecision,
+    ) {
+        self.lock()
+            .browser_decisions
+            .insert((domain, section), decision);
+    }
+
+    /// Every `POST /v1/browser/observation` received so far, in order.
+    pub fn browser_observations(&self) -> Vec<BrowserObservation> {
+        self.lock().browser_observations.clone()
+    }
+
+    /// Every `POST /v1/browser/heartbeat` received so far, in order.
+    pub fn browser_heartbeats(&self) -> Vec<BrowserHeartbeat> {
+        self.lock().browser_heartbeats.clone()
     }
 }
 
@@ -598,6 +630,129 @@ impl Backend for FakeBackend {
             CoreEvent::Attestation(attestation).to_body(now()),
         );
         Ok(Recorded { event: event.id })
+    }
+
+    async fn browser_observation(
+        &self,
+        observation: BrowserObservation,
+    ) -> Result<BrowserDecision, ApiError> {
+        let mut inner = self.called("browser_observation");
+        inner.browser_observations.push(observation.clone());
+
+        if let Some(decision) = inner
+            .browser_decisions
+            .get(&(observation.domain.clone(), observation.section.clone()))
+            .or_else(|| {
+                inner
+                    .browser_decisions
+                    .get(&(observation.domain.clone(), None))
+            })
+        {
+            return Ok(decision.clone());
+        }
+
+        let labels = mast_catalog::Catalog::builtin()
+            .labels(Some(&observation.browser), observation.domain.as_deref());
+        let activity = mast_engine::Activity {
+            app: Some(observation.browser.clone()),
+            domain: observation.domain.clone(),
+            service: labels.service,
+            category: labels.category,
+            section: observation.section.clone(),
+            local: None,
+        };
+
+        let mut restrictions = Vec::new();
+        let mut hidden_sections = Vec::new();
+        for state in inner
+            .rules
+            .iter()
+            .filter(|r| r.rule.kind == RuleKind::Block && r.in_force && r.retired.is_none())
+        {
+            if state
+                .rule
+                .action
+                .iter()
+                .any(|a| matches!(a, mast_model::Action::HideSection))
+            {
+                if let Target::Any(matchers) = &state.rule.target {
+                    for matcher in matchers {
+                        if let Matcher::Section { service, section } = matcher {
+                            if activity.service.as_deref() == Some(service.as_str())
+                                && !hidden_sections.contains(section)
+                            {
+                                hidden_sections.push(section.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            let matched = match &state.rule.target {
+                Target::Any(matchers) => matchers.iter().any(|m| matches_activity(m, &activity)),
+                Target::AllExcept(matchers) => {
+                    !matchers.iter().any(|m| matches_activity(m, &activity))
+                }
+            };
+            if matched {
+                let ends_at = match &state.rule.when {
+                    mast_model::Condition::Between { to, .. } => Some(*to),
+                    _ => state.retiring.first().and_then(|r| r.at),
+                };
+                let reason = Some(describe_condition(&state.rule.when));
+                restrictions.push(BrowserRestriction {
+                    rule: state.rule.id.clone(),
+                    name: state.rule.name.clone(),
+                    reason,
+                    action: state.rule.action.clone(),
+                    ends_at,
+                });
+            }
+        }
+        restrictions.sort_by(|a, b| a.rule.cmp(&b.rule));
+
+        Ok(BrowserDecision {
+            allowed: restrictions.is_empty(),
+            activity,
+            restrictions,
+            hidden_sections,
+        })
+    }
+
+    async fn browser_heartbeat(
+        &self,
+        heartbeat: BrowserHeartbeat,
+    ) -> Result<BrowserHeartbeatAck, ApiError> {
+        let mut inner = self.called("browser_heartbeat");
+        inner.browser_heartbeats.push(heartbeat);
+        Ok(BrowserHeartbeatAck { now: now() })
+    }
+}
+
+fn matches_activity(matcher: &Matcher, activity: &mast_engine::Activity) -> bool {
+    match matcher {
+        Matcher::App(app) => activity.app.as_deref() == Some(app.as_str()),
+        Matcher::Domain(domain) => activity
+            .domain
+            .as_deref()
+            .is_some_and(|d| d == domain || d.ends_with(&format!(".{domain}"))),
+        Matcher::Service(service) => activity.service.as_deref() == Some(service.as_str()),
+        Matcher::Category(category) => activity.category.as_deref() == Some(category.as_str()),
+        Matcher::Section { service, section } => {
+            activity.service.as_deref() == Some(service.as_str())
+                && activity.section.as_deref() == Some(section.as_str())
+        }
+        _ => false,
+    }
+}
+
+fn describe_condition(condition: &mast_model::Condition) -> String {
+    match condition {
+        mast_model::Condition::Always => "Blocked by rule".into(),
+        mast_model::Condition::Aggregate(_) => "Usage limit reached".into(),
+        mast_model::Condition::Schedule(_) => "Scheduled restriction".into(),
+        mast_model::Condition::Between { .. } => "Active time block".into(),
+        mast_model::Condition::Context(_) => "Context restriction".into(),
+        _ => "Blocked by rule".into(),
     }
 }
 

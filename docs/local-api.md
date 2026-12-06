@@ -256,6 +256,75 @@ What the engine would do about this activity right now. At least one of `app` an
 
 Record that something happened on this device, such as a scanned tag. The body is a `mast_model::Attestation`: `{ "kind", "subject"?, "value"?, "detail"? }`. It is recorded in the `state` stream. Response `{ "event": "01J…" }`.
 
+## Browser
+
+Endpoints called by the browser extension's native messaging host (`mast native-host`) to report the active site inside a browser and receive enforcement decisions. See `docs/browser.md` for how the node wires these into tracking, silence handling and rule re-checks.
+
+### `POST /browser/observation`
+
+Report the active tab of the focused browser window and receive the decision for that activity in one round trip.
+
+Body:
+
+```jsonc
+{
+  "browser": "firefox",          // the browser's app identity as the platform reports it (required, non-empty)
+  "domain": "youtube.com",       // registrable host of the active tab, or null / absent when showing no web page
+  "section": "shorts",           // catalogue section id within the service, or null / absent
+  "title": "Short title",        // optional tab title
+  "at": 1796500000000,           // when observed (TimeMs)
+  "incognito": false             // whether the active tab is in a private/incognito window
+}
+```
+
+Response:
+
+```jsonc
+{
+  "allowed": false,
+  "activity": {
+    "app": "firefox", "domain": "youtube.com",
+    "service": "youtube", "category": "video", "section": "shorts", "local": null
+  },
+  "restrictions": [ {
+    "rule": "r_…",
+    "name": "No Shorts",                     // absent when empty
+    "reason": "Blocked by rule",             // optional short explanation
+    "action": [ { "do": "block" } ],         // ordered by preference; browser enforces the first it supports
+    "ends_at": 1796503600000                 // when the block lifts, if known
+  } ],
+  "hidden_sections": ["shorts"]              // section ids on activity.service to hide via CSS (absent when empty)
+}
+```
+
+`bad_request` if `browser` is empty. Backends that do not implement browser endpoints return `unavailable`.
+
+### `POST /browser/heartbeat`
+
+Report that the Mast extension is installed, enabled and whether it is allowed in private windows. Sent when the extension starts and every minute thereafter.
+
+Body:
+
+```jsonc
+{
+  "browser": "firefox",
+  "enabled": true,
+  "incognito_allowed": false,
+  "extension_version": "0.1.0",  // optional
+  "at": 1796500000000
+}
+```
+
+Response:
+
+```jsonc
+{
+  "now": 1796500000000           // the node's current time estimate
+}
+```
+
+`bad_request` if `browser` is empty. Backends that do not implement browser endpoints return `unavailable`.
+
 ## The `mast` command
 
 `mast` is a client of the socket. It prints plain aligned text by default (durations as `1h 20m`, times in the local zone), the raw response with `--json`, and exits non-zero with a message on failure, including when the service isn't running. `--socket` overrides the socket path.

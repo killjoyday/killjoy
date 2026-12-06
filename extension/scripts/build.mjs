@@ -1,0 +1,140 @@
+#!/usr/bin/env node
+// Builds Manifest V3 extension bundles for Chromium and Firefox into dist/chromium and dist/firefox.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as esbuild from "esbuild";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const extRoot = path.resolve(here, "..");
+const distRoot = path.join(extRoot, "dist");
+const pkg = JSON.parse(fs.readFileSync(path.join(extRoot, "package.json"), "utf8"));
+
+// Deterministic RSA-2048 SPKI public key pinning the unpacked Chromium extension
+// ID to `fcpddjdedcmfnjfmnoobmnnpjonodbjp` (matching DEFAULT_CHROMIUM_EXTENSION_ID
+// in crates/mast-cli/src/browser.rs).
+const CHROMIUM_PUBLIC_KEY =
+  "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu24PFM5qWQcVw8wi0DoJZbzTuA+7N7eBfY6IdGqn1TkM+yuWHIR53Vw3/4wB/u7eiL383y+sJqzsNX58OxD3qIR8/2RnbmeElXroLtNxKnXHU/vMd82wMPtVT3SjVIaZXKFrniwCbySRA0aKi7Tl8zuBgQ5UB1McBB2V8V4T7+kNHKyAbT8ay+eldRVEhRA+zSZodYKoRHMTNpK3rlgYljVP/OXAZz6eSXUBWiPwUqBouRmyk/5WVR5yOUrnpsF4tnxzdUND42C8rxJNtiOPnZIC+iISRdKiiV9uUVcC+PoTZF0Frvwvpx8GmRH2mqXJE10pOj/dcOiVk7A5OF/aCwIDAQAB";
+
+const FIREFOX_GECKO_ID = "mast-extension@mast.dev";
+
+const COMMON_PERMISSIONS = [
+  "nativeMessaging",
+  "tabs",
+  "webNavigation",
+  "idle",
+  "alarms",
+  "storage",
+];
+
+function makeManifest(target) {
+  const base = {
+    manifest_version: 3,
+    name: "Mast Screen Time",
+    version: pkg.version,
+    description:
+      "Reports the active website to the local Mast service and enforces screen time rules.",
+    permissions: COMMON_PERMISSIONS,
+    action: {
+      default_title: "Mast Screen Time",
+      default_popup: "popup.html",
+    },
+    content_scripts: [
+      {
+        matches: ["http://*/*", "https://*/*"],
+        js: ["content.js"],
+        run_at: "document_start",
+      },
+    ],
+    content_security_policy: {
+      extension_pages: "script-src 'self'; object-src 'self'",
+    },
+  };
+
+  if (target === "chromium") {
+    return {
+      ...base,
+      key: CHROMIUM_PUBLIC_KEY,
+      incognito: "spanning",
+      background: {
+        service_worker: "background.js",
+        type: "module",
+      },
+    };
+  }
+
+  return {
+    ...base,
+    background: {
+      scripts: ["background.js"],
+      type: "module",
+    },
+    browser_specific_settings: {
+      gecko: {
+        id: FIREFOX_GECKO_ID,
+        strict_min_version: "128.0",
+        data_collection_permissions: {
+          required: ["none"],
+        },
+      },
+    },
+  };
+}
+
+const STATIC_FILES = ["popup.html", "popup.css", "blocked.html", "blocked.css"];
+
+async function buildTarget(target) {
+  const outDir = path.join(distRoot, target);
+  fs.rmSync(outDir, { recursive: true, force: true });
+  fs.mkdirSync(outDir, { recursive: true });
+
+  await esbuild.build({
+    entryPoints: {
+      background: path.join(extRoot, "src", "background.ts"),
+      content: path.join(extRoot, "src", "content.ts"),
+      popup: path.join(extRoot, "src", "popup.ts"),
+      blocked: path.join(extRoot, "src", "blocked.ts"),
+    },
+    outdir: outDir,
+    bundle: true,
+    format: "esm",
+    platform: "browser",
+    target: target === "firefox" ? ["firefox128"] : ["chrome120"],
+    sourcemap: false,
+    minify: false,
+    define: {
+      __MAST_TARGET__: JSON.stringify(target),
+      __MAST_VERSION__: JSON.stringify(pkg.version),
+    },
+  });
+
+  // Content scripts are not loaded as ES modules in MV3; rebuild content.ts as IIFE.
+  await esbuild.build({
+    entryPoints: [path.join(extRoot, "src", "content.ts")],
+    outfile: path.join(outDir, "content.js"),
+    bundle: true,
+    format: "iife",
+    platform: "browser",
+    target: target === "firefox" ? ["firefox128"] : ["chrome120"],
+    sourcemap: false,
+    minify: false,
+    define: {
+      __MAST_TARGET__: JSON.stringify(target),
+      __MAST_VERSION__: JSON.stringify(pkg.version),
+    },
+  });
+
+  for (const file of STATIC_FILES) {
+    fs.copyFileSync(path.join(extRoot, "src", "ui", file), path.join(outDir, file));
+  }
+
+  const manifest = makeManifest(target);
+  fs.writeFileSync(
+    path.join(outDir, "manifest.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+    "utf8"
+  );
+  console.log(`Built ${target} extension in ${path.relative(extRoot, outDir)}`);
+}
+
+await Promise.all([buildTarget("chromium"), buildTarget("firefox")]);
