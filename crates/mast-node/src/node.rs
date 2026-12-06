@@ -2151,6 +2151,12 @@ impl Node {
             }
             Err(error) => return Err(error.into()),
         };
+        // A root that withdrew the invitation closed the side it would admit in.
+        if let Ok(boxed) = client.get_pairing_request(&secret.invite_grant_id()).await {
+            if secret.is_withdrawn_admission(&boxed.data) {
+                return Err(withdrawn_invitation());
+            }
+        }
         let now = client.get_time().await?.now;
         let payload_b64 = {
             let person_key = PersonKey::generate();
@@ -2218,6 +2224,9 @@ impl Node {
         let mut shutdown = self.inner.shutdown.subscribe();
         let admitted = loop {
             match client.get_pairing_request(&secret.invite_grant_id()).await {
+                Ok(boxed) if secret.is_withdrawn_admission(&boxed.data) => {
+                    return Err(withdrawn_invitation())
+                }
                 Ok(boxed) => break secret.open_admitted(&boxed.data)?,
                 Err(error) if not_found(&error) || error.is_retryable() => {}
                 Err(error) => return Err(error.into()),
@@ -2287,6 +2296,45 @@ impl Node {
         Ok(PairingStarted {
             code: secret.code().to_string(),
             expires_at: now.plus(lifetime),
+        })
+    }
+
+    /// On the root that made an invitation, withdraws it: writes the side it
+    /// would admit in with a withdrawal, so a device that answers, or has
+    /// answered, is never admitted and stops waiting. `withdrawn` is false
+    /// when the relay couldn't be reached; the root admits nobody all the
+    /// same unless asked to. `Conflict` if the person has been admitted.
+    pub async fn withdraw_invitation(&self, code: &str) -> Result<PairingCancelled> {
+        let (client, _) = self.require_relay()?;
+        let secret = PairingSecret::from_code(code)
+            .map_err(|_| NodeError::bad("that is not an invitation code"))?;
+        let withdrawn = match client
+            .put_pairing_request(
+                &secret.invite_grant_id(),
+                &secret.seal_withdrawn_admission(),
+            )
+            .await
+        {
+            Ok(()) => true,
+            Err(error) if error.relay_code() == Some(RelayErrorCode::Conflict) => {
+                // Written already: by the new device cancelling, which is as
+                // good, or by this root admitting them.
+                let closed = client
+                    .get_pairing_request(&secret.invite_grant_id())
+                    .await
+                    .is_ok_and(|boxed| secret.is_withdrawn_admission(&boxed.data));
+                if !closed {
+                    return Err(NodeError::Conflict(
+                        "that person has already been admitted".into(),
+                    ));
+                }
+                true
+            }
+            Err(_) => false,
+        };
+        Ok(PairingCancelled {
+            code: secret.code().to_string(),
+            withdrawn,
         })
     }
 
@@ -3563,6 +3611,10 @@ fn answered(withdrawn: bool) -> NodeError {
     } else {
         "this pairing has already been answered".into()
     })
+}
+
+fn withdrawn_invitation() -> NodeError {
+    NodeError::Conflict("the invitation was withdrawn".into())
 }
 
 fn cancelled() -> NodeError {

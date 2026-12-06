@@ -751,6 +751,18 @@ impl Device {
         })
     }
 
+    /// On a root: withdraws the invitation `code` it made, so nobody joins
+    /// on it, and a phone waiting on it stops. `withdrawn` is false when the
+    /// relay couldn't be reached. `Conflict` if the person was admitted.
+    pub fn withdraw_invitation(&self, code: String) -> Result<PairingCancelledView, DeviceError> {
+        let node = self.node();
+        let withdrawn = self.runtime.block_on(node.withdraw_invitation(&code))?;
+        Ok(PairingCancelledView {
+            code: withdrawn.code,
+            withdrawn: withdrawn.withdrawn,
+        })
+    }
+
     /// On a new person's first device: answers the invitation `code` and
     /// waits, in the background, for the root to admit it; `pairing_state`
     /// says how it went, as for `start_pairing`.
