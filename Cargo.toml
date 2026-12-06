@@ -20,6 +20,15 @@ mast-sync = { path = "crates/mast-sync" }
 mast-platform = { path = "crates/mast-platform" }
 mast-linux = { path = "crates/mast-linux" }
 mast-node = { path = "crates/mast-node" }
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
+hpke = { version = "0.15", default-features = false, features = ["alloc", "x25519", "chacha"] }
+hkdf = "0.13"
+hmac = "0.13"
+sha2 = "0.11"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+data-encoding = "2"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+zeroize = { version = "1", features = ["derive"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
