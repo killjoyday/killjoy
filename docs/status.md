@@ -65,7 +65,8 @@ Updated as work lands. Newest first.
 
 ## In progress
 
-Nothing.
+- `lane/security3`: a third security review, of everything since the second (`b82fdf1`), hardest on `core/release`.
+- `lane/android-seen`: the Android screens built on 2026-12-07 seen running on an emulator: missing rules and giving them up, joining with the cut-off in the pairing answer.
 
 ## Next
 
