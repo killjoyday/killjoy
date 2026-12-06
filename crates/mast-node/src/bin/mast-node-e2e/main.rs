@@ -992,8 +992,10 @@ async fn withhold_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
 /// version 2, where the account's first version 2 grant is the root grant.
 ///
 /// A relay that withholds it from a device joining leaves the device
-/// nothing to check its own grant against: the join fails and the device
-/// stays as it was, standalone, enforcing nothing new.
+/// nothing to check its own grant against, and a listing with no version 2
+/// grant at the cut-off the pairing answer carries: the join fails (on the
+/// cut-off, which is checked first) and the device stays as it was,
+/// standalone, enforcing nothing new.
 ///
 /// The pairing answer carries A's cut-off, which the device pins before it
 /// reads the listing, and it joins only on a listing that agrees. One that
@@ -1015,7 +1017,7 @@ async fn withheld_root_grant_scenario(relay: &str, dir: &Path, a: &Device) -> Re
     });
     let late = Device::open(dir, "late")?;
     match pair(proxy.url(), a, &late).await {
-        Err(error) if error.to_string().contains("isn't valid on the relay") => {
+        Err(error) if error.to_string().contains("contradicts the cut-off") => {
             ok(format!("the join fails: {error}"));
         }
         other => bail!("the device joined without the root grant: {other:?}"),
