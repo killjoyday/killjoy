@@ -4,9 +4,22 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// The one place the application id is set. `dev.mast.app` is a placeholder
-// until a real id is chosen; the Kotlin package name is separate and needn't change.
-val mastApplicationId = "dev.mast.app"
+import java.util.Properties
+
+// The one place the application id is set. It must never change once the app is
+// on a phone: Android treats a different id as a different app, with none of the
+// first one's rules or history. The Kotlin package name (`dev.mast.app`) is
+// separate and needn't match.
+val mastApplicationId = "net.callumalpass.mast"
+
+// The release signing key is kept outside the repository. This file names the
+// keystore and its passwords (see android/README.md). Without it, release
+// builds come out unsigned and can't be installed.
+val signingFile = file(
+    System.getenv("MAST_ANDROID_SIGNING")
+        ?: "${System.getProperty("user.home")}/.config/mast/android-signing.properties",
+)
+val signing = Properties().apply { if (signingFile.exists()) signingFile.inputStream().use(::load) }
 
 // The Rust core: scripts/android-build-core.sh builds libmast_ffi.so into
 // jniLibs and generates the Kotlin bindings into build/. Neither is committed.
@@ -35,13 +48,30 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
-        // The ABIs scripts/android-build-core.sh builds the core for.
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
+    signingConfigs {
+        if (signingFile.exists()) {
+            create("release") {
+                storeFile = file(signing.getProperty("storeFile"))
+                storePassword = signing.getProperty("storePassword")
+                keyAlias = signing.getProperty("keyAlias")
+                keyPassword = signing.getProperty("keyPassword")
+            }
+        }
+    }
+
+    // scripts/android-build-core.sh builds the core for both ABIs. Debug builds
+    // carry both, so they run on the x86_64 emulator; release builds are for
+    // phones and carry arm64 only.
     buildTypes {
+        debug {
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
         release {
             isMinifyEnabled = false
+            ndk { abiFilters += "arm64-v8a" }
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
