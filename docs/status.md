@@ -67,7 +67,6 @@ Nothing.
 - An app icon: `design/icons/` holds the proposals and `design/icons/lashing.html` the variations on the one preferred so far; none is exported to the apps yet.
 - Android: the rule editor's app list ignores the account's own mappings; the app has not been used with TalkBack itself, only checked in the accessibility tree.
 - The browser extension reports a tab as playing only when it makes sound, so a muted video stops counting once the person is idle (second review, question B).
-- Sound from native apps, and mappings in proposals.
 - Who may bind a child (`docs/security.md`, decision G).
 - Giving up a revoked device's missing rules (`docs/security.md`, question A): designed, not built.
 
@@ -75,7 +74,7 @@ Nothing.
 
 - The guard was checked live with `mast-guard --dry-run` in a sandbox: leases, the silence lock-out, recovery and tamper receipts. Real nftables and DNS blocking, a changed ruleset, and the guard under systemd have not been run, since the sandbox has no network administration rights or systemd.
 - Sound from native apps: nothing has run on Windows; on Linux, Flatpak streams, wlroots app-id matching, the KDE and GNOME window pids and a real focus change while sound plays are untested, and under plain PulseAudio a Flatpak stream matches nothing. Android reports no sound (a design is in `docs/node.md`). A device that suspends without locking within 30 seconds of sound stopping has up to 30 seconds over-counted.
-- A standalone device with keeping time off still falls behind at every reboot, by the time it was off; the Android app has no screen for the setting yet (`Device::clock_status` and the setter are in `mast-ffi`). Reading the boot id on a real Android device is untested.
+- A standalone device with keeping time off still falls behind at every reboot, by the time it was off. Reading the boot id on a real Android device is untested.
 - Pages: how long real browsers report no site between pages, and whether 3 seconds is the right hold, is unmeasured.
 - A shared limit across three or more devices is covered by node tests on a fake clock, not end to end.
 - A relay that withholds an account's first version 2 grant from a device moves that device's cut-off for needing acceptance later, so older rules about someone else count there unasked. The rules log doesn't catch it and nothing tests it.
