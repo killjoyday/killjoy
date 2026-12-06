@@ -519,6 +519,8 @@ async fn setup_errors_say_what_is_missing() {
         .node
         .accept_pairing(AcceptPairing {
             code: "WXYZ-2345".into(),
+            kind: None,
+            grant: None,
         })
         .await
         .unwrap_err();
@@ -562,4 +564,881 @@ async fn the_node_serves_the_api_through_its_backend() {
         .any(|r| r.rule.id == added.rule.id && r.in_force));
     let error = backend.decide(DecideQuery::default()).await.unwrap_err();
     assert_eq!(error.code, mast_api::ErrorCode::BadRequest);
+}
+
+#[tokio::test]
+async fn browser_observation_enriches_focused_browser_and_ignores_background_browser() {
+    let f = fixture();
+    let now = f.node.status().await.unwrap().now;
+
+    // Healthy heartbeat from firefox extension.
+    let ack = f
+        .node
+        .browser_heartbeat(BrowserHeartbeat {
+            browser: "firefox".into(),
+            enabled: true,
+            incognito_allowed: true,
+            extension_version: Some("0.1.0".into()),
+            at: now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(ack.now, now);
+
+    // Compositor reports Firefox with `.desktop` suffix.
+    f.front("org.mozilla.firefox.desktop").await;
+    let dec = f
+        .node
+        .browser_observation(BrowserObservation {
+            browser: "firefox".into(),
+            domain: Some("youtube.com".into()),
+            section: Some("shorts".into()),
+            title: Some("Fun Short".into()),
+            at: now,
+            incognito: false,
+        })
+        .await
+        .unwrap();
+    assert!(dec.allowed);
+    assert_eq!(dec.activity.service.as_deref(), Some("youtube"));
+    assert_eq!(dec.activity.category.as_deref(), Some("video"));
+    assert_eq!(dec.activity.section.as_deref(), Some("shorts"));
+
+    f.pass(2 * MINUTE).await;
+
+    // Switch desktop away from browser to notes; background browser navigation must NOT replace notes.
+    f.front("org.example.notes").await;
+    let bg_dec = f
+        .node
+        .browser_observation(BrowserObservation {
+            browser: "firefox".into(),
+            domain: Some("reddit.com".into()),
+            section: None,
+            title: Some("Reddit".into()),
+            at: f.node.status().await.unwrap().now,
+            incognito: false,
+        })
+        .await
+        .unwrap();
+    assert!(bg_dec.allowed);
+    assert_eq!(bg_dec.activity.service.as_deref(), Some("reddit"));
+
+    f.pass(MINUTE).await;
+    // Switch back to Firefox: cached reddit.com observation resumes immediately.
+    f.front("Firefox").await;
+    f.pass(MINUTE).await;
+    f.front("org.example.notes").await;
+
+    let end = f.node.status().await.unwrap().now;
+    let summary = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: START,
+            to: end,
+            group_by: GroupBy::Service,
+        })
+        .await
+        .unwrap();
+    let youtube_secs = summary
+        .groups
+        .iter()
+        .find(|g| g.key.as_deref() == Some("youtube"))
+        .map(|g| g.seconds)
+        .unwrap_or(0);
+    let reddit_secs = summary
+        .groups
+        .iter()
+        .find(|g| g.key.as_deref() == Some("reddit"))
+        .map(|g| g.seconds)
+        .unwrap_or(0);
+    assert_eq!(youtube_secs, 120);
+    assert_eq!(reddit_secs, 60);
+
+    let detail = f
+        .node
+        .usage_detail(UsageDetailQuery {
+            from: START,
+            to: end,
+            service: Some("youtube".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(detail
+        .intervals
+        .iter()
+        .all(|i| i.usage.section.as_deref() == Some("shorts")));
+}
+
+#[tokio::test]
+async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enforcement() {
+    let f = fixture();
+    let now = f.node.status().await.unwrap().now;
+
+    // Heartbeat so the extension is healthy.
+    f.node
+        .browser_heartbeat(BrowserHeartbeat {
+            browser: "chromium".into(),
+            enabled: true,
+            incognito_allowed: true,
+            extension_version: Some("0.1.0".into()),
+            at: now,
+        })
+        .await
+        .unwrap();
+
+    // Add a focus session blocking reddit.com (with name and end time).
+    let reddit_block = f
+        .node
+        .add_rule(rule(serde_json::json!({
+            "kind": "block",
+            "name": "No Reddit",
+            "target": { "any": [{ "domain": "reddit.com" }] },
+            "when": { "between": { "from": now.0, "to": now.plus(30 * MINUTE).0 } },
+            "action": [{ "do": "block", "close": false }],
+        })))
+        .await
+        .unwrap();
+
+    // Add a hide_section rule for YouTube Shorts.
+    let shorts_hide = f
+        .node
+        .add_rule(rule(serde_json::json!({
+            "kind": "block",
+            "name": "Hide Shorts",
+            "target": { "any": [{ "section": { "service": "youtube", "section": "shorts" } }] },
+            "action": [{ "do": "hide_section" }],
+            "retire": { "delay_ms": 0 },
+        })))
+        .await
+        .unwrap();
+
+    // Focus Chromium on reddit.com.
+    f.front("Chromium").await;
+    let dec = f
+        .node
+        .browser_observation(BrowserObservation {
+            browser: "chromium".into(),
+            domain: Some("reddit.com".into()),
+            section: None,
+            title: Some("Reddit".into()),
+            at: now,
+            incognito: false,
+        })
+        .await
+        .unwrap();
+    assert!(!dec.allowed);
+    assert_eq!(dec.restrictions.len(), 1);
+    assert_eq!(dec.restrictions[0].rule, reddit_block.rule.id);
+    assert_eq!(dec.restrictions[0].name, "No Reddit");
+    assert_eq!(dec.restrictions[0].ends_at, Some(now.plus(30 * MINUTE)));
+    assert_eq!(
+        dec.restrictions[0].action,
+        vec![Action::Block { close: false }]
+    );
+
+    // Crucial: the healthy extension handles domain blocking in-page, so the
+    // desktop platform must NOT receive a directive to close Chromium!
+    assert!(
+        f.blocked_apps().is_empty(),
+        "healthy browser extension should enforce domain block without closing the browser window"
+    );
+
+    // On youtube.com/ (feed), the page is allowed AND hidden_sections lists ["shorts"].
+    let yt_feed = f
+        .node
+        .browser_observation(BrowserObservation {
+            browser: "chromium".into(),
+            domain: Some("youtube.com".into()),
+            section: Some("feed".into()),
+            title: Some("YouTube".into()),
+            at: now,
+            incognito: false,
+        })
+        .await
+        .unwrap();
+    assert!(yt_feed.allowed);
+    assert_eq!(yt_feed.hidden_sections, vec!["shorts".to_string()]);
+
+    // On youtube.com/shorts, it is restricted by shorts_hide AND hidden_sections includes "shorts".
+    let yt_shorts = f
+        .node
+        .browser_observation(BrowserObservation {
+            browser: "chromium".into(),
+            domain: Some("youtube.com".into()),
+            section: Some("shorts".into()),
+            title: Some("Shorts".into()),
+            at: now,
+            incognito: false,
+        })
+        .await
+        .unwrap();
+    assert!(!yt_shorts.allowed);
+    assert_eq!(yt_shorts.restrictions[0].rule, shorts_hide.rule.id);
+    assert_eq!(yt_shorts.hidden_sections, vec!["shorts".to_string()]);
+    assert!(f.blocked_apps().is_empty());
+
+    // Retire the zero-delay shorts rule: watch emits Rules and hidden_sections clears.
+    let mut watch = f.node.watch();
+    f.node
+        .retire_rule(shorts_hide.rule.id.clone())
+        .await
+        .unwrap();
+    let mut saw_rules = false;
+    while let Ok(msg) = watch.try_recv() {
+        if matches!(msg, WatchMessage::Rules) {
+            saw_rules = true;
+        }
+    }
+    assert!(saw_rules, "retiring a rule must emit WatchMessage::Rules");
+    let yt_after = f
+        .node
+        .browser_observation(BrowserObservation {
+            browser: "chromium".into(),
+            domain: Some("youtube.com".into()),
+            section: Some("shorts".into()),
+            title: Some("Shorts".into()),
+            at: f.node.status().await.unwrap().now,
+            incognito: false,
+        })
+        .await
+        .unwrap();
+    assert!(yt_after.allowed);
+    assert!(yt_after.hidden_sections.is_empty());
+
+    // Timer transition: advancing past the 30m focus session emits WatchMessage::Rules.
+    let mut watch = f.node.watch();
+    f.pass(31 * MINUTE).await;
+    let mut saw_timer_rules = false;
+    while let Ok(msg) = watch.try_recv() {
+        if matches!(msg, WatchMessage::Rules) {
+            saw_timer_rules = true;
+        }
+    }
+    assert!(
+        saw_timer_rules,
+        "focus session expiry must emit WatchMessage::Rules"
+    );
+}
+
+#[tokio::test]
+async fn browser_silence_enforces_fallback_and_counts_as_usage() {
+    let f = fixture();
+    let now = f.node.status().await.unwrap().now;
+
+    // 1. Rule with on_silence = enforce (no heartbeat -> falls back to blocking browser).
+    f.node
+        .add_rule(rule(serde_json::json!({
+            "kind": "block",
+            "name": "Strict Reddit",
+            "target": { "any": [{ "domain": "reddit.com" }] },
+            "action": [{ "do": "block", "close": true }],
+            "on_silence": { "policy": "enforce", "after_ms": 120_000 },
+        })))
+        .await
+        .unwrap();
+
+    // Focus firefox without any heartbeat: platform must receive a block directive on firefox.
+    f.front("firefox").await;
+    assert_eq!(f.blocked_apps(), vec!["firefox".to_string()]);
+    let receipts = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/receipt".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        receipts.iter().any(|e| e.body.data["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("browser extension silent"))),
+        "expected silence detail in receipt: {receipts:?}"
+    );
+
+    // Send a healthy heartbeat + observation: switching back to firefox is no longer closed by platform.
+    f.platform.clear();
+    f.node
+        .browser_heartbeat(BrowserHeartbeat {
+            browser: "firefox".into(),
+            enabled: true,
+            incognito_allowed: true,
+            extension_version: Some("0.1.0".into()),
+            at: now,
+        })
+        .await
+        .unwrap();
+    f.node
+        .browser_observation(BrowserObservation {
+            browser: "firefox".into(),
+            domain: Some("example.com".into()),
+            section: None,
+            title: Some("Example".into()),
+            at: now,
+            incognito: false,
+        })
+        .await
+        .unwrap();
+    f.front("org.example.notes").await;
+    f.front("firefox").await;
+    assert!(f.blocked_apps().is_empty());
+
+    // 2. Disabled extension -> triggers enforce fallback on browser immediately.
+    f.node
+        .browser_heartbeat(BrowserHeartbeat {
+            browser: "firefox".into(),
+            enabled: false,
+            incognito_allowed: true,
+            extension_version: Some("0.1.0".into()),
+            at: now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(f.blocked_apps(), vec!["firefox".to_string()]);
+
+    // 3. Enabled but incognito_allowed=false + cleared observation (private window) -> triggers enforce fallback.
+    f.platform.clear();
+    f.node
+        .browser_heartbeat(BrowserHeartbeat {
+            browser: "firefox".into(),
+            enabled: true,
+            incognito_allowed: false,
+            extension_version: Some("0.1.0".into()),
+            at: now,
+        })
+        .await
+        .unwrap();
+    f.node
+        .browser_observation(BrowserObservation {
+            browser: "firefox".into(),
+            domain: None,
+            section: None,
+            title: None,
+            at: now,
+            incognito: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(f.blocked_apps(), vec!["firefox".to_string()]);
+}
+
+#[tokio::test]
+async fn browser_silence_count_as_usage_drains_daily_limit() {
+    let f = fixture();
+    // Daily limit of 2 minutes on youtube.com with on_silence = count_as_usage.
+    f.node
+        .add_rule(rule(serde_json::json!({
+            "kind": "block",
+            "name": "YouTube budget",
+            "target": { "any": [{ "domain": "youtube.com" }] },
+            "when": { "aggregate": { "source": "target_seconds", "window": "day", "scope": "shared", "cmp": "over", "value": 120.0 } },
+            "action": [{ "do": "block", "close": false }],
+            "on_silence": { "policy": "count_as_usage", "after_ms": 150_000 },
+        })))
+        .await
+        .unwrap();
+
+    // Open chromium with NO extension heartbeat for 3 minutes.
+    f.front("chromium").await;
+    f.pass(3 * MINUTE).await;
+    f.front("org.example.notes").await;
+
+    // The budget for youtube.com must now be exhausted.
+    let decision = f
+        .node
+        .decide(DecideQuery {
+            app: Some("chromium".into()),
+            domain: Some("youtube.com".into()),
+        })
+        .await
+        .unwrap();
+    assert!(
+        !decision.allowed,
+        "silent browser time must count toward count_as_usage daily limit"
+    );
+    // And real usage_summary should still not fabricate youtube.com intervals.
+    let summary = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: START,
+            to: f.node.status().await.unwrap().now,
+            group_by: GroupBy::Service,
+        })
+        .await
+        .unwrap();
+    assert!(summary
+        .groups
+        .iter()
+        .all(|g| g.key.as_deref() != Some("youtube")));
+}
+
+#[tokio::test]
+async fn proposals_inbox_lists_accepts_with_normal_timing_and_declines() {
+    let f = fixture();
+    // Add a block with a 1-hour retirement delay.
+    let block = f
+        .node
+        .add_rule(rule(serde_json::json!({
+            "kind": "block",
+            "name": "No games",
+            "target": { "any": [{ "category": "games" }] },
+            "action": [{ "do": "block" }],
+            "retire": { "delay_ms": 3_600_000 },
+        })))
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+
+    // File two proposals: one to retire the block, one to add an allow.
+    let person = f.node.status().await.unwrap().person;
+    let p_retire = f
+        .node
+        .add_event(NewEvent {
+            kind: "core/proposal".into(),
+            time: None,
+            data: serde_json::json!({
+                "retire": block.rule.id,
+                "reason": "Weekend break from games block",
+            }),
+        })
+        .await
+        .unwrap();
+    let p_allow = f
+        .node
+        .add_event(NewEvent {
+            kind: "core/proposal".into(),
+            time: None,
+            data: serde_json::json!({
+                "add": {
+                    "id": "r_44444444444444444444444444",
+                    "kind": "allow",
+                    "owner": person,
+                    "subject": person,
+                    "name": "Allow Steam",
+                    "target": { "any": [{ "service": "steam" }] },
+                },
+                "reason": "Allow Steam tonight",
+            }),
+        })
+        .await
+        .unwrap();
+
+    let open = f.node.proposals().await.unwrap().proposals;
+    assert_eq!(open.len(), 2);
+    assert_eq!(open[0].event, p_retire.event);
+    assert_eq!(open[0].proposal.reason, "Weekend break from games block");
+    assert_eq!(open[1].event, p_allow.event);
+
+    // An attestation in `ext` cannot forge accepting a proposal.
+    f.node
+        .add_event(NewEvent {
+            kind: "app.evil/fake".into(),
+            time: None,
+            data: serde_json::json!({ "subject": p_retire.event }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(f.node.proposals().await.unwrap().proposals.len(), 2);
+
+    // Decline the allow proposal.
+    f.node
+        .decline_proposal(
+            p_allow.event.clone(),
+            DeclineProposal {
+                reason: Some("keeping the commitment".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let open = f.node.proposals().await.unwrap().proposals;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].event, p_retire.event);
+    // Declining again is conflict.
+    assert!(matches!(
+        f.node
+            .decline_proposal(p_allow.event.clone(), DeclineProposal::default())
+            .await,
+        Err(NodeError::Conflict(_))
+    ));
+
+    // Accept the retire proposal: starts the retirement with the normal 1-hour delay!
+    let accepted = f
+        .node
+        .accept_proposal(p_retire.event.clone())
+        .await
+        .unwrap();
+    assert_eq!(accepted.proposal, p_retire.event);
+    let retired = accepted.retired.expect("retirement started");
+    let now = f.node.status().await.unwrap().now;
+    assert_eq!(retired.at, Some(now.plus(TimeMs::HOUR)));
+    assert!(f.node.proposals().await.unwrap().proposals.is_empty());
+
+    // Immediately after accepting, the block is STILL in force (normal delay applies).
+    assert!(
+        !f.node
+            .decide(DecideQuery {
+                app: Some("steam".into()),
+                domain: None,
+            })
+            .await
+            .unwrap()
+            .allowed
+    );
+    // After 1 hour passes, the retirement takes effect.
+    f.pass(61 * MINUTE).await;
+    assert!(
+        f.node
+            .decide(DecideQuery {
+                app: Some("steam".into()),
+                domain: None,
+            })
+            .await
+            .unwrap()
+            .allowed
+    );
+}
+
+#[tokio::test]
+async fn remote_agent_caps_are_enforced_and_violations_dropped_and_counted() {
+    use mast_crypto::{new_event_id, new_ext_stream_id, seal_event, sign_payload, Identity};
+    use mast_model::{AddBlockCap, GrantPayload, RuleCaps, StreamOp};
+
+    let f = fixture();
+    let now = f.node.status().await.unwrap().now;
+    let agent = Identity::generate();
+    let agent_ext = new_ext_stream_id();
+
+    // Register a capped agent grant (add_block <= 24h, no add_allow, no retire)
+    // and announce its ext stream key locally, simulating a synced account.
+    let (rules_stream, rules_epoch, rules_pub, ext_epoch, ext_pub, person) = {
+        let mut st = f.node.state().unwrap();
+        let rules_stream = st.account.stream(StreamClass::Rules, None);
+        let summary_stream = st.account.stream(StreamClass::Summary, None);
+        let mut streams = BTreeMap::new();
+        streams.insert(summary_stream.to_string(), vec![StreamOp::Read]);
+        streams.insert(
+            rules_stream.to_string(),
+            vec![StreamOp::Read, StreamOp::Append],
+        );
+        streams.insert(agent_ext.to_string(), vec![StreamOp::Append]);
+        let payload = GrantPayload {
+            v: 1,
+            account: st.account.id.clone(),
+            client: agent.client_id().clone(),
+            sign_key: agent.sign_key().to_b64(),
+            enc_key: agent.enc_key().to_b64(),
+            kind: ClientKind::Agent,
+            person: st.account.person.clone(),
+            name: "coach".into(),
+            streams,
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap {
+                    max_retire_ms: Some(24 * 3_600_000),
+                }),
+                add_allow: false,
+                retire: false,
+            }),
+            issue: false,
+            issued_at: now,
+            expires_at: Some(now.plus(30 * TimeMs::DAY)),
+            issuer: st.me().clone(),
+        };
+        let grant = sign_payload(&st.account.identity, &payload);
+        let stored = mast_store::StoredGrant {
+            grant,
+            registered_at: now,
+        };
+        st.store
+            .put_grants_and_revocations(std::slice::from_ref(&stored), &[])
+            .unwrap();
+        st.account.add_grants(&[stored]).unwrap();
+        let ext_key = st.account.new_key(agent_ext.clone(), 1, now);
+        Account::save_key(&st.store, &ext_key).unwrap();
+        st.refresh_facts();
+        let (re, rp) = st.account.public[&rules_stream].clone();
+        (
+            rules_stream,
+            re,
+            rp,
+            ext_key.epoch,
+            ext_key.pair.public_key().clone(),
+            st.account.person.clone(),
+        )
+    };
+
+    // Helper to seal an envelope from the agent with a relay `received` timestamp.
+    let mut seq = 100u64;
+    let mut make_env = |stream: &mast_model::StreamId,
+                        epoch: u32,
+                        pub_key: &mast_crypto::EncPublicKey,
+                        body: Body| {
+        seq += 1;
+        let mut env = seal_event(
+            &agent,
+            stream,
+            epoch,
+            pub_key,
+            new_event_id(now.plus(seq as i64)),
+            None,
+            &body,
+        )
+        .unwrap();
+        env.seq = Some(seq);
+        env.received = Some(now.plus(seq as i64));
+        env
+    };
+
+    // 1. Block within cap (12h <= 24h) -> takes effect!
+    let ok_block = make_env(
+        &rules_stream,
+        rules_epoch,
+        &rules_pub,
+        Body {
+            kind: "core/rule".into(),
+            time: now,
+            data: serde_json::json!({
+                "id": "r_55555555555555555555555555",
+                "kind": "block",
+                "owner": person,
+                "subject": person,
+                "name": "Agent block ok",
+                "target": { "any": [{ "domain": "reddit.com" }] },
+                "action": [{ "do": "block" }],
+                "retire": { "delay_ms": 12 * 3_600_000 },
+            }),
+        },
+    );
+
+    // 2. Block over cap (48h > 24h) -> dropped and counted!
+    let over_cap = make_env(
+        &rules_stream,
+        rules_epoch,
+        &rules_pub,
+        Body {
+            kind: "core/rule".into(),
+            time: now,
+            data: serde_json::json!({
+                "id": "r_66666666666666666666666666",
+                "kind": "block",
+                "owner": person,
+                "subject": person,
+                "name": "Agent block over cap",
+                "target": { "any": [{ "domain": "youtube.com" }] },
+                "action": [{ "do": "block" }],
+                "retire": { "delay_ms": 48 * 3_600_000 },
+            }),
+        },
+    );
+
+    // 3. Allow from agent -> dropped and counted!
+    let allow_ev = make_env(
+        &rules_stream,
+        rules_epoch,
+        &rules_pub,
+        Body {
+            kind: "core/rule".into(),
+            time: now,
+            data: serde_json::json!({
+                "id": "r_77777777777777777777777777",
+                "kind": "allow",
+                "owner": person,
+                "subject": person,
+                "name": "Agent allow",
+                "target": { "any": [{ "domain": "reddit.com" }] },
+            }),
+        },
+    );
+
+    // 4. Retirement from agent -> dropped and counted!
+    let retire_ev = make_env(
+        &rules_stream,
+        rules_epoch,
+        &rules_pub,
+        CoreEvent::Retire(Retire {
+            rule: RuleId::new_unchecked("r_55555555555555555555555555"),
+        })
+        .to_body(now),
+    );
+
+    // 5. Mapping change from agent -> dropped and counted!
+    let mapping_ev = make_env(
+        &rules_stream,
+        rules_epoch,
+        &rules_pub,
+        CoreEvent::Mapping(Mapping {
+            op: mast_model::MappingOp::Remove,
+            member: Matcher::Domain("reddit.com".into()),
+            label: mast_model::Label::Category("social".into()),
+        })
+        .to_body(now),
+    );
+
+    // 6. Agent `ext` event (`app.coach/note`) -> arrives marked untrusted!
+    let ext_ev = make_env(
+        &agent_ext,
+        ext_epoch,
+        &ext_pub,
+        Body {
+            kind: "app.coach/note".into(),
+            time: now,
+            data: serde_json::json!({ "tip": "take a break" }),
+        },
+    );
+
+    // 7. Agent `core/proposal` in `ext` -> visible in proposals inbox!
+    let prop_ev = make_env(
+        &agent_ext,
+        ext_epoch,
+        &ext_pub,
+        Body {
+            kind: "core/proposal".into(),
+            time: now,
+            data: serde_json::json!({
+                "retire": "r_55555555555555555555555555",
+                "reason": "Relax Reddit block",
+            }),
+        },
+    );
+
+    f.node
+        .receive(vec![
+            ok_block, over_cap, allow_ev, retire_ev, mapping_ev, ext_ev, prop_ev,
+        ])
+        .await
+        .unwrap();
+    f.clock.advance(1_000);
+
+    // Block within cap took effect.
+    assert!(
+        !f.node
+            .decide(DecideQuery {
+                app: None,
+                domain: Some("reddit.com".into()),
+            })
+            .await
+            .unwrap()
+            .allowed
+    );
+    // Block over cap did NOT take effect.
+    assert!(
+        f.node
+            .decide(DecideQuery {
+                app: None,
+                domain: Some("youtube.com".into()),
+            })
+            .await
+            .unwrap()
+            .allowed
+    );
+    // All 4 unauthorized rules-stream events were dropped and counted!
+    assert_eq!(f.node.status().await.unwrap().dropped, 4);
+    // Only the 1 valid rule exists, with no pending retirement from the agent.
+    let rules = f.node.rules().await.unwrap().rules;
+    assert_eq!(rules.len(), 1);
+    assert!(rules[0].retiring.is_empty());
+
+    // `ext` event arrived marked untrusted.
+    let ext_events = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("app.coach/note".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(ext_events.len(), 1);
+    assert!(!ext_events[0].trusted);
+
+    // `core/proposal` from agent is visible in proposals inbox with agent metadata.
+    let proposals = f.node.proposals().await.unwrap().proposals;
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0].sender, *agent.client_id());
+    assert_eq!(proposals[0].sender_name.as_deref(), Some("coach"));
+    assert_eq!(proposals[0].sender_kind, Some(ClientKind::Agent));
+    assert_eq!(proposals[0].proposal.reason, "Relax Reddit block");
+}
+
+#[tokio::test]
+async fn revoked_device_stops_sync_keeps_enforcing_and_persists_state() {
+    let f = fixture();
+    // Put a live block in place.
+    f.node
+        .add_rule(rule(serde_json::json!({
+            "kind": "block",
+            "name": "No youtube",
+            "target": { "any": [{ "app": YOUTUBE }] },
+            "action": [{ "do": "block", "close": true }],
+        })))
+        .await
+        .unwrap();
+    f.node.flush_outbox().await.unwrap();
+
+    // Simulate having a relay account and being revoked.
+    {
+        let mut st = f.node.state().unwrap();
+        st.account.settings.relay = Some("http://127.0.0.1:9".into());
+        st.account.save(&st.store).unwrap();
+        st.mark_revoked().unwrap();
+    }
+
+    // Status clearly reports revoked and tamper-free message.
+    let status = f.node.status().await.unwrap();
+    let acct = status.account.expect("account status");
+    assert!(acct.revoked);
+    assert!(!acct.connected);
+    assert_eq!(
+        status.relay_error.as_deref(),
+        Some("this device was removed from the account")
+    );
+
+    // flush_outbox refuses immediately without contacting the unreachable relay.
+    let err = f.node.flush_outbox().await.unwrap_err();
+    assert!(matches!(err, NodeError::Forbidden(_)));
+
+    // Existing rules STILL enforce (failing closed).
+    f.front(YOUTUBE).await;
+    assert_eq!(f.blocked_apps(), vec![YOUTUBE.to_string()]);
+    assert!(
+        !f.node
+            .decide(DecideQuery {
+                app: Some(YOUTUBE.into()),
+                domain: None,
+            })
+            .await
+            .unwrap()
+            .allowed
+    );
+
+    // Creating a brand-new account while revoked with unretired blocks is refused.
+    let create_err = f
+        .node
+        .create_account(CreateAccount {
+            relay: "http://127.0.0.1:9".into(),
+            signup_token: "t".into(),
+            device_name: "laptop".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(create_err, NodeError::Conflict(_)));
+
+    // Revoked state survives restart, and rules stay enforced.
+    let reopened = open_in(f.dir.path(), &f.clock, &f.platform);
+    let status2 = reopened.status().await.unwrap();
+    assert!(status2.account.unwrap().revoked);
+    assert_eq!(
+        status2.relay_error.as_deref(),
+        Some("this device was removed from the account")
+    );
+    assert!(
+        !reopened
+            .decide(DecideQuery {
+                app: Some(YOUTUBE.into()),
+                domain: None,
+            })
+            .await
+            .unwrap()
+            .allowed
+    );
 }

@@ -101,4 +101,38 @@ impl Backend for Node {
     async fn attest(&self, attestation: Attestation) -> Result<Recorded, ApiError> {
         Ok(self.add_attestation(attestation).await?)
     }
+
+    async fn browser_observation(
+        &self,
+        observation: BrowserObservation,
+    ) -> Result<BrowserDecision, ApiError> {
+        Ok(Node::browser_observation(self, observation).await?)
+    }
+
+    async fn browser_heartbeat(
+        &self,
+        heartbeat: BrowserHeartbeat,
+    ) -> Result<BrowserHeartbeatAck, ApiError> {
+        Ok(Node::browser_heartbeat(self, heartbeat).await?)
+    }
+
+    async fn inspect_pairing(&self, request: InspectPairing) -> Result<PairingPreview, ApiError> {
+        Ok(Node::inspect_pairing(self, request).await?)
+    }
+
+    async fn proposals(&self) -> Result<Proposals, ApiError> {
+        Ok(Node::proposals(self).await?)
+    }
+
+    async fn accept_proposal(&self, event: EventId) -> Result<ProposalAccepted, ApiError> {
+        Ok(Node::accept_proposal(self, event).await?)
+    }
+
+    async fn decline_proposal(
+        &self,
+        event: EventId,
+        request: DeclineProposal,
+    ) -> Result<Recorded, ApiError> {
+        Ok(Node::decline_proposal(self, event, request).await?)
+    }
 }

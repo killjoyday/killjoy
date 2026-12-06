@@ -8,6 +8,7 @@
 
 mod account;
 mod backend;
+mod browser;
 pub mod clock;
 mod enforce;
 pub mod error;

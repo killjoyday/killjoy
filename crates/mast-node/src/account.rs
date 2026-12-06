@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mast_api::{GrantSpec, GrantSummary};
 use mast_crypto::{
     new_account_id, new_ext_stream_id, new_person_id, sign_payload, unwrap_stream_key,
     wrap_stream_key, AccountSecret, EncKeyPair, EncPublicKey, GrantSet, Identity, SignPublicKey,
@@ -433,14 +434,17 @@ impl Account {
         Ok(pair)
     }
 
-    /// Wraps every private key this device holds to `reader`.
-    pub fn wrap_all_to(
+    /// Wraps every private key this device holds that `grant` allows `reader`
+    /// to read.
+    pub fn wrap_allowed_to(
         &self,
         reader: &ClientId,
         reader_key: &EncPublicKey,
+        grant: &GrantPayload,
     ) -> Result<Vec<(StreamId, u32, String)>> {
         self.private
             .iter()
+            .filter(|((stream, _), _)| grant.allows(stream, StreamOp::Read))
             .map(|((stream, epoch), pair)| {
                 Ok((
                     stream.clone(),
@@ -449,6 +453,139 @@ impl Account {
                 ))
             })
             .collect()
+    }
+
+    /// Builds the `streams` map for a limited (`app` or `agent`) grant from a
+    /// [`GrantSpec`] and its newly generated `ext_stream`.
+    pub fn build_limited_streams(
+        &self,
+        spec: &GrantSpec,
+        ext_stream: &StreamId,
+        now: TimeMs,
+    ) -> Result<BTreeMap<String, Vec<StreamOp>>> {
+        let mut streams: BTreeMap<String, Vec<StreamOp>> = BTreeMap::new();
+        let mut add_op = |stream: StreamId, op: StreamOp| {
+            let ops = streams.entry(stream.to_string()).or_default();
+            if !ops.contains(&op) {
+                ops.push(op);
+            }
+        };
+
+        // Every app/agent may append to its own `ext` stream.
+        add_op(ext_stream.clone(), StreamOp::Append);
+
+        for class in &spec.write {
+            match class {
+                StreamClass::Ext => add_op(ext_stream.clone(), StreamOp::Append),
+                StreamClass::Rules => {
+                    add_op(self.stream(StreamClass::Rules, None), StreamOp::Append);
+                }
+                StreamClass::Summary | StreamClass::State | StreamClass::Detail => {
+                    return Err(NodeError::bad(format!(
+                        "apps and agents may only write to ext or rules streams, not {class:?}"
+                    )));
+                }
+            }
+        }
+
+        if spec
+            .rules
+            .as_ref()
+            .is_some_and(|r| r.add_block.is_some() || r.add_allow || r.retire)
+        {
+            add_op(self.stream(StreamClass::Rules, None), StreamOp::Append);
+        }
+
+        let clients = self.clients(now);
+        for class in &spec.read {
+            match class {
+                StreamClass::Summary => {
+                    add_op(self.stream(StreamClass::Summary, None), StreamOp::Read);
+                }
+                StreamClass::Rules => {
+                    add_op(self.stream(StreamClass::Rules, None), StreamOp::Read);
+                }
+                StreamClass::State => {
+                    add_op(self.stream(StreamClass::State, None), StreamOp::Read);
+                }
+                StreamClass::Detail => {
+                    for (client, (grant, _)) in &clients {
+                        if grant.kind == ClientKind::Device {
+                            add_op(
+                                self.stream(StreamClass::Detail, Some(client)),
+                                StreamOp::Read,
+                            );
+                        }
+                    }
+                }
+                StreamClass::Ext => {
+                    add_op(ext_stream.clone(), StreamOp::Read);
+                    add_op(self.settings.ext_stream.clone(), StreamOp::Read);
+                    for stream in self.ext_streams.keys() {
+                        add_op(stream.clone(), StreamOp::Read);
+                    }
+                }
+            }
+        }
+
+        Ok(streams)
+    }
+
+    /// Summarizes a [`GrantPayload`] into stream classes, rule caps, issuing
+    /// right and expiry for `GET /devices` and `POST /pairing/accept`.
+    pub fn grant_summary(&self, grant: &GrantPayload, now: TimeMs) -> GrantSummary {
+        let all_classes = [
+            StreamClass::Summary,
+            StreamClass::Rules,
+            StreamClass::State,
+            StreamClass::Detail,
+            StreamClass::Ext,
+        ];
+        let mut read = Vec::new();
+        let mut write = Vec::new();
+        if let Some(ops) = grant.streams.get(ALL_STREAMS) {
+            if ops.contains(&StreamOp::Read) {
+                read.extend(all_classes);
+            }
+            if ops.contains(&StreamOp::Append) {
+                write.extend(all_classes);
+            }
+        } else {
+            let facts = self.facts(now);
+            let push_unique = |list: &mut Vec<StreamClass>, class: StreamClass| {
+                if !list.contains(&class) {
+                    list.push(class);
+                }
+            };
+            for (stream_str, ops) in &grant.streams {
+                let class = StreamId::parse(stream_str)
+                    .ok()
+                    .and_then(|id| facts.streams.get(&id).map(|s| s.class))
+                    .unwrap_or(StreamClass::Ext);
+                if ops.contains(&StreamOp::Read) {
+                    push_unique(&mut read, class);
+                }
+                if ops.contains(&StreamOp::Append) {
+                    push_unique(&mut write, class);
+                }
+            }
+            // Keep canonical class order.
+            let order = |c: &StreamClass| {
+                all_classes
+                    .iter()
+                    .position(|x| x == c)
+                    .unwrap_or(usize::MAX)
+            };
+            read.sort_by_key(order);
+            write.sort_by_key(order);
+        }
+        GrantSummary {
+            read,
+            write,
+            rules: grant.rules.clone(),
+            issue: grant.issue,
+            expires_at: grant.expires_at,
+        }
     }
 
     /// The payload of the newest grant of each client, valid now if it has a
@@ -472,10 +609,16 @@ impl Account {
     /// What the engine needs to know about clients and streams.
     pub fn facts(&self, now: TimeMs) -> Facts {
         let mut facts = Facts::new(self.me().clone());
-        for (client, (grant, _)) in self.clients(now) {
+        for class in [StreamClass::Summary, StreamClass::Rules, StreamClass::State] {
+            facts
+                .streams
+                .insert(self.stream(class, None), StreamFacts { class, owner: None });
+        }
+        let clients = self.clients(now);
+        for (client, (grant, _)) in &clients {
             if grant.kind == ClientKind::Device {
                 facts.streams.insert(
-                    self.stream(StreamClass::Detail, Some(&client)),
+                    self.stream(StreamClass::Detail, Some(client)),
                     StreamFacts {
                         class: StreamClass::Detail,
                         owner: Some(client.clone()),
@@ -483,18 +626,13 @@ impl Account {
                 );
             }
             facts.clients.insert(
-                client,
+                client.clone(),
                 ClientFacts {
                     kind: grant.kind,
-                    person: grant.person,
-                    rules: grant.rules,
+                    person: grant.person.clone(),
+                    rules: grant.rules.clone(),
                 },
             );
-        }
-        for class in [StreamClass::Summary, StreamClass::Rules, StreamClass::State] {
-            facts
-                .streams
-                .insert(self.stream(class, None), StreamFacts { class, owner: None });
         }
         let own_ext = (self.settings.ext_stream.clone(), self.me().clone());
         for (stream, owner) in self.ext_streams.iter().chain([(&own_ext.0, &own_ext.1)]) {
@@ -503,35 +641,97 @@ impl Account {
                 owner: Some(owner.clone()),
             });
         }
+        // Any non-core stream an app or agent's grant lets it append to is its
+        // `ext` stream, so devices can classify and accept its events even
+        // before a `core/directory` arrives.
+        for (client, (grant, _)) in &clients {
+            if grant.kind == ClientKind::Device {
+                continue;
+            }
+            for (stream_str, ops) in &grant.streams {
+                if stream_str == ALL_STREAMS || !ops.contains(&StreamOp::Append) {
+                    continue;
+                }
+                if let Ok(stream_id) = StreamId::parse(stream_str) {
+                    facts.streams.entry(stream_id).or_insert(StreamFacts {
+                        class: StreamClass::Ext,
+                        owner: Some(client.clone()),
+                    });
+                }
+            }
+        }
         facts
     }
 
-    /// The `ext` streams a device lists in its `core/directory`. Only the
-    /// entries naming the sender itself as owner are taken, so one device
-    /// can't claim a stream for another.
+    /// The `ext` streams a device lists in its `core/directory`. Accepts a
+    /// device naming itself as owner, or an issuing device naming an admitted
+    /// `app` or `agent` whose grant allows appending to that stream.
     pub fn note_directory(&mut self, sender: &ClientId, entries: &[DirectoryEntry]) -> bool {
+        let sender_can_issue = self
+            .grant_list
+            .iter()
+            .any(|(g, _)| &g.client == sender && g.kind == ClientKind::Device && g.issue);
         let mut changed = false;
         for entry in entries {
-            if entry.class == StreamClass::Ext && entry.owner.as_ref() == Some(sender) {
+            if entry.class != StreamClass::Ext {
+                continue;
+            }
+            let Some(owner) = &entry.owner else {
+                continue;
+            };
+            let allowed = owner == sender
+                || (sender_can_issue
+                    && self.grant_list.iter().any(|(g, _)| {
+                        &g.client == owner
+                            && g.kind != ClientKind::Device
+                            && g.allows(&entry.stream, StreamOp::Append)
+                    }));
+            if allowed {
                 changed |= self
                     .ext_streams
-                    .insert(entry.stream.clone(), sender.clone())
+                    .insert(entry.stream.clone(), owner.clone())
                     .is_none();
             }
         }
         changed
     }
 
-    /// The directory this device publishes.
-    pub fn directory(&self) -> mast_model::Directory {
-        mast_model::Directory {
-            streams: vec![DirectoryEntry {
-                stream: self.settings.ext_stream.clone(),
-                class: StreamClass::Ext,
-                owner: Some(self.me().clone()),
-                name: self.settings.device_name.clone(),
-            }],
+    /// The directory this device publishes: its own `ext` stream plus any
+    /// non-device `ext` streams known from grants.
+    pub fn directory(&self, now: TimeMs) -> mast_model::Directory {
+        let mut entries = vec![DirectoryEntry {
+            stream: self.settings.ext_stream.clone(),
+            class: StreamClass::Ext,
+            owner: Some(self.me().clone()),
+            name: self.settings.device_name.clone(),
+        }];
+        let facts = self.facts(now);
+        for (client, (grant, valid)) in self.clients(now) {
+            if !valid || grant.kind == ClientKind::Device {
+                continue;
+            }
+            for (stream_str, ops) in &grant.streams {
+                if stream_str == ALL_STREAMS || !ops.contains(&StreamOp::Append) {
+                    continue;
+                }
+                if let Ok(stream_id) = StreamId::parse(stream_str) {
+                    if facts
+                        .streams
+                        .get(&stream_id)
+                        .is_some_and(|s| s.class == StreamClass::Ext)
+                        && !entries.iter().any(|e| e.stream == stream_id)
+                    {
+                        entries.push(DirectoryEntry {
+                            stream: stream_id,
+                            class: StreamClass::Ext,
+                            owner: Some(client.clone()),
+                            name: grant.name.clone(),
+                        });
+                    }
+                }
+            }
         }
+        mast_model::Directory { streams: entries }
     }
 
     /// The valid devices that may read `stream`, with their encryption keys.
