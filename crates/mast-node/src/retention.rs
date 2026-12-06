@@ -11,9 +11,17 @@
 //! prune records the relay lists: one that names any stream other than its
 //! signer's own `detail` stream could have deleted that signer's `rules`
 //! events, so the signer counts as missing rules (decision D) for good.
+//!
+//! After revoking an app or agent, a device also clears that client's own
+//! `ext` stream: a record with this device as `issuer` that deletes all of
+//! the client's events there ("Clearing a revoked client's stream"), so what
+//! it stored stops counting against the share of apps and agents. The
+//! stream's id is derived from the client, and the relay checks it; other
+//! devices check it too, and treat a clearing record that names anything
+//! else as they treat a misused prune.
 
-use mast_crypto::sign_payload;
-use mast_model::{ClientId, PrunePayload, StreamClass, StreamId, TimeMs};
+use mast_crypto::{ext_stream_for, sign_payload};
+use mast_model::{ClientId, ClientKind, PrunePayload, StreamClass, StreamId, StreamOp, TimeMs};
 use mast_sync::{PruneResponse, RegisteredPrune, RelayErrorCode};
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +33,12 @@ use crate::state::State;
 /// stream. Kept for good: what the relay deleted can't come back, so a relay
 /// that stops listing a record mustn't lift the block it caused.
 const MISUSED_PRUNES_KEY: &str = "node/misused_prunes";
+/// Revoked apps and agents whose own `ext` stream has been cleared, by this
+/// device or another, so that no device asks again.
+const CLEARED_KEY: &str = "node/cleared_clients";
+/// A clearing record's `before`: past any `seq`, since a revoked client can't
+/// add more. The largest integer every reader takes exactly.
+const CLEAR_ALL: u64 = (1 << 53) - 1;
 /// When this device last sent its watermark.
 const PRUNE_SENT_KEY: &str = "node/prune_sent_at";
 /// After a send refused for quota, the watermark is sent again at most this
@@ -63,14 +77,17 @@ impl State {
             stream,
             before,
             issued_at,
+            issuer: None,
         })
     }
 
     /// Takes in the prune records the relay lists with the grants. A record
     /// counts if it verifies under a device grant with `issue` that its
-    /// client held when the relay registered it; one that names anything but
-    /// that client's own `detail` stream is kept, and makes this device
-    /// treat the client as missing rules. Returns whether that set grew.
+    /// signer held when the relay registered it. One for the signer's own
+    /// events that names anything but its own `detail` stream, or one
+    /// clearing another client's events that names anything but a revoked
+    /// app's or agent's own `ext` stream, is kept, and makes this device
+    /// treat the signer as missing rules. Returns whether that set grew.
     pub(crate) fn note_prunes(&mut self, listed: &[RegisteredPrune]) -> Result<bool> {
         if listed.is_empty() {
             return Ok(false);
@@ -91,7 +108,16 @@ impl State {
                 // it can't delete more by doing so than it can anyway.
                 continue;
             };
-            if prune.stream
+            if prune.issuer.is_some() {
+                if self.account.roster.grants.clearable(
+                    &prune.client,
+                    &prune.stream,
+                    record.registered_at,
+                ) {
+                    self.note_cleared(&prune.client)?;
+                    continue;
+                }
+            } else if prune.stream
                 == self
                     .account
                     .stream(StreamClass::Detail, Some(&prune.client))
@@ -99,7 +125,7 @@ impl State {
                 continue;
             }
             let entry = MisusedPrune {
-                client: prune.client,
+                client: prune.signer().clone(),
                 stream: prune.stream,
                 before: prune.before,
                 registered_at: record.registered_at,
@@ -113,6 +139,47 @@ impl State {
             self.store.kv_set_json(MISUSED_PRUNES_KEY, &misused)?;
         }
         Ok(grew)
+    }
+
+    /// Revoked apps and agents whose own `ext` stream this device may clear
+    /// and nobody has yet: each with the stream, which its grant lets it
+    /// append to. An app admitted before `ext` ids were derived has a random
+    /// one, which the relay can't tell from any other stream, so it is
+    /// skipped and what it stored stays.
+    pub(crate) fn streams_to_clear(&self) -> Result<Vec<(ClientId, StreamId)>> {
+        let cleared: Vec<ClientId> = self.store.kv_get_json(CLEARED_KEY)?.unwrap_or_default();
+        let now = self.now();
+        // No earlier than the newest revocation listed: right after revoking,
+        // this device's estimate of the relay's clock may trail its stamp.
+        let roster = &self.account.roster;
+        let at = roster
+            .revocations
+            .iter()
+            .map(|(_, registered_at)| *registered_at)
+            .fold(roster.check_time(now), TimeMs::max);
+        Ok(self
+            .account
+            .clients(now)
+            .into_iter()
+            .filter(|(client, (grant, _))| {
+                grant.kind != ClientKind::Device && !cleared.contains(client)
+            })
+            .filter_map(|(client, (grant, _))| {
+                let ext = ext_stream_for(&self.account.id, &client);
+                (grant.allows(&ext, StreamOp::Append)
+                    && self.account.roster.grants.clearable(&client, &ext, at))
+                .then_some((client, ext))
+            })
+            .collect())
+    }
+
+    fn note_cleared(&self, client: &ClientId) -> Result<()> {
+        let mut cleared: Vec<ClientId> = self.store.kv_get_json(CLEARED_KEY)?.unwrap_or_default();
+        if !cleared.contains(client) {
+            cleared.push(client.clone());
+            self.store.kv_set_json(CLEARED_KEY, &cleared)?;
+        }
+        Ok(())
     }
 
     /// Whether `device` asked the relay to prune a stream other than its own
@@ -166,6 +233,69 @@ impl Node {
             Err(error) if not_found(&error) => Ok(None),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Clears the own `ext` stream of every revoked app and agent nobody has
+    /// cleared yet ([`State::streams_to_clear`]): signs a record with this
+    /// device as issuer, and the relay deletes all of that client's events
+    /// there. [`Node::revoke_device`] calls this after revoking, and
+    /// [`Node::tick`] after each daily prune, so one that failed is tried
+    /// again. Returns what each request freed; nothing when this device is
+    /// standalone, removed, or may not issue, or the relay is one from
+    /// before clearing (it answers `bad_request` or `not_found`).
+    pub async fn clear_revoked_streams(&self) -> Result<Vec<(ClientId, PruneResponse)>> {
+        let Some((client, account)) = self.relay()? else {
+            return Ok(Vec::new());
+        };
+        let todo = {
+            let st = self.state()?;
+            let may_issue = st
+                .account
+                .roster
+                .grants
+                .grant_at(st.me(), st.account.roster.check_time(st.now()))
+                .is_some_and(|grant| grant.issue);
+            if st.revoked || !may_issue {
+                return Ok(Vec::new());
+            }
+            st.streams_to_clear()?
+        };
+        let mut freed = Vec::new();
+        if todo.is_empty() {
+            return Ok(freed);
+        }
+        let issued_at = client.get_time().await?.now;
+        for (target, stream) in todo {
+            let record = {
+                let st = self.state()?;
+                sign_payload(
+                    &st.account.identity,
+                    &PrunePayload {
+                        v: 1,
+                        account: account.clone(),
+                        client: target.clone(),
+                        stream,
+                        before: CLEAR_ALL,
+                        issued_at,
+                        issuer: Some(st.me().clone()),
+                    },
+                )
+            };
+            match client.register_prune(&account, &record).await {
+                Ok(response) => {
+                    self.state()?.note_cleared(&target)?;
+                    freed.push((target, response));
+                }
+                Err(error)
+                    if not_found(&error)
+                        || error.relay_code() == Some(RelayErrorCode::BadRequest) =>
+                {
+                    return Ok(freed);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(freed)
     }
 
     /// After a send the relay refused for quota: sends the watermark now

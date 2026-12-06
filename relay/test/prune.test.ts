@@ -265,7 +265,8 @@ describe("the share of apps and agents", () => {
 
     // A device revokes the app and clears its own stream, with no 90-day floor.
     expect((await t.client.revoke(t.account, await signRevocation(t.root, t.account, app.identity.client))).status).toBe(201);
-    const record = await signClear(t.root, t.account, app.identity.client, app.ext, (await head(t)) + 1);
+    // `before` may reach past the head: the app can't add more.
+    const record = await signClear(t.root, t.account, app.identity.client, app.ext, Number.MAX_SAFE_INTEGER);
     const cleared = await t.client.prune(t.account, record);
     expect(cleared.status, JSON.stringify(cleared.body)).toBe(201);
     expect(cleared.body.events).toBe(3);

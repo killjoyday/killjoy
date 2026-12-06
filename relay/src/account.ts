@@ -767,7 +767,10 @@ export class Account extends DurableObject<Env> {
     let answer!: Record<string, number>;
     this.ctx.storage.transactionSync(() => {
       const meta = this.meta!;
-      if (p.before < 1 || p.before > meta.seq + 1) {
+      // A clearing record may reach past the head: its client is revoked
+      // and can't add more, so a device can ask for everything without
+      // knowing the head.
+      if (p.before < 1 || (!clearing && p.before > meta.seq + 1)) {
         throw new HttpError("bad_request", "prune before must be between 1 and one past the newest seq");
       }
       const now = Date.now();

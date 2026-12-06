@@ -136,8 +136,8 @@ impl SignedPayload for RevocationPayload {
     }
 }
 
-/// A prune record is signed by the client whose events it deletes, so that
-/// client is its issuer.
+/// A prune record is signed by the client whose events it deletes, or by its
+/// `issuer` when a device clears a revoked client's `ext` stream.
 impl SignedPayload for PrunePayload {
     fn context(&self) -> &'static str {
         PRUNE_CONTEXT
@@ -150,7 +150,18 @@ impl SignedPayload for PrunePayload {
         &self.account
     }
     fn issuer(&self) -> &mast_model::ClientId {
-        &self.client
+        self.signer()
+    }
+
+    fn check(&self, _payload_b64: &str, person_sig: Option<&str>) -> Result<(), CryptoError> {
+        if person_sig.is_some() {
+            return Err(malformed("prune", "expected payload.signature"));
+        }
+        // A record for one's own events has no issuer, so each has one form.
+        if self.issuer.as_ref() == Some(&self.client) {
+            return Err(malformed("prune", "issuer names the client itself"));
+        }
+        Ok(())
     }
 }
 

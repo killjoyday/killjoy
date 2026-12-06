@@ -3,11 +3,12 @@
 
 use mast_model::{
     AccountId, ClientId, ClientKind, Envelope, GrantPayload, PrunePayload, RevocationPayload,
-    StreamKeyPayload, StreamOp, TimeMs,
+    StreamId, StreamKeyPayload, StreamOp, TimeMs,
 };
 
 use crate::error::CryptoError;
 use crate::event::verify_event;
+use crate::ids::ext_stream_for;
 use crate::keys::SignPublicKey;
 use crate::signed::Signed;
 
@@ -62,8 +63,37 @@ pub struct GrantSet {
     grants: Vec<Grant>,
     revocations: Vec<Revocation>,
     /// When the account's first version 2 grant was registered. Version 1
-    /// grants registered from then on are not valid.
+    /// grants registered from then on are not valid. Once known it never
+    /// moves: see [`GrantSet::add_grant`].
     first_v2: Option<TimeMs>,
+    /// Listings that contradicted the registration order this set already
+    /// held, not yet taken by [`GrantSet::take_disputes`].
+    disputes: Vec<CutOffDispute>,
+}
+
+/// A grant the relay listed in an order an honest relay never gives, which
+/// would have changed which version 1 grants count (`docs/protocol.md`,
+/// "Grant version 1"). Recorded as tampering and not followed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CutOffDispute {
+    /// A version 2 grant listed as registered at `listed_at`, before the
+    /// cut-off this set holds (`cut_off`), which is where it stays. Listed
+    /// before any cut-off was known, `cut_off` is just after the newest
+    /// version 1 grant this set already held as valid.
+    EarlierVersion2 {
+        client: ClientId,
+        listed_at: TimeMs,
+        cut_off: TimeMs,
+    },
+    /// A version 1 grant listed as registered at `listed_at`, at or after
+    /// the cut-off. It doesn't count. A set that learned the cut-off from
+    /// the same listing can't tell whether the version 2 grant was backdated
+    /// or this one was made up.
+    LateVersion1 {
+        client: ClientId,
+        listed_at: TimeMs,
+        cut_off: TimeMs,
+    },
 }
 
 fn can_issue(grant: &GrantPayload) -> bool {
@@ -90,7 +120,21 @@ impl GrantSet {
             grants: Vec::new(),
             revocations: Vec::new(),
             first_v2: None,
+            disputes: Vec::new(),
         }
+    }
+
+    /// Starts from a cut-off learned before, so that a relay listing the
+    /// grants again can move it neither earlier nor later. Call it before
+    /// adding any grant.
+    pub fn pin_first_v2(&mut self, first_v2: TimeMs) {
+        self.first_v2 = Some(first_v2);
+    }
+
+    /// The listings that contradicted what this set held since the last
+    /// call. Each was recorded and not followed.
+    pub fn take_disputes(&mut self) -> Vec<CutOffDispute> {
+        std::mem::take(&mut self.disputes)
     }
 
     pub fn account(&self) -> &AccountId {
@@ -107,6 +151,16 @@ impl GrantSet {
     /// Adds a grant as the relay lists it. Add grants in registration order:
     /// a grant's issuer must already have one, because the signature is
     /// checked here against the issuer's key.
+    ///
+    /// The account's first version 2 grant sets the cut-off for version 1
+    /// grants once, and later listings don't move it: what this set has once
+    /// accepted stays accepted. A first version 2 grant listed before a
+    /// version 1 grant already held as valid sets the cut-off just after that
+    /// grant instead, so a relay can't make version 1 grants invalid by
+    /// backdating it; one listed when the cut-off is already known leaves it
+    /// where it is, so a relay can't move it later to let a version 1 grant
+    /// it made count, or to change which rules about someone else need
+    /// acceptance (`Facts::consent_from`). Both are recorded as disputes.
     pub fn add_grant(&mut self, value: &str, registered_at: TimeMs) -> Result<(), CryptoError> {
         let signed = Signed::<GrantPayload>::parse(value, &self.account)?;
         // `parse` checked that the key is valid and matches the client id.
@@ -118,11 +172,36 @@ impl GrantSet {
                 .ok_or_else(|| CryptoError::UnknownIssuer(signed.payload.issuer.clone()))?
         };
         signed.verify(&issuer_key)?;
+        let client = signed.payload.client.clone();
         if signed.payload.v != 1 {
-            self.first_v2 = Some(
-                self.first_v2
-                    .map_or(registered_at, |first| first.min(registered_at)),
-            );
+            match self.first_v2 {
+                Some(cut_off) if registered_at < cut_off => {
+                    self.disputes.push(CutOffDispute::EarlierVersion2 {
+                        client,
+                        listed_at: registered_at,
+                        cut_off,
+                    });
+                }
+                Some(_) => {}
+                None => {
+                    let floor = self.newest_valid_v1().map(|at| TimeMs(at.0 + 1));
+                    let cut_off = floor.map_or(registered_at, |floor| floor.max(registered_at));
+                    if cut_off != registered_at {
+                        self.disputes.push(CutOffDispute::EarlierVersion2 {
+                            client,
+                            listed_at: registered_at,
+                            cut_off,
+                        });
+                    }
+                    self.first_v2 = Some(cut_off);
+                }
+            }
+        } else if let Some(cut_off) = self.first_v2.filter(|cut_off| registered_at >= *cut_off) {
+            self.disputes.push(CutOffDispute::LateVersion1 {
+                client,
+                listed_at: registered_at,
+                cut_off,
+            });
         }
         self.grants.push(Grant {
             person_signed: signed.person_signed(),
@@ -131,6 +210,20 @@ impl GrantSet {
             registered_at,
         });
         Ok(())
+    }
+
+    /// When the newest version 1 grant this set holds as valid was
+    /// registered: one whose client held it when it was registered.
+    fn newest_valid_v1(&self) -> Option<TimeMs> {
+        self.grants
+            .iter()
+            .filter(|grant| grant.payload.v == 1)
+            .filter(|grant| {
+                self.valid_at(&grant.payload.client, grant.registered_at, None, 1)
+                    .is_some_and(|valid| valid.registered_at == grant.registered_at)
+            })
+            .map(|grant| grant.registered_at)
+            .max()
     }
 
     /// Adds a revocation as the relay lists it. Its issuer must already have
@@ -201,24 +294,45 @@ impl GrantSet {
         Ok(signed.payload)
     }
 
-    /// Parses and checks a prune record as the relay lists it: its client
+    /// Parses and checks a prune record as the relay lists it: its signer
+    /// (its client, or its `issuer` when it clears another client's stream)
     /// held a grant that may issue (a device with every right) when the
-    /// relay registered it, and the signature verifies under that client's
-    /// key. Whether the stream it names is one it may name is for the caller
-    /// to judge; only holders of the account secret can.
+    /// relay registered it, and the signature verifies under that key.
+    /// Whether the stream it names is one it may name is for the caller to
+    /// judge: with [`GrantSet::clearable`] for a record with an issuer, and
+    /// from the account secret for one without.
     pub fn verify_prune(
         &self,
         record: &str,
         registered_at: TimeMs,
     ) -> Result<PrunePayload, CryptoError> {
         let signed = Signed::<PrunePayload>::parse(record, &self.account)?;
-        let client = &signed.payload.client;
+        let signer = signed.payload.signer();
         let grant = self
-            .valid_at(client, registered_at, None, 1)
+            .valid_at(signer, registered_at, None, 1)
             .filter(|grant| can_issue(&grant.payload))
-            .ok_or_else(|| CryptoError::NotAuthorized(client.clone()))?;
+            .ok_or_else(|| CryptoError::NotAuthorized(signer.clone()))?;
         signed.verify(&grant.key)?;
         Ok(signed.payload)
+    }
+
+    /// Whether a device may clear `client`'s events in `stream` at `at`: the
+    /// client is an app or agent (it has grants, none of them a device's),
+    /// it was revoked by then, and `stream` is its own `ext` stream, whose id
+    /// is derived from it. The relay checks the same before it deletes
+    /// anything (`docs/protocol.md`, "Clearing a revoked client's stream").
+    pub fn clearable(&self, client: &ClientId, stream: &StreamId, at: TimeMs) -> bool {
+        let mut grants = self
+            .grants
+            .iter()
+            .filter(|grant| grant.payload.client == *client)
+            .peekable();
+        grants.peek().is_some()
+            && grants.all(|grant| grant.payload.kind != ClientKind::Device)
+            && self
+                .revoked_from(client, None)
+                .is_some_and(|revoked| revoked <= at)
+            && *stream == ext_stream_for(&self.account, client)
     }
 
     /// The newest grant of `client` valid at `at`. `known_before` limits the
@@ -671,14 +785,12 @@ mod tests {
     /// Second review, finding 4 (`docs/security.md`, 2026-12-07). An honest
     /// relay registers every version 1 grant before the first version 2
     /// grant, since from then on it registers version 2 only. A relay that
-    /// lists the account's first version 2 grant as registered before
-    /// version 1 grants a device already holds makes those grants invalid,
-    /// and every device then drops what their clients sent, blocks
-    /// included. Ignored until the owner decides the rule (proposed: a
-    /// version 2 grant registered before a version 1 grant doesn't move the
-    /// cut-off, since only a relay that lies can list one).
+    /// listed the account's first version 2 grant as registered before
+    /// version 1 grants a device already held made those grants invalid,
+    /// and every device then dropped what their clients sent, blocks
+    /// included. Now the cut-off never moves before a version 1 grant the
+    /// set already holds as valid, and the listing is recorded.
     #[test]
-    #[ignore = "second review finding 4: changes the grant validity rule; needs the owner's decision"]
     fn a_relay_cannot_cut_off_version_1_grants_by_backdating_a_version_2_grant() {
         let mut account = Account::version_1();
         let root = account.root.clone();
@@ -696,6 +808,108 @@ mod tests {
             account.valid(&phone, 40),
             "the phone's version 1 grant, and everything it sent, stopped counting"
         );
+        assert_eq!(account.set.first_v2(), Some(TimeMs(11)));
+        assert_eq!(
+            account.set.take_disputes(),
+            vec![CutOffDispute::EarlierVersion2 {
+                client: laptop.client_id().clone(),
+                listed_at: TimeMs(5),
+                cut_off: TimeMs(11),
+            }]
+        );
+        assert!(account.set.take_disputes().is_empty());
+
+        // Another version 2 grant listed still earlier leaves it where it is.
+        let tablet = Identity::generate();
+        let payload = account.payload(&tablet, &root, ClientKind::Device);
+        account.add(&root, payload, 1);
+        assert_eq!(account.set.first_v2(), Some(TimeMs(11)));
+        assert!(account.valid(&phone, 40));
+        assert_eq!(account.set.take_disputes().len(), 1);
+    }
+
+    /// The other direction: once a set has learned the cut-off it keeps it,
+    /// so a relay that lists the first version 2 grant again as registered
+    /// later (to a device that restarted with the pin it saved) can neither
+    /// make a version 1 grant it made up count, nor move which rules about
+    /// someone else need acceptance (`Facts::consent_from`).
+    #[test]
+    fn a_relay_cannot_move_a_learned_cut_off_later() {
+        let mut honest = Account::version_1();
+        let root = honest.root.clone();
+        let laptop = Identity::generate();
+        let first = honest.payload(&laptop, &root, ClientKind::Device);
+        honest.add(&root, first.clone(), 30);
+        assert_eq!(honest.set.first_v2(), Some(TimeMs(30)));
+
+        // The device restarts with the pin it saved; the relay now lists the
+        // same grant at 50 and a version 1 grant at 40.
+        let mut relisted = GrantSet::new(honest.id.clone(), vec![*root.sign_key()]);
+        relisted.pin_first_v2(TimeMs(30));
+        let root_grant = honest.v1(&root, &root, ClientKind::Device);
+        relisted
+            .add_grant(&sign_payload(&root, &root_grant), TimeMs(0))
+            .unwrap();
+        let invented = Identity::generate();
+        let payload = honest.v1(&invented, &root, ClientKind::Device);
+        relisted
+            .add_grant(&sign_payload(&root, &payload), TimeMs(40))
+            .unwrap();
+        relisted
+            .add_grant(&sign_payload(&root, &first), TimeMs(50))
+            .unwrap();
+        assert_eq!(relisted.first_v2(), Some(TimeMs(30)));
+        assert!(relisted
+            .grant_at(invented.client_id(), TimeMs(60))
+            .is_none());
+        assert_eq!(
+            relisted.take_disputes(),
+            vec![CutOffDispute::LateVersion1 {
+                client: invented.client_id().clone(),
+                listed_at: TimeMs(40),
+                cut_off: TimeMs(30),
+            }]
+        );
+        // Without the pin, as on a device joining now, the relay's word goes.
+        let mut fresh = GrantSet::new(honest.id.clone(), vec![*root.sign_key()]);
+        fresh
+            .add_grant(&sign_payload(&root, &root_grant), TimeMs(0))
+            .unwrap();
+        fresh
+            .add_grant(&sign_payload(&root, &payload), TimeMs(40))
+            .unwrap();
+        fresh
+            .add_grant(&sign_payload(&root, &first), TimeMs(50))
+            .unwrap();
+        assert_eq!(fresh.first_v2(), Some(TimeMs(50)));
+        assert!(fresh.grant_at(invented.client_id(), TimeMs(60)).is_some());
+        assert!(fresh.take_disputes().is_empty());
+    }
+
+    /// A set that learns the cut-off from the same listing as the version 1
+    /// grants, as a device joining does, takes the relay's order: a version
+    /// 1 grant listed after the first version 2 grant doesn't count. It
+    /// notes the listing, since an honest relay never gives it, but can't
+    /// tell which grant's time is the lie.
+    #[test]
+    fn a_fresh_set_notes_a_version_1_grant_listed_after_the_cut_off() {
+        let mut account = Account::version_1();
+        let root = account.root.clone();
+        let laptop = Identity::generate();
+        let payload = account.payload(&laptop, &root, ClientKind::Device);
+        account.add(&root, payload, 5);
+        let phone = Identity::generate();
+        let payload = account.v1(&phone, &root, ClientKind::Device);
+        account.add(&root, payload, 10);
+        assert!(!account.valid(&phone, 20));
+        assert!(matches!(
+            account.set.take_disputes().as_slice(),
+            [CutOffDispute::LateVersion1 {
+                listed_at: TimeMs(10),
+                cut_off: TimeMs(5),
+                ..
+            }]
+        ));
     }
 
     #[test]
@@ -1012,6 +1226,7 @@ mod tests {
                     stream: stream.clone(),
                     before: 42,
                     issued_at: TimeMs(2),
+                    issuer: None,
                 },
             )
         };
@@ -1039,6 +1254,7 @@ mod tests {
                 stream: stream.clone(),
                 before: 42,
                 issued_at: TimeMs(2),
+                issuer: None,
             },
         );
         let (payload, _) = forged.split_once('.').unwrap();
@@ -1057,5 +1273,69 @@ mod tests {
             .set
             .verify_prune(&record(&device), TimeMs(3))
             .is_err());
+    }
+
+    #[test]
+    fn a_device_may_clear_only_a_revoked_app_or_agents_own_stream() {
+        let mut account = Account::new();
+        let root = account.root.clone();
+        let device = account.grant(&root, ClientKind::Device, 1);
+        let app = account.grant(&root, ClientKind::App, 1);
+        let tablet = account.grant(&root, ClientKind::Device, 1);
+        let ext = ext_stream_for(&account.id, app.client_id());
+        let record = |issuer: &Identity, stream: &StreamId| {
+            sign_payload(
+                issuer,
+                &PrunePayload {
+                    v: 1,
+                    account: account.id.clone(),
+                    client: app.client_id().clone(),
+                    stream: stream.clone(),
+                    before: 42,
+                    issued_at: TimeMs(4),
+                    issuer: Some(issuer.client_id().clone()),
+                },
+            )
+        };
+        // Signed by the issuer, which must be a device that may issue.
+        let verified = account
+            .set
+            .verify_prune(&record(&device, &ext), TimeMs(4))
+            .unwrap();
+        assert_eq!(verified.signer(), device.client_id());
+        assert!(account
+            .set
+            .verify_prune(&record(&app, &ext), TimeMs(4))
+            .is_err());
+        // Only once the app is revoked, and only its own stream.
+        assert!(!account.set.clearable(app.client_id(), &ext, TimeMs(4)));
+        account.revoke(&root, &app, 3, 3);
+        assert!(account.set.clearable(app.client_id(), &ext, TimeMs(4)));
+        assert!(!account.set.clearable(app.client_id(), &ext, TimeMs(2)));
+        let rules = AccountSecret::generate().stream_id(StreamClass::Rules, None);
+        assert!(!account.set.clearable(app.client_id(), &rules, TimeMs(4)));
+        // Never a device's, revoked or not.
+        account.revoke(&root, &tablet, 3, 3);
+        let tablets = ext_stream_for(&account.id, tablet.client_id());
+        assert!(!account
+            .set
+            .clearable(tablet.client_id(), &tablets, TimeMs(4)));
+        // An issuer naming the client itself is malformed.
+        let own = sign_payload(
+            &device,
+            &PrunePayload {
+                v: 1,
+                account: account.id.clone(),
+                client: device.client_id().clone(),
+                stream: ext.clone(),
+                before: 1,
+                issued_at: TimeMs(4),
+                issuer: Some(device.client_id().clone()),
+            },
+        );
+        assert!(matches!(
+            account.set.verify_prune(&own, TimeMs(4)),
+            Err(CryptoError::Malformed { what: "prune", .. })
+        ));
     }
 }

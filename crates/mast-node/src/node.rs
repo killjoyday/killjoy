@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use mast_api::*;
 use mast_crypto::{
-    countersign_grant, encode_payload, new_ext_stream_id, new_rule_id, sign_payload,
-    wrap_stream_key, EncPublicKey, Identity, PairingSecret, PersonKey, SignPublicKey, Signed,
+    countersign_grant, encode_payload, ext_stream_for, new_rule_id, sign_payload, wrap_stream_key,
+    CutOffDispute, EncPublicKey, Identity, PairingSecret, PersonKey, SignPublicKey, Signed,
 };
 use mast_engine::{ActiveBlock, Engine, Facts, Restriction};
 use mast_model::{
@@ -778,6 +778,9 @@ impl Node {
             // the relay too. A relay that can't be reached now gets the next
             // day's watermark, which covers this one.
             let _ = self.send_prune_watermark().await;
+            // A revoked app's or agent's stream that wasn't cleared when it
+            // was revoked (the relay couldn't be reached) is cleared now.
+            let _ = self.clear_revoked_streams().await;
         }
         self.evaluate().await
     }
@@ -1564,6 +1567,7 @@ impl Node {
                 .collect();
             st.store.put_grants_and_revocations(&grants, &revocations)?;
             st.account.add_grants(&grants)?;
+            st.note_grant_order()?;
             let revoked = st.account.add_revocations(&revocations)?;
             st.note_prunes(&listed.prunes)?;
             st.refresh_facts();
@@ -2707,7 +2711,9 @@ impl Node {
                             return Err(NodeError::bad("grant expiry must be in the future"));
                         }
                     }
-                    let ext_stream = new_ext_stream_id();
+                    // Derived from the client, so that once it is revoked
+                    // the relay can tell the stream a device may clear.
+                    let ext_stream = ext_stream_for(&account, &new_client);
                     let streams = st.account.build_limited_streams(&spec, &ext_stream, now)?;
                     let ext_key = st.account.make_key(ext_stream.clone(), 1, now);
                     // Wrap the new ext stream key to every valid device (and any
@@ -2880,6 +2886,10 @@ impl Node {
         self.rotate_keys().await?;
         self.state()?.publish_heartbeat()?;
         self.evaluate().await?;
+        // What a revoked app or agent stored in its own stream stops counting
+        // against the share of apps and agents. A failure here is tried
+        // again after the next daily prune; the revocation stands either way.
+        let _ = self.clear_revoked_streams().await;
         Ok(DeviceRevoked { device, revoked_at })
     }
 
@@ -3642,6 +3652,41 @@ fn withdrawn_invitation() -> NodeError {
 
 fn cancelled() -> NodeError {
     NodeError::Conflict("the pairing was cancelled".into())
+}
+
+impl State {
+    /// Saves the cut-off for version 1 grants once known, and records as
+    /// tampering each listing that contradicted the registration order this
+    /// device already held (`mast_crypto::CutOffDispute`), which it didn't
+    /// follow.
+    fn note_grant_order(&mut self) -> Result<()> {
+        self.account.save_first_v2(&self.store)?;
+        let now = self.now();
+        for dispute in self.account.roster.grants.take_disputes() {
+            let note = match dispute {
+                CutOffDispute::EarlierVersion2 {
+                    client,
+                    listed_at,
+                    cut_off,
+                } => format!(
+                    "the relay listed {client}'s version 2 grant as registered at {}, \
+                     before version 1 grants this device holds (cut-off {}); not followed",
+                    listed_at.0, cut_off.0
+                ),
+                CutOffDispute::LateVersion1 {
+                    client,
+                    listed_at,
+                    cut_off,
+                } => format!(
+                    "the relay listed {client}'s version 1 grant as registered at {}, \
+                     after the first version 2 grant ({}); it doesn't count",
+                    listed_at.0, cut_off.0
+                ),
+            };
+            self.record_core(To::Detail, CoreEvent::Receipt(tamper(note)), now, None)?;
+        }
+        Ok(())
+    }
 }
 
 fn tamper(detail: String) -> Receipt {

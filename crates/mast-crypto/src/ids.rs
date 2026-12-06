@@ -1,9 +1,9 @@
 //! Random identifiers. Client ids come from [`crate::SignPublicKey::client_id`]
 //! and core stream ids from [`crate::AccountSecret::stream_id`].
 
-use mast_model::{AccountId, EventId, PersonId, RuleId, StreamId, TimeMs};
+use mast_model::{AccountId, ClientId, EventId, PersonId, RuleId, StreamId, TimeMs};
 
-use crate::encoding::{base32, random};
+use crate::encoding::{base32, random, sha256};
 
 fn random_id(prefix: &str) -> String {
     format!("{prefix}{}", base32(&random::<16>()))
@@ -21,9 +21,19 @@ pub fn new_rule_id() -> RuleId {
     RuleId::new_unchecked(random_id("r_"))
 }
 
-/// A random id for an `ext` stream.
+/// A random id for a device's own `ext` stream.
 pub fn new_ext_stream_id() -> StreamId {
     StreamId::new_unchecked(random_id("s_"))
+}
+
+/// The `ext` stream of an app or agent: `s_` + base32(SHA-256("mast/ext/v1\n"
+/// + account + "\n" + client)[0..16]). Derived from the client, so the relay
+/// can tell the one stream a device may clear once the client is revoked
+/// (`docs/protocol.md`, "Clearing a revoked client's stream") without learning
+/// the class of any other stream.
+pub fn ext_stream_for(account: &AccountId, client: &ClientId) -> StreamId {
+    let input = format!("mast/ext/v1\n{account}\n{client}");
+    StreamId::new_unchecked(format!("s_{}", base32(&sha256(input.as_bytes())[..16])))
 }
 
 /// A ULID whose timestamp is `time`.

@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use crate::encoding::{b64, from_b64, hkdf32, sha256, sha256_b64};
 use crate::error::CryptoError;
 use crate::event::{decode_event, seal_event_with};
-use crate::ids::ulid;
+use crate::ids::{ext_stream_for, ulid};
 use crate::keys::{AccountSecret, EncKeyPair, Identity, PersonKey, SignPublicKey};
 use crate::pairing::PairingSecret;
 use crate::request::{sign_request, verify_websocket_request};
@@ -1076,6 +1076,23 @@ fn prune() -> Value {
             stream: stream.clone(),
             before: 1042,
             issued_at: TimeMs(T0 + 60_000),
+            issuer: None,
+        },
+    );
+    // A record clearing a revoked app's own `ext` stream, whose id is
+    // derived from the app's client id, signed by the device as issuer.
+    let (app, _) = identity("app");
+    let ext = ext_stream_for(&account, app.client_id());
+    let clear = signed(
+        &client,
+        &PrunePayload {
+            v: 1,
+            account: account.clone(),
+            client: app.client_id().clone(),
+            stream: ext.clone(),
+            before: 2048,
+            issued_at: TimeMs(T0 + 120_000),
+            issuer: Some(client.client_id().clone()),
         },
     );
     json!({
@@ -1083,6 +1100,12 @@ fn prune() -> Value {
         "client": client_value,
         "stream": stream,
         "record": record,
+        "ext_stream": {
+            "client": app.client_id(),
+            "input": format!("mast/ext/v1\n{account}\n{}", app.client_id()),
+            "stream": ext,
+        },
+        "clear": clear,
     })
 }
 
@@ -1928,6 +1951,7 @@ fn model() -> Value {
             stream: ext.clone(),
             before: 1042,
             issued_at: TimeMs(T0 + 60_000),
+            issuer: None,
         }],
         "stream_keys": [StreamKeyPayload {
             v: 1,
@@ -2054,7 +2078,7 @@ fn every_signature_verifies_from_public_fields() {
     }
     // Two events, sixteen grants, four revocations, nine malformed grants,
     // six version 1 account grants, two header requests, two WebSocket
-    // requests, one stream key record, one prune record; and five person
-    // signatures.
-    assert_eq!(count, 48);
+    // requests, one stream key record, two prune records (one clearing a
+    // revoked app's stream); and five person signatures.
+    assert_eq!(count, 49);
 }
