@@ -2,15 +2,22 @@
 # this file to ~/.config/systemd/user/ with ExecStart pointing at the mastd it
 # finds; packagers can install it to /usr/lib/systemd/user/ as it is.
 #
-# mastd needs the desktop session's environment (WAYLAND_DISPLAY or DISPLAY,
-# and HYPRLAND_INSTANCE_SIGNATURE on Hyprland). If it starts before the
-# compositor has imported that into the user manager, it exits and is
-# restarted until the environment is there. See docs/linux.md.
+# On desktops that activate graphical-session.target (GNOME, KDE Plasma,
+# UWSM-managed compositors), WantedBy=graphical-session.target starts mastd
+# once the session environment (WAYLAND_DISPLAY, DISPLAY, XDG_CURRENT_DESKTOP)
+# is ready and PartOf=graphical-session.target stops it on logout.
+#
+# On compositors that never activate graphical-session.target (such as bare
+# Hyprland or Sway started without a session manager), `mast service install`
+# detects that graphical-session.target is inactive and installs the unit with
+# WantedBy=default.target instead; mastd then waits cleanly for the graphical
+# session environment rather than failing on startup. See docs/linux.md.
 
 [Unit]
 Description=Mast screen time service
 After=graphical-session.target
-# Keep restarting while the desktop isn't up yet.
+PartOf=graphical-session.target
+# Keep restarting if the service exits unexpectedly.
 StartLimitIntervalSec=0
 
 [Service]
@@ -37,4 +44,4 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 UMask=0077
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target

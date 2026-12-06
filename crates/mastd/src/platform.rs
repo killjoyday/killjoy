@@ -119,6 +119,10 @@ impl Platform for Supervised {
     fn capabilities(&self) -> Capabilities {
         self.inner.capabilities()
     }
+
+    fn capability_gaps(&self) -> Vec<mast_platform::CapabilityGap> {
+        self.inner.capability_gaps()
+    }
 }
 
 /// A platform for tests, driven through files in a directory:
