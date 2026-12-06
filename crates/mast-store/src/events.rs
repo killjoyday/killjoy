@@ -300,6 +300,21 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes events by id, with any outbox entries they have. Returns how
+    /// many events were deleted. Used when a revocation the device learns of
+    /// late shows that events it accepted didn't count.
+    pub fn delete_events(&self, ids: &[EventId]) -> Result<usize, StoreError> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let mut deleted = 0;
+        for id in ids {
+            deleted += tx.execute("DELETE FROM events WHERE id = ?1", params![id.as_str()])?;
+            tx.execute("DELETE FROM outbox WHERE id = ?1", params![id.as_str()])?;
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
     pub fn get_event(&self, id: &EventId) -> Result<Option<Decoded>, StoreError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
