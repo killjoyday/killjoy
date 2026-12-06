@@ -165,6 +165,8 @@ impl Daemon {
         let spawned = Command::new(program)
             .args(arguments)
             .env_clear()
+            // `systemctl --machine` itself runs `systemd-run`, by name.
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -610,7 +610,8 @@ fn scenarios(t: &mut Test) -> Result<(), String> {
 
     let worker_unprivileged = eventually(3000, || {
         sh("pgrep -u 65534 -f 'mast-guard [d]ns-worker' >/dev/null").is_ok()
-    }) && sh("pgrep -u 0 -f 'mast-guard [d]ns-worker' >/dev/null").is_err();
+    }) && sh("pgrep -u 0 -f 'mast-guard [d]ns-worker' >/dev/null")
+        .is_err();
     t.check(
         "the DNS worker runs as the unprivileged account",
         worker_unprivileged,
