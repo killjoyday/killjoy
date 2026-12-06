@@ -87,9 +87,22 @@ export function categoryParent(id: string): string | null {
   return slash > 0 ? id.slice(0, slash) : null;
 }
 
+/**
+ * Categories that moved in the tree, as `mast-model`'s `MOVED_CATEGORIES`
+ * has them: version 1 of the catalogue had `messaging` at the top.
+ */
+const MOVED_CATEGORIES: Record<string, string> = { messaging: 'social/messaging' };
+
+/** A category's path today. */
+export function currentCategory(id: string): string {
+  return MOVED_CATEGORIES[id] ?? id;
+}
+
 /** Whether category `label` is `parent` or under it. */
 export function categoryCovers(parent: string, label: string): boolean {
-  return label === parent || label.startsWith(`${parent}/`);
+  const p = currentCategory(parent);
+  const l = currentCategory(label);
+  return l === p || l.startsWith(`${p}/`);
 }
 
 export interface CategoryNode {

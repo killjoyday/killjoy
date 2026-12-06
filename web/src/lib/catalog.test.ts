@@ -71,6 +71,12 @@ describe('nested categories', () => {
     expect(categories).toContain('social/messaging');
   });
 
+  it('read a category that moved by its path today', () => {
+    expect(categoryCovers('messaging', 'social/messaging')).toBe(true);
+    expect(categoryCovers('social', 'messaging')).toBe(true);
+    expect(categoryCovers('messaging', 'social')).toBe(false);
+  });
+
   it('put a subcategory\'s services under its parent, and its blocks', () => {
     const members = effectiveMembers({ category: 'social' }, []).map((m) => m.value);
     expect(members).toContain('whatsapp');
