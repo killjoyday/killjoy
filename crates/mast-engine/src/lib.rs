@@ -353,6 +353,7 @@ impl Engine {
             let Slot { entry, cache } = &mut slots[b];
             env.note_mapping_maturity(entry, cache, &w);
         }
+        env.note_future_mappings(&w);
         out.next_change = w.get();
         for rule in closed_seen {
             self.exit_closed_seen.insert(rule, now.time);

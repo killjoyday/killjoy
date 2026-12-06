@@ -23,5 +23,9 @@ reference = []
 mast-engine = { path = ".", features = ["reference"] }
 proptest.workspace = true
 
+[[bench]]
+name = "device"
+harness = false
+
 [lints]
 workspace = true

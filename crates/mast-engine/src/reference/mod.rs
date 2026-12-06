@@ -129,6 +129,11 @@ impl Engine {
                     }
                 }
             }
+            // An allow's own condition has boundaries too.
+            for a in rules.iter().filter(|r| r.rule.kind == RuleKind::Allow) {
+                ctx.allow_in_force(a);
+            }
+            ctx.note_future_mappings();
             // Report when allows and mapping removals mature against blocks,
             // whichever activity they end up mattering for.
             for b in rules.iter().filter(|r| r.rule.kind == RuleKind::Block) {

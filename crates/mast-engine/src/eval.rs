@@ -80,6 +80,8 @@ impl Deps {
                         if !deps.kinds.contains(kind) {
                             deps.kinds.push(kind.clone());
                         }
+                        // A session window starts at this device's unlock.
+                        deps.target |= aggregate.window == Window::Session;
                     }
                     _ => deps.target = true,
                 },
@@ -452,6 +454,14 @@ impl<'a> Env<'a> {
             })
     }
 
+    /// Reports when mappings the relay stamped later than now start to count.
+    pub fn note_future_mappings(&self, w: &Waker) {
+        for received in self.ix.mappings.list.iter().filter_map(|m| m.received) {
+            w.note(received);
+            w.note(received.plus(1));
+        }
+    }
+
     /// Reports when the next stamped mapping would start to count against
     /// `b` as a loosening.
     pub fn note_mapping_maturity(&self, b: &RuleEntry, cache: &mut RuleCache, w: &Waker) {
@@ -590,6 +600,12 @@ impl<'a> Env<'a> {
         view: View,
         w: &Waker,
     ) -> Option<(TimeMs, &'m EventId)> {
+        // A mapping stamped later than now starts to count when its time
+        // comes; the millisecond after, it also outranks an unsent one.
+        if let Some(received) = m.received {
+            w.note(received);
+            w.note(received.plus(1));
+        }
         let at = if m.op == view.stricter {
             if !m.add_block {
                 return None;
@@ -805,7 +821,10 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             Window::RollingMs(length) => Some(ms(length)),
             _ => None,
         };
-        let mut growth = 0.0;
+        // When each silent device's silence inside the window began, and the
+        // value before their silent time was added.
+        let mut silent: Vec<TimeMs> = Vec::new();
+        let mut before_silence = 0.0;
         let value = if let Source::Events { .. } = a.source {
             self.events_value(&a.source, start, end, rolling)
         } else if let Some(length) = rolling {
@@ -814,25 +833,36 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             let mut value = self.own_value(&a.source, index, start, end);
             if is_shared(a) {
                 value += self.contributed(index, start);
+                before_silence = value;
                 if a.source == Source::TargetSeconds
                     && self.r.rule.on_silence.policy == SilencePolicy::CountAsUsage
                 {
                     for since in self.silent_since() {
                         let from = since.max(start);
                         value += now.since(from).max(0) as f64 / 1000.0;
-                        growth += 1.0;
+                        silent.push(from);
                     }
                 }
             }
             value
         };
-        // Silent time grows by `growth` seconds per second: wake when it
-        // would cross the threshold.
-        if growth > 0.0 && value <= a.value {
-            let wait = ((a.value - value) / growth * 1000.0).ceil() as i64 + 1;
-            self.w.note(now.plus(wait.max(1)));
+        let holds = compare(a.cmp, value, a.value);
+        // Silent time grows with the clock: wake at the first millisecond at
+        // which the comparison comes out differently. Past the window's end
+        // the value starts again, and that end is already reported.
+        if let (false, Some(end)) = (silent.is_empty(), end) {
+            let after = |wait: i64| {
+                let then = now.plus(wait);
+                let silence = silent
+                    .iter()
+                    .map(|from| then.since(*from).max(0) as f64 / 1000.0);
+                compare(a.cmp, silence.fold(before_silence, |v, s| v + s), a.value)
+            };
+            if let Some(wait) = time::first_change(holds, end.since(now), after) {
+                self.w.note(now.plus(wait));
+            }
         }
-        compare(a.cmp, value, a.value)
+        holds
     }
 
     /// The window an aggregate covers now: `[start, end)`, open-ended for
@@ -844,7 +874,15 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             Window::Day => 0,
             Window::Week => 1,
             Window::Hour => 2,
-            Window::Session => return (self.session_start(), None),
+            Window::Session => {
+                // An unlock dated ahead of the clock (the clock was set
+                // back) starts a new session when the clock reaches it.
+                let ahead = (now.plus(1), first_id());
+                if let Some((next, _)) = self.env.ix.unlocks.range(ahead..).next() {
+                    self.w.note(*next);
+                }
+                return (self.session_start(), None);
+            }
             Window::RollingMs(length) => return (now.minus(ms(length)), None),
         };
         let kept = self.cache.windows[slot].filter(|(at, _, end)| *at <= now && now < *end);

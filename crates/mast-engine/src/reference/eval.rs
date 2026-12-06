@@ -341,17 +341,27 @@ impl<'a> Ctx<'a> {
     }
 
     fn aggregate(&self, r: &RuleEntry, a: &Aggregate, index: u32) -> bool {
-        let (value, growth) = self.aggregate_value(r, a, index);
-        let holds = match a.cmp {
+        let compare = |value: f64| match a.cmp {
             Cmp::Over => value > a.value,
             Cmp::AtLeast => value >= a.value,
             Cmp::Under => value < a.value,
         };
-        // Silent time grows by `growth` seconds per second: wake when it
-        // would cross the threshold.
-        if growth > 0.0 && value <= a.value {
-            let wait = ((a.value - value) / growth * 1000.0).ceil() as i64 + 1;
-            self.wake(self.now.plus(wait.max(1)));
+        let (value, before_silence, silent) = self.aggregate_value(r, a, index);
+        let holds = compare(value);
+        // Silent time grows with the clock: wake at the first millisecond at
+        // which the comparison comes out differently, if that is before the
+        // window ends.
+        if let (false, (_, Some(end))) = (silent.is_empty(), self.window(r, a.window)) {
+            let after = |wait: i64| {
+                let then = self.now.plus(wait);
+                let silence = silent
+                    .iter()
+                    .map(|from| then.since(*from).max(0) as f64 / 1000.0);
+                compare(silence.fold(before_silence, |v, s| v + s))
+            };
+            if let Some(wait) = time::first_change(holds, end.since(self.now), after) {
+                self.wake(self.now.plus(wait));
+            }
         }
         holds
     }
@@ -364,7 +374,15 @@ impl<'a> Ctx<'a> {
             Window::Day => time::day_window(r.zone, resets, self.now),
             Window::Week => time::week_window(r.zone, resets, self.now),
             Window::Hour => time::hour_window(r.zone, self.now),
-            Window::Session => return (self.session_start(), None),
+            Window::Session => {
+                // An unlock dated ahead of the clock (the clock was set
+                // back) starts a new session when the clock reaches it.
+                let ahead = self.ix.unlocks.iter().copied().filter(|t| *t > self.now);
+                if let Some(next) = ahead.min() {
+                    self.wake(next);
+                }
+                return (self.session_start(), None);
+            }
             Window::RollingMs(length) => return (self.now.minus(ms(length)), None),
         };
         self.wake(end);
@@ -382,32 +400,40 @@ impl<'a> Ctx<'a> {
             .unwrap_or(TimeMs(i64::MIN))
     }
 
-    /// The aggregate's value now, and how fast it is growing in units per
-    /// second because of silent devices.
-    pub fn aggregate_value(&self, r: &RuleEntry, a: &Aggregate, index: u32) -> (f64, f64) {
+    /// The aggregate's value now, its value before silent devices' time was
+    /// added, and when each silent device's silence inside the window began.
+    pub fn aggregate_value(
+        &self,
+        r: &RuleEntry,
+        a: &Aggregate,
+        index: u32,
+    ) -> (f64, f64, Vec<TimeMs>) {
         let (start, end) = self.window(r, a.window);
         let rolling = match a.window {
             Window::RollingMs(length) => Some(ms(length)),
             _ => None,
         };
         if let Source::Events { .. } = a.source {
-            return (self.events_value(&a.source, start, end, rolling), 0.0);
+            let value = self.events_value(&a.source, start, end, rolling);
+            return (value, value, Vec::new());
         }
         let mut value = self.own_value(r, &a.source, start, end, rolling);
-        let mut growth = 0.0;
+        let mut silent = Vec::new();
         if is_shared(a) {
             value += self.contributed(r, index, start);
-            if a.source == Source::TargetSeconds
-                && r.rule.on_silence.policy == SilencePolicy::CountAsUsage
-            {
-                for since in self.silent_since(r) {
-                    let from = since.max(start);
-                    value += self.now.since(from).max(0) as f64 / 1000.0;
-                    growth += 1.0;
-                }
+        }
+        let before_silence = value;
+        if is_shared(a)
+            && a.source == Source::TargetSeconds
+            && r.rule.on_silence.policy == SilencePolicy::CountAsUsage
+        {
+            for since in self.silent_since(r) {
+                let from = since.max(start);
+                value += self.now.since(from).max(0) as f64 / 1000.0;
+                silent.push(from);
             }
         }
-        (value, growth)
+        (value, before_silence, silent)
     }
 
     /// This device's own value of a target aggregate.
@@ -679,6 +705,15 @@ impl<'a> Ctx<'a> {
             received
         };
         (at <= self.now).then_some((at, m.event))
+    }
+
+    /// Reports when mappings the relay stamped later than now start to
+    /// count; the millisecond after, they also outrank an unsent one.
+    pub fn note_future_mappings(&self) {
+        for received in self.ix.mappings.iter().filter_map(|m| m.received) {
+            self.wake(received);
+            self.wake(received.plus(1));
+        }
     }
 
     /// Reports when each loosening mapping would start to count against `b`.

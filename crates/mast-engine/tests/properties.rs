@@ -19,8 +19,7 @@ use std::collections::BTreeMap;
 use common::*;
 use mast_engine::reference::Engine as Reference;
 use mast_engine::{
-    Activity, ClientFacts, Decision, Engine, Evaluation, Facts, Now, Retention, RuleState,
-    StreamFacts,
+    Activity, ClientFacts, Decision, Engine, Evaluation, Facts, Now, Retention, StreamFacts,
 };
 use mast_model::*;
 use proptest::collection::vec;
@@ -188,6 +187,9 @@ fn labels() -> Vec<Label> {
         Label::Service("tiktok".into()),
     ]
 }
+
+/// Rules draw their ids from a small pool, so some events claim the same id.
+const RULE_IDS: u8 = 7;
 
 const KINDS: [&str; 4] = [
     "app.focus/session",
@@ -429,17 +431,49 @@ fn condition() -> impl Strategy<Value = Condition> {
 fn target() -> impl Strategy<Value = Target> {
     let pick = || prop::sample::select(matchers());
     prop_oneof![
-        3 => vec(pick(), 1..3).prop_map(Target::Any),
-        1 => vec(pick(), 0..2).prop_map(Target::AllExcept),
+        4 => Just(video()),
+        2 => Just(everything()),
+        6 => vec(pick(), 1..3).prop_map(Target::Any),
+        2 => vec(pick(), 0..2).prop_map(Target::AllExcept),
+    ]
+}
+
+/// A plain daily limit on seconds, which most histories should have.
+fn daily_limit() -> impl Strategy<Value = Condition> {
+    prop::sample::select(vec![0.0, 60.0, 600.0]).prop_map(seconds_today_over)
+}
+
+/// Exit conditions that open often enough to be used.
+fn exit_condition() -> impl Strategy<Value = Condition> {
+    let earned = Condition::Aggregate(Aggregate {
+        source: Source::Events {
+            kind: KINDS[0].into(),
+            from: None,
+            field: None,
+            matching: BTreeMap::new(),
+        },
+        window: Window::Day,
+        scope: Scope::Shared,
+        cmp: Cmp::AtLeast,
+        value: 1.0,
+    });
+    prop_oneof![
+        2 => Just(Condition::Always),
+        2 => Just(earned),
+        2 => (-12..12i64, 1..30i64).prop_map(|(from, hours)| Condition::Between {
+            from: TimeMs(from * HOUR),
+            to: TimeMs((from + hours) * HOUR),
+        }),
+        3 => condition(),
     ]
 }
 
 fn rule_spec() -> impl Strategy<Value = RuleSpec> {
     let people = || prop_oneof![4 => Just(me()), 1 => Just(partner())];
     let exit = prop::option::weighted(
-        0.3,
+        0.4,
         (
-            condition(),
+            exit_condition(),
             prop::option::of(prop::sample::select(vec![MIN as u64, HOUR as u64])),
         ),
     );
@@ -485,16 +519,22 @@ fn rule_spec() -> impl Strategy<Value = RuleSpec> {
         });
     (
         (
-            0..5u8,
+            0..RULE_IDS,
             prop::bool::weighted(0.75),
             people(),
             people(),
             target(),
         ),
-        (condition(), exit, time, silence, retire),
+        (
+            prop_oneof![1 => Just(Condition::Always), 2 => daily_limit(), 4 => condition()],
+            exit,
+            time,
+            silence,
+            retire,
+        ),
         (
             prop_oneof![12 => Just(0u8), 1 => 1..6u8],
-            prop_oneof![5 => 0..3u8, 2 => 3..SENDERS as u8],
+            prop_oneof![8 => Just(0u8), 3 => 1..3u8, 2 => 3..SENDERS as u8],
             prop::bool::weighted(0.95),
         ),
     )
@@ -556,21 +596,25 @@ fn op() -> impl Strategy<Value = Op> {
         ])
     };
     let seconds = || prop::sample::select(vec![0u32, 1, 60, 300, 3_600, 90_000]);
-    let advance = prop::sample::select(vec![
-        0,
-        1,
-        1_000,
-        MIN,
-        7 * MIN,
-        HOUR,
-        5 * HOUR,
-        DAY,
-        3 * DAY,
-    ]);
-    let s = || 0..SENDERS as u8;
+    let back = move || {
+        prop_oneof![
+            6 => prop::sample::select(vec![0, 1, MIN, 9 * MIN]),
+            3 => prop::sample::select(vec![HOUR, 5 * HOUR]),
+            1 => back(),
+        ]
+    };
+    let advance = prop_oneof![
+        5 => prop::sample::select(vec![0, 1, 1_000, MIN, 7 * MIN]),
+        3 => prop::sample::select(vec![HOUR, 5 * HOUR]),
+        1 => prop::sample::select(vec![DAY, 3 * DAY]),
+    ];
+    let s = || prop_oneof![3 => Just(0u8), 2 => 0..SENDERS as u8];
+    // Mostly this device, and mostly the app the common rules are about.
+    let d = || prop_oneof![3 => Just(0u8), 1 => 3..6u8];
+    let a = || prop_oneof![3 => Just(0u8), 2 => 0..6u8];
     prop_oneof![
         10 => (rule_spec(), recv()).prop_map(|(spec, recv)| Op::Rule(Box::new(spec), recv)),
-        3 => (0..5u8, s(), recv()).prop_map(|(rule, sender, recv)| Op::Retire { rule, sender, recv }),
+        3 => (0..RULE_IDS, s(), recv()).prop_map(|(rule, sender, recv)| Op::Retire { rule, sender, recv }),
         2 => (any::<u8>(), s(), recv())
             .prop_map(|(retire, sender, recv)| Op::Cancel { retire, sender, recv }),
         2 => (any::<u8>(), s(), recv())
@@ -578,25 +622,26 @@ fn op() -> impl Strategy<Value = Op> {
         4 => (any::<bool>(), 0..7u8, 0..5u8, s(), recv()).prop_map(
             |(add, member, label, sender, recv)| Op::Mapping { add, member, label, sender, recv }
         ),
-        12 => (0..6u8, back(), seconds(), 0..6u8, 0..4u8, recv()).prop_map(
+        12 => (d(), back(), seconds(), a(), 0..4u8, recv()).prop_map(
             |(device, back, seconds, act, items, recv)| Op::Usage {
                 device, back, seconds, act, items, recv
             }
         ),
-        4 => (0..6u8, back(), 0..6u8, recv())
+        4 => (d(), back(), a(), recv())
             .prop_map(|(device, back, act, recv)| Op::Open { device, back, act, recv }),
-        2 => (0..6u8, back(), recv())
+        // Sometimes dated ahead of the clock, as after the clock is set back.
+        2 => (d(), prop_oneof![5 => back(), 1 => prop::sample::select(vec![-1, -MIN, -HOUR])], recv())
             .prop_map(|(device, back, recv)| Op::Unlock { device, back, recv }),
-        2 => (0..6u8, 0..2u8, 0..2u8, back(), recv()).prop_map(
+        2 => (d(), 0..2u8, 0..2u8, back(), recv()).prop_map(
             |(device, key, value, back, recv)| Op::Context { device, key, value, back, recv }
         ),
         3 => (0..6u8, recv()).prop_map(|(device, recv)| Op::Heartbeat { device, recv }),
-        3 => (0..6u8, 0..5u8, 0..3u8, 0..5u8, 0..7u8, recv()).prop_map(
+        3 => (0..6u8, 0..RULE_IDS, 0..3u8, 0..5u8, 0..7u8, recv()).prop_map(
             |(device, rule, aggregate, window, value, recv)| Op::Contribution {
                 device, rule, aggregate, window, value, recv
             }
         ),
-        2 => (0..6u8, 0..5u8, recv())
+        2 => (d(), 0..RULE_IDS, recv())
             .prop_map(|(device, rule, recv)| Op::ExitReceipt { device, rule, recv }),
         4 => (s(), 0..KINDS.len() as u8, 0..6u8, prop::bool::weighted(0.9), recv()).prop_map(
             |(sender, kind, data, own_stream, recv)| Op::AppEvent {
@@ -626,37 +671,40 @@ struct Case {
 }
 
 fn case() -> impl Strategy<Value = Case> {
-    (0..STARTS.len(), 0..ZONES.len() as u8, vec(op(), 1..70)).prop_map(|(start, zone, ops)| Case {
-        start,
-        zone,
-        ops,
-    })
+    // Some rules up front, so most histories have something to evaluate.
+    let rules = vec(
+        (rule_spec(), recv()).prop_map(|(spec, recv)| Op::Rule(Box::new(spec), recv)),
+        0..4,
+    );
+    (
+        0..STARTS.len(),
+        0..ZONES.len() as u8,
+        rules,
+        vec(op(), 1..70),
+    )
+        .prop_map(|(start, zone, rules, ops)| Case {
+            start,
+            zone,
+            ops: rules.into_iter().chain(ops).collect(),
+        })
 }
 
 // ---- playing a history ----
 
 /// The two engines behind one face.
 trait Eng: Clone {
-    fn apply(&mut self, event: &Decoded) -> bool;
     fn evaluate(&mut self, facts: &Facts, now: &Now) -> Evaluation;
     fn decide(&self, facts: &Facts, now: &Now, activity: &Activity) -> Decision;
-    fn rules(&self, facts: &Facts, now: &Now) -> Vec<RuleState>;
 }
 
 macro_rules! eng {
     ($ty:ty) => {
         impl Eng for $ty {
-            fn apply(&mut self, event: &Decoded) -> bool {
-                <$ty>::apply(self, event)
-            }
             fn evaluate(&mut self, facts: &Facts, now: &Now) -> Evaluation {
                 <$ty>::evaluate(self, facts, now)
             }
             fn decide(&self, facts: &Facts, now: &Now, activity: &Activity) -> Decision {
                 <$ty>::decide(self, facts, now, activity)
-            }
-            fn rules(&self, facts: &Facts, now: &Now) -> Vec<RuleState> {
-                <$ty>::rules(self, facts, now)
             }
         }
     };
@@ -761,7 +809,25 @@ enum Check {
     ReferenceNextChange,
 }
 
+/// How often histories reached the states worth testing.
+#[derive(Debug, Default)]
+struct Reached {
+    blocks_in_force: u32,
+    restrictions: u32,
+    nonzero_contributions: u32,
+    exits_used: u32,
+    next_changes: u32,
+    allows_winning: u32,
+    lifted: u32,
+    retiring: u32,
+    retired: u32,
+    unreadable: u32,
+    events_pruned: u32,
+    events_kept_by_prune: u32,
+}
+
 struct Play {
+    reached: Reached,
     check: Check,
     start: TimeMs,
     now: TimeMs,
@@ -788,6 +854,7 @@ impl Play {
     fn new(case: &Case, check: Check) -> Self {
         let start = at(STARTS[case.start]);
         Self {
+            reached: Reached::default(),
             check,
             start,
             now: start,
@@ -924,6 +991,12 @@ impl Play {
                 sender: who,
                 recv,
             } => {
+                // Usually a rule that exists: the lowest id at or above the
+                // one drawn. Otherwise, as drawn, there may be none.
+                let rule = match self.rules.range(*rule..).next() {
+                    Some((held, _)) => *held,
+                    None => *rule,
+                };
                 let retire = CoreEvent::Retire(Retire {
                     rule: rid(&format!("rule{rule}")),
                 });
@@ -954,7 +1027,7 @@ impl Play {
             } => {
                 // A retirement if there is one to name, otherwise a rule.
                 let subject = if self.retires.is_empty() || what % 3 == 0 {
-                    rid(&format!("rule{}", what % 5)).to_string()
+                    rid(&format!("rule{}", what % RULE_IDS)).to_string()
                 } else {
                     self.retires[*what as usize % self.retires.len()].to_string()
                 };
@@ -1177,6 +1250,8 @@ impl Play {
                 let moment = self.moment(now);
                 let before = self.pruned.len();
                 let report = self.pruned.prune(&self.facts, &moment, &retention);
+                self.reached.events_pruned += report.dropped.len() as u32;
+                self.reached.events_kept_by_prune += report.kept as u32;
                 prop_assert_eq!(report.kept, self.pruned.len());
                 prop_assert_eq!(report.dropped.len(), before - report.kept);
                 self.has_pruned = true;
@@ -1191,6 +1266,7 @@ impl Play {
                 self.flush();
                 for activity in activities() {
                     let expected = self.reference.decide(&self.facts, &moment, &activity);
+                    self.reached.restrictions += expected.restrictions.len() as u32;
                     for (name, engine) in self.engines() {
                         let got = engine.decide(&self.facts, &moment, &activity);
                         prop_assert_eq!(&got, &expected, "{} decides {:?}", name, activity);
@@ -1201,6 +1277,13 @@ impl Play {
                 let moment = self.moment(now);
                 self.flush();
                 let expected = self.reference.rules(&self.facts, &moment);
+                for state in &expected {
+                    self.reached.allows_winning += u32::from(!state.wins_against.is_empty());
+                    self.reached.lifted += u32::from(state.lifted);
+                    self.reached.retiring += u32::from(state.retiring_at.is_some());
+                    self.reached.retired += u32::from(state.retired);
+                    self.reached.unreadable += u32::from(state.unreadable);
+                }
                 for (name, engine) in self.engines() {
                     let got = engine.rules(&self.facts, &moment);
                     prop_assert_eq!(&got, &expected, "{} lists rules", name);
@@ -1235,6 +1318,11 @@ impl Play {
         self.flush();
         let facts = self.facts.clone();
         let expected = self.reference.evaluate(&facts, &moment);
+        self.reached.blocks_in_force += expected.blocks.len() as u32;
+        self.reached.exits_used += expected.exits_used.len() as u32;
+        self.reached.next_changes += u32::from(expected.next_change.is_some());
+        let nonzero = expected.contributions.iter().filter(|c| c.value > 0.0);
+        self.reached.nonzero_contributions += nonzero.count() as u32;
         let engine = self.engine.evaluate(&facts, &moment);
         let twin = self.twin.evaluate(&facts, &moment);
         let pruned = self.pruned.evaluate(&facts, &moment);
@@ -1361,7 +1449,7 @@ impl Play {
     }
 }
 
-fn play(case: &Case, check: Check) -> Result<(), TestCaseError> {
+fn play(case: &Case, check: Check) -> Result<Reached, TestCaseError> {
     let mut play = Play::new(case, check);
     for op in &case.ops {
         play.step(op)?;
@@ -1372,7 +1460,57 @@ fn play(case: &Case, check: Check) -> Result<(), TestCaseError> {
     })?;
     play.step(&Op::Decide)?;
     play.step(&Op::Rules)?;
-    play.finish()
+    play.finish()?;
+    Ok(play.reached)
+}
+
+/// The generator is only worth something if its histories get somewhere:
+/// blocks in force, allows winning, exits used, rules retired, events pruned.
+#[test]
+fn generated_histories_reach_the_interesting_states() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+    let mut runner = TestRunner::deterministic();
+    let mut total = [0u32; 12];
+    for _ in 0..400 {
+        let case = case().new_tree(&mut runner).unwrap().current();
+        let reached = play(&case, Check::Pruning).unwrap();
+        let counts = [
+            reached.blocks_in_force,
+            reached.restrictions,
+            reached.nonzero_contributions,
+            reached.exits_used,
+            reached.next_changes,
+            reached.allows_winning,
+            reached.lifted,
+            reached.retiring,
+            reached.retired,
+            reached.unreadable,
+            reached.events_pruned,
+            reached.events_kept_by_prune,
+        ];
+        for (sum, count) in total.iter_mut().zip(counts) {
+            *sum += count;
+        }
+    }
+    let names = [
+        "blocks in force",
+        "restrictions",
+        "contributions above zero",
+        "exits used",
+        "next changes",
+        "allows winning",
+        "lifted blocks",
+        "pending retirements",
+        "retired rules",
+        "unreadable rules",
+        "events pruned",
+        "events kept by a prune",
+    ];
+    println!("{:?}", names.iter().zip(total).collect::<Vec<_>>());
+    for (what, count) in names.iter().zip(total) {
+        assert!(count >= 20, "only {count} {what} in 400 histories");
+    }
 }
 
 fn config() -> ProptestConfig {
