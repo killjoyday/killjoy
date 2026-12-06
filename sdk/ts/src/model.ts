@@ -316,6 +316,12 @@ export const Foreground = object("Foreground", {
   title: optional(string()),
   /** It was playing sound. Absent means false. */
   audible: optional(boolean()),
+  /**
+   * A video the person could plainly see was playing, with or without
+   * sound. Idle time counts while this or `audible` is set. Absent means
+   * false.
+   */
+  video: optional(boolean()),
   items: optional(u32()),
 });
 export type Foreground = Infer<typeof Foreground>;

@@ -1638,7 +1638,7 @@ fn derived_usage_in(
                 let end = start.plus(i64::try_from(f.duration_ms).unwrap_or(i64::MAX));
                 let seen = presence.get(&event.sender).map_or(&[][..], Vec::as_slice);
                 let items = f.items.unwrap_or(0);
-                for piece in usage_pieces(start, end, f.audible, items, seen) {
+                for piece in usage_pieces(start, end, f.playing(), items, seen) {
                     if active_only && piece.basis != Basis::Active {
                         continue;
                     }

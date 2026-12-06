@@ -351,7 +351,7 @@ export interface UsageSummary {
 }
 
 /** Why a stretch of a foreground interval counted as use. */
-export type Basis = 'active' | 'audible' | 'unobserved';
+export type Basis = 'active' | 'audible' | 'video' | 'unobserved';
 
 /**
  * One stretch of use, clipped to the query's window: a piece of a

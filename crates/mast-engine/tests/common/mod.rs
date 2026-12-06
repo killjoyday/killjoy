@@ -337,6 +337,20 @@ impl World {
         activity: &Activity,
         audible: bool,
     ) -> EventId {
+        self.foreground_playing(device, start, minutes, activity, audible, false)
+    }
+
+    /// [`World::foreground`], saying separately whether a video the person
+    /// could see was playing in it.
+    pub fn foreground_playing(
+        &mut self,
+        device: &ClientId,
+        start: TimeMs,
+        minutes: i64,
+        activity: &Activity,
+        audible: bool,
+        video: bool,
+    ) -> EventId {
         let foreground = Foreground {
             duration_ms: u64::try_from(minutes * MIN).unwrap(),
             app: activity.app.clone(),
@@ -345,6 +359,7 @@ impl World {
             category: activity.category.clone(),
             section: activity.section.clone(),
             audible,
+            video,
             ..Foreground::default()
         };
         let received = start.plus(minutes * MIN + 1000);

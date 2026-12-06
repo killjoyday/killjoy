@@ -82,6 +82,8 @@ export function basisNote(i: Interval): string {
   switch (i.basis) {
     case 'audible':
       return ', idle but playing sound';
+    case 'video':
+      return ', idle but a video playing in view';
     case 'unobserved':
       return ', with no activity reports';
     default:
