@@ -813,4 +813,28 @@ export class Account extends DurableObject<Env> {
     }
     ws.send(JSON.stringify({ t: "pong", now: Date.now() }));
   }
+
+  /**
+   * Answers the client's close frame with one of its own, which completes the
+   * closing handshake. Without it a client sees its own close as an abnormal
+   * 1006 once its runtime gives up waiting, about 12 seconds later in Node.
+   */
+  override async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    // Only 1000 and 3000–4999 may be sent; 1005 ("no code given") and the
+    // like are answered with a plain 1000.
+    const reply = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000;
+    try {
+      ws.close(reply, reply === code ? reason : "");
+    } catch {
+      // Already closed, for example by the runtime's own reply.
+    }
+  }
+
+  override async webSocketError(ws: WebSocket): Promise<void> {
+    try {
+      ws.close(1011, "websocket error");
+    } catch {
+      // Already closed.
+    }
+  }
 }
