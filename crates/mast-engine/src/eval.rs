@@ -1218,6 +1218,12 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         memo.by_act[slot] == 2
     }
 
+    /// Whether an open moved the front into the rule's target: what it
+    /// opened matches, and what was in front before it, if known, doesn't.
+    fn opened(&mut self, act: u32, from: Option<u32>) -> bool {
+        self.act_matches(act) && !from.is_some_and(|from| self.act_matches(from))
+    }
+
     /// This device's own value of a target aggregate over a calendar or
     /// session window. The running value is kept and catches up on usage and
     /// opens that arrived since; it starts again when the window moves or a
@@ -1251,14 +1257,8 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             let until = (end.unwrap_or(TimeMs(i64::MAX)), first_id());
             match source {
                 Source::TargetOpens => {
-                    for ((time, _), act) in ix.opens.range((start, first_id())..until) {
-                        let delta = Delta {
-                            added: true,
-                            start: *time,
-                            usage: None,
-                            act: *act,
-                        };
-                        self.count(&mut running, source, delta);
+                    for ((time, _), open) in ix.opens.range((start, first_id())..until) {
+                        self.count(&mut running, source, open.delta(true, *time));
                     }
                 }
                 _ => {
@@ -1268,6 +1268,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                             start: *time,
                             usage: Some((usage.end, usage.items)),
                             act: usage.act,
+                            from: None,
                         };
                         self.count(&mut running, source, delta);
                     }
@@ -1310,7 +1311,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 }
             }
             (Source::TargetOpens, None) => {
-                if inside && self.act_matches(delta.act) {
+                if inside && self.opened(delta.act, delta.from) {
                     running.count = running.count.wrapping_add_signed(sign);
                 }
             }
@@ -1356,8 +1357,8 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             }
             _ => {
                 let mut opens = Vec::new();
-                for ((time, _), act) in ix.opens.range((start, first_id())..) {
-                    if self.act_matches(*act) {
+                for ((time, _), open) in ix.opens.range((start, first_id())..) {
+                    if self.opened(open.act, open.from) {
                         self.w.note(leaves(*time));
                         opens.push(1.0);
                     }
@@ -1450,8 +1451,8 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 _ => {
                     let until =
                         end.map_or((self.env.now.plus(1), first_id()), |end| (end, first_id()));
-                    for ((time, id), act) in ix.opens.range((start, first_id())..until) {
-                        if self.act_matches(*act) {
+                    for ((time, id), open) in ix.opens.range((start, first_id())..until) {
+                        if self.opened(open.act, open.from) {
                             whole += 1;
                             counted.push(Counted {
                                 event: id.clone(),

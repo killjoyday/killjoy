@@ -984,9 +984,18 @@ impl State {
                 CoreEvent::Foreground(f)
             }
             CoreEvent::Session(mut session) => {
-                let labels = self.labeler.own(session.app.as_deref(), None);
+                let labels = self
+                    .labeler
+                    .own(session.app.as_deref(), session.domain.as_deref());
                 session.service = labels.service;
                 session.category = labels.category;
+                if let Some(from) = &mut session.from {
+                    let labels = self
+                        .labeler
+                        .own(from.app.as_deref(), from.domain.as_deref());
+                    from.service = labels.service;
+                    from.category = labels.category;
+                }
                 CoreEvent::Session(session)
             }
             CoreEvent::Notification(mut notification) => {

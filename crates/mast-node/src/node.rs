@@ -827,9 +827,10 @@ impl Node {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
-            // A sound hold running out may stop counting with nothing to
-            // report it: tick then, so the count stops there and goes out
-            // as it does when counting stops.
+            // A hold running out changes what counts with nothing to report
+            // it: a sound hold may stop counting, and a site hold moves the
+            // count from the site to the browser. Tick then, so the count
+            // changes there and goes out as it does when counting stops.
             if let Some(until) = st.tracker.held_until() {
                 next_change = Some(next_change.map_or(until, |c| c.min(until)));
             }

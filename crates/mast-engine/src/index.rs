@@ -144,6 +144,29 @@ pub(crate) struct Delta {
     /// `None` for an open, which has no length.
     pub usage: Option<(TimeMs, u32)>,
     pub act: u32,
+    /// For an open, what was in front before it, if that is known.
+    pub from: Option<u32>,
+}
+
+/// One of this device's opens: what came to the front and what was in
+/// front before it, as indexes into [`Index::acts`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OpenRec {
+    pub act: u32,
+    pub from: Option<u32>,
+}
+
+impl OpenRec {
+    /// The change this open is to aggregates.
+    pub fn delta(self, added: bool, start: TimeMs) -> Delta {
+        Delta {
+            added,
+            start,
+            usage: None,
+            act: self.act,
+            from: self.from,
+        }
+    }
 }
 
 /// What an event is to the index, once the facts have been checked.
@@ -176,7 +199,7 @@ enum Entry {
         end: TimeMs,
         state: PresenceState,
     },
-    Open(TimeMs, ActOwned),
+    Open(TimeMs, ActOwned, Option<ActOwned>),
     Unlock(TimeMs),
     Context(String, TimeMs, String),
 }
@@ -285,8 +308,8 @@ pub(crate) struct Index {
     /// The longest usage interval ever indexed, to bound how far before a
     /// window an interval reaching into it can start.
     pub longest_usage_ms: i64,
-    /// This device's opens by time, with their activity.
-    pub opens: BTreeMap<(TimeMs, EventId), u32>,
+    /// This device's opens by time, with what they opened and from what.
+    pub opens: BTreeMap<(TimeMs, EventId), OpenRec>,
     /// This device's unlocks by its own clock.
     pub unlocks: BTreeSet<(TimeMs, EventId)>,
     /// This device's context values per key by the event's own time; the last
@@ -596,7 +619,9 @@ impl Index {
                 end: end_of(e.body.time, *duration_ms),
                 state: *state,
             },
-            Parsed::Open { act } if own_detail && mine => Entry::Open(e.body.time, act.clone()),
+            Parsed::Open { act, from } if own_detail && mine => {
+                Entry::Open(e.body.time, act.clone(), from.clone())
+            }
             Parsed::Unlock if own_detail && mine => Entry::Unlock(e.body.time),
             Parsed::Context(context) if own_detail && mine => {
                 Entry::Context(context.key.clone(), e.body.time, context.value.clone())
@@ -688,6 +713,7 @@ impl Index {
                     start,
                     usage: Some((end, items)),
                     act,
+                    from: None,
                 });
             }
             Entry::Foreground {
@@ -724,15 +750,13 @@ impl Index {
                     self.derive(&key);
                 }
             }
-            Entry::Open(time, act) => {
-                let act = self.act_id(act);
-                self.opens.insert((time, id.clone()), act);
-                self.log(Delta {
-                    added: true,
-                    start: time,
-                    usage: None,
-                    act,
-                });
+            Entry::Open(time, act, from) => {
+                let open = OpenRec {
+                    act: self.act_id(act),
+                    from: from.map(|from| self.act_id(from)),
+                };
+                self.opens.insert((time, id.clone()), open);
+                self.log(open.delta(true, time));
             }
             Entry::Unlock(time) => {
                 self.unlocks.insert((time, id.clone()));
@@ -820,6 +844,7 @@ impl Index {
                     start,
                     usage: Some((end, items)),
                     act,
+                    from: None,
                 });
             }
             Entry::Foreground { start, .. } => {
@@ -840,15 +865,13 @@ impl Index {
                     self.derive(&key);
                 }
             }
-            Entry::Open(time, act) => {
-                let act = self.act_id(act);
+            Entry::Open(time, act, from) => {
+                let open = OpenRec {
+                    act: self.act_id(act),
+                    from: from.map(|from| self.act_id(from)),
+                };
                 self.opens.remove(&(time, id.clone()));
-                self.log(Delta {
-                    added: false,
-                    start: time,
-                    usage: None,
-                    act,
-                });
+                self.log(open.delta(false, time));
             }
             Entry::Unlock(time) => {
                 self.unlocks.remove(&(time, id.clone()));
@@ -934,6 +957,7 @@ impl Index {
                 start: *from,
                 usage: Some((*to, *items)),
                 act,
+                from: None,
             });
         }
         if let Some(rec) = self.foreground.get_mut(key) {
@@ -948,6 +972,7 @@ impl Index {
                 start,
                 usage: Some((u.end, u.items)),
                 act: u.act,
+                from: None,
             });
         }
     }

@@ -387,13 +387,18 @@ impl World {
     }
 
     pub fn open(&mut self, device: &ClientId, time: TimeMs, app: &str) -> EventId {
-        let session = Session {
-            kind: SessionKind::Open,
-            app: Some(app.into()),
-            service: None,
-            category: None,
-            cause: SessionCause::Unknown,
-        };
+        self.open_from(device, time, &self::app(app), None)
+    }
+
+    /// An open of `to`, from what was in front before it if anything was.
+    pub fn open_from(
+        &mut self,
+        device: &ClientId,
+        time: TimeMs,
+        to: &Activity,
+        from: Option<&Activity>,
+    ) -> EventId {
+        let session = Session::open(front(to), from.map(front), SessionCause::Unknown);
         let event = self.event(
             device,
             &detail(device),
@@ -511,6 +516,17 @@ impl World {
 
     pub fn active(&mut self, time: TimeMs) -> Vec<RuleId> {
         self.eval(time).blocks.into_iter().map(|b| b.rule).collect()
+    }
+}
+
+/// What an open says came to the front, or was in front, for `activity`.
+pub fn front(activity: &Activity) -> Front {
+    Front {
+        app: activity.app.clone(),
+        domain: activity.domain.clone(),
+        service: activity.service.clone(),
+        category: activity.category.clone(),
+        section: activity.section.clone(),
     }
 }
 

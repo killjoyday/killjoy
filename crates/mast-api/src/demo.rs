@@ -780,6 +780,9 @@ fn session(
             app: use_.and_then(|u| u.app).map(Into::into),
             service: use_.and_then(|u| u.service).map(Into::into),
             category: use_.and_then(|u| u.category).map(Into::into),
+            domain: None,
+            section: None,
+            from: None,
             cause,
         })
         .to_body(at),

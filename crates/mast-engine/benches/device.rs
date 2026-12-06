@@ -228,6 +228,9 @@ impl<F: FnMut(Decoded)> History<F> {
             app: to.and_then(|a| a.app.clone()),
             service: to.and_then(|a| a.service.clone()),
             category: to.and_then(|a| a.category.clone()),
+            domain: None,
+            section: None,
+            from: None,
             cause: SessionCause::Unknown,
         };
         self.core(

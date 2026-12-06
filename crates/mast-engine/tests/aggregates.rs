@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use mast_engine::templates::{self, Basics};
+use mast_engine::Activity;
 use mast_model::*;
 
 fn t() -> TimeMs {
@@ -250,6 +251,118 @@ fn break_the_loop_counts_opens_in_a_rolling_window() {
     assert!(!w.blocked(t().plus(10 * MIN + 1), &instagram));
 }
 
+/// A browser showing `domain` (and `section` of `service`), as the tracker
+/// labels it.
+fn site(domain: Option<&str>, service: Option<&str>, section: Option<&str>) -> Activity {
+    Activity {
+        app: Some("firefox".into()),
+        domain: domain.map(Into::into),
+        service: service.map(Into::into),
+        category: service.map(|_| "video".into()),
+        section: section.map(Into::into),
+        ..Activity::default()
+    }
+}
+
+/// A limit of `opens` opens a day on `target`, and how many this device has
+/// counted at `time`.
+fn opens_counted(w: &mut World, name: &str, target: Target, time: TimeMs) -> f64 {
+    let rule = block(
+        name,
+        me(),
+        target,
+        Condition::Aggregate(Aggregate {
+            source: Source::TargetOpens,
+            window: Window::Day,
+            scope: Scope::Local,
+            cmp: Cmp::AtLeast,
+            value: 100.0,
+        }),
+        0,
+    );
+    w.rule(&phone(), Some(t().minus(DAY)), &rule);
+    let explained = w
+        .engine
+        .explain(&w.facts.clone(), &w.now(time), &rule.id)
+        .expect("the rule is held");
+    explained.aggregates[0].own
+}
+
+/// An open counts for a target when the front moves into it: what was
+/// opened matches and what was in front before doesn't. Sites and sections
+/// count as apps always have; moving within one doesn't.
+#[test]
+fn opens_of_sites_and_sections_count_when_they_come_to_the_front() {
+    let mut w = World::new();
+    let firefox = site(None, None, None);
+    let reddit = site(Some("reddit.com"), None, None);
+    let youtube = site(Some("youtube.com"), Some("youtube"), None);
+    let shorts = site(Some("youtube.com"), Some("youtube"), Some("shorts"));
+    // The browser comes up with no site, then Reddit, YouTube, its Shorts,
+    // back to Reddit, a blank tab and Reddit again.
+    w.open_from(&phone(), t(), &firefox, None);
+    w.open_from(&phone(), t().plus(MIN), &reddit, Some(&firefox));
+    w.open_from(&phone(), t().plus(2 * MIN), &youtube, Some(&reddit));
+    w.open_from(&phone(), t().plus(3 * MIN), &shorts, Some(&youtube));
+    w.open_from(&phone(), t().plus(4 * MIN), &reddit, Some(&shorts));
+    w.open_from(&phone(), t().plus(5 * MIN), &firefox, Some(&reddit));
+    w.open_from(&phone(), t().plus(6 * MIN), &reddit, Some(&firefox));
+    // An open recorded before opens said where they came from counts for
+    // everything it names.
+    w.open_from(&phone(), t().plus(7 * MIN), &reddit, None);
+    let at = t().plus(8 * MIN);
+
+    let domain = Target::Any(vec![Matcher::Domain("reddit.com".into())]);
+    assert_eq!(opens_counted(&mut w, "reddit", domain, at), 4.0);
+    let section = Target::Any(vec![Matcher::Section {
+        service: "youtube".into(),
+        section: "shorts".into(),
+    }]);
+    assert_eq!(opens_counted(&mut w, "shorts", section, at), 1.0);
+    // Home to Shorts is not an open of YouTube.
+    let service = Target::Any(vec![Matcher::Service("youtube".into())]);
+    assert_eq!(opens_counted(&mut w, "youtube", service, at), 1.0);
+    // Moving between sites is not an open of the browser.
+    let browser = Target::Any(vec![Matcher::App("firefox".into())]);
+    assert_eq!(opens_counted(&mut w, "firefox", browser, at), 2.0);
+}
+
+/// "Open Reddit at most three times a day" blocks Reddit at the third open,
+/// on the engine and its reference alike (the property tests compare them
+/// over generated histories).
+#[test]
+fn a_limit_on_opens_of_a_site_blocks_it() {
+    let mut w = World::new();
+    let reddit = site(Some("reddit.com"), None, None);
+    let elsewhere = site(Some("example.org"), None, None);
+    let rule = block(
+        "reddit",
+        me(),
+        Target::Any(vec![Matcher::Domain("reddit.com".into())]),
+        Condition::Aggregate(Aggregate {
+            source: Source::TargetOpens,
+            window: Window::Day,
+            scope: Scope::Local,
+            cmp: Cmp::AtLeast,
+            value: 3.0,
+        }),
+        0,
+    );
+    w.rule(&phone(), Some(t().minus(DAY)), &rule);
+    for (i, minute) in [0, 10, 20].into_iter().enumerate() {
+        assert!(!w.blocked(t().plus(minute * MIN), &reddit), "open {i}");
+        w.open_from(&phone(), t().plus(minute * MIN), &reddit, Some(&elsewhere));
+        w.open_from(
+            &phone(),
+            t().plus(minute * MIN + 30_000),
+            &elsewhere,
+            Some(&reddit),
+        );
+    }
+    assert!(w.blocked(t().plus(21 * MIN), &reddit));
+    assert!(!w.blocked(t().plus(21 * MIN), &elsewhere));
+}
+
 #[test]
 fn items_scrolled_are_summed() {
     let mut w = World::new();
@@ -290,13 +403,7 @@ fn items_scrolled_are_summed() {
         w.push(event);
     };
     let unlock = |w: &mut World, time: TimeMs| {
-        let session = Session {
-            kind: SessionKind::Unlock,
-            app: None,
-            service: None,
-            category: None,
-            cause: SessionCause::Unknown,
-        };
+        let session = Session::unlock();
         let event = w.event(
             &phone(),
             &detail(&phone()),
