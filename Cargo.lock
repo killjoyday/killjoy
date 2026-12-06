@@ -1533,13 +1533,16 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "mast-catalog",
+ "mast-crypto",
  "mast-engine",
  "mast-model",
  "mast-node",
- "rand 0.9.5",
+ "mast-platform",
+ "mast-store",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "uniffi",
 ]
 

@@ -1,6 +1,6 @@
 [package]
 name = "mast-ffi"
-description = "UniFFI bindings over the Mast core, for Kotlin and later Swift."
+description = "UniFFI bindings over the Mast device node, for Kotlin and later Swift."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,15 +23,18 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 mast-catalog.workspace = true
+mast-crypto.workspace = true
 mast-engine.workspace = true
 mast-model.workspace = true
 mast-node.workspace = true
+mast-platform.workspace = true
+mast-store.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
-rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 uniffi.workspace = true
 
 # Not `[lints] workspace = true`: the workspace forbids `unsafe_code`, and the
