@@ -91,11 +91,11 @@ export function categoryParent(id: string): string | null {
  * Categories that moved in the tree, as `mast-model`'s `MOVED_CATEGORIES`
  * has them: version 1 of the catalogue had `messaging` at the top.
  */
-const MOVED_CATEGORIES: Record<string, string> = { messaging: 'social/messaging' };
+const MOVED_CATEGORIES: ReadonlyMap<string, string> = new Map([['messaging', 'social/messaging']]);
 
 /** A category's path today. */
 export function currentCategory(id: string): string {
-  return MOVED_CATEGORIES[id] ?? id;
+  return MOVED_CATEGORIES.get(id) ?? id;
 }
 
 /** Whether category `label` is `parent` or under it. */
