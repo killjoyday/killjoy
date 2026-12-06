@@ -446,6 +446,18 @@ pub struct Attestation {
 impl Attestation {
     /// The `kind` of an acceptance.
     pub const ACCEPT: &'static str = "accept";
+    /// A use of a way through that opens by asking: a pass, or an ask that
+    /// opens after a wait. `subject` is the rule's id.
+    pub const PASS: &'static str = "pass";
+    /// A scan of the NFC tag that opens a rule. `subject` is the tag's id.
+    pub const SCAN: &'static str = "scan";
+    /// A claim of earned time. `subject` is the rule's id and `detail` says
+    /// what earned it.
+    pub const EARNED: &'static str = "earned";
+    /// The kinds a way through counts. A device records them only through the
+    /// calls that check them (`Node::use_way`, `Node::scan_tag`), never
+    /// through the generic attestation path.
+    pub const WAYS_THROUGH: [&'static str; 3] = [Self::PASS, Self::SCAN, Self::EARNED];
 
     /// The subject's acceptance of a rule about them whose owner is someone
     /// else, naming the `core/rule` event that carries it. It goes in the
