@@ -55,7 +55,7 @@ Read what you were allowed to read:
 ```ts
 for await (const event of client.events({ streams: ["summary"], types: ["core/total"] })) {
   // event.data is typed: { day, category?, service?, seconds }
-  console.log(event.senderName, event.data.day, event.data.category, event.data.seconds);
+  console.log(event.senderKind, event.data.day, event.data.category, event.data.seconds);
 }
 ```
 

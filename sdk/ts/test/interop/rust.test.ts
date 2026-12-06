@@ -254,7 +254,13 @@ describe("an account created by the TypeScript test device", () => {
     await device.admit(pairing.code, { read: ["summary"] });
     await app.waitForAdmission({ pollMs: 50 });
     const totals = await collect(app.events({ types: ["core/total"] }));
-    expect(totals.map((event) => [event.senderName, event.senderKind, event.data.category, event.data.seconds]).sort()).toEqual([
+    const senders = new Map([
+      [admitted.client, "rust laptop"],
+      [device.client, "ts device"],
+    ]);
+    expect(
+      totals.map((event) => [senders.get(event.sender), event.senderKind, event.data.category, event.data.seconds]).sort(),
+    ).toEqual([
       ["rust laptop", "device", "work", 45],
       ["ts device", "device", "video", 1200],
     ]);

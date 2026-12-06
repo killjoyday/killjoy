@@ -28,6 +28,17 @@ interface Grant {
   payload: GrantPayload;
   key: Uint8Array;
   registeredAt: number;
+  /** Whether it carries a person signature, which parsing verified. */
+  personSigned: boolean;
+}
+
+/** The person rule: whether `issuer`'s grant may issue `grant`, as far as whose client it is goes. */
+function mayIssueFor(issuer: Grant, grant: Grant): boolean {
+  const [i, g] = [issuer.payload, grant.payload];
+  // Version 1: a root could issue for anyone.
+  if (g.v === 1) return isRootGrant(i) || i.person === g.person;
+  const samePerson = i.person === g.person && i.person_key === g.person_key;
+  return samePerson || (isRootGrant(i) && grant.personSigned);
 }
 
 interface Revocation {
@@ -47,8 +58,12 @@ interface Revocation {
  * - Any other grant is valid if its issuer held a valid device grant with
  *   `issue: true` when the grant was registered, so grants a device issued
  *   stay valid after that device is revoked or expires.
- * - Only a root grant may issue a grant for another person. Any other device
- *   issues for its own person only.
+ * - The person rule: a grant is valid only if its issuer's grant names the
+ *   same person and person key, or it carries the person's signature and is a
+ *   root grant or issued by one. A root grant always needs the person's
+ *   signature. Version 1 grants follow the version 1 rule instead (the
+ *   issuer's person, unless the issuer is a root), and only if registered
+ *   before the account's first version 2 grant.
  * - A grant is not valid at or after its `expires_at`, nor once its client
  *   has been revoked.
  * - A revocation takes effect when the relay registered it and never
@@ -63,6 +78,8 @@ export class GrantSet {
   readonly #roots: Uint8Array[];
   readonly #grants: Grant[] = [];
   readonly #revocations: Revocation[] = [];
+  /** When the account's first version 2 grant was registered. Version 1 grants registered from then on are not valid. */
+  #firstV2: number | undefined;
 
   /** `roots` are the account's root signing keys, as base64url or bytes. */
   constructor(account: string, roots: ReadonlyArray<string | Uint8Array>) {
@@ -84,7 +101,10 @@ export class GrantSet {
       throw new MastError("unknown_issuer", `issuer ${signed.payload.issuer} has no registered grant`);
     }
     verifySigned(GRANT, signed, issuerKey);
-    this.#grants.push({ payload: signed.payload, key, registeredAt });
+    if (signed.payload.v !== 1) {
+      this.#firstV2 = this.#firstV2 === undefined ? registeredAt : Math.min(this.#firstV2, registeredAt);
+    }
+    this.#grants.push({ payload: signed.payload, key, registeredAt, personSigned: signed.personSigned });
     return signed.payload;
   }
 
@@ -175,9 +195,12 @@ export class GrantSet {
       const { payload, registeredAt } = grant;
       if (payload.client !== client || registeredAt > at) continue;
       if (payload.expires_at !== null && at >= payload.expires_at) continue;
+      // No version 1 grant counts from the account's first version 2 grant
+      // on: it could name any person.
+      if (payload.v === 1 && this.#firstV2 !== undefined && registeredAt >= this.#firstV2) continue;
       let chainValid: boolean;
       if (isRootGrant(payload)) {
-        chainValid = this.#isRootKey(grant.key);
+        chainValid = this.#isRootKey(grant.key) && (payload.v === 1 || grant.personSigned);
       } else if (this.#isRootKey(grant.key)) {
         // A root holds its root grant and no other. Otherwise any device
         // could register a narrower grant for the root, and as the newest
@@ -185,12 +208,7 @@ export class GrantSet {
         chainValid = false;
       } else {
         const issuer = this.#validAt(payload.issuer, registeredAt, knownBefore, depth + 1);
-        // Only a root grant may issue for another person, so a device can't
-        // make a client that speaks as someone else.
-        chainValid =
-          issuer !== undefined &&
-          canIssue(issuer.payload) &&
-          (isRootGrant(issuer.payload) || issuer.payload.person === payload.person);
+        chainValid = issuer !== undefined && canIssue(issuer.payload) && mayIssueFor(issuer, grant);
       }
       if (!chainValid) continue;
       // Of equal registration times the later one in the list wins, as the

@@ -10,46 +10,62 @@ import {
   GrantSet,
   Identity,
   MastError,
+  PERSON_CONTEXT,
   REVOCATION,
   STREAM_KEY,
   newAccountId,
   newEventId,
   newExtStreamId,
-  newPersonId,
   parseSigned,
+  personIdFor,
   sealEvent,
+  signGrant,
   signPayload,
   b64,
   utf8,
   signedInput,
 } from "../../src/protocol.ts";
 
-/** Signs a payload as it is, without the checks `signPayload` makes, to test what a reader refuses. */
-function signPayloadUnchecked(issuer: Identity, payload: GrantPayloadInput): string {
-  const checked = GRANT.schema.parse(payload);
-  const payloadB64 = b64(utf8(JSON.stringify(checked)));
-  return `${payloadB64}.${issuer.signB64(signedInput(GRANT.context, payloadB64))}`;
+/** Signs JSON as it is, without the checks `signPayload` makes, to test what a reader refuses. */
+function signUnchecked(issuer: Identity, payload: object, person?: Person): string {
+  const payloadB64 = b64(utf8(JSON.stringify(payload)));
+  const context = (payload as { v?: number }).v === 1 ? "mast/grant/v1" : "mast/grant/v2";
+  const grant = `${payloadB64}.${issuer.signB64(signedInput(context, payloadB64))}`;
+  return person === undefined ? grant : `${grant}.${person.key.signB64(signedInput(PERSON_CONTEXT, payloadB64))}`;
+}
+
+/** A person: the key that signs for them when a root admits them, and the id derived from it. */
+class Person {
+  readonly key = Identity.generate();
+  readonly id = personIdFor(this.key.signKey);
+  readonly keyB64 = this.key.signKeyB64;
 }
 
 class Account {
   readonly id = newAccountId();
-  readonly person = newPersonId();
+  readonly owner = new Person();
   readonly root = Identity.generate();
   readonly set = new GrantSet(this.id, [this.root.signKey]);
 
   constructor() {
-    this.add(this.root, this.payload(this.root, this.root, "device"), 0);
+    this.add(this.root, this.payload(this.root, this.root, "device"), 0, this.owner);
   }
 
-  payload(subject: Identity, issuer: Identity, kind: "device" | "app" | "agent"): GrantPayloadInput {
+  payload(
+    subject: Identity,
+    issuer: Identity,
+    kind: "device" | "app" | "agent",
+    person: Person = this.owner,
+  ): GrantPayloadInput {
     return {
-      v: 1,
+      v: 2,
       account: this.id,
       client: subject.client,
       sign_key: subject.signKeyB64,
       enc_key: subject.encKeyB64,
       kind,
-      person: this.person,
+      person: person.id,
+      person_key: person.keyB64,
       streams: { "*": ["append", "read"] },
       // Only a device grant with every right may issue.
       ...(kind === "device" ? { rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true } } : {}),
@@ -59,8 +75,9 @@ class Account {
     };
   }
 
-  add(issuer: Identity, payload: GrantPayloadInput, at: number): void {
-    this.set.addGrant(signPayload(issuer, GRANT, payload), at);
+  /** Adds a grant, signed by `personSigner`'s key as well when it is given. */
+  add(issuer: Identity, payload: GrantPayloadInput, at: number, personSigner?: Person): void {
+    this.set.addGrant(signGrant(issuer, payload, personSigner?.key), at);
   }
 
   /** A new client granted by `issuer` at time `at`. */
@@ -132,7 +149,8 @@ describe("GrantSet", () => {
     const account = new Account();
     const device = Identity.generate();
     const full = account.payload(device, account.root, "device");
-    const parse = (payload: GrantPayloadInput) => parseSigned(GRANT, signPayloadUnchecked(account.root, payload), account.id);
+    const parse = (payload: GrantPayloadInput) =>
+      parseSigned(GRANT, signUnchecked(account.root, GRANT.schema.parse(payload)), account.id);
     expect(parse(full).payload.issue).toBe(true);
     // Each of these would let a narrower grant hand out wider ones.
     const narrower: GrantPayloadInput[] = [
@@ -149,26 +167,138 @@ describe("GrantSet", () => {
     }
   });
 
-  it("only the root may issue for another person", () => {
+  it("a root grant needs the person's signature", () => {
     const account = new Account();
-    const device = account.grant(account.root, "device", 1);
-    const partner = newPersonId();
+    // A second root key, whose grant nobody signed for the person.
+    const second = Identity.generate();
+    const set = new GrantSet(account.id, [account.root.signKey, second.signKey]);
+    set.addGrant(signGrant(second, account.payload(second, second, "device")), 1);
+    expect(set.grantAt(second.client, 1)).toBeUndefined();
+    set.addGrant(signGrant(second, account.payload(second, second, "device"), account.owner.key), 2);
+    expect(set.grantAt(second.client, 2)).toBeDefined();
+  });
 
-    // A device makes itself a client that claims to be the partner.
-    const forged = Identity.generate();
-    account.add(device, { ...account.payload(forged, device, "device"), person: partner }, 2);
-    expect(account.valid(forged, 2)).toBe(false);
+  it("a root can't make a client for another person", () => {
+    const account = new Account();
+    const partner = new Person();
+    // The root claims a phone for the partner without the partner's key.
+    const phone = Identity.generate();
+    account.add(account.root, account.payload(phone, account.root, "device", partner), 1);
+    expect(account.valid(phone, 1)).toBe(false);
+    // Nor can it put the partner's person id under its own person key:
+    // the id must be derived from the key, so that grant is malformed.
+    const swapped = Identity.generate();
+    const payload = { ...account.payload(swapped, account.root, "device", partner), person_key: account.owner.keyB64 };
+    expect(code(() => account.add(account.root, payload, 1, account.owner))).toBe("malformed");
+  });
 
-    // The root grant is where people are added to the account.
-    const partnerPhone = Identity.generate();
-    account.add(account.root, { ...account.payload(partnerPhone, account.root, "device"), person: partner }, 3);
-    expect(account.valid(partnerPhone, 3)).toBe(true);
+  it("a root-issued grant the person signed is valid", () => {
+    const account = new Account();
+    const partner = new Person();
+    const phone = Identity.generate();
+    account.add(account.root, account.payload(phone, account.root, "device", partner), 1, partner);
+    expect(account.valid(phone, 1)).toBe(true);
+    expect(account.set.grantAt(phone.client, 1)?.person).toBe(partner.id);
 
     // The partner's phone issues for the partner, and for nobody else.
-    const partnerApp = Identity.generate();
-    account.add(partnerPhone, { ...account.payload(partnerApp, partnerPhone, "app"), person: partner }, 4);
-    expect(account.valid(partnerApp, 4)).toBe(true);
-    expect(account.valid(account.grant(partnerPhone, "app", 5), 5)).toBe(false);
+    const app = Identity.generate();
+    account.add(phone, account.payload(app, phone, "app", partner), 2);
+    expect(account.valid(app, 2)).toBe(true);
+    expect(account.valid(account.grant(phone, "app", 3), 3)).toBe(false);
+
+    // A device of the owner can't admit the partner, even with the partner's signature.
+    const device = account.grant(account.root, "device", 4);
+    const laptop = Identity.generate();
+    account.add(device, account.payload(laptop, device, "device", partner), 5, partner);
+    expect(account.valid(laptop, 5)).toBe(false);
+  });
+
+  it("a second device admits an agent", () => {
+    const account = new Account();
+    const partner = new Person();
+    const phone = Identity.generate();
+    account.add(account.root, account.payload(phone, account.root, "device", partner), 1, partner);
+    const laptop = Identity.generate();
+    account.add(phone, account.payload(laptop, phone, "device", partner), 2);
+    // The phone is lost; the laptop it admitted carries on for the partner.
+    account.revoke(account.root, phone, 3, 3);
+    const agent = Identity.generate();
+    account.add(laptop, account.payload(agent, laptop, "agent", partner), 4);
+    expect(account.valid(phone, 4)).toBe(false);
+    expect(account.valid(laptop, 4)).toBe(true);
+    expect(account.valid(agent, 4)).toBe(true);
+  });
+
+  it("version 1 grants count only if registered before the first version 2 grant", () => {
+    const id = newAccountId();
+    const root = Identity.generate();
+    const set = new GrantSet(id, [root.signKey]);
+    const v1 = (subject: Identity, person: string): GrantPayloadInput => ({
+      v: 1,
+      account: id,
+      client: subject.client,
+      sign_key: subject.signKeyB64,
+      enc_key: subject.encKeyB64,
+      kind: "device",
+      person,
+      streams: { "*": ["append", "read"] },
+      rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true },
+      issue: true,
+      issued_at: 0,
+      issuer: root.client,
+    });
+    // Version 1 person ids were random; only their equality matters.
+    const owner = "p_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const partner = "p_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    set.addGrant(signGrant(root, v1(root, owner)), 0);
+    const partnerPhone = Identity.generate();
+    set.addGrant(signGrant(root, v1(partnerPhone, partner)), 1);
+    // The first version 2 grant, which a version 1 root may issue for its own person.
+    const laptop = Identity.generate();
+    set.addGrant(signGrant(root, { ...v1(laptop, owner), v: 2 }), 10);
+    // A version 1 grant registered from then on counts for nothing.
+    const late = Identity.generate();
+    set.addGrant(signGrant(root, v1(late, partner)), 10);
+    // The partner's version 1 phone may still admit for the partner under version 2.
+    const agent = Identity.generate();
+    set.addGrant(
+      signGrant(partnerPhone, { ...v1(agent, partner), v: 2, kind: "agent", rules: undefined, issue: false, issuer: partnerPhone.client }),
+      20,
+    );
+    expect(set.grantAt(root.client, 30)).toBeDefined();
+    expect(set.grantAt(partnerPhone.client, 30)).toBeDefined();
+    expect(set.grantAt(laptop.client, 30)).toBeDefined();
+    expect(set.grantAt(late.client, 30)).toBeUndefined();
+    expect(set.grantAt(agent.client, 30)).toBeDefined();
+  });
+
+  it("person keys and names are checked by version", () => {
+    const account = new Account();
+    const app = Identity.generate();
+    const payload = GRANT.schema.parse(account.payload(app, account.root, "app"));
+    const parse = (value: string) => parseSigned(GRANT, value, account.id);
+    const other = new Person();
+    expect(parse(signUnchecked(account.root, payload, account.owner)).personSigned).toBe(true);
+    expect(parse(signUnchecked(account.root, payload)).personSigned).toBe(false);
+    // A version 2 grant has no name.
+    expect(code(() => parse(signUnchecked(account.root, { ...payload, name: "Pixel" })))).toBe("malformed");
+    // The person signature is by the key in the grant.
+    expect(code(() => parse(signUnchecked(account.root, payload, other)))).toBe("malformed");
+    // The person id is derived from the key.
+    expect(code(() => parse(signUnchecked(account.root, { ...payload, person: other.id })))).toBe("malformed");
+    // Without a person key there is nothing to sign with.
+    const { person_key: _, ...keyless } = payload;
+    expect(parse(signUnchecked(account.root, keyless)).payload.person_key).toBeUndefined();
+    expect(code(() => parse(signUnchecked(account.root, keyless, account.owner)))).toBe("malformed");
+    // Version 1 has neither a person key nor a person signature, and its name is ignored.
+    const v1 = { ...keyless, v: 1, name: "Pixel" };
+    expect(parse(signUnchecked(account.root, v1)).payload).not.toHaveProperty("name");
+    expect(code(() => parse(signUnchecked(account.root, { ...v1, person_key: account.owner.keyB64 })))).toBe("malformed");
+    expect(code(() => parse(signUnchecked(account.root, v1, account.owner)))).toBe("malformed");
+    // Each version is signed under its own context.
+    const v2 = signUnchecked(account.root, payload);
+    const v1Signed = `${v2.split(".")[0]}.${account.root.signB64(signedInput("mast/grant/v1", v2.split(".")[0]!))}`;
+    expect(code(() => account.set.addGrant(v1Signed, 10))).toBe("bad_signature");
   });
 
   it("grants expire", () => {
@@ -281,17 +411,17 @@ describe("GrantSet", () => {
     const account = new Account();
     const app = Identity.generate();
     const stream = newExtStreamId();
-    account.add(account.root, { ...account.payload(app, account.root, "app"), name: "old" }, 10);
+    account.add(account.root, { ...account.payload(app, account.root, "app"), issued_at: 1 }, 10);
     account.add(
       account.root,
-      { ...account.payload(app, account.root, "app"), name: "new", streams: { [stream]: ["append"] }, expires_at: 100 },
+      { ...account.payload(app, account.root, "app"), issued_at: 2, streams: { [stream]: ["append"] }, expires_at: 100 },
       20,
     );
-    expect(account.set.grantAt(app.client, 15)?.name).toBe("old");
-    expect(account.set.grantAt(app.client, 20)?.name).toBe("new");
+    expect(account.set.grantAt(app.client, 15)?.issued_at).toBe(1);
+    expect(account.set.grantAt(app.client, 20)?.issued_at).toBe(2);
     // Once the newer one expires the older one applies again.
-    expect(account.set.grantAt(app.client, 100)?.name).toBe("old");
-    expect(account.set.newestGrant(app.client)?.name).toBe("new");
+    expect(account.set.grantAt(app.client, 100)?.issued_at).toBe(1);
+    expect(account.set.newestGrant(app.client)?.issued_at).toBe(2);
   });
 
   it("grants from unknown issuers or with bad signatures are refused", () => {
@@ -310,7 +440,7 @@ describe("GrantSet", () => {
 
     expect(code(() => new GrantSet(newAccountId(), [account.root.signKey]).addGrant(real, 10))).toBe("wrong_account");
     expect(code(() => account.set.addGrant("not-signed", 10))).toBe("malformed");
-    expect(code(() => account.set.addGrant(signPayload(account.root, GRANT, { ...payload, v: 2 }), 10))).toBe(
+    expect(code(() => account.set.addGrant(signPayload(account.root, GRANT, { ...payload, v: 3 }), 10))).toBe(
       "unsupported_version",
     );
     // A grant can't be passed off as a revocation: the contexts differ.

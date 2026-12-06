@@ -34,6 +34,9 @@ function roundTrip(schema: Schema<any, any>, sample: unknown, what: string): voi
   expect(schema.parse(sample, what, { cover }), what).toEqual(sample);
 }
 
+// model.json also has `person_invites`, `person_answers` and
+// `person_admitted`: the messages of inviting another person, which only
+// devices send and read, so the SDK has no schemas for them.
 const groups: Array<[string, Schema<any, any>, unknown[]]> = [
   ["grants", GrantPayload, model.grants],
   ["revocations", RevocationPayload, model.revocations],
@@ -97,8 +100,8 @@ describe("schemas", () => {
       retire: { delay_ms: 0 },
     });
     validateRule(rule);
-    expect(GrantPayload.parse({ ...model.grants[1], name: undefined, streams: undefined, issue: undefined, expires_at: undefined }))
-      .toMatchObject({ name: "", streams: {}, issue: false, expires_at: null });
+    expect(GrantPayload.parse({ ...model.grants[1], streams: undefined, issue: undefined, expires_at: undefined }))
+      .toMatchObject({ streams: {}, issue: false, expires_at: null });
   });
 
   it("ignore unknown fields and treat null as absent for optional ones", () => {

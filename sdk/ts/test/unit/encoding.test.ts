@@ -5,11 +5,12 @@ import {
   eventIdTime,
   fromB64,
   fromBase32,
+  Identity,
   newAccountId,
   newEventId,
   newExtStreamId,
-  newPersonId,
   newRuleId,
+  personIdFor,
   sha256B64,
   ulid,
   utf8,
@@ -59,9 +60,9 @@ describe("encodings", () => {
 });
 
 describe("identifiers", () => {
-  it("random ids are well formed and distinct", () => {
+  it("ids are well formed and random ones distinct", () => {
     expect(newAccountId()).toMatch(ACCOUNT_ID);
-    expect(newPersonId()).toMatch(PERSON_ID);
+    expect(personIdFor(Identity.generate().signKey)).toMatch(PERSON_ID);
     expect(newRuleId()).toMatch(RULE_ID);
     expect(newExtStreamId()).toMatch(STREAM_ID);
     expect(newAccountId()).not.toBe(newAccountId());
