@@ -1,0 +1,232 @@
+package dev.mast.app.ui
+
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.time.format.TextStyle
+import java.util.Locale
+import uniffi.mast_ffi.DraftAction
+import uniffi.mast_ffi.Limit
+import uniffi.mast_ffi.Per
+import uniffi.mast_ffi.RuleDraft
+
+// How Mast writes times, durations and rules. Everything a person reads
+// about a rule comes from here, so a rule reads the same on every screen.
+
+private val shortTime: DateTimeFormatter = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+
+private fun local(at: Long) = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
+
+/** A time of day, as the phone's locale writes it. */
+fun clock(at: Long): String = local(at).toLocalTime().format(shortTime)
+
+/** The minute a Mast day begins: 04:00, the rule model's default, so a late night counts as the day before. */
+const val DAY_STARTS = 240
+
+fun minuteOfDay(minute: Int): String = LocalTime.of(minute / 60 % 24, minute % 60).format(shortTime)
+
+/** A time with its day when that isn't today: "4:20 PM", "tomorrow at 6:30 AM", "Wed at 9:00 AM". */
+fun dayAndClock(at: Long, now: Long): String {
+    val date = local(at).toLocalDate()
+    val today = local(now).toLocalDate()
+    return when (date) {
+        today -> clock(at)
+        today.plusDays(1) -> "tomorrow at ${clock(at)}"
+        else -> "${date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())} at ${clock(at)}"
+    }
+}
+
+/** The same with its preposition, to follow a verb: "at 4:20 PM", "tomorrow at 6:30 AM". */
+fun atTime(at: Long, now: Long): String =
+    dayAndClock(at, now).let { if (dateOf(at) == dateOf(now)) "at $it" else it }
+
+/** When something happened: "today 14:20", "yesterday 09:05", "3 December". */
+fun dayAndDate(at: Long, now: Long): String {
+    val date = local(at).toLocalDate()
+    val today = local(now).toLocalDate()
+    return when (date) {
+        today -> "Today ${clock(at)}"
+        today.minusDays(1) -> "Yesterday ${clock(at)}"
+        else -> date.format(DateTimeFormatter.ofPattern("d MMMM", Locale.getDefault()))
+    }
+}
+
+/** "Monday 7 December". */
+fun longDate(date: LocalDate): String =
+    date.format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.getDefault()))
+
+fun dateOf(at: Long): LocalDate = local(at).toLocalDate()
+
+/** A measured length of time: "2 h 14 min", "48 min", "35 s". */
+fun duration(seconds: Long): String {
+    val hours = seconds / 3600
+    val minutes = seconds % 3600 / 60
+    return when {
+        hours > 0 && minutes > 0 -> "$hours h $minutes min"
+        hours > 0 -> "$hours h"
+        minutes > 0 -> "$minutes min"
+        else -> "$seconds s"
+    }
+}
+
+/** A length of time someone chose, in words: "30 minutes", "1 hour", "7 days". */
+fun spoken(ms: Long): String {
+    val seconds = ms / 1000
+    fun unit(count: Long, name: String) = if (count == 1L) "1 $name" else "$count ${name}s"
+    return when {
+        seconds < 60 -> unit(seconds, "second")
+        seconds % 86_400 == 0L -> unit(seconds / 86_400, "day")
+        seconds % 3600 == 0L -> unit(seconds / 3600, "hour")
+        seconds < 3600 -> unit(seconds / 60, "minute")
+        else -> "${unit(seconds / 3600, "hour")} ${unit(seconds % 3600 / 60, "minute")}"
+    }
+}
+
+/** Time left, rounded for reading: "23 h 12 min", "4 min", "less than a minute". */
+fun timeLeft(ms: Long): String = when {
+    ms < 60_000 -> "less than a minute"
+    ms >= 2 * 86_400_000L -> "${ms / 86_400_000} days"
+    else -> duration(ms / 1000 / 60 * 60)
+}
+
+private val dayNames = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+fun dayName(isoDay: Int): String = dayNames[isoDay - 1]
+
+fun daysWords(days: ByteArray): String {
+    val set = days.map { it.toInt() }.toSortedSet()
+    return when {
+        set.isEmpty() || set.size == 7 -> "every day"
+        set == sortedSetOf(1, 2, 3, 4, 5) -> "on weekdays"
+        set == sortedSetOf(6, 7) -> "at weekends"
+        else -> "on " + joined(set.map(::dayName))
+    }
+}
+
+fun joined(items: List<String>, limit: Int = 3): String = when {
+    items.isEmpty() -> ""
+    items.size == 1 -> items[0]
+    items.size <= limit -> items.dropLast(1).joinToString(", ") + " and " + items.last()
+    else -> items.take(limit - 1).joinToString(", ") + " and ${items.size - limit + 1} more"
+}
+
+private val categoryNames = mapOf(
+    "social" to "social apps", "video" to "video apps", "games" to "games", "news" to "news apps",
+    "shopping" to "shopping apps", "music" to "music apps", "messaging" to "messaging apps",
+    "mail" to "mail apps", "work" to "work apps", "navigation" to "maps", "essential" to "essentials",
+)
+
+fun categoryName(category: String): String = categoryNames[category] ?: "$category apps"
+
+/** Every category the catalogue has, in the order the picker offers them. */
+val categories: List<String> = categoryNames.keys.toList()
+
+/** Reads rules out in words. [label] gives an app's name from its package. */
+class RuleWords(private val label: (String) -> String) {
+    private fun covered(draft: RuleDraft): List<String> =
+        draft.apps.map(label) + draft.categories.map(::categoryName)
+
+    private fun plural(draft: RuleDraft) =
+        !draft.everythingExcept && (draft.apps.size + draft.categories.size > 1 || draft.categories.isNotEmpty())
+
+    /** What the rule covers: "YouTube and TikTok", "social apps", "everything except Phone". */
+    fun target(draft: RuleDraft): String {
+        val items = covered(draft)
+        return when {
+            !draft.everythingExcept -> joined(items).ifEmpty { "nothing yet" }
+            items.isEmpty() -> "everything"
+            else -> "everything except ${joined(items)}"
+        }
+    }
+
+    /** A short name for the rule, used when it wasn't given one. */
+    fun title(draft: RuleDraft, now: Long = System.currentTimeMillis()): String {
+        if (draft.name.isNotBlank()) return draft.name
+        val items = covered(draft)
+        val what = when {
+            draft.everythingExcept -> "Everything"
+            items.isEmpty() -> "New rule"
+            items.size == 1 -> items[0].replaceFirstChar(Char::uppercase)
+            else -> "${items[0].replaceFirstChar(Char::uppercase)} + ${items.size - 1}"
+        }
+        val lock = draft.action is DraftAction.LockOut
+        if (!lock && !draft.everythingExcept && items.isEmpty()) return "New rule"
+        return when {
+            draft.allow -> joined(items, 2).replaceFirstChar(Char::uppercase)
+            lock && draft.schedule != null -> "Scheduled lock"
+            lock -> "Phone lock"
+            draft.until != null -> "$what for now"
+            draft.limit is Limit.Time -> "$what limit"
+            draft.limit is Limit.Opens -> "$what opens"
+            draft.schedule != null -> "$what hours"
+            draft.action is DraftAction.Wait -> "$what pause"
+            draft.action is DraftAction.Intent -> "$what check"
+            else -> "$what blocked"
+        }
+    }
+
+    private fun per(per: Per) = when (per) {
+        Per.Day -> "a day"
+        Per.Week -> "a week"
+        Per.Hour -> "an hour"
+        is Per.Rolling -> "in any ${spoken(per.minutes.toLong() * 60_000)}"
+    }
+
+    private fun limit(limit: Limit) = when (limit) {
+        is Limit.Time -> "after ${spoken(limit.minutes.toLong() * 60_000)} ${per(limit.per)}"
+        is Limit.Opens -> "after ${limit.count} ${if (limit.count == 1u) "open" else "opens"} ${per(limit.per)}"
+    }
+
+    /** When the rule is in force, as the start of a sentence, or null for always. */
+    private fun condition(draft: RuleDraft, now: Long): String? {
+        val parts = listOfNotNull(
+            draft.schedule?.let {
+                if (it.start == it.end) daysWords(it.days)
+                else "from ${minuteOfDay(it.start.toInt())} to ${minuteOfDay(it.end.toInt())} ${daysWords(it.days)}"
+            },
+            draft.limit?.let(::limit),
+            draft.until?.let { "until ${dayAndClock(it, now)}" },
+        )
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(", ")
+    }
+
+    /** The whole rule as one or two sentences. */
+    fun sentence(draft: RuleDraft, now: Long = System.currentTimeMillis()): String {
+        val what = target(draft)
+        val many = plural(draft)
+        if (!draft.everythingExcept && draft.apps.isEmpty() && draft.categories.isEmpty()) return "Nothing chosen yet."
+        if (draft.allow) {
+            val hours = draft.schedule?.let { ", ${condition(draft.copy(limit = null, until = null), now)}" } ?: ""
+            return "${what.replaceFirstChar(Char::uppercase)} ${if (many) "stay" else "stays"} open whatever else is blocked$hours."
+        }
+        val condition = condition(draft, now)
+        val action = draft.action
+        val clause = when (action) {
+            is DraftAction.Block -> "$what ${if (many) "are" else "is"} blocked"
+            is DraftAction.Wait -> "$what ${if (many) "make" else "makes"} you wait ${spoken(action.seconds.toLong() * 1000)} first"
+            is DraftAction.Intent -> "$what ${if (many) "ask" else "asks"} what you're opening ${if (many) "them" else "it"} for"
+            is DraftAction.LockOut -> "this phone is locked"
+            is DraftAction.Other -> "$what: ${action.name.replace('_', ' ')}"
+        }
+        val main = when {
+            condition != null -> "$condition, $clause."
+            action is DraftAction.Block -> "$what ${if (many) "are" else "is"} always blocked."
+            action is DraftAction.Wait -> "before $what ${if (many) "open" else "opens"}, you wait ${spoken(action.seconds.toLong() * 1000)}."
+            action is DraftAction.Intent -> "before $what ${if (many) "open" else "opens"}, you say what for."
+            else -> "$clause."
+        }.replaceFirstChar(Char::uppercase)
+        val open = (action as? DraftAction.LockOut)?.allow.orEmpty().map(label)
+        return if (open.isEmpty()) main else "$main ${joined(open)} still ${if (open.size > 1) "open" else "opens"}."
+    }
+
+    /** What it takes to remove the rule. */
+    fun removal(draft: RuleDraft): String = when {
+        draft.allow -> "You can remove it at any time."
+        draft.until != null -> "It ends by itself and can't be ended early."
+        draft.retireDelayMs == 0uL -> "You can remove it at any time."
+        else -> "Removing it takes ${spoken(draft.retireDelayMs.toLong())}."
+    }
+}

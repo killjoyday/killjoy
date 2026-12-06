@@ -30,6 +30,7 @@
     <application
         android:name=".MastApp"
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.Mast">
@@ -52,7 +53,8 @@
             android:exported="false"
             android:launchMode="singleTask"
             android:noHistory="true"
-            android:taskAffinity="dev.mast.block" />
+            android:taskAffinity="dev.mast.block"
+            android:theme="@style/Theme.Mast.Block" />
 
         <service
             android:name=".platform.MastAccessibilityService"

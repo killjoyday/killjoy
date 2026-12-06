@@ -5,33 +5,25 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import dev.mast.app.MastApp
-import dev.mast.app.core.SessionCause
-import dev.mast.app.core.SessionKind
+import dev.mast.app.core.Mast
 
 /**
- * Screen on and off, unlocks (which start sessions) and clock changes.
- * Android only delivers these to receivers registered at run time, so
- * [MastService] registers it.
+ * Screen off, unlocks, and clock and zone changes. Android only delivers
+ * these to receivers registered at run time, so [MastService] registers it.
  */
 class ScreenReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val now = System.currentTimeMillis()
-        val core = MastApp.core
         when (intent.action) {
-            Intent.ACTION_SCREEN_ON -> {
-                core.screenOn(now)
-                // With no keyguard, Android sends no USER_PRESENT: the screen coming on is the unlock.
-                if (!context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) unlocked(now)
-            }
-            Intent.ACTION_SCREEN_OFF -> core.screenOff(now)
-            Intent.ACTION_USER_PRESENT -> unlocked(now)
+            Intent.ACTION_SCREEN_OFF -> Mast.device.locked(now)
+            // With no keyguard, Android sends no USER_PRESENT: the screen coming on is the unlock.
+            Intent.ACTION_SCREEN_ON ->
+                if (!context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) Mast.device.unlocked(now)
+            Intent.ACTION_USER_PRESENT -> Mast.device.unlocked(now)
             Intent.ACTION_TIME_CHANGED -> TamperMonitor.report("The clock was set", now)
+            Intent.ACTION_TIMEZONE_CHANGED -> Mast.zoneChanged()
         }
     }
-
-    private fun unlocked(at: Long) =
-        MastApp.core.sessionStarted(SessionKind.Unlock, null, SessionCause.Unknown, at)
 
     companion object {
         val filter = IntentFilter().apply {
@@ -39,6 +31,7 @@ class ScreenReceiver : BroadcastReceiver() {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
         }
     }
 }

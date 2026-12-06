@@ -1,7 +1,8 @@
 package dev.mast.app.platform
 
 import android.content.Context
-import dev.mast.app.MastApp
+import dev.mast.app.core.Mast
+import uniffi.mast_ffi.ReceiptOutcome
 
 /**
  * Notices when a permission Mast had is taken away, and reports it to the
@@ -26,6 +27,6 @@ object TamperMonitor {
 
     fun report(detail: String, at: Long) {
         ServiceState.lastTamper = detail
-        MastApp.core.tamper(detail, at)
+        Mast.device.receipt(ReceiptOutcome.TAMPER, null, null, null, detail, at)
     }
 }

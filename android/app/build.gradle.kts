@@ -19,8 +19,8 @@ val buildRustCore by tasks.registering(Exec::class) {
     commandLine("bash", "scripts/android-build-core.sh")
     inputs.file(repoRoot.resolve("scripts/android-build-core.sh"))
     inputs.files(repoRoot.resolve("Cargo.toml"), repoRoot.resolve("Cargo.lock"))
-    inputs.dir(repoRoot.resolve("crates/mast-ffi"))
-    inputs.dir(repoRoot.resolve("crates/mast-model"))
+    // mast-ffi and every crate it is built from.
+    inputs.dir(repoRoot.resolve("crates"))
     outputs.dir(file("src/main/jniLibs"))
     outputs.dir(uniffiBindings)
 }

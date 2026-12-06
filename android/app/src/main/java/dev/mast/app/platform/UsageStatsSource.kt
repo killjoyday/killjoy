@@ -3,6 +3,8 @@ package dev.mast.app.platform
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import uniffi.mast_ffi.Observation
+import uniffi.mast_ffi.ObservationKind
 
 /** Android's own record of foreground use. Needs usage access. */
 class UsageStatsSource(context: Context) {
@@ -15,31 +17,21 @@ class UsageStatsSource(context: Context) {
             .map { it.packageName to it.timeStamp }
 
     /**
-     * Foreground time per app in [from, to), as a cross-check on Mast's own
-     * count. One app is in front at a time, so each app's time runs from its
-     * resume to the next app's resume or the screen going off.
+     * What Android recorded in [from, to), as the core's importer wants it:
+     * each app coming to the front ([home] counts as nothing in front), and
+     * the screen going off and on.
      */
-    fun foregroundTotals(from: Long, to: Long): Map<String, Long> {
-        val totals = mutableMapOf<String, Long>()
-        var current: String? = null
-        var since = from
-        fun close(at: Long) {
-            current?.let { totals[it] = (totals[it] ?: 0) + (at - since) }
-            current = null
-        }
-        for (event in events(from, to)) {
-            when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> if (event.packageName != current) {
-                    close(event.timeStamp)
-                    current = event.packageName
-                    since = event.timeStamp
-                }
-                UsageEvents.Event.SCREEN_NON_INTERACTIVE -> close(event.timeStamp)
+    fun observations(from: Long, to: Long, home: Set<String>): List<Observation> =
+        events(from, to).mapNotNull { event ->
+            val kind = when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED ->
+                    ObservationKind.Foreground(event.packageName.takeUnless { it in home })
+                UsageEvents.Event.SCREEN_NON_INTERACTIVE -> ObservationKind.Locked
+                UsageEvents.Event.SCREEN_INTERACTIVE -> ObservationKind.Unlocked
+                else -> return@mapNotNull null
             }
+            Observation(event.timeStamp, kind)
         }
-        close(to)
-        return totals
-    }
 
     private fun events(from: Long, to: Long): List<UsageEvents.Event> {
         val events = manager.queryEvents(from, to) ?: return emptyList()

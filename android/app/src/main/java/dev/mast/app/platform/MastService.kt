@@ -14,15 +14,20 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import dev.mast.app.MastApp
+import dev.mast.app.R
+import dev.mast.app.core.Mast
 import dev.mast.app.ui.MainActivity
+import uniffi.mast_ffi.DeviceException
 
 /**
  * Keeps Mast's process alive. It listens for screen and unlock events, checks
- * for tampering, and fills gaps in foreground tracking from usage stats while
- * the accessibility service isn't running.
+ * for tampering, tells the core that time is passing, and fills gaps in
+ * foreground tracking from usage stats while the accessibility service isn't
+ * running.
  */
 class MastService : Service() {
     private val handler = Handler(Looper.getMainLooper())
@@ -32,8 +37,13 @@ class MastService : Service() {
 
     private val tick = object : Runnable {
         override fun run() {
+            val now = System.currentTimeMillis()
             TamperMonitor.check(this@MastService)
-            fillGaps()
+            importEarlierUsage()
+            fillGaps(now)
+            Mast.device.tick(now)
+            // Limits run out and schedules start while an app is open.
+            MastApp.enforcer.recheck(now)
             handler.postDelayed(this, TICK_MS)
         }
     }
@@ -71,14 +81,29 @@ class MastService : Service() {
     }
 
     /** While the accessibility service is off, reports what usage stats saw instead. */
-    private fun fillGaps() {
-        val now = System.currentTimeMillis()
+    private fun fillGaps(now: Long) {
         if (!ServiceState.accessibilityConnected && Requirement.UsageAccess.isGranted(this)) {
+            val home = Apps.homePackages(this)
             for ((app, at) in usageStats.foregroundChanges(polledUntil, now)) {
-                MastApp.core.foregroundChanged(app, at)
+                Mast.device.foreground(app.takeUnless { it in home }, at)
             }
         }
         polledUntil = now
+    }
+
+    /**
+     * Once, when usage access is first there: hands the core Android's own
+     * record of the days before Mast was installed, so the first week isn't empty.
+     */
+    private fun importEarlierUsage() {
+        val before = Mast.device.importBefore() ?: return
+        if (!Requirement.UsageAccess.isGranted(this)) return
+        val observations = usageStats.observations(before - IMPORT_DAYS * 86_400_000L, before, Apps.homePackages(this))
+        try {
+            Mast.device.import(observations)
+        } catch (error: DeviceException) {
+            Log.w(MastApp.TAG, "importing earlier usage failed", error)
+        }
     }
 
     private fun notification(): Notification {
@@ -90,8 +115,8 @@ class MastService : Service() {
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("Mast is keeping your limits")
-            .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
+            .setContentTitle("Mast is holding your rules")
+            .setSmallIcon(R.drawable.ic_stat_mast)
             .setContentIntent(open)
             .setOngoing(true)
             .build()
@@ -108,6 +133,7 @@ class MastService : Service() {
         private const val CHANNEL = "running"
         private const val NOTIFICATION_ID = 1
         private const val TICK_MS = 15_000L
+        private const val IMPORT_DAYS = 8
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, MastService::class.java))

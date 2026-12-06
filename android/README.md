@@ -34,18 +34,48 @@ drift apart.
 
 All code is in `app/src/main/java/dev/mast/app/`:
 
-- `core/` is the boundary to the core, with no Android UI in it. `Core` is
-  what the platform reports to and asks of the core; `Platform` is what the
-  core asks of the platform. `RustCore` wraps the generated bindings.
-  `StandInCore` is a temporary in-memory `Core` that exists only until the
-  Rust device node is wired in: delete it then.
+- `core/Mast.kt` opens the core: one `Device` from the generated bindings,
+  kept in the app's files directory. The device tracks usage, holds the rules
+  and evaluates them with the real engine. For now it runs standalone (no
+  relay, no other devices); when it wraps the device node instead, that is a
+  change inside `crates/mast-ffi`, not here.
 - `platform/` is the Android side: the accessibility service, usage stats,
   notification listener, screen receiver, device admin, foreground service,
-  boot receiver and tamper monitor, and `AndroidPlatform`, which carries out
-  what the core decides.
-- `ui/` is Compose: setup, status, rules and the block screen.
+  boot receiver and tamper monitor. `Enforcer` carries out what the core
+  decides: it sends a blocked app home and shows the block screen, and keeps
+  the passes for rules that only ask for a pause or a reason.
+- `ui/` is Compose, with no navigation or DI library:
+  - `Theme.kt` has the colours and the type scale (one typeface, Bricolage
+    Grotesque, under the OFL: see `licenses/`).
+  - `Format.kt` writes times, durations and rules. `RuleWords` reads a rule
+    out as a sentence, and every screen uses it, so a rule reads the same
+    everywhere.
+  - `Components.kt` and `DayLine.kt` are the shared pieces: the page layout,
+    the hold-to-commit button, chips, and the day line (usage through the
+    04:00 to 04:00 day, with rule hours under it).
+  - `MainActivity.kt` holds the stack of screens. The screens are Today,
+    Rules, the new-rule templates, the rule editor and app picker, a rule's
+    page, an app's page, Settings and the first-run walk-through.
+  - `BlockActivity.kt` is what appears in place of a held app.
+
+The app never works out whether a rule applies. It shows what the core says
+(`Device.rules`, `decide`, `day`) and sends it what the person chose
+(`RuleDraft`). The one thing it draws for itself is where a rule's hours fall
+on the day line.
 
 The application id is set once, in `app/build.gradle.kts`.
+
+## How rules behave in the app
+
+- A rule starts when it is added. One with a removal delay, or one that runs
+  for a set time, is started by holding the button down.
+- A rule can't be edited. Its page offers "Start a new rule from this".
+- Removing a rule with a delay asks for removal; it keeps holding until the
+  delay has passed, and "Keep this rule" takes the request back.
+- A rule "for a while" ends by itself and can't be removed early.
+- The phone app is never blocked. Apps chosen as "always open" in the
+  walk-through become an allow rule; since it is older than any block added
+  later, it wins against those blocks at once.
 
 ## Platform limits found so far
 
@@ -58,10 +88,19 @@ The application id is set once, in `app/build.gradle.kts`.
 - Without a keyguard, Android sends no `USER_PRESENT`, so the screen coming on
   counts as the unlock.
 
+- With an event timeout on the accessibility service, Android delivers only
+  the last window event of a burst, so an app that opens straight into a
+  dialog was missed. The timeout is 0, and a dialog from an app someone can
+  open counts as that app being in front.
+
 ## Screenshots
 
 From the `medium_phone` emulator (Android 16):
 
-- [Status screen](docs/status-screen.png)
+- [Today](docs/today.png)
+- [Rules](docs/rules.png)
+- [New rule](docs/new-rule.png) and [the rule editor](docs/rule-editor.png)
+- [A rule being removed](docs/removing.png)
 - [Block screen](docs/block-screen.png)
-- [Lock screen during "lock now"](docs/lock-screen.png)
+- [Pause before an app opens](docs/pause-screen.png)
+- [Lock screen](docs/lock-screen.png)
