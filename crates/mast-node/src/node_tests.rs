@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use mast_api::{DailyLimit, LockNow, Terms};
-use mast_model::{Action, Attestation, Matcher, Target, TimeMs};
+use mast_model::{Action, Attestation, Mapping, MappingOp, Matcher, Target, TimeMs};
 use mast_platform::{DeviceState, DirectiveKind};
 
 use super::*;
@@ -44,10 +44,25 @@ fn fixture() -> Fixture {
 }
 
 impl Fixture {
+    /// Lets `ms` pass, ticking every 15 seconds as `Node::run` does, so
+    /// the tracker's intervals join up.
     async fn pass(&self, ms: i64) {
-        self.clock.advance(ms);
-        self.node.tick().await.expect("tick");
+        let mut left = ms;
+        while left > 0 {
+            let step = left.min(15_000);
+            self.clock.advance(step);
+            self.node.tick().await.expect("tick");
+            left -= step;
+        }
         self.node.flush_outbox().await.expect("flush");
+    }
+
+    async fn signal(&self, kind: ObservationKind) {
+        let at = self.node.status().await.expect("status").now;
+        self.node
+            .observe(Observation::new(at, kind))
+            .await
+            .expect("observe");
     }
 
     async fn front(&self, app: &str) {
@@ -115,6 +130,7 @@ async fn usage_is_recorded() {
             from: START,
             to: now,
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -149,12 +165,357 @@ async fn usage_is_recorded() {
             from: START.plus(MINUTE),
             to: START.plus(2 * MINUTE),
             group_by: GroupBy::Device,
+            active: false,
         })
         .await
         .unwrap();
     assert_eq!(clipped.total_seconds, 60);
     assert_eq!(clipped.groups[0].name.as_deref(), Some("test device"));
     assert_eq!(f.node.status().await.unwrap().outbox, 0);
+}
+
+/// A mapping that takes an app out of a label loosens things, so it counts
+/// against a block only after that block's delay. The labels the node puts
+/// on activities are the catalogue's alone, so it can't take effect sooner
+/// by changing the activity's own label; the summaries show it at once.
+#[tokio::test]
+async fn a_removal_mapping_waits_even_though_summaries_show_it() {
+    let f = fixture();
+    f.youtube_limit(60).await;
+    f.front(YOUTUBE).await;
+    f.pass(2 * MINUTE).await;
+    let youtube_allowed = || async {
+        f.node
+            .decide(DecideQuery {
+                app: Some(YOUTUBE.into()),
+                domain: None,
+            })
+            .await
+            .unwrap()
+            .allowed
+    };
+    assert!(!youtube_allowed().await);
+    f.node
+        .change_mapping(Mapping {
+            op: MappingOp::Remove,
+            member: Matcher::App(YOUTUBE.into()),
+            label: mast_model::Label::Service("youtube".into()),
+        })
+        .await
+        .unwrap();
+    f.pass(MINUTE).await;
+    assert!(
+        !youtube_allowed().await,
+        "still blocked for the rule's delay"
+    );
+
+    let now = f.node.status().await.unwrap().now;
+    let summary = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: START,
+            to: now,
+            group_by: GroupBy::Service,
+            active: false,
+        })
+        .await
+        .unwrap();
+    assert!(
+        summary
+            .groups
+            .iter()
+            .all(|g| g.key.as_deref() != Some("youtube")),
+        "people see the mapping at once"
+    );
+}
+
+#[tokio::test]
+async fn idle_time_counts_while_the_tab_plays_sound() {
+    use mast_model::observe::Basis;
+    let f = fixture();
+    // The extension sends a heartbeat every minute; without them the node
+    // stops trusting the site it reported.
+    let browse = |minutes: i64| {
+        let f = &f;
+        async move {
+            for minute in 0..=minutes {
+                let at = f.node.status().await.unwrap().now;
+                f.node
+                    .browser_heartbeat(BrowserHeartbeat {
+                        browser: "firefox".into(),
+                        enabled: true,
+                        incognito_allowed: true,
+                        extension_version: Some("0.1.0".into()),
+                        at,
+                    })
+                    .await
+                    .unwrap();
+                if minute < minutes {
+                    f.pass(MINUTE).await;
+                }
+            }
+        }
+    };
+    browse(0).await;
+    let now = f.node.status().await.unwrap().now;
+    f.front("org.mozilla.firefox").await;
+    let watch = |audible: bool, at: TimeMs| BrowserObservation {
+        browser: "firefox".into(),
+        domain: Some("youtube.com".into()),
+        section: Some("watch".into()),
+        title: Some("A long video".into()),
+        at,
+        incognito: false,
+        audible,
+    };
+    f.node.browser_observation(watch(true, now)).await.unwrap();
+    browse(1).await;
+    // Passive watching: idle, but the video plays.
+    f.signal(ObservationKind::Idle).await;
+    browse(5).await;
+    // The video ends; still idle, now silent.
+    let now = f.node.status().await.unwrap().now;
+    f.node.browser_observation(watch(false, now)).await.unwrap();
+    browse(3).await;
+    f.signal(ObservationKind::Active).await;
+    browse(1).await;
+    f.front("org.example.notes").await;
+    f.pass(MINUTE).await;
+
+    let now = f.node.status().await.unwrap().now;
+    let summary = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: START,
+            to: now,
+            group_by: GroupBy::Service,
+            active: false,
+        })
+        .await
+        .unwrap();
+    let youtube = summary
+        .groups
+        .iter()
+        .find(|g| g.key.as_deref() == Some("youtube"))
+        .expect("youtube use");
+    assert_eq!(
+        youtube.seconds,
+        7 * 60,
+        "a minute active, five idle with sound, none idle and silent, a minute active"
+    );
+
+    let detail = f
+        .node
+        .usage_detail(UsageDetailQuery {
+            from: START,
+            to: now,
+            service: Some("youtube".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .intervals;
+    let audible: i64 = detail
+        .iter()
+        .filter(|d| d.basis == Some(Basis::Audible))
+        .map(|d| d.end.since(d.start))
+        .sum();
+    assert_eq!(
+        audible,
+        5 * MINUTE,
+        "the record says why the idle time counts"
+    );
+
+    // Only active time: the summary intersected with active periods.
+    let active = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: START,
+            to: now,
+            group_by: GroupBy::Section,
+            active: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(active.groups.len(), 2, "{active:?}");
+    assert_eq!(active.groups[0].key.as_deref(), Some("youtube/watch"));
+    assert_eq!(active.groups[0].seconds, 2 * 60, "the two active minutes");
+    assert_eq!(active.groups[1].key, None, "the notes app has no section");
+}
+
+#[tokio::test]
+async fn flooding_joins_an_interval_split_at_the_hour() {
+    let f = fixture();
+    f.front(YOUTUBE).await;
+    f.pass(90 * MINUTE).await;
+    f.front("org.example.notes").await;
+    let now = f.node.status().await.unwrap().now;
+    let detail = |flood: bool| UsageDetailQuery {
+        from: START,
+        to: now,
+        app: Some(YOUTUBE.into()),
+        flood,
+        ..Default::default()
+    };
+    let apart = f.node.usage_detail(detail(false)).await.unwrap().intervals;
+    assert_eq!(apart.len(), 2, "recorded intervals stop at an hour");
+    let joined = f.node.usage_detail(detail(true)).await.unwrap().intervals;
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].start, apart[0].start);
+    assert_eq!(joined[0].end, apart[1].end);
+    assert_eq!(joined[0].event, apart[0].event, "named by its first event");
+    assert_eq!(joined[0].usage.seconds, 90 * 60);
+}
+
+#[tokio::test]
+async fn idle_time_is_not_use_and_the_record_says_why() {
+    let f = fixture();
+    f.front(YOUTUBE).await;
+    f.pass(2 * MINUTE).await;
+    f.signal(ObservationKind::Idle).await;
+    f.pass(5 * MINUTE).await;
+    f.signal(ObservationKind::Active).await;
+    f.pass(MINUTE).await;
+    f.front("org.example.notes").await;
+    f.pass(MINUTE).await;
+
+    let now = f.node.status().await.unwrap().now;
+    let summary = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: START,
+            to: now,
+            group_by: GroupBy::App,
+            active: false,
+        })
+        .await
+        .unwrap();
+    let youtube = summary
+        .groups
+        .iter()
+        .find(|g| g.key.as_deref() == Some(YOUTUBE))
+        .expect("youtube use");
+    assert_eq!(youtube.seconds, 180, "the five idle minutes don't count");
+    assert_eq!(summary.total_seconds, 240);
+
+    let detail = f
+        .node
+        .usage_detail(UsageDetailQuery {
+            from: START,
+            to: now,
+            app: Some(YOUTUBE.into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .intervals;
+    assert_eq!(detail.len(), 2, "the use before and after the idle stretch");
+    assert!(detail
+        .iter()
+        .all(|d| d.basis == Some(mast_model::observe::Basis::Active)));
+    assert_eq!(
+        detail[0].event, detail[1].event,
+        "one interval, cut by idle"
+    );
+
+    // The record: one foreground interval of eight minutes, and presence
+    // active, idle, active.
+    let stored = |kind: &str| {
+        let node = &f.node;
+        let kind = kind.to_owned();
+        async move {
+            node.query_events(EventsQuery {
+                kind: Some(kind),
+                order: Some(Order::Asc),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .events
+        }
+    };
+    let foreground = stored("core/foreground").await;
+    assert_eq!(foreground.len(), 1);
+    assert_eq!(foreground[0].body.data["duration_ms"], 8 * MINUTE);
+    let presence: Vec<(String, i64)> = stored("core/presence")
+        .await
+        .iter()
+        .map(|e| {
+            (
+                e.body.data["state"].as_str().unwrap().to_owned(),
+                e.body.data["duration_ms"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        presence,
+        vec![("active".into(), 2 * MINUTE), ("idle".into(), 5 * MINUTE)]
+    );
+}
+
+#[tokio::test]
+async fn intervals_open_at_an_unclean_stop_are_recorded_on_reopening() {
+    let f = fixture();
+    f.front(YOUTUBE).await;
+    f.pass(3 * MINUTE).await;
+    drop(f.node);
+
+    let node = open_in(f.dir.path(), &f.clock, &f.platform);
+    let foreground = node
+        .query_events(EventsQuery {
+            kind: Some("core/foreground".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    assert_eq!(foreground.len(), 1);
+    assert_eq!(foreground[0].body.time, START);
+    assert_eq!(foreground[0].body.data["duration_ms"], 3 * MINUTE);
+    let summary = node
+        .usage_summary(UsageSummaryQuery {
+            from: START,
+            to: START.plus(TimeMs::HOUR),
+            group_by: GroupBy::Service,
+            active: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(summary.total_seconds, 180);
+}
+
+#[tokio::test]
+async fn a_limit_is_explained_by_the_intervals_it_counts() {
+    let f = fixture();
+    let rule = f.youtube_limit(600).await;
+    f.front(YOUTUBE).await;
+    f.pass(2 * MINUTE).await;
+    f.signal(ObservationKind::Idle).await;
+    f.pass(3 * MINUTE).await;
+    f.signal(ObservationKind::Active).await;
+    f.pass(MINUTE).await;
+
+    let explained = f.node.explain_rule(rule.rule.id.clone()).await.unwrap();
+    let aggregate = &explained.aggregates[0];
+    assert_eq!(aggregate.own, 180.0);
+    assert_eq!(aggregate.value, 180.0);
+    assert_eq!(aggregate.limit, 600.0);
+    let seconds: i64 = aggregate
+        .counted
+        .iter()
+        .map(|c| c.end.since(c.start))
+        .sum::<i64>()
+        / 1000;
+    assert_eq!(seconds, 180, "the pieces add up to the count");
+    assert!(aggregate.counted.iter().all(|c| {
+        c.basis == Some(mast_model::observe::Basis::Active)
+            && c.service.as_deref() == Some("youtube")
+    }));
+
+    // Progress on the rules list is the same count.
+    let rules = f.node.rules().await.unwrap().rules;
+    let progress = rules[0].progress.as_ref().expect("progress");
+    assert_eq!(progress.value, 180.0);
 }
 
 #[tokio::test]
@@ -632,6 +993,7 @@ async fn browser_observation_enriches_focused_browser_and_ignores_background_bro
             title: Some("Fun Short".into()),
             at: now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -653,6 +1015,7 @@ async fn browser_observation_enriches_focused_browser_and_ignores_background_bro
             title: Some("Reddit".into()),
             at: f.node.status().await.unwrap().now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -672,6 +1035,7 @@ async fn browser_observation_enriches_focused_browser_and_ignores_background_bro
             from: START,
             to: end,
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -760,6 +1124,7 @@ async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enf
             title: Some("Reddit".into()),
             at: now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -790,6 +1155,7 @@ async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enf
             title: Some("YouTube".into()),
             at: now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -806,6 +1172,7 @@ async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enf
             title: Some("Shorts".into()),
             at: now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -836,6 +1203,7 @@ async fn browser_decision_returns_name_ends_at_hidden_sections_and_delegates_enf
             title: Some("Shorts".into()),
             at: f.node.status().await.unwrap().now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -913,6 +1281,7 @@ async fn browser_silence_enforces_fallback_and_counts_as_usage() {
             title: Some("Example".into()),
             at: now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -953,6 +1322,7 @@ async fn browser_silence_enforces_fallback_and_counts_as_usage() {
             title: None,
             at: now,
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -1000,6 +1370,7 @@ async fn browser_silence_count_as_usage_drains_daily_limit() {
             from: START,
             to: f.node.status().await.unwrap().now,
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -1661,6 +2032,7 @@ async fn daily_pruning_keeps_90d_history_bounds_store_and_restarts_with_same_ans
             from: day_110.minus(TimeMs::HOUR),
             to: day_110.plus(TimeMs::HOUR),
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -1673,6 +2045,7 @@ async fn daily_pruning_keeps_90d_history_bounds_store_and_restarts_with_same_ans
             from: day_60.minus(TimeMs::HOUR),
             to: day_60.plus(TimeMs::HOUR),
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -1687,6 +2060,7 @@ async fn daily_pruning_keeps_90d_history_bounds_store_and_restarts_with_same_ans
             from: day_5.minus(TimeMs::HOUR),
             to: day_5.plus(TimeMs::HOUR),
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -1731,6 +2105,7 @@ async fn daily_pruning_keeps_90d_history_bounds_store_and_restarts_with_same_ans
             from: day_60.minus(TimeMs::HOUR),
             to: day_60.plus(TimeMs::HOUR),
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();

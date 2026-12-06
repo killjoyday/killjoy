@@ -20,6 +20,7 @@ describe("message protocol helpers", () => {
         title: "Short",
         at: 1000,
         incognito: false,
+        audible: true,
       })
     ).toEqual({
       id: 1,
@@ -29,6 +30,7 @@ describe("message protocol helpers", () => {
       title: "Short",
       at: 1000,
       incognito: false,
+      audible: true,
     });
 
     expect(

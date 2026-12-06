@@ -86,6 +86,10 @@ impl Backend for Node {
         Ok(Node::retire_rule(self, rule).await?)
     }
 
+    async fn explain_rule(&self, rule: RuleId) -> Result<RuleExplanation, ApiError> {
+        Ok(Node::explain_rule(self, rule).await?)
+    }
+
     async fn cancel_retirement(&self, event: EventId) -> Result<Recorded, ApiError> {
         Ok(Node::cancel_retirement(self, event).await?)
     }

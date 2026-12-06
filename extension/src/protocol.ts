@@ -63,6 +63,7 @@ export type HostRequest =
       title?: string | null;
       at: number;
       incognito: boolean;
+      audible: boolean;
     }
   | {
       id: number;
@@ -306,6 +307,7 @@ export function buildObservationRequest(
     title?: string | null;
     at: number;
     incognito: boolean;
+    audible: boolean;
   }
 ): HostRequest {
   return {
@@ -316,6 +318,7 @@ export function buildObservationRequest(
     title: params.title ?? null,
     at: params.at,
     incognito: params.incognito,
+    audible: params.audible,
   };
 }
 

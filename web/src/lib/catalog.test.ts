@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blocksUsing, cleanDomain, effectiveMembers, mappingChanges } from './catalog';
+import { blocksUsing, categories, categoryCovers, categoryName, cleanDomain, effectiveMembers, mappingChanges } from './catalog';
 import type { RuleState, StoredEvent } from '../api/types';
 
 function state(id: string, kind: 'block' | 'allow', target: RuleState['rule']['target'], extra: Partial<RuleState> = {}): RuleState {
@@ -41,5 +41,23 @@ describe('cleanDomain', () => {
     expect(cleanDomain(' https://www.YouTube.com:443/watch?v=1 ')).toBe('youtube.com');
     expect(cleanDomain('news.ycombinator.com/item')).toBe('news.ycombinator.com');
     expect(cleanDomain('example.org.')).toBe('example.org');
+  });
+});
+
+describe('nested categories', () => {
+  it('are paths, named by their last part', () => {
+    expect(categoryCovers('social', 'social/messaging')).toBe(true);
+    expect(categoryCovers('social', 'socialite')).toBe(false);
+    expect(categoryName('social/messaging')).toBe('Messaging (social)');
+    expect(categories).toContain('social');
+    expect(categories).toContain('social/messaging');
+  });
+
+  it('put a subcategory\'s services under its parent, and its blocks', () => {
+    const members = effectiveMembers({ category: 'social' }, []).map((m) => m.value);
+    expect(members).toContain('whatsapp');
+    expect(members).toContain('instagram');
+    const states = [state('a', 'block', { any: [{ category: 'social' }] })];
+    expect(blocksUsing({ category: 'social/messaging' }, states).map((s) => s.rule.id)).toEqual(['a']);
   });
 });

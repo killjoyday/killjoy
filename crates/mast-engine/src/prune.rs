@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mast_model::{ClientId, EventId, RuleId, Source, StreamId, TimeMs, Window};
 
 use crate::eval::{aggregates, Env, Waker};
-use crate::store::{Parsed, Stored};
+use crate::store::{end_of, Parsed, Stored};
 use crate::{Derived, Engine, Facts, Now};
 
 /// How much recent history [`Engine::prune`] keeps whatever the rules say.
@@ -163,7 +163,11 @@ impl Engine {
             latest.see(e, time);
         }
 
-        let keeps = |e: &Stored| -> bool {
+        // Foreground intervals stand for usage only together with the
+        // presence intervals that overlap them, so those stay as long as any
+        // kept foreground interval reaches them.
+        let mut presence_cut = own_cut;
+        let keeps = |e: &Stored, presence_cut: TimeMs| -> bool {
             let Some(received) = e.received else {
                 // Not sent yet: the stamped copy will replace it.
                 return true;
@@ -188,14 +192,27 @@ impl Engine {
                     let end = e.body.time.plus(i64::from(*seconds) * TimeMs::SECOND);
                     &e.sender == me && end >= own_cut
                 }
+                Parsed::Foreground { duration_ms, .. } => {
+                    &e.sender == me
+                        && (end_of(e.body.time, *duration_ms) >= own_cut || latest.holds(e))
+                }
+                Parsed::Presence { duration_ms, .. } => {
+                    &e.sender == me
+                        && (end_of(e.body.time, *duration_ms) > presence_cut || latest.holds(e))
+                }
                 Parsed::Open { .. } => &e.sender == me && e.body.time >= own_cut,
                 _ => latest.holds(e),
             }
         };
+        for e in self.events.values() {
+            if matches!(e.parsed, Parsed::Foreground { .. }) && keeps(e, own_cut) {
+                presence_cut = presence_cut.min(e.body.time);
+            }
+        }
         let dropped: Vec<EventId> = self
             .events
             .values()
-            .filter(|e| !keeps(e))
+            .filter(|e| !keeps(e, presence_cut))
             .map(|e| e.id.clone())
             .collect();
         for id in &dropped {
@@ -224,6 +241,10 @@ struct Latest {
     contributions: BTreeMap<(Origin, RuleId, u32), (TimeMs, EventId)>,
     /// By the event's own time.
     context: BTreeMap<(Origin, String), (TimeMs, EventId)>,
+    /// By the event's own time: they hold the latest `audible` and
+    /// `presence` context values.
+    foreground: BTreeMap<Origin, (TimeMs, EventId)>,
+    presence: BTreeMap<Origin, (TimeMs, EventId)>,
     /// By the event's own time, among those no later than now.
     unlocks: BTreeMap<Origin, TimeMs>,
     /// By `received`, among those no later than now.
@@ -258,6 +279,12 @@ impl Latest {
                 (source(), c.key.clone()),
                 (e.body.time, e.id.clone()),
             ),
+            Parsed::Foreground { .. } => {
+                newest(&mut self.foreground, source(), (e.body.time, e.id.clone()))
+            }
+            Parsed::Presence { .. } => {
+                newest(&mut self.presence, source(), (e.body.time, e.id.clone()));
+            }
             Parsed::Unlock if e.body.time <= now => {
                 newest(&mut self.unlocks, source(), e.body.time);
             }
@@ -287,6 +314,14 @@ impl Latest {
             Parsed::Context(c) => self
                 .context
                 .get(&(source(), c.key.clone()))
+                .is_some_and(|(_, id)| id == &e.id),
+            Parsed::Foreground { .. } => self
+                .foreground
+                .get(&source())
+                .is_some_and(|(_, id)| id == &e.id),
+            Parsed::Presence { .. } => self
+                .presence
+                .get(&source())
                 .is_some_and(|(_, id)| id == &e.id),
             Parsed::Unlock => self
                 .unlocks

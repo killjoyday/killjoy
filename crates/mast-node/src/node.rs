@@ -12,11 +12,12 @@ use mast_crypto::{
     PairingSecret, SignPublicKey,
 };
 use mast_engine::{ActiveBlock, Engine, Facts, Restriction};
+use mast_model::observe::Interval as ObservedInterval;
+use mast_model::summary;
 use mast_model::{
     AccountId, Attestation, Body, Cancel, ClientId, ClientKind, CoreEvent, Decoded, EventId,
     GrantPayload, Mapping, PairingRequest, PairingResponse, Receipt, ReceiptKind, Report, Retire,
-    RevocationPayload, Rule, RuleId, RuleKind, SilencePolicy, StreamClass, TimeMs, Usage,
-    MODEL_VERSION,
+    RevocationPayload, Rule, RuleId, RuleKind, SilencePolicy, StreamClass, TimeMs, MODEL_VERSION,
 };
 use mast_platform::{Observation, ObservationKind, ObservationStream, Outcome, Platform};
 use mast_store::{
@@ -39,6 +40,7 @@ use crate::state::{
     REVOKED_MESSAGE,
 };
 use crate::tracker::{self, Signal, Tracker};
+use crate::usage::{self, Used};
 
 /// How often the run loop ticks when nothing else wakes it.
 const TICK: Duration = Duration::from_secs(15);
@@ -234,6 +236,8 @@ impl Node {
             foreground_instance: 0,
             browsers: BTreeMap::new(),
             silent_usage: Vec::new(),
+            open: Vec::new(),
+            silent_attributed: None,
             pruned_at,
             opened_at,
             pruned_since_open: false,
@@ -241,6 +245,7 @@ impl Node {
             outbox: outbox.clone(),
         };
         state.rebuild_engine()?;
+        state.recover_open()?;
         Ok(Node {
             inner: Arc::new(Inner {
                 platform: config.platform,
@@ -346,7 +351,7 @@ impl Node {
         }
         {
             let mut st = self.state()?;
-            let at = self.inner.clock.now();
+            let at = st.now();
             let events = st.tracker.stop(at);
             st.record_tracked(events)?;
             st.save_exit_memory()?;
@@ -431,7 +436,8 @@ impl Node {
 
     /// Imports historical platform observations strictly earlier than `before`
     /// (for example pre-install Android UsageStats), turning them into
-    /// labelled `core/usage` / `core/session` / `core/notification` events in
+    /// labelled `core/foreground` / `core/presence` / `core/session` /
+    /// `core/notification` events in
     /// this device's `detail` stream without queuing them to the relay outbox.
     /// Returns how many events were imported.
     pub async fn import_observations(
@@ -443,6 +449,14 @@ impl Node {
         let mut tracked = Vec::new();
         let mut last = None;
         for obs in observations.into_iter().filter(|o| o.at < before) {
+            // Observations are changes; between them the state held. Time
+            // passes in steps well inside the merge window so it joins up.
+            if let Some(mut at) = last {
+                while obs.at.since(at) > tracker::IMPORT_STEP_MS {
+                    at = at.plus(tracker::IMPORT_STEP_MS);
+                    tracked.extend(tracker.on(at, Signal::Tick));
+                }
+            }
             let signal = match obs.kind {
                 ObservationKind::Foreground(fg) => {
                     Signal::Foreground(fg.map(|fg| tracker::Foreground {
@@ -450,6 +464,7 @@ impl Node {
                         domain: fg.domain,
                         section: None,
                         title: fg.title,
+                        audible: false,
                     }))
                 }
                 ObservationKind::Idle => Signal::Idle,
@@ -471,28 +486,7 @@ impl Node {
             let me = st.me().clone();
             let mut count = 0usize;
             for (time, event) in tracked {
-                let event = match event {
-                    CoreEvent::Usage(mut usage) => {
-                        let labels = st
-                            .labeler
-                            .labels(usage.app.as_deref(), usage.domain.as_deref());
-                        usage.service = labels.service;
-                        usage.category = labels.category;
-                        CoreEvent::Usage(usage)
-                    }
-                    CoreEvent::Session(mut session) => {
-                        let labels = st.labeler.labels(session.app.as_deref(), None);
-                        session.service = labels.service;
-                        session.category = labels.category;
-                        CoreEvent::Session(session)
-                    }
-                    CoreEvent::Notification(mut notification) => {
-                        notification.service =
-                            st.labeler.labels(Some(&notification.app), None).service;
-                        CoreEvent::Notification(notification)
-                    }
-                    other => other,
-                };
+                let event = st.relabel(event);
                 let decoded = Decoded {
                     id: mast_crypto::new_event_id(time),
                     stream: detail.clone(),
@@ -541,6 +535,7 @@ impl Node {
                         domain: fg.domain,
                         section: None,
                         title: fg.title,
+                        audible: false,
                     });
                     let next_browser = desktop_fg
                         .as_ref()
@@ -577,7 +572,10 @@ impl Node {
                 }
                 ObservationKind::Notification { app } => Signal::Notification { app },
             };
-            let events = st.tracker.on(observation.at, signal);
+            // The node's guarded clock, not the platform's report: intervals
+            // are measured on the same time as everything else.
+            let at = st.now();
+            let events = st.tracker.on(at, signal);
             st.record_tracked(events)?;
         }
         self.evaluate().await
@@ -590,7 +588,6 @@ impl Node {
     pub async fn tick(&self) -> Result<()> {
         let reestimate = {
             let mut st = self.state()?;
-            let wall = self.inner.clock.now();
             // If a focused browser's extension stopped heartbeating or was
             // disabled, clear its stale domain/section so subsequent time is
             // tracked under the browser app (and triggers on_silence policies).
@@ -613,8 +610,9 @@ impl Node {
                                     || (!browser::heartbeat_healthy(bstate, now) && stale_obs)
                                 {
                                     st.set_effective_foreground(Some(desktop_fg.clone()));
+                                    let at = st.now();
                                     let evs =
-                                        st.tracker.on(wall, Signal::Foreground(Some(desktop_fg)));
+                                        st.tracker.on(at, Signal::Foreground(Some(desktop_fg)));
                                     st.record_tracked(evs)?;
                                 }
                             }
@@ -622,7 +620,8 @@ impl Node {
                     }
                 }
             }
-            let events = st.tracker.on(wall, Signal::Tick);
+            let at = st.now();
+            let events = st.tracker.on(at, Signal::Tick);
             st.record_tracked(events)?;
 
             let standalone = st.account.standalone();
@@ -2285,44 +2284,6 @@ impl Node {
         Ok(Devices { devices })
     }
 
-    /// Usage intervals that overlap `[from, to)`, from devices' own `detail`
-    /// streams, each clipped to the window: the event, its usage with
-    /// `seconds` clipped, and where the clipped part starts.
-    fn usage_in(
-        &self,
-        st: &State,
-        from: TimeMs,
-        to: TimeMs,
-    ) -> Result<Vec<(mast_model::Decoded, Usage, TimeMs)>> {
-        // An interval that started a little before the window may reach into it.
-        let query = EventQuery::new()
-            .kind("core/usage")
-            .from(from.minus(TimeMs::HOUR))
-            .to(to)
-            .oldest_first();
-        let mut out = Vec::new();
-        for event in st.store.query_events(&query)? {
-            let own_detail = st.facts.streams.get(&event.stream).is_some_and(|s| {
-                s.class == StreamClass::Detail && s.owner.as_ref() == Some(&event.sender)
-            });
-            if !own_detail {
-                continue;
-            }
-            let Ok(Some(CoreEvent::Usage(mut usage))) = CoreEvent::from_body(&event.body) else {
-                continue;
-            };
-            let start = event.body.time;
-            let end = start.plus(i64::from(usage.seconds) * 1000);
-            let start_in = start.max(from);
-            let seconds = end.min(to).since(start_in).max(0) / 1000;
-            if seconds > 0 {
-                usage.seconds = u32::try_from(seconds).unwrap_or(u32::MAX);
-                out.push((event, usage, start_in));
-            }
-        }
-        Ok(out)
-    }
-
     /// `GET /usage/summary`: seconds of use grouped by category, service, app
     /// or device, across every device this one has data for.
     pub async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<UsageSummary> {
@@ -2336,28 +2297,26 @@ impl Node {
             .into_iter()
             .map(|(client, (grant, _))| (client.to_string(), grant.name))
             .collect();
-        let mut groups: BTreeMap<Option<String>, u64> = BTreeMap::new();
-        for (event, usage, _) in self.usage_in(&st, query.from, query.to)? {
-            let key = match query.group_by {
-                GroupBy::Category => usage.category,
-                GroupBy::Service => usage.service,
-                GroupBy::App => usage.app.or(usage.domain),
-                GroupBy::Device => Some(event.sender.to_string()),
-            };
-            *groups.entry(key).or_default() += u64::from(usage.seconds);
-        }
-        let mut groups: Vec<UsageGroup> = groups
+        // Merged by key in milliseconds, so pieces shorter than a second
+        // count, then the longest first.
+        let used = usage::used_in(&st, query.from, query.to, query.active)?;
+        let mut totals = summary::merge_by_key(used.into_iter().map(|used| ObservedInterval {
+            start: used.start,
+            end: used.end,
+            data: query.group_by.key(&used.usage, &used.device),
+        }));
+        summary::sort_by_duration(&mut totals);
+        let groups: Vec<UsageGroup> = totals
             .into_iter()
-            .map(|(key, seconds)| UsageGroup {
+            .map(|total| UsageGroup {
                 name: match query.group_by {
-                    GroupBy::Device => key.as_ref().and_then(|k| names.get(k).cloned()),
+                    GroupBy::Device => total.key.as_ref().and_then(|k| names.get(k).cloned()),
                     _ => None,
                 },
-                key,
-                seconds,
+                key: total.key,
+                seconds: u64::try_from(total.ms / TimeMs::SECOND).unwrap_or(0),
             })
             .collect();
-        groups.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(a.key.cmp(&b.key)));
         Ok(UsageSummary {
             from: query.from,
             to: query.to,
@@ -2367,7 +2326,8 @@ impl Node {
         })
     }
 
-    /// `GET /usage/detail`: individual foreground intervals, oldest first.
+    /// `GET /usage/detail`: the stretches of use, oldest first: pieces of
+    /// foreground intervals that counted, with why.
     /// With a limit, the latest ones are kept.
     pub async fn usage_detail(&self, query: UsageDetailQuery) -> Result<UsageDetail> {
         if query.to < query.from {
@@ -2375,11 +2335,14 @@ impl Node {
         }
         let st = self.state()?;
         let limit = query.limit.map_or(1000, |l| l as usize);
-        let mut intervals: Vec<Interval> = self
-            .usage_in(&st, query.from, query.to)?
+        let mut used = usage::used_in(&st, query.from, query.to, query.active)?;
+        if query.flood {
+            used = usage::flood(used);
+        }
+        let mut intervals: Vec<Interval> = used
             .into_iter()
-            .filter(|(event, usage, _)| {
-                query.device.as_ref().is_none_or(|d| *d == event.sender)
+            .filter(|Used { device, usage, .. }| {
+                query.device.as_ref().is_none_or(|d| d == device)
                     && query
                         .app
                         .as_ref()
@@ -2393,11 +2356,13 @@ impl Node {
                         .as_ref()
                         .is_none_or(|c| usage.category.as_ref() == Some(c))
             })
-            .map(|(event, usage, start)| Interval {
-                event: event.id,
-                device: event.sender,
-                start,
-                usage,
+            .map(|used| Interval {
+                event: used.event,
+                device: used.device,
+                start: used.start,
+                end: used.end,
+                basis: used.basis,
+                usage: used.usage,
             })
             .collect();
         let excess = intervals.len().saturating_sub(limit);
@@ -2448,6 +2413,92 @@ impl Node {
         self.inner.events.subscribe()
     }
 
+    /// `GET /rules/{id}/explain`: what the rule's aggregates over its target
+    /// count now, piece by piece, as the engine counts them.
+    pub async fn explain_rule(&self, rule: RuleId) -> Result<RuleExplanation> {
+        let st = self.state()?;
+        let now = st.engine_now();
+        let explanation = st
+            .engine
+            .explain(&st.facts, &now, &rule)
+            .ok_or_else(|| NodeError::NotFound(format!("no rule {rule}")))?;
+        let me = st.me().clone();
+        let names: BTreeMap<ClientId, String> = st
+            .account
+            .clients(st.now())
+            .into_iter()
+            .map(|(client, (grant, _))| (client, grant.name))
+            .collect();
+        let mut aggregates = Vec::new();
+        for a in explanation.aggregates {
+            let end = a.window_end.unwrap_or(now.time);
+            // The summaries' pieces come from the same intervals by the same
+            // rule, so they carry the labels and basis of the engine's.
+            let used: BTreeMap<(EventId, TimeMs), Used> =
+                usage::used_in(&st, a.window_start, end, false)?
+                    .into_iter()
+                    .filter(|u| u.device == me)
+                    .map(|u| ((u.event.clone(), u.start), u))
+                    .collect();
+            let mut counted = Vec::new();
+            for c in a.counted {
+                let mut piece = CountedPiece {
+                    event: c.event.clone(),
+                    start: c.start,
+                    end: c.end,
+                    items: c.items,
+                    basis: None,
+                    app: None,
+                    domain: None,
+                    service: None,
+                    category: None,
+                    section: None,
+                };
+                if let Some(u) = used.get(&(c.event.clone(), c.start)) {
+                    piece.basis = u.basis;
+                    piece.app = u.usage.app.clone();
+                    piece.domain = u.usage.domain.clone();
+                    piece.service = u.usage.service.clone();
+                    piece.category = u.usage.category.clone();
+                    piece.section = u.usage.section.clone();
+                } else if let Some(event) = st.store.get_event(&c.event)? {
+                    if let Ok(Some(CoreEvent::Session(s))) = CoreEvent::from_body(&event.body) {
+                        piece.app = s.app;
+                        piece.service = s.service;
+                        piece.category = s.category;
+                    }
+                }
+                counted.push(piece);
+            }
+            let contributions: Vec<DeviceContribution> = a
+                .contributions
+                .into_iter()
+                .map(|(device, value)| DeviceContribution {
+                    name: names.get(&device).cloned(),
+                    this_device: false,
+                    device,
+                    value,
+                })
+                .collect();
+            aggregates.push(AggregateExplanation {
+                index: a.index,
+                source: a.source,
+                limit: a.limit,
+                window_start: a.window_start,
+                window_end: a.window_end,
+                value: a.own + contributions.iter().map(|c| c.value).sum::<f64>(),
+                own: a.own,
+                contributions,
+                counted,
+            });
+        }
+        Ok(RuleExplanation {
+            rule,
+            at: now.time,
+            aggregates,
+        })
+    }
+
     /// `GET /decide`: what the engine would do about this activity now.
     pub async fn decide(&self, query: DecideQuery) -> Result<Decision> {
         query.check()?;
@@ -2457,6 +2508,7 @@ impl Node {
             domain: query.domain,
             section: None,
             title: None,
+            audible: false,
         };
         let activity = st.activity(&fg);
         let now = st.engine_now();
@@ -3068,7 +3120,6 @@ impl Node {
         let in_front = {
             let mut st = self.state()?;
             let now = st.now();
-            let wall = self.inner.clock.now();
             let canon = browser::canonical_browser(&observation.browser);
             {
                 let entry = st.browsers.entry(canon.clone()).or_default();
@@ -3095,9 +3146,10 @@ impl Node {
                     domain: observation.domain.clone(),
                     section: observation.section.clone(),
                     title,
+                    audible: observation.audible,
                 };
                 st.set_effective_foreground(Some(fg.clone()));
-                let events = st.tracker.on(wall, Signal::Foreground(Some(fg)));
+                let events = st.tracker.on(now, Signal::Foreground(Some(fg)));
                 st.record_tracked(events)?;
                 true
             } else {

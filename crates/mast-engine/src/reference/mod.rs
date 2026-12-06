@@ -61,6 +61,35 @@ impl Engine {
         true
     }
 
+    /// Replaces an event this device hasn't sent with a newer version of
+    /// it, or adds it. This is how the node grows the foreground and presence
+    /// intervals it is still observing: each is an unsent event that gets
+    /// longer until it is finished and sent. An event the relay has stamped
+    /// can't be revised, and a stamped copy is applied as by
+    /// [`Engine::apply`].
+    pub fn revise(&mut self, event: &Decoded) -> bool {
+        if event.received.is_some() {
+            return self.apply(event);
+        }
+        if let Some(known) = self.events.get(&event.id) {
+            if known.received.is_some() || known.body == event.body {
+                return false;
+            }
+        }
+        self.events.insert(
+            event.id.clone(),
+            Stored {
+                id: event.id.clone(),
+                stream: event.stream.clone(),
+                sender: event.sender.clone(),
+                received: event.received,
+                parsed: Parsed::of(&event.body),
+                body: event.body.clone(),
+            },
+        );
+        true
+    }
+
     /// The number of events held.
     pub fn len(&self) -> usize {
         self.events.len()

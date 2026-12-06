@@ -139,6 +139,7 @@ async fn browser_observation_and_heartbeat_roundtrip() {
             title: Some("Reddit".into()),
             at: TimeMs(1_700_000_001_000),
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -156,6 +157,7 @@ async fn browser_observation_and_heartbeat_roundtrip() {
             title: Some("YouTube".into()),
             at: TimeMs(1_700_000_002_000),
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap();
@@ -192,6 +194,7 @@ async fn browser_observation_and_heartbeat_roundtrip() {
             title: None,
             at: TimeMs(1_700_000_003_000),
             incognito: true,
+            audible: false,
         })
         .await
         .unwrap();
@@ -211,6 +214,7 @@ async fn browser_observation_and_heartbeat_roundtrip() {
             title: None,
             at: TimeMs(1_700_000_004_000),
             incognito: false,
+            audible: false,
         })
         .await
         .unwrap_err();

@@ -9,13 +9,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use mast_model::observe::{usage_pieces, Interval};
 use mast_model::{
-    ClientId, ClientKind, Contribution, EventId, Label, MappingOp, Matcher, PersonId, RuleId,
-    RuleKind, StreamClass, TimeMs,
+    ClientId, ClientKind, Contribution, EventId, Label, MappingOp, Matcher, PersonId,
+    PresenceState, RuleId, RuleKind, StreamClass, TimeMs,
 };
 
 use crate::facts::Facts;
-use crate::store::{ActOwned, Parsed, ReadRule, Stored};
+use crate::store::{end_of, ActOwned, Parsed, ReadRule, Stored};
+
+/// The context keys the engine keeps from this device's foreground and
+/// presence intervals: whether the latest foreground interval was audible
+/// (`"true"` or `"false"`), and the latest presence state (`"active"`,
+/// `"idle"`, `"locked"`). See "Context" in `docs/engine.md`.
+pub(crate) const AUDIBLE_KEY: &str = "audible";
 
 /// A `core/rule` event its sender was allowed to add. Several can claim one
 /// rule id; evaluation picks the first to arrive.
@@ -81,6 +88,18 @@ pub(crate) struct UsageRec {
     pub act: u32,
 }
 
+/// One of this device's foreground intervals, and where the usage it stands
+/// for sits in [`Index::usage`]: under the same event id, at these starts.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ForegroundRec {
+    pub end: TimeMs,
+    pub audible: bool,
+    pub items: u32,
+    /// Index into [`Index::acts`].
+    pub act: u32,
+    pub pieces: Vec<TimeMs>,
+}
+
 /// A change to this device's usage or opens, for aggregates that keep a
 /// running value to catch up on.
 #[derive(Debug, Clone, Copy)]
@@ -108,6 +127,18 @@ enum Entry {
         end: TimeMs,
         items: u32,
         act: ActOwned,
+    },
+    Foreground {
+        start: TimeMs,
+        end: TimeMs,
+        audible: bool,
+        items: u32,
+        act: ActOwned,
+    },
+    Presence {
+        start: TimeMs,
+        end: TimeMs,
+        state: PresenceState,
     },
     Open(TimeMs, ActOwned),
     Unlock(TimeMs),
@@ -204,8 +235,15 @@ pub(crate) struct Index {
         RuleId,
         BTreeMap<u32, BTreeMap<ClientId, BTreeMap<(TimeMs, EventId), Contribution>>>,
     >,
-    /// This device's usage by start time.
+    /// This device's usage by start time: `core/usage` events, and the
+    /// pieces derived from foreground intervals.
     pub usage: BTreeMap<(TimeMs, EventId), UsageRec>,
+    /// This device's foreground intervals by start.
+    pub foreground: BTreeMap<(TimeMs, EventId), ForegroundRec>,
+    pub longest_foreground_ms: i64,
+    /// This device's presence intervals by start, with their end.
+    pub presence: BTreeMap<(TimeMs, EventId), (TimeMs, PresenceState)>,
+    pub longest_presence_ms: i64,
     /// The longest usage interval ever indexed, to bound how far before a
     /// window an interval reaching into it can start.
     pub longest_usage_ms: i64,
@@ -251,6 +289,10 @@ impl Index {
             contributions: BTreeMap::new(),
             usage: BTreeMap::new(),
             longest_usage_ms: 0,
+            foreground: BTreeMap::new(),
+            longest_foreground_ms: 0,
+            presence: BTreeMap::new(),
+            longest_presence_ms: 0,
             opens: BTreeMap::new(),
             unlocks: BTreeSet::new(),
             context: BTreeMap::new(),
@@ -464,6 +506,23 @@ impl Index {
                 items: *items,
                 act: act.clone(),
             },
+            Parsed::Foreground {
+                duration_ms,
+                audible,
+                items,
+                act,
+            } if own_detail && mine => Entry::Foreground {
+                start: e.body.time,
+                end: end_of(e.body.time, *duration_ms),
+                audible: *audible,
+                items: *items,
+                act: act.clone(),
+            },
+            Parsed::Presence { duration_ms, state } if own_detail && mine => Entry::Presence {
+                start: e.body.time,
+                end: end_of(e.body.time, *duration_ms),
+                state: *state,
+            },
             Parsed::Open { act } if own_detail && mine => Entry::Open(e.body.time, act.clone()),
             Parsed::Unlock if own_detail && mine => Entry::Unlock(e.body.time),
             Parsed::Context(context) if own_detail && mine => {
@@ -553,6 +612,40 @@ impl Index {
                     usage: Some((end, items)),
                     act,
                 });
+            }
+            Entry::Foreground {
+                start,
+                end,
+                audible,
+                items,
+                act,
+            } => {
+                let act = self.act_id(act);
+                self.longest_foreground_ms = self.longest_foreground_ms.max(end.since(start));
+                let key = (start, id.clone());
+                self.foreground.insert(
+                    key.clone(),
+                    ForegroundRec {
+                        end,
+                        audible,
+                        items,
+                        act,
+                        pieces: Vec::new(),
+                    },
+                );
+                self.context
+                    .entry(AUDIBLE_KEY.to_owned())
+                    .or_default()
+                    .insert(key.clone(), audible.to_string());
+                self.dirty.context = true;
+                self.derive(&key);
+            }
+            Entry::Presence { start, end, state } => {
+                self.longest_presence_ms = self.longest_presence_ms.max(end.since(start));
+                self.presence.insert((start, id.clone()), (end, state));
+                for key in self.foreground_over(start, end) {
+                    self.derive(&key);
+                }
             }
             Entry::Open(time, act) => {
                 let act = self.act_id(act);
@@ -648,6 +741,24 @@ impl Index {
                     act,
                 });
             }
+            Entry::Foreground { start, .. } => {
+                let key = (start, id.clone());
+                if let Some(rec) = self.foreground.remove(&key) {
+                    for piece in rec.pieces {
+                        self.drop_piece(piece, id);
+                    }
+                }
+                if let Some(values) = self.context.get_mut(AUDIBLE_KEY) {
+                    values.remove(&key);
+                }
+                self.dirty.context = true;
+            }
+            Entry::Presence { start, end, .. } => {
+                self.presence.remove(&(start, id.clone()));
+                for key in self.foreground_over(start, end) {
+                    self.derive(&key);
+                }
+            }
             Entry::Open(time, act) => {
                 let act = self.act_id(act);
                 self.opens.remove(&(time, id.clone()));
@@ -668,6 +779,95 @@ impl Index {
                 }
                 self.dirty.context = true;
             }
+        }
+    }
+    /// The foreground intervals that overlap `[start, end)`.
+    fn foreground_over(&self, start: TimeMs, end: TimeMs) -> Vec<(TimeMs, EventId)> {
+        if end <= start {
+            return Vec::new();
+        }
+        let from = (start.minus(self.longest_foreground_ms), first_id());
+        self.foreground
+            .range(from..(end, first_id()))
+            .filter(|(_, rec)| rec.end > start)
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    /// The presence intervals that overlap `[start, end)`.
+    pub fn presence_over(&self, start: TimeMs, end: TimeMs) -> Vec<Interval<PresenceState>> {
+        if end <= start {
+            return Vec::new();
+        }
+        let from = (start.minus(self.longest_presence_ms), first_id());
+        self.presence
+            .range(from..(end, first_id()))
+            .filter(|(_, (to, _))| *to > start)
+            .map(|((from, _), (to, state))| Interval {
+                start: *from,
+                end: *to,
+                data: *state,
+            })
+            .collect()
+    }
+
+    /// Works out again the usage one foreground interval stands for, with
+    /// the shared rule in `mast_model::observe`, and puts it in `usage`.
+    fn derive(&mut self, key: &(TimeMs, EventId)) {
+        let Some(rec) = self.foreground.get(key) else {
+            return;
+        };
+        let (start, id) = key;
+        let presence = self.presence_over(*start, rec.end);
+        let pieces = usage_pieces(*start, rec.end, rec.audible, rec.items, &presence);
+        let act = rec.act;
+        let old: Vec<(TimeMs, TimeMs, u32)> = rec
+            .pieces
+            .iter()
+            .filter_map(|p| {
+                self.usage
+                    .get(&(*p, id.clone()))
+                    .map(|u| (*p, u.end, u.items))
+            })
+            .collect();
+        let new: Vec<(TimeMs, TimeMs, u32)> =
+            pieces.iter().map(|p| (p.start, p.end, p.items)).collect();
+        if old == new {
+            return;
+        }
+        for (piece, _, _) in old {
+            self.drop_piece(piece, id);
+        }
+        for (from, to, items) in &new {
+            self.longest_usage_ms = self.longest_usage_ms.max(to.since(*from));
+            self.usage.insert(
+                (*from, id.clone()),
+                UsageRec {
+                    end: *to,
+                    items: *items,
+                    act,
+                },
+            );
+            self.log(Delta {
+                added: true,
+                start: *from,
+                usage: Some((*to, *items)),
+                act,
+            });
+        }
+        if let Some(rec) = self.foreground.get_mut(key) {
+            rec.pieces = new.iter().map(|(from, _, _)| *from).collect();
+        }
+    }
+
+    fn drop_piece(&mut self, start: TimeMs, id: &EventId) {
+        if let Some(u) = self.usage.remove(&(start, id.clone())) {
+            self.log(Delta {
+                added: false,
+                start,
+                usage: Some((u.end, u.items)),
+                act: u.act,
+            });
         }
     }
 }

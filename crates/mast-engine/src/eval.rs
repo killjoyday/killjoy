@@ -17,11 +17,11 @@ use std::collections::BTreeMap;
 
 use chrono_tz::Tz;
 use mast_model::{
-    Aggregate, ClientKind, Cmp, Condition, EventId, MappingOp, Matcher, PersonId, Rule, RuleKind,
-    Schedule, Scope, SilencePolicy, Source, Target, TimeMs, Window,
+    category_covers, Aggregate, ClientId, ClientKind, Cmp, Condition, EventId, MappingOp, Matcher,
+    PersonId, Rule, RuleKind, Schedule, Scope, SilencePolicy, Source, Target, TimeMs, Window,
 };
 
-use crate::facts::Facts;
+use crate::facts::{Counted, ExplainedAggregate, Facts};
 use crate::index::{first_id, Delta, Index, MappingRec};
 use crate::store::{ActOwned, Stored};
 use crate::time;
@@ -662,7 +662,8 @@ impl<'a> Env<'a> {
 
     fn in_service(&self, act: &Act, service: &str, view: View, w: &Waker) -> bool {
         let mappings = self.ix.mappings.by_service.get(service);
-        self.in_label(act, &[], mappings, service, act.service, view, w)
+        let (added, removed) = self.latest_ops(act, &[], mappings, view, w);
+        added || (act.service == Some(service) && !removed)
     }
 
     fn in_category(&self, act: &Act, category: &str, view: View, w: &Waker) -> bool {
@@ -690,27 +691,53 @@ impl<'a> Env<'a> {
             }
         }
         services.retain(|s| self.in_service(act, s, view, w));
-        let mappings = self.ix.mappings.by_category.get(category);
-        self.in_label(act, &services, mappings, category, act.category, view, w)
+        // Categories are paths. An add under `category` or below it puts the
+        // activity under it; its own label puts it there if that is under
+        // `category`, unless a removal from `category` or a label above it
+        // takes it out.
+        let by_category = &self.ix.mappings.by_category;
+        let below = by_category
+            .range(category.to_owned()..)
+            .take_while(|(label, _)| label.starts_with(category))
+            .filter(|(label, _)| category_covers(category, label));
+        for (_, mappings) in below {
+            if self.latest_ops(act, &services, Some(mappings), view, w).0 {
+                return true;
+            }
+        }
+        if !act
+            .category
+            .is_some_and(|own| category_covers(category, own))
+        {
+            return false;
+        }
+        let above = category
+            .match_indices('/')
+            .map(|(slash, _)| &category[..slash])
+            .chain([category]);
+        for label in above {
+            let mappings = by_category.get(label);
+            if self.latest_ops(act, &services, mappings, view, w).1 {
+                return false;
+            }
+        }
+        true
     }
 
-    /// Whether the activity is under the label called `name`, whose mappings
-    /// are `mappings`. For each member that identifies the activity (its app,
-    /// its domain, or one of `services`), the latest mapping that counts
-    /// decides: an add puts it under the label, a removal takes it out. With
-    /// no mapping, the event's own label decides. Any add wins over the own
-    /// label; any removal overrides the own label.
-    #[allow(clippy::too_many_arguments)]
-    fn in_label(
+    /// For the mappings of one label, `mappings`: whether, among the members
+    /// that identify the activity (its app, its domain, one of `services`,
+    /// or a section of one of them), the latest mapping that counts for some
+    /// member is an add, and whether it is a removal for some member. An add
+    /// puts the activity under the label whatever the own label says; a
+    /// removal overrides the own label.
+    fn latest_ops(
         &self,
         act: &Act,
         services: &[&str],
         mappings: Option<&Vec<usize>>,
-        name: &str,
-        own: Option<&str>,
         view: View,
         w: &Waker,
-    ) -> bool {
+    ) -> (bool, bool) {
         let mut latest: Vec<(&Matcher, (TimeMs, &EventId), MappingOp)> = Vec::new();
         for &i in mappings.into_iter().flatten() {
             let m = &self.ix.mappings.list[i];
@@ -718,6 +745,9 @@ impl<'a> Env<'a> {
                 Matcher::App(app) => act.app == Some(app.as_str()),
                 Matcher::Domain(domain) => act.domain.is_some_and(|d| domain_matches(d, domain)),
                 Matcher::Service(service) => services.contains(&service.as_str()),
+                Matcher::Section { service, section } => {
+                    act.section == Some(section.as_str()) && services.contains(&service.as_str())
+                }
                 _ => false,
             };
             if !identifies {
@@ -737,7 +767,7 @@ impl<'a> Env<'a> {
         }
         let added = latest.iter().any(|(_, _, op)| *op == MappingOp::Add);
         let removed = latest.iter().any(|(_, _, op)| *op == MappingOp::Remove);
-        added || (own == Some(name) && !removed)
+        (added, removed)
     }
 
     /// If the mapping counts now under `view`, its place in time order.
@@ -780,6 +810,13 @@ impl<'a> Env<'a> {
             received
         };
         (at <= self.now).then_some((at, &m.event))
+    }
+
+    /// What the rule's target aggregates count now. Works on a scratch cache,
+    /// so it changes nothing kept.
+    pub fn explain(&self, r: &RuleEntry) -> Vec<ExplainedAggregate> {
+        let mut cache = RuleCache::default();
+        RuleEval::new(self, r, &mut cache).explain()
     }
 
     // ---- frames ----
@@ -1314,6 +1351,14 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
 
     /// The sum of other devices' contributions for the window starting at `start`.
     fn contributed(&self, index: u32, start: TimeMs) -> f64 {
+        self.contributions(index, start)
+            .into_iter()
+            .map(|(_, value)| value)
+            .sum()
+    }
+
+    /// Each other device's contribution for the window starting at `start`.
+    fn contributions(&self, index: u32, start: TimeMs) -> Vec<(&'a ClientId, f64)> {
         let env = self.env;
         let subject = &self.r.rule.subject;
         env.ix
@@ -1330,10 +1375,101 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                         .get(*sender)
                         .is_some_and(|c| c.kind == ClientKind::Device && &c.person == subject)
             })
-            .filter_map(|(_, by_time)| by_time.values().next_back())
-            .filter(|c| c.window_start == start && c.value.is_finite())
-            .map(|c| c.value.max(0.0))
-            .sum()
+            .filter_map(|(sender, by_time)| by_time.values().next_back().map(|c| (sender, c)))
+            .filter(|(_, c)| c.window_start == start && c.value.is_finite())
+            .map(|(sender, c)| (sender, c.value.max(0.0)))
+            .collect()
+    }
+
+    /// What each aggregate over the target counts now, for
+    /// [`crate::Engine::explain`]. It reads the same index and matching as
+    /// the values evaluation uses.
+    pub fn explain(mut self) -> Vec<ExplainedAggregate> {
+        let mut out = Vec::new();
+        if self.r.unreadable {
+            return out;
+        }
+        let ix = self.env.ix;
+        for (index, a) in aggregates(&self.r.rule).into_iter().enumerate() {
+            let index = u32::try_from(index).unwrap_or(u32::MAX);
+            if let Source::Events { .. } = a.source {
+                continue;
+            }
+            let (start, end) = self.window(a.window);
+            let mut counted = Vec::new();
+            // Summed as evaluation sums them, so the values agree exactly.
+            let (mut ms_total, mut whole) = (0i64, 0u64);
+            match a.source {
+                Source::TargetSeconds | Source::TargetItems => {
+                    let seconds = a.source == Source::TargetSeconds;
+                    let from = (start.minus(ix.longest_usage_ms), first_id());
+                    for ((time, id), u) in ix.usage.range(from..) {
+                        if end.is_some_and(|end| *time >= end) {
+                            break;
+                        }
+                        let begin = (*time).max(start);
+                        let until = end.map_or(u.end, |end| u.end.min(end));
+                        let counts = if seconds {
+                            until > begin
+                        } else {
+                            *time >= start && u.items > 0
+                        };
+                        if counts && self.act_matches(u.act) {
+                            if seconds {
+                                ms_total = ms_total.saturating_add(until.since(begin));
+                            } else {
+                                whole += u64::from(u.items);
+                            }
+                            counted.push(Counted {
+                                event: id.clone(),
+                                start: begin,
+                                end: until.max(begin),
+                                items: u.items,
+                            });
+                        }
+                    }
+                }
+                _ => {
+                    let until =
+                        end.map_or((self.env.now.plus(1), first_id()), |end| (end, first_id()));
+                    for ((time, id), act) in ix.opens.range((start, first_id())..until) {
+                        if self.act_matches(*act) {
+                            whole += 1;
+                            counted.push(Counted {
+                                event: id.clone(),
+                                start: *time,
+                                end: *time,
+                                items: 0,
+                            });
+                        }
+                    }
+                }
+            }
+            let contributions = if is_shared(a) {
+                self.contributions(index, start)
+                    .into_iter()
+                    .map(|(sender, value)| (sender.clone(), value))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let own = if a.source == Source::TargetSeconds {
+                ms_total as f64 / 1000.0
+            } else {
+                whole as f64
+            };
+            out.push(ExplainedAggregate {
+                index,
+                source: a.source.clone(),
+                limit: a.value,
+                window_start: start,
+                window_end: end,
+                counted,
+                own,
+                contributions,
+            });
+        }
+        out
     }
 
     fn events_value(

@@ -609,12 +609,7 @@ impl Backend for FakeBackend {
         let inner = self.called("usage_summary");
         let mut groups: BTreeMap<Option<String>, u64> = BTreeMap::new();
         for (event, usage) in usage_in(&inner.events, query.from, query.to) {
-            let key = match query.group_by {
-                GroupBy::Category => usage.category,
-                GroupBy::Service => usage.service,
-                GroupBy::App => usage.app.or(usage.domain),
-                GroupBy::Device => Some(event.sender.to_string()),
-            };
+            let key = query.group_by.key(&usage, &event.sender);
             *groups.entry(key).or_default() += u64::from(usage.seconds);
         }
         let mut groups: Vec<UsageGroup> = groups
@@ -664,6 +659,11 @@ impl Backend for FakeBackend {
                 event: event.id.clone(),
                 device: event.sender.clone(),
                 start: event.body.time,
+                end: event
+                    .body
+                    .time
+                    .plus(i64::from(usage.seconds) * TimeMs::SECOND),
+                basis: None,
                 usage,
             })
             .collect();
@@ -1095,7 +1095,10 @@ fn matches_activity(matcher: &Matcher, activity: &mast_engine::Activity) -> bool
             .as_deref()
             .is_some_and(|d| d == domain || d.ends_with(&format!(".{domain}"))),
         Matcher::Service(service) => activity.service.as_deref() == Some(service.as_str()),
-        Matcher::Category(category) => activity.category.as_deref() == Some(category.as_str()),
+        Matcher::Category(category) => activity
+            .category
+            .as_deref()
+            .is_some_and(|have| mast_model::category_covers(category, have)),
         Matcher::Section { service, section } => {
             activity.service.as_deref() == Some(service.as_str())
                 && activity.section.as_deref() == Some(section.as_str())

@@ -12,10 +12,22 @@ export function groupKey(i: Interval, by: GroupBy): string | null {
       return i.service ?? null;
     case 'app':
       return i.app ?? i.domain ?? null;
+    case 'domain':
+      return i.domain ?? null;
+    case 'section':
+      return i.section ? `${i.service ?? '?'}/${i.section}` : null;
     case 'device':
       return i.device;
   }
 }
+
+/** An interval's length in seconds, fractions kept so sums don't drift. */
+export function intervalSeconds(i: Interval): number {
+  return (i.end - i.start) / 1000;
+}
+
+/** Event types whose arrival can change usage. */
+export const USAGE_TYPES = ['core/foreground', 'core/presence', 'core/usage'];
 
 export interface Group {
   key: string | null;
@@ -27,18 +39,31 @@ export function groupIntervals(intervals: Interval[], by: GroupBy): Group[] {
   const totals = new Map<string | null, number>();
   for (const i of intervals) {
     const key = groupKey(i, by);
-    totals.set(key, (totals.get(key) ?? 0) + i.seconds);
+    totals.set(key, (totals.get(key) ?? 0) + intervalSeconds(i));
   }
   return [...totals.entries()]
     .map(([key, seconds]) => ({ key, seconds }))
     .sort((a, b) => b.seconds - a.seconds || String(a.key).localeCompare(String(b.key)));
 }
 
+const NO_KEY: Record<GroupBy, string> = {
+  category: 'Uncategorised',
+  service: 'No service',
+  app: 'Unknown',
+  domain: 'Not on a website',
+  section: 'No section',
+  device: 'Unknown',
+};
+
 /** A group's display name. Devices need their names from the caller. */
 export function groupName(key: string | null, by: GroupBy, deviceName?: (id: string) => string): string {
-  if (key === null) return by === 'category' ? 'Uncategorised' : by === 'service' ? 'No service' : 'Unknown';
+  if (key === null) return NO_KEY[by];
   if (by === 'category') return categoryName(key);
   if (by === 'service') return serviceName(key);
+  if (by === 'section') {
+    const [service, ...section] = key.split('/');
+    return `${serviceName(service!)} ${section.join('/')}`;
+  }
   if (by === 'device') return deviceName ? deviceName(key) : key;
   return key;
 }
@@ -52,11 +77,23 @@ export function intervalTitle(i: Interval): string {
   return `${where}${section}`;
 }
 
+/** Why time that wasn't plainly active counted, for a line of detail. */
+export function basisNote(i: Interval): string {
+  switch (i.basis) {
+    case 'audible':
+      return ', idle but playing sound';
+    case 'unobserved':
+      return ', with no activity reports';
+    default:
+      return '';
+  }
+}
+
 /** The query filter that selects a group in GET /usage/detail, if any. */
 export function detailFilter(key: string | null, by: GroupBy): Record<string, string> | null {
   if (key === null) return null;
   if (by === 'category') return { category: key };
   if (by === 'service') return { service: key };
   if (by === 'device') return { device: key };
-  return null; // app groups may be domains; filter after fetching.
+  return null; // app, site and section groups are filtered after fetching.
 }

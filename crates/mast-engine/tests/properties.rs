@@ -155,6 +155,8 @@ fn activities() -> Vec<Activity> {
             section: Some("shorts".into()),
             ..youtube()
         },
+        // Labelled with a category under `video`.
+        labelled("com.tiktok", "tiktok", "video/short-form"),
         Activity {
             app: Some("ios.opaque".into()),
             local: Some("tok1".into()),
@@ -167,6 +169,7 @@ fn activities() -> Vec<Activity> {
 fn matchers() -> Vec<Matcher> {
     vec![
         Matcher::Category("video".into()),
+        Matcher::Category("video/short-form".into()),
         Matcher::Category("social".into()),
         Matcher::Category("phone".into()),
         Matcher::Service("youtube".into()),
@@ -196,6 +199,10 @@ fn members() -> Vec<Matcher> {
         Matcher::Domain("example.org".into()),
         Matcher::Service("youtube".into()),
         Matcher::Service("tiktok".into()),
+        Matcher::Section {
+            service: "youtube".into(),
+            section: "shorts".into(),
+        },
         Matcher::Category("video".into()),
     ]
 }
@@ -203,6 +210,7 @@ fn members() -> Vec<Matcher> {
 fn labels() -> Vec<Label> {
     vec![
         Label::Category("video".into()),
+        Label::Category("video/short-form".into()),
         Label::Category("social".into()),
         Label::Category("phone".into()),
         Label::Service("youtube".into()),
@@ -274,6 +282,27 @@ enum Op {
         act: u8,
         items: u8,
         recv: Recv,
+    },
+    Foreground {
+        device: u8,
+        back: i64,
+        ms: u64,
+        act: u8,
+        audible: bool,
+        items: u8,
+        recv: Recv,
+    },
+    Presence {
+        device: u8,
+        back: i64,
+        ms: u64,
+        state: u8,
+        recv: Recv,
+    },
+    /// The node grows an interval it hasn't sent yet.
+    Revise {
+        which: u8,
+        longer: u64,
     },
     Open {
         device: u8,
@@ -428,10 +457,17 @@ fn condition() -> impl Strategy<Value = Condition> {
         from: TimeMs(from * HOUR),
         to: TimeMs((from + hours) * HOUR),
     });
-    let context = (0..2u8, 0..2u8).prop_map(|(key, value)| {
-        Condition::Context(ContextIs {
-            key: format!("key{key}"),
-            is: format!("value{value}"),
+    let context = (0..3u8, 0..2u8).prop_map(|(key, value)| {
+        Condition::Context(match key {
+            // The key the engine keeps from foreground intervals.
+            2 => ContextIs {
+                key: "audible".into(),
+                is: ["true", "false"][value as usize].into(),
+            },
+            _ => ContextIs {
+                key: format!("key{key}"),
+                is: format!("value{value}"),
+            },
         })
     });
     let leaf = prop_oneof![
@@ -618,6 +654,7 @@ fn op() -> impl Strategy<Value = Op> {
         ])
     };
     let seconds = || prop::sample::select(vec![0u32, 1, 60, 300, 3_600, 90_000]);
+    let ms = || prop::sample::select(vec![0u64, 1, 999, 60_000, 300_000, 3_600_000, 90_000_000]);
     let back = move || {
         prop_oneof![
             6 => prop::sample::select(vec![0, 1, MIN, 9 * MIN]),
@@ -649,6 +686,16 @@ fn op() -> impl Strategy<Value = Op> {
                 device, back, seconds, act, items, recv
             }
         ),
+        8 => (d(), back(), ms(), a(), any::<bool>(), 0..3u8, recv()).prop_map(
+            |(device, back, ms, act, audible, items, recv)| Op::Foreground {
+                device, back, ms, act, audible, items, recv
+            }
+        ),
+        6 => (d(), back(), ms(), 0..3u8, recv()).prop_map(
+            |(device, back, ms, state, recv)| Op::Presence { device, back, ms, state, recv }
+        ),
+        3 => (any::<u8>(), prop::sample::select(vec![1u64, 1_000, MIN as u64, HOUR as u64]))
+            .prop_map(|(which, longer)| Op::Revise { which, longer }),
         4 => (d(), back(), a(), recv())
             .prop_map(|(device, back, act, recv)| Op::Open { device, back, act, recv }),
         // Sometimes dated ahead of the clock, as after the clock is set back.
@@ -1104,6 +1151,82 @@ impl Play {
                 let device = device(*d);
                 self.core(&device, detail(&device), *recv, now.minus(*back), usage);
             }
+            Op::Foreground {
+                device: d,
+                back,
+                ms,
+                act,
+                audible,
+                items,
+                recv,
+            } => {
+                let activity = &activities()[*act as usize % 6];
+                let foreground = CoreEvent::Foreground(Foreground {
+                    duration_ms: *ms,
+                    app: activity.app.clone(),
+                    domain: activity.domain.clone(),
+                    service: activity.service.clone(),
+                    category: activity.category.clone(),
+                    section: activity.section.clone(),
+                    audible: *audible,
+                    items: (*items > 0).then_some(u32::from(*items)),
+                    ..Foreground::default()
+                });
+                let device = device(*d);
+                self.core(
+                    &device,
+                    detail(&device),
+                    *recv,
+                    now.minus(*back),
+                    foreground,
+                );
+            }
+            Op::Presence {
+                device: d,
+                back,
+                ms,
+                state,
+                recv,
+            } => {
+                let presence = CoreEvent::Presence(Presence {
+                    duration_ms: *ms,
+                    state: [
+                        PresenceState::Active,
+                        PresenceState::Idle,
+                        PresenceState::Locked,
+                    ][*state as usize % 3],
+                });
+                let device = device(*d);
+                self.core(&device, detail(&device), *recv, now.minus(*back), presence);
+            }
+            Op::Revise { which, longer } => {
+                let stamped = |id: &EventId| {
+                    let mut copies = self.made.iter().filter(|e| &e.id == id);
+                    copies.any(|e| e.received.is_some())
+                };
+                let open: Vec<&Decoded> = self
+                    .made
+                    .iter()
+                    .filter(|e| {
+                        e.received.is_none()
+                            && !stamped(&e.id)
+                            && matches!(e.body.kind.as_str(), "core/foreground" | "core/presence")
+                    })
+                    .collect();
+                if open.is_empty() {
+                    return Ok(());
+                }
+                let mut revised = open[*which as usize % open.len()].clone();
+                let duration = revised.body.data["duration_ms"].as_u64().unwrap_or(0);
+                revised.body.data["duration_ms"] = json!(duration + longer);
+                // The twin catches up first, so it sees the same revision.
+                self.flush();
+                self.reference.revise(&revised);
+                self.engine.revise(&revised);
+                self.pruned.revise(&revised);
+                self.twin.revise(&revised);
+                self.made.push(revised);
+            }
             Op::Open {
                 device: d,
                 back,
@@ -1371,6 +1494,23 @@ impl Play {
         let next_change = match self.check {
             Check::Agreement => {
                 same("the engine", &engine)?;
+                // What `explain` lists adds up to what the engine publishes.
+                for c in &engine.contributions {
+                    let explained = self.engine.explain(&facts, &moment, &c.rule);
+                    let aggregate = explained
+                        .as_ref()
+                        .and_then(|e| e.aggregates.iter().find(|a| a.index == c.aggregate));
+                    if let Some(aggregate) = aggregate {
+                        prop_assert_eq!(aggregate.window_start, c.window_start);
+                        prop_assert!(
+                            aggregate.own == c.value,
+                            "explained {} but contributed {} for {}",
+                            aggregate.own,
+                            c.value,
+                            c.rule
+                        );
+                    }
+                }
                 same("the twin", &twin)?;
                 prop_assert_eq!(
                     twin.next_change,

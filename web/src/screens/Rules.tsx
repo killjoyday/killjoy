@@ -12,6 +12,7 @@ import {
   type Tone,
 } from '../lib/describe';
 import { duration, durationWords, list, relative, when } from '../lib/format';
+import { USAGE_TYPES } from '../lib/usage';
 import { href } from '../lib/route';
 import { dayStart } from '../lib/time';
 import { useDebounced, useLoad, useWatch } from '../state/hooks';
@@ -188,10 +189,10 @@ function Progress({ state }: { state: RuleState }) {
     if (!enabled) return null;
     const summary = await api.usageSummary(from, now.value + 1, by!);
     return summary.groups.find((g) => g.key === key)?.seconds ?? 0;
-  }, [enabled, from, by, key]);
+  }, [enabled, from, by, key, Math.floor(now.value / 60_000)]);
   const reload = useDebounced(used.reload, 2000);
   useWatch((m) => {
-    if (enabled && m.kind === 'event' && m.event.type === 'core/usage') reload();
+    if (enabled && m.kind === 'event' && USAGE_TYPES.includes(m.event.type)) reload();
   });
   if (!enabled || used.data === null || used.data === undefined) return null;
   const name = by === 'category' ? categoryName(key!).toLowerCase() : serviceName(key!);

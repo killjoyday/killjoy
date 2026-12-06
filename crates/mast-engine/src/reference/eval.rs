@@ -8,8 +8,8 @@ use std::cell::Cell;
 
 use chrono_tz::Tz;
 use mast_model::{
-    Aggregate, ClientId, ClientKind, Cmp, Condition, Label, MappingOp, Matcher, PersonId, Rule,
-    RuleKind, Scope, SilencePolicy, Source, Target, TimeMs, Window,
+    category_covers, Aggregate, ClientId, ClientKind, Cmp, Condition, Label, MappingOp, Matcher,
+    PersonId, Rule, RuleKind, Scope, SilencePolicy, Source, Target, TimeMs, Window,
 };
 
 use super::index::{Act, Index, MappingEntry, RuleEntry};
@@ -803,7 +803,8 @@ impl<'a> Ctx<'a> {
 
     fn in_service(&self, act: &Act, service: &str, view: View) -> bool {
         let label = Label::Service(service.to_owned());
-        self.in_label(act, &[], &label, act.service, view)
+        let (added, removed) = self.latest_ops(act, &[], &label, view);
+        added || (act.service == Some(service) && !removed)
     }
 
     fn in_category(&self, act: &Act, category: &str, view: View) -> bool {
@@ -818,29 +819,49 @@ impl<'a> Ctx<'a> {
             }
         }
         services.retain(|s| self.in_service(act, s, view));
-        let label = Label::Category(category.to_owned());
-        self.in_label(act, &services, &label, act.category, view)
+        // Categories are paths: an add to `category` or a label under it
+        // counts; the own label counts if under `category`, unless a removal
+        // from `category` or a label above it takes it out.
+        let mut labels: Vec<&String> = Vec::new();
+        for m in &self.ix.mappings {
+            if let Label::Category(c) = m.label {
+                if !labels.contains(&c) {
+                    labels.push(c);
+                }
+            }
+        }
+        let category_label = |c: &str| Label::Category(c.to_owned());
+        let added = labels
+            .iter()
+            .filter(|c| category_covers(category, c))
+            .any(|c| self.latest_ops(act, &services, &category_label(c), view).0);
+        if added {
+            return true;
+        }
+        let own = act
+            .category
+            .is_some_and(|own| category_covers(category, own));
+        let removed = labels
+            .iter()
+            .filter(|c| category_covers(c, category))
+            .any(|c| self.latest_ops(act, &services, &category_label(c), view).1);
+        own && !removed
     }
 
-    /// Whether the activity is under `label`. For each member that identifies
-    /// the activity (its app, its domain, or one of `services`), the latest
-    /// mapping that counts decides: an add puts it under the label, a
-    /// removal takes it out. With no mapping, the event's own label decides.
-    /// Any add wins over the own label; any removal overrides the own label.
-    fn in_label(
-        &self,
-        act: &Act,
-        services: &[&str],
-        label: &Label,
-        own: Option<&str>,
-        view: View,
-    ) -> bool {
+    /// For `label`: among the members that identify the activity (its app,
+    /// its domain, one of `services`, or a section of one of them), whether
+    /// the latest mapping that counts for some member is an add, and whether
+    /// it is a removal for some member.
+    fn latest_ops(&self, act: &Act, services: &[&str], label: &Label, view: View) -> (bool, bool) {
         let mut latest: Vec<(&Matcher, (TimeMs, &mast_model::EventId), MappingOp)> = Vec::new();
         for m in self.ix.mappings.iter().filter(|m| m.label == label) {
             let identifies = match m.member {
                 Matcher::App(app) => act.app == Some(app.as_str()),
                 Matcher::Domain(domain) => act.domain.is_some_and(|d| domain_matches(d, domain)),
                 Matcher::Service(service) => services.contains(&service.as_str()),
+                Matcher::Section { service, section } => {
+                    act.section == Some(section.as_str()) && services.contains(&service.as_str())
+                }
                 _ => false,
             };
             if !identifies {
@@ -857,10 +878,7 @@ impl<'a> Ctx<'a> {
         }
         let added = latest.iter().any(|(_, _, op)| *op == MappingOp::Add);
         let removed = latest.iter().any(|(_, _, op)| *op == MappingOp::Remove);
-        let own_label = match label {
-            Label::Category(name) | Label::Service(name) => own == Some(name.as_str()),
-        };
-        added || (own_label && !removed)
+        (added, removed)
     }
 
     /// If the mapping counts now under `view`, its place in time order.

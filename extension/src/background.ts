@@ -86,6 +86,24 @@ let detectedBrowser: string | null = null;
 let incognitoAllowed = false;
 let windowFocused = true;
 let idleState: chrome.idle.IdleState = "active";
+
+/** What is reported when no tab is in front: the window isn't focused or the screen is locked. */
+const NOTHING: ActivitySnapshot = {
+  domain: null,
+  section: null,
+  title: null,
+  incognito: false,
+  audible: false,
+};
+
+/**
+ * Whether the person could be looking at the focused window's active tab.
+ * Idle still counts: the node decides whether idle time is usage (it is
+ * while the tab plays sound), so the site keeps being reported.
+ */
+function attending(): boolean {
+  return windowFocused && idleState !== "locked";
+}
 let nextRequestId = 1;
 let reconnectBackoffMs = 1_000;
 
@@ -278,22 +296,16 @@ async function sendHeartbeat(): Promise<void> {
 async function observeCurrentActiveTab(
   options: { immediate?: boolean; force?: boolean } = {}
 ): Promise<void> {
-  if (idleState !== "active" || !windowFocused) {
+  if (!attending()) {
     activeTabUrl = null;
-    debouncer.update(
-      { domain: null, section: null, title: null, incognito: false },
-      options
-    );
+    debouncer.update(NOTHING, options);
     return;
   }
 
   const win = await getLastFocusedWindow();
   if (!win || win.id === undefined || win.focused === false) {
     activeTabUrl = null;
-    debouncer.update(
-      { domain: null, section: null, title: null, incognito: false },
-      options
-    );
+    debouncer.update(NOTHING, options);
     return;
   }
 
@@ -302,10 +314,7 @@ async function observeCurrentActiveTab(
   if (!tab || tab.id === undefined) {
     activeTabId = null;
     activeTabUrl = null;
-    debouncer.update(
-      { domain: null, section: null, title: null, incognito: false },
-      options
-    );
+    debouncer.update(NOTHING, options);
     return;
   }
 
@@ -323,7 +332,7 @@ function observeTab(
 
   if (!rawUrl || rawUrl.startsWith(blockedPageBase)) {
     debouncer.update(
-      { domain: null, section: null, title: null, incognito: Boolean(tab.incognito) },
+      { ...NOTHING, incognito: Boolean(tab.incognito) },
       options
     );
     return;
@@ -335,6 +344,7 @@ function observeTab(
     section: classified.section,
     title: tab.incognito ? null : (tab.title ?? null),
     incognito: Boolean(tab.incognito),
+    audible: Boolean(tab.audible),
   };
 
   // Fail closed immediately if this site is already known to be restricted in cache.
@@ -373,6 +383,7 @@ async function sendObservation(
     title: snapshot.title,
     at: Date.now(),
     incognito: snapshot.incognito,
+    audible: snapshot.audible,
   });
 
   try {
@@ -544,6 +555,7 @@ async function recheckSingleBlockedTab(
     title: null,
     at: Date.now(),
     incognito,
+    audible: false,
   });
   try {
     const resp = await sendHostRequest(req);
@@ -633,15 +645,20 @@ async function buildPopupState(): Promise<PopupStateResponse> {
 
 api.tabs.onActivated.addListener((info) => {
   void getTab(info.tabId).then((tab) => {
-    if (tab && windowFocused && idleState === "active") {
+    if (tab && attending()) {
       observeTab(tab);
     }
   });
 });
 
 api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (!tab.active || !windowFocused || idleState !== "active") return;
-  if (changeInfo.url || changeInfo.status === "complete" || changeInfo.title) {
+  if (!tab.active || !attending()) return;
+  if (
+    changeInfo.url ||
+    changeInfo.status === "complete" ||
+    changeInfo.title ||
+    changeInfo.audible !== undefined
+  ) {
     if (changeInfo.url) {
       // Clear per-visit friction passes on full URL change to another domain.
       const prev = tabActions.get(tabId);
@@ -670,7 +687,7 @@ api.tabs.onRemoved.addListener((tabId) => {
 api.webNavigation?.onHistoryStateUpdated.addListener((details) => {
   if (details.frameId !== 0) return;
   void getTab(details.tabId).then((tab) => {
-    if (tab?.active && windowFocused && idleState === "active") {
+    if (tab?.active && attending()) {
       observeTab({ ...tab, url: details.url });
     }
   });
@@ -679,7 +696,7 @@ api.webNavigation?.onHistoryStateUpdated.addListener((details) => {
 api.webNavigation?.onCommitted.addListener((details) => {
   if (details.frameId !== 0) return;
   void getTab(details.tabId).then((tab) => {
-    if (tab?.active && windowFocused && idleState === "active") {
+    if (tab?.active && attending()) {
       observeTab({ ...tab, url: details.url });
     }
   });
@@ -690,7 +707,7 @@ api.windows?.onFocusChanged.addListener((windowId) => {
   if (windowId === noneId) {
     windowFocused = false;
     activeTabUrl = null;
-    debouncer.update({ domain: null, section: null, title: null, incognito: false });
+    debouncer.update(NOTHING);
   } else {
     windowFocused = true;
     void observeCurrentActiveTab();
@@ -699,12 +716,9 @@ api.windows?.onFocusChanged.addListener((windowId) => {
 
 api.idle?.onStateChanged.addListener((newState) => {
   idleState = newState;
-  if (newState !== "active") {
+  if (newState === "locked") {
     activeTabUrl = null;
-    debouncer.update(
-      { domain: null, section: null, title: null, incognito: false },
-      { immediate: true }
-    );
+    debouncer.update(NOTHING, { immediate: true });
   } else {
     void observeCurrentActiveTab({ immediate: true });
   }
@@ -751,7 +765,7 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
           sendResponse({ payload: existing });
         } else {
           sendResponse({ payload: null });
-          if (sender.tab?.active && windowFocused && idleState === "active") {
+          if (sender.tab?.active && attending()) {
             observeTab({ ...sender.tab, url: url ?? sender.tab.url }, { immediate: true });
           }
         }
@@ -763,7 +777,7 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
 
     case "spa_url_changed": {
       const url = typeof msg.url === "string" ? msg.url : null;
-      if (sender.tab?.active && url && windowFocused && idleState === "active") {
+      if (sender.tab?.active && url && attending()) {
         observeTab({ ...sender.tab, url });
       }
       return false;

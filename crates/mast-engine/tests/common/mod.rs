@@ -311,6 +311,65 @@ impl World {
         id
     }
 
+    /// A foreground interval of `minutes` on `device`, received a second
+    /// after it ended.
+    pub fn foreground(
+        &mut self,
+        device: &ClientId,
+        start: TimeMs,
+        minutes: i64,
+        activity: &Activity,
+        audible: bool,
+    ) -> EventId {
+        let foreground = Foreground {
+            duration_ms: u64::try_from(minutes * MIN).unwrap(),
+            app: activity.app.clone(),
+            domain: activity.domain.clone(),
+            service: activity.service.clone(),
+            category: activity.category.clone(),
+            section: activity.section.clone(),
+            audible,
+            ..Foreground::default()
+        };
+        let received = start.plus(minutes * MIN + 1000);
+        let event = self.event(
+            device,
+            &detail(device),
+            Some(received),
+            start,
+            CoreEvent::Foreground(foreground),
+        );
+        let id = event.id.clone();
+        self.push(event);
+        id
+    }
+
+    /// A presence interval of `minutes` on `device`, received a second after
+    /// it ended.
+    pub fn presence(
+        &mut self,
+        device: &ClientId,
+        start: TimeMs,
+        minutes: i64,
+        state: PresenceState,
+    ) -> EventId {
+        let presence = Presence {
+            duration_ms: u64::try_from(minutes * MIN).unwrap(),
+            state,
+        };
+        let received = start.plus(minutes * MIN + 1000);
+        let event = self.event(
+            device,
+            &detail(device),
+            Some(received),
+            start,
+            CoreEvent::Presence(presence),
+        );
+        let id = event.id.clone();
+        self.push(event);
+        id
+    }
+
     pub fn open(&mut self, device: &ClientId, time: TimeMs, app: &str) -> EventId {
         let session = Session {
             kind: SessionKind::Open,

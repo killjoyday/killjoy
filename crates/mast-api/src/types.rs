@@ -240,7 +240,13 @@ pub enum GroupBy {
     #[default]
     Category,
     Service,
+    /// The app id, or the site for time in a browser.
     App,
+    /// The site; time outside a browser has none.
+    Domain,
+    /// The section of a service, as `service/section` (`youtube/shorts`);
+    /// time outside a known section has none.
+    Section,
     Device,
 }
 
@@ -250,7 +256,24 @@ impl GroupBy {
             Self::Category => "category",
             Self::Service => "service",
             Self::App => "app",
+            Self::Domain => "domain",
+            Self::Section => "section",
             Self::Device => "device",
+        }
+    }
+
+    /// The key a stretch of use falls under. `device` is its device's id.
+    pub fn key(self, usage: &Usage, device: &ClientId) -> Option<String> {
+        match self {
+            Self::Category => usage.category.clone(),
+            Self::Service => usage.service.clone(),
+            Self::App => usage.app.clone().or_else(|| usage.domain.clone()),
+            Self::Domain => usage.domain.clone(),
+            Self::Section => usage
+                .section
+                .as_ref()
+                .map(|section| format!("{}/{section}", usage.service.as_deref().unwrap_or("?"))),
+            Self::Device => Some(device.to_string()),
         }
     }
 }
@@ -263,6 +286,11 @@ pub struct UsageSummaryQuery {
     pub to: TimeMs,
     #[serde(default)]
     pub group_by: GroupBy,
+    /// Only time the person was active: usage intersected with the
+    /// periods presence says `active`, leaving out idle time with sound
+    /// and time no presence covers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,6 +330,14 @@ pub struct UsageDetailQuery {
     /// At most this many intervals, the latest ones. Default 1000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Only time the person was active, as in `UsageSummaryQuery::active`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
+    /// Join stretches of the same activity on one device that touch, such
+    /// as an interval split at the hour or by a restart with no gap. A
+    /// joined stretch names its first event and carries the items of all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flood: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,14 +346,23 @@ pub struct UsageDetail {
     pub intervals: Vec<Interval>,
 }
 
-/// One `core/usage` event, clipped to the query's window: `start` and
-/// `usage.seconds` describe the part inside it.
+/// One stretch of use, clipped to the query's window: a piece of a
+/// `core/foreground` interval that counted (see `docs/engine.md`, "Usage
+/// from observation"), or a `core/usage` event recorded before devices
+/// recorded intervals. `start`, `end` and `usage.seconds` describe the part
+/// inside the window; `usage.items` are there only on the piece that starts
+/// the interval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interval {
+    /// The `core/foreground` or `core/usage` event it comes from.
     pub event: EventId,
     pub device: ClientId,
     /// When it started, by the device's clock.
     pub start: TimeMs,
+    pub end: TimeMs,
+    /// Why it counted. Absent for a `core/usage` event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<mast_model::observe::Basis>,
     #[serde(flatten)]
     pub usage: Usage,
 }
@@ -606,6 +651,70 @@ pub struct RuleProgress {
     /// Per-device breakdown for shared aggregates, largest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_device: Vec<DeviceContribution>,
+}
+
+/// `GET /rules/{id}/explain`: what each of a rule's aggregates over its
+/// target counts now, down to the intervals, so a count can be checked and
+/// worked out again by hand. Aggregates over events aren't explained.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RuleExplanation {
+    pub rule: RuleId,
+    /// The time it was worked out at.
+    pub at: TimeMs,
+    pub aggregates: Vec<AggregateExplanation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AggregateExplanation {
+    /// Which aggregate of the rule, counting every aggregate in its
+    /// condition in order from 0.
+    pub index: u32,
+    pub source: mast_model::Source,
+    /// The threshold.
+    pub limit: f64,
+    pub window_start: TimeMs,
+    /// Absent for session and rolling windows, which run to now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_end: Option<TimeMs>,
+    /// The total: `own` plus every contribution.
+    pub value: f64,
+    /// This device's value: seconds, items or opens.
+    pub own: f64,
+    /// For a shared aggregate, the subject's other devices' latest
+    /// contributions for this window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributions: Vec<DeviceContribution>,
+    /// What makes up `own`, oldest first.
+    pub counted: Vec<CountedPiece>,
+}
+
+/// One piece of this device's use or one open that a rule counts, clipped to
+/// the window. Seconds are `end - start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CountedPiece {
+    /// The `core/foreground`, `core/usage` or `core/session` event.
+    pub event: EventId,
+    pub start: TimeMs,
+    pub end: TimeMs,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub items: u32,
+    /// Why a piece of a `core/foreground` interval counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<mast_model::observe::Basis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// One device's contribution to a shared aggregate in its current window.

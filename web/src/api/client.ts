@@ -21,6 +21,7 @@ import type {
   Recorded,
   RetireStarted,
   RuleAdded,
+  RuleExplanation,
   Rules,
   StartPairing,
   Status,
@@ -79,6 +80,23 @@ export class ApiError extends Error {
     super(message);
   }
 }
+
+/** Filters for `GET /usage/detail`; see `docs/local-api.md`. */
+export interface DetailQuery {
+  from: TimeMs;
+  to: TimeMs;
+  device?: string;
+  app?: string;
+  service?: string;
+  category?: string;
+  /** Only time the person was active. */
+  active?: boolean;
+  /** Join stretches of the same activity that touch. */
+  flood?: boolean;
+}
+
+/** A boolean query parameter: sent when true, left out when false. */
+const flag = (on: boolean | undefined) => (on ? 'true' : undefined);
 
 type Listener = (state: 'ok' | 'offline' | 'unauthorized') => void;
 
@@ -170,15 +188,17 @@ export class Api {
   devices = () => this.get<Devices>('/devices');
   /** `POST /devices/{id}/revoke`, being added to the service separately. */
   revokeDevice = (id: ClientId) => this.post<Recorded>(`/devices/${encodeURIComponent(id)}/revoke`);
-  usageSummary = (from: TimeMs, to: TimeMs, group_by: GroupBy = 'category') =>
-    this.get<UsageSummary>('/usage/summary', { from, to, group_by });
-  usageDetail = (q: { from: TimeMs; to: TimeMs; device?: string; app?: string; service?: string; category?: string; limit?: number }) =>
-    this.get<UsageDetail>('/usage/detail', q);
+  /** With `active`, only time the person was active (see `docs/local-api.md`). */
+  usageSummary = (from: TimeMs, to: TimeMs, group_by: GroupBy = 'category', active = false) =>
+    this.get<UsageSummary>('/usage/summary', { from, to, group_by, active: flag(active) });
+  usageDetail = (q: DetailQuery & { limit?: number }) =>
+    this.get<UsageDetail>('/usage/detail', { ...q, active: flag(q.active), flood: flag(q.flood) });
   events = (q: { type?: string; stream_class?: StreamClass; sender?: string; from?: TimeMs; to?: TimeMs; limit?: number; order?: 'asc' | 'desc' }) =>
     this.get<Events>('/events', q);
   rules = () => this.get<Rules>('/rules');
   addRule = (rule: NewRule) => this.post<RuleAdded>('/rules', rule);
   addFromTemplate = (template: Template) => this.post<RuleAdded>('/rules/from-template', template);
+  explainRule = (id: string) => this.get<RuleExplanation>(`/rules/${encodeURIComponent(id)}/explain`);
   retireRule = (id: string) => this.post<RetireStarted>(`/rules/${encodeURIComponent(id)}/retire`);
   cancelRetirement = (event: string) => this.post<Recorded>(`/retirements/${encodeURIComponent(event)}/cancel`);
   changeMapping = (mapping: Mapping) => this.post<Recorded>('/mappings', mapping);
@@ -188,15 +208,17 @@ export class Api {
    * Every usage interval in `[from, to)`, however many. The API returns at
    * most `limit` of the latest, so this walks back from `to`.
    */
-  async allIntervals(q: { from: TimeMs; to: TimeMs; device?: string; app?: string; service?: string; category?: string }): Promise<Interval[]> {
+  async allIntervals(q: DetailQuery): Promise<Interval[]> {
     const limit = 1000;
     const out: Interval[] = [];
     const seen = new Set<string>();
     let to = q.to;
     for (let page = 0; page < 50; page += 1) {
       const { intervals } = await this.usageDetail({ ...q, to, limit });
-      const fresh = intervals.filter((i) => !seen.has(i.event));
-      for (const i of fresh) seen.add(i.event);
+      // Pieces of one interval share its event, so a piece is its event and start.
+      const key = (i: Interval) => `${i.event}@${i.start}`;
+      const fresh = intervals.filter((i) => !seen.has(key(i)));
+      for (const i of fresh) seen.add(key(i));
       out.unshift(...fresh);
       if (intervals.length < limit || fresh.length === 0) break;
       // Intervals starting at the same instant as the oldest are fetched again and skipped.

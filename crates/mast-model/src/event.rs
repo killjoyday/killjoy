@@ -48,8 +48,15 @@ macro_rules! core_events {
 }
 
 core_events! {
-    /// A foreground interval. The body's `time` is when it started.
+    /// Usage already derived: written by builds before the observation
+    /// model, and made on the device for a silent browser's time. The body's
+    /// `time` is when it started.
     Usage(Usage) => "core/usage",
+    /// What was in front. The body's `time` is when it started.
+    Foreground(Foreground) => "core/foreground",
+    /// Whether the person was active, idle or locked out. The body's `time`
+    /// is when it started.
+    Presence(Presence) => "core/presence",
     Session(Session) => "core/session",
     Notification(Notification) => "core/notification",
     Context(Context) => "core/context",
@@ -91,7 +98,11 @@ pub fn may_have_slot(kind: &str) -> bool {
     !kind.starts_with("core/") || REPLACED_CORE_TYPES.contains(&kind)
 }
 
-/// A foreground interval on the sending device.
+/// A stretch of active use on the sending device: what
+/// [`crate::observe::usage_pieces`] derives from [`Foreground`] and
+/// [`Presence`] intervals. Devices don't send it any more; it is the shape
+/// usage takes in the local API, in history recorded before the observation
+/// model, and in the usage a node attributes to a silent browser.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     pub seconds: u32,
@@ -119,6 +130,71 @@ pub struct Usage {
     /// Media was playing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<bool>,
+}
+
+/// What was in front on the sending device, from the body's `time` for
+/// `duration_ms`: one interval of merged heartbeats (`docs/node.md`,
+/// "Observation"). Whether the person was using it is recorded separately,
+/// in [`Presence`] intervals; usage is derived from both.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Foreground {
+    pub duration_ms: u64,
+    /// Platform app id: an Android package name, a desktop app id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// Registrable domain, when the app is a browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// The service and category the catalogue gave it when it was recorded.
+    /// The account's mappings are applied when it is read, not here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// The section inside the service, where it can be seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// Window title. Sensitive: `detail` streams only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// It was playing sound: a browser tab with audio, for instance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub audible: bool,
+    /// Items scrolled past, such as short videos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<u32>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Whether the person was there, from the body's `time` for `duration_ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Presence {
+    pub duration_ms: u64,
+    pub state: PresenceState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceState {
+    /// Input within the platform's idle threshold.
+    Active,
+    /// No input for a while, with the session unlocked.
+    Idle,
+    /// The session was locked or the screen was off.
+    Locked,
+}
+
+impl PresenceState {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Idle => "idle",
+            Self::Locked => "locked",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,7 +317,9 @@ pub struct Cancel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mapping {
     pub op: MappingOp,
-    /// An app, domain or service.
+    /// An app, a domain (and its subdomains), a service, or a section of a
+    /// service. When several mappings name one activity, the most specific
+    /// member wins for labelling ([`Matcher::specificity`]).
     pub member: Matcher,
     pub label: Label,
 }
@@ -389,6 +467,33 @@ mod tests {
     }
 
     #[test]
+    fn foreground_and_presence_round_trip_through_a_body() {
+        let event = CoreEvent::Foreground(Foreground {
+            duration_ms: 90_500,
+            app: Some("firefox".into()),
+            domain: Some("youtube.com".into()),
+            service: Some("youtube".into()),
+            category: Some("video".into()),
+            audible: true,
+            ..Foreground::default()
+        });
+        let body = event.to_body(TimeMs(1_796_500_000_000));
+        assert_eq!(body.kind, "core/foreground");
+        assert_eq!(body.data["audible"], true);
+        assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(event));
+        let quiet = CoreEvent::Foreground(Foreground::default()).to_body(TimeMs(0));
+        assert!(quiet.data.get("audible").is_none());
+
+        let presence = CoreEvent::Presence(Presence {
+            duration_ms: 60_000,
+            state: PresenceState::Idle,
+        });
+        let body = presence.to_body(TimeMs(0));
+        assert_eq!(body.data["state"], "idle");
+        assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(presence));
+    }
+
+    #[test]
     fn only_replaced_types_may_have_a_slot() {
         for kind in ["core/heartbeat", "core/contribution", "core/total"] {
             assert!(may_have_slot(kind), "{kind}");
@@ -399,6 +504,8 @@ mod tests {
             "core/cancel",
             "core/mapping",
             "core/receipt",
+            "core/foreground",
+            "core/presence",
             "core/attestation",
             "core/something-newer",
         ] {

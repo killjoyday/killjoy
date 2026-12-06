@@ -315,9 +315,12 @@ fn the_day_adds_up_use_opens_unlocks_and_notifications() {
     let end = use_app(&device, &clock, VIDEO, NOON, 3);
     let end = use_app(&device, &clock, NOTES, end, 1);
     device.notification(NOTES.into(), end);
-    // Still in front, and not yet written out by the tracker.
+    // Still in front: the interval is open, and counts up to the last tick.
     device.foreground(Some(VIDEO.into()), end);
-    advance_to(&clock, end + 30_000);
+    for at in [end + 15_000, end + 30_000] {
+        advance_to(&clock, at);
+        device.tick(at);
+    }
 
     let day = device.day(end + 30_000);
     assert_eq!(day.start, NOON - 8 * HOUR);

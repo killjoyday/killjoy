@@ -177,6 +177,45 @@ pub struct Activity {
     pub local: Option<String>,
 }
 
+/// What a rule's aggregates over its target count on this device now: see
+/// [`crate::Engine::explain`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Explanation {
+    pub rule: RuleId,
+    /// One per aggregate over the rule's target (seconds, opens or items),
+    /// numbered as contributions number them.
+    pub aggregates: Vec<ExplainedAggregate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExplainedAggregate {
+    pub index: u32,
+    pub source: mast_model::Source,
+    /// The aggregate's threshold.
+    pub limit: f64,
+    pub window_start: TimeMs,
+    /// `None` for session and rolling windows, which run to now.
+    pub window_end: Option<TimeMs>,
+    /// This device's usage or opens that count, clipped to the window, with
+    /// the event each comes from: a `core/foreground` interval (one piece of
+    /// it, when presence cut it), a `core/usage` or a `core/session`.
+    pub counted: Vec<Counted>,
+    /// This device's own value: seconds, items or opens.
+    pub own: f64,
+    /// For a shared aggregate, what each of the subject's other devices
+    /// contributes for this window.
+    pub contributions: Vec<(ClientId, f64)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counted {
+    pub event: EventId,
+    pub start: TimeMs,
+    pub end: TimeMs,
+    #[serde(default)]
+    pub items: u32,
+}
+
 /// A block in force now.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveBlock {

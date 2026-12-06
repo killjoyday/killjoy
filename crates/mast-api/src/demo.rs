@@ -134,13 +134,13 @@ const HN: Use = site("news.ycombinator.com", Some("hacker_news"), Some("news"));
 const YOUTUBE_WEB: Use = site("youtube.com", Some("youtube"), Some("video"));
 const NETFLIX_WEB: Use = site("netflix.com", Some("netflix"), Some("video"));
 const REDDIT_WEB: Use = site("reddit.com", Some("reddit"), Some("social"));
-const DISCORD: Use = app("discord", Some("discord"), "messaging");
+const DISCORD: Use = app("discord", Some("discord"), "social/messaging");
 const STEAM: Use = app("steam", Some("steam"), "games");
 const SPOTIFY_DESKTOP: Use = app("Spotify", Some("spotify"), "music");
 const WIKIPEDIA: Use = site("en.wikipedia.org", None, None);
 
 const INSTAGRAM: Use = app("com.instagram.android", Some("instagram"), "social");
-const WHATSAPP: Use = app("com.whatsapp", Some("whatsapp"), "messaging");
+const WHATSAPP: Use = app("com.whatsapp", Some("whatsapp"), "social/messaging");
 const YOUTUBE: Use = app("com.google.android.youtube", Some("youtube"), "video");
 const TIKTOK: Use = app("com.zhiliaoapp.musically", Some("tiktok"), "social");
 const REDDIT: Use = app("com.reddit.frontpage", Some("reddit"), "social");
@@ -420,13 +420,14 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
                                 SessionCause::Unknown,
                             );
                         }
-                        let cause = if use_.category == Some("messaging") || random.chance(25) {
-                            SessionCause::Notification
-                        } else if random.chance(15) {
-                            SessionCause::Link
-                        } else {
-                            SessionCause::Launcher
-                        };
+                        let cause =
+                            if use_.category == Some("social/messaging") || random.chance(25) {
+                                SessionCause::Notification
+                            } else if random.chance(15) {
+                                SessionCause::Link
+                            } else {
+                                SessionCause::Launcher
+                            };
                         session(&backend, device, t, SessionKind::Open, Some(&use_), cause);
                         first = false;
                         t = t.plus(length * 1000);
