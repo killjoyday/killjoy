@@ -1,0 +1,558 @@
+//! The account as this device holds it: its identity, the account's ids and
+//! secret, the grants and revocations, and the stream keys.
+//!
+//! A standalone device holds all of these too, made the way account creation
+//! makes them but never sent anywhere. That way the rest of the node works the
+//! same with or without a relay.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use mast_crypto::{
+    new_account_id, new_ext_stream_id, new_person_id, sign_payload, unwrap_stream_key,
+    wrap_stream_key, AccountSecret, EncKeyPair, EncPublicKey, GrantSet, Identity, SignPublicKey,
+    Signed,
+};
+use mast_engine::{ClientFacts, Facts, StreamFacts};
+use mast_model::{
+    AccountId, AddBlockCap, ClientId, ClientKind, DirectoryEntry, GrantPayload, PersonId,
+    RevocationPayload, RuleCaps, StreamClass, StreamId, StreamKeyPayload, StreamOp, TimeMs,
+    ALL_STREAMS,
+};
+use mast_store::{AccountInfo, Store, StoredGrant, StoredRevocation, StoredStreamKey};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{NodeError, Result};
+
+/// The key in the store's key-value table holding [`Settings`].
+const SETTINGS_KEY: &str = "node/settings";
+
+/// Node settings that aren't secret and aren't part of [`AccountInfo`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Settings {
+    pub device_name: String,
+    /// `None` when standalone.
+    pub relay: Option<String>,
+    /// This device's own `ext` stream, for events added through the local API.
+    pub ext_stream: StreamId,
+}
+
+/// Every right a device of the account has. Devices are equals.
+pub(crate) fn device_streams() -> BTreeMap<String, Vec<StreamOp>> {
+    [(
+        ALL_STREAMS.to_owned(),
+        vec![StreamOp::Append, StreamOp::Read],
+    )]
+    .into()
+}
+
+pub(crate) fn device_rule_caps() -> RuleCaps {
+    RuleCaps {
+        add_block: Some(AddBlockCap {
+            max_retire_ms: None,
+        }),
+        add_allow: true,
+        retire: true,
+    }
+}
+
+/// The account material, loaded from or saved to the store.
+pub(crate) struct Account {
+    pub identity: Identity,
+    pub id: AccountId,
+    pub person: PersonId,
+    pub secret: AccountSecret,
+    /// base64url Ed25519 root keys.
+    pub roots: Vec<String>,
+    /// This device's own grant.
+    pub grant: String,
+    pub settings: Settings,
+    pub grants: GrantSet,
+    /// Every grant that verified, parsed, with its `registered_at`.
+    pub grant_list: Vec<(GrantPayload, TimeMs)>,
+    /// Every revocation that verified, parsed.
+    pub revocations: Vec<(RevocationPayload, TimeMs)>,
+    /// Private keys by stream and epoch.
+    pub private: BTreeMap<(StreamId, u32), EncKeyPair>,
+    /// The key to seal to for each stream: the latest epoch whose record verifies.
+    pub public: BTreeMap<StreamId, (u32, EncPublicKey)>,
+    /// `ext` streams other devices listed in their directories, with their owner.
+    pub ext_streams: BTreeMap<StreamId, ClientId>,
+    grant_texts: BTreeSet<String>,
+    revocation_texts: BTreeSet<String>,
+}
+
+impl Account {
+    pub fn me(&self) -> &ClientId {
+        self.identity.client_id()
+    }
+
+    pub fn standalone(&self) -> bool {
+        self.settings.relay.is_none()
+    }
+
+    /// Makes everything account creation makes: ids, the account secret, a
+    /// self-issued root grant and a key for each of this device's streams.
+    /// Standalone (`relay` is `None`) the root grant is taken as registered at
+    /// `now`; with a relay, the caller adds it as the relay lists it.
+    pub fn generate(
+        identity: Identity,
+        device_name: String,
+        relay: Option<String>,
+        now: TimeMs,
+    ) -> Result<(Self, Vec<OwnKey>)> {
+        let registered_at = now;
+        let id = new_account_id();
+        let person = new_person_id();
+        let secret = AccountSecret::generate();
+        let payload = GrantPayload {
+            v: 1,
+            account: id.clone(),
+            client: identity.client_id().clone(),
+            sign_key: identity.sign_key().to_b64(),
+            enc_key: identity.enc_key().to_b64(),
+            kind: ClientKind::Device,
+            person: person.clone(),
+            name: device_name.clone(),
+            streams: device_streams(),
+            rules: Some(device_rule_caps()),
+            issue: true,
+            issued_at: registered_at,
+            expires_at: None,
+            issuer: identity.client_id().clone(),
+        };
+        let grant = sign_payload(&identity, &payload);
+        let roots = vec![identity.sign_key().to_b64()];
+        let mut account = Self::assemble(
+            identity,
+            id,
+            person,
+            secret,
+            roots,
+            grant.clone(),
+            Settings {
+                device_name,
+                relay,
+                ext_stream: new_ext_stream_id(),
+            },
+        )?;
+        if account.standalone() {
+            account.add_grants(&[StoredGrant {
+                grant,
+                registered_at,
+            }])?;
+        }
+        let me = account.me().clone();
+        let mut streams = vec![
+            account.stream(StreamClass::Summary, None),
+            account.stream(StreamClass::Rules, None),
+            account.stream(StreamClass::State, None),
+            account.stream(StreamClass::Detail, Some(&me)),
+            account.settings.ext_stream.clone(),
+        ];
+        streams.dedup();
+        let keys = streams
+            .into_iter()
+            .map(|stream| account.new_key(stream, 1, registered_at))
+            .collect();
+        Ok((account, keys))
+    }
+
+    fn assemble(
+        identity: Identity,
+        id: AccountId,
+        person: PersonId,
+        secret: AccountSecret,
+        roots: Vec<String>,
+        grant: String,
+        settings: Settings,
+    ) -> Result<Self> {
+        let root_keys = roots
+            .iter()
+            .map(|root| SignPublicKey::from_b64(root))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            grants: GrantSet::new(id.clone(), root_keys),
+            identity,
+            id,
+            person,
+            secret,
+            roots,
+            grant,
+            settings,
+            grant_list: Vec::new(),
+            revocations: Vec::new(),
+            private: BTreeMap::new(),
+            public: BTreeMap::new(),
+            ext_streams: BTreeMap::new(),
+            grant_texts: BTreeSet::new(),
+            revocation_texts: BTreeSet::new(),
+        })
+    }
+
+    /// Builds the account a pairing response describes, for a joining device.
+    pub fn joined(
+        identity: Identity,
+        response: &mast_model::PairingResponse,
+        device_name: String,
+        relay: String,
+    ) -> Result<Self> {
+        let secret = AccountSecret::from_b64(&response.account_secret)?;
+        let signed = Signed::<GrantPayload>::parse(&response.grant, &response.account)?;
+        if signed.payload.client != *identity.client_id() {
+            return Err(NodeError::Conflict(
+                "the pairing response holds a grant for another client".into(),
+            ));
+        }
+        Self::assemble(
+            identity,
+            response.account.clone(),
+            response.person.clone(),
+            secret,
+            response.roots.clone(),
+            response.grant.clone(),
+            Settings {
+                device_name,
+                relay: Some(relay),
+                ext_stream: new_ext_stream_id(),
+            },
+        )
+    }
+
+    /// Loads the account from the store. `None` if the store has none yet.
+    pub fn load(store: &Store, now: TimeMs) -> Result<Option<Self>> {
+        let (Some(identity), Some(info), Some(secret), Some(settings)) = (
+            store.get_identity_key()?,
+            store.get_account_info()?,
+            store.get_account_secret()?,
+            store.kv_get_json::<Settings>(SETTINGS_KEY)?,
+        ) else {
+            return Ok(None);
+        };
+        let identity = Identity::from_bytes(&identity)?;
+        let secret: [u8; 32] = secret
+            .as_slice()
+            .try_into()
+            .map_err(|_| NodeError::Internal("stored account secret is not 32 bytes".into()))?;
+        let mut account = Self::assemble(
+            identity,
+            info.account,
+            info.person,
+            AccountSecret::from_bytes(secret),
+            info.roots,
+            info.grant,
+            settings,
+        )?;
+        account.add_grants(&store.list_grants()?)?;
+        account.add_revocations(&store.list_revocations()?)?;
+        for key in store.list_stream_keys(None)? {
+            if let Some(bytes) = store.get_stream_private_key(&key.stream, key.epoch)? {
+                let bytes: [u8; 32] = bytes
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| NodeError::Internal("stored stream key is not 32 bytes".into()))?;
+                account.private.insert(
+                    (key.stream.clone(), key.epoch),
+                    EncKeyPair::from_bytes(&bytes),
+                );
+            }
+        }
+        account.refresh_public(&store.list_stream_keys(None)?, now);
+        Ok(Some(account))
+    }
+
+    /// Saves everything but grants, revocations and stream keys, which are
+    /// saved as they arrive.
+    pub fn save(&self, store: &Store) -> Result<()> {
+        store.set_identity_key(self.identity.to_bytes().as_ref())?;
+        store.set_account_secret(self.secret.as_bytes())?;
+        store.set_account_info(&AccountInfo {
+            account: self.id.clone(),
+            person: self.person.clone(),
+            relay_url: self.settings.relay.clone().unwrap_or_default(),
+            grant: self.grant.clone(),
+            roots: self.roots.clone(),
+        })?;
+        store.kv_set_json(SETTINGS_KEY, &self.settings)?;
+        Ok(())
+    }
+
+    /// The id of a core stream.
+    pub fn stream(&self, class: StreamClass, owner: Option<&ClientId>) -> StreamId {
+        self.secret.stream_id(class, owner)
+    }
+
+    pub fn detail_stream(&self) -> StreamId {
+        self.stream(StreamClass::Detail, Some(self.me()))
+    }
+
+    /// Makes a key for one stream epoch and keeps it.
+    pub fn new_key(&mut self, stream: StreamId, epoch: u32, now: TimeMs) -> OwnKey {
+        let key = self.make_key(stream, epoch, now);
+        self.keep_key(&key);
+        key
+    }
+
+    /// Starts sealing to a key this device made.
+    pub fn keep_key(&mut self, key: &OwnKey) {
+        self.private
+            .insert((key.stream.clone(), key.epoch), key.pair.clone());
+        self.public.insert(
+            key.stream.clone(),
+            (key.epoch, key.pair.public_key().clone()),
+        );
+    }
+
+    /// Makes a key for one stream epoch and a signed record announcing it,
+    /// without using it yet.
+    pub fn make_key(&self, stream: StreamId, epoch: u32, now: TimeMs) -> OwnKey {
+        let pair = EncKeyPair::generate();
+        let record = sign_payload(
+            &self.identity,
+            &StreamKeyPayload {
+                v: 1,
+                account: self.id.clone(),
+                stream: stream.clone(),
+                epoch,
+                enc_key: pair.public_key().to_b64(),
+                issued_at: now,
+                issuer: self.me().clone(),
+            },
+        );
+        OwnKey {
+            stream,
+            epoch,
+            pair,
+            record,
+        }
+    }
+
+    /// Saves a key this device made.
+    pub fn save_key(store: &Store, key: &OwnKey) -> Result<()> {
+        store.put_stream_key(&key.stream, key.epoch, &key.record)?;
+        store.set_stream_private_key(&key.stream, key.epoch, key.pair.to_bytes().as_ref())?;
+        Ok(())
+    }
+
+    /// Adds grants in registration order. A grant whose issuer is unknown is
+    /// retried after the others, and skipped if it still can't be placed.
+    /// Returns whether anything was added.
+    pub fn add_grants(&mut self, grants: &[StoredGrant]) -> Result<bool> {
+        let mut pending: Vec<&StoredGrant> = grants
+            .iter()
+            .filter(|g| !self.grant_texts.contains(&g.grant))
+            .collect();
+        pending.sort_by_key(|g| g.registered_at);
+        let mut added = false;
+        loop {
+            let before = pending.len();
+            pending.retain(|g| match self.grants.add_grant(&g.grant, g.registered_at) {
+                Ok(()) => {
+                    if let Ok(signed) = Signed::<GrantPayload>::parse(&g.grant, &self.id) {
+                        self.grant_list.push((signed.payload, g.registered_at));
+                    }
+                    self.grant_texts.insert(g.grant.clone());
+                    added = true;
+                    false
+                }
+                Err(_) => true,
+            });
+            if pending.is_empty() || pending.len() == before {
+                return Ok(added);
+            }
+        }
+    }
+
+    /// Adds revocations whose issuer is known and whose signature verifies.
+    /// Returns the clients newly revoked.
+    pub fn add_revocations(&mut self, revocations: &[StoredRevocation]) -> Result<Vec<ClientId>> {
+        let mut pending: Vec<&StoredRevocation> = revocations
+            .iter()
+            .filter(|r| !self.revocation_texts.contains(&r.revocation))
+            .collect();
+        pending.sort_by_key(|r| r.registered_at);
+        let mut revoked = Vec::new();
+        for r in pending {
+            if self
+                .grants
+                .add_revocation(&r.revocation, r.registered_at)
+                .is_ok()
+            {
+                if let Ok(signed) = Signed::<RevocationPayload>::parse(&r.revocation, &self.id) {
+                    revoked.push(signed.payload.client.clone());
+                    self.revocations.push((signed.payload, r.registered_at));
+                }
+                self.revocation_texts.insert(r.revocation.clone());
+            }
+        }
+        Ok(revoked)
+    }
+
+    /// The time at which to check stream key records: now, but no earlier
+    /// than the latest registration, so a slightly slow clock estimate doesn't
+    /// reject a record whose issuer was registered a moment ago.
+    fn check_time(&self, now: TimeMs) -> TimeMs {
+        self.grant_list
+            .iter()
+            .map(|(_, at)| *at)
+            .max()
+            .map_or(now, |latest| latest.max(now))
+    }
+
+    /// Picks, for each stream, the latest epoch whose record verifies.
+    pub fn refresh_public(&mut self, records: &[StoredStreamKey], now: TimeMs) {
+        let at = self.check_time(now);
+        for key in records {
+            if self
+                .public
+                .get(&key.stream)
+                .is_some_and(|(epoch, _)| *epoch >= key.epoch)
+            {
+                continue;
+            }
+            let Ok(payload) = self.grants.verify_stream_key(&key.record, at) else {
+                continue;
+            };
+            if payload.stream != key.stream || payload.epoch != key.epoch {
+                continue;
+            }
+            if let Ok(public) = EncPublicKey::from_b64(&payload.enc_key) {
+                self.public.insert(key.stream.clone(), (key.epoch, public));
+            }
+        }
+    }
+
+    /// Unwraps a stream key wrapped to this device and keeps it.
+    pub fn unwrap_key(
+        &mut self,
+        stream: &StreamId,
+        epoch: u32,
+        wrapped: &str,
+    ) -> Result<EncKeyPair> {
+        let pair = unwrap_stream_key(&self.identity, wrapped, stream, epoch)?;
+        self.private.insert((stream.clone(), epoch), pair.clone());
+        Ok(pair)
+    }
+
+    /// Wraps every private key this device holds to `reader`.
+    pub fn wrap_all_to(
+        &self,
+        reader: &ClientId,
+        reader_key: &EncPublicKey,
+    ) -> Result<Vec<(StreamId, u32, String)>> {
+        self.private
+            .iter()
+            .map(|((stream, epoch), pair)| {
+                Ok((
+                    stream.clone(),
+                    *epoch,
+                    wrap_stream_key(pair, stream, *epoch, reader, reader_key)?,
+                ))
+            })
+            .collect()
+    }
+
+    /// The payload of the newest grant of each client, valid now if it has a
+    /// valid one, otherwise the newest registered.
+    pub fn clients(&self, now: TimeMs) -> BTreeMap<ClientId, (GrantPayload, bool)> {
+        let mut out = BTreeMap::new();
+        // `grant_list` is in registration order, so the last grant seen for a
+        // client is its newest.
+        for (payload, _) in &self.grant_list {
+            out.insert(payload.client.clone(), (payload.clone(), false));
+        }
+        let at = self.check_time(now);
+        for (client, entry) in out.iter_mut() {
+            if let Some(grant) = self.grants.grant_at(client, at) {
+                *entry = (grant.clone(), true);
+            }
+        }
+        out
+    }
+
+    /// What the engine needs to know about clients and streams.
+    pub fn facts(&self, now: TimeMs) -> Facts {
+        let mut facts = Facts::new(self.me().clone());
+        for (client, (grant, _)) in self.clients(now) {
+            if grant.kind == ClientKind::Device {
+                facts.streams.insert(
+                    self.stream(StreamClass::Detail, Some(&client)),
+                    StreamFacts {
+                        class: StreamClass::Detail,
+                        owner: Some(client.clone()),
+                    },
+                );
+            }
+            facts.clients.insert(
+                client,
+                ClientFacts {
+                    kind: grant.kind,
+                    person: grant.person,
+                    rules: grant.rules,
+                },
+            );
+        }
+        for class in [StreamClass::Summary, StreamClass::Rules, StreamClass::State] {
+            facts
+                .streams
+                .insert(self.stream(class, None), StreamFacts { class, owner: None });
+        }
+        let own_ext = (self.settings.ext_stream.clone(), self.me().clone());
+        for (stream, owner) in self.ext_streams.iter().chain([(&own_ext.0, &own_ext.1)]) {
+            facts.streams.entry(stream.clone()).or_insert(StreamFacts {
+                class: StreamClass::Ext,
+                owner: Some(owner.clone()),
+            });
+        }
+        facts
+    }
+
+    /// The `ext` streams a device lists in its `core/directory`. Only the
+    /// entries naming the sender itself as owner are taken, so one device
+    /// can't claim a stream for another.
+    pub fn note_directory(&mut self, sender: &ClientId, entries: &[DirectoryEntry]) -> bool {
+        let mut changed = false;
+        for entry in entries {
+            if entry.class == StreamClass::Ext && entry.owner.as_ref() == Some(sender) {
+                changed |= self
+                    .ext_streams
+                    .insert(entry.stream.clone(), sender.clone())
+                    .is_none();
+            }
+        }
+        changed
+    }
+
+    /// The directory this device publishes.
+    pub fn directory(&self) -> mast_model::Directory {
+        mast_model::Directory {
+            streams: vec![DirectoryEntry {
+                stream: self.settings.ext_stream.clone(),
+                class: StreamClass::Ext,
+                owner: Some(self.me().clone()),
+                name: self.settings.device_name.clone(),
+            }],
+        }
+    }
+
+    /// The valid devices that may read `stream`, with their encryption keys.
+    pub fn readers(&self, stream: &StreamId, now: TimeMs) -> Vec<(ClientId, EncPublicKey)> {
+        self.clients(now)
+            .into_iter()
+            .filter(|(_, (grant, valid))| *valid && grant.allows(stream, StreamOp::Read))
+            .filter_map(|(client, (grant, _))| {
+                EncPublicKey::from_b64(&grant.enc_key)
+                    .ok()
+                    .map(|key| (client, key))
+            })
+            .collect()
+    }
+}
+
+/// A stream key this device made, with its signed record.
+#[derive(Clone)]
+pub(crate) struct OwnKey {
+    pub stream: StreamId,
+    pub epoch: u32,
+    pub pair: EncKeyPair,
+    pub record: String,
+}
