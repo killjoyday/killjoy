@@ -41,11 +41,17 @@ Updated as work lands. Newest first.
 - A shared limit no longer lags: a device sends its count when its own or another device's brings the total within reach of the limit, when its count crosses it, and when counting stops, otherwise once a minute. With n devices each overshoots by at most (n−1)(5 s + relay delay); `mast-node-e2e` sees well under a second and fails past 7 s. A contribution replaced before it was sent is dropped from the outbox and the engine. See `docs/node.md`.
 - A waiting pairing or invitation can be cancelled (`POST /pairing/cancel`, `mast pair cancel`, the dashboard and Android). Cancelling leaves a withdrawal where the answer would go, so the other device refuses to go on, and revokes the grant if it had just made one.
 - The Android app can add a person from a root, join as a new person, cancel while waiting, and lists devices by whose they are. Built and unit-tested; not yet tried on a device.
+- An app action is sent again when its block lifts and comes back while the app stays in front (a way through running out, a schedule starting again); it used to be sent once per time the app came to the front.
 - The web app's cache no longer discards itself on every reload (it still required the sender name that grant version 2 removed).
 
 ## In progress
 
-Nothing.
+- `lane/android-accept`: merging `lane/android` (more rule options and four ways through a block, built against the node before interval observation and running on a real phone as `net.callumalpass.mast`), then a screen for accepting a rule about you, then every Android flow since the Keystore upgrade walked on a fresh emulator.
+- `lane/relay-retention`: devices telling the relay what it may delete.
+- `lane/mappings`: decision F on devices, and mappings in proposals.
+- `lane/native-sound`: sound from native apps on Linux and Windows.
+- `lane/web-deployed`: the web app's suite against the published page and the deployed relay, WebKit, and per-device rule progress in the browser.
+- `lane/standalone-time`: a device with no account losing time at every restart, so schedules drift.
 
 ## Next
 
