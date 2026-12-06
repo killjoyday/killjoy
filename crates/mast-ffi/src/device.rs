@@ -43,9 +43,10 @@ pub(crate) mod time;
 use crate::types::{
     AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
     DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
-    DeviceUsage, EventView, EventsFilter, ExitState, Observation, ObservationKind,
-    PairingAcceptedView, PairingCancelledView, PairingStartedView, PairingStateView, Progress,
-    ReceiptOutcome, Restriction, RuleView,
+    DeviceUsage, EventView, EventsFilter, ExitState, MissingRulesView, Observation,
+    ObservationKind, PairingAcceptedView, PairingCancelledView, PairingStartedView,
+    PairingStateView, Progress, ReceiptOutcome, ReleaseStartedView, ReleaseView, ReleasesView,
+    Restriction, RuleView,
 };
 
 #[derive(Default)]
@@ -900,6 +901,63 @@ impl Device {
             device_id: revoked.device.to_string(),
             revoked_at: revoked.revoked_at.0,
         })
+    }
+
+    /// The devices this one is missing rules from, and the releases of
+    /// them (`docs/local-api.md`, `GET /releases`).
+    pub fn releases(&self) -> Result<ReleasesView, DeviceError> {
+        let node = self.node();
+        let listed = self.runtime.block_on(node.releases())?;
+        Ok(ReleasesView {
+            missing: listed
+                .missing
+                .into_iter()
+                .map(|m| MissingRulesView {
+                    rule_id: mast_engine::missing_rule_id(&m.device).to_string(),
+                    device_id: m.device.to_string(),
+                    name: m.name,
+                    revoked: m.revoked,
+                    pruned: m.pruned,
+                    blocking: m.blocking,
+                    released_at: m.released_at.map(|t| t.0),
+                })
+                .collect(),
+            releases: listed
+                .releases
+                .into_iter()
+                .map(|r| ReleaseView {
+                    event_id: r.event.to_string(),
+                    device_id: r.device.to_string(),
+                    device_name: r.device_name,
+                    by_name: r.by_name,
+                    at: r.at.map(|t| t.0),
+                    counts_here: r.counts_here,
+                    cancelled: r.cancelled,
+                    can_cancel: r.can_cancel,
+                })
+                .collect(),
+        })
+    }
+
+    /// Gives up a lost device's missing rules, revoking it first if needed
+    /// (`POST /devices/{id}/release`).
+    pub fn release_device(&self, device_id: String) -> Result<ReleaseStartedView, DeviceError> {
+        let parsed =
+            ClientId::parse(&device_id).map_err(|e| DeviceError::Invalid(e.to_string()))?;
+        let node = self.node();
+        let started = self.runtime.block_on(node.release_device(parsed))?;
+        Ok(ReleaseStartedView {
+            event_id: started.event.to_string(),
+            at: started.at.map(|t| t.0),
+        })
+    }
+
+    /// Cancels a release during its week (`POST /releases/{event}/cancel`).
+    pub fn cancel_release(&self, event_id: String) -> Result<(), DeviceError> {
+        let event = EventId::parse(&event_id).map_err(|e| DeviceError::Invalid(e.to_string()))?;
+        let node = self.node();
+        self.runtime.block_on(node.cancel_release(event))?;
+        Ok(())
     }
 
     pub fn query_events(&self, filter: EventsFilter) -> Result<Vec<EventView>, DeviceError> {

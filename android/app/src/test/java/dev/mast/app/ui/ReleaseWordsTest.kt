@@ -1,0 +1,61 @@
+package dev.mast.app.ui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import uniffi.mast_ffi.MissingRulesView
+import uniffi.mast_ffi.ReleaseView
+import uniffi.mast_ffi.ReleasesView
+
+class ReleaseWordsTest {
+    private val now = 1_796_644_800_000L
+    private val week = 7L * 24 * 60 * 60 * 1000
+
+    private fun missing(revoked: Boolean = true, pruned: Boolean = false, releasedAt: Long? = null) = MissingRulesView(
+        deviceId = "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ruleId = "r_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        name = "old phone",
+        revoked = revoked,
+        pruned = pruned,
+        blocking = releasedAt == null || releasedAt > now,
+        releasedAt = releasedAt,
+    )
+
+    private fun release(at: Long?, cancelled: Boolean = false, countsHere: Boolean = true) = ReleaseView(
+        eventId = "01JREL0000000000000000000A",
+        deviceId = "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        deviceName = "old phone",
+        byName = "Laptop",
+        at = at,
+        countsHere = countsHere,
+        cancelled = cancelled,
+        canCancel = !cancelled,
+    )
+
+    @Test
+    fun sayWhyEverythingIsBlocked() {
+        assertEquals("Old phone says it set rules that haven't reached this phone.", ReleaseWords.why(missing()))
+        assertTrue(ReleaseWords.why(missing(pruned = true)).contains("asked the relay to delete rules"))
+        assertTrue(ReleaseWords.state(missing(), now).contains("seven days"))
+        assertTrue(ReleaseWords.state(missing(releasedAt = now + week), now).startsWith("Its missing rules are given up "))
+    }
+
+    @Test
+    fun theConfirmationSaysItTakesAWeekAndWhatIsLost() {
+        val lines = ReleaseWords.confirm(missing(revoked = false))
+        assertEquals("Old phone is removed from the account first.", lines.first())
+        assertTrue(lines.any { it.contains("seven days") })
+        assertTrue(lines.any { it.contains("lost for good") })
+        assertEquals(2, ReleaseWords.confirm(missing()).size)
+    }
+
+    @Test
+    fun onlyReleasesStillWaitingAreListed() {
+        val all = ReleasesView(
+            missing = listOf(missing()),
+            releases = listOf(release(now + week), release(now - 1), release(now + week, cancelled = true), release(null)),
+        )
+        assertEquals(2, ReleaseWords.waiting(all, now).size)
+        assertTrue(ReleaseWords.pending(release(null, countsHere = false), now).endsWith("It doesn't lift anything on this phone."))
+    }
+}
