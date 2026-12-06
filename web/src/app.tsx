@@ -88,6 +88,8 @@ export function App() {
   useEffect(() => {
     const name = SCREENS.find(([k]) => k === active)?.[1] ?? 'Today';
     document.title = `${name} · Mast`;
+    // On narrow screens the nav scrolls sideways; keep the current screen in view.
+    document.querySelector('.nav a[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [active]);
 
   if (c === 'no-token' || c === 'unauthorized') {
@@ -116,13 +118,25 @@ export function App() {
         <Foot />
       </nav>
       <main id="main" tabIndex={-1}>
-        {c === 'offline' && (
-          <div class="banner" role="alert">
-            <strong>The Mast service isn’t running.</strong> What you see may be out of date, and changes can’t be made.
-            This page reconnects by itself when the service starts again (<code>systemctl --user start mastd</code>).
+        {c === 'offline' && !status.value ? (
+          <div class="state">
+            <h1>The Mast service isn’t running</h1>
+            <p>
+              This page talks to the Mast service on this computer, and it isn’t answering. Start it again (the
+              program is <code>mastd</code>) and this page connects by itself; there’s no need to reload.
+            </p>
           </div>
+        ) : (
+          <>
+            {c === 'offline' && (
+              <div class="banner" role="alert">
+                <strong>The Mast service isn’t running.</strong> What you see may be out of date, and changes can’t be
+                made. This page reconnects by itself when <code>mastd</code> starts again.
+              </div>
+            )}
+            {c === 'starting' && !status.value ? <p class="loading">Connecting to the Mast service…</p> : <Screen />}
+          </>
         )}
-        {c === 'starting' && !status.value ? <p class="loading">Connecting to the Mast service…</p> : <Screen />}
       </main>
     </div>
   );

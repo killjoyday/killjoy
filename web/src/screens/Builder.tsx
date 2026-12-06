@@ -33,6 +33,7 @@ import {
   retireText,
   ruleParagraph,
   ruleSentence,
+  targetText,
 } from '../lib/describe';
 import { durationWords } from '../lib/format';
 import { go, href } from '../lib/route';
@@ -557,7 +558,8 @@ export function Builder({ fromId }: { fromId: string | null }) {
   const issues = [...(showIssues ? local : []), ...(serverIssue ? [serverIssue] : [])];
   const rule = draftToRule(draft);
   const preview: Rule = { id: 'r_preview', owner: c.person ?? 'p_you', subject: c.person ?? 'p_you', ...rule } as Rule;
-  const targetWord = draft.targetMode === 'any' && draft.matchers.length === 0 ? 'the target' : 'the target';
+  // How the condition editor names the rule's own target: "Time spent on video".
+  const targetWord = draft.targetMode === 'any' && draft.matchers.length === 0 ? 'the target' : targetText(rule.target, c);
   const offline = connection.value === 'offline';
 
   const startReview = () => {

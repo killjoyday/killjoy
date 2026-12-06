@@ -383,7 +383,9 @@ function Lookup() {
           Look up
         </button>
       </form>
-      <p class="help">As the service resolves it now, including your changes below.</p>
+      <p class="help" style={{ marginBottom: '28px' }}>
+        As the service resolves it now, including your changes below.
+      </p>
       {error && <p class="error-text">{error}</p>}
       {result && a && (
         <p role="status" style={{ marginTop: '10px' }}>

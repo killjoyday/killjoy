@@ -192,3 +192,12 @@ test('every screen is reachable from the keyboard', async ({ page }) => {
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Devices', level: 1 })).toBeVisible();
 });
+
+test('when the service is down the page says so, then recovers', async ({ page }) => {
+  let down = true;
+  await page.route('**/v1/**', (route) => (down ? route.abort('connectionrefused') : route.continue()));
+  await page.goto(`/?token=demo-token-not-secret-demo-token-not-secret-0000#/today`);
+  await expect(page.getByRole('heading', { name: 'The Mast service isn’t running' })).toBeVisible();
+  down = false;
+  await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible({ timeout: 15_000 });
+});

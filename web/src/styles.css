@@ -1228,10 +1228,6 @@ svg.chart g:focus {
   border-left-style: dashed;
 }
 
-.cond.invalid {
-  border-left-color: var(--danger);
-}
-
 .cond-head {
   display: flex;
   align-items: center;
@@ -1625,4 +1621,24 @@ table.devices tr.group th {
   padding-top: 18px;
   font-weight: 600;
   border-bottom: 0;
+}
+
+@media (max-width: 640px) {
+  .action-list li {
+    grid-template-columns: 1.6em minmax(0, 1fr);
+  }
+  .action-list li > :last-child {
+    grid-column: 2;
+  }
+}
+
+td.num {
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .bars li {
+    grid-template-columns: 7.5em minmax(0, 1fr) 4.5em;
+    gap: 8px;
+  }
 }

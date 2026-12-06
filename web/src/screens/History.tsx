@@ -181,7 +181,7 @@ export function History() {
                     {dayCount > 1 && <th>Each day</th>}
                     <th class="r">Total</th>
                     {dayCount > 1 && <th class="r">A day</th>}
-                    <th class="r">Share</th>
+                    <th class="r hide-narrow">Share</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -214,7 +214,7 @@ export function History() {
                         )}
                         <td class="r num">{duration(r.seconds)}</td>
                         {dayCount > 1 && <td class="r num muted">{duration(r.seconds / dayCount)}</td>}
-                        <td class="r num muted">{percent(r.seconds, total)}</td>
+                        <td class="r num muted hide-narrow">{percent(r.seconds, total)}</td>
                       </tr>
                     );
                   })}

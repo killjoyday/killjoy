@@ -8,7 +8,7 @@
     "test": "vitest run",
     "typecheck": "tsc -p . --noEmit",
     "e2e": "playwright test",
-    "demo": "node scripts/demo.mjs"
+    "demo": "../target/debug/examples/dashboard-demo"
   },
   "dependencies": {
     "@preact/signals": "2.11.4",

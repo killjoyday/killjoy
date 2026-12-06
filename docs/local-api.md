@@ -7,12 +7,45 @@ The types below live in `crates/mast-api` and are shared by the server, the CLI 
 ## Transport
 
 - **Unix socket** on Linux and macOS: `$XDG_RUNTIME_DIR/mast/mast.sock`. The server creates the `mast` directory with mode 700 if it is missing, binds the socket with mode 600, replaces a stale socket left by a crashed run, refuses to start if another server answers on the path or something that isn't a socket is there, and removes the socket on a clean shutdown. Anything running as the same user is trusted with full access. This is what `mast` (the CLI) and the MCP server use. Clients look at `$MAST_SOCKET` first, then the default path; the CLI also takes `--socket`.
-- **Loopback TCP** on `127.0.0.1`, off by default, for clients that can't open a Unix socket, such as a browser extension. Every request then needs `Authorization: Bearer <token>`, where the token names a local client with a scope. Not built yet.
+- **Loopback TCP** on `127.0.0.1`, for the dashboard in a browser. It serves the same API plus the dashboard's files, and every API request needs a bearer token. See [Loopback and the dashboard](#loopback-and-the-dashboard).
 - On Android the same operations are reached in-process through `mast-ffi`, using the same types (`mast-api` without its `server` and `client` features).
 
 Requests and responses are JSON over HTTP/1.1. Paths are under `/v1`. Times are milliseconds since the Unix epoch (`TimeMs`); durations are milliseconds unless a field name says `seconds`. Query parameters are URL-encoded; absent optional fields are left out of responses rather than sent as `null`, except where noted.
 
 Every list response is an object holding one named array, so fields can be added later.
+
+### Loopback and the dashboard
+
+The dashboard is a web page served by the node itself on `127.0.0.1:47310` (`mast_api::loopback::DEFAULT_PORT`). A browser can't open the Unix socket, and any web page the person visits can send requests to loopback addresses, so this transport carries its own checks:
+
+- **Bound to `127.0.0.1` only.** `serve_tcp` refuses any other address.
+- **A bearer token on every API request.** The token is 64 random hex characters in `loopback-token`, beside the socket, mode 600 in a mode-700 directory. The node creates it on first start and replaces it if it is malformed or readable by anyone else. Requests under `/v1` without `Authorization: Bearer <token>` get `401` with code `forbidden`. The comparison takes the same time whatever the token. A token in the query string is never accepted by the API.
+- **Host and Origin.** `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, which defeats DNS rebinding. A request carrying an `Origin` must come from that same origin, and an API request carrying `Sec-Fetch-Site` must be `same-origin` or `none`. Anything else gets `403`.
+- **The dashboard's files** are embedded in the binary at build time (below) and served with their content types. Hashed files under `/assets/` are cached for a year; everything else must be revalidated. API responses are `no-store`.
+- **Headers on every response:** a Content-Security-Policy that allows nothing but this origin (`default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; …; frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` and same-origin `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy`.
+- **`loopback-address`**, beside the socket, holds the address actually bound. The server writes it once it is listening and removes it on shutdown.
+
+`mast open` reads both files and opens `http://127.0.0.1:<port>/?token=<token>` in the default browser (`--print` only prints it). The page takes the token from the address once, keeps it in `sessionStorage` for that tab, and removes it from the address bar and history. Closing the tab forgets it.
+
+`/watch` is read by the page with `fetch` and a streamed body, because `EventSource` can't send an `Authorization` header.
+
+**Starting it.** The node serves both transports from the same backend, each with its own shutdown future:
+
+```rust
+use mast_api::{loopback, server, tcp};
+
+let token = tcp::Token::load_or_create(&loopback::token_path(&socket))?;
+let options = tcp::LoopbackOptions::new(token).address_file(loopback::address_path(&socket));
+let addr = std::net::SocketAddr::from(([127, 0, 0, 1], loopback::DEFAULT_PORT));
+tokio::try_join!(
+    server::serve_unix(&socket, backend.clone(), shutdown_signal()),
+    tcp::serve_tcp(addr, backend, options, shutdown_signal()),
+)?;
+```
+
+`backend` is the `Arc<dyn Backend>`; `shutdown_signal()` stands for whatever future the node already passes to `serve_unix`. If the port is taken, `serve_tcp` returns the bind error; the node may log it and keep serving the socket, since only the dashboard needs TCP.
+
+**The dashboard's files.** `crates/mast-api/build.rs` embeds whatever is in `web/build` (or `$MAST_WEB_BUILD`) when the `server` feature is on. Build it first with `pnpm install && pnpm build` in `web/`. Without it, a clean clone still compiles: the API works, and the dashboard's paths answer `503` with a page saying how to build it.
 
 ## Errors
 
@@ -280,6 +313,7 @@ Record that something happened on this device, such as a scanned tag. The body i
 | `mast map add/remove <member> --category or --service` | `POST /mappings` |
 | `mast decide --app/--domain` | `GET /decide` |
 | `mast attest <kind> [--subject --value --detail]` | `POST /attestations` |
+| `mast open [--print]` | Opens the dashboard, signed in (see [Loopback and the dashboard](#loopback-and-the-dashboard)) |
 | `mast mcp [--max-retire-hours N]` | The MCP server below |
 
 Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago), `HH:MM` (today), `YYYY-MM-DD`, `YYYY-MM-DD HH:MM` or milliseconds. Durations are like `90s`, `45m`, `1h20m`, `2d`. Matchers are `category:video`, `service:youtube`, `app:…`, `domain:…`, `section:youtube/shorts` or `device:c_…`. Actions are `block`, `block-close`, `inform`, `intent`, `grayscale`, `hide-section`, `hold-notifications`, `lock-out`, `wait:30s`, `slow:150` (kbps) or `task:math`. Template commands take `--target` (repeatable), `--all-except` or `--everything`, plus `--retire-delay`, `--zone` and `--day-resets`.
