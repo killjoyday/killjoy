@@ -124,6 +124,10 @@ function webApp(): Plugin {
           '  X-Content-Type-Options: nosniff',
           '  Referrer-Policy: no-referrer',
           '  Cross-Origin-Opener-Policy: same-origin',
+          // With COOP alone WebKit warns on every load that the page isn't
+          // cross-origin isolated. Everything the page loads is its own, and
+          // its fetches to the relay are CORS requests, so it can be.
+          '  Cross-Origin-Embedder-Policy: require-corp',
           '  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()',
           '',
         ].join('\n'),

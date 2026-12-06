@@ -36,8 +36,13 @@ export function pageIsCurrent(): Promise<boolean> {
   current ??= (async () => {
     if (!DEPLOYED) return true;
     const response = await fetch(`${APP}/build.txt`);
-    const commit = /^commit: ([0-9a-f]{7,40})$/m.exec(await response.text())?.[1];
+    const line = /^commit: ([0-9a-f]{7,40})(.*)$/m.exec(await response.text());
+    const commit = line?.[1];
     if (!commit) throw new Error(`${APP}/build.txt names no commit`);
+    if (line[2]) {
+      console.log(`The page under test is built from ${commit}${line[2]}: treating it as older.`);
+      return false;
+    }
     const root = join(import.meta.dirname, '../..');
     let newer: string;
     try {

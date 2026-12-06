@@ -8,7 +8,8 @@ import { APP, DEPLOYED, RELAY } from './e2e-app/target';
 //      relay/.dev.vars; this starts `wrangler dev` if nothing answers;
 //   2. the device: `rcargo --pull mastd --pull mast build -p mastd -p mast-cli`;
 //   3. the page: `pnpm build:core`, then
-//      `MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app`.
+//      `MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app`; it is served
+//      by `wrangler dev` as Cloudflare serves it, headers and all.
 //
 // Then `pnpm e2e:app` (add `--browser=firefox` or `--browser=webkit`). Each
 // test file starts its own `mastd`.
@@ -54,11 +55,16 @@ export default defineConfig({
           env: { CI: '1', WRANGLER_SEND_METRICS: 'false' },
           timeout: 60_000,
         },
+        // build-app/ as Cloudflare serves it, with its _headers (the CSP,
+        // COOP and COEP), which `vite preview` leaves out.
         {
-          command: `pnpm exec vite preview --mode app --port ${port} --strictPort --host 127.0.0.1`,
+          command: `pnpm exec wrangler dev --config ../web/wrangler.app.jsonc --port ${port} --ip 127.0.0.1`,
+          cwd: '../relay',
           url: `http://127.0.0.1:${port}/`,
           reuseExistingServer: false,
           stdout: 'ignore',
+          env: { CI: '1', WRANGLER_SEND_METRICS: 'false' },
+          timeout: 60_000,
         },
       ],
 });
