@@ -1,0 +1,377 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Deny all permissions by default; each job requests only what it needs.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # required by dorny/paths-filter to list changed files on PRs
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      deny: ${{ steps.filter.outputs.deny }}
+      relay: ${{ steps.filter.outputs.relay }}
+      web: ${{ steps.filter.outputs.web }}
+      extension: ${{ steps.filter.outputs.extension }}
+      sdk_ts: ${{ steps.filter.outputs.sdk_ts }}
+      android: ${{ steps.filter.outputs.android }}
+      has_web: ${{ steps.present.outputs.web }}
+      has_extension: ${{ steps.present.outputs.extension }}
+      has_sdk_ts: ${{ steps.present.outputs.sdk_ts }}
+      has_android: ${{ steps.present.outputs.android }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Check optional subprojects
+        id: present
+        shell: bash
+        run: |
+          {
+            echo "web=$(test -f web/package.json && echo true || echo false)"
+            echo "extension=$(test -f extension/package.json && echo true || echo false)"
+            echo "sdk_ts=$(test -f sdk/ts/package.json && echo true || echo false)"
+            echo "android=$(test -d android && test -d crates/mast-ffi && test -f scripts/android-build-core.sh && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
+        id: filter
+        with:
+          filters: |
+            rust:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'crates/**'
+              - 'tests/**'
+              - 'testdata/vectors/**'
+              - '.github/workflows/ci.yml'
+            deny:
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'crates/**/Cargo.toml'
+              - 'deny.toml'
+              - '.github/workflows/ci.yml'
+            relay:
+              - 'relay/**'
+              - 'testdata/vectors/**'
+              - '.github/workflows/ci.yml'
+            web:
+              - 'web/**'
+              - '.github/workflows/ci.yml'
+            extension:
+              - 'extension/**'
+              - 'crates/mast-catalog/**'
+              - '.github/workflows/ci.yml'
+            sdk_ts:
+              - 'sdk/ts/**'
+              - 'testdata/vectors/**'
+              - '.github/workflows/ci.yml'
+            android:
+              - 'android/**'
+              - 'crates/mast-ffi/**'
+              - 'scripts/android-build-*.sh'
+              - '.github/workflows/ci.yml'
+
+  rust:
+    name: Rust (Linux)
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        shell: bash
+        run: |
+          # rust-toolchain.toml selects stable with clippy and rustfmt.
+          rustup show active-toolchain
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c87fa44b360b52f1a60b94373e2c65a9ef2 # v2.9.3
+        with:
+          prefix-key: linux
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Check wasm32-unknown-unknown crates
+        run: cargo check --target wasm32-unknown-unknown -p mast-model -p mast-crypto -p mast-engine
+
+  windows:
+    name: Rust (Windows, experimental)
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
+    runs-on: windows-latest
+    # Experimental until the Windows platform lane lands and Unix-only
+    # assumptions in mast-api/mast-cli are gated cleanly.
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        shell: pwsh
+        run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@d1527c87fa44b360b52f1a60b94373e2c65a9ef2 # v2.9.3
+        with:
+          prefix-key: windows
+
+      - name: Check workspace (excluding mast-linux)
+        shell: pwsh
+        run: cargo check --workspace --exclude mast-linux
+
+  deny:
+    name: cargo-deny
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.deny == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      # Licences are catalogued in deny.toml but not enforced here until Mast
+      # picks a licence; run `cargo deny check licenses` locally to audit them.
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+        with:
+          command: check
+          arguments: --all-features
+          command-arguments: advisories bans sources
+
+  relay:
+    name: Relay
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.relay == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: relay/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Tests
+        run: pnpm run test
+
+  web:
+    name: Web dashboard
+    needs: changes
+    if: >-
+      needs.changes.outputs.has_web == 'true' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.web == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run --if-present typecheck
+
+      - name: Tests
+        run: pnpm run --if-present test
+
+      - name: Build
+        run: pnpm run --if-present build
+
+  extension:
+    name: Browser extension
+    needs: changes
+    if: >-
+      needs.changes.outputs.has_extension == 'true' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.extension == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: extension/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run --if-present typecheck
+
+      - name: Tests
+        run: pnpm run --if-present test
+
+      - name: Build
+        run: pnpm run --if-present build
+
+  sdk-ts:
+    name: TypeScript SDK
+    needs: changes
+    if: >-
+      needs.changes.outputs.has_sdk_ts == 'true' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.sdk_ts == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdk/ts
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: sdk/ts/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run --if-present typecheck
+
+      - name: Tests
+        run: pnpm run --if-present test
+
+      - name: Build
+        run: pnpm run --if-present build
+
+  android:
+    name: Android
+    needs: changes
+    if: >-
+      needs.changes.outputs.has_android == 'true' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.android == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@99b10b33ef80fe8bc58e5cf9456da7516598a509 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@017a9effdb900e5b5b2fddfb590a105619dca3c3 # v4.4.2
+
+      - name: Set up Rust Android targets
+        shell: bash
+        run: |
+          rustup show active-toolchain
+          rustup target add aarch64-linux-android x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@d1527c87fa44b360b52f1a60b94373e2c65a9ef2 # v2.9.3
+        with:
+          prefix-key: android
+
+      - name: Install cargo-ndk
+        shell: bash
+        run: cargo install --locked cargo-ndk
+
+      - name: Ensure Android SDK platform 36 and NDK
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.16248370"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk_root/ndk/30.0.16248370" >> "$GITHUB_ENV"
+
+      - name: Build Rust core for Android
+        shell: bash
+        run: bash scripts/android-build-core.sh
+
+      - name: Assemble debug APK and run unit tests
+        working-directory: android
+        run: ./gradlew :app:assembleDebug :app:testDebugUnitTest
