@@ -21,7 +21,7 @@ use crate::event::{decode_event, seal_event_with};
 use crate::ids::ulid;
 use crate::keys::{AccountSecret, EncKeyPair, Identity, SignPublicKey};
 use crate::pairing::PairingSecret;
-use crate::request::sign_request;
+use crate::request::{sign_request, verify_websocket_request};
 use crate::signed::{sign_payload, SignedPayload};
 use crate::stream_key::{unwrap_stream_key, wrap_stream_key_with};
 use crate::GrantSet;
@@ -328,7 +328,42 @@ fn request() -> Value {
                 .collect::<serde_json::Map<_, _>>(),
         })
     });
-    json!({ "client": client_value, "requests": requests })
+    let websocket_requests = [
+        format!("/v1/accounts/{account}/subscribe?after=5"),
+        format!("/v1/accounts/{account}/subscribe"),
+    ]
+    .map(|path| {
+        let time = TimeMs(T0 + 60_000);
+        let auth = sign_request(&client, "GET", &path, time, b"");
+        let sent_path_and_query = auth.append_query(&path);
+        assert_eq!(
+            verify_websocket_request(&sent_path_and_query, client.sign_key(), time)
+                .expect("websocket vector verifies"),
+            path
+        );
+        let body_sha256 = sha256_b64(b"");
+        json!({
+            "method": "GET",
+            "path_and_query": path,
+            "sent_path_and_query": sent_path_and_query,
+            "time": time,
+            "body": "",
+            "body_sha256": body_sha256,
+            "signing_input": mast_model::request_signing_input("GET", &path, time, &body_sha256),
+            "sig": auth.signature,
+            "signer_key": client.sign_key().to_b64(),
+            "query": auth
+                .query_params()
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), Value::from(value)))
+                .collect::<serde_json::Map<_, _>>(),
+        })
+    });
+    json!({
+        "client": client_value,
+        "requests": requests,
+        "websocket_requests": websocket_requests,
+    })
 }
 
 fn stream_keys() -> Value {
@@ -525,6 +560,6 @@ fn every_signature_verifies_from_public_fields() {
     for (_, value) in all() {
         walk(&value, &mut count);
     }
-    // One event, four grants, one revocation, two requests, one stream key record.
-    assert_eq!(count, 9);
+    // One event, four grants, one revocation, two header requests, two WebSocket requests, one stream key record.
+    assert_eq!(count, 11);
 }

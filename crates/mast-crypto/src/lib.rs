@@ -32,8 +32,9 @@ pub use ids::{new_account_id, new_event_id, new_ext_stream_id, new_person_id, ne
 pub use keys::{AccountSecret, EncKeyPair, EncPublicKey, Identity, SignPublicKey};
 pub use pairing::PairingSecret;
 pub use request::{
-    sign_request, verify_request, RequestAuth, CLIENT_HEADER, MAX_REQUEST_SKEW_MS,
-    SIGNATURE_HEADER, TIME_HEADER,
+    sign_request, sign_websocket_request, strip_auth_query, verify_request,
+    verify_websocket_request, RequestAuth, CLIENT_HEADER, CLIENT_QUERY, MAX_REQUEST_SKEW_MS,
+    SIGNATURE_HEADER, SIGNATURE_QUERY, TIME_HEADER, TIME_QUERY,
 };
 pub use signed::{sign_payload, Signed, SignedPayload, PAYLOAD_VERSION};
 pub use stream_key::{unwrap_stream_key, wrap_stream_key};
