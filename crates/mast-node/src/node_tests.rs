@@ -3224,3 +3224,157 @@ async fn cancelling_a_wait_to_be_admitted_as_a_person_closes_the_grant_mailbox()
     assert!(secret.is_withdrawn_admission(&closed));
     assert!(f.node.status().await.unwrap().account.is_none());
 }
+
+/// A root standing by to admit a person through the fake relay at `relay`:
+/// the fixture's standalone account is a root's, pointed at that relay.
+fn root_on(relay: &str) -> Fixture {
+    let f = fixture();
+    let (identity, account) = {
+        let st = f.node.state().unwrap();
+        (st.account.identity.clone(), st.account.id.clone())
+    };
+    let client = RelayClient::new(relay, Arc::new(identity)).unwrap();
+    *lock(&f.node.inner.relay).unwrap() = Some((client, account));
+    f
+}
+
+/// What a new person's device would answer the invitation `secret` with,
+/// after `change` has had its way with the payload. The person key signs
+/// it, as `join_as_person` would.
+fn answer_invitation(
+    f: &Fixture,
+    mailbox: &Mailbox,
+    secret: &mast_crypto::PairingSecret,
+    person_key: &mast_crypto::PersonKey,
+    change: impl FnOnce(&mut mast_model::GrantPayload),
+) {
+    let (account, issuer, now) = {
+        let st = f.node.state().unwrap();
+        (st.account.id.clone(), st.me().clone(), st.now())
+    };
+    let identity = mast_crypto::Identity::generate();
+    let mut payload =
+        crate::account::first_device_grant(&identity, &account, person_key, &issuer, now);
+    change(&mut payload);
+    let payload_b64 = encode_payload(&payload);
+    let answer = mast_model::PersonAnswer {
+        name: "their phone".into(),
+        person_sig: person_key.sign_grant(&payload_b64),
+        payload: payload_b64,
+    };
+    mailbox.put(&secret.invite_id(), "response", secret.seal_answer(&answer));
+}
+
+/// The fake relay has no grant routes, so a refusal that came from the
+/// relay rather than from the root's own checks would be `NotFound`.
+fn refused_as_not_a_new_person(result: Result<PairingAccepted>) {
+    match result {
+        Err(NodeError::BadRequest(message)) => assert!(
+            message.contains("doesn't ask for a new person's first device"),
+            "{message}"
+        ),
+        other => panic!("expected the root to refuse the answer, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_root_refuses_to_admit_a_person_asking_for_less_than_a_full_device() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let f = root_on(&relay);
+    // A grant with fewer than every right can't let its device link others
+    // (the grant format refuses that), so each lesser answer also drops
+    // `issue`, as an honest one would.
+    let weakened: Vec<(&str, Box<dyn FnOnce(&mut mast_model::GrantPayload)>)> = vec![
+        ("may not link devices", Box::new(|p| p.issue = false)),
+        (
+            "expires",
+            Box::new(|p| p.expires_at = Some(p.issued_at.plus(MINUTE))),
+        ),
+        (
+            "may only add blocks that retire within a day",
+            Box::new(|p| {
+                p.issue = false;
+                let rules = p.rules.as_mut().unwrap();
+                rules.add_block.as_mut().unwrap().max_retire_ms = Some(86_400_000);
+            }),
+        ),
+        (
+            "may not add allows",
+            Box::new(|p| {
+                p.issue = false;
+                p.rules.as_mut().unwrap().add_allow = false;
+            }),
+        ),
+        (
+            "may only read",
+            Box::new(|p| {
+                p.issue = false;
+                for ops in p.streams.values_mut() {
+                    ops.retain(|op| *op == mast_model::StreamOp::Read);
+                }
+            }),
+        ),
+    ];
+    for (what, change) in weakened {
+        let secret = mast_crypto::PairingSecret::generate();
+        let person_key = mast_crypto::PersonKey::generate();
+        answer_invitation(&f, &mailbox, &secret, &person_key, change);
+        let result = f
+            .node
+            .admit_person(AdmitPerson {
+                code: secret.code().to_string(),
+            })
+            .await;
+        eprintln!("an answer that {what}:");
+        refused_as_not_a_new_person(result);
+        // Nothing was answered: the new device is left waiting.
+        assert!(mailbox.get(&secret.invite_grant_id(), "request").is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_root_refuses_to_admit_an_answer_naming_its_own_person() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let f = root_on(&relay);
+
+    // An answer can name a person only under that person's key, and the
+    // root's person key was erased once it signed the root's grant. So
+    // claiming the root's person with another key fails the person
+    // signature check.
+    let secret = mast_crypto::PairingSecret::generate();
+    let root_person = f.node.state().unwrap().account.person.clone();
+    answer_invitation(
+        &f,
+        &mailbox,
+        &secret,
+        &mast_crypto::PersonKey::generate(),
+        |p| p.person = root_person,
+    );
+    let result = f
+        .node
+        .admit_person(AdmitPerson {
+            code: secret.code().to_string(),
+        })
+        .await;
+    assert!(
+        !matches!(result, Ok(_) | Err(NodeError::NotFound(_))),
+        "{result:?}"
+    );
+    assert!(mailbox.get(&secret.invite_grant_id(), "request").is_none());
+
+    // And were that key still about, the root refuses all the same: a new
+    // person is never the root's own. (Stand the root in that person's
+    // shoes by giving it the answering key's person.)
+    let secret = mast_crypto::PairingSecret::generate();
+    let person_key = mast_crypto::PersonKey::generate();
+    answer_invitation(&f, &mailbox, &secret, &person_key, |_| {});
+    f.node.state().unwrap().account.person = person_key.person_id();
+    let result = f
+        .node
+        .admit_person(AdmitPerson {
+            code: secret.code().to_string(),
+        })
+        .await;
+    refused_as_not_a_new_person(result);
+    assert!(mailbox.get(&secret.invite_grant_id(), "request").is_none());
+}
