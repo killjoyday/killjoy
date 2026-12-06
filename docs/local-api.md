@@ -240,11 +240,11 @@ The stretches of use overlapping `[from, to)` that make up the summary, each cli
   "event": "01J…",             // the core/foreground (or core/usage) event
   "device": "c_…",
   "start": ms, "end": ms,      // by the device's clock, inside [from, to)
-  "basis": "active",           // why it counted: active, audible (idle but playing sound) or unobserved (no presence report); absent for core/usage
+  "basis": "active",           // why it counted: active, audible (idle but playing sound), video (idle but a video playing in view) or unobserved (no presence report); absent for core/usage
   "seconds": 300,              // whole seconds of [start, end)
   "app": "…", "domain": "…", "service": "…", "category": "…", "section": "…", "title": "…",
   "items": 12,                 // only on the piece that starts its interval
-  "media": true                // the interval was playing sound
+  "media": true                // the interval was playing sound or a video in view
 } ] }
 ```
 
@@ -501,7 +501,7 @@ Endpoints called by the browser extension's native messaging host (`mast native-
 
 ### `POST /browser/observation`
 
-Report the active tab of the focused browser window and receive the decision for that activity in one round trip. The extension reports it while the person is idle too, and sends a new observation when the tab starts or stops playing sound: idle time in front of an audible tab counts as use (`docs/engine.md`, "Usage from observation").
+Report the active tab of the focused browser window and receive the decision for that activity in one round trip. The extension reports it while the person is idle too, and sends a new observation when the tab starts or stops playing sound or a video in view: idle time in front of either counts as use (`docs/engine.md`, "Usage from observation").
 
 Body:
 
@@ -513,7 +513,8 @@ Body:
   "title": "Short title",        // optional tab title
   "at": 1796500000000,           // when observed (TimeMs)
   "incognito": false,            // whether the active tab is in a private/incognito window
-  "audible": true                // whether the active tab is playing sound; absent means false
+  "audible": true,               // whether the active tab is playing sound; absent means false
+  "video": false                 // whether a video the person can plainly see plays in the tab, muted or not (docs/browser.md, "Muted video"); absent means false
 }
 ```
 

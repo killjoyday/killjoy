@@ -9,6 +9,8 @@ export interface ActivitySnapshot {
   incognito: boolean;
   /** Whether the tab is playing sound. */
   audible: boolean;
+  /** Whether a video the person can plainly see is playing in the tab (`video.ts`). */
+  video: boolean;
 }
 
 export interface DebouncerTimers {
@@ -113,6 +115,7 @@ export function sameActivity(a: ActivitySnapshot, b: ActivitySnapshot): boolean 
     a.domain === b.domain &&
     a.section === b.section &&
     a.incognito === b.incognito &&
-    a.audible === b.audible
+    a.audible === b.audible &&
+    a.video === b.video
   );
 }

@@ -13,9 +13,9 @@
 //! Nothing is recorded while the device is locked: locking finishes both
 //! intervals.
 //!
-//! Sound that stops is held for [`SOUND_HOLD_MS`] before the foreground
-//! stops counting as audible, so a player pausing between tracks doesn't
-//! split the interval each time. A browser that stops naming a site is held
+//! Sound that stops, or a visible video that stops playing, is held for
+//! [`SOUND_HOLD_MS`] before the foreground stops counting as playing, so a
+//! player pausing between tracks doesn't split the interval each time. A browser that stops naming a site is held
 //! for [`SITE_HOLD_MS`] before the site leaves the front, so the moment
 //! between two pages doesn't split the site's interval or make an open.
 //!
@@ -44,8 +44,8 @@ const NOTIFICATION_CAUSE_MS: i64 = 10_000;
 /// between two changes is one interval.
 pub const IMPORT_STEP_MS: i64 = PULSE_MS / 2;
 
-/// How long what is in front still counts as playing sound after its sound
-/// stops, as long as it stays in front. A gap between tracks, a seek or a
+/// How long what is in front still counts as playing after its sound stops
+/// (or its visible video stops playing), as long as it stays in front. A gap between tracks, a seek or a
 /// moment of buffering is shorter than this and changes nothing; a pause
 /// longer than this ends the audible interval where the hold runs out. It
 /// costs at most this much idle time counted per real stop, and it bounds
@@ -72,9 +72,19 @@ pub struct Foreground {
     /// It is playing sound: a browser tab with audio, or an app with a
     /// running stream (`mast_platform::sound`).
     pub audible: bool,
+    /// A video the person can plainly see is playing in it, with or without
+    /// sound. Only the browser extension reports it (`docs/browser.md`,
+    /// "Muted video").
+    pub video: bool,
 }
 
 impl Foreground {
+    /// Something is playing that makes idle time count: sound or a visible
+    /// video.
+    fn plays(&self) -> bool {
+        self.audible || self.video
+    }
+
     /// The same app, site and section: no new open.
     fn same_activity(&self, other: &Foreground) -> bool {
         self.app == other.app && self.domain == other.domain && self.section == other.section
@@ -85,15 +95,26 @@ impl Foreground {
         self.domain.is_some() && next.domain.is_none() && self.app == next.app
     }
 
-    /// `held`: its sound has stopped, but less than [`SOUND_HOLD_MS`] ago.
-    fn shown(&self, held: bool) -> Shown {
+    /// `held`: what it played before it stopped, less than
+    /// [`SOUND_HOLD_MS`] ago.
+    fn shown(&self, held: Option<Held>) -> Shown {
         Shown {
             app: self.app.clone(),
             domain: self.domain.clone(),
             section: self.section.clone(),
-            audible: self.audible || held,
+            audible: self.audible || held.is_some_and(|h| h.audible),
+            video: self.video || held.is_some_and(|h| h.video),
         }
     }
+}
+
+/// What is in front stopped playing, and counts as still playing what it
+/// played until `until` (see [`SOUND_HOLD_MS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Held {
+    until: TimeMs,
+    audible: bool,
+    video: bool,
 }
 
 /// What makes two foreground reports the same interval. The title is left
@@ -105,12 +126,13 @@ struct Shown {
     domain: Option<String>,
     section: Option<String>,
     audible: bool,
+    video: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Signal {
     /// A different app, site or section came to the front, or the same one
-    /// started or stopped playing sound. `None` means nothing trackable is
+    /// started or stopped playing sound or a visible video. `None` means nothing trackable is
     /// in front, such as the desktop or home screen.
     Foreground(Option<Foreground>),
     /// The person stopped using the device without locking it.
@@ -141,9 +163,9 @@ pub struct Tracker {
     title: Option<String>,
     presence: Beats<PresenceState>,
     last_notification: Option<(String, TimeMs)>,
-    /// What is in front stopped playing sound and counts as audible until
-    /// then (see [`SOUND_HOLD_MS`]).
-    held_until: Option<TimeMs>,
+    /// What is in front stopped playing and counts as playing until then
+    /// (see [`SOUND_HOLD_MS`]).
+    held: Option<Held>,
     /// The browser in front reported no site: it takes the front then,
     /// unless a site is reported first (see [`SITE_HOLD_MS`]).
     no_site: Option<(TimeMs, Foreground)>,
@@ -160,7 +182,7 @@ impl Tracker {
             title: None,
             presence: Beats::new(PULSE_MS),
             last_notification: None,
-            held_until: None,
+            held: None,
             no_site: None,
         }
     }
@@ -194,7 +216,7 @@ impl Tracker {
             Signal::Active => self.idle = false,
             Signal::Locked => {
                 self.locked = true;
-                self.held_until = None;
+                self.held = None;
                 // What the browser last reported is in front when it is
                 // unlocked; nothing is in front while it is locked, so the
                 // change makes no open.
@@ -242,7 +264,7 @@ impl Tracker {
                 out.push((at, self.session_open(at, next)));
             }
         }
-        self.held_until = self.hold(at, next.as_ref());
+        self.held = self.hold(at, next.as_ref());
         self.front = next;
     }
 
@@ -276,7 +298,7 @@ impl Tracker {
 
     /// The foreground interval that has only just started (it has no
     /// length yet, so [`Tracker::open`] leaves it out) when its time will
-    /// count as use: the person is active, or it plays sound. When it
+    /// count as use: the person is active, or it plays. When it
     /// started and what is in front.
     pub fn starting(&self) -> Option<(TimeMs, &Foreground)> {
         let interval = self.shown.newest().filter(|i| i.len_ms() == 0)?;
@@ -285,51 +307,59 @@ impl Tracker {
     }
 
     /// Whether time from now on counts as use of what is in front: it is
-    /// unlocked, and the person is active or it plays sound (or is in its
-    /// hold). Going idle without sound stops counting at once, though the
-    /// foreground interval goes on.
+    /// unlocked, and the person is active or it plays sound or a visible
+    /// video (or is in its hold). Going idle with nothing playing stops
+    /// counting at once, though the foreground interval goes on.
     pub fn counting(&self) -> bool {
         self.front.as_ref().is_some_and(|front| {
-            !self.locked && (!self.idle || front.audible || self.held_until.is_some())
+            !self.locked && (!self.idle || front.plays() || self.held.is_some())
         })
     }
 
-    /// When the next hold runs out, if one is running: the sound hold on
-    /// what is in front, after which counting may stop, or the hold on a
+    /// When the next hold runs out, if one is running: the hold on what is
+    /// in front after it stopped playing, after which counting may stop, or the hold on a
     /// site the browser no longer names, after which time counts toward
     /// the browser instead. Nothing reports either, so the node wakes for
     /// it.
     pub fn held_until(&self) -> Option<TimeMs> {
-        match (self.held_until, self.no_site.as_ref().map(|n| n.0)) {
+        match (
+            self.held.map(|h| h.until),
+            self.no_site.as_ref().map(|n| n.0),
+        ) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
     }
 
     /// When the foreground that is about to replace the current one stops
-    /// counting as audible: the current hold goes on while the same thing
-    /// stays in front and is silent, and a new one starts when it falls
-    /// silent. Anything else in front has its own sound, and no hold.
-    fn hold(&self, at: TimeMs, next: Option<&Foreground>) -> Option<TimeMs> {
+    /// counting as playing, and what it played: the current hold goes on
+    /// while the same thing stays in front and plays nothing, and a new one
+    /// starts when it stops playing. Anything else in front has its own
+    /// sound and video, and no hold.
+    fn hold(&self, at: TimeMs, next: Option<&Foreground>) -> Option<Held> {
         let current = self.front.as_ref()?;
         let next = next?;
-        if !current.same_activity(next) || next.audible {
+        if !current.same_activity(next) || next.plays() {
             return None;
         }
-        if current.audible {
-            Some(at.plus(SOUND_HOLD_MS))
+        if current.plays() {
+            Some(Held {
+                until: at.plus(SOUND_HOLD_MS),
+                audible: current.audible,
+                video: current.video,
+            })
         } else {
-            self.held_until
+            self.held
         }
     }
 
     /// Ends the holds that ran out by `at`, in order, each where it ran
-    /// out. A sound hold: the audible interval reaches that moment and a
-    /// silent one starts there. A site hold: the site's interval reaches
+    /// out. A hold on playing: the playing interval reaches that moment and
+    /// a silent one starts there. A site hold: the site's interval reaches
     /// that moment and the browser with no site comes to the front.
     fn end_holds(&mut self, at: TimeMs, out: &mut Vec<(TimeMs, CoreEvent)>) {
         loop {
-            let sound = self.held_until.filter(|until| *until <= at);
+            let sound = self.held.map(|h| h.until).filter(|until| *until <= at);
             let site = self
                 .no_site
                 .as_ref()
@@ -339,7 +369,7 @@ impl Tracker {
                 (Some(sound), Some(site)) if site < sound => self.end_site_hold(site, out),
                 (Some(sound), _) => {
                     self.beat(sound, out);
-                    self.held_until = None;
+                    self.held = None;
                     self.beat(sound, out);
                 }
                 (None, Some(site)) => self.end_site_hold(site, out),
@@ -397,7 +427,7 @@ impl Tracker {
         let front = self.front.as_ref().filter(|_| !self.locked);
         match front {
             Some(front) => {
-                let shown = front.shown(self.held_until.is_some());
+                let shown = front.shown(self.held);
                 let title = front.title.clone();
                 let starts = self.shown.newest().is_none_or(|open| open.data != shown);
                 if let Some(finished) = self.shown.beat(at, shown.clone()) {
@@ -445,6 +475,7 @@ impl Tracker {
                 section: shown.section,
                 title: self.title.clone(),
                 audible: shown.audible,
+                video: shown.video,
                 items: None,
             }),
         ));
@@ -724,6 +755,76 @@ mod tests {
         assert!(fresh.starting().is_some());
         let events = ticks(&mut tracker, 30_000, 60_000);
         assert_eq!(heard(&events), vec![(0, 50_000, true)]);
+    }
+
+    fn site(audible: bool, video: bool) -> Signal {
+        Signal::Foreground(Some(Foreground {
+            app: Some("firefox".into()),
+            domain: Some("youtube.com".into()),
+            audible,
+            video,
+            ..Foreground::default()
+        }))
+    }
+
+    /// Finished foreground intervals as (start, milliseconds, audible, video).
+    fn played(events: &[(TimeMs, CoreEvent)]) -> Vec<(i64, u64, bool, bool)> {
+        events
+            .iter()
+            .filter_map(|(at, event)| match event {
+                CoreEvent::Foreground(f) => Some((at.0, f.duration_ms, f.audible, f.video)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_visible_video_keeps_idle_time_counting_and_is_held_when_it_ends() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), site(false, true));
+        tracker.on(TimeMs(10_000), Signal::Idle);
+        assert!(tracker.counting(), "idle, but a video plays in view");
+        let mut out = ticks(&mut tracker, 15_000, 120_000);
+        // The video ends at two minutes; it is held like sound.
+        out.extend(tracker.on(TimeMs(120_000), site(false, false)));
+        assert!(tracker.counting());
+        assert_eq!(tracker.held_until(), Some(TimeMs(120_000 + SOUND_HOLD_MS)));
+        out.extend(ticks(&mut tracker, 135_000, 165_000));
+        assert!(!tracker.counting(), "idle and nothing playing");
+        assert_eq!(played(&out), vec![(0, 150_000, false, true)]);
+        assert_eq!(
+            played(&tracker.open()),
+            vec![(150_000, 15_000, false, false)]
+        );
+    }
+
+    #[test]
+    fn a_video_that_resumes_within_the_hold_changes_nothing() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), site(false, true));
+        let mut out = ticks(&mut tracker, 15_000, 60_000);
+        // The next video starts after a short countdown.
+        out.extend(tracker.on(TimeMs(61_000), site(false, false)));
+        out.extend(tracker.on(TimeMs(70_000), site(false, true)));
+        out.extend(ticks(&mut tracker, 75_000, 120_000));
+        assert!(played(&out).is_empty(), "{out:?}");
+        assert_eq!(played(&tracker.open()), vec![(0, 120_000, false, true)]);
+    }
+
+    #[test]
+    fn unmuting_a_video_moves_it_from_video_to_sound_without_an_open() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), site(false, true));
+        let events = tracker.on(TimeMs(10_000), site(true, true));
+        assert_eq!(played(&events), vec![(0, 10_000, false, true)]);
+        assert!(!events
+            .iter()
+            .any(|(_, e)| matches!(e, CoreEvent::Session(_))));
+        // Sound that stops while the video goes on: no hold needed, it
+        // still plays.
+        let events = tracker.on(TimeMs(20_000), site(false, true));
+        assert_eq!(played(&events), vec![(10_000, 10_000, true, true)]);
+        assert_eq!(tracker.held_until(), None);
     }
 
     #[test]

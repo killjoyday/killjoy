@@ -142,7 +142,7 @@ pub fn sort_by_duration<K: Ord>(totals: &mut [Total<K>]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::observe::{usage_pieces, Basis};
+    use crate::observe::{usage_pieces, Basis, Playing};
     use crate::PresenceState;
 
     fn iv(start: i64, end: i64, data: &'static str) -> Interval<&'static str> {
@@ -306,7 +306,7 @@ mod tests {
             #[test]
             fn active_usage_is_the_intersection_with_active_periods(
                 fg in (0i64..300, 0i64..300),
-                audible in any::<bool>(),
+                playing in prop_oneof![Just(Playing::Nothing), Just(Playing::Video), Just(Playing::Sound)],
                 presence in proptest::collection::vec((0i64..400, 0i64..120, 0u8..3), 0..6),
             ) {
                 let (start, end) = (TimeMs(fg.0), TimeMs(fg.0 + fg.1));
@@ -323,7 +323,7 @@ mod tests {
                     .filter(|p| p.data == PresenceState::Active)
                     .map(|p| (p.start, p.end))
                     .collect();
-                let from_pieces: Vec<(TimeMs, TimeMs)> = usage_pieces(start, end, audible, 0, &presence)
+                let from_pieces: Vec<(TimeMs, TimeMs)> = usage_pieces(start, end, playing, 0, &presence)
                     .into_iter()
                     .filter(|piece| piece.basis == Basis::Active)
                     .map(|piece| (piece.start, piece.end))

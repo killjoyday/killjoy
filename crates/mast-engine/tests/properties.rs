@@ -303,6 +303,7 @@ enum Op {
         ms: u64,
         act: u8,
         audible: bool,
+        video: bool,
         items: u8,
         recv: Recv,
     },
@@ -715,9 +716,9 @@ fn op() -> impl Strategy<Value = Op> {
                 device, back, seconds, act, items, recv
             }
         ),
-        8 => (d(), back(), ms(), a(), any::<bool>(), 0..3u8, recv()).prop_map(
-            |(device, back, ms, act, audible, items, recv)| Op::Foreground {
-                device, back, ms, act, audible, items, recv
+        8 => (d(), back(), ms(), a(), any::<bool>(), any::<bool>(), 0..3u8, recv()).prop_map(
+            |(device, back, ms, act, audible, video, items, recv)| Op::Foreground {
+                device, back, ms, act, audible, video, items, recv
             }
         ),
         6 => (d(), back(), ms(), 0..3u8, recv()).prop_map(
@@ -1216,6 +1217,7 @@ impl Play {
                 ms,
                 act,
                 audible,
+                video,
                 items,
                 recv,
             } => {
@@ -1228,6 +1230,7 @@ impl Play {
                     category: activity.category.clone(),
                     section: activity.section.clone(),
                     audible: *audible,
+                    video: *video,
                     items: (*items > 0).then_some(u32::from(*items)),
                     ..Foreground::default()
                 });
@@ -1902,6 +1905,7 @@ fn a_replay_is_given_only_the_last_version_of_a_revised_interval() {
         ms: 0,
         act: 0,
         audible: false,
+        video: false,
         items: 0,
         recv: Recv::Unsent,
     };

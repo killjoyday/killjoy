@@ -468,6 +468,7 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
                                     title: use_.title.map(Into::into),
                                     items,
                                     audible,
+                                    video: false,
                                 })
                                 .to_body(t),
                                 Some(t.plus(length * 1000 + 2_000)),
@@ -666,6 +667,7 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
                 title: Some("A short talk — YouTube".into()),
                 items: None,
                 audible: true,
+                video: false,
             })
             .to_body(lunch_video),
             Some(lunch_video.plus(total_secs * 1000 + 2_000)),

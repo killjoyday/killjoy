@@ -153,6 +153,7 @@ impl Device {
                 at,
                 incognito: false,
                 audible: false,
+                video: false,
             })
             .await?)
     }

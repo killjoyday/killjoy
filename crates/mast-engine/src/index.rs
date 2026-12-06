@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mast_model::observe::{usage_pieces, Interval};
+use mast_model::observe::{usage_pieces, Interval, Playing};
 use mast_model::{
     ClientId, ClientKind, Contribution, EventId, Label, MappingOp, Matcher, PersonId,
     PresenceState, RuleId, RuleKind, StreamClass, TimeMs,
@@ -128,7 +128,7 @@ pub(crate) struct UsageRec {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ForegroundRec {
     pub end: TimeMs,
-    pub audible: bool,
+    pub playing: Playing,
     pub items: u32,
     /// Index into [`Index::acts`].
     pub act: u32,
@@ -190,7 +190,7 @@ enum Entry {
     Foreground {
         start: TimeMs,
         end: TimeMs,
-        audible: bool,
+        playing: Playing,
         items: u32,
         act: ActOwned,
     },
@@ -604,13 +604,13 @@ impl Index {
             },
             Parsed::Foreground {
                 duration_ms,
-                audible,
+                playing,
                 items,
                 act,
             } if own_detail && mine => Entry::Foreground {
                 start: e.body.time,
                 end: end_of(e.body.time, *duration_ms),
-                audible: *audible,
+                playing: *playing,
                 items: *items,
                 act: act.clone(),
             },
@@ -719,7 +719,7 @@ impl Index {
             Entry::Foreground {
                 start,
                 end,
-                audible,
+                playing,
                 items,
                 act,
             } => {
@@ -730,7 +730,7 @@ impl Index {
                     key.clone(),
                     ForegroundRec {
                         end,
-                        audible,
+                        playing,
                         items,
                         act,
                         pieces: Vec::new(),
@@ -739,7 +739,7 @@ impl Index {
                 self.context
                     .entry(AUDIBLE_KEY.to_owned())
                     .or_default()
-                    .insert(key.clone(), audible.to_string());
+                    .insert(key.clone(), (playing == Playing::Sound).to_string());
                 self.dirty.context = true;
                 self.derive(&key);
             }
@@ -923,7 +923,7 @@ impl Index {
         };
         let (start, id) = key;
         let presence = self.presence_over(*start, rec.end);
-        let pieces = usage_pieces(*start, rec.end, rec.audible, rec.items, &presence);
+        let pieces = usage_pieces(*start, rec.end, rec.playing, rec.items, &presence);
         let act = rec.act;
         let old: Vec<(TimeMs, TimeMs, u32)> = rec
             .pieces

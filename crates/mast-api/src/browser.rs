@@ -34,6 +34,12 @@ pub struct BrowserObservation {
     /// doesn't.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audible: bool,
+    /// Whether a video the person can plainly see is playing in the active
+    /// tab, with or without sound (`docs/browser.md`, "Muted video"). Idle
+    /// time in front of it counts as it does for sound. Absent means false:
+    /// an extension that predates it never sends it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video: bool,
 }
 
 impl BrowserObservation {
@@ -120,4 +126,29 @@ impl BrowserHeartbeat {
 pub struct BrowserHeartbeatAck {
     /// Current node time estimate, in milliseconds since the Unix epoch.
     pub now: TimeMs,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The native host and the node can be different builds: an
+    /// observation without `video` reads as none, and one with a field this
+    /// build doesn't know still reads.
+    #[test]
+    fn observations_with_and_without_video_read() {
+        let old: BrowserObservation = serde_json::from_value(serde_json::json!({
+            "browser": "firefox", "domain": "youtube.com", "at": 5, "audible": true
+        }))
+        .unwrap();
+        assert!(old.audible && !old.video);
+        let new: BrowserObservation = serde_json::from_value(serde_json::json!({
+            "browser": "firefox", "at": 5, "video": true, "later": 1
+        }))
+        .unwrap();
+        assert!(new.video && !new.audible);
+        // Not playing is left out, as `audible` is.
+        let quiet = serde_json::to_value(&old).unwrap();
+        assert!(quiet.get("video").is_none());
+    }
 }

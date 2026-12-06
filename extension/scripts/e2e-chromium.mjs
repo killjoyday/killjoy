@@ -73,6 +73,46 @@ function startSiteServer(workDir) {
       const host = (req.headers.host ?? "").split(":")[0].toLowerCase();
       const urlPath = (req.url ?? "/").split("?")[0];
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      // A muted video playing from a canvas: no sound, no media file.
+      const mutedVideo = (style) => `<video id="v" muted autoplay playsinline style="${style}"></video>
+        <script>
+          const canvas = document.createElement("canvas");
+          canvas.width = 320; canvas.height = 180;
+          const ctx = canvas.getContext("2d");
+          let n = 0;
+          setInterval(() => { ctx.fillStyle = "hsl(" + (n++ * 7 % 360) + ",60%,50%)"; ctx.fillRect(0, 0, 320, 180); }, 50);
+          const v = document.getElementById("v");
+          v.srcObject = canvas.captureStream(20);
+          v.play();
+        </script>`;
+      if (host.endsWith("youtube.com") && (req.url ?? "").includes("v=muted")) {
+        res.end(`<!doctype html><html><head><title>YouTube Muted</title></head><body style="margin:0">
+          <h1 id="page-heading">YouTube Muted Video</h1>
+          ${mutedVideo("display:block;width:100vw;height:80vh;background:#000")}
+        </body></html>`);
+        return;
+      }
+      if (host.endsWith("youtube.com") && urlPath.startsWith("/embed")) {
+        res.end(`<!doctype html><html><body style="margin:0">
+          ${mutedVideo("display:block;width:100vw;height:100vh;background:#000")}
+        </body></html>`);
+        return;
+      }
+      if (host === "example.com" && urlPath === "/news-ad") {
+        res.end(`<!doctype html><html><head><title>News</title></head><body>
+          <h1 id="page-heading">News with an advert</h1>
+          <div style="position:fixed;right:8px;bottom:8px">${mutedVideo("width:200px;height:112px")}</div>
+        </body></html>`);
+        return;
+      }
+      if (host === "example.com" && urlPath === "/news-embed") {
+        res.end(`<!doctype html><html><head><title>News</title></head><body style="margin:0">
+          <h1 id="page-heading">News with an embed</h1>
+          <iframe id="embed" src="https://www.youtube.com:${req.socket.localPort}/embed/x"
+            style="width:900px;height:500px;border:0"></iframe>
+        </body></html>`);
+        return;
+      }
       if (host.endsWith("instagram.com")) {
         res.end(`<!doctype html><html><head><title>Instagram</title></head><body>
           <h1 id="page-heading">Instagram Home</h1>
@@ -318,6 +358,48 @@ async function main() {
     );
     assert.equal(shelfDisplay, "none");
     console.log("PASS: hide_section hid Instagram Reels entry points while keeping Instagram Home usable");
+
+    // 5b. Muted video (docs/browser.md, "Muted video"): the extension reports
+    //     `video` for a large muted video in view, in the page or in a
+    //     cross-origin iframe, and not for a small advert or a paused video.
+    const observations = () => JSON.parse(fs.readFileSync(dumpPath, "utf8")).observations;
+    const latest = (domain) => observations().filter((o) => o.domain === domain).at(-1);
+
+    await page.goto(`https://example.com:${sitePort}/news-ad`, { waitUntil: "domcontentloaded" });
+    await waitForCondition(
+      () => page.evaluate(() => !document.getElementById("v").paused),
+      "the advert to play"
+    );
+    // Give the watcher time to report (it debounces by half a second).
+    await new Promise((r) => setTimeout(r, 2_000));
+    assert.ok(latest("example.com"), "an example.com observation");
+    assert.notEqual(latest("example.com").video, true, "a small advert is not watching");
+    assert.notEqual(latest("example.com").audible, true, "the advert is muted");
+    console.log("PASS: A small muted advert in a corner doesn't report a video");
+
+    await page.goto(`https://www.youtube.com:${sitePort}/watch?v=muted`, {
+      waitUntil: "domcontentloaded",
+    });
+    await waitForCondition(
+      () => latest("youtube.com")?.video === true,
+      "a youtube.com observation with video: true for a large muted video"
+    );
+    assert.notEqual(latest("youtube.com").audible, true, "the video is muted");
+    console.log("PASS: A large muted video playing in view reports video: true (audible: false)");
+
+    await page.evaluate(() => document.getElementById("v").pause());
+    await waitForCondition(
+      () => latest("youtube.com")?.video !== true,
+      "a youtube.com observation without video once the video is paused"
+    );
+    console.log("PASS: Pausing the video reports it stopped");
+
+    await page.goto(`https://example.com:${sitePort}/news-embed`, { waitUntil: "domcontentloaded" });
+    await waitForCondition(
+      () => latest("example.com")?.video === true,
+      "an example.com observation with video: true from a cross-origin embed"
+    );
+    console.log("PASS: A large muted video in a cross-origin iframe reports video: true");
 
     // 6. Live rule push via /watch -> recheck blocks an already-open tab!
     await page.goto(`https://example.com:${sitePort}/focus-check`, {

@@ -564,6 +564,7 @@ impl Node {
                         section: None,
                         title: fg.title,
                         audible: fg.audible,
+                        video: false,
                     }))
                 }
                 ObservationKind::Idle => Signal::Idle,
@@ -638,6 +639,7 @@ impl Node {
                         section: None,
                         title: fg.title,
                         audible: fg.audible,
+                        video: false,
                     });
                     let next_browser = desktop_fg
                         .as_ref()
@@ -3066,6 +3068,7 @@ impl Node {
             section: None,
             title: None,
             audible: false,
+            video: false,
         };
         let activity = st.activity(&fg);
         let now = st.engine_now();
@@ -3522,6 +3525,7 @@ impl Node {
                     section: observation.section.clone(),
                     title,
                     audible: observation.audible,
+                    video: observation.video,
                 };
                 st.set_effective_foreground(Some(fg.clone()));
                 let events = st.tracker.on(now, Signal::Foreground(Some(fg)));
