@@ -1206,7 +1206,7 @@ impl State {
         let start = mast_engine::day_start(&calendar, &self.zone, now)?;
         let day = local_date(&self.zone, start);
         let mut sums: BTreeMap<(bool, String), i64> = BTreeMap::new();
-        for used in usage::used_in(self, start, now.max(start))? {
+        for used in usage::used_in(self, start, now.max(start), false)? {
             if &used.device != self.me() {
                 continue;
             }

@@ -49,7 +49,7 @@
 
 ## How a device works
 
-1. The platform reports activity (which app or site is in front, whether the person is active, sessions, notifications). The node merges the reports into `core/foreground` and `core/presence` intervals and related events in the local store. Usage is derived from the intervals by `mast_model::observe`, in the engine and for the summaries alike.
+1. The platform reports activity (which app or site is in front, whether the person is active, sessions, notifications). The node merges the reports into `core/foreground` and `core/presence` intervals and related events in the local store. Usage is derived from the intervals by `mast_model::observe`, in the engine and for the summaries alike, and summaries are shaped by `mast_model::summary` (flood, intersection, merge by key, sort by duration).
 2. The node feeds events to the engine, asks it what is restricted now, and tells the platform what to enforce. The platform reports what it did as receipts.
 3. The node seals new events to their streams, queues them in the outbox, and sends them to the relay. Events from other devices arrive over the subscription, are verified and decrypted, stored and fed to the engine.
 4. The engine also produces this device's contributions to shared aggregates and its heartbeat, which go out like any other event.

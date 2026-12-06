@@ -12,6 +12,10 @@ export function groupKey(i: Interval, by: GroupBy): string | null {
       return i.service ?? null;
     case 'app':
       return i.app ?? i.domain ?? null;
+    case 'domain':
+      return i.domain ?? null;
+    case 'section':
+      return i.section ? `${i.service ?? '?'}/${i.section}` : null;
     case 'device':
       return i.device;
   }
@@ -42,11 +46,24 @@ export function groupIntervals(intervals: Interval[], by: GroupBy): Group[] {
     .sort((a, b) => b.seconds - a.seconds || String(a.key).localeCompare(String(b.key)));
 }
 
+const NO_KEY: Record<GroupBy, string> = {
+  category: 'Uncategorised',
+  service: 'No service',
+  app: 'Unknown',
+  domain: 'Not on a website',
+  section: 'No section',
+  device: 'Unknown',
+};
+
 /** A group's display name. Devices need their names from the caller. */
 export function groupName(key: string | null, by: GroupBy, deviceName?: (id: string) => string): string {
-  if (key === null) return by === 'category' ? 'Uncategorised' : by === 'service' ? 'No service' : 'Unknown';
+  if (key === null) return NO_KEY[by];
   if (by === 'category') return categoryName(key);
   if (by === 'service') return serviceName(key);
+  if (by === 'section') {
+    const [service, ...section] = key.split('/');
+    return `${serviceName(service!)} ${section.join('/')}`;
+  }
   if (by === 'device') return deviceName ? deviceName(key) : key;
   return key;
 }
@@ -78,5 +95,5 @@ export function detailFilter(key: string | null, by: GroupBy): Record<string, st
   if (by === 'category') return { category: key };
   if (by === 'service') return { service: key };
   if (by === 'device') return { device: key };
-  return null; // app groups may be domains; filter after fetching.
+  return null; // app, site and section groups are filtered after fetching.
 }

@@ -12,6 +12,8 @@ use mast_crypto::{
     PairingSecret, SignPublicKey,
 };
 use mast_engine::{ActiveBlock, Engine, Facts, Restriction};
+use mast_model::observe::Interval as ObservedInterval;
+use mast_model::summary;
 use mast_model::{
     AccountId, Attestation, Body, Cancel, ClientId, ClientKind, CoreEvent, Decoded, EventId,
     GrantPayload, Mapping, PairingRequest, PairingResponse, Receipt, ReceiptKind, Report, Retire,
@@ -2146,31 +2148,26 @@ impl Node {
             .into_iter()
             .map(|(client, (grant, _))| (client.to_string(), grant.name))
             .collect();
-        // Summed in milliseconds, so pieces shorter than a second count.
-        let mut groups: BTreeMap<Option<String>, i64> = BTreeMap::new();
-        for used in usage::used_in(&st, query.from, query.to)? {
-            let ms = used.ms();
-            let usage = used.usage;
-            let key = match query.group_by {
-                GroupBy::Category => usage.category,
-                GroupBy::Service => usage.service,
-                GroupBy::App => usage.app.or(usage.domain),
-                GroupBy::Device => Some(used.device.to_string()),
-            };
-            *groups.entry(key).or_default() += ms;
-        }
-        let mut groups: Vec<UsageGroup> = groups
+        // Merged by key in milliseconds, so pieces shorter than a second
+        // count, then the longest first.
+        let used = usage::used_in(&st, query.from, query.to, query.active)?;
+        let mut totals = summary::merge_by_key(used.into_iter().map(|used| ObservedInterval {
+            start: used.start,
+            end: used.end,
+            data: query.group_by.key(&used.usage, &used.device),
+        }));
+        summary::sort_by_duration(&mut totals);
+        let groups: Vec<UsageGroup> = totals
             .into_iter()
-            .map(|(key, ms)| UsageGroup {
+            .map(|total| UsageGroup {
                 name: match query.group_by {
-                    GroupBy::Device => key.as_ref().and_then(|k| names.get(k).cloned()),
+                    GroupBy::Device => total.key.as_ref().and_then(|k| names.get(k).cloned()),
                     _ => None,
                 },
-                key,
-                seconds: u64::try_from(ms / TimeMs::SECOND).unwrap_or(0),
+                key: total.key,
+                seconds: u64::try_from(total.ms / TimeMs::SECOND).unwrap_or(0),
             })
             .collect();
-        groups.sort_by(|a, b| b.seconds.cmp(&a.seconds).then(a.key.cmp(&b.key)));
         Ok(UsageSummary {
             from: query.from,
             to: query.to,
@@ -2189,7 +2186,11 @@ impl Node {
         }
         let st = self.state()?;
         let limit = query.limit.map_or(1000, |l| l as usize);
-        let mut intervals: Vec<Interval> = usage::used_in(&st, query.from, query.to)?
+        let mut used = usage::used_in(&st, query.from, query.to, query.active)?;
+        if query.flood {
+            used = usage::flood(used);
+        }
+        let mut intervals: Vec<Interval> = used
             .into_iter()
             .filter(|Used { device, usage, .. }| {
                 query.device.as_ref().is_none_or(|d| d == device)
@@ -2284,11 +2285,12 @@ impl Node {
             let end = a.window_end.unwrap_or(now.time);
             // The summaries' pieces come from the same intervals by the same
             // rule, so they carry the labels and basis of the engine's.
-            let used: BTreeMap<(EventId, TimeMs), Used> = usage::used_in(&st, a.window_start, end)?
-                .into_iter()
-                .filter(|u| u.device == me)
-                .map(|u| ((u.event.clone(), u.start), u))
-                .collect();
+            let used: BTreeMap<(EventId, TimeMs), Used> =
+                usage::used_in(&st, a.window_start, end, false)?
+                    .into_iter()
+                    .filter(|u| u.device == me)
+                    .map(|u| ((u.event.clone(), u.start), u))
+                    .collect();
             let mut counted = Vec::new();
             for c in a.counted {
                 let mut piece = CountedPiece {

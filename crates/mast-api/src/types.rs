@@ -240,7 +240,13 @@ pub enum GroupBy {
     #[default]
     Category,
     Service,
+    /// The app id, or the site for time in a browser.
     App,
+    /// The site; time outside a browser has none.
+    Domain,
+    /// The section of a service, as `service/section` (`youtube/shorts`);
+    /// time outside a known section has none.
+    Section,
     Device,
 }
 
@@ -250,7 +256,24 @@ impl GroupBy {
             Self::Category => "category",
             Self::Service => "service",
             Self::App => "app",
+            Self::Domain => "domain",
+            Self::Section => "section",
             Self::Device => "device",
+        }
+    }
+
+    /// The key a stretch of use falls under. `device` is its device's id.
+    pub fn key(self, usage: &Usage, device: &ClientId) -> Option<String> {
+        match self {
+            Self::Category => usage.category.clone(),
+            Self::Service => usage.service.clone(),
+            Self::App => usage.app.clone().or_else(|| usage.domain.clone()),
+            Self::Domain => usage.domain.clone(),
+            Self::Section => usage
+                .section
+                .as_ref()
+                .map(|section| format!("{}/{section}", usage.service.as_deref().unwrap_or("?"))),
+            Self::Device => Some(device.to_string()),
         }
     }
 }
@@ -263,6 +286,11 @@ pub struct UsageSummaryQuery {
     pub to: TimeMs,
     #[serde(default)]
     pub group_by: GroupBy,
+    /// Only time the person was active: usage intersected with the
+    /// periods presence says `active`, leaving out idle time with sound
+    /// and time no presence covers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,6 +330,14 @@ pub struct UsageDetailQuery {
     /// At most this many intervals, the latest ones. Default 1000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Only time the person was active, as in `UsageSummaryQuery::active`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
+    /// Join stretches of the same activity on one device that touch, such
+    /// as an interval split at the hour or by a restart with no gap. A
+    /// joined stretch names its first event and carries the items of all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flood: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

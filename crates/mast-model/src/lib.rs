@@ -14,6 +14,7 @@ pub mod observe;
 mod rule;
 mod sign;
 mod stream;
+pub mod summary;
 mod time;
 
 pub use envelope::{Body, Decoded, Envelope, EVENT_CONTEXT, MAX_SLOT_LEN};

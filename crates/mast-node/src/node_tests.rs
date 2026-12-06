@@ -130,6 +130,7 @@ async fn usage_is_recorded() {
             from: START,
             to: now,
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -164,6 +165,7 @@ async fn usage_is_recorded() {
             from: START.plus(MINUTE),
             to: START.plus(2 * MINUTE),
             group_by: GroupBy::Device,
+            active: false,
         })
         .await
         .unwrap();
@@ -214,6 +216,7 @@ async fn a_removal_mapping_waits_even_though_summaries_show_it() {
             from: START,
             to: now,
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -286,6 +289,7 @@ async fn idle_time_counts_while_the_tab_plays_sound() {
             from: START,
             to: now,
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -321,6 +325,46 @@ async fn idle_time_counts_while_the_tab_plays_sound() {
         5 * MINUTE,
         "the record says why the idle time counts"
     );
+
+    // Only active time: the summary intersected with active periods.
+    let active = f
+        .node
+        .usage_summary(UsageSummaryQuery {
+            from: START,
+            to: now,
+            group_by: GroupBy::Section,
+            active: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(active.groups.len(), 2, "{active:?}");
+    assert_eq!(active.groups[0].key.as_deref(), Some("youtube/watch"));
+    assert_eq!(active.groups[0].seconds, 2 * 60, "the two active minutes");
+    assert_eq!(active.groups[1].key, None, "the notes app has no section");
+}
+
+#[tokio::test]
+async fn flooding_joins_an_interval_split_at_the_hour() {
+    let f = fixture();
+    f.front(YOUTUBE).await;
+    f.pass(90 * MINUTE).await;
+    f.front("org.example.notes").await;
+    let now = f.node.status().await.unwrap().now;
+    let detail = |flood: bool| UsageDetailQuery {
+        from: START,
+        to: now,
+        app: Some(YOUTUBE.into()),
+        flood,
+        ..Default::default()
+    };
+    let apart = f.node.usage_detail(detail(false)).await.unwrap().intervals;
+    assert_eq!(apart.len(), 2, "recorded intervals stop at an hour");
+    let joined = f.node.usage_detail(detail(true)).await.unwrap().intervals;
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].start, apart[0].start);
+    assert_eq!(joined[0].end, apart[1].end);
+    assert_eq!(joined[0].event, apart[0].event, "named by its first event");
+    assert_eq!(joined[0].usage.seconds, 90 * 60);
 }
 
 #[tokio::test]
@@ -342,6 +386,7 @@ async fn idle_time_is_not_use_and_the_record_says_why() {
             from: START,
             to: now,
             group_by: GroupBy::App,
+            active: false,
         })
         .await
         .unwrap();
@@ -432,6 +477,7 @@ async fn intervals_open_at_an_unclean_stop_are_recorded_on_reopening() {
             from: START,
             to: START.plus(TimeMs::HOUR),
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -989,6 +1035,7 @@ async fn browser_observation_enriches_focused_browser_and_ignores_background_bro
             from: START,
             to: end,
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -1323,6 +1370,7 @@ async fn browser_silence_count_as_usage_drains_daily_limit() {
             from: START,
             to: f.node.status().await.unwrap().now,
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -1984,6 +2032,7 @@ async fn daily_pruning_keeps_90d_history_bounds_store_and_restarts_with_same_ans
             from: day_110.minus(TimeMs::HOUR),
             to: day_110.plus(TimeMs::HOUR),
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -1996,6 +2045,7 @@ async fn daily_pruning_keeps_90d_history_bounds_store_and_restarts_with_same_ans
             from: day_60.minus(TimeMs::HOUR),
             to: day_60.plus(TimeMs::HOUR),
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -2010,6 +2060,7 @@ async fn daily_pruning_keeps_90d_history_bounds_store_and_restarts_with_same_ans
             from: day_5.minus(TimeMs::HOUR),
             to: day_5.plus(TimeMs::HOUR),
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();
@@ -2054,6 +2105,7 @@ async fn daily_pruning_keeps_90d_history_bounds_store_and_restarts_with_same_ans
             from: day_60.minus(TimeMs::HOUR),
             to: day_60.plus(TimeMs::HOUR),
             group_by: GroupBy::Service,
+            active: false,
         })
         .await
         .unwrap();

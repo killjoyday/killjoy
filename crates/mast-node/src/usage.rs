@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 
 use mast_model::observe::{usage_pieces, Basis, Interval};
+use mast_model::summary;
 use mast_model::{
     ClientId, CoreEvent, Decoded, EventId, PresenceState, StreamClass, TimeMs, Usage,
 };
@@ -45,7 +46,12 @@ impl Used {
 /// The use inside `[from, to)` on every device this one holds intervals
 /// for, oldest first, each piece clipped to the window. Intervals this
 /// device is still growing count up to now.
-pub(crate) fn used_in(st: &State, from: TimeMs, to: TimeMs) -> Result<Vec<Used>> {
+///
+/// With `active`, only the time the person was active: each piece is
+/// intersected with its device's `active` presence periods
+/// (`summary::intersect`), and `core/usage` events, which say nothing about
+/// presence, are left out.
+pub(crate) fn used_in(st: &State, from: TimeMs, to: TimeMs, active: bool) -> Result<Vec<Used>> {
     // Recorded intervals are never longer than this, so one reaching into
     // the window starts no earlier.
     let query = EventQuery::new()
@@ -116,6 +122,9 @@ pub(crate) fn used_in(st: &State, from: TimeMs, to: TimeMs) -> Result<Vec<Used>>
             _ => {}
         }
     }
+    if active {
+        out = only_active(out, &presence);
+    }
     // Labels as people see them: the recorded ones are the catalogue's
     // (`labels.rs`); the account's mappings apply here.
     for used in &mut out {
@@ -132,6 +141,97 @@ pub(crate) fn used_in(st: &State, from: TimeMs, to: TimeMs) -> Result<Vec<Used>>
     Ok(out)
 }
 
+fn only_active(
+    used: Vec<Used>,
+    presence: &BTreeMap<ClientId, Vec<Interval<PresenceState>>>,
+) -> Vec<Used> {
+    let periods: BTreeMap<&ClientId, Vec<(TimeMs, TimeMs)>> = presence
+        .iter()
+        .map(|(device, intervals)| {
+            let active = intervals
+                .iter()
+                .filter(|p| p.data == PresenceState::Active)
+                .map(|p| (p.start, p.end))
+                .collect();
+            (device, active)
+        })
+        .collect();
+    let mut out = Vec::new();
+    for used in used.into_iter().filter(|u| u.basis.is_some()) {
+        let active = periods.get(&used.device).map_or(&[][..], Vec::as_slice);
+        let whole = [Interval {
+            start: used.start,
+            end: used.end,
+            data: (),
+        }];
+        for part in summary::intersect(&whole, active) {
+            let mut piece = used.clone();
+            piece.start = part.start;
+            piece.end = part.end;
+            piece.usage.items = used.usage.items.filter(|_| part.start == used.start);
+            piece.usage.seconds = seconds(part.len_ms());
+            out.push(piece);
+        }
+    }
+    out
+}
+
+/// Joins stretches of the same activity on one device that touch
+/// (`summary::flood` with no gap): an interval split at the hour, say. A
+/// joined stretch names its first event and title and sums the items.
+/// `used` is ordered by start, as `used_in` returns it.
+pub(crate) fn flood(used: Vec<Used>) -> Vec<Used> {
+    let mut by_device: BTreeMap<ClientId, Vec<Interval<Used>>> = BTreeMap::new();
+    for u in used {
+        by_device
+            .entry(u.device.clone())
+            .or_default()
+            .push(Interval {
+                start: u.start,
+                end: u.end,
+                data: u,
+            });
+    }
+    let mut out: Vec<Used> = Vec::new();
+    for intervals in by_device.into_values() {
+        let joined = summary::flood_with(intervals, 0, |last, next| {
+            let same = last.basis == next.basis
+                && Usage {
+                    seconds: 0,
+                    items: None,
+                    title: None,
+                    ..last.usage.clone()
+                } == Usage {
+                    seconds: 0,
+                    items: None,
+                    title: None,
+                    ..next.usage.clone()
+                };
+            if same {
+                last.usage.items = match (last.usage.items, next.usage.items) {
+                    (None, None) => None,
+                    (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+                };
+            }
+            same
+        });
+        out.extend(joined.into_iter().map(|iv| {
+            let ms = iv.len_ms();
+            let mut used = iv.data;
+            used.start = iv.start;
+            used.end = iv.end;
+            used.usage.seconds = seconds(ms);
+            used
+        }));
+    }
+    out.sort_by(|a, b| (a.start, &a.event).cmp(&(b.start, &b.event)));
+    out
+}
+
+fn seconds(ms: i64) -> u32 {
+    u32::try_from(ms / TimeMs::SECOND).unwrap_or(u32::MAX)
+}
+
 fn push(
     out: &mut Vec<Used>,
     event: &Decoded,
@@ -140,7 +240,7 @@ fn push(
     basis: Option<Basis>,
     mut usage: Usage,
 ) {
-    usage.seconds = u32::try_from(end.since(start) / TimeMs::SECOND).unwrap_or(u32::MAX);
+    usage.seconds = seconds(end.since(start));
     out.push(Used {
         event: event.id.clone(),
         device: event.sender.clone(),

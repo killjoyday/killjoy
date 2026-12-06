@@ -284,7 +284,7 @@ export interface Devices {
 // ---------------------------------------------------------------------------
 // Usage and events
 
-export type GroupBy = 'category' | 'service' | 'app' | 'device';
+export type GroupBy = 'category' | 'service' | 'app' | 'domain' | 'section' | 'device';
 
 export interface UsageGroup {
   key: string | null;

@@ -79,7 +79,8 @@ pub async fn run(cli: Cli) -> Result<()> {
             command: None,
             range,
             by,
-        } => usage_summary(&client, out, range, &by).await,
+            active,
+        } => usage_summary(&client, out, range, &by, active).await,
         Command::Usage {
             command:
                 Some(UsageCommand::Detail {
@@ -89,6 +90,8 @@ pub async fn run(cli: Cli) -> Result<()> {
                     service,
                     category,
                     limit,
+                    active,
+                    flood,
                 }),
             ..
         } => {
@@ -101,6 +104,8 @@ pub async fn run(cli: Cli) -> Result<()> {
                 service,
                 category,
                 limit,
+                active,
+                flood,
             };
             usage_detail(&client, out, query).await
         }
@@ -586,12 +591,23 @@ async fn devices(client: &Client, out: Out) -> Result<()> {
     })
 }
 
-async fn usage_summary(client: &Client, out: Out, range: Range, by: &str) -> Result<()> {
+async fn usage_summary(
+    client: &Client,
+    out: Out,
+    range: Range,
+    by: &str,
+    active: bool,
+) -> Result<()> {
     let (from, to) = range_ms(&range)?;
     let group_by: GroupBy = serde_json::from_value(serde_json::Value::String(by.into()))
-        .map_err(|_| anyhow!("--by is category, service, app or device"))?;
+        .map_err(|_| anyhow!("--by is category, service, app, domain, section or device"))?;
     let summary = client
-        .usage_summary(&UsageSummaryQuery { from, to, group_by })
+        .usage_summary(&UsageSummaryQuery {
+            from,
+            to,
+            group_by,
+            active,
+        })
         .await?;
     out.emit(&summary, |s| {
         println!(

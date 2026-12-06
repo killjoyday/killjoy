@@ -609,12 +609,7 @@ impl Backend for FakeBackend {
         let inner = self.called("usage_summary");
         let mut groups: BTreeMap<Option<String>, u64> = BTreeMap::new();
         for (event, usage) in usage_in(&inner.events, query.from, query.to) {
-            let key = match query.group_by {
-                GroupBy::Category => usage.category,
-                GroupBy::Service => usage.service,
-                GroupBy::App => usage.app.or(usage.domain),
-                GroupBy::Device => Some(event.sender.to_string()),
-            };
+            let key = query.group_by.key(&usage, &event.sender);
             *groups.entry(key).or_default() += u64::from(usage.seconds);
         }
         let mut groups: Vec<UsageGroup> = groups

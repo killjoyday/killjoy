@@ -96,6 +96,23 @@ Items scrolled past all count, on a piece at the interval's start (a zero-length
 
 **Explaining a count.** `Engine::explain(facts, now, rule)` gives, for each aggregate over a rule's target, its window, the pieces it counts with the events they come from, this device's value summed exactly as evaluation sums it, and the other devices' contributions. `tests/properties.rs` checks that this value equals the engine's own contribution for every generated history. The node serves it as `GET /rules/{id}/explain`.
 
+## Summaries
+
+What people read (the node's `GET /usage/summary` and `GET /usage/detail`, the dashboard's History) is shaped by four of ActivityWatch's query transforms, implemented once in `mast_model::summary`:
+
+| Transform | What it does | Where Mast uses it |
+| --- | --- | --- |
+| `flood` | Closes gaps of at most a given length between consecutive intervals of one timeline: equal neighbours join, others are stretched to meet | `usage/detail?flood=true` and History's interval list, with no gap: an interval split at the hour, or pieces either side of a restart that left no gap, show as one row |
+| `intersect` | The parts of intervals inside a set of periods (`filter_period_intersect`) | `active=true` on both endpoints and History's "Active only": usage intersected with each device's `active` presence periods |
+| `merge_by_key` | One total per key | Every summary group |
+| `sort_by_duration` | Longest first, ties by key | Every summary |
+
+**Splitting a URL into site and section** happens where the URL is, in the browser extension (`extension/src/url.ts`), against the catalogue's domains and section paths; only the domain and section reach the node, so the node never stores a URL. Summaries group by either (`group_by=domain`, `group_by=section`, keyed `service/section`).
+
+**Why flood with no gap.** ActivityWatch floods because its watchers leave small gaps between heartbeats. Mast floods when observing instead: the heartbeat merge joins reports less than a merge window apart, so the gaps left between derived pieces are real (idle, locked, asleep, the service stopped). Filling them would show time the rules never counted, and a total could no longer be explained interval by interval. `flood` takes a gap for other callers; nothing in Mast passes one.
+
+**Why active-only is a view, not a rule.** Limits count use as "Usage from observation" defines it, including passive watching and unobserved time. Active-only answers a different question (how long was the person actually at it) and never reaches the engine. `summary.rs` checks by property test that the time `usage_pieces` marks `active` is exactly the foreground intersected with the active periods, so the two views can't drift apart.
+
 ## Aggregates
 
 - `target_seconds` adds the part of each matching usage piece that falls inside the window: a piece of a `core/foreground` interval (see above) or a `core/usage` event. A piece is placed by the sending device's clock (body `time`, plus the interval's length).

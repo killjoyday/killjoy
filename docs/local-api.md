@@ -183,9 +183,9 @@ This is not offered through MCP: an agent can't remove a device.
 
 ## Usage and events
 
-### `GET /usage/summary?from&to&group_by`
+### `GET /usage/summary?from&to&group_by&active`
 
-Seconds of use in `[from, to)`, across all devices this one has data for: the pieces of `core/foreground` intervals that count as use, derived with presence by the core's rule (`docs/engine.md`, "Usage from observation"), plus `core/usage` events recorded before devices recorded intervals. This device's open intervals count up to its last tick. A piece that only partly overlaps the window counts for the overlapping part; pieces are summed in milliseconds and the sums rounded down to seconds. `from` and `to` are required; `group_by` is `category` (default), `service`, `app` or `device`. Grouping by `app` uses the domain for intervals without an app.
+Seconds of use in `[from, to)`, across all devices this one has data for: the pieces of `core/foreground` intervals that count as use, derived with presence by the core's rule (`docs/engine.md`, "Usage from observation"), plus `core/usage` events recorded before devices recorded intervals. This device's open intervals count up to its last tick. A piece that only partly overlaps the window counts for the overlapping part; pieces are summed in milliseconds and the sums rounded down to seconds. `from` and `to` are required; `group_by` is `category` (default), `service`, `app`, `domain`, `section` or `device`. Grouping by `app` uses the domain for intervals without an app; `section` keys are `service/section` (`youtube/shorts`). Groups are merged by key and sorted longest first (`docs/engine.md`, "Summaries"). With `active=true`, only time the person was active counts: each piece is intersected with its device's `active` presence periods, which leaves out idle time with sound, time with no presence report and `core/usage` events. Rules don't use this; it is a view.
 
 ```jsonc
 {
@@ -199,9 +199,9 @@ Seconds of use in `[from, to)`, across all devices this one has data for: the pi
 
 `bad_request` if `to` is before `from`.
 
-### `GET /usage/detail?from&to&device&app&service&category&limit`
+### `GET /usage/detail?from&to&device&app&service&category&limit&active&flood`
 
-The stretches of use overlapping `[from, to)` that make up the summary, each clipped to the window, filtered by exact matches, oldest first. `limit` (default 1000) keeps the latest ones. A foreground interval cut by idle time gives several pieces with the same `event`, so a piece is identified by `event` and `start`.
+The stretches of use overlapping `[from, to)` that make up the summary, each clipped to the window, filtered by exact matches, oldest first. `limit` (default 1000) keeps the latest ones. A foreground interval cut by idle time gives several pieces with the same `event`, so a piece is identified by `event` and `start`. `active=true` keeps only active time, as in the summary. `flood=true` joins stretches of the same activity on one device that touch (same labels and basis; the title may differ), such as an interval split at the hour: the joined stretch names its first event and title, and its `items` are the sum. No gap is filled, so the time is the same either way.
 
 ```jsonc
 { "intervals": [ {
@@ -506,8 +506,8 @@ Response:
 | `mast proposals` | `GET /proposals` |
 | `mast proposal accept <event>` | `POST /proposals/{event}/accept` |
 | `mast proposal decline <event> [--reason <text>]` | `POST /proposals/{event}/decline` |
-| `mast usage [--from --to --by]` | `GET /usage/summary`, default from the start of today to now, by category |
-| `mast usage detail [--from --to --device --app --service --category --limit]` | `GET /usage/detail` |
+| `mast usage [--from --to --by --active]` | `GET /usage/summary`, default from the start of today to now, by category |
+| `mast usage detail [--from --to --device --app --service --category --limit --active --flood]` | `GET /usage/detail` |
 | `mast events [--type --class --sender --from --to --limit --latest]` | `GET /events` |
 | `mast event add <type> --data <json> [--time]` | `POST /events` |
 | `mast watch [--type]` | `GET /watch` |
@@ -531,8 +531,8 @@ Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago)
 
 | Tool | Calls |
 |---|---|
-| `usage_summary(from, to, group_by?)` | `GET /usage/summary` |
-| `usage_detail(from, to, device?, app?, service?, category?, limit?)` | `GET /usage/detail` |
+| `usage_summary(from, to, group_by?, active?)` | `GET /usage/summary` |
+| `usage_detail(from, to, device?, app?, service?, category?, limit?, active?, flood?)` | `GET /usage/detail` |
 | `list_events(type?, from, to?, limit?, latest_first?)` | `GET /events` |
 | `add_event(type, time?, data)` | `POST /events`, refusing anything but `app.*` types |
 | `list_rules()` | `GET /rules` |

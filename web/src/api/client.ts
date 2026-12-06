@@ -81,6 +81,23 @@ export class ApiError extends Error {
   }
 }
 
+/** Filters for `GET /usage/detail`; see `docs/local-api.md`. */
+export interface DetailQuery {
+  from: TimeMs;
+  to: TimeMs;
+  device?: string;
+  app?: string;
+  service?: string;
+  category?: string;
+  /** Only time the person was active. */
+  active?: boolean;
+  /** Join stretches of the same activity that touch. */
+  flood?: boolean;
+}
+
+/** A boolean query parameter: sent when true, left out when false. */
+const flag = (on: boolean | undefined) => (on ? 'true' : undefined);
+
 type Listener = (state: 'ok' | 'offline' | 'unauthorized') => void;
 
 export class Api {
@@ -171,10 +188,11 @@ export class Api {
   devices = () => this.get<Devices>('/devices');
   /** `POST /devices/{id}/revoke`, being added to the service separately. */
   revokeDevice = (id: ClientId) => this.post<Recorded>(`/devices/${encodeURIComponent(id)}/revoke`);
-  usageSummary = (from: TimeMs, to: TimeMs, group_by: GroupBy = 'category') =>
-    this.get<UsageSummary>('/usage/summary', { from, to, group_by });
-  usageDetail = (q: { from: TimeMs; to: TimeMs; device?: string; app?: string; service?: string; category?: string; limit?: number }) =>
-    this.get<UsageDetail>('/usage/detail', q);
+  /** With `active`, only time the person was active (see `docs/local-api.md`). */
+  usageSummary = (from: TimeMs, to: TimeMs, group_by: GroupBy = 'category', active = false) =>
+    this.get<UsageSummary>('/usage/summary', { from, to, group_by, active: flag(active) });
+  usageDetail = (q: DetailQuery & { limit?: number }) =>
+    this.get<UsageDetail>('/usage/detail', { ...q, active: flag(q.active), flood: flag(q.flood) });
   events = (q: { type?: string; stream_class?: StreamClass; sender?: string; from?: TimeMs; to?: TimeMs; limit?: number; order?: 'asc' | 'desc' }) =>
     this.get<Events>('/events', q);
   rules = () => this.get<Rules>('/rules');
@@ -190,7 +208,7 @@ export class Api {
    * Every usage interval in `[from, to)`, however many. The API returns at
    * most `limit` of the latest, so this walks back from `to`.
    */
-  async allIntervals(q: { from: TimeMs; to: TimeMs; device?: string; app?: string; service?: string; category?: string }): Promise<Interval[]> {
+  async allIntervals(q: DetailQuery): Promise<Interval[]> {
     const limit = 1000;
     const out: Interval[] = [];
     const seen = new Set<string>();

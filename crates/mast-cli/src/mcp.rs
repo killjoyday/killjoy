@@ -39,9 +39,12 @@ pub struct UsageSummaryParams {
     pub from: i64,
     /// End, in milliseconds since the Unix epoch (exclusive).
     pub to: i64,
-    /// `category` (default), `service`, `app` or `device`.
+    /// `category` (default), `service`, `app`, `domain`, `section` or `device`.
     #[serde(default)]
     pub group_by: Option<String>,
+    /// Only time the person was active.
+    #[serde(default)]
+    pub active: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
@@ -62,6 +65,12 @@ pub struct UsageDetailParams {
     /// At most this many intervals, the latest. Default 1000.
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Only time the person was active.
+    #[serde(default)]
+    pub active: bool,
+    /// Join stretches of the same activity that touch.
+    #[serde(default)]
+    pub flood: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
@@ -157,7 +166,7 @@ impl MastMcp {
     }
 
     #[tool(
-        description = "Seconds of screen time between two times, grouped by category, service, app or device, across every device this one has data for."
+        description = "Seconds of screen time between two times, grouped by category, service, app, domain, section or device, across every device this one has data for."
     )]
     async fn usage_summary(
         &self,
@@ -167,7 +176,11 @@ impl MastMcp {
             None => GroupBy::default(),
             Some(g) => match serde_json::from_value(serde_json::Value::String(g)) {
                 Ok(g) => g,
-                Err(_) => return Ok(refuse("group_by is category, service, app or device")),
+                Err(_) => {
+                    return Ok(refuse(
+                        "group_by is category, service, app, domain, section or device",
+                    ))
+                }
             },
         };
         Ok(api(self
@@ -176,6 +189,7 @@ impl MastMcp {
                 from: TimeMs(p.from),
                 to: TimeMs(p.to),
                 group_by,
+                active: p.active,
             })
             .await))
     }
@@ -201,6 +215,8 @@ impl MastMcp {
                 service: p.service,
                 category: p.category,
                 limit: p.limit,
+                active: p.active,
+                flood: p.flood,
             })
             .await))
     }

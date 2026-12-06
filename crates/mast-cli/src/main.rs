@@ -61,9 +61,13 @@ pub enum Command {
         command: Option<UsageCommand>,
         #[command(flatten)]
         range: Range,
-        /// Group by category, service, app or device.
+        /// Group by category, service, app, domain, section or device.
         #[arg(long, default_value = "category")]
         by: String,
+        /// Only time the person was active (not idle with sound playing,
+        /// not time with no presence report).
+        #[arg(long)]
+        active: bool,
     },
     /// Stored events, decoded.
     Events(EventsArgs),
@@ -292,6 +296,13 @@ pub enum UsageCommand {
         category: Option<String>,
         #[arg(long)]
         limit: Option<u32>,
+        /// Only time the person was active.
+        #[arg(long)]
+        active: bool,
+        /// Join stretches of the same activity that touch, such as an
+        /// interval split at the hour.
+        #[arg(long)]
+        flood: bool,
     },
 }
 
