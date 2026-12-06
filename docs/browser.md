@@ -37,7 +37,7 @@ Because the extension cannot reliably discover its own OS process name, `mast na
 | Parent executable / comm | Reported `browser` |
 |---|---|
 | `firefox`, `firefox-bin`, `firefox-esr`, `firefox-nightly` | `firefox` |
-| `chrome`, `google-chrome`, `google-chrome-stable` | `google-chrome` |
+| `chrome`, `google-chrome`, `google-chrome-stable` | `google-chrome` (or `chromium` if the executable path is under a `chromium*` directory, such as Playwright's Chromium) |
 | `chromium`, `chromium-browser`, `headless_shell` | `chromium` |
 | `brave`, `brave-browser` | `brave-browser` |
 | `zen`, `zen-bin` | `zen` |
@@ -51,9 +51,9 @@ A caller or test may override this with `mast native-host --browser <id>` (or `M
 
 Linux compositors report browser window classes with minor case/spelling differences (e.g. X11 `WM_CLASS` `Firefox`, `Google-chrome`, `Brave-browser`, Hyprland `firefox`, `chromium`, `org.mozilla.firefox.desktop`). When `mast-node` compares the platform foreground `app` against stored browser observations and heartbeats, it should canonicalize both sides to the same browser family (e.g. case-insensitive match, stripping `.desktop` / `-bin` / `-stable` suffixes, mapping `org.mozilla.firefox` → `firefox`, `google-chrome` / `chrome` → `google-chrome`, `brave-browser` / `brave` → `brave-browser`).
 
-## What `mast-node` must do
+## What `mast-node` does
 
-`mast-node` implements `Backend::browser_observation` and `Backend::browser_heartbeat` (which default to `unavailable` in `mast-api` until wired).
+`mast-node` implements `Backend::browser_observation` and `Backend::browser_heartbeat` (`crates/mast-node/src/browser.rs`, `state.rs`, `enforce.rs`, `node.rs`). Backends that do not wire browser support keep the default `unavailable` implementations in `mast-api`.
 
 ### 1. Store per-browser state
 
@@ -151,3 +151,15 @@ When the local Unix socket is missing or refuses connections (for example `mastd
    - **Fresh rule evaluation and cross-device budgets.** The extension does not store the account's SQLite event log, relay clock offset, or other devices' contributions; it cannot compute whether a new daily limit has been crossed while `mastd` is down.
    - **Anti-tamper against disabling the extension.** A user with browser access can disable an unpacked/user-installed extension or open an unpermitted private window. Enforcing against a missing or disabled extension is the desktop service's responsibility via missing heartbeats and `on_silence` (and, where desired, OS-managed browser policies).
    - **Blanket blocking before first contact.** On a clean install before the extension has ever connected to `mastd`, blocking every website would make the browser unusable; the extension therefore reports `service_unavailable` without inventing blocks it was never told about, while enforcing every known active block it has received.
+
+## Live desktop E2E verification
+
+`extension/scripts/e2e-mastd.mjs` runs a repeatable end-to-end check on a Linux desktop with the real `mastd`, `mast`, and built Chromium extension against an isolated data directory, socket, and Chromium profile:
+
+```sh
+rcargo --pull mastd --pull mast build -p mastd -p mast-cli
+(cd extension && pnpm install && pnpm build)
+node extension/scripts/e2e-mastd.mjs
+```
+
+It verifies that visiting YouTube attributes usage to `youtube` in `mast usage --by service`, a domain block shows the extension's block page without closing the browser window, a YouTube Shorts section rule blocks `/shorts` while allowing `/watch`, and retiring a zero-delay rule automatically restores the blocked page via `GET /v1/watch`.
