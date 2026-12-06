@@ -258,13 +258,13 @@
           "after_ms": 900000,
           "policy": "count_as_usage"
         },
-        "owner": "p_tbcoq2fizmpojsahkdurcmeww4",
+        "owner": "p_gcy5zwkivxrpbd65afwg3fge5i",
         "retire": {
           "approver": "p_yzxhdcjpdkb5wugjbtl5aplzhu",
           "delay_ms": 86400000,
           "not_before": 1796704800000
         },
-        "subject": "p_tbcoq2fizmpojsahkdurcmeww4",
+        "subject": "p_gcy5zwkivxrpbd65afwg3fge5i",
         "target": {
           "any": [
             {
@@ -409,11 +409,11 @@
           "after_ms": 900000,
           "policy": "ignore"
         },
-        "owner": "p_tbcoq2fizmpojsahkdurcmeww4",
+        "owner": "p_gcy5zwkivxrpbd65afwg3fge5i",
         "retire": {
           "delay_ms": 0
         },
-        "subject": "p_tbcoq2fizmpojsahkdurcmeww4",
+        "subject": "p_gcy5zwkivxrpbd65afwg3fge5i",
         "target": {
           "all_except": [
             {
@@ -446,11 +446,11 @@
           "after_ms": 600000,
           "policy": "enforce"
         },
-        "owner": "p_tbcoq2fizmpojsahkdurcmeww4",
+        "owner": "p_gcy5zwkivxrpbd65afwg3fge5i",
         "retire": {
           "delay_ms": 3600000
         },
-        "subject": "p_tbcoq2fizmpojsahkdurcmeww4",
+        "subject": "p_gcy5zwkivxrpbd65afwg3fge5i",
         "target": {
           "any": [
             {
@@ -581,11 +581,11 @@
             "after_ms": 600000,
             "policy": "enforce"
           },
-          "owner": "p_tbcoq2fizmpojsahkdurcmeww4",
+          "owner": "p_gcy5zwkivxrpbd65afwg3fge5i",
           "retire": {
             "delay_ms": 3600000
           },
-          "subject": "p_tbcoq2fizmpojsahkdurcmeww4",
+          "subject": "p_gcy5zwkivxrpbd65afwg3fge5i",
           "target": {
             "any": [
               {
@@ -675,8 +675,8 @@
       "issued_at": 1796100000000,
       "issuer": "c_bck2bqot343o6yldvkvfwam22y",
       "kind": "device",
-      "name": "A client",
-      "person": "p_tbcoq2fizmpojsahkdurcmeww4",
+      "person": "p_gcy5zwkivxrpbd65afwg3fge5i",
+      "person_key": "65LnDRFrFkwBj4-i268t0A9SVpdqrApOcWfTNw9bgnI",
       "rules": {
         "add_allow": true,
         "add_block": {
@@ -691,7 +691,7 @@
           "read"
         ]
       },
-      "v": 1
+      "v": 2
     },
     {
       "account": "a_hn52xv7rywl7bblfhygosmh3he",
@@ -702,15 +702,15 @@
       "issued_at": 1796100000000,
       "issuer": "c_gghazvp7f3qxwkellwp4lgycqi",
       "kind": "app",
-      "name": "A client",
-      "person": "p_tbcoq2fizmpojsahkdurcmeww4",
+      "person": "p_gcy5zwkivxrpbd65afwg3fge5i",
+      "person_key": "65LnDRFrFkwBj4-i268t0A9SVpdqrApOcWfTNw9bgnI",
       "sign_key": "LpwMiOFQfB3gjWjdmCkvGRMmr4lA-9L7Dga8D1DI_OA",
       "streams": {
         "s_evtmvkytnqmb4ptyrag4vianme": [
           "append"
         ]
       },
-      "v": 1
+      "v": 2
     },
     {
       "account": "a_hn52xv7rywl7bblfhygosmh3he",
@@ -721,8 +721,8 @@
       "issued_at": 1796100000000,
       "issuer": "c_gghazvp7f3qxwkellwp4lgycqi",
       "kind": "agent",
-      "name": "A client",
-      "person": "p_tbcoq2fizmpojsahkdurcmeww4",
+      "person": "p_gcy5zwkivxrpbd65afwg3fge5i",
+      "person_key": "65LnDRFrFkwBj4-i268t0A9SVpdqrApOcWfTNw9bgnI",
       "rules": {
         "add_allow": false,
         "add_block": {
@@ -744,7 +744,7 @@
           "read"
         ]
       },
-      "v": 1
+      "v": 2
     }
   ],
   "pairing_requests": [
@@ -773,7 +773,30 @@
       "account_secret": "bEsrAW00y5gDr-oi-kCHCiYmRjUCxWjxtcve0xgCj4Y",
       "ext_stream": "s_evtmvkytnqmb4ptyrag4vianme",
       "grant": "e30.AA",
-      "person": "p_tbcoq2fizmpojsahkdurcmeww4",
+      "person": "p_gcy5zwkivxrpbd65afwg3fge5i",
+      "relay": "https://relay.example",
+      "roots": [
+        "QDjaPg-VJe4ItroGyYLnKQnSAF75ffwbLWn4qNVHhrY"
+      ]
+    }
+  ],
+  "person_admitted": [
+    {
+      "grant": "e30.AA.AA"
+    }
+  ],
+  "person_answers": [
+    {
+      "name": "Partner's phone",
+      "payload": "e30",
+      "person_sig": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+  ],
+  "person_invites": [
+    {
+      "account": "a_hn52xv7rywl7bblfhygosmh3he",
+      "account_secret": "bEsrAW00y5gDr-oi-kCHCiYmRjUCxWjxtcve0xgCj4Y",
+      "issuer": "c_bck2bqot343o6yldvkvfwam22y",
       "relay": "https://relay.example",
       "roots": [
         "QDjaPg-VJe4ItroGyYLnKQnSAF75ffwbLWn4qNVHhrY"

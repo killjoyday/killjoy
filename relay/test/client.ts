@@ -102,9 +102,14 @@ export type StreamOp = "append" | "read";
 export interface GrantFields {
   account: string;
   person: string;
+  /** The person's public key; null or absent for a person without one. */
+  person_key?: string | null;
+  /** Signs the grant as the person (the person key's `Identity`). */
+  personSigner?: Identity;
+  /** Grant version: 2 by default. Version 1 grants carry a name and no person key. */
+  v?: 1 | 2;
   kind: "device" | "app" | "agent";
   streams: Record<string, StreamOp[]>;
-  name?: string;
   issue?: boolean;
   issued_at?: number;
   expires_at?: number | null;
@@ -112,16 +117,17 @@ export interface GrantFields {
 }
 
 /** A grant for `subject`, issued and signed by `issuer` (the same identity for a root grant). */
-export function signGrant(issuer: Identity, subject: Identity, fields: GrantFields): Promise<string> {
-  return issuer.signValue("mast/grant/v1", {
-    v: 1,
+export async function signGrant(issuer: Identity, subject: Identity, fields: GrantFields): Promise<string> {
+  const v = fields.v ?? 2;
+  const value = await issuer.signValue(`mast/grant/v${v}`, {
+    v,
     account: fields.account,
     client: subject.client,
     sign_key: subject.signKey,
     enc_key: subject.encKey,
     kind: fields.kind,
     person: fields.person,
-    name: fields.name ?? "",
+    ...(v === 1 ? { name: "" } : fields.person_key ? { person_key: fields.person_key } : {}),
     streams: fields.streams,
     // A grant that may issue has to hold every rule capability.
     ...(fields.rules !== undefined
@@ -134,6 +140,21 @@ export function signGrant(issuer: Identity, subject: Identity, fields: GrantFiel
     expires_at: fields.expires_at ?? null,
     issuer: issuer.client,
   });
+  if (!fields.personSigner) return value;
+  return `${value}.${await fields.personSigner.sign(`mast/person/v2\n${value.split(".")[0]}`)}`;
+}
+
+/** A person: a key pair whose public half the person id is derived from. */
+export interface Person {
+  person: string;
+  person_key: string;
+  signer: Identity;
+}
+
+export async function newPerson(): Promise<Person> {
+  const signer = await Identity.generate();
+  // The person id is derived from the key as the client id is.
+  return { person: "p_" + signer.client.slice(2), person_key: signer.signKey, signer };
 }
 
 export function signRevocation(issuer: Identity, account: string, client: string, revokedAt = Date.now()): Promise<string> {
@@ -289,17 +310,21 @@ export class RelayClient {
 /** A new account with a root device that may do everything. */
 export async function createTestAccount(base: string, fetchFn?: Fetch, signupToken?: string) {
   const account = randomId("a_");
-  const person = randomId("p_");
+  const me = await newPerson();
+  const person = me.person;
   const root = await Identity.generate();
   const rootGrant = await signGrant(root, root, {
     account,
     person,
+    person_key: me.person_key,
+    personSigner: me.signer,
     kind: "device",
-    name: "root",
     streams: { "*": ["append", "read"] },
     issue: true,
   });
   const client = new RelayClient(base, root, fetchFn);
   const created = await client.createAccount(account, rootGrant, signupToken);
-  return { account, person, root, rootGrant, client, created };
+  /** The root's person, to spread into grant fields. */
+  const who = { person, person_key: me.person_key };
+  return { account, person, personKey: me.person_key, me, who, root, rootGrant, client, created };
 }

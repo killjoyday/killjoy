@@ -14,7 +14,8 @@ MAST_UPDATE_VECTORS=1 cargo test -p mast-crypto vectors
 - Every seed is `SHA-256("mast test vector: " + label)`; only the resulting bytes matter.
 - **Every object that has a `signing_input` also has `sig` and `signer_key`**, and the signature verifies as Ed25519 over the UTF-8 bytes of `signing_input` under `signer_key`. A verifier needs nothing else. The relay should also rebuild `signing_input` from the other fields and check it matches.
 - A client is described as `{ sign_seed, enc_secret, sign_key, enc_key, client }`: the Ed25519 seed and X25519 private key, the public keys derived from them, and `client = "c_" + base32(SHA-256(sign_key)[0..16])`.
-- A signed value (grant, revocation, stream key record) is `{ payload, payload_b64, signing_input, sig, signer_key, value }`. `value` is `payload_b64 + "." + sig`, the form on the wire. `payload` is `payload_b64` decoded, for reading; its keys are sorted here, so always sign and verify `payload_b64`, never re-serialized JSON.
+- A signed value (grant, revocation, stream key record) is `{ payload, payload_b64, signing_input, sig, signer_key, value }`. `value` is `payload_b64 + "." + sig`, the form on the wire. A grant the person signed also has `person_signing_input`, `person_sig` and `person_key`; the person signature verifies as Ed25519 over `person_signing_input` under `person_key`, and `value` is `payload_b64 + "." + sig + "." + person_sig`.
+- A person key is described as `{ seed, person_key, person }`: the Ed25519 seed, its public key, and `person = "p_" + base32(SHA-256(person_key)[0..16])`. `payload` is `payload_b64` decoded, for reading; its keys are sorted here, so always sign and verify `payload_b64`, never re-serialized JSON.
 - HPKE outputs are `enc || ciphertext`. `ikm_e` is the input to `DeriveKeyPair` (RFC 9180 §7.1.3) for the sender's ephemeral key, so `enc` is `DeriveKeyPair(ikm_e)`'s public key.
 
 ## Files
@@ -41,27 +42,38 @@ An event with no slot, sent by an app to its `ext` stream: the path a connected 
 
 ### `grants.json`
 
-A grant chain on one account, with the expected result of chain checks. Times are offsets from `T0` (1 December 2026, 04:40 UTC).
+Grant chains on one account made with grant version 2, with the expected result of chain checks, and an account made with version 1 (`version_1`). Times are offsets from `T0` (1 December 2026, 04:40 UTC).
 
 - `account`, `roots`: the account and its root signing keys.
+- `persons`: the person keys of `root` (the root's person) and `partner`.
 - `clients`: every client named below, keyed by label.
-- `grants`: signed values plus `label` (the grant's own name), `client` (the label of the client it is for) and `registered_at` (the relay's time), in registration order:
-  - `root`: self-issued by the root.
+- `grants`: signed values plus `label` (the grant's own name), `client` (the label of the client it is for) and `registered_at` (the relay's time), in registration order. Every grant is version 2 and names the root's person and person key unless it says otherwise:
+  - `root`: self-issued by the root, signed by the root's person key.
   - `device`: issued by the root, with every right and `issue: true`.
   - `app`: issued by the device, append-only on one `ext` stream, expiring after a year.
   - `late_app`: issued by the device. Its `issued_at` is before the device's revocation, but it was registered after it, so it is not valid.
   - `phone`: another device issued by the root, at 40 s.
-  - `partner_phone`: issued by the root for another person. Valid: the root may add people.
-  - `forged_partner`: issued by `phone` for the other person. Not valid: only a root grant may issue for another person.
+  - `partner_phone`: issued by the root for the partner, signed by the partner's person key. Valid: a root adds another person's first device with that person's signature.
+  - `unsigned_partner`: the same without the partner's signature. Not valid: a root can't make a client for another person.
+  - `forged_partner`: issued by `phone` for the partner, with the partner's signature. Not valid: only a root adds a person.
+  - `partner_laptop`: issued by `partner_phone` for the partner, with no person signature. Valid: a device issues for its own person.
   - `root_regrant`: a narrower grant for the root's own key, issued by `phone`. It never applies: a root holds its root grant and no other.
   - `tablet`: a device without `issue`. `tablet_app`, which it issued, is not valid.
   - `phone2`, `phone3`: a chain root → phone → phone2 → phone3, four long and valid. `deep_app`, issued by `phone3`, would make five and is not valid.
+  - `partner_agent`: an agent issued by `partner_laptop` after `partner_phone` was revoked. Valid: a person's second device admits clients for them without the first.
 - `revocations`: signed values plus `label` and `registered_at`, in registration order:
   - `device`: the root revokes the device with `revoked_at` 10 s, registered half a second later. The registration time is the one that counts: the device is still valid at 10.499 s and not at 10.5 s.
   - `root_by_phone`: `phone` revokes the root. It counts for nothing: only a root may revoke a root.
   - `tablet`: `phone` revokes the tablet with `revoked_at` `T0`, registered at 47 s. It takes effect at 47 s, not earlier.
-- `malformed_grants`: signed values plus `label`, each with `issue: true` on a grant that lacks some right (an agent, a capped `add_block`, append only, no `rules`). Only a device grant with every right may have `issue`, so a reader refuses each one when parsing it. Their signatures verify.
+  - `partner_phone`: the root revokes the partner's first device at 49.5 s.
+- `malformed_grants`: signed values plus `label`, which a reader refuses when parsing: `issue: true` on a grant that lacks some right (an agent, a capped `add_block`, append only, no `rules`); a `person` not derived from `person_key`; a version 1 grant with a `person_key`; a person signature by another key than the payload's `person_key`; a person signature with no `person_key`; and a version 2 grant with a `name`. Their issuer signatures verify, and so do their person signatures under the `person_key` given beside them.
 - `checks`: `{ label, client, at, valid, grant }`: whether the client holds a valid grant at time `at`, and the `label` of the grant that applies (`null` when none does). The app stays valid after the device that issued it is revoked.
+- `version_1`: another account, with the same fields but `persons` and `malformed_grants`, made with version 1 grants and then upgraded. Its persons have random ids and no keys.
+  - `v1_root`: the version 1 root grant. `v1_partner_phone`: a version 1 grant from the root for another person, which version 1 allowed.
+  - `v1_laptop`: the account's first version 2 grant, at 10 s, a device of the root's person with no `person_key`.
+  - `v1_late`: a version 1 grant registered at 20 s, after the first version 2 grant. Not valid.
+  - `v1_partner_agent`: a version 2 grant from the partner's phone for the partner. Valid.
+  - `v1_forged`: a version 2 grant from the root for the partner. Not valid: the partner has no key to sign it.
 
 ### `request.json`
 
@@ -89,6 +101,7 @@ The pairing mailbox.
 - `secret`: the 10-byte pairing secret. `code` is its 16-character base32 form.
 - `id`: the mailbox id. `key`: the ChaCha20-Poly1305 key, HKDF-SHA256 of the secret with no salt and info `mast/pairing/v1`.
 - `request`, `response`: each `{ plaintext, nonce, box }`. The box is the nonce followed by the ciphertext of `plaintext` with no associated data.
+- `invite`: the two mailboxes of "Adding a person" under the same secret: `id` and `key` (info `mast/invite/v2`) of the invitation mailbox, `grant_id` and `grant_key` (info `mast/invite/v2/grant`) of the grant mailbox, and the boxes `invite` and `answer` (under `key`) and `admitted` (under `grant_key`), each `{ plaintext, nonce, box }`.
 
 ### `derivation.json`
 
@@ -106,6 +119,7 @@ One sample of every JSON shape in `crates/mast-model`, so that another implement
 - `bodies`: event bodies `{ type, time, data }`, at least one for every core event type. The `core/rule` bodies cover every target, condition, source, window, action and retirement term.
 - `grants`, `revocations`, `stream_keys`: payloads as they are before signing, for a device, an add-only app and an agent with a rule cap.
 - `pairing_requests`, `pairing_responses`: the plaintext of pairing boxes, for each client kind.
+- `person_invites`, `person_answers`, `person_admitted`: the plaintext of the boxes of "Adding a person".
 - `envelopes`: an envelope as the relay returns it, with `slot`, `seq` and `received`. Its body and signature are placeholders.
 
 A reader should accept every sample and write it back unchanged, and should have no field or variant that no sample uses. `sdk/ts/test/unit/model.test.ts` checks both.

@@ -22,6 +22,7 @@ import {
   parseStreamKey,
   requestSigningInput,
   stripAuthQuery,
+  personIdFor,
   validGrantAt,
   verifyEd25519,
   verifyEvent,
@@ -60,14 +61,26 @@ interface EventFile {
   envelope: Record<string, unknown>;
 }
 
-interface GrantsFile {
+interface GrantVector extends SignedVector<Record<string, unknown>> {
+  label: string;
+  person_signing_input?: string;
+  person_sig?: string;
+  person_key?: string;
+}
+
+interface GrantAccount {
   account: string;
   roots: string[];
   clients: Record<string, ClientVector>;
-  grants: Array<SignedVector<Record<string, unknown>> & { label: string; client: string; registered_at: number }>;
+  grants: Array<GrantVector & { client: string; registered_at: number }>;
   revocations: Array<SignedVector<Record<string, unknown>> & { label: string; registered_at: number }>;
-  malformed_grants: Array<SignedVector<Record<string, unknown>> & { label: string }>;
   checks: Array<{ label: string; client: string; at: number; valid: boolean; grant: string | null }>;
+}
+
+interface GrantsFile extends GrantAccount {
+  persons: Record<string, { seed: string; person_key: string; person: string }>;
+  malformed_grants: GrantVector[];
+  version_1: GrantAccount;
 }
 
 interface RequestFile {
@@ -137,6 +150,86 @@ function vectorFile<T>(name: (typeof EXPECTED_FILES)[number]): T {
     throw new Error(`missing shared test vector file: testdata/vectors/${name}`);
   }
   return content as T;
+}
+
+/**
+ * Parses and verifies every grant and revocation of one account in the
+ * vectors, and checks each expected outcome with the relay's chain rules
+ * over an in-memory store.
+ */
+async function checkGrantAccount(vector: GrantAccount): Promise<void> {
+  const wrongKey = vectorFile<RequestFile>("request.json").client.sign_key;
+  const roots = new Set(vector.roots);
+  const parsedGrants: Array<{ payload: GrantPayload; registeredAt: number; order: number }> = [];
+  const payloadOf = new Map<string, GrantPayload>();
+  for (const [order, g] of vector.grants.entries()) {
+    const parsed = await parseGrant(g.value);
+    const v = (g.payload as { v: number }).v;
+    expect(`mast/grant/v${v}\n${g.payload_b64}`, g.label).toBe(g.signing_input);
+    expect(await parsed.verify(g.signer_key), g.label).toBe(true);
+    expect(await parsed.verify(wrongKey), g.label).toBe(false);
+    expect(parsed.payload.account, g.label).toBe(vector.account);
+    expect(parsed.payload.client, g.label).toBe(g.payload.client);
+    expect(parsed.payload.issuer, g.label).toBe(g.payload.issuer);
+    expect(parsed.payload.person_signed, g.label).toBe(g.person_sig !== undefined);
+    if (g.person_sig !== undefined) {
+      expect(`mast/person/v2\n${g.payload_b64}`, g.label).toBe(g.person_signing_input);
+      expect(g.value, g.label).toBe(`${g.payload_b64}.${g.sig}.${g.person_sig}`);
+    }
+    payloadOf.set(g.label, parsed.payload);
+    // The relay refuses a grant for a root key that isn't the root's own
+    // at registration (account.ts), so it never reaches the store.
+    if (parsed.payload.issuer !== parsed.payload.client && roots.has(parsed.payload.sign_key)) continue;
+    parsedGrants.push({ payload: parsed.payload, registeredAt: g.registered_at, order });
+  }
+  const rootClients = new Set(
+    [...payloadOf.values()].filter((p) => p.issuer === p.client && roots.has(p.sign_key)).map((p) => p.client),
+  );
+
+  const parsedRevocations: Array<{ client: string; issuer: string; registeredAt: number }> = [];
+  for (const r of vector.revocations) {
+    const parsed = parseRevocation(r.value);
+    expect(`mast/revoke/v1\n${r.payload_b64}`, r.label).toBe(r.signing_input);
+    expect(await parsed.verify(r.signer_key), r.label).toBe(true);
+    expect(await parsed.verify(wrongKey), r.label).toBe(false);
+    expect(parsed.payload.account, r.label).toBe(vector.account);
+    // Likewise a revocation of a root by anyone but a root.
+    const issuerKey = [...payloadOf.values()].find((p) => p.client === parsed.payload.issuer)?.sign_key;
+    if (rootClients.has(parsed.payload.client) && !(issuerKey !== undefined && roots.has(issuerKey))) continue;
+    parsedRevocations.push({ client: parsed.payload.client, issuer: parsed.payload.issuer, registeredAt: r.registered_at });
+  }
+
+  const v2Times = parsedGrants.filter((g) => g.payload.v === 2).map((g) => g.registeredAt);
+  const store: GrantStore = {
+    isRoot: (signKey) => roots.has(signKey),
+    grantsFor: (client, at) =>
+      parsedGrants
+        .filter((g) => g.payload.client === client && g.registeredAt <= at)
+        .sort((a, b) => b.registeredAt - a.registeredAt || b.order - a.order)
+        .map(({ payload, registeredAt }) => ({ payload, registeredAt })),
+    revokedAt: (client, knownBefore) => {
+      let earliest: number | null = null;
+      for (const rev of parsedRevocations) {
+        if (rev.client !== client) continue;
+        if (knownBefore !== undefined && !(rev.registeredAt < knownBefore)) continue;
+        // A revocation counts only if its issuer held a valid issuing device grant
+        // at its registered_at, judged with only revocations registered before it.
+        if (issuingGrantAt(store, rev.issuer, rev.registeredAt, 1, rev.registeredAt) === null) continue;
+        // `revoked_at` decides nothing; the registration time does.
+        const cutoff = rev.registeredAt;
+        if (earliest === null || cutoff < earliest) earliest = cutoff;
+      }
+      return earliest;
+    },
+    firstV2At: () => (v2Times.length > 0 ? Math.min(...v2Times) : null),
+  };
+
+  expect(vector.checks.length).toBeGreaterThan(0);
+  for (const check of vector.checks) {
+    const applies = validGrantAt(store, check.client, check.at);
+    expect(applies !== null, `${check.label} at ${check.at}`).toBe(check.valid);
+    expect(applies, `${check.label} at ${check.at}`).toEqual(check.grant === null ? null : payloadOf.get(check.grant));
+  }
 }
 
 describe("shared test vectors", () => {
@@ -287,78 +380,18 @@ describe("shared test vectors", () => {
 
   it("verifies grant and revocation signatures and grant chain outcomes", async () => {
     const vector = vectorFile<GrantsFile>("grants.json");
-    const wrongKey = vectorFile<RequestFile>("request.json").client.sign_key;
+    await checkGrantAccount(vector);
+  });
 
-    const roots = new Set(vector.roots);
-    const parsedGrants: Array<{ payload: GrantPayload; registeredAt: number; order: number }> = [];
-    const payloadOf = new Map<string, GrantPayload>();
-    for (const [order, g] of vector.grants.entries()) {
-      const parsed = await parseGrant(g.value);
-      expect(`mast/grant/v1\n${g.payload_b64}`, g.label).toBe(g.signing_input);
-      expect(await parsed.verify(g.signer_key), g.label).toBe(true);
-      expect(await parsed.verify(wrongKey), g.label).toBe(false);
-      expect(parsed.payload.account, g.label).toBe(vector.account);
-      expect(parsed.payload.client, g.label).toBe(g.payload.client);
-      expect(parsed.payload.issuer, g.label).toBe(g.payload.issuer);
-      payloadOf.set(g.label, parsed.payload);
-      // The relay refuses a grant for a root key that isn't the root's own
-      // at registration (account.ts), so it never reaches the store.
-      if (parsed.payload.issuer !== parsed.payload.client && roots.has(parsed.payload.sign_key)) continue;
-      parsedGrants.push({ payload: parsed.payload, registeredAt: g.registered_at, order });
-    }
-    const rootClients = new Set(
-      [...payloadOf.values()].filter((p) => p.issuer === p.client && roots.has(p.sign_key)).map((p) => p.client),
-    );
+  it("judges an account made with version 1 grants as Rust does", async () => {
+    const vector = vectorFile<GrantsFile>("grants.json");
+    await checkGrantAccount(vector.version_1);
+  });
 
-    const parsedRevocations: Array<{
-      client: string;
-      issuer: string;
-      registeredAt: number;
-    }> = [];
-    for (const r of vector.revocations) {
-      const parsed = parseRevocation(r.value);
-      expect(`mast/revoke/v1\n${r.payload_b64}`, r.label).toBe(r.signing_input);
-      expect(await parsed.verify(r.signer_key), r.label).toBe(true);
-      expect(await parsed.verify(wrongKey), r.label).toBe(false);
-      expect(parsed.payload.account, r.label).toBe(vector.account);
-      // Likewise a revocation of a root by anyone but a root.
-      const issuerKey = [...payloadOf.values()].find((p) => p.client === parsed.payload.issuer)?.sign_key;
-      if (rootClients.has(parsed.payload.client) && !(issuerKey !== undefined && roots.has(issuerKey))) continue;
-      parsedRevocations.push({
-        client: parsed.payload.client,
-        issuer: parsed.payload.issuer,
-        registeredAt: r.registered_at,
-      });
-    }
-
-    const store: GrantStore = {
-      isRoot: (signKey) => roots.has(signKey),
-      grantsFor: (client, at) =>
-        parsedGrants
-          .filter((g) => g.payload.client === client && g.registeredAt <= at)
-          .sort((a, b) => b.registeredAt - a.registeredAt || b.order - a.order)
-          .map(({ payload, registeredAt }) => ({ payload, registeredAt })),
-      revokedAt: (client, knownBefore) => {
-        let earliest: number | null = null;
-        for (const rev of parsedRevocations) {
-          if (rev.client !== client) continue;
-          if (knownBefore !== undefined && !(rev.registeredAt < knownBefore)) continue;
-          // A revocation counts only if its issuer held a valid issuing device grant
-          // at its registered_at, judged with only revocations registered before it.
-          if (issuingGrantAt(store, rev.issuer, rev.registeredAt, 1, rev.registeredAt) === null) continue;
-          // `revoked_at` decides nothing; the registration time does.
-          const cutoff = rev.registeredAt;
-          if (earliest === null || cutoff < earliest) earliest = cutoff;
-        }
-        return earliest;
-      },
-    };
-
-    expect(vector.checks.length).toBeGreaterThan(0);
-    for (const check of vector.checks) {
-      const applies = validGrantAt(store, check.client, check.at);
-      expect(applies !== null, `${check.label} at ${check.at}`).toBe(check.valid);
-      expect(applies, `${check.label} at ${check.at}`).toEqual(check.grant === null ? null : payloadOf.get(check.grant));
+  it("derives person ids from person keys", async () => {
+    const vector = vectorFile<GrantsFile>("grants.json");
+    for (const [label, p] of Object.entries(vector.persons)) {
+      expect(await personIdFor(b64decode(p.person_key)!), label).toBe(p.person);
     }
   });
 

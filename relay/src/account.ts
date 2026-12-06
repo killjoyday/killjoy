@@ -327,6 +327,12 @@ export class Account extends DurableObject<Env> {
               .one();
       return row.cutoff;
     },
+    firstV2At: () =>
+      this.sql
+        .exec<{ first: number | null }>(
+          "SELECT MIN(registered_at) AS first FROM grants WHERE json_extract(payload, '$.v') = 2",
+        )
+        .one().first,
   };
 
   private roots(): string[] {
@@ -386,6 +392,7 @@ export class Account extends DurableObject<Env> {
   private async registerGrant(body: Record<string, unknown>): Promise<Response> {
     const grant = await parseGrant(body.grant);
     const p = grant.payload;
+    if (p.v !== 2) throw new HttpError("bad_request", "version 1 grants are no longer registered");
     if (p.account !== this.meta!.account) throw new HttpError("bad_request", "grant is for another account");
     const existing = this.registeredAt("grants", grant.value);
     if (existing !== null) return Response.json({ registered_at: existing });
@@ -397,7 +404,12 @@ export class Account extends DurableObject<Env> {
     if (p.issuer !== p.client && this.isRoot(p.sign_key)) {
       throw new HttpError("forbidden", "a root holds its root grant and no other");
     }
-    if (!mayIssueFor(issuer, p)) throw new HttpError("forbidden", "only the root may issue a grant for another person");
+    if (!mayIssueFor(issuer, p)) {
+      throw new HttpError(
+        "forbidden",
+        "only a device of the same person, or a root with the person's signature, may issue this grant",
+      );
+    }
     if (this.isRevoked(p.client, now) || !grantChainValid(this.grantStore, p, now, now, 1)) {
       throw new HttpError("forbidden", "grant is expired, revoked, not a root, or its chain is too long");
     }
@@ -464,8 +476,10 @@ export class Account extends DurableObject<Env> {
 
     const root = await parseGrant(body.root_grant);
     const p = root.payload;
+    if (p.v !== 2) throw new HttpError("bad_request", "version 1 grants are no longer registered");
     if (p.account !== account) throw new HttpError("bad_request", "root grant is for another account");
     if (p.issuer !== p.client) throw new HttpError("bad_request", "root grant must be self-issued");
+    if (!p.person_signed) throw new HttpError("bad_request", "root grant must carry its person's signature");
     const now = Date.now();
     if (p.expires_at !== null && p.expires_at <= now) throw new HttpError("bad_request", "root grant has expired");
     if (!(await root.verify(p.sign_key))) throw new HttpError("forbidden", "root grant signature does not verify");

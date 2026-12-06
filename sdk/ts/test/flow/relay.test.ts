@@ -6,7 +6,6 @@ import {
   ALL_STREAMS,
   AccountSecret,
   EncKeyPair,
-  GRANT,
   GrantSet,
   Identity,
   MastError,
@@ -20,9 +19,10 @@ import {
   newAccountId,
   newEventId,
   newExtStreamId,
-  newPersonId,
   randomBytes,
   sealEvent,
+  personIdFor,
+  signGrant,
   signPayload,
   unwrapStreamKey,
   wrapStreamKey,
@@ -43,7 +43,9 @@ describe("every relay endpoint", () => {
   const root = Identity.generate();
   const relay = new RelayClient({ baseUrl: RELAY, identity: root });
   const account = newAccountId();
-  const person = newPersonId();
+  // The person key signs the root grant once; only its public half stays in the grants.
+  const personKey = Identity.generate();
+  const person = personIdFor(personKey.signKey);
   const secret = AccountSecret.generate();
   const summary = secret.streamId("summary");
   const streamKey = EncKeyPair.generate();
@@ -52,20 +54,23 @@ describe("every relay endpoint", () => {
   const appStream = newExtStreamId();
   let rootGrant = "";
 
-  const grantFor = (identity: Identity, extra: object) =>
-    signPayload(root, GRANT, {
-      v: 1,
+  const grantFor = (identity: Identity, extra: object, personSigner?: Identity) => {
+    const payload = {
+      v: 2,
       account,
       client: identity.client,
       sign_key: identity.signKeyB64,
       enc_key: identity.encKeyB64,
       person,
+      person_key: personKey.signKeyB64,
       issued_at: relay.now(),
       expires_at: null,
       issuer: root.client,
-      kind: "app",
+      kind: "app" as const,
       ...extra,
-    });
+    };
+    return signGrant(root, payload, personSigner);
+  };
 
   test("GET /time and the clock offset", async () => {
     const now = await relay.time();
@@ -90,12 +95,13 @@ describe("every relay endpoint", () => {
   });
 
   test("POST /accounts and GET /accounts/{a}", async () => {
-    rootGrant = grantFor(root, {
+    const rootExtra = {
       kind: "device",
       streams: { [ALL_STREAMS]: ["append", "read"] },
       rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true },
       issue: true,
-    });
+    };
+    rootGrant = grantFor(root, rootExtra, personKey);
     const wrongToken = await refusal(relay.createAccount(account, rootGrant, "not the token"));
     expect(wrongToken.relayCode).toBe("forbidden");
     expect(wrongToken.status).toBe(403);
@@ -121,7 +127,7 @@ describe("every relay endpoint", () => {
   });
 
   test("POST and GET grants", async () => {
-    const grant = grantFor(app, { name: "walk app", streams: { [appStream]: ["append", "read"], [summary]: ["read"] } });
+    const grant = grantFor(app, { streams: { [appStream]: ["append", "read"], [summary]: ["read"] } });
     const registeredAt = await relay.registerGrant(account, grant);
     expect(registeredAt).toBeGreaterThan(0);
     const listed = await appRelay.listGrants(account);
@@ -129,14 +135,15 @@ describe("every relay endpoint", () => {
     expect(listed.grants[1]!.registered_at).toBe(registeredAt);
     expect(listed.revocations).toEqual([]);
     // An app may not issue grants.
-    const self = signPayload(app, GRANT, {
-      v: 1,
+    const self = signGrant(app, {
+      v: 2,
       account,
       client: app.client,
       sign_key: app.signKeyB64,
       enc_key: app.encKeyB64,
       kind: "app",
       person,
+      person_key: personKey.signKeyB64,
       streams: { [ALL_STREAMS]: ["read"] },
       issued_at: relay.now(),
       expires_at: null,

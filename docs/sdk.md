@@ -65,7 +65,8 @@ A grant ends when it expires or when a device revokes it. The relay then refuses
 
 ## Trust
 
-- **The relay is not trusted with content or authority.** It can withhold or delay events. It can't read them, forge them, or make a client accept a grant: the SDK verifies every grant chain back to the account's root keys itself.
+- **The relay is not trusted with content or authority.** It can withhold or delay events. It can't read them, forge them, or make a client accept a grant: the SDK verifies every grant chain back to the account's root keys itself, including the person rule of grant version 2: a client counts as a person's only if a device of that person issued its grant, or a root did with that person's signature (`docs/protocol.md`, "Grants").
+- **Grants carry no names.** A client is known by its id, kind and person; names are in the devices' encrypted `core/directory`, which the web app's core reads. `access().name` is this client's own name, from its pairing request.
 - **The root keys come from pairing.** The device's answer carries them, sealed with the pairing code. The SDK stores them and never accepts roots from the relay. So the pairing code must reach the device by a channel the person controls (they read it off the client's own screen or terminal).
 - **Devices are judged at the time they acted.** An event counts if its sender held a valid grant when the relay received it. A stream key counts if its issuer is a device that may issue now.
 - **`ext` streams are other clients' word.** If a client reads another app's stream, the events are verified to be from that app and nothing more. Check `event.senderKind` and `event.streamClass` before treating something as a device's measurement.

@@ -2,6 +2,8 @@
 
 The web app is the dashboard as a web page that isn't served by a device. It is a set of static files that can be hosted anywhere. It joins the account as an `app` client: it shows a pairing code, a device admits it with `mast pair accept <code> --kind app …`, and from then on it reads the account through the relay, decrypting what its grant allows in the browser. It writes only what the grant allows.
 
+Its grant, like every grant, carries no name: the admitting device names the browser in its `core/directory`, and the Devices screen shows names from the directories the core has read (`docs/protocol.md`, "Names"). The browser holds no person key; it acts for its person only through the grant a device of that person issued.
+
 It has the same screens as the dashboard a device serves (Today, History, Rules and the builder, Proposals, Activity, Categories, Devices), plus "This browser", which shows what its grant allows and lets the person forget the browser.
 
 Code: `web/` builds both pages (`pnpm build` for a device's dashboard, `pnpm build:app` for this one). The web app's own parts are `web/src/account/`, `web/src/web-app/` and `web/app/`. Its core is `crates/mast-web`, and it uses `crates/mast-view` and the TypeScript SDK (`sdk/ts`).

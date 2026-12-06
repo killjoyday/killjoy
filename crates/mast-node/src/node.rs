@@ -8,14 +8,15 @@ use std::time::{Duration, Instant};
 
 use mast_api::*;
 use mast_crypto::{
-    new_ext_stream_id, new_rule_id, sign_payload, wrap_stream_key, EncPublicKey, Identity,
-    PairingSecret, SignPublicKey,
+    countersign_grant, encode_payload, new_ext_stream_id, new_rule_id, sign_payload,
+    wrap_stream_key, EncPublicKey, Identity, PairingSecret, PersonKey, SignPublicKey, Signed,
 };
 use mast_engine::{ActiveBlock, Engine, Facts, Restriction};
 use mast_model::{
     AccountId, Attestation, Body, Cancel, ClientId, ClientKind, CoreEvent, Decoded, EventId,
-    GrantPayload, Mapping, PairingRequest, PairingResponse, Receipt, ReceiptKind, Report, Retire,
-    RevocationPayload, Rule, RuleId, RuleKind, SilencePolicy, StreamClass, TimeMs, MODEL_VERSION,
+    GrantPayload, Mapping, PairingRequest, PairingResponse, PersonAdmitted, PersonAnswer,
+    PersonInvite, Receipt, ReceiptKind, Report, Retire, RevocationPayload, Rule, RuleId, RuleKind,
+    SilencePolicy, StreamClass, TimeMs, GRANT_VERSION, MODEL_VERSION,
 };
 use mast_platform::{Observation, ObservationKind, ObservationStream, Outcome, Platform};
 use mast_store::{
@@ -27,7 +28,7 @@ use mast_sync::{
 };
 use tokio::sync::{broadcast, watch, Notify};
 
-use crate::account::{device_rule_caps, device_streams, Account};
+use crate::account::{device_rule_caps, device_streams, first_device_grant, Account};
 use crate::browser;
 use crate::clock::{Clock, Jump, SavedTime, SystemClock, TimeKeeper, JUMP_LIMIT_MS};
 use crate::enforce::{self, Enforcement};
@@ -1798,10 +1799,22 @@ impl Node {
         });
         let node = self.clone();
         let relay = request.relay.clone();
+        self.finish_pairing_in_background(async move {
+            node.wait_for_pairing(client, secret, identity, name, relay)
+                .await
+        });
+        Ok(PairingStarted { code, expires_at })
+    }
+
+    /// Runs the waiting half of a pairing, then records how it went for
+    /// [`Node::pairing_state`].
+    fn finish_pairing_in_background(
+        &self,
+        waiting: impl std::future::Future<Output = Result<()>> + Send + 'static,
+    ) {
+        let node = self.clone();
         tokio::spawn(async move {
-            let result = node
-                .wait_for_pairing(client, secret, identity, name, relay)
-                .await;
+            let result = waiting.await;
             let state = match result {
                 Ok(()) => match node.state() {
                     Ok(st) => PairingState::Done {
@@ -1820,7 +1833,231 @@ impl Node {
                 *status = Some(state);
             }
         });
+    }
+
+    /// `POST /pairing/join`: on a new person's first device, answers the
+    /// invitation a root made (`POST /persons/invite`) and waits for the root
+    /// to admit it. The device makes the person's key, signs its own grant
+    /// with it, and drops it. See "Adding a person" in `docs/protocol.md`.
+    pub async fn join_as_person(&self, request: JoinAsPerson) -> Result<PairingStarted> {
+        let _setup = self.inner.setup_lock.lock().await;
+        let rejoining = self.check_can_start_pairing()?;
+        if matches!(
+            *lock(&self.inner.pairing)?,
+            Some(PairingState::Waiting { .. })
+        ) {
+            return Err(NodeError::Conflict("a pairing is already waiting".into()));
+        }
+        let (existing_identity, name) = self.identity_and_name(&request.device_name)?;
+        let identity = if rejoining {
+            Identity::generate()
+        } else {
+            existing_identity
+        };
+        let client = RelayClient::new(&request.relay, Arc::new(identity.clone()))?;
+        let secret = PairingSecret::from_code(&request.code)
+            .map_err(|_| NodeError::bad("that is not an invitation code"))?;
+        let invite = match client.get_pairing_request(&secret.invite_id()).await {
+            Ok(boxed) => secret.open_invite(&boxed.data)?,
+            Err(error) if not_found(&error) => {
+                return Err(NodeError::NotFound(
+                    "no invitation is waiting with that code".into(),
+                ))
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let now = client.get_time().await?.now;
+        let payload_b64 = {
+            let person_key = PersonKey::generate();
+            let payload =
+                first_device_grant(&identity, &invite.account, &person_key, &invite.issuer, now);
+            let payload_b64 = encode_payload(&payload);
+            let answer = PersonAnswer {
+                name: name.clone(),
+                person_sig: person_key.sign_grant(&payload_b64),
+                payload: payload_b64.clone(),
+            };
+            client
+                .put_pairing_response(&secret.invite_id(), &secret.seal_answer(&answer))
+                .await?;
+            payload_b64
+            // The person key is dropped, and zeroized, here.
+        };
+        let code = secret.code().to_string();
+        let lifetime = i64::try_from(PAIRING_LIFETIME.as_millis()).unwrap_or(i64::MAX);
+        let expires_at = self.state()?.now().plus(lifetime);
+        *lock(&self.inner.pairing)? = Some(PairingState::Waiting {
+            code: code.clone(),
+            expires_at,
+        });
+        let node = self.clone();
+        let relay = request.relay.clone();
+        self.finish_pairing_in_background(async move {
+            node.wait_for_admission(client, secret, invite, payload_b64, identity, name, relay)
+                .await
+        });
         Ok(PairingStarted { code, expires_at })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn wait_for_admission(
+        &self,
+        client: RelayClient,
+        secret: PairingSecret,
+        invite: PersonInvite,
+        payload_b64: String,
+        identity: Identity,
+        name: String,
+        relay: String,
+    ) -> Result<()> {
+        let deadline = Instant::now() + PAIRING_LIFETIME;
+        let mut shutdown = self.inner.shutdown.subscribe();
+        let admitted = loop {
+            match client.get_pairing_request(&secret.invite_grant_id()).await {
+                Ok(boxed) => break secret.open_admitted(&boxed.data)?,
+                Err(error) if not_found(&error) || error.is_retryable() => {}
+                Err(error) => return Err(error.into()),
+            }
+            if Instant::now() >= deadline {
+                return Err(NodeError::Conflict(
+                    "the root didn't admit this device in time".into(),
+                ));
+            }
+            tokio::select! {
+                _ = wait_shutdown(&mut shutdown) => return Err(NodeError::Internal("shutting down".into())),
+                _ = tokio::time::sleep(PAIRING_POLL) => {}
+            }
+        };
+        // The grant must be the payload this device built and its person
+        // signed; `join` then checks that the relay lists it as valid.
+        let signed = Signed::<GrantPayload>::parse(&admitted.grant, &invite.account)?;
+        if signed.payload_b64() != payload_b64 || !signed.person_signed() {
+            return Err(NodeError::Conflict(
+                "the root answered with a grant this device didn't ask for".into(),
+            ));
+        }
+        let response = PairingResponse {
+            relay: invite.relay,
+            account: invite.account,
+            person: signed.payload.person.clone(),
+            grant: admitted.grant,
+            roots: invite.roots,
+            account_secret: invite.account_secret,
+            ext_stream: None,
+        };
+        let _setup = self.inner.setup_lock.lock().await;
+        self.join(client, response, identity, name, relay).await
+    }
+
+    /// `POST /persons/invite`: on a root, invites a new person to the
+    /// account. Puts the invitation in the relay's mailbox and returns the
+    /// code to give them; they enter it with `POST /pairing/join`, and this
+    /// device then admits them with `POST /persons/admit`.
+    pub async fn invite_person(&self) -> Result<PairingStarted> {
+        let (client, account) = self.require_relay()?;
+        let (invite, now) = {
+            let st = self.state()?;
+            if !st.account.is_root() {
+                return Err(NodeError::Forbidden(
+                    "only a root device can add a person".into(),
+                ));
+            }
+            let invite = PersonInvite {
+                relay: st.account.settings.relay.clone().unwrap_or_default(),
+                account,
+                roots: st.account.roots.clone(),
+                account_secret: st.account.roster.secret.to_b64().to_string(),
+                issuer: st.me().clone(),
+            };
+            (invite, st.now())
+        };
+        let secret = PairingSecret::generate();
+        client
+            .put_pairing_request(&secret.invite_id(), &secret.seal_invite(&invite))
+            .await?;
+        let lifetime = i64::try_from(PAIRING_LIFETIME.as_millis()).unwrap_or(i64::MAX);
+        Ok(PairingStarted {
+            code: secret.code().to_string(),
+            expires_at: now.plus(lifetime),
+        })
+    }
+
+    /// `POST /persons/admit`: on the root that made the invitation, admits
+    /// the device that answered it as the first device of a new person:
+    /// checks that it asked for exactly that and that its person signed it,
+    /// adds this device's signature, registers the grant, wraps the stream
+    /// keys to the device and answers in the grant mailbox.
+    pub async fn admit_person(&self, request: AdmitPerson) -> Result<PairingAccepted> {
+        let (client, account) = self.require_relay()?;
+        let secret = PairingSecret::from_code(&request.code)
+            .map_err(|_| NodeError::bad("that is not an invitation code"))?;
+        let answer = match client.get_pairing_response(&secret.invite_id()).await {
+            Ok(boxed) => secret.open_answer(&boxed.data)?,
+            Err(error) if not_found(&error) => {
+                return Err(NodeError::NotFound(
+                    "nobody has answered that invitation yet".into(),
+                ))
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let (grant, new_client, client_wraps, summary) = {
+            let st = self.state()?;
+            if !st.account.is_root() {
+                return Err(NodeError::Forbidden(
+                    "only a root device can add a person".into(),
+                ));
+            }
+            // Checks the account, the issuer, the client and person ids
+            // against their keys, and the person's signature.
+            let signed = countersign_grant(
+                &st.account.identity,
+                &account,
+                &answer.payload,
+                &answer.person_sig,
+            )?;
+            let payload = &signed.payload;
+            if payload.v != GRANT_VERSION
+                || !payload.has_every_right()
+                || !payload.issue
+                || payload.expires_at.is_some()
+                || payload.person_key.is_none()
+                || payload.person == st.account.person
+            {
+                return Err(NodeError::bad(
+                    "the answer doesn't ask for a new person's first device",
+                ));
+            }
+            let new_client = payload.client.clone();
+            let enc_key = EncPublicKey::from_b64(&payload.enc_key)?;
+            let now = st.now();
+            let client_wraps: Vec<_> = st
+                .account
+                .wrap_allowed_to(&new_client, &enc_key, payload)?
+                .into_iter()
+                .filter(|(stream, _, _)| st.facts.streams.contains_key(stream))
+                .collect();
+            let summary = st.account.grant_summary(payload, now);
+            (signed.to_wire(), new_client, client_wraps, summary)
+        };
+        client.register_grant(&account, &grant).await?;
+        for (stream, epoch, wrapped) in client_wraps {
+            client
+                .put_wrapped_key(&account, &stream, epoch, &new_client, &wrapped)
+                .await?;
+        }
+        client
+            .put_pairing_request(
+                &secret.invite_grant_id(),
+                &secret.seal_admitted(&PersonAdmitted { grant }),
+            )
+            .await?;
+        self.refresh_account().await?;
+        Ok(PairingAccepted {
+            device: new_client,
+            name: answer.name,
+            kind: Some(ClientKind::Device),
+            grant: Some(summary),
+        })
     }
 
     async fn wait_for_pairing(
@@ -2085,15 +2322,18 @@ impl Node {
                     )
                 }
             };
+            // A client of this device's own person, under the same person
+            // key: the grant needs no person signature. Its name goes in
+            // the directory, not the grant.
             let payload = GrantPayload {
-                v: 1,
+                v: GRANT_VERSION,
                 account: account.clone(),
                 client: new_client.clone(),
                 sign_key: pairing.sign_key.clone(),
                 enc_key: pairing.enc_key.clone(),
                 kind,
                 person: st.account.person.clone(),
-                name: pairing.name.clone(),
+                person_key: st.account.person_key()?,
                 streams,
                 rules,
                 issue,
@@ -2153,6 +2393,10 @@ impl Node {
         if kind != ClientKind::Device {
             {
                 let mut st = self.state()?;
+                st.account
+                    .roster
+                    .names
+                    .insert(new_client.clone(), pairing.name.clone());
                 st.publish_directory()?;
             }
             self.send_now().await;

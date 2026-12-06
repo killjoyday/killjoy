@@ -7,24 +7,25 @@
 // This class enforces nothing and keeps its keys in memory. Use it to give an
 // app or agent under development something to pair with.
 
-import { equalBytes } from "./encoding.ts";
+import { b64, equalBytes } from "./encoding.ts";
 import { MastError, RelayError } from "./errors.ts";
 import { type Decoded, decodeEvent, sealEvent } from "./event.ts";
 import { GrantSet } from "./grants.ts";
-import { STREAM_ID, newAccountId, newEventId, newExtStreamId, newPersonId } from "./ids.ts";
+import { STREAM_ID, newAccountId, newEventId, newExtStreamId } from "./ids.ts";
 import { AccountSecret, EncKeyPair, Identity, type StreamClass, clientIdFor, parseEncKey, parseSignKey } from "./keys.ts";
 import { PairingSecret } from "./pairing.ts";
 import { type FetchLike, RelayClient, type WebSocketLike } from "./relay.ts";
 import {
   ALL_STREAMS,
   type ClientKind,
-  GRANT,
   type GrantPayload,
   type GrantPayloadInput,
   REVOCATION,
   STREAM_KEY,
   type StreamOp,
   grantAllows,
+  personIdFor,
+  signGrant,
   signPayload,
 } from "./signed.ts";
 import { unwrapStreamKey, wrapStreamKey } from "./stream-key.ts";
@@ -75,6 +76,8 @@ export class TestDevice {
   readonly relay: RelayClient;
   readonly account: string;
   readonly person: string;
+  /** The person's public key, base64url, which every grant for the person names. */
+  readonly personKey: string;
   readonly secret: AccountSecret;
   readonly name: string;
   /** Every stream this device has announced, with all its epochs, oldest first. */
@@ -82,10 +85,11 @@ export class TestDevice {
   /** `ext` streams by owner, as published in the directory. */
   readonly #ext = new Map<string, { owner: string; name: string }>();
 
-  private constructor(options: TestDeviceOptions, identity: Identity, account: string, person: string, secret: AccountSecret) {
+  private constructor(options: TestDeviceOptions, identity: Identity, account: string, personKey: Uint8Array, secret: AccountSecret) {
     this.identity = identity;
     this.account = account;
-    this.person = person;
+    this.person = personIdFor(personKey);
+    this.personKey = b64(personKey);
     this.secret = secret;
     this.name = options.name ?? "test device";
     this.relay = new RelayClient({
@@ -96,27 +100,33 @@ export class TestDevice {
     });
   }
 
-  /** Creates a new account whose root is a fresh device, and announces the core streams' keys. */
+  /**
+   * Creates a new account whose root is a fresh device, and announces the
+   * core streams' keys. The root's person key is made here, signs the root
+   * grant, and is dropped, as a device does.
+   */
   static async createAccount(options: TestDeviceOptions): Promise<TestDevice> {
     const identity = Identity.generate();
-    const device = new TestDevice(options, identity, newAccountId(), newPersonId(), AccountSecret.generate());
+    // Only the Ed25519 half is used, as the person key.
+    const personKey = Identity.generate();
+    const device = new TestDevice(options, identity, newAccountId(), personKey.signKey, AccountSecret.generate());
     await device.relay.syncClock();
-    const root = signPayload(identity, GRANT, {
-      v: 1,
+    const root = signGrant(identity, {
+      v: 2,
       account: device.account,
       client: identity.client,
       sign_key: identity.signKeyB64,
       enc_key: identity.encKeyB64,
       kind: "device",
       person: device.person,
-      name: device.name,
+      person_key: device.personKey,
       streams: { [ALL_STREAMS]: ["append", "read"] },
       rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true },
       issue: true,
       issued_at: device.relay.now(),
       expires_at: null,
       issuer: identity.client,
-    });
+    }, personKey);
     await device.relay.createAccount(device.account, root, options.signupToken);
     for (const streamClass of ["summary", "rules", "state"] as const) await device.#announce(device.streamId(streamClass));
     await device.#announce(device.streamId("detail"));
@@ -262,14 +272,15 @@ export class TestDevice {
       for (const stream of this.#resolve(options.append ?? [], grants)) allow(stream, "append");
     }
     const payload: GrantPayloadInput = {
-      v: 1,
+      v: 2,
       account: this.account,
       client,
       sign_key: request.sign_key,
       enc_key: request.enc_key,
       kind: request.kind,
+      // A client of this device's person: no person signature needed.
       person: this.person,
-      name: request.name,
+      person_key: this.personKey,
       streams,
       ...(device
         ? { rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true }, issue: true }
@@ -280,7 +291,7 @@ export class TestDevice {
       expires_at: options.expiresAt ?? null,
       issuer: this.client,
     };
-    const grant = signPayload(this.identity, GRANT, payload);
+    const grant = signGrant(this.identity, payload);
     await this.relay.registerGrant(this.account, grant);
     grants = await this.grants();
 

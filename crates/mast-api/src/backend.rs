@@ -2,9 +2,9 @@ use futures_util::stream::BoxStream;
 use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
 
 use crate::{
-    AcceptPairing, AccountCreated, ApiError, BrowserDecision, BrowserHeartbeat,
+    AcceptPairing, AccountCreated, AdmitPerson, ApiError, BrowserDecision, BrowserHeartbeat,
     BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
-    DeviceRevoked, Devices, Events, EventsQuery, InspectPairing, NewEvent, NewRule,
+    DeviceRevoked, Devices, Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule,
     PairingAccepted, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
     Recorded, RetireStarted, RuleAdded, RuleExplanation, Rules, StartPairing, Status, Template,
     UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage,
@@ -80,6 +80,19 @@ pub trait Backend: Send + Sync + 'static {
     /// `GET /rules/{id}/explain`.
     async fn explain_rule(&self, _rule: RuleId) -> Result<RuleExplanation, ApiError> {
         Err(ApiError::unavailable("explain endpoint not implemented"))
+    }
+    /// `POST /persons/invite`: on a root, invites a new person.
+    async fn invite_person(&self) -> Result<PairingStarted, ApiError> {
+        Err(ApiError::unavailable("inviting a person not implemented"))
+    }
+    /// `POST /persons/admit`: on the root that invited them, admits the new
+    /// person's first device.
+    async fn admit_person(&self, _request: AdmitPerson) -> Result<PairingAccepted, ApiError> {
+        Err(ApiError::unavailable("admitting a person not implemented"))
+    }
+    /// `POST /pairing/join`: joins as a new person with an invitation code.
+    async fn join_as_person(&self, _request: JoinAsPerson) -> Result<PairingStarted, ApiError> {
+        Err(ApiError::unavailable("joining as a person not implemented"))
     }
     /// `POST /pairing/inspect`.
     async fn inspect_pairing(&self, _request: InspectPairing) -> Result<PairingPreview, ApiError> {

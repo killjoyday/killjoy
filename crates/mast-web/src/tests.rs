@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use mast_crypto::{
-    new_account_id, new_event_id, new_person_id, sign_payload, AccountSecret, Identity,
+    new_account_id, new_event_id, sign_grant, sign_payload, AccountSecret, Identity, PersonKey,
 };
 use mast_model::{
     AddBlockCap, ClientKind, GrantPayload, PersonId, RuleCaps, StreamClass, StreamOp, TimeMs,
@@ -34,17 +34,18 @@ impl World {
         let device = Identity::generate();
         let web = Identity::generate();
         let account = new_account_id();
-        let person = new_person_id();
+        let person_key = PersonKey::generate();
+        let person = person_key.person_id();
         let secret = AccountSecret::generate();
         let root = GrantPayload {
-            v: 1,
+            v: 2,
             account: account.clone(),
             client: device.client_id().clone(),
             sign_key: device.sign_key().to_b64(),
             enc_key: device.enc_key().to_b64(),
             kind: ClientKind::Device,
             person: person.clone(),
-            name: "laptop".into(),
+            person_key: Some(person_key.public_key().to_b64()),
             streams: [(
                 ALL_STREAMS.to_owned(),
                 vec![StreamOp::Append, StreamOp::Read],
@@ -80,7 +81,6 @@ impl World {
             sign_key: web.sign_key().to_b64(),
             enc_key: web.enc_key().to_b64(),
             kind: ClientKind::App,
-            name: "web".into(),
             streams,
             rules: Some(RuleCaps {
                 add_block: Some(AddBlockCap {
@@ -105,7 +105,7 @@ impl World {
         let mut core = Core::new(&setup.to_string()).unwrap();
         let listed = json!({
             "grants": [
-                { "grant": sign_payload(&device, &root), "registered_at": 1_000 },
+                { "grant": sign_grant(&device, &root, Some(&person_key)), "registered_at": 1_000 },
                 { "grant": sign_payload(&device, &grant), "registered_at": 2_000 },
             ],
             "revocations": [],
@@ -318,7 +318,21 @@ fn usage_is_derived_from_each_devices_detail_stream() {
         2 * HOUR + 20 * 60_000,
         json!({ "duration_ms": 10 * 60_000, "state": "idle" }),
     );
-    w.ingest(vec![old, front, active, idle]);
+    // Grants carry no names: the device names itself in its directory.
+    let directory = w.event(
+        &device,
+        StreamClass::State,
+        "core/directory",
+        HOUR,
+        HOUR,
+        json!({ "streams": [{
+            "stream": mast_crypto::new_ext_stream_id(),
+            "class": "ext",
+            "owner": device.client_id(),
+            "name": "laptop",
+        }] }),
+    );
+    w.ingest(vec![directory, old, front, active, idle]);
     let summary = |query: Value| -> Value {
         serde_json::from_str(
             &w.core
@@ -491,4 +505,106 @@ fn explain_rule_lists_other_devices_detail_pieces() {
     assert_eq!(other[0]["basis"], "active");
     assert_eq!(other[0]["domain"], "youtube.com");
     assert_eq!(other[1]["basis"], "audible");
+}
+
+/// An account made with version 1 grants keeps its rules when it moves to
+/// version 2: the version 1 grants registered before the first version 2
+/// grant stay valid, so a block a version 1 device added stays in force,
+/// while a version 1 grant registered after that point counts for nothing.
+#[test]
+fn an_account_made_with_version_1_grants_upgrades_without_losing_a_block() {
+    let device = Identity::generate();
+    let laptop = Identity::generate();
+    let late = Identity::generate();
+    let web = Identity::generate();
+    let account = new_account_id();
+    let person = mast_crypto::new_person_id();
+    let secret = AccountSecret::generate();
+    let everything = |client: &Identity, issued_at: i64| GrantPayload {
+        v: 1,
+        account: account.clone(),
+        client: client.client_id().clone(),
+        sign_key: client.sign_key().to_b64(),
+        enc_key: client.enc_key().to_b64(),
+        kind: ClientKind::Device,
+        person: person.clone(),
+        person_key: None,
+        streams: [(
+            ALL_STREAMS.to_owned(),
+            vec![StreamOp::Append, StreamOp::Read],
+        )]
+        .into(),
+        rules: Some(RuleCaps {
+            add_block: Some(AddBlockCap {
+                max_retire_ms: None,
+            }),
+            add_allow: true,
+            retire: true,
+        }),
+        issue: true,
+        issued_at: TimeMs(issued_at),
+        expires_at: None,
+        issuer: device.client_id().clone(),
+    };
+    // Version 1: the root, then a laptop of the same person.
+    let root = everything(&device, 1_000);
+    let laptop_grant = everything(&laptop, 2_000);
+    // After the upgrade: the web app under a version 2 grant from the root
+    // (a keyless person from version 1 keeps no person key), and a version
+    // 1 grant someone registered after it.
+    let web_grant = GrantPayload {
+        v: 2,
+        client: web.client_id().clone(),
+        sign_key: web.sign_key().to_b64(),
+        enc_key: web.enc_key().to_b64(),
+        kind: ClientKind::App,
+        issue: false,
+        issued_at: TimeMs(5_000),
+        ..root.clone()
+    };
+    let late_grant = everything(&late, 6_000);
+    let setup = json!({
+        "account": account,
+        "me": web.client_id(),
+        "person": person,
+        "roots": [device.sign_key().to_b64()],
+        "secret": secret.to_b64().to_string(),
+        "name": "web",
+        "zone": "Etc/UTC",
+    });
+    let mut core = Core::new(&setup.to_string()).unwrap();
+    let listed = json!({
+        "grants": [
+            { "grant": sign_payload(&device, &root), "registered_at": 1_000 },
+            { "grant": sign_payload(&device, &laptop_grant), "registered_at": 2_000 },
+            { "grant": sign_payload(&device, &web_grant), "registered_at": 5_000 },
+            { "grant": sign_payload(&device, &late_grant), "registered_at": 6_000 },
+        ],
+        "revocations": [],
+    });
+    assert!(core.set_grants(&listed.to_string(), 7_000.0).unwrap());
+    let mut w = World {
+        device,
+        web,
+        person,
+        secret,
+        core,
+        seq: 0,
+    };
+    let block = w.block("org.example.game", 2 * HOUR);
+    let from_laptop = w.event(
+        &laptop,
+        StreamClass::Rules,
+        "core/rule",
+        3_000,
+        3_000,
+        block.clone(),
+    );
+    let other = w.block("org.example.chat", 2 * HOUR);
+    let from_late = w.event(&late, StreamClass::Rules, "core/rule", 8_000, 8_000, other);
+    w.ingest(vec![from_laptop, from_late]);
+    let rules = w.rules(10_000);
+    assert_eq!(rules.len(), 1, "only the laptop's block counts: {rules:?}");
+    assert_eq!(rules[0]["rule"]["id"], block["id"]);
+    assert_eq!(rules[0]["in_force"], true);
 }

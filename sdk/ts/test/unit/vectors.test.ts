@@ -13,6 +13,7 @@ import {
   GrantSet,
   Identity,
   KEYWRAP_CONTEXT,
+  PERSON_CONTEXT,
   PairingSecret,
   REVOCATION,
   STREAM_KEY,
@@ -30,12 +31,14 @@ import {
   mayHaveSlot,
   openEvent,
   parseSigned,
+  personIdFor,
   requestSigningInput,
   sealEvent,
   sha256B64,
   signPayload,
   signRequest,
   signWebSocketRequest,
+  signGrant,
   signedInput,
   streamIdInput,
   stripAuthQuery,
@@ -68,6 +71,10 @@ interface SignedVector {
   sig: string;
   signer_key: string;
   value: string;
+  /** Set on a grant the person signed too. */
+  person_key?: string;
+  person_signing_input?: string;
+  person_sig?: string;
 }
 
 /** Checks a signed value and reproduces it byte for byte from its payload. */
@@ -77,14 +84,28 @@ function checkSigned<T extends { v: number; account: string; issuer: string }, I
   account: string,
   issuer: Identity,
 ): T {
-  expect(vector.value).toBe(`${vector.payload_b64}.${vector.sig}`);
-  expect(signedInput(kind.context, vector.payload_b64)).toBe(vector.signing_input);
+  const personSig = vector.person_sig === undefined ? "" : `.${vector.person_sig}`;
+  expect(vector.value).toBe(`${vector.payload_b64}.${vector.sig}${personSig}`);
   const signed = parseSigned(kind, vector.value, account);
+  expect(signedInput(kind.context(signed.payload), vector.payload_b64)).toBe(vector.signing_input);
   verifySigned(kind, signed, fromB64(vector.signer_key));
   expect(signed.payload).toEqual(vector.payload);
-  // The same payload, serialized and signed here, is the same bytes.
-  expect(signPayload(issuer, kind, vector.payload as In)).toBe(vector.value);
+  expect(signed.personSigned).toBe(vector.person_sig !== undefined);
+  if (vector.person_sig === undefined) {
+    // The same payload, serialized and signed here, is the same bytes.
+    expect(signPayload(issuer, kind, vector.payload as In)).toBe(vector.value);
+  } else {
+    checkPersonSig(vector);
+  }
   return signed.payload;
+}
+
+/** Checks the person signature of a grant vector against its own public fields. */
+function checkPersonSig(vector: SignedVector): void {
+  expect(signedInput(PERSON_CONTEXT, vector.payload_b64)).toBe(vector.person_signing_input);
+  expect(
+    verifySignatureB64(fromB64(vector.person_key!), utf8(vector.person_signing_input!), vector.person_sig!),
+  ).toBe(true);
 }
 
 function checkClient(client: VectorClient): Identity {
@@ -207,32 +228,42 @@ describe("event.json cases", () => {
   });
 });
 
-describe("grants.json", () => {
-  const clients = grants.clients as Record<string, VectorClient>;
+type GrantAccount = Pick<typeof grants, "account" | "roots" | "grants" | "revocations" | "checks"> & {
+  clients: Record<string, VectorClient>;
+};
+
+// grants.json has two accounts: one made under grant version 2, and one made
+// under version 1 and upgraded, whose late version 1 grant must not count.
+describe.each([
+  ["version 2", grants as unknown as GrantAccount],
+  ["version 1, upgraded", grants.version_1 as unknown as GrantAccount],
+])("grants.json, %s", (_name, vectors) => {
+  const clients = vectors.clients;
   const byClient = new Map(Object.values(clients).map((c) => [c.client, identityOf(c)]));
+  const rootClient = Object.values(clients).find((c) => vectors.roots.includes(c.sign_key));
 
   it("describes its clients", () => {
     for (const client of Object.values(clients)) checkClient(client);
-    expect(grants.roots).toEqual([clients.root!.sign_key]);
+    expect(vectors.roots).toEqual([rootClient!.sign_key]);
   });
 
   it("verifies and reproduces every grant and revocation", () => {
-    for (const grant of grants.grants) {
-      const payload = checkSigned(GRANT, grant, grants.account, byClient.get(grant.payload.issuer)!);
+    for (const grant of vectors.grants as SignedVector[] & typeof vectors.grants) {
+      const payload = checkSigned(GRANT, grant, vectors.account, byClient.get(grant.payload.issuer)!);
       expect(payload.client).toBe(clients[grant.client]!.client);
     }
-    for (const revocation of grants.revocations) {
-      checkSigned(REVOCATION, revocation, grants.account, byClient.get(revocation.payload.issuer)!);
+    for (const revocation of vectors.revocations) {
+      checkSigned(REVOCATION, revocation, vectors.account, byClient.get(revocation.payload.issuer)!);
     }
   });
 
   it("reaches the expected result for every check", () => {
-    const set = new GrantSet(grants.account, grants.roots);
-    for (const grant of grants.grants) set.addGrant(grant.value, grant.registered_at);
-    for (const revocation of grants.revocations) set.addRevocation(revocation.value, revocation.registered_at);
-    const byLabel = new Map(grants.grants.map((grant) => [grant.label, grant.payload_b64]));
-    expect(grants.checks.length).toBeGreaterThan(0);
-    for (const check of grants.checks) {
+    const set = new GrantSet(vectors.account, vectors.roots);
+    for (const grant of vectors.grants) set.addGrant(grant.value, grant.registered_at);
+    for (const revocation of vectors.revocations) set.addRevocation(revocation.value, revocation.registered_at);
+    const byLabel = new Map(vectors.grants.map((grant) => [grant.label, grant.payload_b64]));
+    expect(vectors.checks.length).toBeGreaterThan(0);
+    for (const check of vectors.checks) {
       const applies = set.grantAt(check.client, check.at);
       const label = `${check.label} at ${check.at}`;
       expect(applies !== undefined, label).toBe(check.valid);
@@ -241,18 +272,32 @@ describe("grants.json", () => {
       expect(applies, label).toEqual(expected);
     }
   });
+});
+
+describe("grants.json persons and malformed grants", () => {
+  it("derives each person id from its key, and signs as Rust does", () => {
+    for (const person of Object.values(grants.persons)) {
+      const key = Identity.fromSeeds(fromB64(person.seed), new Uint8Array(32));
+      expect(key.signKeyB64).toBe(person.person_key);
+      expect(personIdFor(fromB64(person.person_key))).toBe(person.person);
+    }
+    // The root grant, signed here by the root and the person, is the same bytes.
+    const root = grants.grants[0]!;
+    const rootIdentity = identityOf(grants.clients.root);
+    const person = Identity.fromSeeds(fromB64(grants.persons.root.seed), new Uint8Array(32));
+    expect(signGrant(rootIdentity, root.payload as never, person)).toBe(root.value);
+  });
 
   it("refuses every malformed grant", () => {
     expect(grants.malformed_grants.length).toBeGreaterThan(0);
-    for (const grant of grants.malformed_grants) {
-      // The signature is fine; the grant itself is not.
+    for (const grant of grants.malformed_grants as SignedVector[] & typeof grants.malformed_grants) {
+      // The signatures are fine; the grant itself is not.
       expect(verifySignatureB64(fromB64(grant.signer_key), utf8(grant.signing_input), grant.sig), grant.label).toBe(true);
-      expect(() => parseSigned(GRANT, grant.value, grants.account), grant.label).toThrowError(
-        "only a device grant with every right may have issue",
-      );
+      if (grant.person_signing_input !== undefined) checkPersonSig(grant);
+      expect(() => parseSigned(GRANT, grant.value, grants.account), grant.label).toThrowError(/malformed/);
       const set = new GrantSet(grants.account, grants.roots);
       set.addGrant(grants.grants[0]!.value, grants.grants[0]!.registered_at);
-      expect(() => set.addGrant(grant.value, 0), grant.label).toThrowError(/malformed|every right/);
+      expect(() => set.addGrant(grant.value, 0), grant.label).toThrowError(/malformed/);
     }
   });
 });
@@ -353,6 +398,9 @@ describe("pairing.json", () => {
     expect(() => PairingSecret.fromCode("0000000000000000")).toThrow();
   });
 
+  // The `invite` section is the invitation of another person, which only
+  // devices make and answer, so the SDK has no part in it.
+
   it("opens and reproduces both boxes", () => {
     const request = secret.openRequest(pairing.request.box);
     expect(JSON.stringify(request)).toBe(pairing.request.plaintext);
@@ -379,12 +427,19 @@ describe("every vector file", () => {
         ).toBe(true);
         count += 1;
       }
+      if (typeof map.person_signing_input === "string") {
+        expect(
+          verifySignatureB64(fromB64(map.person_key as string), utf8(map.person_signing_input), map.person_sig as string),
+        ).toBe(true);
+        count += 1;
+      }
       Object.values(map).forEach(walk);
     };
     walk(ALL_VECTORS);
-    // Two events, thirteen grants, three revocations, four malformed
-    // grants, two header requests, two WebSocket requests and one stream
-    // key record: the count the Rust generator asserts.
-    expect(count).toBe(27);
+    // Two events, sixteen grants, four revocations, nine malformed grants,
+    // six version 1 account grants, two header requests, two WebSocket
+    // requests, one stream key record and five person signatures: the
+    // count the Rust generator asserts.
+    expect(count).toBe(47);
   });
 });

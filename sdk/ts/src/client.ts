@@ -63,6 +63,8 @@ const StoredAccount = object("StoredAccount", {
   account_secret: string(),
   /** The `ext` stream this client's own events go to, as the pairing answer named it. */
   ext_stream: optional(pattern(STREAM_ID, "a stream id")),
+  /** The name this client asked to be admitted as. Grants carry no names. */
+  name: optional(string()),
 });
 type StoredAccount = Infer<typeof StoredAccount>;
 
@@ -120,6 +122,11 @@ export interface Access {
   kind: ClientKind;
   /** The person this client acts for. */
   person: string;
+  /**
+   * The name this client asked to be admitted under. Grants carry no names
+   * (they are in devices' encrypted `core/directory`), so this is the
+   * client's own word; empty for a client stored before it was kept.
+   */
   name: string;
   /** When the grant ends, or `null` if it doesn't. */
   expiresAt: number | null;
@@ -139,12 +146,14 @@ export interface Access {
   describe(): string;
 }
 
-/** Another client of the account, as its newest grant describes it. */
+/**
+ * Another client of the account, as its newest grant describes it. Grants
+ * carry no names; devices list them in their encrypted `core/directory`.
+ */
 export interface ClientInfo {
   client: string;
   kind: ClientKind;
   person: string;
-  name: string;
   /** Whether it holds a valid grant now. */
   valid: boolean;
 }
@@ -161,7 +170,6 @@ export interface MastEvent<T extends string = string, D = unknown> {
   sender: string;
   senderKind: ClientKind;
   senderPerson: string;
-  senderName: string;
   /** The relay's counter. Pass the last one seen as `after` to resume. */
   seq: number;
   /** The relay's clock when it accepted the event. */
@@ -528,6 +536,7 @@ export class MastClient {
       roots: response.roots,
       account_secret: response.account_secret,
       ...(response.ext_stream === undefined ? {} : { ext_stream: response.ext_stream }),
+      name: pairing.name,
     };
     const joined = this.#attach(stored);
     try {
@@ -746,7 +755,7 @@ export class MastClient {
       client: this.identity.client,
       kind: grant.kind,
       person: grant.person,
-      name: grant.name,
+      name: joined.stored.name ?? "",
       expiresAt: grant.expires_at,
       streams,
       ownStream: own,
@@ -767,7 +776,7 @@ export class MastClient {
       const grant = joined.grants.newestGrant(client);
       if (!grant) return [];
       const valid = joined.grants.grantAt(client, joined.loadedAt) !== undefined;
-      return [{ client, kind: grant.kind, person: grant.person, name: grant.name, valid }];
+      return [{ client, kind: grant.kind, person: grant.person, valid }];
     });
   }
 
@@ -881,7 +890,6 @@ export class MastClient {
       sender: envelope.sender,
       senderKind: grant.kind,
       senderPerson: grant.person,
-      senderName: grant.name,
       seq: envelope.seq,
       received: envelope.received,
       ...(envelope.slot === undefined ? {} : { slot: envelope.slot }),

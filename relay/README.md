@@ -17,7 +17,7 @@ It is a Cloudflare Worker with two SQLite-backed Durable Object classes:
 
 ## How validity works
 
-Signatures are checked when a grant, revocation or stream key record is registered, and only checked values are stored. Whether a grant is valid is worked out again from stored data on every request, because it changes with time and revocations: a grant is valid if its client isn't revoked, it hasn't expired, and it is either a root grant for one of the account's root keys or its issuer held a valid `issue: true` device grant when the relay registered it. A grant may have `issue` only if it is a device grant with every right, and only a root grant may issue for another person. A root has only its root grant, and only a root may revoke a root. Chains are at most 4 grants long. A revocation counts from the time the relay registered it; the `revoked_at` inside it is ignored. See "Grants" in the protocol.
+Signatures are checked when a grant, revocation or stream key record is registered, and only checked values are stored. Whether a grant is valid is worked out again from stored data on every request, because it changes with time and revocations: a grant is valid if its client isn't revoked, it hasn't expired, and it is either a root grant for one of the account's root keys or its issuer held a valid `issue: true` device grant when the relay registered it. A grant may have `issue` only if it is a device grant with every right. A grant names a person and is valid only if its issuer's grant names the same person and person key, or it carries the person's signature and is a root grant or issued by one; a root grant always needs it. The relay registers only version 2 grants, which carry no name, and counts a version 1 grant (from an account made before) only if it was registered before the account's first version 2 grant. A root has only its root grant, and only a root may revoke a root. Chains are at most 4 grants long. A revocation counts from the time the relay registered it; the `revoked_at` inside it is ignored. See "Grants" in the protocol.
 
 ## Tests
 
@@ -29,7 +29,7 @@ pnpm typecheck   # wrangler types --check, then tsc for src, test and scripts
 
 The tests run with `SIGNUP_TOKEN=test-signup-token` (set in `vitest.config.ts`). The warning `Missing required secrets: SIGNUP_TOKEN` comes from reading `wrangler.jsonc` and is harmless.
 
-`test/vectors.test.ts` verifies the shared Rust test vectors in `../testdata/vectors/*.json` (client ids, header and WebSocket request signatures, event signatures, grants, revocations, grant chains, stream key records and pairing boxes) and fails if any expected file is missing.
+`test/upgrade.test.ts` seeds an account with version 1 grants in their old stored form and checks they stay valid while only version 2 grants are taken. `test/vectors.test.ts` verifies the shared Rust test vectors in `../testdata/vectors/*.json` (client ids, header and WebSocket request signatures, event signatures, grants with person signatures, revocations, grant chains for a version 2 account and an upgraded version 1 one, stream key records and pairing boxes) and fails if any expected file is missing.
 
 After changing `wrangler.jsonc`, run `pnpm types` to regenerate `worker-configuration.d.ts`.
 

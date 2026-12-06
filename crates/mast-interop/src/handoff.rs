@@ -32,9 +32,9 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use mast_crypto::{
-    b64, decode_event, from_b64, new_account_id, new_event_id, new_ext_stream_id, new_person_id,
-    seal_event, sign_payload, unwrap_stream_key, wrap_stream_key, AccountSecret, EncKeyPair,
-    EncPublicKey, GrantSet, Identity, PairingSecret, SignPublicKey, Signed,
+    b64, decode_event, from_b64, new_account_id, new_event_id, new_ext_stream_id, seal_event,
+    sign_grant, sign_payload, unwrap_stream_key, wrap_stream_key, AccountSecret, EncKeyPair,
+    EncPublicKey, GrantSet, Identity, PairingSecret, PersonKey, SignPublicKey, Signed,
 };
 use mast_engine::{ClientFacts, Engine, Facts, Now, StreamFacts};
 use mast_model::{
@@ -71,6 +71,8 @@ struct Written {
 struct DeviceState {
     account: AccountId,
     person: PersonId,
+    /// The person's public key, which every grant for the person names.
+    person_key: String,
     account_secret: String,
     /// base64url of the device's identity.
     identity: String,
@@ -386,19 +388,20 @@ async fn create(relay_url: &str, path: &str, signup_token: Option<&str>) -> Resu
     let identity = Arc::new(Identity::generate());
     let relay = RelayClient::new(relay_url, identity.clone())?;
     let account = new_account_id();
-    let person = new_person_id();
+    let person_key = PersonKey::generate();
+    let person = person_key.person_id();
     let secret = AccountSecret::generate();
-    let root = sign_payload(
+    let root = sign_grant(
         &identity,
         &GrantPayload {
-            v: 1,
+            v: 2,
             account: account.clone(),
             client: identity.client_id().clone(),
             sign_key: identity.sign_key().to_b64(),
             enc_key: identity.enc_key().to_b64(),
             kind: ClientKind::Device,
             person: person.clone(),
-            name: "rust device".to_owned(),
+            person_key: Some(person_key.public_key().to_b64()),
             streams: [(
                 ALL_STREAMS.to_owned(),
                 vec![StreamOp::Append, StreamOp::Read],
@@ -416,6 +419,7 @@ async fn create(relay_url: &str, path: &str, signup_token: Option<&str>) -> Resu
             expires_at: None,
             issuer: identity.client_id().clone(),
         },
+        Some(&person_key),
     );
     relay.create_account(&account, &root, signup_token).await?;
 
@@ -423,6 +427,7 @@ async fn create(relay_url: &str, path: &str, signup_token: Option<&str>) -> Resu
         state: DeviceState {
             account,
             person: person.clone(),
+            person_key: person_key.public_key().to_b64(),
             account_secret: secret.to_b64().to_string(),
             identity: b64(&identity.to_bytes()[..]),
             client: identity.client_id().clone(),
@@ -558,14 +563,14 @@ async fn admit(relay_url: &str, path: &str, code: &str, spec: &str) -> Result<()
     let grant = sign_payload(
         &device.identity,
         &GrantPayload {
-            v: 1,
+            v: 2,
             account: device.state.account.clone(),
             client: client.clone(),
             sign_key: request.sign_key.clone(),
             enc_key: request.enc_key.clone(),
             kind: request.kind,
             person: device.state.person.clone(),
-            name: request.name.clone(),
+            person_key: Some(device.state.person_key.clone()),
             streams: streams.clone(),
             rules,
             issue: is_device,

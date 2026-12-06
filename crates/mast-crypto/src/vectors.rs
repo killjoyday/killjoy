@@ -12,11 +12,12 @@ use mast_model::{
     signed_input, stream_id_input, AccountId, Action, AddBlockCap, Aggregate, Attestation, Body,
     Cancel, Capabilities, ClientKind, Cmp, Condition, Context, ContextIs, Contribution, CoreEvent,
     Directory, DirectoryEntry, Envelope, EventId, Exit, Foreground, GrantPayload, Heartbeat, Label,
-    Mapping, MappingOp, Matcher, Notification, PairingRequest, PairingResponse, PersonId, Presence,
-    PresenceState, Proposal, Receipt, ReceiptKind, Report, Retire, RetireTerms, RevocationPayload,
-    Rule, RuleCaps, RuleId, RuleKind, RuleTime, Schedule, Scope, Session, SessionCause,
-    SessionKind, Silence, SilencePolicy, Snapshot, Source, StreamClass, StreamId, StreamKeyPayload,
-    StreamOp, Target, TimeMs, Total, Usage, Window, Zone, ALL_STREAMS, SLOT_CONTEXT,
+    Mapping, MappingOp, Matcher, Notification, PairingRequest, PairingResponse, PersonAdmitted,
+    PersonAnswer, PersonId, PersonInvite, Presence, PresenceState, Proposal, Receipt, ReceiptKind,
+    Report, Retire, RetireTerms, RevocationPayload, Rule, RuleCaps, RuleId, RuleKind, RuleTime,
+    Schedule, Scope, Session, SessionCause, SessionKind, Silence, SilencePolicy, Snapshot, Source,
+    StreamClass, StreamId, StreamKeyPayload, StreamOp, Target, TimeMs, Total, Usage, Window, Zone,
+    ALL_STREAMS, GRANT_CONTEXT, PERSON_CONTEXT, SLOT_CONTEXT,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -25,7 +26,7 @@ use crate::encoding::{b64, from_b64, hkdf32, sha256, sha256_b64};
 use crate::error::CryptoError;
 use crate::event::{decode_event, seal_event_with};
 use crate::ids::ulid;
-use crate::keys::{AccountSecret, EncKeyPair, Identity, SignPublicKey};
+use crate::keys::{AccountSecret, EncKeyPair, Identity, PersonKey, SignPublicKey};
 use crate::pairing::PairingSecret;
 use crate::request::{sign_request, verify_websocket_request};
 use crate::signed::{sign_payload, SignedPayload};
@@ -103,7 +104,7 @@ fn signed<T: SignedPayload>(issuer: &Identity, payload: &T) -> Value {
     json!({
         "payload": payload,
         "payload_b64": payload_b64,
-        "signing_input": signed_input(T::CONTEXT, payload_b64),
+        "signing_input": signed_input(payload.context(), payload_b64),
         "sig": sig,
         "signer_key": issuer.sign_key().to_b64(),
         "value": value,
@@ -252,10 +253,152 @@ fn slot_types() -> Value {
     )
 }
 
+/// A signed grant, with the person's signature when `person` is given.
+fn signed_grant(issuer: &Identity, payload: &GrantPayload, person: Option<&PersonKey>) -> Value {
+    let mut value = signed(issuer, payload);
+    if let Some(person) = person {
+        let payload_b64 = value["payload_b64"].as_str().expect("string").to_owned();
+        let person_sig = person.sign_grant(&payload_b64);
+        value["person_signing_input"] = json!(signed_input(PERSON_CONTEXT, &payload_b64));
+        value["person_sig"] = json!(person_sig);
+        value["person_key"] = json!(person.public_key().to_b64());
+        let wire = format!("{}.{person_sig}", value["value"].as_str().expect("string"));
+        value["value"] = json!(wire);
+    }
+    value
+}
+
+/// A person key seeded by `label`, and its description.
+fn person_key(label: &str) -> (PersonKey, Value) {
+    let seed = seed(&format!("{label}/person"));
+    let key = PersonKey::from_seed(&seed);
+    let value = json!({
+        "seed": b64(&seed),
+        "person_key": key.public_key().to_b64(),
+        "person": key.person_id(),
+    });
+    (key, value)
+}
+
+/// One account's grants and revocations, added in registration order, with
+/// the grant that applies to each client at some times.
+struct GrantVectors<'a> {
+    account: &'a AccountId,
+    root: &'a Identity,
+    set: GrantSet,
+    grants: Vec<Value>,
+    revocations: Vec<Value>,
+    by_label: std::collections::HashMap<&'static str, GrantPayload>,
+}
+
+impl<'a> GrantVectors<'a> {
+    fn new(account: &'a AccountId, root: &'a Identity) -> Self {
+        Self {
+            account,
+            root,
+            set: GrantSet::new(account.clone(), vec![*root.sign_key()]),
+            grants: Vec::new(),
+            revocations: Vec::new(),
+            by_label: std::collections::HashMap::new(),
+        }
+    }
+
+    fn grant(
+        &mut self,
+        label: &'static str,
+        client: &str,
+        issuer: &Identity,
+        payload: GrantPayload,
+        person: Option<&PersonKey>,
+        registered_at: i64,
+    ) {
+        let mut value = signed_grant(issuer, &payload, person);
+        self.set
+            .add_grant(
+                value["value"].as_str().expect("string"),
+                TimeMs(registered_at),
+            )
+            .expect("vector grants are well formed");
+        self.by_label.insert(label, payload);
+        value["label"] = json!(label);
+        value["client"] = json!(client);
+        value["registered_at"] = json!(registered_at);
+        self.grants.push(value);
+    }
+
+    fn revoke(
+        &mut self,
+        label: &str,
+        issuer: &Identity,
+        client: &Identity,
+        revoked_at: i64,
+        registered_at: i64,
+    ) {
+        let payload = RevocationPayload {
+            v: 1,
+            account: self.account.clone(),
+            client: client.client_id().clone(),
+            revoked_at: TimeMs(revoked_at),
+            issuer: issuer.client_id().clone(),
+        };
+        let mut value = signed(issuer, &payload);
+        self.set
+            .add_revocation(
+                value["value"].as_str().expect("string"),
+                TimeMs(registered_at),
+            )
+            .expect("vector revocations are well formed");
+        value["label"] = json!(label);
+        value["registered_at"] = json!(registered_at);
+        self.revocations.push(value);
+    }
+
+    fn checks<'c>(
+        &self,
+        who: impl Fn(&str) -> &'c Identity,
+        checks: &[(&str, i64, Option<&str>)],
+    ) -> Value {
+        Value::Array(
+            checks
+                .iter()
+                .map(|(label, at, grant)| {
+                    let client = who(label).client_id();
+                    let applies = self.set.grant_at(client, TimeMs(*at));
+                    assert_eq!(
+                        applies,
+                        grant.map(|grant| &self.by_label[grant]),
+                        "{label} at {at}"
+                    );
+                    json!({
+                        "label": label,
+                        "client": client,
+                        "at": at,
+                        "valid": grant.is_some(),
+                        "grant": grant,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    fn finish(self, clients: Value, checks: Value) -> Value {
+        json!({
+            "account": self.account,
+            "roots": [self.root.sign_key().to_b64()],
+            "clients": clients,
+            "grants": self.grants,
+            "revocations": self.revocations,
+            "checks": checks,
+        })
+    }
+}
+
 fn grants() -> Value {
     let account: AccountId = id(AccountId::new_unchecked, "a_", "account");
-    let person: PersonId = id(PersonId::new_unchecked, "p_", "person");
-    let partner: PersonId = id(PersonId::new_unchecked, "p_", "partner");
+    let (root_person, person_value) = person_key("root");
+    let (partner_key, partner_value) = person_key("partner");
+    let person = root_person.person_id();
+    let partner = partner_key.person_id();
     let ext: StreamId = id(StreamId::new_unchecked, "s_", "app stream");
     let clients = [
         "root",
@@ -264,7 +407,10 @@ fn grants() -> Value {
         "late_app",
         "phone",
         "partner_phone",
+        "unsigned_partner",
         "forged_partner",
+        "partner_laptop",
+        "partner_agent",
         "tablet",
         "tablet_app",
         "phone2",
@@ -288,14 +434,14 @@ fn grants() -> Value {
 
     // A device grant with every right: the only kind that may have `issue`.
     let full = |subject: &Identity, issuer: &Identity, issued_at| GrantPayload {
-        v: 1,
+        v: 2,
         account: account.clone(),
         client: subject.client_id().clone(),
         sign_key: subject.sign_key().to_b64(),
         enc_key: subject.enc_key().to_b64(),
         kind: ClientKind::Device,
         person: person.clone(),
-        name: String::new(),
+        person_key: Some(root_person.public_key().to_b64()),
         streams: [(
             ALL_STREAMS.to_owned(),
             vec![StreamOp::Append, StreamOp::Read],
@@ -313,169 +459,244 @@ fn grants() -> Value {
         expires_at: None,
         issuer: issuer.client_id().clone(),
     };
-    let named = |name: &str, grant: GrantPayload| GrantPayload {
-        name: name.into(),
+    let partners = |grant: GrantPayload| GrantPayload {
+        person: partner.clone(),
+        person_key: Some(partner_key.public_key().to_b64()),
         ..grant
     };
-    let app_grant = |subject: &Identity, issuer: &Identity, name: &str, issued_at| GrantPayload {
+    let app_grant = |subject: &Identity, issuer: &Identity, issued_at| GrantPayload {
         kind: ClientKind::App,
-        name: name.into(),
         streams: [(ext.as_str().to_owned(), vec![StreamOp::Append])].into(),
         rules: None,
         issue: false,
         expires_at: Some(TimeMs(T0 + 365 * TimeMs::DAY)),
         ..full(subject, issuer, issued_at)
     };
-    let revocation = |client: &Identity, issuer: &Identity, revoked_at| RevocationPayload {
-        v: 1,
-        account: account.clone(),
-        client: client.client_id().clone(),
-        revoked_at: TimeMs(revoked_at),
-        issuer: issuer.client_id().clone(),
-    };
 
-    // (label, client, issuer, payload, registered_at), in registration order.
-    let grants = [
-        (
-            "root",
-            "root",
-            root,
-            named("Laptop", full(root, root, T0)),
-            T0,
-        ),
-        (
-            "device",
-            "device",
-            root,
-            named("Pixel 9", full(device, root, T0 + 1_000)),
-            T0 + 1_000,
-        ),
-        (
-            "app",
-            "app",
-            device,
-            app_grant(who("app"), device, "Focus timer", T0 + 2_000),
-            T0 + 2_000,
-        ),
-        // Claims an issue time before the revocation, but was registered after it.
-        (
-            "late_app",
-            "late_app",
-            device,
-            app_grant(who("late_app"), device, "Late app", T0 + 5_000),
-            T0 + 20_000,
-        ),
-        (
-            "phone",
-            "phone",
-            root,
-            named("Phone", full(phone, root, T0 + 40_000)),
-            T0 + 40_000,
-        ),
-        // The root may add a device for another person.
-        (
-            "partner_phone",
-            "partner_phone",
-            root,
-            GrantPayload {
-                person: partner.clone(),
-                ..named(
-                    "Partner's phone",
-                    full(who("partner_phone"), root, T0 + 41_000),
-                )
-            },
-            T0 + 41_000,
-        ),
-        // Any other device may not: this would speak as the partner.
-        (
-            "forged_partner",
-            "forged_partner",
-            phone,
-            GrantPayload {
-                person: partner.clone(),
-                ..named("Forged", full(who("forged_partner"), phone, T0 + 42_000))
-            },
-            T0 + 42_000,
-        ),
-        // A narrower grant for the root, issued by another device. A root
-        // holds its root grant and no other, so this one never applies.
-        (
-            "root_regrant",
-            "root",
-            phone,
-            GrantPayload {
-                streams: [(ALL_STREAMS.to_owned(), vec![StreamOp::Read])].into(),
-                rules: None,
-                issue: false,
-                ..named("Laptop", full(root, phone, T0 + 43_000))
-            },
-            T0 + 43_000,
-        ),
-        // A device without `issue` can't issue.
-        (
-            "tablet",
-            "tablet",
-            root,
-            GrantPayload {
-                issue: false,
-                ..named("Tablet", full(tablet, root, T0 + 45_000))
-            },
-            T0 + 45_000,
-        ),
-        (
-            "tablet_app",
-            "tablet_app",
-            tablet,
-            app_grant(who("tablet_app"), tablet, "Tablet app", T0 + 46_000),
-            T0 + 46_000,
-        ),
-        // A chain is at most four grants long: root, phone, phone2, phone3.
-        (
-            "phone2",
-            "phone2",
-            phone,
-            named("Phone 2", full(who("phone2"), phone, T0 + 48_000)),
-            T0 + 48_000,
-        ),
-        (
-            "phone3",
-            "phone3",
-            who("phone2"),
-            named("Phone 3", full(who("phone3"), who("phone2"), T0 + 48_500)),
-            T0 + 48_500,
-        ),
-        (
-            "deep_app",
-            "deep_app",
-            who("phone3"),
-            app_grant(who("deep_app"), who("phone3"), "Deep app", T0 + 49_000),
-            T0 + 49_000,
-        ),
-    ];
-    // (label, issuer, payload, registered_at), in registration order.
-    let revocations = [
-        // Says `revoked_at` T0 + 10 s; what counts is when the relay
-        // registered it, half a second later.
-        (
-            "device",
-            root,
-            revocation(device, root, T0 + 10_000),
-            T0 + 10_500,
-        ),
-        // Only a root may revoke a root, so this counts for nothing.
-        (
-            "root_by_phone",
-            phone,
-            revocation(root, phone, T0 + 44_000),
-            T0 + 44_000,
-        ),
-        // Any device that may issue may revoke a client that isn't a root.
-        ("tablet", phone, revocation(tablet, phone, T0), T0 + 47_000),
-    ];
-    // Grants no verifier accepts at all, because only a device grant with
-    // every right may carry `issue`.
+    let mut v = GrantVectors::new(&account, root);
+    v.grant(
+        "root",
+        "root",
+        root,
+        full(root, root, T0),
+        Some(&root_person),
+        T0,
+    );
+    v.grant(
+        "device",
+        "device",
+        root,
+        full(device, root, T0 + 1_000),
+        None,
+        T0 + 1_000,
+    );
+    v.grant(
+        "app",
+        "app",
+        device,
+        app_grant(who("app"), device, T0 + 2_000),
+        None,
+        T0 + 2_000,
+    );
+    // Says `revoked_at` T0 + 10 s; what counts is when the relay
+    // registered it, half a second later.
+    v.revoke("device", root, device, T0 + 10_000, T0 + 10_500);
+    // Claims an issue time before the revocation, but was registered after it.
+    v.grant(
+        "late_app",
+        "late_app",
+        device,
+        app_grant(who("late_app"), device, T0 + 5_000),
+        None,
+        T0 + 20_000,
+    );
+    v.grant(
+        "phone",
+        "phone",
+        root,
+        full(phone, root, T0 + 40_000),
+        None,
+        T0 + 40_000,
+    );
+    // The root adds another person's first device, which that person's key signed.
+    v.grant(
+        "partner_phone",
+        "partner_phone",
+        root,
+        partners(full(who("partner_phone"), root, T0 + 41_000)),
+        Some(&partner_key),
+        T0 + 41_000,
+    );
+    // Without the person's signature the root can't.
+    v.grant(
+        "unsigned_partner",
+        "unsigned_partner",
+        root,
+        partners(full(who("unsigned_partner"), root, T0 + 41_500)),
+        None,
+        T0 + 41_500,
+    );
+    // A device that isn't a root can't, even with the signature.
+    v.grant(
+        "forged_partner",
+        "forged_partner",
+        phone,
+        partners(full(who("forged_partner"), phone, T0 + 42_000)),
+        Some(&partner_key),
+        T0 + 42_000,
+    );
+    // The partner's first device adds a second, which adds an agent: each
+    // is the person's delegation to the next.
+    v.grant(
+        "partner_laptop",
+        "partner_laptop",
+        who("partner_phone"),
+        partners(full(
+            who("partner_laptop"),
+            who("partner_phone"),
+            T0 + 42_500,
+        )),
+        None,
+        T0 + 42_500,
+    );
+    // A narrower grant for the root, issued by another device. A root
+    // holds its root grant and no other, so this one never applies.
+    v.grant(
+        "root_regrant",
+        "root",
+        phone,
+        GrantPayload {
+            streams: [(ALL_STREAMS.to_owned(), vec![StreamOp::Read])].into(),
+            rules: None,
+            issue: false,
+            ..full(root, phone, T0 + 43_000)
+        },
+        None,
+        T0 + 43_000,
+    );
+    // Only a root may revoke a root, so this counts for nothing.
+    v.revoke("root_by_phone", phone, root, T0 + 44_000, T0 + 44_000);
+    // A device without `issue` can't issue.
+    v.grant(
+        "tablet",
+        "tablet",
+        root,
+        GrantPayload {
+            issue: false,
+            ..full(tablet, root, T0 + 45_000)
+        },
+        None,
+        T0 + 45_000,
+    );
+    v.grant(
+        "tablet_app",
+        "tablet_app",
+        tablet,
+        app_grant(who("tablet_app"), tablet, T0 + 46_000),
+        None,
+        T0 + 46_000,
+    );
+    // Any device that may issue may revoke a client that isn't a root.
+    v.revoke("tablet", phone, tablet, T0, T0 + 47_000);
+    // A chain is at most four grants long: root, phone, phone2, phone3.
+    v.grant(
+        "phone2",
+        "phone2",
+        phone,
+        full(who("phone2"), phone, T0 + 48_000),
+        None,
+        T0 + 48_000,
+    );
+    v.grant(
+        "phone3",
+        "phone3",
+        who("phone2"),
+        full(who("phone3"), who("phone2"), T0 + 48_500),
+        None,
+        T0 + 48_500,
+    );
+    v.grant(
+        "deep_app",
+        "deep_app",
+        who("phone3"),
+        app_grant(who("deep_app"), who("phone3"), T0 + 49_000),
+        None,
+        T0 + 49_000,
+    );
+    // The partner's first device is lost and revoked; the second still admits.
+    v.revoke(
+        "partner_phone",
+        root,
+        who("partner_phone"),
+        T0 + 49_500,
+        T0 + 49_500,
+    );
+    v.grant(
+        "partner_agent",
+        "partner_agent",
+        who("partner_laptop"),
+        GrantPayload {
+            kind: ClientKind::Agent,
+            ..partners(app_grant(
+                who("partner_agent"),
+                who("partner_laptop"),
+                T0 + 50_000,
+            ))
+        },
+        None,
+        T0 + 50_000,
+    );
+
+    let checks = v.checks(
+        who,
+        &[
+            ("root", T0, Some("root")),
+            ("device", T0 + 999, None),
+            ("device", T0 + 1_000, Some("device")),
+            ("device", T0 + 10_000, Some("device")),
+            ("device", T0 + 10_499, Some("device")),
+            ("device", T0 + 10_500, None),
+            // The app outlives the device that issued it.
+            ("app", T0 + 30_000, Some("app")),
+            ("late_app", T0 + 30_000, None),
+            ("phone", T0 + 40_000, Some("phone")),
+            ("partner_phone", T0 + 41_000, Some("partner_phone")),
+            ("unsigned_partner", T0 + 41_500, None),
+            ("forged_partner", T0 + 42_000, None),
+            ("partner_laptop", T0 + 42_500, Some("partner_laptop")),
+            ("root", T0 + 43_000, Some("root")),
+            ("root", T0 + 50_000, Some("root")),
+            ("tablet", T0 + 45_000, Some("tablet")),
+            ("tablet_app", T0 + 46_000, None),
+            // Revoked at T0 by its own word, registered at T0 + 47 s.
+            ("tablet", T0 + 46_999, Some("tablet")),
+            ("tablet", T0 + 47_000, None),
+            ("phone2", T0 + 48_000, Some("phone2")),
+            ("phone3", T0 + 48_500, Some("phone3")),
+            ("deep_app", T0 + 49_000, None),
+            ("partner_phone", T0 + 49_500, None),
+            ("partner_laptop", T0 + 50_000, Some("partner_laptop")),
+            ("partner_agent", T0 + 50_000, Some("partner_agent")),
+        ],
+    );
+
+    // Grants no verifier accepts at all.
     let malformed = who("malformed");
-    let malformed_grants = [
+    let refuse = |label: &str, value: Value| -> Value {
+        let mut value = value;
+        assert!(
+            matches!(
+                GrantSet::new(account.clone(), vec![*root.sign_key()])
+                    .add_grant(value["value"].as_str().expect("string"), TimeMs(T0)),
+                Err(CryptoError::Malformed { what: "grant", .. })
+            ),
+            "{label} is accepted"
+        );
+        value["label"] = json!(label);
+        value
+    };
+    let mut malformed_grants: Vec<Value> = [
+        // Only a device grant with every right may carry `issue`.
         (
             "agent with issue",
             GrantPayload {
@@ -511,104 +732,210 @@ fn grants() -> Value {
                 ..full(malformed, root, T0)
             },
         ),
+        // `person` must be derived from `person_key`.
+        (
+            "person not derived from person_key",
+            GrantPayload {
+                person: partner.clone(),
+                ..full(malformed, root, T0)
+            },
+        ),
+        // Version 1 had no person keys.
+        (
+            "version 1 with a person_key",
+            GrantPayload {
+                v: 1,
+                ..full(malformed, root, T0)
+            },
+        ),
     ]
-    .map(|(label, payload)| {
-        let mut value = signed(root, &payload);
-        assert!(
-            matches!(
-                GrantSet::new(account.clone(), vec![*root.sign_key()])
-                    .add_grant(value["value"].as_str().expect("string"), TimeMs(T0)),
-                Err(CryptoError::Malformed { what: "grant", .. })
-            ),
-            "{label} is accepted"
-        );
-        value["label"] = json!(label);
-        value
-    });
-
-    let mut set = GrantSet::new(account.clone(), vec![*root.sign_key()]);
-    let mut grant_values = Vec::new();
-    let mut by_label = std::collections::HashMap::new();
-    for (label, client, issuer, payload, registered_at) in &grants {
-        let mut value = signed(issuer, payload);
-        set.add_grant(
-            value["value"].as_str().expect("string"),
-            TimeMs(*registered_at),
-        )
-        .expect("vector grants are well formed");
-        by_label.insert(*label, payload.clone());
-        value["label"] = json!(label);
-        value["client"] = json!(client);
-        value["registered_at"] = json!(registered_at);
-        grant_values.push(value);
-    }
-    let mut revocation_values = Vec::new();
-    for (label, issuer, payload, registered_at) in &revocations {
-        let mut value = signed(issuer, payload);
-        set.add_revocation(
-            value["value"].as_str().expect("string"),
-            TimeMs(*registered_at),
-        )
-        .expect("vector revocations are well formed");
-        value["label"] = json!(label);
-        value["registered_at"] = json!(registered_at);
-        revocation_values.push(value);
-    }
-
-    // (client, at, the label of the grant that applies or None).
-    let checks = [
-        ("root", T0, Some("root")),
-        ("device", T0 + 999, None),
-        ("device", T0 + 1_000, Some("device")),
-        ("device", T0 + 10_000, Some("device")),
-        ("device", T0 + 10_499, Some("device")),
-        ("device", T0 + 10_500, None),
-        // The app outlives the device that issued it.
-        ("app", T0 + 30_000, Some("app")),
-        ("late_app", T0 + 30_000, None),
-        ("phone", T0 + 40_000, Some("phone")),
-        ("partner_phone", T0 + 41_000, Some("partner_phone")),
-        ("forged_partner", T0 + 42_000, None),
-        ("root", T0 + 43_000, Some("root")),
-        ("root", T0 + 50_000, Some("root")),
-        ("tablet", T0 + 45_000, Some("tablet")),
-        ("tablet_app", T0 + 46_000, None),
-        // Revoked at T0 by its own word, registered at T0 + 47 s.
-        ("tablet", T0 + 46_999, Some("tablet")),
-        ("tablet", T0 + 47_000, None),
-        ("phone2", T0 + 48_000, Some("phone2")),
-        ("phone3", T0 + 48_500, Some("phone3")),
-        ("deep_app", T0 + 49_000, None),
-    ]
-    .map(|(label, at, grant): (&str, i64, Option<&str>)| {
-        let client = who(label).client_id();
-        let applies = set.grant_at(client, TimeMs(at));
-        assert_eq!(
-            applies,
-            grant.map(|grant| &by_label[grant]),
-            "{label} at {at}"
-        );
+    .into_iter()
+    .map(|(label, payload)| refuse(label, signed(root, &payload)))
+    .collect();
+    // A person signature that doesn't verify: the partner signed a payload
+    // naming the root's person.
+    malformed_grants.push(refuse(
+        "person signature by another key",
+        signed_grant(root, &full(malformed, root, T0), Some(&partner_key)),
+    ));
+    // A person signature on a grant with no person key.
+    malformed_grants.push(refuse(
+        "person signature without person_key",
+        signed_grant(
+            root,
+            &GrantPayload {
+                person_key: None,
+                ..full(malformed, root, T0)
+            },
+            Some(&root_person),
+        ),
+    ));
+    // A name, which version 2 keeps out of grants.
+    malformed_grants.push(refuse("version 2 with a name", {
+        let mut payload = serde_json::to_value(full(malformed, root, T0)).expect("plain data");
+        payload["name"] = json!("Pixel 9");
+        let payload_b64 = b64(&serde_json::to_vec(&payload).expect("plain data"));
+        let signing_input = signed_input(GRANT_CONTEXT, &payload_b64);
+        let sig = root.sign_b64(signing_input.as_bytes());
         json!({
-            "label": label,
-            "client": client,
-            "at": at,
-            "valid": grant.is_some(),
-            "grant": grant,
+            "payload": payload,
+            "payload_b64": payload_b64,
+            "signing_input": signing_input,
+            "sig": sig,
+            "signer_key": root.sign_key().to_b64(),
+            "value": format!("{payload_b64}.{sig}"),
         })
-    });
+    }));
 
-    json!({
-        "account": account,
-        "roots": [root.sign_key().to_b64()],
-        "clients": clients
+    let client_values = clients
+        .iter()
+        .map(|(label, _, value)| ((*label).to_owned(), value.clone()))
+        .collect::<serde_json::Map<_, _>>();
+    let mut out = v.finish(Value::Object(client_values), checks);
+    out["persons"] = json!({ "root": person_value, "partner": partner_value });
+    out["malformed_grants"] = Value::Array(malformed_grants);
+    out["version_1"] = version_1_grants();
+    out
+}
+
+/// An account made under grant version 1, upgraded: its old grants, the
+/// first version 2 grant, and what is valid on either side of it.
+fn version_1_grants() -> Value {
+    let account: AccountId = id(AccountId::new_unchecked, "a_", "version 1 account");
+    let person: PersonId = id(PersonId::new_unchecked, "p_", "version 1 person");
+    let partner: PersonId = id(PersonId::new_unchecked, "p_", "version 1 partner");
+    let clients = [
+        "v1_root",
+        "v1_partner_phone",
+        "v1_laptop",
+        "v1_late",
+        "v1_partner_agent",
+        "v1_forged",
+    ]
+    .map(|label| {
+        let (identity, value) = identity(&label.replace('_', " "));
+        (label, identity, value)
+    });
+    let who = |label: &str| -> &Identity {
+        &clients
             .iter()
-            .map(|(label, _, value)| ((*label).to_owned(), value.clone()))
-            .collect::<serde_json::Map<_, _>>(),
-        "grants": grant_values,
-        "revocations": revocation_values,
-        "malformed_grants": malformed_grants,
-        "checks": checks,
-    })
+            .find(|(l, _, _)| *l == label)
+            .expect("a known client")
+            .1
+    };
+    let root = who("v1_root");
+    let full = |subject: &Identity, issuer: &Identity, v: u32, person: &PersonId, issued_at| {
+        GrantPayload {
+            v,
+            account: account.clone(),
+            client: subject.client_id().clone(),
+            sign_key: subject.sign_key().to_b64(),
+            enc_key: subject.enc_key().to_b64(),
+            kind: ClientKind::Device,
+            person: person.clone(),
+            person_key: None,
+            streams: [(
+                ALL_STREAMS.to_owned(),
+                vec![StreamOp::Append, StreamOp::Read],
+            )]
+            .into(),
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap {
+                    max_retire_ms: None,
+                }),
+                add_allow: true,
+                retire: true,
+            }),
+            issue: true,
+            issued_at: TimeMs(issued_at),
+            expires_at: None,
+            issuer: issuer.client_id().clone(),
+        }
+    };
+    let mut v = GrantVectors::new(&account, root);
+    v.grant(
+        "v1_root",
+        "v1_root",
+        root,
+        full(root, root, 1, &person, T0),
+        None,
+        T0,
+    );
+    // Version 1 let a root issue for anyone.
+    v.grant(
+        "v1_partner_phone",
+        "v1_partner_phone",
+        root,
+        full(who("v1_partner_phone"), root, 1, &partner, T0 + 1_000),
+        None,
+        T0 + 1_000,
+    );
+    // The account's first version 2 grant: a device of the root's person,
+    // which has no person key.
+    v.grant(
+        "v1_laptop",
+        "v1_laptop",
+        root,
+        full(who("v1_laptop"), root, 2, &person, T0 + 10_000),
+        None,
+        T0 + 10_000,
+    );
+    // A version 1 grant registered after that counts for nothing.
+    v.grant(
+        "v1_late",
+        "v1_late",
+        root,
+        full(who("v1_late"), root, 1, &partner, T0 + 20_000),
+        None,
+        T0 + 20_000,
+    );
+    // The partner's device still adds clients for the partner.
+    v.grant(
+        "v1_partner_agent",
+        "v1_partner_agent",
+        who("v1_partner_phone"),
+        GrantPayload {
+            kind: ClientKind::Agent,
+            rules: None,
+            issue: false,
+            ..full(
+                who("v1_partner_agent"),
+                who("v1_partner_phone"),
+                2,
+                &partner,
+                T0 + 30_000,
+            )
+        },
+        None,
+        T0 + 30_000,
+    );
+    // The root can't add one for the partner, who has no key to sign with.
+    v.grant(
+        "v1_forged",
+        "v1_forged",
+        root,
+        full(who("v1_forged"), root, 2, &partner, T0 + 31_000),
+        None,
+        T0 + 31_000,
+    );
+    let checks = v.checks(
+        who,
+        &[
+            ("v1_root", T0, Some("v1_root")),
+            ("v1_partner_phone", T0 + 1_000, Some("v1_partner_phone")),
+            ("v1_laptop", T0 + 10_000, Some("v1_laptop")),
+            ("v1_late", T0 + 20_000, None),
+            ("v1_partner_phone", T0 + 40_000, Some("v1_partner_phone")),
+            ("v1_root", T0 + 40_000, Some("v1_root")),
+            ("v1_partner_agent", T0 + 30_000, Some("v1_partner_agent")),
+            ("v1_forged", T0 + 31_000, None),
+        ],
+    );
+    let client_values = clients
+        .iter()
+        .map(|(label, _, value)| ((*label).to_owned(), value.clone()))
+        .collect::<serde_json::Map<_, _>>();
+    v.finish(Value::Object(client_values), checks)
 }
 
 fn request() -> Value {
@@ -756,8 +1083,8 @@ fn pairing() -> Value {
     };
     let request_nonce: [u8; 12] = seed("pairing request nonce")[..12].try_into().expect("12");
     let response_nonce: [u8; 12] = seed("pairing response nonce")[..12].try_into().expect("12");
-    let request_box = secret.seal(&request, request_nonce);
-    let response_box = secret.seal(&response, response_nonce);
+    let request_box = secret.seal(mast_model::PAIRING_CONTEXT, &request, request_nonce);
+    let response_box = secret.seal(mast_model::PAIRING_CONTEXT, &response, response_nonce);
     assert_eq!(secret.open_request(&request_box).as_ref(), Ok(&request));
     assert_eq!(secret.open_response(&response_box).as_ref(), Ok(&response));
     json!({
@@ -775,6 +1102,46 @@ fn pairing() -> Value {
             "nonce": b64(&response_nonce),
             "box": response_box,
         },
+        "invite": invite(&secret, &secret_bytes),
+    })
+}
+
+/// The two mailboxes of "Adding a person", under the same secret.
+fn invite(secret: &PairingSecret, secret_bytes: &[u8; 10]) -> Value {
+    let root = identity("root").0;
+    let invite = PersonInvite {
+        relay: "https://relay.example".into(),
+        account: id(AccountId::new_unchecked, "a_", "account"),
+        roots: vec![root.sign_key().to_b64()],
+        account_secret: b64(&seed("account secret")),
+        issuer: root.client_id().clone(),
+    };
+    let answer = PersonAnswer {
+        name: "Partner's phone".into(),
+        payload: "e30".into(),
+        person_sig: b64(&[0u8; 64]),
+    };
+    let admitted = PersonAdmitted {
+        grant: "e30.AA.AA".into(),
+    };
+    let nonce = |label: &str| -> [u8; 12] { seed(label)[..12].try_into().expect("12") };
+    let boxed = |context: &str, plaintext: Value, label: &str| {
+        let n = nonce(label);
+        json!({
+            "plaintext": json_string(&plaintext),
+            "nonce": b64(&n),
+            "box": secret.seal(context, &plaintext, n),
+        })
+    };
+    use mast_model::{INVITE_CONTEXT, INVITE_GRANT_CONTEXT};
+    json!({
+        "id": secret.invite_id(),
+        "key": b64(hkdf32(secret_bytes, INVITE_CONTEXT).as_ref()),
+        "grant_id": secret.invite_grant_id(),
+        "grant_key": b64(hkdf32(secret_bytes, INVITE_GRANT_CONTEXT).as_ref()),
+        "invite": boxed(INVITE_CONTEXT, json!(invite), "invite nonce"),
+        "answer": boxed(INVITE_CONTEXT, json!(answer), "answer nonce"),
+        "admitted": boxed(INVITE_GRANT_CONTEXT, json!(admitted), "admitted nonce"),
     })
 }
 
@@ -1025,7 +1392,8 @@ fn every_variant_has_a_sample(
 /// field to the model fails to compile here until its sample has it.
 fn model() -> Value {
     let account: AccountId = id(AccountId::new_unchecked, "a_", "account");
-    let person: PersonId = id(PersonId::new_unchecked, "p_", "person");
+    let (root_person, _) = person_key("root");
+    let person: PersonId = root_person.person_id();
     let partner: PersonId = id(PersonId::new_unchecked, "p_", "partner");
     let (root, _) = identity("root");
     let (device, _) = identity("device");
@@ -1409,14 +1777,14 @@ fn model() -> Value {
 
     let grant = |subject: &Identity, issuer: &Identity, kind, issue, streams, rules, expires_at| {
         GrantPayload {
-            v: 1,
+            v: 2,
             account: account.clone(),
             client: subject.client_id().clone(),
             sign_key: subject.sign_key().to_b64(),
             enc_key: subject.enc_key().to_b64(),
             kind,
             person: person.clone(),
-            name: "A client".into(),
+            person_key: Some(root_person.public_key().to_b64()),
             streams,
             rules,
             issue,
@@ -1524,6 +1892,21 @@ fn model() -> Value {
             issuer: device.client_id().clone(),
         }],
         "pairing_requests": pairing_requests,
+        "person_invites": [PersonInvite {
+            relay: "https://relay.example".into(),
+            account: account.clone(),
+            roots: vec![root.sign_key().to_b64()],
+            account_secret: b64(&seed("account secret")),
+            issuer: root.client_id().clone(),
+        }],
+        "person_answers": [PersonAnswer {
+            name: "Partner's phone".into(),
+            payload: "e30".into(),
+            person_sig: b64(&[0u8; 64]),
+        }],
+        "person_admitted": [PersonAdmitted {
+            grant: "e30.AA.AA".into(),
+        }],
         "pairing_responses": [PairingResponse {
             relay: "https://relay.example".into(),
             account: account.clone(),
@@ -1601,6 +1984,16 @@ fn every_signature_verifies_from_public_fields() {
                     .expect("signature verifies");
                     *count += 1;
                 }
+                if let Some(input) = map.get("person_signing_input") {
+                    let key = SignPublicKey::from_b64(map["person_key"].as_str().expect("key"))
+                        .expect("valid key");
+                    key.verify_b64(
+                        input.as_str().expect("string").as_bytes(),
+                        map["person_sig"].as_str().expect("sig"),
+                    )
+                    .expect("person signature verifies");
+                    *count += 1;
+                }
                 map.values().for_each(|v| walk(v, count));
             }
             Value::Array(items) => items.iter().for_each(|v| walk(v, count)),
@@ -1611,8 +2004,8 @@ fn every_signature_verifies_from_public_fields() {
     for (_, value) in all() {
         walk(&value, &mut count);
     }
-    // Two events, thirteen grants, three revocations, four malformed
-    // grants, two header requests, two WebSocket requests, one stream key
-    // record.
-    assert_eq!(count, 27);
+    // Two events, sixteen grants, four revocations, nine malformed grants,
+    // six version 1 account grants, two header requests, two WebSocket
+    // requests, one stream key record; and five person signatures.
+    assert_eq!(count, 47);
 }

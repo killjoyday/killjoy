@@ -11,7 +11,6 @@ import {
   NotAllowedError,
   type SkippedEvent,
   EncKeyPair,
-  GRANT,
   Identity,
   RelayClient,
   STREAM_KEY,
@@ -19,6 +18,7 @@ import {
   newEventId,
   newRuleId,
   sealEvent,
+  signGrant,
   signPayload,
   wrapStreamKey,
 } from "../../src/index.ts";
@@ -112,9 +112,9 @@ describe("joining", () => {
     const later = await MastClient.open({ storage });
     expect(later.state).toBe("joined");
     expect(later.access().ownStream).toBe(admitted.stream);
-    expect(later.clients().map(({ kind, name, valid }) => ({ kind, name, valid }))).toEqual([
-      { kind: "device", name: "laptop", valid: true },
-      { kind: "app", name: "Workout log", valid: true },
+    expect(later.clients().map(({ kind, valid }) => ({ kind, valid }))).toEqual([
+      { kind: "device", valid: true },
+      { kind: "app", valid: true },
     ]);
   });
 
@@ -179,7 +179,6 @@ describe("reading", () => {
       sender: device.client,
       senderKind: "device",
       senderPerson: device.person,
-      senderName: "laptop",
       type: "core/total",
     });
     expect(totals[0]!.seq).toBeGreaterThan(0);
@@ -492,15 +491,15 @@ describe("following", () => {
     // (5, clear of the epochs the test device will use), wraps it to the
     // agent and writes to it.
     const phone = Identity.generate();
-    const grant = signPayload(device.identity, GRANT, {
-      v: 1,
+    const grant = signGrant(device.identity, {
+      v: 2,
       account: device.account,
       client: phone.client,
       sign_key: phone.signKeyB64,
       enc_key: phone.encKeyB64,
       kind: "device",
       person: device.person,
-      name: "phone",
+      person_key: device.personKey,
       streams: { "*": ["append", "read"] },
       rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true },
       issue: true,

@@ -30,7 +30,7 @@ pub use error::CryptoError;
 pub use event::{decode_event, open_event, seal_event, verify_event};
 pub use grants::{GrantSet, MAX_CHAIN};
 pub use ids::{new_account_id, new_event_id, new_ext_stream_id, new_person_id, new_rule_id};
-pub use keys::{AccountSecret, EncKeyPair, EncPublicKey, Identity, SignPublicKey};
+pub use keys::{AccountSecret, EncKeyPair, EncPublicKey, Identity, PersonKey, SignPublicKey};
 pub use pairing::PairingSecret;
 pub use request::{
     sign_request, sign_websocket_request, strip_auth_query, verify_request,
@@ -38,5 +38,8 @@ pub use request::{
     SIGNATURE_HEADER, SIGNATURE_QUERY, TIME_HEADER, TIME_QUERY,
 };
 pub use rules_log::{holds_rules_log, rules_log, Logged, RULES_LOG_CONTEXT};
-pub use signed::{sign_payload, Signed, SignedPayload, PAYLOAD_VERSION};
+pub use signed::{
+    countersign_grant, encode_payload, sign_grant, sign_payload, Signed, SignedPayload,
+    PAYLOAD_VERSION,
+};
 pub use stream_key::{unwrap_stream_key, wrap_stream_key};

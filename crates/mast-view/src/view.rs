@@ -86,9 +86,9 @@ impl Reader<'_> {
                             _ => None,
                         },
                     ),
+                    name: self.roster.name(&client),
                     id: client,
                     kind: grant.kind,
-                    name: grant.name,
                     person: grant.person,
                     grant: Some(summary),
                 }
@@ -111,8 +111,8 @@ impl Reader<'_> {
         let names: BTreeMap<String, String> = self
             .roster
             .clients(now)
-            .into_iter()
-            .map(|(client, (grant, _))| (client.to_string(), grant.name))
+            .into_keys()
+            .map(|client| (client.to_string(), self.roster.name(&client)))
             .collect();
         // Merged by key in milliseconds, so pieces shorter than a second
         // count, then the longest first.
@@ -204,8 +204,11 @@ impl Reader<'_> {
         let names: BTreeMap<ClientId, String> = self
             .roster
             .clients(now.time)
-            .into_iter()
-            .map(|(client, (grant, _))| (client, grant.name))
+            .into_keys()
+            .map(|client| {
+                let name = self.roster.name(&client);
+                (client, name)
+            })
             .collect();
         let mut aggregates = Vec::new();
         for a in explanation.aggregates {
@@ -432,10 +435,11 @@ impl Reader<'_> {
                 continue;
             }
             let sender_info = clients.get(&event.sender);
+            let sender_name = sender_info.map(|_| self.roster.name(&event.sender));
             items.push(ProposalItem {
                 event: event.id,
                 sender: event.sender,
-                sender_name: sender_info.map(|(g, _)| g.name.clone()),
+                sender_name,
                 sender_kind: sender_info.map(|(g, _)| g.kind),
                 time: event.body.time,
                 received: event.received,
@@ -561,7 +565,10 @@ impl Reader<'_> {
             .roster
             .clients(now.time)
             .into_iter()
-            .map(|(id, (grant, valid))| (id, (grant.name, valid)))
+            .map(|(id, (_, valid))| {
+                let name = self.roster.name(&id);
+                (id, (name, valid))
+            })
             .collect();
 
         // When each retirement takes effect: `None` while it waits for the

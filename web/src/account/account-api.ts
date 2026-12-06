@@ -255,7 +255,6 @@ export class AccountApi extends Api {
       sender: access.client,
       senderKind: access.kind,
       senderPerson: access.person,
-      senderName: access.name,
       seq: published.seq,
       received: published.received,
       type,

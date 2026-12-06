@@ -22,10 +22,6 @@ export function newAccountId(): string {
   return randomId("a_");
 }
 
-export function newPersonId(): string {
-  return randomId("p_");
-}
-
 export function newRuleId(): string {
   return randomId("r_");
 }
