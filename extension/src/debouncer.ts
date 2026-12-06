@@ -50,20 +50,26 @@ export class ActivityDebouncer {
     snapshot: ActivitySnapshot,
     options: { immediate?: boolean; force?: boolean } = {}
   ): void {
-    this.clearTimer();
-
     if (!options.force && this.lastEmitted && sameActivity(this.lastEmitted, snapshot)) {
+      this.clearTimer();
       this.pending = null;
       return;
     }
 
     if (options.immediate || this.delayMs <= 0) {
+      this.clearTimer();
       this.pending = null;
       this.emit(snapshot);
       return;
     }
 
     this.pending = snapshot;
+    // The delay runs from the first change, not the last: a page that keeps
+    // changing its title (or anything else that calls this) must not hold
+    // its site back from being reported for good.
+    if (this.timer !== null) {
+      return;
+    }
     this.timer = this.timers.setTimeout(() => {
       this.timer = null;
       const next = this.pending;
