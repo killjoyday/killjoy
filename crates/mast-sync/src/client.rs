@@ -1,0 +1,442 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use mast_model::{AccountId, ClientId, Envelope, Signer, StreamId, TimeMs};
+use reqwest::Method;
+use serde::{de::DeserializeOwned, Serialize};
+use url::Url;
+
+use crate::{
+    auth::{
+        join_api_url, local_now_ms, path_and_query, sign_request, HEADER_CLIENT, HEADER_SIGNATURE,
+        HEADER_TIME,
+    },
+    error::error_from_http,
+    subscribe::{connect_subscription, ResumingSubscription, Subscription},
+    types::{
+        AccountResponse, AppendResponse, ClockOffset, FetchEventsParams, FetchEventsResponse,
+        GrantsResponse, PairingBoxResponse, StreamsResponse, SubscribeConfig, TimeResponse,
+        WrappedKeyResponse,
+    },
+    SyncError,
+};
+
+/// Async client for the Mast relay HTTP and WebSocket API.
+///
+/// Transport only: callers encrypt, decrypt and verify events using `mast-crypto`.
+#[derive(Clone)]
+pub struct RelayClient {
+    base_url: Url,
+    http: reqwest::Client,
+    signer: Arc<dyn Signer>,
+}
+
+impl RelayClient {
+    /// Creates a new relay client targeting `base_url` (e.g. `https://relay.example.com`)
+    /// and authenticating requests with `signer`.
+    pub fn new(base_url: &str, signer: Arc<dyn Signer>) -> Result<Self, SyncError> {
+        let http = reqwest::Client::builder()
+            .build()
+            .map_err(|e| SyncError::Transport(e.to_string()))?;
+        Self::with_http_client(base_url, http, signer)
+    }
+
+    /// Creates a new relay client using a custom `reqwest::Client`.
+    pub fn with_http_client(
+        base_url: &str,
+        http: reqwest::Client,
+        signer: Arc<dyn Signer>,
+    ) -> Result<Self, SyncError> {
+        let url = Url::parse(base_url).map_err(|e| SyncError::InvalidUrl(e.to_string()))?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(SyncError::InvalidUrl(format!(
+                "relay base URL must be http or https, got {}",
+                url.scheme()
+            )));
+        }
+        Ok(Self {
+            base_url: url,
+            http,
+            signer,
+        })
+    }
+
+    pub fn base_url(&self) -> &Url {
+        &self.base_url
+    }
+
+    pub fn signer(&self) -> &Arc<dyn Signer> {
+        &self.signer
+    }
+
+    // --- Unauthenticated endpoints ---
+
+    /// `GET /v1/time`
+    pub async fn get_time(&self) -> Result<TimeResponse, SyncError> {
+        let url = join_api_url(&self.base_url, "v1/time")?;
+        self.send_json_response(Method::GET, url, None, false).await
+    }
+
+    /// Estimates the clock offset between the relay and the local clock using
+    /// `GET /v1/time`, correcting for half the measured round-trip time.
+    pub async fn estimate_clock_offset(&self) -> Result<ClockOffset, SyncError> {
+        let local_before = local_now_ms();
+        let started = Instant::now();
+        let resp = self.get_time().await?;
+        let rtt_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok(compute_clock_offset(local_before, rtt_ms, resp.now))
+    }
+
+    /// `PUT /v1/pairings/{id}/request`
+    pub async fn put_pairing_request(
+        &self,
+        pairing_id: &str,
+        box_b64: &str,
+    ) -> Result<(), SyncError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(rename = "box")]
+            data: &'a str,
+        }
+        let url = join_api_url(&self.base_url, &format!("v1/pairings/{pairing_id}/request"))?;
+        let body = serde_json::to_vec(&Body { data: box_b64 })
+            .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
+        self.send_empty_response(Method::PUT, url, Some(body), false)
+            .await
+    }
+
+    /// `GET /v1/pairings/{id}/request`
+    pub async fn get_pairing_request(
+        &self,
+        pairing_id: &str,
+    ) -> Result<PairingBoxResponse, SyncError> {
+        let url = join_api_url(&self.base_url, &format!("v1/pairings/{pairing_id}/request"))?;
+        self.send_json_response(Method::GET, url, None, false).await
+    }
+
+    /// `PUT /v1/pairings/{id}/response`
+    pub async fn put_pairing_response(
+        &self,
+        pairing_id: &str,
+        box_b64: &str,
+    ) -> Result<(), SyncError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(rename = "box")]
+            data: &'a str,
+        }
+        let url = join_api_url(
+            &self.base_url,
+            &format!("v1/pairings/{pairing_id}/response"),
+        )?;
+        let body = serde_json::to_vec(&Body { data: box_b64 })
+            .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
+        self.send_empty_response(Method::PUT, url, Some(body), false)
+            .await
+    }
+
+    /// `GET /v1/pairings/{id}/response`
+    pub async fn get_pairing_response(
+        &self,
+        pairing_id: &str,
+    ) -> Result<PairingBoxResponse, SyncError> {
+        let url = join_api_url(
+            &self.base_url,
+            &format!("v1/pairings/{pairing_id}/response"),
+        )?;
+        self.send_json_response(Method::GET, url, None, false).await
+    }
+
+    // --- Authenticated account endpoints ---
+
+    /// `POST /v1/accounts`
+    pub async fn create_account(
+        &self,
+        account: &AccountId,
+        root_grant: &str,
+        signup_token: Option<&str>,
+    ) -> Result<(), SyncError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            account: &'a AccountId,
+            root_grant: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            signup_token: Option<&'a str>,
+        }
+        let url = join_api_url(&self.base_url, "v1/accounts")?;
+        let body = serde_json::to_vec(&Body {
+            account,
+            root_grant,
+            signup_token,
+        })
+        .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
+        self.send_empty_response(Method::POST, url, Some(body), true)
+            .await
+    }
+
+    /// `GET /v1/accounts/{a}`
+    pub async fn get_account(&self, account: &AccountId) -> Result<AccountResponse, SyncError> {
+        let url = join_api_url(&self.base_url, &format!("v1/accounts/{account}"))?;
+        self.send_json_response(Method::GET, url, None, true).await
+    }
+
+    /// `POST /v1/accounts/{a}/grants`
+    pub async fn register_grant(&self, account: &AccountId, grant: &str) -> Result<(), SyncError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            grant: &'a str,
+        }
+        let url = join_api_url(&self.base_url, &format!("v1/accounts/{account}/grants"))?;
+        let body = serde_json::to_vec(&Body { grant })
+            .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
+        self.send_empty_response(Method::POST, url, Some(body), true)
+            .await
+    }
+
+    /// `GET /v1/accounts/{a}/grants`
+    pub async fn get_grants(&self, account: &AccountId) -> Result<GrantsResponse, SyncError> {
+        let url = join_api_url(&self.base_url, &format!("v1/accounts/{account}/grants"))?;
+        self.send_json_response(Method::GET, url, None, true).await
+    }
+
+    /// `POST /v1/accounts/{a}/revocations`
+    pub async fn register_revocation(
+        &self,
+        account: &AccountId,
+        revocation: &str,
+    ) -> Result<(), SyncError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            revocation: &'a str,
+        }
+        let url = join_api_url(
+            &self.base_url,
+            &format!("v1/accounts/{account}/revocations"),
+        )?;
+        let body = serde_json::to_vec(&Body { revocation })
+            .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
+        self.send_empty_response(Method::POST, url, Some(body), true)
+            .await
+    }
+
+    /// `PUT /v1/accounts/{a}/streams/{s}/keys/{epoch}`
+    pub async fn put_stream_key(
+        &self,
+        account: &AccountId,
+        stream: &StreamId,
+        epoch: u32,
+        record: &str,
+    ) -> Result<(), SyncError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            record: &'a str,
+        }
+        let url = join_api_url(
+            &self.base_url,
+            &format!("v1/accounts/{account}/streams/{stream}/keys/{epoch}"),
+        )?;
+        let body = serde_json::to_vec(&Body { record })
+            .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
+        self.send_empty_response(Method::PUT, url, Some(body), true)
+            .await
+    }
+
+    /// `GET /v1/accounts/{a}/streams`
+    pub async fn list_streams(&self, account: &AccountId) -> Result<StreamsResponse, SyncError> {
+        let url = join_api_url(&self.base_url, &format!("v1/accounts/{account}/streams"))?;
+        self.send_json_response(Method::GET, url, None, true).await
+    }
+
+    /// `PUT /v1/accounts/{a}/streams/{s}/keys/{epoch}/wrapped/{client}`
+    pub async fn put_wrapped_key(
+        &self,
+        account: &AccountId,
+        stream: &StreamId,
+        epoch: u32,
+        client: &ClientId,
+        wrapped: &str,
+    ) -> Result<(), SyncError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            wrapped: &'a str,
+        }
+        let url = join_api_url(
+            &self.base_url,
+            &format!("v1/accounts/{account}/streams/{stream}/keys/{epoch}/wrapped/{client}"),
+        )?;
+        let body = serde_json::to_vec(&Body { wrapped })
+            .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
+        self.send_empty_response(Method::PUT, url, Some(body), true)
+            .await
+    }
+
+    /// `GET /v1/accounts/{a}/streams/{s}/keys/{epoch}/wrapped/{client}`
+    pub async fn get_wrapped_key(
+        &self,
+        account: &AccountId,
+        stream: &StreamId,
+        epoch: u32,
+        client: &ClientId,
+    ) -> Result<WrappedKeyResponse, SyncError> {
+        let url = join_api_url(
+            &self.base_url,
+            &format!("v1/accounts/{account}/streams/{stream}/keys/{epoch}/wrapped/{client}"),
+        )?;
+        self.send_json_response(Method::GET, url, None, true).await
+    }
+
+    /// `POST /v1/accounts/{a}/events`
+    pub async fn append_events(
+        &self,
+        account: &AccountId,
+        events: &[Envelope],
+    ) -> Result<AppendResponse, SyncError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            events: &'a [Envelope],
+        }
+        let url = join_api_url(&self.base_url, &format!("v1/accounts/{account}/events"))?;
+        let body = serde_json::to_vec(&Body { events })
+            .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
+        self.send_json_response(Method::POST, url, Some(body), true)
+            .await
+    }
+
+    /// `GET /v1/accounts/{a}/events?after={seq}&limit={n}&stream={s}`
+    pub async fn fetch_events(
+        &self,
+        account: &AccountId,
+        params: &FetchEventsParams,
+    ) -> Result<FetchEventsResponse, SyncError> {
+        let mut url = join_api_url(&self.base_url, &format!("v1/accounts/{account}/events"))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("after", &params.after.to_string());
+            if let Some(limit) = params.limit {
+                pairs.append_pair("limit", &limit.to_string());
+            }
+            for stream in &params.streams {
+                pairs.append_pair("stream", stream.as_str());
+            }
+        }
+        self.send_json_response(Method::GET, url, None, true).await
+    }
+
+    // --- WebSocket subscribe ---
+
+    /// Opens one WebSocket subscription (`GET /v1/accounts/{a}/subscribe?after={seq}`),
+    /// sending `{ "t": "ping" }` every `ping_interval` and surfacing disconnects as
+    /// errors on the stream.
+    pub async fn subscribe(
+        &self,
+        account: &AccountId,
+        after: u64,
+        ping_interval: Duration,
+    ) -> Result<Subscription, SyncError> {
+        connect_subscription(
+            &self.base_url,
+            self.signer.as_ref(),
+            account,
+            after,
+            ping_interval,
+        )
+        .await
+    }
+
+    /// Keeps a subscription alive across disconnects with capped exponential
+    /// backoff and jitter, resuming from the last `seq` delivered.
+    pub fn subscribe_resuming(
+        &self,
+        account: AccountId,
+        after: u64,
+        config: SubscribeConfig,
+    ) -> ResumingSubscription {
+        ResumingSubscription::new(self.clone(), account, after, config)
+    }
+
+    // --- Internal HTTP transport ---
+
+    async fn send_raw(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Vec<u8>>,
+        authenticated: bool,
+    ) -> Result<Vec<u8>, SyncError> {
+        let target = path_and_query(&url);
+        let body_bytes = body.as_deref().unwrap_or(&[]);
+
+        let mut req = self.http.request(method.clone(), url);
+        if body.is_some() {
+            req = req.header(reqwest::header::CONTENT_TYPE, "application/json");
+        }
+        if authenticated {
+            let auth = sign_request(
+                self.signer.as_ref(),
+                method.as_str(),
+                &target,
+                local_now_ms(),
+                body_bytes,
+            );
+            req = req
+                .header(HEADER_CLIENT, auth.client)
+                .header(HEADER_TIME, auth.time)
+                .header(HEADER_SIGNATURE, auth.signature);
+        }
+        if let Some(bytes) = body {
+            req = req.body(bytes);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| SyncError::Transport(e.to_string()))?;
+        let status = resp.status();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| SyncError::Transport(e.to_string()))?;
+
+        if !status.is_success() {
+            return Err(error_from_http(status.as_u16(), &bytes));
+        }
+
+        Ok(bytes.to_vec())
+    }
+
+    async fn send_json_response<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Vec<u8>>,
+        authenticated: bool,
+    ) -> Result<T, SyncError> {
+        let bytes = self.send_raw(method, url, body, authenticated).await?;
+        serde_json::from_slice(&bytes).map_err(|e| SyncError::InvalidResponse(e.to_string()))
+    }
+
+    async fn send_empty_response(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Vec<u8>>,
+        authenticated: bool,
+    ) -> Result<(), SyncError> {
+        let _ = self.send_raw(method, url, body, authenticated).await?;
+        Ok(())
+    }
+}
+
+/// Computes clock offset from the local timestamp before the request, the
+/// measured round-trip time, and the relay's reported timestamp.
+pub fn compute_clock_offset(local_before: TimeMs, rtt_ms: u64, relay_now: TimeMs) -> ClockOffset {
+    let half_rtt = i64::try_from(rtt_ms / 2).unwrap_or(i64::MAX);
+    let local_midpoint = local_before.plus(half_rtt);
+    let offset_ms = relay_now.since(local_midpoint);
+    ClockOffset {
+        offset_ms,
+        rtt_ms,
+        relay_now,
+        local_midpoint,
+    }
+}

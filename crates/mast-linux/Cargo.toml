@@ -1,0 +1,30 @@
+[package]
+name = "mast-linux"
+description = "Linux platform backend for Mast (Hyprland, wlroots, X11, Wayland idle, logind)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mast-linux-probe"
+path = "src/bin/mast-linux-probe.rs"
+
+[dependencies]
+anyhow = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+mast-model.workspace = true
+mast-platform.workspace = true
+rustix = { version = "1", features = ["event", "pipe", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+x11rb = { version = "0.13", default-features = false, features = ["dpms"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[lints]
+workspace = true
