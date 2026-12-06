@@ -253,6 +253,31 @@ textarea:focus-visible {
   line-height: 1.6;
 }
 
+.nav .foot a.foot-link {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+}
+
+.nav .foot a.foot-link:hover {
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.nav .foot a.foot-link.warn {
+  color: var(--warn);
+}
+
+.foot-error {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .dot {
   display: inline-block;
   width: 7px;

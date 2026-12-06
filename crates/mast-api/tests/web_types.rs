@@ -135,7 +135,7 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
                 "capabilities": { "platform": "linux", "observe": ["foreground"], "enforce": ["block", "lock_out"] },
                 "zone": "Australia/Melbourne", "now": NOW.0, "clock_offset_ms": -12,
                 "account": { "account": "a_aaaaaaaaaaaaaaaaaaaaaaaaaa", "relay": "https://relay.example", "connected": true, "last_heard": NOW.0 },
-                "outbox": 3
+                "outbox": 3, "rejected": 1, "dropped": 2, "relay_error": "connection timed out"
             })),
         ),
         (

@@ -1,6 +1,6 @@
 import { useEffect } from 'preact/hooks';
 import { forgetToken } from './api/client';
-import { relative } from './lib/format';
+import { count, relative } from './lib/format';
 import { href, route } from './lib/route';
 import { Activity } from './screens/Activity';
 import { Categories } from './screens/Categories';
@@ -70,7 +70,26 @@ function Foot() {
       {s?.account?.last_heard && !s.account.connected && !s.account.revoked && (
         <div>Last heard {relative(s.account.last_heard, now.value)}</div>
       )}
-      {s && s.outbox > 0 && <div>{s.outbox} waiting to send</div>}
+      {s && s.outbox > 0 && <div class="num">{count(s.outbox)} waiting to send</div>}
+      {s && (s.rejected > 0 || s.dropped > 0) && (
+        <div class="num">
+          <a href={href('devices')} class="foot-link">
+            {[
+              s.rejected > 0 ? `${count(s.rejected)} refused` : null,
+              s.dropped > 0 ? `${count(s.dropped)} dropped` : null,
+            ]
+              .filter(Boolean)
+              .join(', ')}
+          </a>
+        </div>
+      )}
+      {s?.relay_error && !s.account?.revoked && (
+        <div class="foot-error">
+          <a href={href('devices')} class="foot-link warn" title={s.relay_error}>
+            Relay: {s.relay_error}
+          </a>
+        </div>
+      )}
     </div>
   );
 }

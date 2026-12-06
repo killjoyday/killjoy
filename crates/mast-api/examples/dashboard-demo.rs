@@ -25,6 +25,7 @@ async fn main() -> std::io::Result<()> {
     let mut port = 47_311u16;
     let mut token = DEMO_TOKEN.to_owned();
     let mut revoked = false;
+    let mut relay_error: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -42,8 +43,16 @@ async fn main() -> std::io::Result<()> {
                     .ok_or_else(|| std::io::Error::other("--token takes a value"))?;
             }
             "--revoked" => revoked = true,
+            "--relay-error" => {
+                relay_error = Some(
+                    args.next()
+                        .ok_or_else(|| std::io::Error::other("--relay-error takes a message"))?,
+                );
+            }
             _ => {
-                eprintln!("usage: dashboard-demo [--port N] [--token T] [--revoked]");
+                eprintln!(
+                    "usage: dashboard-demo [--port N] [--token T] [--revoked] [--relay-error MSG]"
+                );
                 std::process::exit(2);
             }
         }
@@ -53,6 +62,9 @@ async fn main() -> std::io::Result<()> {
     let backend = demo::fortnight(now());
     if revoked {
         demo::set_revoked(&backend, now());
+    }
+    if let Some(error) = relay_error {
+        backend.set_relay_error(Some(error));
     }
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     println!("http://{addr}/?token={}", token.as_str());

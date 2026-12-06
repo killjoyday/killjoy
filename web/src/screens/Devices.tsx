@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
 import type { Capabilities, ClientKind, DeviceInfo, PairingPreview, PairingState, StreamClass } from '../api/types';
-import { clock, date, durationWords, list, relative } from '../lib/format';
+import { clock, count, date, durationWords, list, relative } from '../lib/format';
 import {
   defaultDraft,
   describeGrant,
@@ -125,7 +125,33 @@ function ThisDevice() {
         {s.outbox > 0 && (
           <>
             <dt>Waiting to send</dt>
-            <dd>{s.outbox} events, sent when the relay is reachable</dd>
+            <dd class="num">
+              {count(s.outbox)} {s.outbox === 1 ? 'event' : 'events'}, sent when the relay is reachable
+            </dd>
+          </>
+        )}
+        {s.rejected > 0 && (
+          <>
+            <dt>Refused by relay</dt>
+            <dd class="warn num">
+              {count(s.rejected)} {s.rejected === 1 ? 'event' : 'events'} refused by the relay since this service
+              started
+            </dd>
+          </>
+        )}
+        {s.dropped > 0 && (
+          <>
+            <dt>Dropped incoming</dt>
+            <dd class="muted num">
+              {count(s.dropped)} incoming {s.dropped === 1 ? 'event' : 'events'} failed checks and{' '}
+              {s.dropped === 1 ? 'was' : 'were'} ignored
+            </dd>
+          </>
+        )}
+        {s.relay_error && (
+          <>
+            <dt>Relay error</dt>
+            <dd class="warn">{s.relay_error}</dd>
           </>
         )}
         <dt>Clock</dt>

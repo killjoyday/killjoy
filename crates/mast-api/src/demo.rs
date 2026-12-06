@@ -349,6 +349,7 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
         last_heard: Some(now.minus(4_000)),
         revoked: false,
     }));
+    backend.set_status_counts(0, 0, 2);
     backend.add_device(OTHER_DEVICE, "Pixel 8");
     backend.update_device(OTHER_DEVICE, |d| {
         d.last_heartbeat = Some(now.minus(3 * MINUTE + 12_000));

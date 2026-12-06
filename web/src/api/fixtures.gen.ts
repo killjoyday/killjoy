@@ -25,12 +25,13 @@ export const status: T.Status = {
   "clock_offset_ms": -12,
   "device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
   "device_name": "laptop",
-  "dropped": 0,
+  "dropped": 2,
   "model_version": 1,
   "now": 1796500000000,
   "outbox": 3,
   "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "rejected": 0,
+  "rejected": 1,
+  "relay_error": "connection timed out",
   "version": "0.1.0",
   "zone": "Australia/Melbourne"
 };
