@@ -3,7 +3,10 @@
 
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use hpke::{Deserializable, Kem as _, Serializable};
-use mast_model::{stream_id_input, ClientId, Signer, StreamClass, StreamId, SLOT_CONTEXT};
+use mast_model::{
+    signed_input, stream_id_input, ClientId, PersonId, Signer, StreamClass, StreamId,
+    PERSON_CONTEXT, SLOT_CONTEXT,
+};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::encoding::{b64, base32, from_b64_array, hkdf32, hmac_sha256, random, sha256};
@@ -53,6 +56,12 @@ impl SignPublicKey {
         let signature: [u8; 64] =
             from_b64_array("signature", signature_b64).map_err(|_| CryptoError::BadSignature)?;
         self.verify(message, &signature)
+    }
+
+    /// `p_` + base32(SHA-256(key)[0..16]): the id of the person whose
+    /// person key this is.
+    pub fn person_id(&self) -> PersonId {
+        PersonId::new_unchecked(format!("p_{}", base32(&sha256(self.0.as_bytes())[..16])))
     }
 
     /// Checks that `client` is the id derived from this key.
@@ -242,6 +251,54 @@ impl Signer for Identity {
 impl std::fmt::Debug for Identity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Identity({})", self.client)
+    }
+}
+
+/// A person key: an Ed25519 key pair whose public half the person's id is
+/// derived from. It signs the grant of the person's first device and is then
+/// dropped, which zeroizes it; nothing stores it. See "Persons" in
+/// `docs/protocol.md`.
+pub struct PersonKey {
+    signing: SigningKey,
+    public: SignPublicKey,
+}
+
+impl PersonKey {
+    pub fn generate() -> Self {
+        Self::from_seed(&Zeroizing::new(random()))
+    }
+
+    /// From a 32-byte Ed25519 seed, for test vectors.
+    pub fn from_seed(seed: &[u8; 32]) -> Self {
+        let signing = SigningKey::from_bytes(seed);
+        Self {
+            public: SignPublicKey(signing.verifying_key()),
+            signing,
+        }
+    }
+
+    pub fn public_key(&self) -> &SignPublicKey {
+        &self.public
+    }
+
+    pub fn person_id(&self) -> PersonId {
+        self.public.person_id()
+    }
+
+    /// The person signature over a grant: base64url Ed25519 over
+    /// `"mast/person/v2\n" + payload_b64`.
+    pub fn sign_grant(&self, payload_b64: &str) -> String {
+        use ed25519_dalek::Signer as _;
+        b64(&self
+            .signing
+            .sign(signed_input(PERSON_CONTEXT, payload_b64).as_bytes())
+            .to_bytes())
+    }
+}
+
+impl std::fmt::Debug for PersonKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PersonKey({})", self.person_id())
     }
 }
 

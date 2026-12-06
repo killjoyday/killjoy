@@ -19,6 +19,8 @@ struct Grant {
     payload: GrantPayload,
     key: SignPublicKey,
     registered_at: TimeMs,
+    /// Whether it carries a person signature, which parsing verified.
+    person_signed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -39,8 +41,12 @@ struct Revocation {
 /// - Any other grant is valid if its issuer held a valid grant with
 ///   `issue: true` on a device when the grant was registered, so grants a
 ///   device issued stay valid after that device is revoked or expires.
-/// - Only a root grant may issue a grant for another person. Any other
-///   device issues for its own person only.
+/// - The person rule: a grant is valid only if its issuer's grant names the
+///   same person and person key, or it carries the person's signature and is
+///   a root grant or issued by one. A root grant always needs the person's
+///   signature. Version 1 grants follow the version 1 rule instead (the
+///   issuer's person, unless the issuer is a root), and only if registered
+///   before the account's first version 2 grant.
 /// - A grant is not valid at or after its `expires_at`, nor once its client
 ///   has been revoked.
 /// - A revocation takes effect when the relay registered it and never
@@ -55,10 +61,25 @@ pub struct GrantSet {
     roots: Vec<SignPublicKey>,
     grants: Vec<Grant>,
     revocations: Vec<Revocation>,
+    /// When the account's first version 2 grant was registered. Version 1
+    /// grants registered from then on are not valid.
+    first_v2: Option<TimeMs>,
 }
 
 fn can_issue(grant: &GrantPayload) -> bool {
     grant.issue && grant.kind == ClientKind::Device
+}
+
+/// The person rule: whether `issuer`'s grant may issue `grant`, as far as
+/// whose client it is goes. See "Grants" in `docs/protocol.md`.
+fn may_issue_for(issuer: &Grant, grant: &Grant) -> bool {
+    let (issuer, payload) = (&issuer.payload, &grant.payload);
+    if payload.v == 1 {
+        // Version 1: a root could issue for anyone.
+        return issuer.is_root() || issuer.person == payload.person;
+    }
+    let same_person = issuer.person == payload.person && issuer.person_key == payload.person_key;
+    same_person || (issuer.is_root() && grant.person_signed)
 }
 
 impl GrantSet {
@@ -68,6 +89,7 @@ impl GrantSet {
             roots,
             grants: Vec::new(),
             revocations: Vec::new(),
+            first_v2: None,
         }
     }
 
@@ -89,7 +111,14 @@ impl GrantSet {
                 .ok_or_else(|| CryptoError::UnknownIssuer(signed.payload.issuer.clone()))?
         };
         signed.verify(&issuer_key)?;
+        if signed.payload.v != 1 {
+            self.first_v2 = Some(
+                self.first_v2
+                    .map_or(registered_at, |first| first.min(registered_at)),
+            );
+        }
         self.grants.push(Grant {
+            person_signed: signed.person_signed(),
             payload: signed.payload,
             key,
             registered_at,
@@ -190,8 +219,17 @@ impl GrantSet {
             .filter(|grant| grant.payload.client == *client && grant.registered_at <= at)
             .filter(|grant| grant.payload.expires_at.is_none_or(|expiry| at < expiry))
             .filter(|grant| {
+                if grant.payload.v == 1
+                    && self
+                        .first_v2
+                        .is_some_and(|first| grant.registered_at >= first)
+                {
+                    // No version 1 grant counts from the account's first
+                    // version 2 grant on: it could name any person.
+                    return false;
+                }
                 if grant.payload.is_root() {
-                    self.roots.contains(&grant.key)
+                    self.roots.contains(&grant.key) && (grant.payload.v == 1 || grant.person_signed)
                 } else if self.roots.contains(&grant.key) {
                     // A root holds its root grant and no other. Otherwise any
                     // device could register a narrower grant for the root,
@@ -205,9 +243,7 @@ impl GrantSet {
                         depth + 1,
                     )
                     .is_some_and(|issuer| {
-                        can_issue(&issuer.payload)
-                            && (issuer.payload.is_root()
-                                || issuer.payload.person == grant.payload.person)
+                        can_issue(&issuer.payload) && may_issue_for(issuer, grant)
                     })
                 }
             })
@@ -260,12 +296,13 @@ mod tests {
     use super::*;
     use crate::event::seal_event;
     use crate::ids::{new_account_id, new_event_id, new_person_id};
-    use crate::keys::{AccountSecret, EncKeyPair, Identity};
-    use crate::signed::sign_payload;
+    use crate::keys::{AccountSecret, EncKeyPair, Identity, PersonKey};
+    use crate::signed::{sign_grant, sign_payload};
 
     struct Account {
         id: AccountId,
         person: PersonId,
+        person_key: Option<String>,
         root: Identity,
         set: GrantSet,
     }
@@ -274,27 +311,77 @@ mod tests {
         fn new() -> Self {
             let id = new_account_id();
             let root = Identity::generate();
+            let person = PersonKey::generate();
+            let mut account = Self {
+                set: GrantSet::new(id.clone(), vec![*root.sign_key()]),
+                id,
+                person: person.person_id(),
+                person_key: Some(person.public_key().to_b64()),
+                root,
+            };
+            let grant = account.payload(&account.root, &account.root, ClientKind::Device);
+            account
+                .set
+                .add_grant(&sign_grant(&account.root, &grant, Some(&person)), TimeMs(0))
+                .unwrap();
+            account
+        }
+
+        /// An account made under version 1, whose root's person has no key.
+        fn version_1() -> Self {
+            let id = new_account_id();
+            let root = Identity::generate();
             let mut account = Self {
                 set: GrantSet::new(id.clone(), vec![*root.sign_key()]),
                 id,
                 person: new_person_id(),
+                person_key: None,
                 root,
             };
-            let grant = account.payload(&account.root, &account.root, ClientKind::Device);
+            let grant = account.v1(&account.root, &account.root, ClientKind::Device);
             account.add(&account.root.clone(), grant, 0);
             account
         }
 
-        fn payload(&self, subject: &Identity, issuer: &Identity, kind: ClientKind) -> GrantPayload {
+        fn v1(&self, subject: &Identity, issuer: &Identity, kind: ClientKind) -> GrantPayload {
             GrantPayload {
                 v: 1,
+                person_key: None,
+                ..self.payload(subject, issuer, kind)
+            }
+        }
+
+        /// A grant for `subject` as the first device of a new person, made by
+        /// `issuer`, with or without that person's signature.
+        fn person(
+            &mut self,
+            issuer: &Identity,
+            subject: &Identity,
+            person: &PersonKey,
+            signed: bool,
+            at: i64,
+        ) -> Result<(), CryptoError> {
+            let payload = GrantPayload {
+                person: person.person_id(),
+                person_key: Some(person.public_key().to_b64()),
+                ..self.payload(subject, issuer, ClientKind::Device)
+            };
+            self.set.add_grant(
+                &sign_grant(issuer, &payload, signed.then_some(person)),
+                TimeMs(at),
+            )
+        }
+
+        fn payload(&self, subject: &Identity, issuer: &Identity, kind: ClientKind) -> GrantPayload {
+            GrantPayload {
+                v: 2,
                 account: self.id.clone(),
                 client: subject.client_id().clone(),
                 sign_key: subject.sign_key().to_b64(),
                 enc_key: subject.enc_key().to_b64(),
                 kind,
                 person: self.person.clone(),
-                name: String::new(),
+                person_key: self.person_key.clone(),
                 streams: [(
                     ALL_STREAMS.to_owned(),
                     vec![StreamOp::Append, StreamOp::Read],
@@ -362,8 +449,9 @@ mod tests {
     fn a_self_issued_grant_needs_a_root_key() {
         let mut account = Account::new();
         let impostor = Identity::generate();
-        let payload = account.payload(&impostor, &impostor, ClientKind::Device);
-        account.add(&impostor, payload, 5);
+        account
+            .person(&impostor, &impostor, &PersonKey::generate(), true, 5)
+            .unwrap();
         assert!(!account.valid(&impostor, 5));
     }
 
@@ -397,35 +485,158 @@ mod tests {
     }
 
     #[test]
-    fn only_the_root_may_issue_for_another_person() {
+    fn a_root_grant_needs_its_persons_signature() {
+        let id = new_account_id();
+        let root = Identity::generate();
+        let person = PersonKey::generate();
+        let mut set = GrantSet::new(id.clone(), vec![*root.sign_key()]);
+        let mut account = Account {
+            set: set.clone(),
+            id: id.clone(),
+            person: person.person_id(),
+            person_key: Some(person.public_key().to_b64()),
+            root: root.clone(),
+        };
+        let payload = account.payload(&root, &root, ClientKind::Device);
+        set.add_grant(&sign_payload(&root, &payload), TimeMs(0))
+            .unwrap();
+        assert!(set.grant_at(root.client_id(), TimeMs(1)).is_none());
+        account
+            .set
+            .add_grant(&sign_grant(&root, &payload, Some(&person)), TimeMs(0))
+            .unwrap();
+        assert!(account.valid(&root, 1));
+    }
+
+    #[test]
+    fn a_root_cannot_make_a_client_for_another_person() {
+        let mut account = Account::new();
+        let root = account.root.clone();
+        let partner = PersonKey::generate();
+        let partner_phone = Identity::generate();
+        let partner_id = partner.person_id();
+
+        // Without the partner's signature the grant is never valid.
+        let forged = Identity::generate();
+        account.person(&root, &forged, &partner, false, 1).unwrap();
+        assert!(!account.valid(&forged, 1));
+
+        // With a key of the root's own, the id isn't the partner's: the
+        // grant either doesn't parse or is for another person.
+        let fake = PersonKey::generate();
+        let mut payload = account.payload(&forged, &root, ClientKind::Device);
+        payload.person = partner_id.clone();
+        payload.person_key = Some(fake.public_key().to_b64());
+        assert!(matches!(
+            account
+                .set
+                .add_grant(&sign_grant(&root, &payload, Some(&fake)), TimeMs(2)),
+            Err(CryptoError::Malformed { what: "grant", .. })
+        ));
+        // Without any key, as a person from version 1 would be.
+        payload.person_key = None;
+        account.add(&root, payload, 2);
+        assert!(!account.valid(&forged, 2));
+
+        // With the partner's signature it is the partner's first device.
+        account
+            .person(&root, &partner_phone, &partner, true, 3)
+            .unwrap();
+        let grant = account.set.grant_at(partner_phone.client_id(), TimeMs(3));
+        assert_eq!(grant.map(|g| &g.person), Some(&partner_id));
+    }
+
+    #[test]
+    fn only_a_root_adds_a_person_even_with_their_signature() {
         let mut account = Account::new();
         let root = account.root.clone();
         let device = account.grant(&root, ClientKind::Device, 1);
-        let partner = new_person_id();
-
-        // A device makes itself a client that claims to be the partner, to
-        // sign the partner's approvals or retire the partner's rules.
-        let forged = Identity::generate();
-        let mut payload = account.payload(&forged, &device, ClientKind::Device);
-        payload.person = partner.clone();
-        account.add(&device, payload, 2);
-        assert!(!account.valid(&forged, 2));
-
-        // The root grant is where people are added to the account.
+        let partner = PersonKey::generate();
         let partner_phone = Identity::generate();
-        let mut payload = account.payload(&partner_phone, &root, ClientKind::Device);
-        payload.person = partner.clone();
-        account.add(&root, payload, 3);
-        assert!(account.valid(&partner_phone, 3));
+        account
+            .person(&device, &partner_phone, &partner, true, 2)
+            .unwrap();
+        assert!(!account.valid(&partner_phone, 2));
+    }
 
-        // The partner's phone issues for the partner, and for nobody else.
-        let partner_app = Identity::generate();
-        let mut payload = account.payload(&partner_app, &partner_phone, ClientKind::App);
-        payload.person = partner;
-        account.add(&partner_phone, payload, 4);
-        assert!(account.valid(&partner_app, 4));
-        let forged = account.grant(&partner_phone, ClientKind::App, 5);
+    #[test]
+    fn a_persons_devices_issue_for_that_person_and_nobody_else() {
+        let mut account = Account::new();
+        let root = account.root.clone();
+        let partner = PersonKey::generate();
+        let phone = Identity::generate();
+        account.person(&root, &phone, &partner, true, 1).unwrap();
+        let partner_grant =
+            |account: &Account, subject: &Identity, issuer: &Identity, kind| GrantPayload {
+                person: partner.person_id(),
+                person_key: Some(partner.public_key().to_b64()),
+                ..account.payload(subject, issuer, kind)
+            };
+
+        // A second device of the partner, from the first, needs no person
+        // signature: the first device's grant is the person's delegation.
+        let laptop = Identity::generate();
+        let payload = partner_grant(&account, &laptop, &phone, ClientKind::Device);
+        account.add(&phone, payload, 2);
+        assert!(account.valid(&laptop, 2));
+
+        // The second device admits an agent for the partner, after the first
+        // device is gone.
+        account.revoke(&root, &phone, 3, 3);
+        let agent = Identity::generate();
+        let payload = partner_grant(&account, &agent, &laptop, ClientKind::Agent);
+        account.add(&laptop, payload, 4);
+        assert!(account.valid(&agent, 4));
+
+        // But not for the root's person, nor for the partner's id without
+        // the partner's key.
+        let forged = account.grant(&laptop, ClientKind::App, 5);
         assert!(!account.valid(&forged, 5));
+        let forged = Identity::generate();
+        let mut payload = partner_grant(&account, &forged, &laptop, ClientKind::App);
+        payload.person_key = None;
+        account.add(&laptop, payload, 6);
+        assert!(!account.valid(&forged, 6));
+    }
+
+    #[test]
+    fn version_1_grants_count_only_before_the_first_version_2_grant() {
+        let mut account = Account::version_1();
+        let root = account.root.clone();
+        // Under version 1 a root could make a client for anyone.
+        let partner = new_person_id();
+        let partner_phone = Identity::generate();
+        let mut payload = account.v1(&partner_phone, &root, ClientKind::Device);
+        payload.person = partner.clone();
+        account.add(&root, payload, 1);
+        assert!(account.valid(&partner_phone, 1));
+
+        // The account's first version 2 grant: a device of the root's person.
+        let laptop = account.grant(&root, ClientKind::Device, 10);
+        assert!(account.valid(&laptop, 10));
+
+        // From then on a version 1 grant counts for nothing, but the ones
+        // before stay valid, so no device loses what it sent.
+        let late = Identity::generate();
+        let mut payload = account.v1(&late, &root, ClientKind::Device);
+        payload.person = partner.clone();
+        account.add(&root, payload, 20);
+        assert!(!account.valid(&late, 20));
+        assert!(account.valid(&partner_phone, 20));
+        assert!(account.valid(&root, 20));
+
+        // The partner, who has no person key, can still add clients of
+        // their own; the root can't add one for them in version 2.
+        let partner_agent = Identity::generate();
+        let mut payload = account.payload(&partner_agent, &partner_phone, ClientKind::Agent);
+        payload.person = partner.clone();
+        account.add(&partner_phone, payload, 30);
+        assert!(account.valid(&partner_agent, 30));
+        let forged = Identity::generate();
+        let mut payload = account.payload(&forged, &root, ClientKind::Agent);
+        payload.person = partner;
+        account.add(&root, payload, 31);
+        assert!(!account.valid(&forged, 31));
     }
 
     #[test]
@@ -599,22 +810,22 @@ mod tests {
         let root = account.root.clone();
         let app = Identity::generate();
         let mut first = account.payload(&app, &root, ClientKind::App);
-        first.name = "first".into();
+        first.issued_at = TimeMs(1);
         account.add(&root, first, 1);
         let mut second = account.payload(&app, &root, ClientKind::App);
-        second.name = "second".into();
+        second.issued_at = TimeMs(2);
         second.expires_at = Some(TimeMs(100));
         account.add(&root, second, 2);
-        let name = |at| {
+        let issued = |at| {
             account
                 .set
                 .grant_at(app.client_id(), TimeMs(at))
-                .map(|grant| grant.name.clone())
+                .map(|grant| grant.issued_at)
         };
-        assert_eq!(name(1).as_deref(), Some("first"));
-        assert_eq!(name(50).as_deref(), Some("second"));
+        assert_eq!(issued(1), Some(TimeMs(1)));
+        assert_eq!(issued(50), Some(TimeMs(2)));
         // Once the newer grant expires the older one applies again.
-        assert_eq!(name(100).as_deref(), Some("first"));
+        assert_eq!(issued(100), Some(TimeMs(1)));
     }
 
     #[test]

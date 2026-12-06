@@ -4,7 +4,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AccountId, ClientId, ModelError, PersonId, StreamId, TimeMs};
 
-pub const GRANT_CONTEXT: &str = "mast/grant/v1";
+/// What an issuer signs a version 2 grant under.
+pub const GRANT_CONTEXT: &str = "mast/grant/v2";
+/// What an issuer signed a version 1 grant under.
+pub const GRANT_V1_CONTEXT: &str = "mast/grant/v1";
+/// What a person key signs a grant under.
+pub const PERSON_CONTEXT: &str = "mast/person/v2";
+/// The grant format this build makes. It reads version 1 too.
+pub const GRANT_VERSION: u32 = 2;
+/// The invitation mailbox of "Adding a person".
+pub const INVITE_CONTEXT: &str = "mast/invite/v2";
+/// The mailbox the inviting root answers with the registered grant.
+pub const INVITE_GRANT_CONTEXT: &str = "mast/invite/v2/grant";
 pub const REVOKE_CONTEXT: &str = "mast/revoke/v1";
 pub const STREAMKEY_CONTEXT: &str = "mast/streamkey/v1";
 pub const KEYWRAP_CONTEXT: &str = "mast/keywrap/v1";
@@ -29,8 +40,10 @@ pub enum StreamOp {
     Read,
 }
 
-/// What one client may do. Carried as `payload_b64.sig_b64`; see "Grants" in
-/// `docs/protocol.md`.
+/// What one client may do, and for whom. Carried as `payload_b64.sig_b64`,
+/// with `.person_sig_b64` after it when the person signed it; see "Grants"
+/// in `docs/protocol.md`. Version 1 grants read into the same type: their
+/// `name` is dropped and they have no `person_key`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrantPayload {
     pub v: u32,
@@ -43,8 +56,10 @@ pub struct GrantPayload {
     pub kind: ClientKind,
     /// Whose client this is.
     pub person: PersonId,
-    #[serde(default)]
-    pub name: String,
+    /// base64url Ed25519 public key of the person, from which `person` is
+    /// derived. `None` for a person from before version 2, who has no key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_key: Option<String>,
     /// Stream id, or [`ALL_STREAMS`], to the operations allowed on it.
     #[serde(default)]
     pub streams: BTreeMap<String, Vec<StreamOp>>,
@@ -143,6 +158,33 @@ pub fn signed_input(context: &str, payload_b64: &str) -> String {
     format!("{context}\n{payload_b64}")
 }
 
+/// Splits a grant into its payload, the issuer's signature and the person's
+/// signature, if it has one.
+pub fn split_grant(value: &str) -> Result<(&str, &str, Option<&str>), ModelError> {
+    let mut parts = value.split('.');
+    let malformed = || ModelError::Malformed {
+        what: "grant",
+        detail: "expected payload.signature or payload.signature.person_signature".into(),
+    };
+    let payload = parts
+        .next()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(malformed)?;
+    let sig = parts
+        .next()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(malformed)?;
+    let person = match parts.next() {
+        None => None,
+        Some(p) if !p.is_empty() => Some(p),
+        Some(_) => return Err(malformed()),
+    };
+    if parts.next().is_some() {
+        return Err(malformed());
+    }
+    Ok((payload, sig, person))
+}
+
 /// Splits `payload_b64.sig_b64` into its two parts.
 pub fn split_signed(value: &str) -> Result<(&str, &str), ModelError> {
     match value.split_once('.') {
@@ -159,6 +201,38 @@ pub fn split_signed(value: &str) -> Result<(&str, &str), ModelError> {
 /// HPKE associated data for a wrapped stream private key.
 pub fn keywrap_aad(stream: &StreamId, epoch: u32, reader: &ClientId) -> String {
     format!("{stream}\n{epoch}\n{reader}")
+}
+
+/// What a root puts in the invitation mailbox for a new person's first
+/// device. See "Adding a person" in `docs/protocol.md`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonInvite {
+    pub relay: String,
+    pub account: AccountId,
+    /// base64url Ed25519 public keys of the account's roots.
+    pub roots: Vec<String>,
+    /// base64url of the 32-byte account secret.
+    pub account_secret: String,
+    /// The inviting root, which will issue the grant.
+    pub issuer: ClientId,
+}
+
+/// What the new person's device answers an invitation with: the payload of
+/// its own grant, which it built, and its person key's signature over it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonAnswer {
+    pub name: String,
+    /// base64url JSON of the [`GrantPayload`].
+    pub payload: String,
+    /// base64url signature over `"mast/person/v2\n" + payload`.
+    pub person_sig: String,
+}
+
+/// What the root puts in the grant mailbox once the grant is registered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonAdmitted {
+    /// The registered grant, `payload_b64.sig_b64.person_sig_b64`.
+    pub grant: String,
 }
 
 /// What a new device puts in the pairing mailbox.
@@ -200,6 +274,15 @@ mod tests {
         assert!(split_signed("abc").is_err());
         assert!(split_signed("abc.").is_err());
         assert!(split_signed("a.b.c").is_err());
+    }
+
+    #[test]
+    fn splits_grants() {
+        assert_eq!(split_grant("a.b").unwrap(), ("a", "b", None));
+        assert_eq!(split_grant("a.b.c").unwrap(), ("a", "b", Some("c")));
+        for bad in ["a", "a.", ".b", "a.b.", "a.b.c.d", "a..c"] {
+            assert!(split_grant(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

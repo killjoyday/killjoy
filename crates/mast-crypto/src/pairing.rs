@@ -2,7 +2,10 @@
 
 use chacha20poly1305::aead::Aead;
 use chacha20poly1305::{ChaCha20Poly1305, KeyInit};
-use mast_model::{PairingRequest, PairingResponse, PAIRING_CONTEXT};
+use mast_model::{
+    PairingRequest, PairingResponse, PersonAdmitted, PersonAnswer, PersonInvite, INVITE_CONTEXT,
+    INVITE_GRANT_CONTEXT, PAIRING_CONTEXT,
+};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -48,42 +51,91 @@ impl PairingSecret {
 
     /// The mailbox id: base32(SHA-256("mast/pairing/v1\n" + secret)[0..10]).
     pub fn id(&self) -> String {
-        let mut input = Zeroizing::new(format!("{PAIRING_CONTEXT}\n").into_bytes());
+        self.id_in(PAIRING_CONTEXT)
+    }
+
+    /// The invitation mailbox of "Adding a person":
+    /// base32(SHA-256("mast/invite/v2\n" + secret)[0..10]).
+    pub fn invite_id(&self) -> String {
+        self.id_in(INVITE_CONTEXT)
+    }
+
+    /// The mailbox the inviting root answers with the grant:
+    /// base32(SHA-256("mast/invite/v2/grant\n" + secret)[0..10]).
+    pub fn invite_grant_id(&self) -> String {
+        self.id_in(INVITE_GRANT_CONTEXT)
+    }
+
+    fn id_in(&self, context: &str) -> String {
+        let mut input = Zeroizing::new(format!("{context}\n").into_bytes());
         input.extend_from_slice(&self.0);
         base32(&sha256(&input)[..10])
     }
 
     /// Encrypts the new device's request, as the base64url `box`.
     pub fn seal_request(&self, request: &PairingRequest) -> String {
-        self.seal(request, random())
+        self.seal(PAIRING_CONTEXT, request, random())
     }
 
     pub fn open_request(&self, sealed: &str) -> Result<PairingRequest, CryptoError> {
-        self.open(sealed)
+        self.open(PAIRING_CONTEXT, sealed)
     }
 
     /// Encrypts the existing device's response, as the base64url `box`.
     pub fn seal_response(&self, response: &PairingResponse) -> String {
-        self.seal(response, random())
+        self.seal(PAIRING_CONTEXT, response, random())
     }
 
     pub fn open_response(&self, sealed: &str) -> Result<PairingResponse, CryptoError> {
-        self.open(sealed)
+        self.open(PAIRING_CONTEXT, sealed)
     }
 
-    fn cipher(&self) -> ChaCha20Poly1305 {
-        let key = hkdf32(&self.0, PAIRING_CONTEXT);
+    /// Encrypts a root's invitation, for the invitation mailbox's request side.
+    pub fn seal_invite(&self, invite: &PersonInvite) -> String {
+        self.seal(INVITE_CONTEXT, invite, random())
+    }
+
+    pub fn open_invite(&self, sealed: &str) -> Result<PersonInvite, CryptoError> {
+        self.open(INVITE_CONTEXT, sealed)
+    }
+
+    /// Encrypts the new person's answer, for the invitation mailbox's
+    /// response side.
+    pub fn seal_answer(&self, answer: &PersonAnswer) -> String {
+        self.seal(INVITE_CONTEXT, answer, random())
+    }
+
+    pub fn open_answer(&self, sealed: &str) -> Result<PersonAnswer, CryptoError> {
+        self.open(INVITE_CONTEXT, sealed)
+    }
+
+    /// Encrypts the registered grant, for the grant mailbox's request side.
+    pub fn seal_admitted(&self, admitted: &PersonAdmitted) -> String {
+        self.seal(INVITE_GRANT_CONTEXT, admitted, random())
+    }
+
+    pub fn open_admitted(&self, sealed: &str) -> Result<PersonAdmitted, CryptoError> {
+        self.open(INVITE_GRANT_CONTEXT, sealed)
+    }
+
+    fn cipher(&self, context: &str) -> ChaCha20Poly1305 {
+        let key = hkdf32(&self.0, context);
         ChaCha20Poly1305::new(&(*key).into())
     }
 
     /// A box: a 12-byte nonce, then ChaCha20-Poly1305 of the JSON under the
-    /// pairing key, with no associated data.
-    pub(crate) fn seal(&self, message: &impl Serialize, nonce: [u8; NONCE_LEN]) -> String {
+    /// key HKDF-SHA256(secret, info = `context`), with no associated data.
+    pub(crate) fn seal(
+        &self,
+        context: &str,
+        message: &impl Serialize,
+        nonce: [u8; NONCE_LEN],
+    ) -> String {
         // The pairing messages are plain data and always serialize.
         let plaintext =
             Zeroizing::new(serde_json::to_vec(message).expect("a pairing message serializes"));
         let ciphertext = self
-            .cipher()
+            .cipher(context)
             .encrypt(&nonce.into(), plaintext.as_slice())
             // Fails only for messages far beyond ChaCha20's 256 GiB limit.
             .expect("a pairing message is small enough to encrypt");
@@ -92,7 +144,7 @@ impl PairingSecret {
         b64(&sealed)
     }
 
-    fn open<T: DeserializeOwned>(&self, sealed: &str) -> Result<T, CryptoError> {
+    fn open<T: DeserializeOwned>(&self, context: &str, sealed: &str) -> Result<T, CryptoError> {
         let sealed = from_b64(sealed)?;
         if sealed.len() < NONCE_LEN {
             return Err(CryptoError::Decrypt);
@@ -100,7 +152,7 @@ impl PairingSecret {
         let (nonce, ciphertext) = sealed.split_at(NONCE_LEN);
         let nonce: [u8; NONCE_LEN] = nonce.try_into().map_err(|_| CryptoError::Decrypt)?;
         let plaintext = Zeroizing::new(
-            self.cipher()
+            self.cipher(context)
                 .decrypt(&nonce.into(), ciphertext)
                 .map_err(|_| CryptoError::Decrypt)?,
         );
@@ -173,5 +225,45 @@ mod tests {
             secret.open_response(&sealed),
             Err(CryptoError::Malformed { .. })
         ));
+    }
+
+    #[test]
+    fn invitation_mailboxes_are_separate_from_pairing() {
+        let secret = PairingSecret::generate();
+        let ids = [secret.id(), secret.invite_id(), secret.invite_grant_id()];
+        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+        let answer = PersonAnswer {
+            name: "Ana's phone".into(),
+            payload: "cGF5bG9hZA".into(),
+            person_sig: "c2ln".into(),
+        };
+        let sealed = secret.seal_answer(&answer);
+        assert_eq!(secret.open_answer(&sealed).unwrap(), answer);
+        // Each mailbox has its own key, so a relay can't move a box from one
+        // to another.
+        assert_eq!(secret.open_admitted(&sealed), Err(CryptoError::Decrypt));
+        assert_eq!(secret.open_request(&sealed), Err(CryptoError::Decrypt));
+    }
+
+    #[test]
+    fn a_relay_that_swaps_the_person_key_in_an_answer_is_detected() {
+        let secret = PairingSecret::generate();
+        let sealed = secret.seal_answer(&PersonAnswer {
+            name: "Ana's phone".into(),
+            payload: "cGF5bG9hZA".into(),
+            person_sig: "c2ln".into(),
+        });
+        // Without the code the relay can only change bytes, which fails the
+        // box's authentication, or seal a box of its own under another code.
+        let mut bytes = from_b64(&sealed).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        assert_eq!(secret.open_answer(&b64(&bytes)), Err(CryptoError::Decrypt));
+        let forged = PairingSecret::generate().seal_answer(&PersonAnswer {
+            name: "Ana's phone".into(),
+            payload: "b3RoZXI".into(),
+            person_sig: "c2ln".into(),
+        });
+        assert_eq!(secret.open_answer(&forged), Err(CryptoError::Decrypt));
     }
 }
