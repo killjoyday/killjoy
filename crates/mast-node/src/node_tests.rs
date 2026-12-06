@@ -4424,3 +4424,91 @@ async fn a_proposal_with_a_mapping_that_names_nothing_is_refused() {
         .await;
     assert!(refused.is_err());
 }
+
+/// Second review, finding 1 (`docs/security.md`, 2026-12-07). A way
+/// through earned by time in another app (`mast-ffi`, `ExitHow::Earn`) is
+/// checked only by `Device::ask_exit`, which looks at the use and then
+/// records an `earned` attestation; the rule counts the attestation. The
+/// local API's `POST /attestations` records the same attestation with no
+/// check, so the bound person opens the block once a day without earning
+/// anything. The rule here is the one `exit_from_draft` builds for "30
+/// minutes of notes earns 20 minutes", with the claim's `detail` as
+/// `earn_detail` writes it. Ignored until the owner decides where earning is
+/// checked; see the review for the options.
+#[tokio::test]
+#[ignore = "second review finding 1: earning is checked by the app, not the rule; needs the owner's decision"]
+async fn an_earned_way_through_cannot_be_claimed_without_earning_it() {
+    use mast_model::{Aggregate, Cmp, Condition, Exit, Scope, Source, Window};
+    let f = fixture();
+    let id = "r_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let detail = r#"{"minutes":30,"apps":["org.example.notes"],"categories":[]}"#;
+    let claims = Source::Events {
+        kind: "core/attestation".into(),
+        from: None,
+        field: None,
+        matching: [
+            ("kind".to_owned(), "earned".to_owned()),
+            ("subject".to_owned(), id.to_owned()),
+            ("detail".to_owned(), detail.to_owned()),
+        ]
+        .into(),
+    };
+    let exit = Exit {
+        when: Condition::All(vec![
+            Condition::Aggregate(Aggregate {
+                source: claims.clone(),
+                window: Window::RollingMs(60_000),
+                scope: Scope::Local,
+                cmp: Cmp::AtLeast,
+                value: 1.0,
+            }),
+            Condition::Aggregate(Aggregate {
+                source: claims,
+                window: Window::Day,
+                scope: Scope::Local,
+                cmp: Cmp::Under,
+                value: 2.0,
+            }),
+        ]),
+        grants_ms: Some(20 * 60_000),
+    };
+    f.node
+        .add_rule(rule(serde_json::json!({
+            "id": id,
+            "kind": "block",
+            "target": { "any": [{ "app": YOUTUBE }] },
+            "action": [{ "do": "block" }],
+            "retire": { "delay_ms": TimeMs::DAY },
+            "unless": serde_json::to_value(&exit).unwrap(),
+        })))
+        .await
+        .unwrap();
+    f.pass(MINUTE).await;
+    let allowed = || async {
+        f.node
+            .decide(DecideQuery {
+                app: Some(YOUTUBE.into()),
+                domain: None,
+            })
+            .await
+            .unwrap()
+            .allowed
+    };
+    assert!(!allowed().await);
+
+    // No notes were used. The claim goes in through the local API.
+    f.node
+        .add_attestation(Attestation {
+            kind: "earned".into(),
+            subject: Some(id.into()),
+            value: None,
+            detail: Some(detail.into()),
+        })
+        .await
+        .unwrap();
+    f.pass(30_000).await;
+    assert!(
+        !allowed().await,
+        "a claim of nothing earned opened the block"
+    );
+}
