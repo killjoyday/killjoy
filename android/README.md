@@ -100,7 +100,7 @@ All code is in `app/src/main/java/dev/mast/app/`:
     04:00 to 04:00 day, with rule hours under it).
   - `MainActivity.kt` holds the stack of screens. The screens are Today
     (including the multi-device total, device filter, and per-device
-    breakdown when linked), Rules, the Inbox of proposals, the new-rule
+    breakdown when linked), Rules, the Inbox, the new-rule
     templates, the rule editor and app picker, a rule's page, an app's page,
     Settings, the account screens (`AccountScreens.kt`, `AccountFormat.kt`),
     the clients screens (`ClientScreens.kt`), and the first-run walk-through.
@@ -128,15 +128,32 @@ All code is in `app/src/main/java/dev/mast/app/`:
     (`cancelPairing`). The code stops working and the phone is left as it
     was; if the relay can't be reached the screen says so, and the phone
     still never takes up an answer.
-  - `ProposalsScreen.kt` is the inbox: who sent each proposal, when, the
-    reason and the rule read out by `RuleWords`, then accept or decline. A
-    removal shows how long the rule keeps holding, since it still waits out
-    its own delay. The tab shows how many are waiting, and
-    `platform/ProposalNotifier.kt` posts one notification (channel
-    "Proposals") when a new one arrives.
+  - `ProposalsScreen.kt` is the Inbox. First come rules someone else made
+    about this phone's person that wait for them to accept (`RuleView`'s
+    `awaitingYou`), each in `RuleWords`' words with who made it; tapping one
+    opens its page. Then the proposals from apps and agents: who sent each,
+    when, the reason and the rule, then accept or decline. A removal shows
+    how long the rule keeps holding, since it still waits out its own delay.
+    The tab counts both, and `platform/ProposalNotifier.kt` posts one
+    notification (channel "Inbox") when a new one of either arrives.
+  - `Acceptance.kt` has the words for rules between people (decision G in
+    `docs/security.md`). A rule's page (`RuleDetail.kt`) says who made a
+    rule and whom it is about, and, while it waits for this person, offers
+    "Accept…", then says what accepting means before "Accept this rule"
+    (`Device.acceptRule`): it counts from then on, can't be withdrawn, and
+    only the person who made it can remove it. Remove is offered only on
+    rules this person owns. The Rules screen lists rules waiting to be
+    accepted first, saying whom each waits for, and rules about someone else
+    in a group of their own; Today, the day line and an app's page leave
+    those out. People are named as the devices list names them ("another
+    person", "Person 2"), and someone with no device left as "a person no
+    longer on the account".
   - When another device removes this phone, every screen carries a line
     saying so, except Settings and the devices screen, which explain at
-    length how to rejoin; the rules it had still apply.
+    length how to rejoin; the rules it had still apply. A phone that was its
+    person's only device has no device of its own person left to let it back
+    in, so they also offer joining as a new person; the rules about the old
+    person then belong to someone no longer on the account.
   - `BlockActivity.kt` is what appears in place of a held app.
 
 The app never works out whether a rule applies. It shows what the core says
@@ -192,13 +209,17 @@ person can flip in a second (Wi-Fi, charging, a focus mode) are not offered.
 - **Scan a tag.** An NFC tag or card kept somewhere out of the way. Its id is
   read twice when the rule is made, and only the phone that made the rule can
   open it. Tag reading is not tested on hardware: the emulator has no NFC.
-- **Earn it.** So much time in a chosen app or kind of app in the rule's day
-  earns the set time, once a day. The earned time waits on the block screen
-  until it is asked for.
+- **Earn it.** So much time in a chosen app or kind of app on this phone in
+  the rule's day earns the set time, once a day. The earned time waits on the
+  block screen until it is asked for. The rule model can only count use of a
+  rule's own target, so the core judges the earning when it is asked for,
+  from the same derived usage the day's figures show (categories match as
+  paths, so `education` takes in `education/languages`), and records a claim.
 
 Each use is recorded as a `core/attestation` event (`pass`, with the rule as
-its subject, or `scan`, with the tag), and the rule's `unless` condition
-counts those events. So the core, not the app, decides whether the rule
+its subject; `scan`, with the tag; or `earned`, with the rule as its subject
+and what earned it as its `detail`), and the rule's `unless` condition counts
+those events. So the core, not the app, decides whether the rule
 opens, and a cap counts uses on every device of the account. With an account
 and no connection a use isn't stamped by the relay, so the rule stays shut
 until the phone is back online.
@@ -226,6 +247,14 @@ open.
   open counts as that app being in front.
 
 ## Screenshots
+
+From the `mast_test` emulator (Android 16), against a local relay, with a
+`mastd` as the other person:
+
+- [A rule about you in the Inbox](docs/inbox-rule-light.png) and [accepting it](docs/accept-rule-light.png)
+- [A removed phone's notice, with joining as a new person](docs/removed-rejoin-light.png)
+- [Adding a person from a root](docs/add-person-light.png)
+- [The block screen with passes](docs/block-pass-light.png)
 
 From the `medium_phone` emulator (Android 16):
 

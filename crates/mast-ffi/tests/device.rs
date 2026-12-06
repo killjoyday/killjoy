@@ -596,6 +596,27 @@ fn time_in_another_app_earns_a_way_through_to_ask_for() {
     ));
 }
 
+#[test]
+fn time_in_a_category_earns_with_the_categories_beneath_it() {
+    // WhatsApp is `social/messaging` in the catalogue, so it counts for `social`.
+    let (device, clock, _) = open("earn-category");
+    let how = ExitHow::Earn {
+        apps: Vec::new(),
+        categories: vec!["social".into()],
+        minutes: 5,
+    };
+    let id = device.add_rule(through(how, 20, None), NOON).unwrap();
+    device.unlocked(NOON);
+    let end = use_app(&device, &clock, "com.whatsapp", NOON, 6);
+    wait_until(&device, &clock, end + MINUTE);
+    let at = end + MINUTE;
+    assert!(device.rules(at)[0].exit.unwrap().earned_seconds >= Some(300));
+    assert_eq!(device.decide(VIDEO.into(), at).len(), 1, "not asked for");
+    device.ask_exit(id, at).unwrap();
+    wait_until(&device, &clock, at + MINUTE);
+    assert!(device.decide(VIDEO.into(), at + MINUTE).is_empty(), "open");
+}
+
 /// Whether the platform was told to block `app` since the last look.
 fn told_to_block(platform: &FakePlatform, app: &str) -> bool {
     platform.take_directives().iter().any(|directive| {
