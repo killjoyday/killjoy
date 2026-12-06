@@ -284,7 +284,7 @@ jobs:
       needs.changes.outputs.has_web_app == 'true' &&
       (github.event_name == 'workflow_dispatch' || needs.changes.outputs.web_app == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       contents: read
     steps:
@@ -357,15 +357,19 @@ jobs:
         shell: bash
         run: cargo build -p mastd -p mast-cli
 
-      - name: Install Playwright Chromium
+      - name: Install Playwright Chromium and WebKit
         working-directory: web
-        run: pnpm exec playwright install --with-deps chromium
+        run: pnpm exec playwright install --with-deps chromium webkit
 
       - name: Configure local relay and run web app e2e
         shell: bash
         run: |
           printf 'SIGNUP_TOKEN=test\n' > relay/.dev.vars
           pnpm --dir web run e2e:app
+
+      - name: Run web app e2e in WebKit
+        shell: bash
+        run: pnpm --dir web run e2e:app --browser=webkit
 
   extension:
     name: Browser extension
