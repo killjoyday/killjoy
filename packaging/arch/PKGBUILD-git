@@ -1,0 +1,82 @@
+# Maintainer: Mast Contributors <security@example.invalid>
+#
+# VCS (-git) PKGBUILD for Mast (`mast` CLI + `mastd` user service).
+# Placeholders to update before publishing to the AUR:
+#   - `url`: set to the real repository URL once published.
+#   - `license`: replace `LicenseRef-undecided` once Mast chooses a licence,
+#     and install the licence file into `$pkgdir/usr/share/licenses/$pkgname/`.
+
+pkgname=mast-git
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc='Cross-device screen time service and CLI (git snapshot)'
+arch=('x86_64' 'aarch64')
+# Placeholder until the GitHub repository URL is published.
+url='https://github.com/OWNER/mast'
+# Mast has not chosen a licence yet; update before publishing.
+license=('LicenseRef-undecided')
+depends=('glibc' 'gcc-libs')
+makedepends=('cargo' 'git')
+optdepends=(
+  'systemd: manage mastd as a user service'
+  'hyprland: active window observation and monitor enforcement on Hyprland'
+)
+provides=('mast')
+conflicts=('mast')
+# Arch's default C/C++ `-flto=auto` breaks bundled C crates (libsqlite3-sys, ring)
+# when linked by rustc; Rust LTO is configured in Cargo.toml `[profile.release]`.
+options=('!lto')
+source=("$pkgname::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$pkgname"
+  if git describe --long --tags --abbrev=7 >/dev/null 2>&1; then
+    git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+  else
+    printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  fi
+}
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple 2>/dev/null || rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --bin mast --bin mastd
+}
+
+check() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "$pkgname"
+
+  install -Dm755 target/release/mast "$pkgdir/usr/bin/mast"
+  install -Dm755 target/release/mastd "$pkgdir/usr/bin/mastd"
+  install -Dm644 packaging/systemd/mastd.service "$pkgdir/usr/lib/systemd/user/mastd.service"
+
+  # Once `mast-cli` exposes a hidden `mast completions <shell>` subcommand and
+  # man-page generator (see packaging/README.md), uncomment:
+  # install -dm755 \
+  #   "$pkgdir/usr/share/bash-completion/completions" \
+  #   "$pkgdir/usr/share/zsh/site-functions" \
+  #   "$pkgdir/usr/share/fish/vendor_completions.d" \
+  #   "$pkgdir/usr/share/man/man1"
+  # target/release/mast completions bash > "$pkgdir/usr/share/bash-completion/completions/mast"
+  # target/release/mast completions zsh  > "$pkgdir/usr/share/zsh/site-functions/_mast"
+  # target/release/mast completions fish > "$pkgdir/usr/share/fish/vendor_completions.d/mast.fish"
+  # target/release/mast man --out-dir "$pkgdir/usr/share/man/man1"
+  #
+  # Once a licence is chosen and committed as LICENSE, uncomment:
+  # install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
