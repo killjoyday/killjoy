@@ -1392,6 +1392,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mast-guard"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mast-model",
+ "mast-platform",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "mast-interop"
 version = "0.1.0"
 dependencies = [
