@@ -7,6 +7,7 @@
 import type {
   AcceptPairing,
   AccountCreated,
+  ClockStatus,
   CreateAccount,
   Decision,
   DeclineProposal,
@@ -31,6 +32,7 @@ import type {
   RuleAdded,
   RuleExplanation,
   Rules,
+  SetTimeRelay,
   StartPairing,
   Status,
   StreamClass,
@@ -193,6 +195,7 @@ export class Api {
   startPairing = (body: StartPairing) => this.post<PairingStarted>('/pairing/start', body);
   pairing = () => this.get<PairingState>('/pairing');
   cancelPairing = () => this.post<PairingCancelled>('/pairing/cancel', {});
+  setTimeRelay = (body: SetTimeRelay) => this.post<ClockStatus>('/clock/relay', body);
   inspectPairing = (body: InspectPairing) => this.post<PairingPreview>('/pairing/inspect', body);
   acceptPairing = (body: AcceptPairing) => this.post<PairingAccepted>('/pairing/accept', body);
   devices = () => this.get<Devices>('/devices');

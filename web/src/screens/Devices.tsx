@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
 import type { Capabilities, ClientKind, DeviceInfo, PairingPreview, PairingState, StreamClass } from '../api/types';
-import { clock, count, date, durationWords, list, relative } from '../lib/format';
+import { clockNeedsAdvice, clockWords } from '../lib/clock';
+import { clock, count, date, list, relative } from '../lib/format';
 import {
   defaultDraft,
   describeGrant,
@@ -106,7 +107,6 @@ export function Devices() {
 
 function ThisDevice() {
   const s = status.value!;
-  const offset = Math.abs(s.clock_offset_ms);
   return (
     <section class="section" aria-labelledby="this-device">
       <div class="section-head">
@@ -171,15 +171,95 @@ function ThisDevice() {
         )}
         <dt>Clock</dt>
         <dd>
-          {offset < 2000 ? 'Agrees with the relay' : `${durationWords(offset)} ${s.clock_offset_ms > 0 ? 'behind' : 'ahead of'} the relay; Mast corrects for it`}
-          {s.zone ? `, ${s.zone.replace(/_/g, ' ')}` : ''}
+          {clockWords(s)}
+          {s.zone ? `. Time zone ${s.zone.replace(/_/g, ' ')}` : ''}
+          {clockNeedsAdvice(s) && (
+            <p class="muted measure">
+              Mast counts only the time this device is on, so after it has been off its clock runs behind, and
+              schedules and the daily reset come late. To keep it right, ask a relay the time below (nothing else is
+              sent), or set up an account.
+            </p>
+          )}
         </dd>
+        {!s.account && (
+          <>
+            <dt>Keep time</dt>
+            <dd>
+              <TimeRelay />
+            </dd>
+          </>
+        )}
         <dt>Software</dt>
         <dd>
           Mast {s.version}, rule model {s.model_version}
         </dd>
       </dl>
     </section>
+  );
+}
+
+/**
+ * With no account, whether Mast asks a relay the time. Only the time is
+ * asked; the relay learns nothing about this device but its address.
+ */
+function TimeRelay() {
+  const c = status.value!.clock;
+  const [relay, setRelay] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const set = async (address: string | null) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.setTimeRelay({ relay: address });
+      setRelay('');
+      await refreshStatus();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (c.time_relay) {
+    return (
+      <div class="stack">
+        <span>
+          Asks <code>{c.time_relay}</code> the time
+          {c.measured_at ? `, last answered ${relative(c.measured_at, now.value)}` : ', no answer yet'}.
+        </span>
+        <div>
+          <button type="button" class="button" disabled={busy} onClick={() => set(null)}>
+            Stop asking
+          </button>
+        </div>
+        {error && <p class="danger-text">{error}</p>}
+      </div>
+    );
+  }
+  return (
+    <form
+      class="stack measure"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (relay.trim()) void set(relay.trim());
+      }}
+    >
+      <span class="muted">
+        Off. A relay can tell Mast the time, so time this device is off isn’t lost. Only the time is asked; the relay
+        sees nothing else.
+      </span>
+      <Field label="Relay address">
+        <input type="url" required placeholder="https://relay.example" value={relay} onInput={(e) => setRelay(e.currentTarget.value)} />
+      </Field>
+      <div>
+        <button type="submit" class="button" disabled={busy || !relay.trim() || connection.value === 'offline'}>
+          Ask this relay the time
+        </button>
+      </div>
+      {error && <p class="danger-text">{error}</p>}
+    </form>
   );
 }
 
