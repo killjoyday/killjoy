@@ -475,6 +475,14 @@ export interface RuleState {
   retired?: TimeMs;
   wins_against?: RuleId[];
   unreadable?: boolean;
+  /**
+   * Someone made this rule about another person, and no device of that
+   * person has accepted it, so it doesn't count yet. Compare `rule.subject`
+   * with the device's person to tell whether it waits for you or for them.
+   */
+  awaiting_acceptance?: boolean;
+  /** When the subject's acceptance was received, for a rule that needed one. */
+  accepted?: TimeMs;
 }
 
 export interface Rules {
@@ -484,6 +492,13 @@ export interface Rules {
 export interface RuleAdded {
   rule: Rule;
   event: EventId;
+}
+
+export interface RuleAccepted {
+  /** The `core/attestation` of kind `accept`. */
+  event: EventId;
+  /** The `core/rule` event it accepts. */
+  rule_event: EventId;
 }
 
 export interface RetireStarted {

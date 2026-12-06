@@ -6,9 +6,9 @@ use crate::{
     BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery, Decision, DeclineProposal,
     DeviceRevoked, Devices, Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule,
     PairingAccepted, PairingCancelled, PairingPreview, PairingStarted, PairingState,
-    ProposalAccepted, Proposals, Recorded, RetireStarted, RuleAdded, RuleExplanation, Rules,
-    StartPairing, Status, Template, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery,
-    WatchMessage,
+    ProposalAccepted, Proposals, Recorded, RetireStarted, RuleAccepted, RuleAdded, RuleExplanation,
+    Rules, StartPairing, Status, Template, UsageDetail, UsageDetailQuery, UsageSummary,
+    UsageSummaryQuery, WatchMessage,
 };
 
 /// Every message the node produces, from the moment of subscribing. Ends
@@ -54,6 +54,9 @@ pub trait Backend: Send + Sync + 'static {
     async fn add_rule(&self, rule: NewRule) -> Result<RuleAdded, ApiError>;
     /// `POST /rules/from-template`.
     async fn add_from_template(&self, template: Template) -> Result<RuleAdded, ApiError>;
+    /// `POST /rules/{id}/accept`: accepts a rule about this device's person
+    /// whose owner is someone else.
+    async fn accept_rule(&self, rule: RuleId) -> Result<RuleAccepted, ApiError>;
     /// `POST /rules/{id}/retire`.
     async fn retire_rule(&self, rule: RuleId) -> Result<RetireStarted, ApiError>;
     /// `POST /retirements/{event}/cancel`. `event` is the `core/retire` event.

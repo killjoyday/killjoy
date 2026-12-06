@@ -332,6 +332,39 @@ export const devices: T.Devices = {
       "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
       "this_device": false,
       "valid": true
+    },
+    {
+      "grant": {
+        "issue": true,
+        "read": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ],
+        "rules": {
+          "add_allow": true,
+          "add_block": {
+            "max_retire_ms": null
+          },
+          "retire": true
+        },
+        "write": [
+          "summary",
+          "rules",
+          "state",
+          "detail",
+          "ext"
+        ]
+      },
+      "id": "c_partnerphoneaaaaaaaaaaaaa",
+      "kind": "device",
+      "last_heartbeat": 1796497600000,
+      "name": "Sam’s phone",
+      "person": "p_partneraaaaaaaaaaaaaaaaaa",
+      "this_device": false,
+      "valid": true
     }
   ]
 };
@@ -602,6 +635,56 @@ export const rules: T.Rules = {
         }
       },
       "sender": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "awaiting_acceptance": true,
+      "event": "000000000000000001000001Y2",
+      "in_force": false,
+      "received": 1796489200000,
+      "rule": {
+        "action": [
+          {
+            "allow": [
+              {
+                "service": "phone"
+              }
+            ],
+            "do": "lock_out",
+            "screen_off": false
+          }
+        ],
+        "id": "r_dinnerphonesaaaaaaaaaaaaaa",
+        "kind": "block",
+        "min_version": 1,
+        "name": "Phones away at dinner",
+        "on_silence": {
+          "after_ms": 900000,
+          "policy": "ignore"
+        },
+        "owner": "p_partneraaaaaaaaaaaaaaaaaa",
+        "retire": {
+          "delay_ms": 86400000
+        },
+        "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target": {
+          "all_except": [
+            {
+              "service": "phone"
+            }
+          ]
+        },
+        "time": {
+          "day_resets": 240,
+          "zone": "Australia/Melbourne"
+        },
+        "when": {
+          "schedule": {
+            "end": 1170,
+            "start": 1110
+          }
+        }
+      },
+      "sender": "c_partnerphoneaaaaaaaaaaaaa"
     },
     {
       "event": "000000000000000001000001XT",
@@ -1227,6 +1310,8 @@ export const rules: T.Rules = {
       "sender": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
+      "accepted": 1796500000000,
+      "awaiting_acceptance": true,
       "event": "01JDEMAAAAAAAAAAAAAAAAAAAB",
       "in_force": true,
       "in_force_until": 1796503600000,
@@ -1681,6 +1766,11 @@ export const ruleAdded: T.RuleAdded = {
   }
 };
 
+export const ruleAccepted: T.RuleAccepted = {
+  "event": "01JDEMAAAAAAAAAAAAAAAAAAAJ",
+  "rule_event": "01JDEMAAAAAAAAAAAAAAAAAAAG"
+};
+
 export const retireStarted: T.RetireStarted = {
   "at": 1796500000000,
   "event": "01JDEMAAAAAAAAAAAAAAAAAAAH",
@@ -1690,7 +1780,7 @@ export const retireStarted: T.RetireStarted = {
 export const proposals: T.Proposals = {
   "proposals": [
     {
-      "event": "000000000000000001000001Y4",
+      "event": "000000000000000001000001Y5",
       "reason": "You have stayed under the video budget for a week.",
       "received": 1796406401000,
       "retire": "r_videobudgetaaaaaaaaaaaaaaa",
@@ -1736,7 +1826,7 @@ export const proposals: T.Proposals = {
           }
         }
       },
-      "event": "000000000000000001000001Y5",
+      "event": "000000000000000001000001Y6",
       "reason": "You only browse Hacker News briefly on weekend mornings; this lets it through without changing your weekday blocks.",
       "received": 1796482001000,
       "sender": "c_agentaaaaaaaaaaaaaaaaaaaaa",

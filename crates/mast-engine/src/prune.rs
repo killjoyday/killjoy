@@ -187,7 +187,8 @@ impl Engine {
                 | Parsed::Retire(_)
                 | Parsed::Cancel(_)
                 | Parsed::Mapping(_)
-                | Parsed::Approval { .. } => true,
+                | Parsed::Approval { .. }
+                | Parsed::Accept { .. } => true,
                 Parsed::Usage { seconds, .. } => {
                     let end = e.body.time.plus(i64::from(*seconds) * TimeMs::SECOND);
                     &e.sender == me && end >= own_cut

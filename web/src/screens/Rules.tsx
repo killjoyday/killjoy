@@ -2,6 +2,7 @@ import { useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
 import type { RuleState } from '../api/types';
 import {
+  awaitsMe,
   progressText,
   retireConsequence,
   retireShort,
@@ -22,10 +23,11 @@ import { Confirm, Empty, Loading } from '../ui/common';
 import { proposals, retireProblem } from '../state/rights';
 import { RulesNote } from '../ui/rights';
 
-type Bucket = 'now' | 'standing' | 'retired';
+type Bucket = 'waiting' | 'now' | 'standing' | 'retired';
 
 function bucketOf(r: RuleState, t: number): Bucket {
   if (r.retired !== undefined && r.retired <= t) return 'retired';
+  if (r.awaiting_acceptance) return 'waiting';
   if (r.rule.kind === 'block' && (r.in_force || r.unreadable) && !r.lifted) return 'now';
   return 'standing';
 }
@@ -58,7 +60,7 @@ export function Rules() {
     );
   }
 
-  const groups: Record<Bucket, RuleState[]> = { now: [], standing: [], retired: [] };
+  const groups: Record<Bucket, RuleState[]> = { waiting: [], now: [], standing: [], retired: [] };
   for (const r of all) groups[bucketOf(r, t)].push(r);
   const byName = (a: RuleState, b: RuleState) => (a.rule.name ?? '').localeCompare(b.rule.name ?? '');
   groups.now.sort(byName);
@@ -72,7 +74,8 @@ export function Rules() {
           <h1>Rules</h1>
           <p>
             {groups.now.length} in force now, {groups.standing.length} more standing
-            {groups.retired.length ? `, ${groups.retired.length} retired` : ''}.
+            {groups.retired.length ? `, ${groups.retired.length} retired` : ''}
+            {groups.waiting.length ? `, ${groups.waiting.length} waiting for acceptance` : ''}.
           </p>
         </div>
         <a class="button primary" href={href('rules/new')}>
@@ -95,6 +98,14 @@ export function Rules() {
         </Empty>
       ) : (
         <>
+          {groups.waiting.length > 0 && (
+            <RuleGroup
+              title="Waiting for acceptance"
+              note="Made by one person about another. They don’t count until the person they’re about accepts them."
+              rules={groups.waiting}
+              empty=""
+            />
+          )}
           <RuleGroup title="In force now" note="Restricting something at this moment" rules={groups.now} empty="Nothing is being restricted right now." />
           <RuleGroup
             title="Standing"
@@ -170,13 +181,28 @@ function RuleRow({ state }: { state: RuleState }) {
         {by && ` · added by ${by}`}
         {prog && ` · ${prog.inline}`}
       </p>
-      {!retired && (
+      {awaitsMe(state, c) ? (
         <div class="controls">
-          <RetireControls state={state} compact />
+          <a class="button small" href={href('proposals')}>
+            {webApp.value ? 'See it under Proposals' : 'Accept under Proposals'}
+          </a>
         </div>
+      ) : (
+        !retired &&
+        ownsIt(state) && (
+          <div class="controls">
+            <RetireControls state={state} compact />
+          </div>
+        )
       )}
     </li>
   );
+}
+
+/** Only a rule's owner retires it; for anyone else's rule the controls would only be refused. */
+function ownsIt(state: RuleState): boolean {
+  const me = ctx.value.person;
+  return me === undefined || state.rule.owner === me;
 }
 
 /** Retire, or cancel a pending retirement, each confirmed with what will happen. */
@@ -318,7 +344,12 @@ export function RuleDetail({ id }: { id: string }) {
           </p>
         </div>
         <div class="row">
-          {!retired && <RetireControls state={state} />}
+          {awaitsMe(state, c) && (
+            <a class="button primary" href={href('proposals')}>
+              {webApp.value ? 'See it under Proposals' : 'Accept under Proposals'}
+            </a>
+          )}
+          {!retired && ownsIt(state) && <RetireControls state={state} />}
           <a class="button" href={href('rules/new/build', { from: rule.id })}>
             {retired ? 'Use as a starting point' : 'Change…'}
           </a>

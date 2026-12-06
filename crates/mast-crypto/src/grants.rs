@@ -97,6 +97,13 @@ impl GrantSet {
         &self.account
     }
 
+    /// When the account's first version 2 grant was registered, if it has
+    /// one. Rules about someone else need their subject's acceptance from
+    /// then on (`docs/protocol.md`, "Accepting a rule about you").
+    pub fn first_v2(&self) -> Option<TimeMs> {
+        self.first_v2
+    }
+
     /// Adds a grant as the relay lists it. Add grants in registration order:
     /// a grant's issuer must already have one, because the signature is
     /// checked here against the issuer's key.
@@ -610,10 +617,12 @@ mod tests {
         payload.person = partner.clone();
         account.add(&root, payload, 1);
         assert!(account.valid(&partner_phone, 1));
+        assert_eq!(account.set.first_v2(), None);
 
         // The account's first version 2 grant: a device of the root's person.
         let laptop = account.grant(&root, ClientKind::Device, 10);
         assert!(account.valid(&laptop, 10));
+        assert_eq!(account.set.first_v2(), Some(TimeMs(10)));
 
         // From then on a version 1 grant counts for nothing, but the ones
         // before stay valid, so no device loses what it sent.

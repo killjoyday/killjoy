@@ -840,6 +840,15 @@ pub struct RuleState {
     /// plain block of its target.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unreadable: bool,
+    /// Its subject isn't its owner and no device of the subject has accepted
+    /// it, so it doesn't count yet. Compare `rule.subject` with the device's
+    /// person to tell whether it waits for you or for them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_acceptance: bool,
+    /// For a rule that needed its subject's acceptance and has it: when the
+    /// acceptance was received (now, while this device hasn't sent it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<TimeMs>,
 }
 
 /// Current progress toward a rule's first aggregate condition in its current window.
@@ -1008,6 +1017,15 @@ pub struct RuleAdded {
     pub rule: Rule,
     /// The `core/rule` event.
     pub event: EventId,
+}
+
+/// Response to `POST /rules/{id}/accept`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleAccepted {
+    /// The `core/attestation` of kind `accept`.
+    pub event: EventId,
+    /// The `core/rule` event it accepts.
+    pub rule_event: EventId,
 }
 
 /// Response to `POST /rules/{id}/retire`.

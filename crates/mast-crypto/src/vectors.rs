@@ -1730,6 +1730,9 @@ fn model() -> Value {
             value: Some(1.0),
             detail: Some("ok by me".into()),
         }),
+        // A device's acceptance of a rule about its person, which goes in the
+        // `rules` stream ("Accepting a rule about you").
+        CoreEvent::Attestation(Attestation::accept(&event_id("rule event"))),
         CoreEvent::Proposal(Proposal {
             add: Some(capped),
             retire: Some(block.id.clone()),

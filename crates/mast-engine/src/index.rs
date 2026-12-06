@@ -57,6 +57,41 @@ pub(crate) struct ApprovalRec {
     pub received: TimeMs,
 }
 
+/// A `core/attestation` of kind `accept` from a device: its sender's person
+/// and what its grant allowed when the relay received it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AcceptRec {
+    pub event: EventId,
+    pub person: PersonId,
+    /// `None` for an acceptance this device hasn't sent yet.
+    pub received: Option<TimeMs>,
+    /// The sender's rule rights when the relay received it; `None` if it had
+    /// none, or held no grant then.
+    pub rights: Option<mast_model::RuleCaps>,
+}
+
+/// Where a rule event stands on its subject's consent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Consent {
+    /// Its owner is its subject, or it was received before consent was asked.
+    NotNeeded,
+    /// Accepted, at this time; `None` for an acceptance this device hasn't
+    /// sent, which counts as received now.
+    Given(Option<TimeMs>),
+    Awaiting,
+}
+
+impl Consent {
+    /// When a rule received at `received` counts from: the later of that and
+    /// its acceptance, with `None` (unsent, so now) for either.
+    pub fn counts_from(self, received: Option<TimeMs>) -> Option<TimeMs> {
+        match self {
+            Self::Given(accepted) => received.zip(accepted).map(|(r, a)| r.max(a)),
+            _ => received,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MappingRec {
     pub event: EventId,
@@ -119,6 +154,7 @@ enum Entry {
     Cancel(EventId, CancelRec),
     Mapping(MappingRec),
     Approval(String, ApprovalRec),
+    Accept(String, AcceptRec),
     Exit(RuleId, ExitRec),
     Heartbeat(ClientId, TimeMs),
     Contribution(ClientId, TimeMs, Contribution),
@@ -149,7 +185,7 @@ enum Entry {
 /// work out again.
 #[derive(Debug, Default)]
 pub(crate) struct Dirty {
-    /// A rule, retirement, cancellation, mapping or approval changed.
+    /// A rule, retirement, cancellation, mapping, approval or acceptance changed.
     pub all: bool,
     /// This device's usage, opens or unlocks changed.
     pub target: bool,
@@ -224,6 +260,8 @@ pub(crate) struct Index {
     pub cancels: BTreeMap<EventId, Vec<CancelRec>>,
     /// By what they approve: a retire event's id or an allow's rule id.
     pub approvals: BTreeMap<String, Vec<ApprovalRec>>,
+    /// Acceptances by the `core/rule` event they name.
+    pub accepts: BTreeMap<String, Vec<AcceptRec>>,
     pub mappings: Mappings,
     pub exits: BTreeMap<RuleId, Vec<ExitRec>>,
     /// Heartbeats per device by `received`; the last is the latest.
@@ -283,6 +321,7 @@ impl Index {
             retires: BTreeMap::new(),
             cancels: BTreeMap::new(),
             approvals: BTreeMap::new(),
+            accepts: BTreeMap::new(),
             mappings: Mappings::default(),
             exits: BTreeMap::new(),
             heartbeats: BTreeMap::new(),
@@ -323,6 +362,38 @@ impl Index {
             ..Dirty::default()
         };
         index
+    }
+
+    /// Whether a rule event needs its subject's acceptance, and if so,
+    /// whether it has one: from a device of the subject whose grant, when the
+    /// relay received the acceptance, would have let it add the rule. An
+    /// allow's acceptance counts only once stamped. The earliest stamped
+    /// acceptance counts; an unsent one only when there is none.
+    pub fn consent(&self, cand: &Cand) -> Consent {
+        let rule = &cand.read.rule;
+        if !self
+            .facts
+            .needs_consent(&rule.owner, &rule.subject, cand.received, &cand.event)
+        {
+            return Consent::NotNeeded;
+        }
+        let accepts = self.accepts.get(cand.event.as_str()).into_iter().flatten();
+        let counting = accepts.filter(|a| {
+            a.person == rule.subject
+                && a.rights
+                    .as_ref()
+                    .is_some_and(|rights| cand.read.may_be_added_with(rights))
+                && (rule.kind == RuleKind::Block || a.received.is_some())
+        });
+        let mut best = Consent::Awaiting;
+        for a in counting {
+            best = match (best, a.received) {
+                (Consent::Given(Some(t)), Some(r)) => Consent::Given(Some(t.min(r))),
+                (Consent::Given(Some(t)), None) => Consent::Given(Some(t)),
+                (_, r) => Consent::Given(r),
+            };
+        }
+        best
     }
 
     /// The number of the next change to `usage` or `opens`.
@@ -419,24 +490,12 @@ impl Index {
                 if rule.owner != client.person {
                     return None;
                 }
-                let caps = caps?;
-                match rule.kind {
-                    RuleKind::Block => {
-                        let cap = caps.add_block.as_ref()?;
-                        if let Some(max) = cap.max_retire_ms {
-                            let terms = &rule.retire;
-                            if !read.retirable
-                                || terms.delay_ms > max
-                                || terms.not_before.is_some()
-                                || terms.approver.is_some()
-                            {
-                                return None;
-                            }
-                        }
-                    }
-                    // An allow counts only once the relay has stamped it.
-                    RuleKind::Allow if !caps.add_allow || e.received.is_none() => return None,
-                    RuleKind::Allow => {}
+                if !read.may_be_added_with(caps?) {
+                    return None;
+                }
+                // An allow counts only once the relay has stamped it.
+                if rule.kind == RuleKind::Allow && e.received.is_none() {
+                    return None;
                 }
                 Entry::Rule(
                     Box::new(Cand {
@@ -483,6 +542,20 @@ impl Index {
                     received: e.received?,
                 },
             ),
+            // An acceptance is the subject's own act, like an approval, but
+            // it goes in the `rules` stream: withholding it would keep a rule
+            // from counting, so it has to be in the rules log.
+            Parsed::Accept { rule_event } if in_rules && client.kind == ClientKind::Device => {
+                Entry::Accept(
+                    rule_event.clone()?,
+                    AcceptRec {
+                        event: event(),
+                        person: person(),
+                        received: e.received,
+                        rights: caps.cloned(),
+                    },
+                )
+            }
             Parsed::ExitReceipt { rule } if own_detail => Entry::Exit(
                 rule.clone()?,
                 ExitRec {
@@ -572,6 +645,10 @@ impl Index {
             }
             Entry::Approval(subject, rec) => {
                 self.approvals.entry(subject).or_default().push(rec);
+                self.dirty.all = true;
+            }
+            Entry::Accept(rule_event, rec) => {
+                self.accepts.entry(rule_event).or_default().push(rec);
                 self.dirty.all = true;
             }
             Entry::Exit(rule, rec) => {
@@ -700,6 +777,10 @@ impl Index {
             }
             Entry::Approval(subject, _) => {
                 drop_from(&mut self.approvals, &subject, |a| &a.event == id);
+                self.dirty.all = true;
+            }
+            Entry::Accept(rule_event, _) => {
+                drop_from(&mut self.accepts, &rule_event, |a| &a.event == id);
                 self.dirty.all = true;
             }
             Entry::Exit(rule, _) => {

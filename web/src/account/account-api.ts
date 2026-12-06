@@ -264,6 +264,8 @@ export class AccountApi extends Api {
     this.session.noteWritten(event);
   }
 
+  // An acceptance counts only from a device of the person the rule is about.
+  override acceptRule = onlyDevices;
   override createAccount = onlyDevices;
   override startPairing = onlyDevices;
   override pairing = onlyDevices;

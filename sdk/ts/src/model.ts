@@ -435,7 +435,7 @@ export type Capabilities = Infer<typeof Capabilities>;
 
 /** A signed statement that something happened. */
 export const Attestation = object("Attestation", {
-  /** `scan`, `task`, `approval`, `payment`, or anything a rule names. */
+  /** `scan`, `task`, `approval`, `payment`, `accept` (a device accepting a rule about its person, with the rule event id as `subject`), or anything a rule names. */
   kind: string(),
   subject: optional(string()),
   value: optional(number()),

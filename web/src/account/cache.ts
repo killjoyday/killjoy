@@ -95,7 +95,7 @@ function isValidEvent(value: unknown, allowedStreams: ReadonlySet<string>, maxSe
   if (typeof e.streamClass !== 'string' || !STREAM_CLASSES.has(e.streamClass)) return false;
   if (typeof e.sender !== 'string' || !e.sender) return false;
   if (typeof e.senderKind !== 'string' || !CLIENT_KINDS.has(e.senderKind)) return false;
-  if (typeof e.senderPerson !== 'string' || typeof e.senderName !== 'string') return false;
+  if (typeof e.senderPerson !== 'string') return false;
   if (!isNonNegInt(e.seq) || e.seq < 1 || e.seq > maxSeq) return false;
   if (!isNonNegInt(e.received)) return false;
   if (e.slot !== undefined && typeof e.slot !== 'string') return false;

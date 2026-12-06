@@ -35,7 +35,6 @@ function ev(seq: number, extra: Partial<MastEvent> = {}): MastEvent {
     sender: 'c_deviceaaaaaaaaaaaaaaaaaaaa',
     senderKind: 'device',
     senderPerson: 'p_aaaaaaaaaaaaaaaaaaaaaaaaaa',
-    senderName: 'laptop',
     seq,
     received: 1_796_600_000_000 + seq * 1000,
     type: 'core/rule',

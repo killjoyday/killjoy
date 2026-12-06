@@ -264,6 +264,22 @@ impl World {
         )
     }
 
+    /// An acceptance of the rule carried by `rule_event`, in the `rules`
+    /// stream (`None` for this device's unsent acceptance).
+    pub fn accept(
+        &mut self,
+        sender: &ClientId,
+        received: Option<TimeMs>,
+        rule_event: &EventId,
+    ) -> EventId {
+        self.send(
+            sender,
+            &rules_stream(),
+            received,
+            CoreEvent::Attestation(Attestation::accept(rule_event)),
+        )
+    }
+
     pub fn mapping(
         &mut self,
         sender: &ClientId,

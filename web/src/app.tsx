@@ -11,7 +11,8 @@ import { Proposals } from './screens/Proposals';
 import { RuleDetail, Rules } from './screens/Rules';
 import { NewRule } from './screens/NewRule';
 import { Today } from './screens/Today';
-import { connection, now, proposals, status } from './state/store';
+import { awaitsMe } from './lib/describe';
+import { connection, ctx, now, proposals, rules, status } from './state/store';
 
 const SCREENS: [string, string][] = [
   ['today', 'Today'],
@@ -157,7 +158,7 @@ export function App({ shell }: { shell?: Shell } = {}) {
         </div>
         <ul>
           {screens.map(([key, name]) => {
-            const count = key === 'proposals' ? (proposals.value?.length ?? 0) : 0;
+            const count = key === 'proposals' ? (proposals.value?.length ?? 0) + (rules.value ?? []).filter((r) => awaitsMe(r, ctx.value)).length : 0;
             return (
               <li key={key}>
                 <a href={href(key)} aria-current={active === key ? 'page' : undefined}>

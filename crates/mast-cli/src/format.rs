@@ -1,7 +1,9 @@
 //! Human-readable output: durations, local times, targets, actions and tables.
 
 use chrono::{Local, TimeZone};
-use mast_model::{Action, Matcher, RetireTerms, Target, TimeMs};
+use mast_model::{
+    Action, Cmp, Condition, Matcher, RetireTerms, Rule, RuleKind, Source, Target, TimeMs, Window,
+};
 
 /// `1h 20m`, `45m`, `30s`, `2d 3h`.
 pub fn duration_secs(seconds: u64) -> String {
@@ -84,6 +86,86 @@ pub fn action(a: &Action) -> String {
 
 pub fn actions(a: &[Action]) -> String {
     a.iter().map(action).collect::<Vec<_>>().join(", then ")
+}
+
+/// When a condition holds, in words: `over 45m a day`, `Mon-Fri 09:00-17:00`.
+pub fn condition(c: &Condition) -> String {
+    let minute = |m: u16| format!("{:02}:{:02}", m / 60, m % 60);
+    match c {
+        Condition::Always => "always".into(),
+        Condition::All(parts) => parts
+            .iter()
+            .map(condition)
+            .collect::<Vec<_>>()
+            .join(" and "),
+        Condition::Any(parts) => parts.iter().map(condition).collect::<Vec<_>>().join(" or "),
+        Condition::Not(inner) => format!("not ({})", condition(inner)),
+        Condition::Schedule(s) => {
+            const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+            let days: Vec<&str> = s
+                .days
+                .iter()
+                .filter_map(|d| DAYS.get(usize::from(*d).wrapping_sub(1)).copied())
+                .collect();
+            let days = if days.is_empty() {
+                "every day".to_owned()
+            } else {
+                days.join(", ")
+            };
+            format!("{days} {}-{}", minute(s.start), minute(s.end))
+        }
+        Condition::Between { from, to } => format!("from {} to {}", time(*from), time(*to)),
+        Condition::Context(c) => format!("while {} is {}", c.key, c.is),
+        Condition::Aggregate(a) => {
+            let cmp = match a.cmp {
+                Cmp::Over => "over",
+                Cmp::AtLeast => "at least",
+                Cmp::Under => "under",
+            };
+            let amount = match &a.source {
+                Source::TargetSeconds => duration_secs(a.value.max(0.0) as u64),
+                Source::TargetOpens => format!("{} opens", a.value),
+                Source::TargetItems => format!("{} items", a.value),
+                Source::Events { kind, .. } => format!("{} of {kind}", a.value),
+            };
+            let window = match a.window {
+                Window::Day => "a day".to_owned(),
+                Window::Week => "a week".to_owned(),
+                Window::Hour => "an hour".to_owned(),
+                Window::Session => "a session".to_owned(),
+                Window::RollingMs(ms) => format!("in {}", duration_ms(ms)),
+            };
+            format!("{cmp} {amount} {window}")
+        }
+    }
+}
+
+/// What a rule would do, in one sentence: `Block and close video when over
+/// 45m a day; retiring takes 1d delay.`
+pub fn rule(r: &Rule) -> String {
+    match r.kind {
+        RuleKind::Allow => format!("Always allow {}.", target(&r.target)),
+        RuleKind::Block => {
+            let when = match r.when {
+                Condition::Always => String::new(),
+                ref when => format!(" when {}", condition(when)),
+            };
+            format!(
+                "{} {}{when}; retiring takes {}.",
+                capitalize(&actions(&r.action)),
+                target(&r.target),
+                retire_terms(&r.retire)
+            )
+        }
+    }
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 pub fn retire_terms(t: &RetireTerms) -> String {

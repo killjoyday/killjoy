@@ -42,6 +42,9 @@ pub(crate) struct RuleEntry {
     pub zone: Tz,
     /// Which kinds of event its state depends on.
     pub deps: Deps,
+    /// Where it stands on its subject's acceptance. `received` above is
+    /// already the time it counts from.
+    pub consent: crate::index::Consent,
 }
 
 impl RuleEntry {

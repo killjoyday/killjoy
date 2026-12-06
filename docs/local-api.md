@@ -272,7 +272,7 @@ Server-sent events. Each message is one SSE event whose `event` field is the mes
 
 ### `GET /rules`
 
-Every rule the node knows that counts (see "Which events count" in `docs/engine.md`), retired ones included, ordered by rule id:
+Every rule the node knows that counts (see "Which events count" in `docs/engine.md`), retired ones included, and every rule waiting for its subject's acceptance, ordered by rule id:
 
 ```jsonc
 { "rules": [ {
@@ -301,9 +301,17 @@ Every rule the node knows that counts (see "Which events count" in `docs/engine.
   } ],
   "retired": ms,                 // when it stopped applying for good
   "wins_against": ["r_…"],       // allows only: blocks it currently wins against
-  "unreadable": true             // newer model or unknown zone: applied as a plain block (absent when false)
+  "unreadable": true,            // newer model or unknown zone: applied as a plain block (absent when false)
+  "awaiting_acceptance": true,   // its subject isn't its owner and no device of the subject has accepted it: it doesn't count yet (absent when false)
+  "accepted": ms                 // when the subject's acceptance was received, for a rule that needed one (absent otherwise)
 } ] }
 ```
+
+A rule about someone else counts only once a device of that person accepts it (`docs/protocol.md`, "Accepting a rule about you"). While it waits, `in_force` is false and nothing else is reported for it. Compare `rule.subject` with `person` in `GET /status`: if they are the same, it is waiting for you; otherwise for the subject.
+
+### `POST /rules/{id}/accept`
+
+Accept a rule about this device's person that is waiting for acceptance. Takes no body. Sends a `core/attestation` of kind `accept` naming the rule's `core/rule` event to the `rules` stream. A block applies here at once; an allow once the relay has stamped the acceptance. Response `{ "event": "01J…", "rule_event": "01J…" }`: the acceptance, and the rule event it names. `not_found` if no rule with this id is waiting for this device's person. Acceptance can't be withdrawn; only the owner retires the rule, on its terms.
 
 ### `POST /rules`
 
@@ -537,6 +545,7 @@ Response:
 | `mast rule add <file.json or ->` | `POST /rules` |
 | `mast limit`, `bedtime`, `focus`, `loop`, `earn`, `lock` | `POST /rules/from-template` with `daily_limit`, `bedtime`, `focus_session`, `break_the_loop`, `earn_it`, `lock_now` |
 | `mast rule retire <id>` | `POST /rules/{id}/retire` |
+| `mast rule accept <id>` | `POST /rules/{id}/accept` |
 | `mast retirement cancel <event>` | `POST /retirements/{event}/cancel` |
 | `mast map add/remove <member> --category or --service` | `POST /mappings` |
 | `mast decide --app/--domain` | `GET /decide` |

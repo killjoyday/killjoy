@@ -158,6 +158,29 @@ fn a_block_applies_at_once_and_only_to_its_target() {
 }
 
 #[test]
+fn a_rule_of_your_own_needs_no_acceptance() {
+    // Rules someone else makes about this person need a device of theirs to
+    // accept them; the node tests cover that. A rule this person makes about
+    // themselves counts at once and there is nothing to accept.
+    let (device, clock, _) = open("own-rule");
+    let id = device.add_rule(block(&[VIDEO]), NOON).unwrap();
+    advance_to(&clock, NOON + 1_000);
+    let rule = &device.rules(NOON + 1_000)[0];
+    assert!(!rule.awaiting_acceptance);
+    assert!(!rule.awaiting_you);
+    assert_eq!(rule.owner_id, None);
+    assert_eq!(rule.subject_id, None);
+    assert!(matches!(
+        device.accept_rule(id),
+        Err(DeviceError::NotFound(_))
+    ));
+    assert!(matches!(
+        device.accept_rule("not a rule id".into()),
+        Err(DeviceError::Invalid(_))
+    ));
+}
+
+#[test]
 fn a_category_block_covers_apps_the_catalogue_knows() {
     let (device, clock, _) = open("category");
     let mut draft = block(&[]);

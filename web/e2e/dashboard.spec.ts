@@ -274,7 +274,8 @@ test('proposals inbox shows count, accepts a retirement with timing, and decline
   await open(page, 'today');
   const nav = page.getByRole('navigation', { name: 'Screens' });
   const navLink = nav.getByRole('link', { name: /^Proposals/ });
-  await expect(navLink).toContainText('2');
+  // Two proposals and one rule waiting for this person to accept it.
+  await expect(navLink).toContainText('3');
   await navLink.click();
 
   await expect(page.getByRole('heading', { name: 'Proposals', level: 1 })).toBeVisible();
@@ -290,7 +291,7 @@ test('proposals inbox shows count, accepts a retirement with timing, and decline
   await expect(acceptDialog).toBeHidden();
   await expect(page.getByRole('status')).toContainText('Retirement started for Video budget');
   await expect(page.getByRole('status')).toContainText('in 24 hours');
-  await expect(navLink).toContainText('1');
+  await expect(navLink).toContainText('2');
 
   // Decline the add-allow proposal with a reason.
   const addRow = page.locator('.proposal', { hasText: 'Weekend morning reading' });
@@ -302,7 +303,32 @@ test('proposals inbox shows count, accepts a retirement with timing, and decline
   await expect(declineDialog).toBeHidden();
   await expect(page.getByRole('status')).toContainText('Keep weekends quiet too');
   await expect(page.getByRole('heading', { name: 'No open proposals' })).toBeVisible();
-  await expect(navLink).not.toContainText('1');
+  await expect(navLink).toContainText('1');
+});
+
+test('a rule someone else made about you waits until you accept it', async ({ page }) => {
+  await open(page, 'rules');
+  const waiting = page.locator('.rule', { hasText: 'Phones away at dinner' });
+  await expect(waiting).toContainText('Waiting for you to accept');
+  // Only its owner can retire it.
+  await expect(waiting.getByRole('button', { name: /Retire/ })).toHaveCount(0);
+  await waiting.getByRole('link', { name: 'Accept under Proposals' }).click();
+
+  await expect(page.getByRole('heading', { name: 'Rules waiting for you' })).toBeVisible();
+  const row = page.locator('.proposal', { hasText: 'Phones away at dinner' });
+  await expect(row).toContainText('from the person on Sam’s phone');
+  await expect(row).toContainText('Only the person on Sam’s phone can retire it');
+  await row.getByRole('button', { name: 'Accept…' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('An acceptance can’t be withdrawn.');
+  await expect(dialog).toContainText('keeps applying for 1 day after they ask');
+  await dialog.getByRole('button', { name: 'Accept rule' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('status')).toContainText('Accepted Phones away at dinner');
+  await expect(page.getByRole('heading', { name: 'Rules waiting for you' })).toBeHidden();
+
+  await open(page, 'rules');
+  await expect(page.locator('.rule', { hasText: 'Phones away at dinner' })).not.toContainText('Waiting for');
 });
 
 test('removed device state explains rules still apply and lets the device rejoin', async ({ page }) => {

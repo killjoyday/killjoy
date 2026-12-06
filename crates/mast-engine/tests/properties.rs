@@ -81,6 +81,13 @@ const STARTS: [&str; 4] = [
 
 fn facts(variant: u8, start: TimeMs) -> Facts {
     let mut facts = World::new().facts;
+    // From when rules about someone else need their subject's acceptance:
+    // always, never, or from an hour in, as in an account upgraded then.
+    facts.consent_from = match variant / 7 % 3 {
+        0 => TimeMs(i64::MIN),
+        1 => TimeMs(i64::MAX),
+        _ => start.plus(HOUR),
+    };
     facts.clients.insert(
         tablet(),
         ClientFacts::new(ClientKind::Device, me(), device_caps()),
@@ -266,6 +273,13 @@ enum Op {
     Approve {
         what: u8,
         sender: u8,
+        recv: Recv,
+    },
+    /// An acceptance of a rule event made earlier (decision G).
+    Accept {
+        what: u8,
+        sender: u8,
+        in_rules_stream: bool,
         recv: Recv,
     },
     Mapping {
@@ -678,6 +692,16 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(retire, sender, recv)| Op::Cancel { retire, sender, recv }),
         2 => (any::<u8>(), s(), recv())
             .prop_map(|(what, sender, recv)| Op::Approve { what, sender, recv }),
+        // Mostly the partner's phone, since most rules about someone else
+        // are mine about my partner; then my own devices; then anyone.
+        4 => (
+            any::<u8>(),
+            prop_oneof![3 => Just(3u8), 2 => 0..3u8, 1 => 0..SENDERS as u8],
+            prop::bool::weighted(0.9),
+            recv(),
+        ).prop_map(
+            |(what, sender, in_rules_stream, recv)| Op::Accept { what, sender, in_rules_stream, recv }
+        ),
         4 => (any::<bool>(), 0..7u8, 0..5u8, s(), recv()).prop_map(
             |(add, member, label, sender, recv)| Op::Mapping { add, member, label, sender, recv }
         ),
@@ -725,7 +749,7 @@ fn op() -> impl Strategy<Value = Op> {
         6 => Just(Op::Decide),
         3 => Just(Op::Rules),
         1 => (0..ZONES.len() as u8).prop_map(Op::Zone),
-        1 => (0..7u8).prop_map(Op::Facts),
+        1 => (0..21u8).prop_map(Op::Facts),
         1 => (0..4u8).prop_map(Op::Heard),
         2 => (0..4u8).prop_map(Op::Prune),
         1 => Just(Op::Restore),
@@ -894,6 +918,8 @@ struct Reached {
     retiring: u32,
     retired: u32,
     unreadable: u32,
+    awaiting_acceptance: u32,
+    accepted: u32,
     events_pruned: u32,
     events_kept_by_prune: u32,
 }
@@ -917,6 +943,8 @@ struct Play {
     has_pruned: bool,
     made: Vec<Decoded>,
     retires: Vec<EventId>,
+    /// Every `core/rule` event made, for acceptances to name.
+    rule_events: Vec<EventId>,
     rules: BTreeMap<u8, Rule>,
     rolling_seconds: bool,
     next_id: u64,
@@ -941,6 +969,7 @@ impl Play {
             has_pruned: false,
             made: Vec::new(),
             retires: Vec::new(),
+            rule_events: Vec::new(),
             rules: BTreeMap::new(),
             rolling_seconds: false,
             next_id: 0,
@@ -1040,8 +1069,10 @@ impl Play {
                 }
                 self.rules.insert(spec.id, rule);
                 let sender = sender(spec.sender);
+                let id = self.id();
+                self.rule_events.push(id.clone());
                 let event = Decoded {
-                    id: self.id(),
+                    id,
                     stream: if spec.in_rules_stream {
                         rules_stream()
                     } else {
@@ -1110,6 +1141,27 @@ impl Play {
                     detail: None,
                 });
                 self.core(&sender(*who), state_stream(), *recv, now, approval);
+            }
+            Op::Accept {
+                what,
+                sender: who,
+                in_rules_stream,
+                recv,
+            } => {
+                // Usually a rule event made earlier; otherwise an id that
+                // names no event.
+                let rule_event = match self.rule_events.len() {
+                    0 => EventId::new_unchecked("01J00000000000000000000000"),
+                    n if what % 8 == 7 => self.rule_events[*what as usize % n].clone(),
+                    n => self.rule_events[n - 1 - (*what as usize % n.min(3))].clone(),
+                };
+                let stream = if *in_rules_stream {
+                    rules_stream()
+                } else {
+                    state_stream()
+                };
+                let accept = CoreEvent::Attestation(Attestation::accept(&rule_event));
+                self.core(&sender(*who), stream, *recv, now, accept);
             }
             Op::Mapping {
                 add,
@@ -1432,6 +1484,8 @@ impl Play {
                     self.reached.retiring += u32::from(state.retiring_at.is_some());
                     self.reached.retired += u32::from(state.retired);
                     self.reached.unreadable += u32::from(state.unreadable);
+                    self.reached.awaiting_acceptance += u32::from(state.awaiting_acceptance);
+                    self.reached.accepted += u32::from(state.accepted.is_some());
                 }
                 for (name, engine) in self.engines() {
                     let got = engine.rules(&self.facts, &moment);
@@ -1747,7 +1801,7 @@ fn generated_histories_reach_the_interesting_states() {
     use proptest::strategy::ValueTree;
     use proptest::test_runner::TestRunner;
     let mut runner = TestRunner::deterministic();
-    let mut total = [0u32; 13];
+    let mut total = [0u32; 15];
     for _ in 0..400 {
         let case = case().new_tree(&mut runner).unwrap().current();
         let reached = play(&case, Check::Pruning).unwrap();
@@ -1763,6 +1817,8 @@ fn generated_histories_reach_the_interesting_states() {
             reached.retiring,
             reached.retired,
             reached.unreadable,
+            reached.awaiting_acceptance,
+            reached.accepted,
             reached.events_pruned,
             reached.events_kept_by_prune,
         ];
@@ -1782,6 +1838,8 @@ fn generated_histories_reach_the_interesting_states() {
         "pending retirements",
         "retired rules",
         "unreadable rules",
+        "rules waiting for acceptance",
+        "accepted rules",
         "events pruned",
         "events kept by a prune",
     ];

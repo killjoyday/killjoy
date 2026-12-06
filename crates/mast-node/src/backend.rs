@@ -98,6 +98,10 @@ impl Backend for Node {
         Ok(self.add_rule_from_template(template).await?)
     }
 
+    async fn accept_rule(&self, rule: RuleId) -> Result<RuleAccepted, ApiError> {
+        Ok(Node::accept_rule(self, rule).await?)
+    }
+
     async fn retire_rule(&self, rule: RuleId) -> Result<RetireStarted, ApiError> {
         Ok(Node::retire_rule(self, rule).await?)
     }

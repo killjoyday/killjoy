@@ -289,7 +289,8 @@ impl Engine {
             .values()
             .filter(|r| r.rule.kind == RuleKind::Block && ctx.live(r))
             .collect();
-        ctx.ix
+        let mut states: Vec<RuleState> = ctx
+            .ix
             .rules
             .values()
             .map(|r| {
@@ -320,9 +321,33 @@ impl Engine {
                             .map(|b| b.rule.id.clone())
                             .collect()
                     },
+                    awaiting_acceptance: false,
+                    accepted: r.accepted,
                 }
             })
-            .collect()
+            .collect();
+        // Rules waiting for their subject's acceptance count nowhere; only
+        // whether their owner is retiring them is worth saying.
+        states.extend(ctx.ix.awaiting.iter().map(|r| {
+            let retired_at = ctx.retired_at(r);
+            RuleState {
+                rule: r.rule.clone(),
+                event: r.event.clone(),
+                received: r.received,
+                unreadable: r.unreadable,
+                applies_here: ctx.applies_here(r),
+                in_force: false,
+                lifted: false,
+                lifted_until: None,
+                retiring_at: retired_at.filter(|at| *at > now.time),
+                retired: retired_at.is_some_and(|at| at <= now.time),
+                wins_against: Vec::new(),
+                awaiting_acceptance: true,
+                accepted: None,
+            }
+        }));
+        states.sort_by(|a, b| a.rule.id.cmp(&b.rule.id));
+        states
     }
 
     /// The engine's whole state, for a `core/snapshot` or local storage.

@@ -50,7 +50,7 @@ stream id = "s_" + base32(HMAC-SHA256(account_secret, "mast/stream/v1\n" + class
 | Class | `owner` | Carries |
 |---|---|---|
 | `summary` | empty | `core/total` |
-| `rules` | empty | `core/rule`, `core/retire`, `core/cancel`, `core/mapping` |
+| `rules` | empty | `core/rule`, `core/retire`, `core/cancel`, `core/mapping`, and `core/attestation` of kind `accept` (see "Accepting a rule about you") |
 | `state` | empty | `core/contribution`, `core/heartbeat`, `core/capabilities`, `core/attestation`, `core/snapshot`, `core/directory` |
 | `detail` | client id of the device | `core/foreground`, `core/presence`, `core/usage`, `core/session`, `core/notification`, `core/context`, `core/receipt`, `core/report` |
 | `ext` | none: the id is random | Whatever the connected app or agent adds, including `core/proposal` and `core/attestation` |
@@ -118,7 +118,7 @@ A relay could hold back one device's `rules` events from another: a retirement, 
 "rules": { "count": 3, "hash": "b64" }
 ```
 
-`count` is how many `core/rule`, `core/retire`, `core/cancel` and `core/mapping` events the sender has in the `rules` stream with a `seq` and `received` from the relay. `hash` is `b64(h(count))` over those events in `seq` order, where `h(0)` is 32 zero bytes and
+`count` is how many `core/rule`, `core/retire`, `core/cancel`, `core/mapping` and `core/attestation` events the sender has in the `rules` stream with a `seq` and `received` from the relay. `hash` is `b64(h(count))` over those events in `seq` order, where `h(0)` is 32 zero bytes and
 
 ```
 h(n) = SHA-256("mast/rules-log/v1\n" || h(n-1) || id(n) || "\n" || decimal received(n))
@@ -127,6 +127,31 @@ h(n) = SHA-256("mast/rules-log/v1\n" || h(n-1) || id(n) || "\n" || decimal recei
 A device holds a sender's log when its own copies of that sender's counted events, in `seq` order, number at least `count` and the first `count` of them hash to `hash`. Events it read but refused (for example, a mapping from a client without the capability) count as held. An event it can't decrypt is not held. The log covers `received`, so a relay can't hand over a backdated copy of an event it held back.
 
 A device that doesn't hold the log in a device's latest heartbeat treats that device's rules as unreadable. Until it catches up, it enforces a block on everything that no allow lifts. It then reads the `rules` stream from the start and stores what it lacks. The relay sees only ciphertext and needs no change for this.
+
+### Accepting a rule about you
+
+A rule names an `owner`, who may retire it, and a `subject`, whose usage it covers. When they are different people, the rule counts only once a device of the subject has accepted it (`docs/security.md`, decision G). So two people who choose a partner-held commitment lose nothing, and one member of an account can't bind another unasked.
+
+The acceptance is a `core/attestation` in the `rules` stream:
+
+```json
+{ "kind": "accept", "subject": "01JEF3K8Q2…" }
+```
+
+`subject` is the id of the `core/rule` event, not the rule id, so an acceptance can't carry over to a later event that reuses the rule id. It counts if:
+
+- its sender is a `device` client whose person is the rule's subject. An app or agent of the subject can't accept, whatever its grant says, and neither can any client of the owner;
+- the grant its sender held when the relay received the acceptance would have let it add the rule itself: `add_block` within its cap for a block, `add_allow` for an allow. A device revoked before the relay received the acceptance holds no grant then, and its acceptance counts for nothing. A device's own acceptance it hasn't sent yet is judged by its current grant, and counts at once for a block (it is a tightening change) but only once stamped for an allow.
+
+**From when.** An accepted rule counts from the acceptance's `received` time (or the rule's, if that is later), as if it had been received then: an allow starts then and waits out each block's delay from then; a block is ordered against loosening changes from then. As for every block, one applies on a device from the moment that device holds its acceptance. Windows don't move: a daily limit accepted at 15:00 counts the whole day's usage, because the limit is about the day. Retirement runs as for any rule, from each retirement's own `received`. Of several events claiming one rule id, only those that count compete, ordered by the time they count from.
+
+**Rules that need none.** A rule whose owner is its subject. A rule the relay received before the account's first version 2 grant was registered: accounts made with grant version 1 keep the rules they had, since their persons could not be trusted to accept anything (see "Grant version 1"). In an account made with version 2 that grant is the root grant, so every rule about someone else needs acceptance. An account none of whose grants is version 2 needs no acceptance until it has one.
+
+**Only the owner retires.** Accepting can't be withdrawn: withdrawing would be a way out of a block with no delay. The subject's way out of an accepted rule is the owner's retirement, on the rule's own terms. Owner and approver mean what they did; the only change is that the subject's acceptance is now needed before the rule counts. An owner who retires a rule nobody has accepted withdraws the request.
+
+**In the rules log.** Withholding an acceptance keeps a rule from counting, which is the looser side, so acceptances go in the `rules` stream and its log counts them like rules. A device that is missing one blocks everything until it catches up (see "Rules log"). Other attestations sent to the `rules` stream count in the log too, and change nothing else. A device running a version from before this doesn't count attestations, so once any device has sent an acceptance, it holds a shorter log than that device's heartbeat names and blocks everything until it is updated: stricter, never looser.
+
+**Not decided here.** Who may bind a child without the child's consent: a root can't make a client for the child, so that consent can't be manufactured, and the account would have to say who stands in for whom. A rule's subject is one person; if a subject that covers several people is ever added, each of them accepts for themselves.
 
 ## Grants
 

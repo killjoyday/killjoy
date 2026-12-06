@@ -566,6 +566,14 @@
     },
     {
       "data": {
+        "kind": "accept",
+        "subject": "01M8QYE2808Q0PEF540589HAF3"
+      },
+      "time": 1796100032000,
+      "type": "core/attestation"
+    },
+    {
+      "data": {
         "add": {
           "action": [
             {
@@ -602,7 +610,7 @@
         "reason": "Video is over three hours today.",
         "retire": "r_cuxqftj5zhxif4ke5br6a573ku"
       },
-      "time": 1796100032000,
+      "time": 1796100033000,
       "type": "core/proposal"
     },
     {
@@ -613,7 +621,7 @@
         },
         "upto": 1042
       },
-      "time": 1796100033000,
+      "time": 1796100034000,
       "type": "core/snapshot"
     },
     {
@@ -648,7 +656,7 @@
           }
         ]
       },
-      "time": 1796100034000,
+      "time": 1796100035000,
       "type": "core/directory"
     }
   ],

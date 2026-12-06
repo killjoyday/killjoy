@@ -941,3 +941,55 @@ fn pair_cancel_stops_a_waiting_pairing() {
         .failure();
     assert!(stderr(&assert).contains("no pairing is waiting"));
 }
+
+#[test]
+fn a_rule_someone_else_made_about_you_waits_for_you_to_accept_it() {
+    let server = Server::start();
+    // A partner's block on video about this device's person.
+    let rule = format!(
+        r#"{{"kind":"block","name":"Evenings off video","owner":"p_partneraaaaaaaaaaaaaaaaaa","subject":"{}","target":{{"any":[{{"category":"video"}}]}},"when":{{"schedule":{{"start":1080,"end":1320}}}},"action":[{{"do":"block"}}],"retire":{{"delay_ms":86400000}}}}"#,
+        mast_api::testing::PERSON
+    );
+    let assert = server
+        .mast()
+        .args(["--json", "rule", "add", "-"])
+        .write_stdin(rule)
+        .assert()
+        .success();
+    let id = json(&assert)["rule"]["id"].as_str().unwrap().to_owned();
+
+    let assert = server.mast().arg("rules").assert().success();
+    let out = stdout(&assert);
+    assert!(out.contains("waiting for you to accept"), "{out}");
+    assert!(
+        out.contains(
+            "p_partneraaaaaaaaaaaaaaaaaa (from c_aaaaaaaaaaaaaaaaaaaaaaaaaa) asks you to accept"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("Block category:video when every day 18:00-22:00; retiring takes 1d delay."),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("Accept with: mast rule accept {id}")),
+        "{out}"
+    );
+
+    let assert = server
+        .mast()
+        .args(["rule", "accept", &id])
+        .assert()
+        .success();
+    assert!(stdout(&assert).contains(&format!("You accepted rule {id}.")));
+    let assert = server.mast().arg("rules").assert().success();
+    let out = stdout(&assert);
+    assert!(!out.contains("asks you to accept"), "{out}");
+
+    // Nothing is left to accept.
+    server
+        .mast()
+        .args(["rule", "accept", &id])
+        .assert()
+        .failure();
+}

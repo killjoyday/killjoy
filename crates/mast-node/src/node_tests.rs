@@ -3381,3 +3381,114 @@ async fn a_root_refuses_to_admit_an_answer_naming_its_own_person() {
     refused_as_not_a_new_person(result);
     assert!(mailbox.get(&secret.invite_grant_id(), "request").is_none());
 }
+
+/// Decision G: a rule another person makes about this device's person
+/// counts only once a device of this person accepts it.
+#[tokio::test]
+async fn a_rule_about_this_person_counts_once_accepted_here() {
+    use mast_crypto::{sign_grant, Identity, PersonKey};
+    use mast_model::{Decoded, GrantPayload, Rule, RuleKind};
+
+    let f = fixture();
+    let youtube_allowed = || async {
+        f.node
+            .decide(DecideQuery {
+                app: Some(YOUTUBE.into()),
+                domain: None,
+            })
+            .await
+            .unwrap()
+            .allowed
+    };
+    let partner_key = PersonKey::generate();
+    let partner_phone = Identity::generate();
+    let rule = {
+        let mut st = f.node.state().unwrap();
+        // The root admits the partner's first device, with their signature.
+        let grant = sign_grant(
+            &st.account.identity,
+            &GrantPayload {
+                v: mast_model::GRANT_VERSION,
+                account: st.account.id.clone(),
+                client: partner_phone.client_id().clone(),
+                sign_key: partner_phone.sign_key().to_b64(),
+                enc_key: partner_phone.enc_key().to_b64(),
+                kind: ClientKind::Device,
+                person: partner_key.person_id(),
+                person_key: Some(partner_key.public_key().to_b64()),
+                streams: device_streams(),
+                rules: Some(device_rule_caps()),
+                issue: true,
+                issued_at: START,
+                expires_at: None,
+                issuer: st.me().clone(),
+            },
+            Some(&partner_key),
+        );
+        st.account
+            .add_grants(&[mast_store::StoredGrant {
+                grant,
+                registered_at: START,
+            }])
+            .unwrap();
+        st.refresh_facts();
+        // The partner blocks YouTube for this device's person.
+        let rule = Rule {
+            id: RuleId::new_unchecked("r_partnerruleaaaaaaaaaaaaaa"),
+            kind: RuleKind::Block,
+            owner: partner_key.person_id(),
+            subject: st.account.person.clone(),
+            name: "No YouTube".into(),
+            target: Target::Any(vec![Matcher::Service("youtube".into())]),
+            when: mast_model::Condition::Always,
+            unless: None,
+            action: vec![Action::Block { close: true }],
+            time: Default::default(),
+            on_silence: Default::default(),
+            min_version: 1,
+            retire: Default::default(),
+        };
+        let event = Decoded {
+            id: EventId::new_unchecked("01JPARTNERRSE0000000000000"),
+            stream: st.account.stream(StreamClass::Rules, None),
+            sender: partner_phone.client_id().clone(),
+            seq: Some(900),
+            received: Some(START.plus(MINUTE)),
+            body: CoreEvent::Rule(rule.clone()).to_body(START),
+        };
+        st.store.put_event(&event, None).unwrap();
+        st.after_store(&event, false);
+        rule
+    };
+    f.node.evaluate().await.unwrap();
+    assert!(youtube_allowed().await);
+    let listed = f.node.rules().await.unwrap();
+    let waiting = listed.rules.iter().find(|r| r.rule.id == rule.id).unwrap();
+    assert!(waiting.awaiting_acceptance);
+    assert!(!waiting.in_force);
+
+    let accepted = f.node.accept_rule(rule.id.clone()).await.unwrap();
+    assert_eq!(accepted.rule_event.as_str(), "01JPARTNERRSE0000000000000");
+    assert!(!youtube_allowed().await);
+    let listed = f.node.rules().await.unwrap();
+    let now_counts = listed.rules.iter().find(|r| r.rule.id == rule.id).unwrap();
+    assert!(!now_counts.awaiting_acceptance);
+    assert!(now_counts.accepted.is_some());
+    assert!(now_counts.in_force);
+
+    // Nothing is left to accept, and only the partner can retire it.
+    assert!(matches!(
+        f.node.accept_rule(rule.id.clone()).await,
+        Err(NodeError::NotFound(_))
+    ));
+    assert!(matches!(
+        f.node.retire_rule(rule.id.clone()).await,
+        Err(NodeError::Forbidden(_))
+    ));
+    // A rule of this person's own needs no acceptance.
+    let own = f.youtube_limit(60).await;
+    assert!(matches!(
+        f.node.accept_rule(own.rule.id).await,
+        Err(NodeError::NotFound(_))
+    ));
+}

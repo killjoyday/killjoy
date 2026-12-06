@@ -27,6 +27,18 @@ pub struct Facts {
     /// (`docs/security.md`, decision D).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub rules_missing: BTreeSet<ClientId>,
+    /// On the relay's clock: a rule received from this time on whose subject
+    /// isn't its owner counts only once a device of its subject has accepted
+    /// it (`docs/security.md`, decision G). Rules received earlier need no
+    /// acceptance. The caller sets it to when the account's first version 2
+    /// grant was registered, or to the end of time while it has none; the
+    /// default, the start of time, exempts nothing.
+    #[serde(default = "start_of_time")]
+    pub consent_from: TimeMs,
+}
+
+fn start_of_time() -> TimeMs {
+    TimeMs(i64::MIN)
 }
 
 /// One client. Its kind and person are the same in every grant it holds;
@@ -93,7 +105,22 @@ impl Facts {
             clients: BTreeMap::new(),
             streams: BTreeMap::new(),
             rules_missing: BTreeSet::new(),
+            consent_from: start_of_time(),
         }
+    }
+
+    /// Whether a rule about `subject` owned by `owner`, received at
+    /// `received` (`None` while unsent), needs its subject's acceptance.
+    pub(crate) fn needs_consent(
+        &self,
+        owner: &PersonId,
+        subject: &PersonId,
+        received: Option<TimeMs>,
+        event: &EventId,
+    ) -> bool {
+        owner != subject
+            && event.as_str() != MISSING_EVENT
+            && received.is_none_or(|at| at >= self.consent_from)
     }
 
     /// The rules that stand for what this device is missing from each device
@@ -302,4 +329,14 @@ pub struct RuleState {
     /// For an allow: the live blocks it currently wins against, for activity
     /// both match.
     pub wins_against: Vec<RuleId>,
+    /// The rule's subject isn't its owner and no device of the subject has
+    /// accepted it, so it doesn't count: it is in force nowhere and claims
+    /// no rule id. `received` is then the rule event's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_acceptance: bool,
+    /// For a rule that needed its subject's acceptance and has it: when the
+    /// acceptance that counts was received, or now while this device hasn't
+    /// sent it. `received` is then the later of this and the rule event's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<TimeMs>,
 }

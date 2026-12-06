@@ -129,6 +129,10 @@ pub(crate) struct RuleEntry {
     pub retirable: bool,
     /// The zone its calendar follows. UTC for unreadable rules, which don't use it.
     pub zone: Tz,
+    /// For a rule that needed its subject's acceptance and has it: when the
+    /// acceptance was received, or now while this device hasn't sent it.
+    /// `received` is then already the later of this and the event's own.
+    pub accepted: Option<TimeMs>,
 }
 
 impl RuleEntry {
@@ -167,6 +171,18 @@ pub(crate) struct Approval<'a> {
     pub subject: &'a str,
     pub person: &'a PersonId,
     pub received: TimeMs,
+}
+
+/// A `core/attestation` of kind `accept` from a device, in the `rules` stream.
+#[derive(Debug)]
+pub(crate) struct Acceptance<'a> {
+    /// The `core/rule` event it names.
+    pub rule_event: &'a str,
+    pub person: &'a PersonId,
+    /// `None` for an acceptance this device hasn't sent yet.
+    pub received: Option<TimeMs>,
+    /// The sender's rule rights when the relay received it.
+    pub rights: Option<&'a mast_model::RuleCaps>,
 }
 
 #[derive(Debug)]
@@ -249,6 +265,13 @@ pub(crate) struct Index<'a> {
     pub retires: Vec<RetireEntry<'a>>,
     pub cancels: Vec<CancelEntry<'a>>,
     pub approvals: Vec<Approval<'a>>,
+    pub accepts: Vec<Acceptance<'a>>,
+    /// Every rule event its sender could add, before acceptance is looked
+    /// at, with the relay's `received` (`None` while unsent).
+    candidates: Vec<(RuleEntry, Option<TimeMs>)>,
+    /// Rule events waiting for their subject's acceptance whose rule id no
+    /// rule that counts holds, by rule id and event id.
+    pub awaiting: Vec<RuleEntry>,
     pub mappings: Vec<MappingEntry<'a>>,
     pub exits: Vec<ExitReceipt<'a>>,
     /// Latest heartbeat `received` per device.
@@ -282,6 +305,7 @@ impl<'a> Index<'a> {
         for event in events {
             index.add(event, facts, now, device_zone);
         }
+
         // Usage is derived from this device's foreground and presence
         // intervals by the rule every reader shares.
         for f in &index.foreground {
@@ -316,9 +340,11 @@ impl<'a> Index<'a> {
                     unreadable: true,
                     retirable: false,
                     zone: Tz::UTC,
+                    accepted: None,
                 },
             );
         }
+        index.settle_consent(facts, now);
         index
     }
 
@@ -390,6 +416,20 @@ impl<'a> Index<'a> {
                         subject,
                         person: &client.person,
                         received,
+                    });
+                }
+            }
+            CoreEvent::Attestation(attestation)
+                if in_rules
+                    && client.kind == ClientKind::Device
+                    && attestation.kind == mast_model::Attestation::ACCEPT =>
+            {
+                if let Some(rule_event) = &attestation.subject {
+                    self.accepts.push(Acceptance {
+                        rule_event,
+                        person: &client.person,
+                        received: e.received,
+                        rights: caps,
                     });
                 }
             }
@@ -553,6 +593,7 @@ impl<'a> Index<'a> {
             unreadable: read.unreadable,
             retirable: read.retirable,
             zone: Tz::UTC,
+            accepted: None,
         };
         if !entry.unreadable {
             match rule_zone(&rule.time, device_zone) {
@@ -568,19 +609,74 @@ impl<'a> Index<'a> {
             }
         }
 
-        let claims = self.claims.entry(rule.id.clone()).or_default();
-        match e.received {
-            Some(received) => claims.1.push(received),
-            None => claims.0 = true,
-        }
+        self.candidates.push((entry, e.received));
+    }
 
-        // Rule ids are unique; if two events claim one, the first to arrive wins.
-        match self.rules.get(&rule.id) {
-            Some(existing)
-                if (existing.received, &existing.event) <= (entry.received, &entry.event) => {}
-            _ => {
-                self.rules.insert(rule.id.clone(), entry);
+    /// Decides which rule events count, once every acceptance is known. A
+    /// rule whose subject isn't its owner, received from `consent_from` on,
+    /// counts only with an acceptance from a device of the subject whose
+    /// grant, when the relay received it, would have let it add the rule
+    /// (and, for an allow, that the relay has stamped). It then counts from
+    /// the later of its own time and the earliest such acceptance's.
+    fn settle_consent(&mut self, facts: &Facts, now: TimeMs) {
+        let mut awaiting = Vec::new();
+        for (mut entry, received) in std::mem::take(&mut self.candidates) {
+            let rule = &entry.rule;
+            if facts.needs_consent(&rule.owner, &rule.subject, received, &entry.event) {
+                let block = rule.kind == RuleKind::Block;
+                let counting: Vec<Option<TimeMs>> = self
+                    .accepts
+                    .iter()
+                    .filter(|a| {
+                        a.rule_event == entry.event.as_str()
+                            && a.person == &rule.subject
+                            && a.rights.is_some_and(|rights| {
+                                if block {
+                                    rights
+                                        .add_block
+                                        .as_ref()
+                                        .is_some_and(|cap| entry.within(cap))
+                                } else {
+                                    rights.add_allow && a.received.is_some()
+                                }
+                            })
+                    })
+                    .map(|a| a.received)
+                    .collect();
+                if counting.is_empty() {
+                    awaiting.push(entry);
+                    continue;
+                }
+                // The earliest stamped acceptance; an unsent one only if
+                // there is no other.
+                let accepted = counting.iter().flatten().min().copied();
+                entry.accepted = Some(accepted.unwrap_or(now));
+                match (received, accepted) {
+                    (Some(r), Some(a)) => entry.received = r.max(a),
+                    _ => {
+                        entry.received = now;
+                        entry.unsent = true;
+                    }
+                }
+            }
+            let claims = self.claims.entry(entry.rule.id.clone()).or_default();
+            if entry.unsent {
+                claims.0 = true;
+            } else {
+                claims.1.push(entry.received);
+            }
+            // Rule ids are unique; if two events claim one, the first to
+            // count wins.
+            match self.rules.get(&entry.rule.id) {
+                Some(existing)
+                    if (existing.received, &existing.event) <= (entry.received, &entry.event) => {}
+                _ => {
+                    self.rules.insert(entry.rule.id.clone(), entry);
+                }
             }
         }
+        awaiting.retain(|entry| !self.rules.contains_key(&entry.rule.id));
+        awaiting.sort_by(|a, b| (&a.rule.id, &a.event).cmp(&(&b.rule.id, &b.event)));
+        self.awaiting = awaiting;
     }
 }

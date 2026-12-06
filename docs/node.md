@@ -158,6 +158,7 @@ Node::rules(&self) -> Result<Rules>                                       // GET
 Node::add_rule(&self, NewRule) -> Result<RuleAdded>                       // POST /rules
 Node::add_rule_from_template(&self, Template) -> Result<RuleAdded>        // POST /rules/from-template
 Node::retire_rule(&self, RuleId) -> Result<RetireStarted>                 // POST /rules/{id}/retire
+Node::accept_rule(&self, RuleId) -> Result<RuleAccepted>                  // POST /rules/{id}/accept
 Node::explain_rule(&self, RuleId) -> Result<RuleExplanation>              // GET /rules/{id}/explain
 Node::cancel_retirement(&self, EventId) -> Result<Recorded>               // POST /retirements/{event}/cancel
 Node::change_mapping(&self, Mapping) -> Result<Recorded>                  // POST /mappings

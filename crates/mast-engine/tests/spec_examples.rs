@@ -216,7 +216,10 @@ fn a_commitment_held_by_a_partner() {
     let mut held = block("held", partner(), gambling.clone(), Condition::Always, DAY);
     held.subject = me();
     held.retire.approver = Some(partner());
-    w.rule(&partner_phone(), Some(t), &held);
+    let event = w.rule(&partner_phone(), Some(t), &held);
+    // It binds me only once one of my devices has accepted it.
+    assert!(!w.blocked(t, &casino));
+    w.accept(&phone(), Some(t), &event);
     assert!(w.blocked(t, &casino));
 
     // I can't retire it: I'm not its owner.

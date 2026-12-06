@@ -2865,6 +2865,65 @@ impl Node {
         }
     }
 
+    /// `POST /rules/{id}/accept`: accepts a rule about this device's person
+    /// that someone else owns, so that it counts (`docs/protocol.md`,
+    /// "Accepting a rule about you"). The acceptance goes to the `rules`
+    /// stream and names the rule's event. A block applies here at once; an
+    /// allow once the relay has stamped the acceptance.
+    pub async fn accept_rule(&self, rule: RuleId) -> Result<RuleAccepted> {
+        let accepted = {
+            let mut st = self.state()?;
+            let now = st.engine_now();
+            let person = st.account.person.clone();
+            let state = st
+                .engine
+                .rules(&st.facts, &now)
+                .into_iter()
+                .find(|r| r.rule.id == rule && r.awaiting_acceptance && r.rule.subject == person)
+                .ok_or_else(|| {
+                    NodeError::NotFound(format!("no rule {rule} is waiting for you to accept it"))
+                })?;
+            // An acceptance counts only if this device could have added the
+            // rule itself; say so rather than send one that counts for nothing.
+            let rights = st
+                .facts
+                .clients
+                .get(st.account.me())
+                .and_then(|me| me.rules_at(None));
+            let may = rights.is_some_and(|rights| match state.rule.kind {
+                RuleKind::Allow => rights.add_allow,
+                RuleKind::Block => rights.add_block.as_ref().is_some_and(|cap| {
+                    let terms = &state.rule.retire;
+                    cap.max_retire_ms.is_none_or(|max| {
+                        !state.unreadable
+                            && terms.delay_ms <= max
+                            && terms.not_before.is_none()
+                            && terms.approver.is_none()
+                    })
+                }),
+            });
+            if !may {
+                return Err(NodeError::Forbidden(
+                    "this device's grant doesn't let it add this rule, so it can't accept it"
+                        .into(),
+                ));
+            }
+            let event = st.record_core(
+                To::Rules,
+                CoreEvent::Attestation(Attestation::accept(&state.event)),
+                now.time,
+                None,
+            )?;
+            RuleAccepted {
+                event: event.id,
+                rule_event: state.event,
+            }
+        };
+        self.evaluate().await?;
+        self.send_now().await;
+        Ok(accepted)
+    }
+
     /// `POST /rules/{id}/retire`: asks to retire a rule this device's person
     /// owns. `at` is when it should take effect, counted from now; the
     /// relay's `received` time is what counts, so it can be a little later.

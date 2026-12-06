@@ -31,14 +31,36 @@ export interface Context {
   rules?: Record<string, string>;
   /** This device's person, to say "you". */
   person?: string;
+  /** Other people's ids to how to call them, from their devices' names. */
+  people?: Record<string, string>;
 }
 
 function clientName(id: string, ctx: Context): string {
   return ctx.clients?.[id] ?? `client ${id.slice(0, 8)}…`;
 }
 
-function personName(id: string, ctx: Context): string {
-  return id === ctx.person ? 'you' : `person ${id.slice(0, 8)}…`;
+export function personName(id: string, ctx: Context): string {
+  return id === ctx.person ? 'you' : (ctx.people?.[id] ?? `person ${id.slice(0, 8)}…`);
+}
+
+function ownerRetires(rule: Rule): string {
+  if (rule.kind === 'allow') return ', and it stops at once when they do';
+  const delay = rule.retire?.delay_ms ?? 0;
+  return delay > 0 ? `, and it keeps applying for ${durationWords(delay)} after they ask` : ', and it stops as soon as they ask';
+}
+
+/** Whether a rule waits for this device's person to accept it. */
+export function awaitsMe(state: RuleState, ctx: Context): boolean {
+  return state.awaiting_acceptance === true && state.rule.subject === ctx.person;
+}
+
+/** What accepting a rule about you means, for the confirmation and the rule's page. */
+export function acceptText(state: RuleState, ctx: Context): string[] {
+  const owner = personName(state.rule.owner, ctx);
+  return [
+    `Once you accept, it counts from then on, on all your devices, as if you had added it yourself.`,
+    `An acceptance can’t be withdrawn. Only ${owner} can retire the rule${ownerRetires(state.rule)}.`,
+  ];
 }
 
 export function ruleName(id: string, ctx: Context): string {
@@ -357,6 +379,18 @@ export function stateText(state: RuleState, ctx: Context): StateText {
     };
   }
   const retiring = state.retiring ?? [];
+  if (state.awaiting_acceptance) {
+    const mine = awaitsMe(state, ctx);
+    return {
+      label: mine ? 'Waiting for you to accept' : `Waiting for ${personName(state.rule.subject, ctx)} to accept`,
+      detail: [
+        mine
+          ? `${capital(personName(state.rule.owner, ctx))} made this rule about you. It doesn’t count until you accept it on one of your devices.`
+          : `This rule is about ${personName(state.rule.subject, ctx)}. It doesn’t count until they accept it on one of their devices.`,
+      ],
+      tone: 'waiting',
+    };
+  }
   if (state.unreadable) {
     detail.push(
       'This device can’t fully read this rule (it needs a newer version, or names a time zone this device doesn’t know), so it applies it as a plain block of its target, always.',

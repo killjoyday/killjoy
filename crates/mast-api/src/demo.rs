@@ -9,9 +9,9 @@
 
 use mast_model::{
     AccountId, AddBlockCap, Body, Capabilities, ClientId, ClientKind, CoreEvent, Foreground,
-    Heartbeat, Label, Mapping, MappingOp, Matcher, Notification, Presence, PresenceState, Receipt,
-    ReceiptKind, Report, Rule, RuleCaps, RuleId, RuleTime, Session, SessionCause, SessionKind,
-    StreamClass, TimeMs, Usage, Zone,
+    Heartbeat, Label, Mapping, MappingOp, Matcher, Notification, PersonId, Presence, PresenceState,
+    Receipt, ReceiptKind, Report, Rule, RuleCaps, RuleId, RuleTime, Session, SessionCause,
+    SessionKind, StreamClass, TimeMs, Usage, Zone,
 };
 use serde_json::json;
 
@@ -35,6 +35,9 @@ pub const WAITING_APP: &str = "c_stravasyncaaaaaaaaaaaaaaaa";
 pub const WAITING_AGENT: &str = "c_focuscoachaaaaaaaaaaaaaaaa";
 /// The zone the fake reports in `GET /status`.
 pub const ZONE: &str = "Australia/Melbourne";
+/// Another person in the account, and their phone.
+pub const PARTNER: &str = "p_partneraaaaaaaaaaaaaaaaaa";
+pub const PARTNER_PHONE: &str = "c_partnerphoneaaaaaaaaaaaaa";
 
 const MINUTE: i64 = TimeMs::MINUTE;
 const HOUR: i64 = TimeMs::HOUR;
@@ -1093,6 +1096,28 @@ fn rules(
         now.minus(DAY + 5 * HOUR),
         |s| s.unreadable = true,
     );
+
+    // A rule a partner made about this person, waiting for them to accept
+    // it on a device (`docs/protocol.md`, "Accepting a rule about you").
+    let mut dinner = rule(json!({
+        "id": rule_id("dinnerphones"), "kind": "block", "name": "Phones away at dinner",
+        "target": { "all_except": [{ "service": "phone" }] },
+        "when": { "schedule": { "start": 18 * 60 + 30, "end": 19 * 60 + 30 } },
+        "action": [{ "do": "lock_out", "allow": [{ "service": "phone" }] }],
+        "time": { "zone": ZONE, "day_resets": 240 },
+        "retire": { "delay_ms": 86_400_000 }
+    }));
+    dinner.owner = PersonId::new_unchecked(PARTNER);
+    backend.add_device(PARTNER_PHONE, "Sam’s phone");
+    backend.update_device(PARTNER_PHONE, |d| {
+        d.person = PersonId::new_unchecked(PARTNER);
+        d.last_heartbeat = Some(now.minus(40 * MINUTE));
+    });
+    backend.insert_rule(dinner, now.minus(3 * HOUR), |s| {
+        s.sender = Some(ClientId::new_unchecked(PARTNER_PHONE));
+        s.in_force = false;
+        s.awaiting_acceptance = true;
+    });
 
     // What enforcement did today.
     let at = now.minus(2 * HOUR);
