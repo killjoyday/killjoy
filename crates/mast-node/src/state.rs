@@ -391,7 +391,7 @@ impl State {
             &self.account.roster,
             &refused,
             device,
-        )
+        ) || self.pruned_what_it_may_not(device)
     }
 
     /// The events `sender` sent to the `rules` stream that a rules log

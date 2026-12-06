@@ -9,7 +9,8 @@
 //! on two devices counting towards one shared limit, an allow added later not
 //! winning until the block's retirement delay has passed, a revoked device's
 //! events being dropped, and a rule one person makes about another counting
-//! only once a device of the other accepts it. Prints each step and exits
+//! only once a device of the other accepts it, and a device pruning its own
+//! old events from the relay. Prints each step and exits
 //! non-zero on the first failure. Data goes in `data-dir` (default
 //! `target/mast-node-e2e`), which is removed afterwards.
 
@@ -25,8 +26,8 @@ use mast_crypto::{
 };
 use mast_model::{
     Action, AddBlockCap, Attestation, Body, ClientKind, CoreEvent, GrantPayload, Label, Mapping,
-    MappingOp, Matcher, PairingRequest, Retire, RuleCaps, RuleTime, StreamClass, StreamId,
-    StreamOp, Target, TimeMs, ALL_STREAMS,
+    MappingOp, Matcher, PairingRequest, Receipt, ReceiptKind, Retire, RuleCaps, RuleTime,
+    StreamClass, StreamId, StreamOp, Target, TimeMs, ALL_STREAMS,
 };
 use mast_node::api::*;
 use mast_node::testing::FakePlatform;
@@ -565,6 +566,11 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     step("headless agent pairs with limited grant, respects caps, sends untrusted ext + proposal, and can be revoked");
     agent_scenario(relay, &a, &b).await?;
 
+    step(
+        "A fills its detail stream with old events, prunes them, and the relay's storage goes down",
+    );
+    prune_scenario(&a, &b).await?;
+
     step("B restarts and resumes with the same identity, account and rules");
     let b_id = b.node.device()?;
     b.stop().await?;
@@ -604,6 +610,104 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     for device in [a, b, c] {
         device.stop().await?;
     }
+    Ok(())
+}
+
+/// Pruning (`docs/protocol.md`, "Pruning"): A records events dated 100 days
+/// ago, so they reach the relay now but A deletes them at its next prune. The
+/// watermark A sends before that prune frees nothing of them; the one after
+/// frees them, and the relay's count of what A and the account store goes
+/// down. B checks A's prune record and still holds every device's rules.
+///
+/// The relay deletes only events it stamped at least `PRUNE_MIN_AGE_MS` ago
+/// (90 days when deployed). `just e2e-node` runs a relay with it set to 1 ms
+/// and sets `MAST_E2E_PRUNE_FLOOR_LOWERED`, and then storage must go down;
+/// against any other relay this step reports what it freed and goes on.
+async fn prune_scenario(a: &Device, b: &Device) -> Result<()> {
+    const FILLER: usize = 200;
+    let floor_lowered = std::env::var_os("MAST_E2E_PRUNE_FLOOR_LOWERED").is_some();
+    let old = a.now().await?.minus(100 * TimeMs::DAY);
+    for i in 0..FILLER {
+        a.node
+            .record_receipt(
+                Receipt {
+                    kind: ReceiptKind::Attempt,
+                    rule: None,
+                    action: None,
+                    app: Some(YOUTUBE.into()),
+                    detail: Some(format!("e2e filler {i}: {}", "x".repeat(500))),
+                },
+                Some(old.plus(i as i64)),
+            )
+            .await?;
+    }
+    a.node.flush_outbox().await?;
+    let Some(kept) = a.node.send_prune_watermark().await? else {
+        ok("skipped: this relay has no pruning (it answered not_found)");
+        return Ok(());
+    };
+    ok(format!(
+        "while A still keeps them, the relay holds {} bytes of A's ({} in the account)",
+        kept.client_bytes, kept.account_bytes
+    ));
+
+    let report = a.node.prune().await?;
+    if report.deleted_from_store < FILLER {
+        bail!(
+            "A's prune deleted {} events, expected at least the {FILLER} old ones",
+            report.deleted_from_store
+        );
+    }
+    let freed = a
+        .node
+        .send_prune_watermark()
+        .await?
+        .context("the relay stopped answering prunes")?;
+    if floor_lowered {
+        if freed.events < FILLER as u64 {
+            bail!(
+                "the relay freed {} events, expected at least {FILLER}",
+                freed.events
+            );
+        }
+        if freed.client_bytes >= kept.client_bytes || freed.account_bytes >= kept.account_bytes {
+            bail!(
+                "storage didn't go down: A {} -> {}, account {} -> {}",
+                kept.client_bytes,
+                freed.client_bytes,
+                kept.account_bytes,
+                freed.account_bytes
+            );
+        }
+    }
+    ok(format!(
+        "the relay freed {} events ({} bytes, {} tombstones): A {} -> {} bytes, account {} -> {}",
+        freed.events,
+        freed.bytes,
+        freed.tombstones,
+        kept.client_bytes,
+        freed.client_bytes,
+        kept.account_bytes,
+        freed.account_bytes
+    ));
+    let again = a
+        .node
+        .send_prune_watermark()
+        .await?
+        .context("the relay stopped answering prunes")?;
+    if again.events != 0 {
+        bail!("a second watermark freed {} more events", again.events);
+    }
+    ok("a second watermark frees nothing more");
+
+    b.node.refresh_account().await?;
+    if !b.node.facts()?.rules_missing.is_empty() {
+        bail!("B treats a device as missing rules after A's prune");
+    }
+    if !a.node.facts()?.rules_missing.is_empty() {
+        bail!("A treats a device as missing rules after its own prune");
+    }
+    ok("B checked A's prune record and still holds every device's rules");
     Ok(())
 }
 

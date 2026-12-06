@@ -13,7 +13,7 @@ use crate::{
     subscribe::{connect_subscription, ResumingSubscription, Subscription},
     types::{
         check_not_future, check_stamps, AccountResponse, AppendResponse, ClockOffset,
-        FetchEventsParams, FetchEventsResponse, GrantsResponse, PairingBoxResponse,
+        FetchEventsParams, FetchEventsResponse, GrantsResponse, PairingBoxResponse, PruneResponse,
         StreamsResponse, SubscribeConfig, TimeResponse, WrappedKeyResponse,
     },
     SyncError,

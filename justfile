@@ -215,6 +215,7 @@ _run-e2e suite:
         --ip 127.0.0.1 \
         --port "$port" \
         --var "SIGNUP_TOKEN:${token}" \
+        --var "PRUNE_MIN_AGE_MS:1" \
         --persist-to "$PWD/../$work/wrangler-state" \
         --show-interactive-dev-session=false
     ) >"$log" 2>&1 &
@@ -245,7 +246,9 @@ _run-e2e suite:
     fi
     if [[ "{{suite}}" == "node" || "{{suite}}" == "all" ]]; then
       echo "==> Running mast-node-e2e against ${url}"
-      ./target/debug/mast-node-e2e "$url" "$token" "$work/node-data"
+      # The relay above deletes pruned events however new they are, so the
+      # pruning step can expect storage to go down.
+      MAST_E2E_PRUNE_FLOOR_LOWERED=1 ./target/debug/mast-node-e2e "$url" "$token" "$work/node-data"
     fi
 
 # --- Combined pre-push check ---

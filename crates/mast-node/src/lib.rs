@@ -20,6 +20,7 @@ pub mod tracker;
 
 pub use mast_api as api;
 pub use mast_store::{SecretStore, StoreError};
+pub use mast_sync::PruneResponse;
 
 pub use clock::{Clock, FakeClock, SystemClock};
 pub use error::{NodeError, Result};
