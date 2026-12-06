@@ -81,6 +81,8 @@ struct MockRelayState {
     pairing_responses: Mutex<HashMap<String, String>>,
     signup_token: Mutex<Option<String>>,
     rate_limit_next: AtomicBool,
+    retry_after_secs: AtomicU64,
+    quota_exceeded_next: AtomicBool,
     clock_offset_ms: AtomicI64,
     /// Added to the `received` stamped on appended events, to play a relay
     /// that lies about when it received them.
@@ -103,6 +105,8 @@ impl MockRelayState {
             pairing_responses: Mutex::new(HashMap::new()),
             signup_token: Mutex::new(None),
             rate_limit_next: AtomicBool::new(false),
+            retry_after_secs: AtomicU64::new(0),
+            quota_exceeded_next: AtomicBool::new(false),
             clock_offset_ms: AtomicI64::new(0),
             stamp_offset_ms: AtomicI64::new(0),
             time_delay_ms: AtomicU64::new(0),
@@ -136,6 +140,13 @@ impl MockRelayState {
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limited",
                 "slow down".into(),
+            ));
+        }
+        if self.quota_exceeded_next.swap(false, Ordering::SeqCst) {
+            return Err((
+                StatusCode::INSUFFICIENT_STORAGE,
+                "quota_exceeded",
+                "account storage quota exceeded".into(),
             ));
         }
 
@@ -220,7 +231,26 @@ impl MockRelayState {
             .map(|pq| pq.as_str())
             .unwrap_or_else(|| uri.path());
         self.verify_request_auth(&auth, method.as_str(), target, body)
-            .map_err(|(status, code, msg)| relay_err(status, code, msg))
+            .map_err(|(status, code, msg)| self.relay_err_response(status, code, msg))
+    }
+
+    fn relay_err_response(
+        &self,
+        status: StatusCode,
+        code: &str,
+        message: impl Into<String>,
+    ) -> Response {
+        let mut resp = relay_err(status, code, message);
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let secs = self.retry_after_secs.load(Ordering::SeqCst);
+            if secs > 0 {
+                if let Ok(val) = axum::http::HeaderValue::from_str(&secs.to_string()) {
+                    resp.headers_mut()
+                        .insert(axum::http::header::RETRY_AFTER, val);
+                }
+            }
+        }
+        resp
     }
 }
 
@@ -724,7 +754,7 @@ async fn handle_subscribe(
     };
 
     if let Err((status, code, msg)) = state.verify_request_auth(&auth, "GET", &signed_target, b"") {
-        return relay_err(status, code, msg);
+        return state.relay_err_response(status, code, msg);
     }
 
     let (head, backlog) = {
@@ -1167,11 +1197,20 @@ async fn relay_error_codes_and_transport_errors() {
     assert_eq!(err.relay_code(), Some(RelayErrorCode::BadRequest));
     assert!(!err.is_retryable());
 
-    // RateLimited (retryable!)
+    // RateLimited (retryable!) with Retry-After header
+    state.retry_after_secs.store(7, Ordering::SeqCst);
     state.rate_limit_next.store(true, Ordering::SeqCst);
     let err = client.get_account(&account).await.unwrap_err();
     assert_eq!(err.relay_code(), Some(RelayErrorCode::RateLimited));
+    assert_eq!(err.retry_after(), Some(Duration::from_secs(7)));
     assert!(err.is_retryable());
+    state.retry_after_secs.store(0, Ordering::SeqCst);
+
+    // QuotaExceeded (HTTP 507, non-retryable structured error)
+    state.quota_exceeded_next.store(true, Ordering::SeqCst);
+    let err = client.get_account(&account).await.unwrap_err();
+    assert_eq!(err.relay_code(), Some(RelayErrorCode::QuotaExceeded));
+    assert!(!err.is_retryable());
 
     // Transport error (unreachable port, retryable!)
     let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1527,4 +1566,46 @@ async fn subscribe_resuming_stops_on_non_retryable_relay_error() {
         .await
         .unwrap();
     assert!(end.is_none());
+}
+
+#[tokio::test]
+async fn subscribe_resuming_honours_retry_after_on_429() {
+    let state = MockRelayState::new();
+    let signer = test_identity(8);
+    state.register_client(&signer);
+    let account = make_account();
+    state
+        .accounts
+        .lock()
+        .unwrap()
+        .insert(account.clone(), AccountData::default());
+
+    state.retry_after_secs.store(1, Ordering::SeqCst);
+    state.rate_limit_next.store(true, Ordering::SeqCst);
+
+    let base_url = start_mock_relay(Arc::clone(&state)).await;
+    let client = RelayClient::new(&base_url, signer).unwrap();
+
+    let started = std::time::Instant::now();
+    let mut sub = client.subscribe_resuming(
+        account,
+        0,
+        SubscribeConfig {
+            ping_interval: Duration::from_secs(10),
+            initial_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+        },
+    );
+
+    let msg = tokio::time::timeout(Duration::from_secs(5), sub.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(msg, SubscribeMessage::Hello { .. }));
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "expected ResumingSubscription to honour Retry-After: 1, elapsed {:?}",
+        started.elapsed()
+    );
 }

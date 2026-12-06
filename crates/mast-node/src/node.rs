@@ -156,6 +156,20 @@ fn not_found(error: &SyncError) -> bool {
     error.relay_code() == Some(RelayErrorCode::NotFound)
 }
 
+fn sync_retry_after(error: &NodeError) -> Option<Duration> {
+    match error {
+        NodeError::Sync(err) => err.retry_after(),
+        _ => None,
+    }
+}
+
+fn is_rate_limited(error: &NodeError) -> bool {
+    matches!(
+        error,
+        NodeError::Sync(err) if err.relay_code() == Some(RelayErrorCode::RateLimited)
+    )
+}
+
 async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
     let _ = rx.wait_for(|&stopped| stopped).await;
 }
@@ -1091,10 +1105,10 @@ impl Node {
                     _ = account_changed.changed() => continue,
                 }
             }
-            let wait = match self.flush_outbox().await {
+            let (wait, wait_out_rate_limit) = match self.flush_outbox().await {
                 Ok(_) => {
                     backoff = Duration::from_secs(1);
-                    Duration::from_secs(30)
+                    (Duration::from_secs(30), false)
                 }
                 Err(error) => {
                     if self.state().is_ok_and(|st| st.revoked) {
@@ -1103,16 +1117,26 @@ impl Node {
                     if let Ok(mut st) = self.state() {
                         st.relay_error = Some(error.to_string());
                     }
-                    let wait = backoff;
+                    let retry_after = sync_retry_after(&error);
+                    let wait = retry_after.map_or(backoff, |ra| backoff.max(ra));
                     backoff = (backoff * 2).min(Duration::from_secs(60));
-                    wait
+                    (wait, retry_after.is_some() || is_rate_limited(&error))
                 }
             };
-            tokio::select! {
-                _ = wait_shutdown(&mut shutdown) => return,
-                _ = account_changed.changed() => {}
-                _ = self.inner.outbox.notified() => {}
-                _ = tokio::time::sleep(wait) => {}
+            if wait_out_rate_limit {
+                // Honour Retry-After even when new observations enter the outbox.
+                tokio::select! {
+                    _ = wait_shutdown(&mut shutdown) => return,
+                    _ = account_changed.changed() => {}
+                    _ = tokio::time::sleep(wait) => {}
+                }
+            } else {
+                tokio::select! {
+                    _ = wait_shutdown(&mut shutdown) => return,
+                    _ = account_changed.changed() => {}
+                    _ = self.inner.outbox.notified() => {}
+                    _ = tokio::time::sleep(wait) => {}
+                }
             }
         }
     }
@@ -1252,7 +1276,15 @@ impl Node {
                         continue;
                     }
                 }
+                let retry_after = sync_retry_after(&error);
                 self.note_error(&error);
+                if let Some(wait) = retry_after {
+                    tokio::select! {
+                        _ = wait_shutdown(&mut shutdown) => return,
+                        _ = account_changed.changed() => continue,
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                }
             }
             if self.state().is_ok_and(|st| st.revoked) {
                 continue;
@@ -1802,19 +1834,23 @@ impl Node {
         let deadline = Instant::now() + PAIRING_LIFETIME;
         let mut shutdown = self.inner.shutdown.subscribe();
         let response = loop {
-            match client.get_pairing_response(&secret.id()).await {
+            let wait = match client.get_pairing_response(&secret.id()).await {
                 Ok(boxed) => break secret.open_response(&boxed.data)?,
-                Err(error) if not_found(&error) || error.is_retryable() => {}
+                Err(error) if not_found(&error) || error.is_retryable() => error
+                    .retry_after()
+                    .map_or(PAIRING_POLL, |ra| PAIRING_POLL.max(ra)),
                 Err(error) => return Err(error.into()),
-            }
-            if Instant::now() >= deadline {
+            };
+            let now = Instant::now();
+            if now >= deadline {
                 return Err(NodeError::Conflict(
                     "no device answered the pairing in time".into(),
                 ));
             }
+            let sleep_for = wait.min(deadline.saturating_duration_since(now));
             tokio::select! {
                 _ = wait_shutdown(&mut shutdown) => return Err(NodeError::Internal("shutting down".into())),
-                _ = tokio::time::sleep(PAIRING_POLL) => {}
+                _ = tokio::time::sleep(sleep_for) => {}
             }
         };
         let _setup = self.inner.setup_lock.lock().await;

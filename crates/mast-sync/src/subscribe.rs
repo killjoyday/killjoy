@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::{
     auth::{build_signed_ws_url, local_now_ms},
-    error::{code_from_status, error_from_http},
+    error::{code_from_status, error_from_http, parse_retry_after},
     types::{check_stamps, SubscribeConfig, SubscribeMessage},
     RelayClient, SyncError,
 };
@@ -179,9 +179,14 @@ fn map_connect_error(err: tungstenite::Error) -> SyncError {
     match err {
         tungstenite::Error::Http(resp) => {
             let status = resp.status().as_u16();
+            let retry_after = parse_retry_after(
+                resp.headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok()),
+            );
             let body = resp.body().as_deref().unwrap_or(&[]);
             if !body.is_empty() {
-                return error_from_http(status, body);
+                return error_from_http(status, retry_after, body);
             }
             // tungstenite stops reading after the response headers when a server
             // flushes headers before the body (as workerd/Cloudflare Workers does),
@@ -195,9 +200,10 @@ fn map_connect_error(err: tungstenite::Error) -> SyncError {
                         .unwrap_or("websocket upgrade rejected")
                         .to_owned(),
                     status,
+                    retry_after,
                 };
             }
-            error_from_http(status, body)
+            error_from_http(status, retry_after, body)
         }
         other => SyncError::Transport(other.to_string()),
     }
@@ -243,11 +249,12 @@ impl ResumingSubscription {
                             let _ = tx.send(Err(err)).await;
                             break;
                         }
-                        let delay = backoff_with_jitter(
+                        let backoff = backoff_with_jitter(
                             attempt,
                             config.initial_backoff,
                             config.max_backoff,
                         );
+                        let delay = err.retry_after().map_or(backoff, |ra| backoff.max(ra));
                         attempt = attempt.saturating_add(1);
                         tokio::select! {
                             _ = tx.closed() => break 'reconnect,
