@@ -4,7 +4,7 @@
 
 use mast_model::{
     Action, Attestation, Body, Cancel, ClientId, Condition, Context, Contribution, Decoded,
-    EventId, Foreground, Heartbeat, Mapping, PersonId, Presence, PresenceState, Receipt,
+    EventId, Foreground, Front, Heartbeat, Mapping, PersonId, Presence, PresenceState, Receipt,
     ReceiptKind, Retire, RetireTerms, Rule, RuleId, RuleKind, RuleTime, Session, SessionKind,
     Silence, StreamId, Target, TimeMs, Usage, MODEL_VERSION,
 };
@@ -42,6 +42,18 @@ pub(crate) struct ActOwned {
     pub service: Option<String>,
     pub category: Option<String>,
     pub section: Option<String>,
+}
+
+impl From<Front> for ActOwned {
+    fn from(f: Front) -> Self {
+        Self {
+            app: f.app,
+            domain: f.domain,
+            service: f.service,
+            category: f.category,
+            section: f.section,
+        }
+    }
 }
 
 /// What a body means to the engine. A core body that doesn't parse, a core
@@ -85,8 +97,12 @@ pub(crate) enum Parsed {
         duration_ms: u64,
         state: PresenceState,
     },
+    /// What came to the front, and what was in front before it. `from` is
+    /// boxed: every stored event carries a `Parsed`, so the largest variant
+    /// sets the size of all of them.
     Open {
         act: ActOwned,
+        from: Option<Box<ActOwned>>,
     },
     Unlock,
     Context(Context),
@@ -153,13 +169,8 @@ impl Parsed {
             }),
             "core/session" => read::<Session>(data).map(|s| match s.kind {
                 SessionKind::Open => Self::Open {
-                    act: ActOwned {
-                        app: s.app,
-                        domain: None,
-                        service: s.service,
-                        category: s.category,
-                        section: None,
-                    },
+                    act: ActOwned::from(s.front()),
+                    from: s.from.map(|from| Box::new(ActOwned::from(from))),
                 },
                 SessionKind::Unlock => Self::Unlock,
             }),

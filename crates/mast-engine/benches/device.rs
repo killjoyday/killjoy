@@ -222,13 +222,23 @@ impl<F: FnMut(Decoded)> History<F> {
         time: TimeMs,
         kind: SessionKind,
         to: Option<&Activity>,
+        from: Option<&Activity>,
     ) {
+        let front = |a: &Activity| Front {
+            app: a.app.clone(),
+            domain: a.domain.clone(),
+            service: a.service.clone(),
+            category: a.category.clone(),
+            section: a.section.clone(),
+        };
         let session = Session {
             kind,
-            app: to.and_then(|a| a.app.clone()),
-            service: to.and_then(|a| a.service.clone()),
-            category: to.and_then(|a| a.category.clone()),
-            cause: SessionCause::Unknown,
+            from: from.map(front),
+            ..Session::open(
+                to.map(front).unwrap_or_default(),
+                None,
+                SessionCause::Unknown,
+            )
         };
         self.core(
             device,
@@ -694,20 +704,25 @@ fn day<F: FnMut(Decoded)>(h: &mut History<F>, dice: &mut Dice, day: i64, until: 
         for s in 0..sittings {
             let at = awake.plus(s * gap + dice.roll(60) as i64 * 1000);
             let a = acts[pick(dice)].clone();
+            // Opened from something else, without drawing from the dice so
+            // the history is the one earlier runs measured.
+            let from = acts[s as usize % acts.len()].clone();
             if opens {
                 if d == 0 && s % 10 == 0 {
                     let device = device.clone();
                     events.push((
                         at.minus(2000),
                         Box::new(move |h| {
-                            h.session(&device, at.minus(2000), SessionKind::Unlock, None)
+                            h.session(&device, at.minus(2000), SessionKind::Unlock, None, None)
                         }),
                     ));
                 }
                 let (device, a) = (device.clone(), a.clone());
                 events.push((
                     at,
-                    Box::new(move |h| h.session(&device, at, SessionKind::Open, Some(&a))),
+                    Box::new(move |h| {
+                        h.session(&device, at, SessionKind::Open, Some(&a), Some(&from))
+                    }),
                 ));
             }
             for m in 0..minutes {

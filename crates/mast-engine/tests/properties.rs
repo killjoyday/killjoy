@@ -322,6 +322,8 @@ enum Op {
         device: u8,
         back: i64,
         act: u8,
+        /// What was in front before, if the open says.
+        from: Option<u8>,
         recv: Recv,
     },
     Unlock {
@@ -685,6 +687,7 @@ fn op() -> impl Strategy<Value = Op> {
     // Mostly this device, and mostly the app the common rules are about.
     let d = || prop_oneof![3 => Just(0u8), 1 => 3..6u8];
     let a = || prop_oneof![3 => Just(0u8), 2 => 0..6u8];
+    let o = || prop_oneof![3 => Just(0u8), 2 => 0..8u8];
     prop_oneof![
         10 => (rule_spec(), recv()).prop_map(|(spec, recv)| Op::Rule(Box::new(spec), recv)),
         3 => (0..RULE_IDS, s(), recv()).prop_map(|(rule, sender, recv)| Op::Retire { rule, sender, recv }),
@@ -720,8 +723,10 @@ fn op() -> impl Strategy<Value = Op> {
         ),
         3 => (any::<u8>(), prop::sample::select(vec![1u64, 1_000, MIN as u64, HOUR as u64]))
             .prop_map(|(which, longer)| Op::Revise { which, longer }),
-        4 => (d(), back(), a(), recv())
-            .prop_map(|(device, back, act, recv)| Op::Open { device, back, act, recv }),
+        // Opens of anything an event can name (not the local selection),
+        // from anything or from nothing said.
+        4 => (d(), back(), o(), prop::option::of(o()), recv())
+            .prop_map(|(device, back, act, from, recv)| Op::Open { device, back, act, from, recv }),
         // Sometimes dated ahead of the clock, as after the clock is set back.
         2 => (d(), prop_oneof![5 => back(), 1 => prop::sample::select(vec![-1, -MIN, -HOUR])], recv())
             .prop_map(|(device, back, recv)| Op::Unlock { device, back, recv }),
@@ -1283,16 +1288,19 @@ impl Play {
                 device: d,
                 back,
                 act,
+                from,
                 recv,
             } => {
-                let activity = &activities()[*act as usize % 6];
-                let session = CoreEvent::Session(Session {
-                    kind: SessionKind::Open,
-                    app: activity.app.clone(),
-                    service: activity.service.clone(),
-                    category: activity.category.clone(),
-                    cause: SessionCause::Unknown,
-                });
+                // Any activity but the local selection, which no event can
+                // name, opened from any of them or from nothing said.
+                let pool = activities();
+                let pool: Vec<&Activity> = pool.iter().filter(|a| a.local.is_none()).collect();
+                let pick = |i: u8| front(pool[i as usize % pool.len()]);
+                let session = CoreEvent::Session(Session::open(
+                    pick(*act),
+                    from.map(pick),
+                    SessionCause::Unknown,
+                ));
                 let device = device(*d);
                 self.core(&device, detail(&device), *recv, now.minus(*back), session);
             }
@@ -1301,13 +1309,7 @@ impl Play {
                 back,
                 recv,
             } => {
-                let session = CoreEvent::Session(Session {
-                    kind: SessionKind::Unlock,
-                    app: None,
-                    service: None,
-                    category: None,
-                    cause: SessionCause::Unknown,
-                });
+                let session = CoreEvent::Session(Session::unlock());
                 let device = device(*d);
                 self.core(&device, detail(&device), *recv, now.minus(*back), session);
             }
@@ -1901,6 +1903,7 @@ fn a_replay_is_given_only_the_last_version_of_a_revised_interval() {
         device: 0,
         back: 0,
         act: 0,
+        from: None,
         recv: Recv::Unsent,
     };
     let case = Case {

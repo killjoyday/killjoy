@@ -12,6 +12,9 @@ describe('eventText', () => {
   it('describes core events', () => {
     expect(eventText(ev('core/usage', { seconds: 90, domain: 'youtube.com', service: 'youtube' }), ctx)).toBe('YouTube (youtube.com) for 2m');
     expect(eventText(ev('core/session', { kind: 'open', app: 'firefox', cause: 'notification' }), ctx)).toBe('Opened firefox from a notification');
+    expect(
+      eventText(ev('core/session', { kind: 'open', app: 'firefox', domain: 'youtube.com', service: 'youtube', section: 'shorts', from: { app: 'firefox' } }), ctx),
+    ).toBe('Opened YouTube (youtube.com), shorts');
     expect(eventText(ev('core/receipt', { kind: 'attempt', rule: 'r_a', action: 'block', app: 'firefox', detail: 'youtube.com' }), ctx)).toBe(
       'Tried to open: block on firefox, youtube.com (Video budget)',
     );

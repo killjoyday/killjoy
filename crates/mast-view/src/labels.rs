@@ -66,6 +66,34 @@ impl Labeler {
         self.mappings.insert((order, id), mapping);
     }
 
+    /// Whether a site could be under `label`, for deciding whether a block
+    /// on it can be reached through a browser. It could if the catalogue
+    /// gives the service a domain (for a category, any service under it),
+    /// if the catalogue doesn't know the label (fail closed), or if a
+    /// mapping adds a domain, a section or a service to it or to a label
+    /// under it. A mapping that adds only apps doesn't bring a site.
+    pub fn may_name_a_site(&self, label: &Label) -> bool {
+        let catalogue = match label {
+            Label::Service(service) => {
+                self.catalog.category_of_service(service).is_none()
+                    || !self.catalog.domains_of(service).is_empty()
+            }
+            Label::Category(category) => {
+                self.catalog.category(category).is_none()
+                    || !self.catalog.domains_of_category(category).is_empty()
+            }
+        };
+        catalogue
+            || self.mappings.values().any(|m| {
+                let under = match (label, &m.label) {
+                    (Label::Service(a), Label::Service(b)) => a == b,
+                    (Label::Category(a), Label::Category(b)) => category_covers(a, b),
+                    _ => false,
+                };
+                under && m.op == MappingOp::Add && !matches!(m.member, Matcher::App(_))
+            })
+    }
+
     /// The catalogue's labels: what goes on recorded events and on the
     /// activities the engine decides about.
     pub fn own(&self, app: Option<&str>, domain: Option<&str>) -> Labels {

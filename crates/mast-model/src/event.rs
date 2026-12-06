@@ -197,17 +197,94 @@ impl PresenceState {
     }
 }
 
+/// An unlock, or something coming to the front (an open).
+///
+/// An open says what came to the front and, in `from`, what was in front
+/// just before it. A limit on opens of a target counts an open that the
+/// target matches and whose `from` it doesn't: the moment the front moves
+/// into the target from outside it (`docs/engine.md`, "Aggregates"). So
+/// moving between two pages of one site, or from a site's home page to one
+/// of its sections, is an open of the section but not of the site, and
+/// moving between sites in a browser is not an open of the browser. An open
+/// without `from` (nothing was in front, or a device recorded it before
+/// `from` existed) counts for every target it matches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub kind: SessionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// Registrable domain, when the app is a browser showing a site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// The section inside the service, where it can be seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// For an open: what was in front just before it, if anything was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Front>,
     #[serde(default)]
     pub cause: SessionCause,
+}
+
+/// What was in front: an app, and the site and section it showed, with the
+/// labels the catalogue gave it when it was recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Front {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+}
+
+impl Session {
+    /// An unlock, which names nothing.
+    pub fn unlock() -> Self {
+        Self {
+            kind: SessionKind::Unlock,
+            app: None,
+            domain: None,
+            service: None,
+            category: None,
+            section: None,
+            from: None,
+            cause: SessionCause::Unknown,
+        }
+    }
+
+    /// An open of `front`, from what was in front before it.
+    pub fn open(front: Front, from: Option<Front>, cause: SessionCause) -> Self {
+        Self {
+            kind: SessionKind::Open,
+            app: front.app,
+            domain: front.domain,
+            service: front.service,
+            category: front.category,
+            section: front.section,
+            from,
+            cause,
+        }
+    }
+
+    /// What came to the front, for an open.
+    pub fn front(&self) -> Front {
+        Front {
+            app: self.app.clone(),
+            domain: self.domain.clone(),
+            service: self.service.clone(),
+            category: self.category.clone(),
+            section: self.section.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
