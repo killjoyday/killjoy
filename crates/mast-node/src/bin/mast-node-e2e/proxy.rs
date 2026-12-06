@@ -1,14 +1,16 @@
 //! A relay that lies by leaving things out, for the end-to-end checks of
 //! what a device does when the relay withholds something and later hands
-//! it over (`docs/security.md`, decisions D and G).
+//! it over (`docs/security.md`, decisions D and G), or by listing a grant
+//! as registered at another time (question F).
 //!
 //! It listens on a local port and passes every request through to the real
 //! relay, HTTP and the subscription's WebSocket alike, except that it drops
 //! what it has been told to hold: events of one sender in one stream, from
 //! `GET /events` answers and the subscription, and grants of one client, from
-//! `GET /grants` answers. It sees what the relay sees, envelopes and grants,
-//! and nothing more; it can't read an event. `release` stops holding, after
-//! which the relay hands everything over when asked.
+//! `GET /grants` answers; and it moves the `registered_at` of one client's
+//! grants in `GET /grants` answers when told to. It sees what the relay
+//! sees, envelopes and grants, and nothing more; it can't read an event.
+//! `release` stops all of it, after which the relay's own answers pass.
 //!
 //! One request per connection: answers say `connection: close`.
 
@@ -31,6 +33,9 @@ pub enum Hold {
     Events { stream: StreamId, sender: ClientId },
     /// `client`'s grants.
     Grant { client: ClientId },
+    /// Not a hold: `client`'s grants listed as registered `by_ms` later
+    /// (earlier, if negative) than the relay registered them.
+    Restamp { client: ClientId, by_ms: i64 },
 }
 
 #[derive(Default)]
@@ -117,7 +122,7 @@ fn filter_events(shared: &Mutex<Shared>, events: &mut Vec<Value>) -> bool {
             Hold::Events { stream, sender } => {
                 envelope["stream"] == stream.as_str() && envelope["sender"] == sender.as_str()
             }
-            Hold::Grant { .. } => false,
+            Hold::Grant { .. } | Hold::Restamp { .. } => false,
         });
         if held {
             dropped.push(envelope["id"].as_str().unwrap_or_default().to_owned());
@@ -139,18 +144,36 @@ fn grant_client(grant: &str) -> Option<String> {
     json["client"].as_str().map(str::to_owned)
 }
 
-/// Removes held grants from a `GET /grants` answer.
+/// Removes held grants from a `GET /grants` answer, and restamps the ones
+/// to restamp. The relay lists grants in registration order, and so does
+/// what is left: a restamped grant is moved to where its new time puts it.
 fn filter_grants(shared: &Mutex<Shared>, listed: &mut Value) {
     let mut shared = lock(shared);
     let Some(grants) = listed["grants"].as_array_mut() else {
         return;
     };
+    for g in grants.iter_mut() {
+        let client = g["grant"].as_str().and_then(grant_client);
+        for hold in &shared.holds {
+            if let Hold::Restamp {
+                client: moved,
+                by_ms,
+            } = hold
+            {
+                if client.as_deref() == Some(moved.as_str()) {
+                    let at = g["registered_at"].as_i64().unwrap_or_default();
+                    g["registered_at"] = (at + by_ms).into();
+                }
+            }
+        }
+    }
+    grants.sort_by_key(|g| g["registered_at"].as_i64().unwrap_or_default());
     let mut dropped = Vec::new();
     grants.retain(|g| {
         let client = g["grant"].as_str().and_then(grant_client);
         let held = shared.holds.iter().any(|hold| match hold {
             Hold::Grant { client: held } => client.as_deref() == Some(held.as_str()),
-            Hold::Events { .. } => false,
+            Hold::Events { .. } | Hold::Restamp { .. } => false,
         });
         if held {
             dropped.push(format!("grant:{}", client.unwrap_or_default()));

@@ -3,6 +3,7 @@
 // reproduces it from the inputs (ids, derivations, signing inputs,
 // signatures, and ciphertexts where the vector fixes the randomness).
 
+import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { describe, expect, it } from "vitest";
 import {
   AccountSecret,
@@ -20,6 +21,7 @@ import {
   type SignedKind,
   authHeaders,
   b64,
+  concat,
   clientIdFor,
   decodeEvent,
   eventAad,
@@ -411,6 +413,22 @@ describe("pairing.json", () => {
     expect(() => PairingSecret.generate().openRequest(pairing.request.box)).toThrowError("could not decrypt");
     // A request box doesn't parse as a response.
     expect(() => secret.openResponse(pairing.request.box)).toThrowError(/malformed/);
+  });
+
+  // docs/security.md, question F: the answer carries the admitting device's
+  // cut-off. Builds on either side of it still pair.
+  it("reads an answer with no cut-off, and ignores fields it doesn't know", () => {
+    const response = secret.openResponse(pairing.response.box);
+    expect(response.first_v2).toBe(1_796_100_000_000);
+    // From a device on a build before the cut-off was handed over.
+    const { first_v2: _, ...older } = response;
+    expect(secret.openResponse(secret.sealResponse(older)).first_v2).toBeUndefined();
+    // A build before it read the newer answer as this one reads a field from
+    // a build after it: by leaving it out.
+    const nonce = new Uint8Array(12);
+    const sealed = chacha20poly1305(secret.key(), nonce).encrypt(utf8(JSON.stringify({ ...response, later_field: 1 })));
+    const later = secret.openResponse(b64(concat(nonce, sealed)));
+    expect(later).toEqual(response);
   });
 });
 

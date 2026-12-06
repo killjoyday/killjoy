@@ -10,7 +10,7 @@ use mast_store::StoredGrant;
 use mast_sync::RegisteredPrune;
 
 use super::*;
-use crate::account::{device_rule_caps, device_streams};
+use crate::account::{device_rule_caps, device_streams, Account};
 use crate::clock::{Clock, FakeClock};
 use crate::node::NodeConfig;
 use crate::testing::FakePlatform;
@@ -649,4 +649,178 @@ async fn the_cut_off_for_version_1_grants_is_pinned_and_disputes_are_tamper_rece
         .collect();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("not followed"));
+}
+
+/// What a device joining is handed, as the fixture's root would answer a
+/// phone pairing with it: a full device grant for `phone`, with the root's
+/// pinned cut-off unless `first_v2` says otherwise.
+fn answer_for(
+    st: &crate::state::State,
+    phone: &Identity,
+    first_v2: Option<TimeMs>,
+) -> mast_model::PairingResponse {
+    let grant = sign_payload(
+        &st.account.identity,
+        &GrantPayload {
+            v: mast_model::GRANT_VERSION,
+            account: st.account.id.clone(),
+            client: phone.client_id().clone(),
+            sign_key: phone.sign_key().to_b64(),
+            enc_key: phone.enc_key().to_b64(),
+            kind: ClientKind::Device,
+            person: st.account.person.clone(),
+            person_key: st.account.person_key().unwrap(),
+            streams: device_streams(),
+            rules: Some(device_rule_caps()),
+            issue: true,
+            issued_at: START,
+            expires_at: None,
+            issuer: st.me().clone(),
+        },
+    );
+    mast_model::PairingResponse {
+        relay: "http://127.0.0.1:9".into(),
+        account: st.account.id.clone(),
+        person: st.account.person.clone(),
+        grant,
+        roots: st.account.roots.clone(),
+        account_secret: st.account.roster.secret.to_b64().to_string(),
+        ext_stream: None,
+        first_v2,
+    }
+}
+
+/// The relay's listing as a joining device gets it: the root grant
+/// registered at `root_at`, the phone's grant an hour after.
+fn listing(
+    st: &crate::state::State,
+    answer: &mast_model::PairingResponse,
+    root_at: TimeMs,
+) -> Vec<StoredGrant> {
+    vec![
+        StoredGrant {
+            grant: st.account.grant.clone(),
+            registered_at: root_at,
+        },
+        StoredGrant {
+            grant: answer.grant.clone(),
+            registered_at: root_at.plus(60 * MINUTE),
+        },
+    ]
+}
+
+/// Question F (`docs/security.md`): a device joining pins the cut-off the
+/// admitting device handed over in the pairing answer before it reads the
+/// relay's listing, and joins only if the listing agrees with it. A listing
+/// that moves the first version 2 grant later (as withholding it does in an
+/// account upgraded from version 1) or earlier is refused, so the device
+/// doesn't join; the cut-off it would have pinned is the answer's either way.
+/// An answer from an older build carries no cut-off, and the device takes
+/// the listing's, as before.
+#[test]
+fn a_joining_device_pins_the_cut_off_from_the_pairing_answer() {
+    let f = fixture();
+    let st = f.node.state().unwrap();
+    let pinned = st
+        .account
+        .roster
+        .grants
+        .first_v2()
+        .expect("a version 2 root");
+    let phone = Identity::generate();
+    let answer = answer_for(&st, &phone, Some(pinned));
+    let join = |answer: &mast_model::PairingResponse, root_at: TimeMs| {
+        let mut joined =
+            Account::joined(phone.clone(), answer, "phone".into(), answer.relay.clone()).unwrap();
+        joined.add_grants(&listing(&st, answer, root_at)).unwrap();
+        let checked: Result<()> = if answer.first_v2.is_some() {
+            joined.refuse_contradicted_cut_off()
+        } else {
+            Ok(())
+        };
+        (joined.roster.grants.first_v2(), checked)
+    };
+
+    let refused = |checked: Result<()>, saying: &str| match checked {
+        Err(NodeError::Conflict(message)) => {
+            assert!(message.contains("contradicts the cut-off"), "{message}");
+            assert!(message.contains(&pinned.0.to_string()), "{message}");
+            assert!(message.contains(saying), "{message}");
+        }
+        other => panic!("expected the join refused, got {other:?}"),
+    };
+
+    // Listed later: refused, and the handed-over cut-off is what it held.
+    let (first_v2, checked) = join(&answer, pinned.plus(MINUTE));
+    assert_eq!(first_v2, Some(pinned));
+    refused(
+        checked,
+        "earliest version 2 grant it lists was registered at",
+    );
+
+    // Listed earlier: refused, naming the grant listed before it.
+    let (first_v2, checked) = join(&answer, pinned.plus(-MINUTE));
+    assert_eq!(first_v2, Some(pinned));
+    refused(checked, "before the cut-off");
+
+    // Listed honestly: nothing to refuse.
+    let (first_v2, checked) = join(&answer, pinned);
+    assert_eq!(first_v2, Some(pinned));
+    assert!(checked.is_ok());
+
+    // An older admitting device hands over nothing: the listing sets it.
+    let older = answer_for(&st, &phone, None);
+    let (first_v2, _) = join(&older, pinned.plus(MINUTE));
+    assert_eq!(
+        first_v2,
+        Some(pinned.plus(MINUTE)),
+        "the relay's word, as before"
+    );
+}
+
+/// The cut-off a device saves is its account's. A standalone device saves
+/// its own account's; joining another account, or making one, replaces it
+/// (before, the first one saved stayed and was pinned on the next start,
+/// so a device set up standalone yesterday and paired today needed no
+/// acceptance for rules about someone else from before yesterday), and an
+/// account with no version 2 grant yet drops it.
+#[test]
+fn joining_an_account_replaces_the_cut_off_saved_before() {
+    let f = fixture();
+    let phone = Identity::generate();
+    let (standalone, handed) = {
+        let st = f.node.state().unwrap();
+        let standalone = st.account.roster.grants.first_v2().unwrap();
+        let handed = standalone.plus(-30 * 24 * 60 * MINUTE);
+        let answer = answer_for(&st, &phone, Some(handed));
+        let joined =
+            Account::joined(phone.clone(), &answer, "phone".into(), answer.relay.clone()).unwrap();
+        assert_eq!(
+            st.store.kv_get_json::<TimeMs>("node/first_v2").unwrap(),
+            Some(standalone)
+        );
+        joined.save(&st.store).unwrap();
+        assert_eq!(
+            st.store.kv_get_json::<TimeMs>("node/first_v2").unwrap(),
+            Some(handed)
+        );
+
+        // An account with none yet leaves none saved.
+        let older = answer_for(&st, &phone, None);
+        let fresh =
+            Account::joined(phone.clone(), &older, "phone".into(), older.relay.clone()).unwrap();
+        fresh.save(&st.store).unwrap();
+        assert_eq!(
+            st.store.kv_get_json::<TimeMs>("node/first_v2").unwrap(),
+            None
+        );
+        joined.save(&st.store).unwrap();
+        (standalone, handed)
+    };
+    assert_ne!(standalone, handed);
+    drop(f.node);
+    let reopened = open_in(f.dir.path(), &f.clock, &f.platform);
+    let st = reopened.state().unwrap();
+    assert_eq!(st.me(), phone.client_id());
+    assert_eq!(st.account.roster.grants.first_v2(), Some(handed));
 }

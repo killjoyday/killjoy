@@ -3,9 +3,9 @@
   "id": "m7aly7ug4dnvoz4c",
   "invite": {
     "admitted": {
-      "box": "2ue4yGyhVT-uFERpxkNIWLNLboGhXZkdkBXnlGwFRfmCmu5kBGlfprTH3xVOUrrvtw",
+      "box": "2ue4yGyhVT-uFERpxkNJQ6BWbvztTd4UkQyf43N0NOvPsIeXACOygHYL3pRwGDUVNDvf8A0iwPYhcr0ZacaHYYqt8-InBUmE-Xc",
       "nonce": "2ue4yGyhVT-uFERp",
-      "plaintext": "{\"grant\":\"e30.AA.AA\"}"
+      "plaintext": "{\"first_v2\":1796100000000,\"grant\":\"e30.AA.AA\"}"
     },
     "answer": {
       "box": "CcHNR3nYvSlPYEDhReAKbIF2nMx7RUZyY6D65FMd3E32fR47WpuCpY5Kgq-yV5BVxvwyCq8gb5ihgCO4dtyIF0iPIX1dzwwCEMXTrb5wZsSYPorxpScS5TztT1f_CSuieLRLyrw39s1yQpbQ2NGJx9vwKJ18kK269NBfKv8td7PHKnGMy3pUbJzJLI2r0V3mFy0XqHXTTEiPpWWILvn9dqrKpiyoP1N8qNmSWw",
@@ -29,9 +29,9 @@
     "plaintext": "{\"sign_key\":\"AbD5dw1FYhC_rB7je1e65Jd_gW4gaAAH35kKLqODJb4\",\"enc_key\":\"umSizOZFZqhzfvJfrKL_hcRqfyDWoNO0-L8x89GyKWQ\",\"name\":\"Pixel 9\",\"kind\":\"device\"}"
   },
   "response": {
-    "box": "QcL-dcjQLWOyQEeed_BXxTDtDbgCU_-QhFOh5Mc9ClObQrqlsRVc0Xfgshvmdqru_Edyk4Atr9kfhuIvl0VfjHtSuClNfvxo8NmobuCAFKcHwvwQgKiXd952OSSKn-e-I_lJ9bqHbmgPGy9gxzbuvIwzu7yXy3AlIX_A3ERXiZN9DgUHy-78zPtIUV8wfJOYk3opfhv9a-vCNF_eGVXEzZ-HR_S0bCUH5irOLyGiTCExej-OQwtjFPG87K52aXwy4AUd9W_6M2XgLcYgJ-OXELuNdUNiFd8ZfUydfWN6TIoqmWdMu9WEApntXqDnDtqNUV8Xn9Ie2kflzPeZuGuRHrhu_bw9_F94zE_JnnytQqdXDDurBvs",
+    "box": "QcL-dcjQLWOyQEeed_BXxTDtDbgCU_-QhFOh5Mc9ClObQrqlsRVc0Xfgshvmdqru_Edyk4Atr9kfhuIvl0VfjHtSuClNfvxo8NmobuCAFKcHwvwQgKiXd952OSSKn-e-I_lJ9bqHbmgPGy9gxzbuvIwzu7yXy3AlIX_A3ERXiZN9DgUHy-78zPtIUV8wfJOYk3opfhv9a-vCNF_eGVXEzZ-HR_S0bCUH5irOLyGiTCExej-OQwtjFPG87K52aXwy4AUd9W_6M2XgLcYgJ-OXELuNdUNiFd8ZfUydfWN6TIoqmWdMu9WEApntXqDnDtqNUV8Xn9Ie2kflzPeZuGuRHrhu_bw9rVIUupjRgU4gpHdmgxxHTC-HjQqcT0jhYYkCLkE_2w_MaR7IYewXSf8D",
     "nonce": "QcL-dcjQLWOyQEee",
-    "plaintext": "{\"relay\":\"https://relay.example\",\"account\":\"a_hn52xv7rywl7bblfhygosmh3he\",\"person\":\"p_tbcoq2fizmpojsahkdurcmeww4\",\"grant\":\"e30.AA\",\"roots\":[\"QDjaPg-VJe4ItroGyYLnKQnSAF75ffwbLWn4qNVHhrY\"],\"account_secret\":\"bEsrAW00y5gDr-oi-kCHCiYmRjUCxWjxtcve0xgCj4Y\"}"
+    "plaintext": "{\"relay\":\"https://relay.example\",\"account\":\"a_hn52xv7rywl7bblfhygosmh3he\",\"person\":\"p_tbcoq2fizmpojsahkdurcmeww4\",\"grant\":\"e30.AA\",\"roots\":[\"QDjaPg-VJe4ItroGyYLnKQnSAF75ffwbLWn4qNVHhrY\"],\"account_secret\":\"bEsrAW00y5gDr-oi-kCHCiYmRjUCxWjxtcve0xgCj4Y\",\"first_v2\":1796100000000}"
   },
   "secret": "L-YjwY13NMzPDg"
 }

@@ -138,10 +138,14 @@ async fn relay_now(relay: &RelayClient) -> Result<TimeMs> {
 }
 
 /// The account's grants as the relay lists them, with every grant's payload.
+/// The account's grants as the relay lists them. `first_v2` is a cut-off
+/// for version 1 grants handed over in a pairing answer: it is pinned first,
+/// and a listing that contradicts it is refused, as a device joining does.
 async fn load_grants(
     relay: &RelayClient,
     account: &AccountId,
     roots: &[String],
+    first_v2: Option<TimeMs>,
 ) -> Result<(GrantSet, Vec<GrantPayload>)> {
     let listed = relay.get_grants(account).await?;
     let roots = roots
@@ -149,11 +153,19 @@ async fn load_grants(
         .map(|key| SignPublicKey::from_b64(key))
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut set = GrantSet::new(account.clone(), roots);
+    if let Some(first_v2) = first_v2 {
+        set.pin_first_v2(first_v2);
+    }
     let mut payloads = Vec::new();
     for grant in &listed.grants {
         set.add_grant(&grant.grant, grant.registered_at)?;
         payloads.push(Signed::<GrantPayload>::parse(&grant.grant, account)?.payload);
     }
+    let disputes = set.take_disputes();
+    ensure!(
+        first_v2.is_none() || (disputes.is_empty() && set.earliest_version_2() == first_v2),
+        "the grant listing contradicts the cut-off in the pairing answer: {disputes:?}"
+    );
     for revocation in &listed.revocations {
         set.add_revocation(&revocation.revocation, revocation.registered_at)?;
     }
@@ -618,6 +630,9 @@ async fn admit(relay_url: &str, path: &str, code: &str, spec: &str) -> Result<()
                 .await?;
         }
     }
+    // This device made the account, so its root grant is the account's
+    // first version 2 grant, which the relay can't leave out of its listing.
+    let (set, _) = load_grants(&device.relay, &device.state.account, &device.roots(), None).await?;
     let response = pairing.seal_response(&PairingResponse {
         relay: relay_url.to_owned(),
         account: device.state.account.clone(),
@@ -626,6 +641,7 @@ async fn admit(relay_url: &str, path: &str, code: &str, spec: &str) -> Result<()
         roots: device.roots(),
         account_secret: device.state.account_secret.clone(),
         ext_stream: own.clone(),
+        first_v2: set.first_v2(),
     });
     device
         .relay
@@ -640,7 +656,7 @@ async fn read(relay_url: &str, path: &str, out: &str) -> Result<()> {
     let device = Device::open(relay_url, path)?;
     let account = &device.state.account;
     let now = relay_now(&device.relay).await?;
-    let (set, payloads) = load_grants(&device.relay, account, &device.roots()).await?;
+    let (set, payloads) = load_grants(&device.relay, account, &device.roots(), None).await?;
     let (events, skipped) = read_events(&device.relay, account, &set, &device.keys()?).await?;
 
     // What the engine can't learn from events: who the clients are and which
@@ -776,7 +792,7 @@ async fn pair_finish(relay_url: &str, path: &str, out: &str) -> Result<()> {
 
     // The roots come from the pairing answer, never from the relay.
     let now = relay_now(&relay).await?;
-    let (set, payloads) = load_grants(&relay, &account, &response.roots).await?;
+    let (set, payloads) = load_grants(&relay, &account, &response.roots, response.first_v2).await?;
     let grant = set
         .grant_at(&me, now)
         .ok_or_else(|| anyhow!("this client's grant is not valid"))?

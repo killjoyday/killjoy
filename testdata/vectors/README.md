@@ -108,7 +108,7 @@ The pairing mailbox.
 
 - `secret`: the 10-byte pairing secret. `code` is its 16-character base32 form.
 - `id`: the mailbox id. `key`: the ChaCha20-Poly1305 key, HKDF-SHA256 of the secret with no salt and info `mast/pairing/v1`.
-- `request`, `response`: each `{ plaintext, nonce, box }`. The box is the nonce followed by the ciphertext of `plaintext` with no associated data.
+- `request`, `response`: each `{ plaintext, nonce, box }`. The box is the nonce followed by the ciphertext of `plaintext` with no associated data. The response carries the admitting device's cut-off for version 1 grants, `first_v2`.
 - `invite`: the two mailboxes of "Adding a person" under the same secret: `id` and `key` (info `mast/invite/v2`) of the invitation mailbox, `grant_id` and `grant_key` (info `mast/invite/v2/grant`) of the grant mailbox, and the boxes `invite` and `answer` (under `key`) and `admitted` (under `grant_key`), each `{ plaintext, nonce, box }`.
 
 ### `derivation.json`
