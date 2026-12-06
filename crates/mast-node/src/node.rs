@@ -8,15 +8,16 @@ use std::time::{Duration, Instant};
 
 use mast_api::*;
 use mast_crypto::{
-    countersign_grant, encode_payload, ext_stream_for, new_rule_id, sign_payload, wrap_stream_key,
-    CutOffDispute, EncPublicKey, Identity, PairingSecret, PersonKey, SignPublicKey, Signed,
+    countersign_grant, encode_payload, ext_stream_for, new_rule_id, rules_log, sign_payload,
+    wrap_stream_key, CutOffDispute, EncPublicKey, Identity, PairingSecret, PersonKey,
+    SignPublicKey, Signed,
 };
 use mast_engine::{ActiveBlock, Engine, Facts, Restriction};
 use mast_model::{
     AccountId, Attestation, Body, Cancel, ClientId, ClientKind, CoreEvent, Decoded, EventId,
     GrantPayload, Mapping, PairingRequest, PairingResponse, PersonAdmitted, PersonAnswer,
-    PersonInvite, Receipt, ReceiptKind, Report, Retire, RevocationPayload, Rule, RuleId, RuleKind,
-    SilencePolicy, StreamClass, TimeMs, GRANT_VERSION, MODEL_VERSION,
+    PersonInvite, Receipt, ReceiptKind, Release, Report, Retire, RevocationPayload, Rule, RuleId,
+    RuleKind, SilencePolicy, StreamClass, TimeMs, GRANT_VERSION, MODEL_VERSION,
 };
 use mast_platform::{Observation, ObservationKind, ObservationStream, Outcome, Platform};
 use mast_store::{
@@ -92,6 +93,10 @@ pub struct NodeConfig {
     /// The relay a device with no account asks for the time, until the
     /// person chooses otherwise. Defaults to [`DEFAULT_TIME_RELAY`].
     pub time_relay: Option<String>,
+    /// How long a release of a revoked device's missing rules waits:
+    /// [`mast_model::RELEASE_DELAY_MS`]. Only a debug build can shorten it,
+    /// for end-to-end tests, with `with_release_delay`.
+    release_delay_ms: i64,
 }
 
 impl NodeConfig {
@@ -109,7 +114,19 @@ impl NodeConfig {
             clock: Arc::new(SystemClock::new()),
             secrets: None,
             time_relay: DEFAULT_TIME_RELAY.map(str::to_owned),
+            release_delay_ms: mast_model::RELEASE_DELAY_MS,
         }
+    }
+
+    /// Shortens the wait before a release of a revoked device's missing
+    /// rules takes effect, so an end-to-end test can see it happen. Every
+    /// device of the account must use the same wait. Only in debug builds:
+    /// a release build always waits [`mast_model::RELEASE_DELAY_MS`], and
+    /// nothing a client sends can change it.
+    #[cfg(debug_assertions)]
+    pub fn with_release_delay(mut self, ms: i64) -> Self {
+        self.release_delay_ms = ms;
+        self
     }
 
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
@@ -300,7 +317,8 @@ impl Node {
             store.kv_get_json(REVOKED_KEY)?.unwrap_or(false) && !account.standalone();
         let pruned_at: Option<TimeMs> = store.kv_get_json(PRUNED_AT_KEY)?;
         let opened_at = time.now(clock.as_ref());
-        let facts = account.facts(opened_at);
+        let mut facts = account.facts(opened_at);
+        facts.release_delay_ms = config.release_delay_ms;
         let mut state = State {
             store,
             clock: clock.clone(),
@@ -331,6 +349,7 @@ impl Node {
             pruned_since_open: false,
             events: events.clone(),
             outbox: outbox.clone(),
+            release_delay_ms: config.release_delay_ms,
         };
         state.rebuild_engine()?;
         state.recover_open()?;
@@ -3281,6 +3300,132 @@ impl Node {
         Ok(Recorded { event: event.id })
     }
 
+    /// `GET /releases`: the devices this device is missing `rules` events
+    /// from, and every release of a revoked device's missing rules.
+    pub async fn releases(&self) -> Result<Releases> {
+        let st = self.state()?;
+        let now = st.engine_now();
+        let pruned = st.misused_prune_clients();
+        let history = StoreHistory(&st.store);
+        let reader = Reader {
+            history: &history,
+            roster: &st.account.roster,
+            facts: &st.facts,
+            labeler: &st.labeler,
+            zone: &st.zone,
+            name: &st.account.settings.device_name,
+            open: st.open_events(),
+        };
+        Ok(reader.releases(&st.engine, &now, &pruned)?)
+    }
+
+    /// `POST /devices/{id}/release`: gives up the `rules` events of another
+    /// device of the account that this account's devices don't hold
+    /// (`docs/protocol.md`, "Giving up a revoked device's missing rules").
+    /// Revokes the device first if it isn't revoked yet, then records a
+    /// `core/release` naming every one of its counted events this device
+    /// holds. It takes effect a week after the relay receives it, on the
+    /// devices it covers that hold those events.
+    pub async fn release_device(&self, device: ClientId) -> Result<ReleaseStarted> {
+        let revoked_at = {
+            let st = self.state()?;
+            if &device == st.me() {
+                return Err(NodeError::bad(
+                    "a device can't give up its own rules: do it from another device",
+                ));
+            }
+            match st.account.clients(st.now()).get(&device) {
+                None => {
+                    return Err(NodeError::NotFound(format!(
+                        "no client {device} on this account"
+                    )))
+                }
+                Some((grant, _)) if grant.kind != ClientKind::Device => {
+                    return Err(NodeError::bad(
+                        "only a device's missing rules can be given up; an app or agent sends no rules log",
+                    ))
+                }
+                Some(_) => {}
+            }
+            st.account.roster.grants.revoked_at(&device)
+        };
+        let revoked_at = match revoked_at {
+            Some(at) => {
+                if self.state()?.revoked {
+                    return Err(NodeError::Forbidden(REVOKED_MESSAGE.into()));
+                }
+                at
+            }
+            None => self.revoke_device(device.clone(), None).await?.revoked_at,
+        };
+        let event = {
+            let mut st = self.state()?;
+            let held = st.rules_sent_by(&device)?;
+            let now = st.now();
+            st.record_core(
+                To::Rules,
+                CoreEvent::Release(Release {
+                    client: device.clone(),
+                    rules: rules_log(&held),
+                }),
+                now,
+                None,
+            )?
+        };
+        // The week counts from the relay's `received` time: send it now.
+        self.send_now().await;
+        self.evaluate().await?;
+        let at = {
+            let st = self.state()?;
+            st.store
+                .get_event(&event.id)?
+                .and_then(|e| e.received)
+                .map(|received| received.plus(st.facts.release_delay_ms))
+        };
+        Ok(ReleaseStarted {
+            event: event.id,
+            device,
+            revoked_at,
+            at,
+        })
+    }
+
+    /// `POST /releases/{event}/cancel`: cancels a release that hasn't taken
+    /// effect. Whether the cancellation counts, and on which devices, is
+    /// for each device to judge: the release's signer's person can cancel
+    /// it everywhere, the released device's person and a root everywhere but
+    /// on the signer's person's own devices.
+    pub async fn cancel_release(&self, release: EventId) -> Result<Recorded> {
+        let event = {
+            let mut st = self.state()?;
+            let known = st
+                .store
+                .get_event(&release)?
+                .filter(|e| e.body.kind == "core/release");
+            let Some(known) = known else {
+                return Err(NodeError::NotFound(format!("no release {release}")));
+            };
+            let now = st.now();
+            if known
+                .received
+                .is_some_and(|received| received.plus(st.facts.release_delay_ms) <= now)
+            {
+                return Err(NodeError::Conflict(format!(
+                    "release {release} has already taken effect"
+                )));
+            }
+            st.record_core(
+                To::Rules,
+                CoreEvent::Cancel(Cancel { retire: release }),
+                now,
+                None,
+            )?
+        };
+        self.evaluate().await?;
+        self.send_now().await;
+        Ok(Recorded { event: event.id })
+    }
+
     /// An app's or a domain's service and category as people see them: the
     /// catalogue with the account's mappings (`docs/node.md`, "Labels").
     /// For screens only; rules apply mappings in the engine, on each
@@ -3759,6 +3904,10 @@ mod retention;
 
 #[path = "ways.rs"]
 mod ways;
+
+#[cfg(test)]
+#[path = "release_tests.rs"]
+mod release_tests;
 
 #[cfg(test)]
 #[path = "node_tests.rs"]

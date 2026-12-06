@@ -22,12 +22,12 @@ use crate::{
     BrowserDecision, BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, BrowserRestriction,
     ClockStatus, CountedPiece, CreateAccount, DecideQuery, Decision, DeclineProposal,
     DeviceContribution, DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery, GrantSummary,
-    GroupBy, InspectPairing, Interval, NewEvent, NewRule, Order, PairingAccepted, PairingCancelled,
-    PairingPreview, PairingStarted, PairingState, ProposalAccepted, ProposalItem, Proposals,
-    Recorded, RetireStarted, Retirement, RuleAccepted, RuleAdded, RuleExplanation, RuleState,
-    Rules, SetTimeRelay, StartPairing, Status, StoredEvent, Template, UsageDetail,
-    UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage, WatchStream,
-    WayHow, WayUse, WayUsed,
+    GroupBy, InspectPairing, Interval, MissingRules, NewEvent, NewRule, Order, PairingAccepted,
+    PairingCancelled, PairingPreview, PairingStarted, PairingState, ProposalAccepted, ProposalItem,
+    Proposals, Recorded, ReleaseInfo, ReleaseStarted, Releases, RetireStarted, Retirement,
+    RuleAccepted, RuleAdded, RuleExplanation, RuleState, Rules, SetTimeRelay, StartPairing, Status,
+    StoredEvent, Template, UsageDetail, UsageDetailQuery, UsageGroup, UsageSummary,
+    UsageSummaryQuery, WatchMessage, WatchStream, WayHow, WayUse, WayUsed,
 };
 
 pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -72,6 +72,8 @@ struct Inner {
     browser_observations: Vec<BrowserObservation>,
     browser_heartbeats: Vec<BrowserHeartbeat>,
     browser_decisions: BTreeMap<(Option<String>, Option<String>), BrowserDecision>,
+    missing: Vec<MissingRules>,
+    releases: Vec<ReleaseInfo>,
 }
 
 impl Default for FakeBackend {
@@ -192,6 +194,8 @@ impl FakeBackend {
                 browser_observations: Vec::new(),
                 browser_heartbeats: Vec::new(),
                 browser_decisions: BTreeMap::new(),
+                missing: Vec::new(),
+                releases: Vec::new(),
             })),
             watchers,
         }
@@ -400,6 +404,28 @@ impl FakeBackend {
         drop(inner);
         self.notify(WatchMessage::Rules);
         rule_state
+    }
+
+    /// Says this device is missing `rules` events from the device `id`, which
+    /// blocks everything here until they arrive or are given up.
+    pub fn set_missing(&self, id: &str, pruned: bool) {
+        let mut inner = self.lock();
+        let Some(device) = inner.devices.iter().find(|d| d.id.as_str() == id) else {
+            return;
+        };
+        let missing = MissingRules {
+            device: device.id.clone(),
+            name: device.name.clone(),
+            person: device.person.clone(),
+            revoked: !device.valid,
+            pruned,
+            blocking: true,
+            released_at: None,
+        };
+        inner.missing.retain(|m| m.device.as_str() != id);
+        inner.missing.push(missing);
+        drop(inner);
+        self.notify(WatchMessage::Rules);
     }
 
     /// Changes a device in the account's list. Does nothing for an unknown id.
@@ -731,6 +757,111 @@ impl Backend for FakeBackend {
             device,
             revoked_at: inner.now(),
         })
+    }
+
+    async fn releases(&self) -> Result<Releases, ApiError> {
+        let mut inner = self.called("releases");
+        let now = inner.now();
+        for missing in &mut inner.missing {
+            missing.blocking = missing.released_at.is_none_or(|at| at > now);
+        }
+        Ok(Releases {
+            missing: inner.missing.clone(),
+            releases: inner.releases.clone(),
+        })
+    }
+
+    async fn release_device(&self, device: ClientId) -> Result<ReleaseStarted, ApiError> {
+        let mut inner = self.called("release_device");
+        if inner.account.is_none() {
+            return Err(ApiError::unavailable("this device has no account"));
+        }
+        let now = inner.now();
+        let entry = inner
+            .devices
+            .iter_mut()
+            .find(|d| d.id == device)
+            .ok_or_else(|| ApiError::not_found(format!("no client {device}")))?;
+        if entry.this_device || entry.kind != ClientKind::Device {
+            return Err(ApiError::bad_request(
+                "only another device's missing rules can be given up",
+            ));
+        }
+        entry.valid = false;
+        let name = entry.name.clone();
+        let at = now.plus(mast_model::RELEASE_DELAY_MS);
+        for missing in inner.missing.iter_mut().filter(|m| m.device == device) {
+            missing.revoked = true;
+            missing.released_at = Some(missing.released_at.map_or(at, |was| was.min(at)));
+        }
+        drop(inner);
+        let event = self.record(
+            StreamClass::Rules,
+            CoreEvent::Release(mast_model::Release {
+                client: device.clone(),
+                rules: mast_model::RulesLog {
+                    count: 0,
+                    hash: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+                },
+            })
+            .to_body(now),
+        );
+        let mut inner = self.lock();
+        let by_name = inner
+            .devices
+            .iter()
+            .find(|d| d.this_device)
+            .map(|d| d.name.clone())
+            .unwrap_or_default();
+        inner.releases.push(ReleaseInfo {
+            event: event.id.clone(),
+            device: device.clone(),
+            device_name: name,
+            by: ClientId::new_unchecked(DEVICE),
+            by_name,
+            requested: Some(now),
+            at: Some(at),
+            counts_here: true,
+            cancelled: false,
+            can_cancel: true,
+        });
+        drop(inner);
+        self.notify(WatchMessage::Rules);
+        Ok(ReleaseStarted {
+            event: event.id,
+            device,
+            revoked_at: now,
+            at: Some(at),
+        })
+    }
+
+    async fn cancel_release(&self, release: EventId) -> Result<Recorded, ApiError> {
+        let mut inner = self.called("cancel_release");
+        let now = inner.now();
+        let entry = inner
+            .releases
+            .iter_mut()
+            .find(|r| r.event == release && r.at.is_none_or(|at| at > now))
+            .ok_or_else(|| ApiError::not_found(format!("no pending release {release}")))?;
+        entry.cancelled = true;
+        entry.can_cancel = false;
+        let device = entry.device.clone();
+        let still: Option<TimeMs> = inner
+            .releases
+            .iter()
+            .filter(|r| r.device == device && r.counts_here && !r.cancelled)
+            .filter_map(|r| r.at)
+            .min();
+        for missing in inner.missing.iter_mut().filter(|m| m.device == device) {
+            missing.released_at = still;
+        }
+        drop(inner);
+        let event = self.record(
+            StreamClass::Rules,
+            CoreEvent::Cancel(mast_model::Cancel { retire: release }).to_body(self.now()),
+        );
+        self.notify(WatchMessage::Rules);
+        Ok(Recorded { event: event.id })
     }
 
     async fn usage_summary(&self, query: UsageSummaryQuery) -> Result<UsageSummary, ApiError> {

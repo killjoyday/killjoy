@@ -118,6 +118,18 @@ impl Backend for Node {
         Ok(Node::explain_rule(self, rule).await?)
     }
 
+    async fn releases(&self) -> Result<Releases, ApiError> {
+        Ok(Node::releases(self).await?)
+    }
+
+    async fn release_device(&self, device: ClientId) -> Result<ReleaseStarted, ApiError> {
+        Ok(Node::release_device(self, device).await?)
+    }
+
+    async fn cancel_release(&self, event: EventId) -> Result<Recorded, ApiError> {
+        Ok(Node::cancel_release(self, event).await?)
+    }
+
     async fn cancel_retirement(&self, event: EventId) -> Result<Recorded, ApiError> {
         Ok(Node::cancel_retirement(self, event).await?)
     }

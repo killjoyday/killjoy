@@ -184,6 +184,19 @@ impl State {
 
     /// Whether `device` asked the relay to prune a stream other than its own
     /// `detail` stream. A store error counts as yes, as for rules logs.
+    /// The clients this device counts as missing rules because they asked
+    /// the relay to delete what they may not.
+    pub(crate) fn misused_prune_clients(&self) -> std::collections::BTreeSet<ClientId> {
+        self.store
+            .kv_get_json::<Vec<MisusedPrune>>(MISUSED_PRUNES_KEY)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| m.client)
+            .collect()
+    }
+
     pub(crate) fn pruned_what_it_may_not(&self, device: &ClientId) -> bool {
         match self
             .store

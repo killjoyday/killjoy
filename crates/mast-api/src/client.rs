@@ -19,10 +19,10 @@ use crate::{
     BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount, DecideQuery, Decision,
     DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing,
     JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled, PairingPreview,
-    PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded, RetireStarted,
-    RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartPairing, Status, Template,
-    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay, WatchMessage,
-    WatchQuery, WayUse, WayUsed, PREFIX,
+    PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded, ReleaseStarted, Releases,
+    RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartPairing,
+    Status, Template, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay,
+    WatchMessage, WatchQuery, WayUse, WayUsed, PREFIX,
 };
 
 /// Environment variable that overrides the default socket path.
@@ -264,6 +264,23 @@ impl Client {
 
     pub async fn revoke_device(&self, device: &ClientId) -> Result<DeviceRevoked, ClientError> {
         self.post(&format!("/devices/{device}/revoke"), &serde_json::json!({}))
+            .await
+    }
+
+    pub async fn releases(&self) -> Result<Releases, ClientError> {
+        self.get("/releases").await
+    }
+
+    pub async fn release_device(&self, device: &ClientId) -> Result<ReleaseStarted, ClientError> {
+        self.post(
+            &format!("/devices/{device}/release"),
+            &serde_json::json!({}),
+        )
+        .await
+    }
+
+    pub async fn cancel_release(&self, event: &EventId) -> Result<Recorded, ClientError> {
+        self.post(&format!("/releases/{event}/cancel"), &serde_json::json!({}))
             .await
     }
 

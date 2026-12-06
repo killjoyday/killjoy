@@ -9,6 +9,8 @@ use mast_model::{
     Body, ClientId, ClientKind, CoreEvent, EventId, GrantPayload, MappingOp, RuleKind, RulesLog,
     StreamClass, TimeMs, MODEL_VERSION, RULES_LOG_TYPES,
 };
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 
 use crate::history::{History, Query};
@@ -94,6 +96,42 @@ pub fn is_missing_rules(
             .is_ok_and(|held| holds_rules_log(&held, &log)),
         Err(_) => true,
     }
+}
+
+/// The `core/release` events in the `rules` stream whose prefix of the
+/// released device's rules log this client holds (`Facts::releases_held`):
+/// its own copies of that device's counted events, in `seq` order, number at
+/// least the release's `count` and the first `count` of them hash to its
+/// `hash`. A release names what its signer held, so a client that holds
+/// less still waits for the rest, and one that holds more keeps it all.
+pub fn releases_held(
+    history: &dyn History,
+    roster: &Roster,
+    refused: &[RefusedRule],
+) -> Result<BTreeSet<EventId>, ViewError> {
+    let releases = history.query(
+        &Query::new()
+            .kind("core/release")
+            .stream(roster.stream(StreamClass::Rules, None)),
+    )?;
+    let mut held = BTreeSet::new();
+    let mut sent: BTreeMap<ClientId, Vec<Logged>> = BTreeMap::new();
+    for event in releases {
+        let Ok(Some(CoreEvent::Release(release))) = CoreEvent::from_body(&event.body) else {
+            continue;
+        };
+        let logged = match sent.get(&release.client) {
+            Some(logged) => logged,
+            None => {
+                let logged = rules_sent_by(history, roster, refused, &release.client)?;
+                sent.entry(release.client.clone()).or_insert(logged)
+            }
+        };
+        if holds_rules_log(logged, &release.rules) {
+            held.insert(event.id);
+        }
+    }
+    Ok(held)
 }
 
 /// Whether a mapping from `sender` changes the labels people see: an add

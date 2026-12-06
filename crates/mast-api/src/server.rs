@@ -34,9 +34,9 @@ use crate::{
     DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery,
     InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled,
     PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded,
-    RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartPairing,
-    Status, Template, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay,
-    WatchQuery, WayUsed, PREFIX,
+    ReleaseStarted, Releases, RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules,
+    SetTimeRelay, StartPairing, Status, Template, UsageDetail, UsageDetailQuery, UsageSummary,
+    UsageSummaryQuery, UseWay, WatchQuery, WayUsed, PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -81,6 +81,9 @@ pub(crate) fn router_with_shutdown(
         .route("/persons/admit", post(admit_person))
         .route("/devices", get(devices))
         .route("/devices/{id}/revoke", post(revoke_device))
+        .route("/devices/{id}/release", post(release_device))
+        .route("/releases", get(releases))
+        .route("/releases/{event}/cancel", post(cancel_release))
         .route("/usage/summary", get(usage_summary))
         .route("/usage/detail", get(usage_detail))
         .route("/events", get(events).post(add_event))
@@ -248,6 +251,27 @@ async fn revoke_device(
 ) -> ApiResult<DeviceRevoked> {
     let id = ClientId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
     s.backend.revoke_device(id).await.map(Json)
+}
+
+async fn releases(State(s): State<AppState>) -> ApiResult<Releases> {
+    s.backend.releases().await.map(Json)
+}
+
+async fn release_device(
+    State(s): State<AppState>,
+    id: Result<UrlPath<String>, PathRejection>,
+) -> ApiResult<ReleaseStarted> {
+    let id = ClientId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    s.backend.release_device(id).await.map(Json)
+}
+
+async fn cancel_release(
+    State(s): State<AppState>,
+    event: Result<UrlPath<String>, PathRejection>,
+) -> ApiResult<Recorded> {
+    let event =
+        EventId::parse(path_param(event)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    s.backend.cancel_release(event).await.map(Json)
 }
 
 async fn usage_summary(

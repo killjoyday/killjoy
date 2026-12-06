@@ -316,6 +316,8 @@ impl Roster {
                     kind: grant.kind,
                     person: grant.person.clone(),
                     rules: self.rules_history(client),
+                    revoked: self.grants.revoked_at(client),
+                    root: self.grants.is_root_client(client),
                 },
             );
         }
