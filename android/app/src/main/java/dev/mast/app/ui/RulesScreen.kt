@@ -39,19 +39,14 @@ import uniffi.mast_ffi.RuleDraft
 fun RulesScreen(nav: Nav) {
     val context = LocalContext.current
     val revision by Mast.revision.collectAsState()
-    val rules = rememberPolled(5_000, revision) { now -> Mast.device.rules(now) to Mast.device.status() }
+    val list = rememberPolled(5_000, revision) { now -> Mast.device.rules(now) }
     val now = rememberNow(30_000)
     val words = remember { RuleWords { Apps.label(context, it) } }
     Page(
         title = "Rules",
         footer = { PrimaryButton("New rule") { nav.go(Route.NewRule) } },
     ) {
-        if (rules == null) return@Page
-        val (list, status) = rules
-        if (status.removed) {
-            RemovedDeviceNotice { nav.go(Route.Devices) }
-            Gap(16.dp)
-        }
+        if (list == null) return@Page
         if (list.isEmpty()) {
             Text(
                 "Nothing is limited yet. A rule starts the moment you add it, and is deliberately slower to take away.",

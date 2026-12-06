@@ -1,5 +1,6 @@
 package dev.mast.app.platform
 
+import android.content.Context
 import dev.mast.app.MastApp
 import dev.mast.app.core.Mast
 import uniffi.mast_ffi.ApplyOutcome
@@ -12,7 +13,7 @@ import uniffi.mast_ffi.PlatformDirective
  * callback interface. Runs on the dedicated Rust callback thread, never on
  * the main thread or a Tokio worker.
  */
-class AndroidPlatform : PlatformCallback {
+class AndroidPlatform(private val context: Context) : PlatformCallback {
     override fun capabilities(): PlatformCapabilities {
         val accessibility = ServiceState.accessibilityConnected
         return PlatformCapabilities(
@@ -47,5 +48,6 @@ class AndroidPlatform : PlatformCallback {
 
     override fun onRulesChanged() {
         Mast.rulesChanged()
+        ProposalNotifier.check(context)
     }
 }

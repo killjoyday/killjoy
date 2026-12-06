@@ -62,7 +62,7 @@ fun SettingsScreen(nav: Nav) {
                 TextAction("Create a new account") { nav.go(Route.CreateAccount) }
             }
             status.removed -> {
-                RemovedDeviceNotice { nav.go(Route.Devices) }
+                RemovedDeviceNotice { nav.go(Route.JoinAccount) }
             }
             else -> {
                 val activeCount = accountData.devices.count { it.valid }
@@ -87,8 +87,8 @@ fun SettingsScreen(nav: Nav) {
                     Quiet(AccountWords.friendlyError(status.relayError))
                 }
                 Gap(4.dp)
-                TextAction("Manage devices") { nav.go(Route.Devices) }
-                TextAction("Link another device") { nav.go(Route.AdmitDevice) }
+                TextAction("Devices, apps and agents") { nav.go(Route.Devices) }
+                TextAction("Link a device, app or agent") { nav.go(Route.AdmitDevice) }
             }
         }
 

@@ -41,226 +41,6 @@ import uniffi.mast_ffi.DeviceInfoView
 import uniffi.mast_ffi.DeviceStatus
 import uniffi.mast_ffi.PairingStateView
 
-private class DevicesData(val status: DeviceStatus, val devices: List<DeviceInfoView>)
-
-/** The account's devices, their last heartbeat, what each can enforce, and sync state. */
-@Composable
-fun DevicesScreen(nav: Nav) {
-    val revision by Mast.revision.collectAsState()
-    val data = rememberPolled(4_000, revision) {
-        DevicesData(Mast.device.status(), Mast.device.devices())
-    }
-    val now = rememberNow(15_000)
-
-    Page(
-        title = "Devices",
-        onBack = nav::back,
-        footer = data?.takeIf { it.status.account != null && !it.status.removed }?.let {
-            { PrimaryButton("Link another device") { nav.go(Route.AdmitDevice) } }
-        },
-    ) {
-        if (data == null) return@Page
-        val status = data.status
-        val account = status.account
-
-        if (account == null) {
-            Text(
-                "Only this phone is here. Link an account so your rules and daily limits count across all of your devices.",
-                style = MastType.body,
-                color = colors.fog,
-            )
-            Gap(20.dp)
-            PrimaryButton("Join an existing account") { nav.go(Route.JoinAccount) }
-            Gap(6.dp)
-            TextAction("Create a new account") { nav.go(Route.CreateAccount) }
-            return@Page
-        }
-
-        if (status.removed) {
-            RemovedDeviceNotice()
-            Gap(20.dp)
-        } else {
-            val (syncLabel, tone) = AccountWords.syncState(status, now)
-            Fact(
-                "Sync",
-                syncLabel,
-                when (tone) {
-                    SyncTone.Quiet -> colors.fog
-                    SyncTone.Active -> colors.tide
-                    SyncTone.Warn -> colors.brass
-                    SyncTone.Alert -> colors.flare
-                },
-            )
-            Fact("Relay", AccountWords.relayHost(account.relay))
-            if (!account.connected && status.relayError != null) {
-                Gap(4.dp)
-                Text(AccountWords.friendlyError(status.relayError), style = MastType.small, color = colors.flare)
-            }
-            Gap(8.dp)
-            Divider()
-        }
-
-        val active = data.devices.filter { it.valid }
-        val removed = data.devices.filter { !it.valid }
-
-        if (active.isNotEmpty()) {
-            Heading(if (active.size == 1) "1 device" else "${active.size} devices")
-            for (device in active) {
-                DeviceRow(device, now) { nav.go(Route.DeviceDetail(device.id)) }
-            }
-        } else {
-            Heading("No active devices")
-            Quiet("No active devices are listed on this account.")
-        }
-
-        if (removed.isNotEmpty()) {
-            Heading("Removed")
-            for (device in removed) {
-                DeviceRow(device, now) { nav.go(Route.DeviceDetail(device.id)) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DeviceRow(device: DeviceInfoView, now: Long, onClick: () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                device.name.ifBlank { device.id },
-                style = MastType.strong,
-                color = if (device.valid) colors.ink else colors.fog,
-                modifier = Modifier.weight(1f),
-            )
-            val tag = when {
-                !device.valid -> "Removed"
-                device.thisDevice -> "This phone"
-                device.kind != "device" -> device.kind.replaceFirstChar(Char::uppercase)
-                else -> AccountWords.lastSeen(device.lastHeartbeat, now)
-            }
-            Text(
-                tag,
-                style = MastType.small,
-                color = when {
-                    !device.valid -> colors.flare
-                    device.thisDevice -> colors.tide
-                    else -> colors.fog
-                },
-            )
-        }
-        Quiet(AccountWords.capabilitiesLine(device.capabilities))
-        if (device.thisDevice && device.lastHeartbeat != null) {
-            Quiet("Last heartbeat ${AccountWords.lastSeen(device.lastHeartbeat, now).lowercase()}")
-        }
-    }
-}
-
-/** One device's full details and hold-to-commit removal for other devices. */
-@Composable
-fun DeviceDetailScreen(nav: Nav, deviceId: String) {
-    val revision by Mast.revision.collectAsState()
-    val data = rememberPolled(4_000, revision, deviceId) {
-        DevicesData(Mast.device.status(), Mast.device.devices())
-    }
-    val now = rememberNow(15_000)
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    Page(onBack = nav::back) {
-        if (data == null) return@Page
-        val device = data.devices.firstOrNull { it.id == deviceId }
-        if (device == null) {
-            Text("Device not found", style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
-            Quiet("This device isn't on the account.")
-            return@Page
-        }
-        val status = data.status
-        Text(
-            device.name.ifBlank { device.id },
-            style = MastType.headline,
-            color = colors.ink,
-            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
-        )
-        Text(
-            when {
-                !device.valid -> "Removed from this account."
-                device.thisDevice -> "This phone."
-                else -> "Linked ${device.kind} on your account."
-            },
-            style = MastType.body,
-            color = if (!device.valid) colors.flare else colors.fog,
-        )
-
-        Gap(20.dp)
-        Divider()
-        Gap(8.dp)
-        Fact("Status", if (device.valid) "Active" else "Removed", if (device.valid) colors.fog else colors.flare)
-        Fact("Last seen", AccountWords.lastSeen(device.lastHeartbeat, now))
-        device.capabilities?.let { caps ->
-            Fact("Platform", AccountWords.platformName(caps.platform))
-            Fact(
-                "Observes",
-                if (caps.observe.isEmpty()) "Nothing" else AccountWords.observeWords(caps.observe).replaceFirstChar(Char::uppercase),
-            )
-            Fact(
-                "Enforces",
-                if (caps.enforce.isEmpty()) "Nothing" else AccountWords.actionWords(caps.enforce).replaceFirstChar(Char::uppercase),
-            )
-        }
-        Fact("Device id", device.id.take(12) + "…")
-        Gap(8.dp)
-        Divider()
-
-        if (!device.thisDevice && device.valid && status.account != null && !status.removed) {
-            Heading("Remove this device")
-            Text(
-                "Removing ${device.name} revokes its access at once. The relay stops accepting its events, stream keys are rotated for your remaining devices, and it will stop syncing.",
-                style = MastType.body,
-                color = colors.ink,
-            )
-            error?.let {
-                Gap(10.dp)
-                Text(it, style = MastType.small, color = colors.flare)
-            }
-            Gap(16.dp)
-            HoldButton(
-                text = if (busy) "Removing…" else "Hold to remove device",
-                enabled = !busy,
-            ) {
-                busy = true
-                error = null
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching { Mast.device.revokeDevice(device.id) }
-                    }
-                    busy = false
-                    result.onSuccess {
-                        Mast.rulesChanged()
-                        nav.back()
-                    }.onFailure { problem ->
-                        error = AccountWords.friendlyError(problem.message)
-                    }
-                }
-            }
-        } else if (device.thisDevice && device.valid && status.account != null && !status.removed) {
-            Gap(20.dp)
-            Quiet("A device can't remove itself. To remove this phone from the account, remove it from another linked device.")
-        }
-    }
-}
-
 /** Creates a new account on a relay with this phone as its first device. */
 @Composable
 fun CreateAccountScreen(nav: Nav) {
@@ -348,6 +128,11 @@ fun JoinAccountScreen(nav: Nav) {
     var deviceName by rememberSaveable { mutableStateOf(Mast.defaultDeviceName(context)) }
     var relay by rememberSaveable { mutableStateOf(Mast.DEFAULT_RELAY) }
     var pairing by remember { mutableStateOf<PairingStateView>(PairingStateView.None) }
+    // A removed phone rejoins through the relay its account is on.
+    LaunchedEffect(Unit) {
+        val known = withContext(Dispatchers.IO) { runCatching { Mast.device.status().account?.relay }.getOrNull() }
+        if (known != null && relay == Mast.DEFAULT_RELAY) relay = known
+    }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val now = rememberNow(1_000)
@@ -470,105 +255,43 @@ fun JoinAccountScreen(nav: Nav) {
     }
 }
 
-/** Admits another device into this account by entering the pairing code it shows. */
+/**
+ * Shown when another device removed this phone from the account: what that
+ * means, and how to come back. [onRejoin] opens the pairing screen.
+ */
 @Composable
-fun AdmitDeviceScreen(nav: Nav) {
-    val scope = rememberCoroutineScope()
-    var code by rememberSaveable { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var linkedName by rememberSaveable { mutableStateOf<String?>(null) }
-
-    if (linkedName != null) {
-        Page(
-            title = "Device linked",
-            footer = { PrimaryButton("Done") { nav.back() } },
-        ) {
-            Text(
-                "$linkedName is now on your account.",
-                style = MastType.sentence,
-                color = colors.ink,
-            )
-            Gap(12.dp)
-            Text(
-                "Keys have been shared with it. Its rules and usage will appear here as soon as it finishes syncing.",
-                style = MastType.body,
-                color = colors.fog,
-            )
-        }
-        return
-    }
-
-    val cleaned = AccountWords.cleanPairingCode(code)
-    val canSubmit = !busy && AccountWords.isCompletePairingCode(cleaned)
-
-    Page(
-        title = "Link another device",
-        onBack = nav::back,
-        footer = {
-            error?.let {
-                Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp))
-            }
-            PrimaryButton(if (busy) "Linking…" else "Link this device", enabled = canSubmit) {
-                busy = true
-                error = null
-                scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching { Mast.device.acceptPairing(cleaned) }
-                    }
-                    busy = false
-                    result.onSuccess { accepted ->
-                        Mast.rulesChanged()
-                        linkedName = accepted.name.ifBlank { accepted.deviceId }
-                    }.onFailure { problem ->
-                        error = AccountWords.friendlyError(problem.message)
-                    }
-                }
-            }
-        },
-    ) {
+fun RemovedDeviceNotice(onRejoin: (() -> Unit)? = null) {
+    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("This phone was removed from your account", style = MastType.strong, color = colors.flare)
         Text(
-            "Enter the code shown on the device you want to add.",
-            style = MastType.body,
-            color = colors.fog,
-        )
-        Gap(16.dp)
-        OutlinedTextField(
-            value = code,
-            onValueChange = { code = it.take(24); error = null },
-            placeholder = { Text("xxxx-xxxx-xxxx-xxxx", color = colors.fog) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                imeAction = ImeAction.Done,
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Gap(24.dp)
-        Divider()
-        Heading("What this device will be able to do")
-        Text(
-            "Every device on your account is an equal. Once linked, it will be able to read your usage and rules, add new rules, ask to remove rules on their own terms, and link or remove other devices.",
-            style = MastType.body,
-            color = colors.ink,
-        )
-    }
-}
-
-/** Shown when the node reports that another device removed this phone from the account. */
-@Composable
-fun RemovedDeviceNotice(onAction: (() -> Unit)? = null) {
-    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("This device was removed", style = MastType.strong, color = colors.flare)
-        Text(
-            "Another device removed this phone from your account. Rules and usage are no longer syncing with the relay.",
+            "Another device took this phone off your account. The rules it already had still apply here, and its usage still counts on this phone, but nothing syncs with your other devices.",
             style = MastType.small,
             color = colors.ink,
         )
-        if (onAction != null) {
-            TextAction("See devices", onClick = onAction)
+        Text(
+            "To rejoin, get a pairing code on this phone and enter it on a device that is still on the account. This phone joins as a new device and keeps its rules.",
+            style = MastType.small,
+            color = colors.fog,
+        )
+        if (onRejoin != null) {
+            TextAction("Rejoin the account", onClick = onRejoin)
         }
+    }
+}
+
+/** The one line every screen shows while this phone is off its account. */
+@Composable
+fun RemovedBanner(onOpen: () -> Unit) {
+    Column {
+        Text(
+            "Removed from your account. Rules still apply. Tap to rejoin.",
+            style = MastType.small,
+            color = colors.flare,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClickLabel = "Rejoin the account", role = Role.Button, onClick = onOpen)
+                .padding(horizontal = Gutter, vertical = 12.dp),
+        )
+        Divider()
     }
 }

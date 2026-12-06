@@ -107,9 +107,8 @@ fun TodayScreen(nav: Nav) {
 
         if (data.isToday) {
             val account = data.status.account
-            if (data.status.removed) {
-                RemovedDeviceNotice { nav.go(Route.Devices) }
-            } else if (account != null && !account.connected && data.status.relayError != null) {
+            // A removed phone says so in the banner every screen carries.
+            if (!data.status.removed && account != null && !account.connected && data.status.relayError != null) {
                 Notice(
                     "Not syncing right now",
                     AccountWords.friendlyError(data.status.relayError),

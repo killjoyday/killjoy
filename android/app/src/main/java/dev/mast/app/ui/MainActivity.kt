@@ -31,7 +31,14 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import dev.mast.app.core.Mast
 import androidx.compose.ui.unit.dp
 import dev.mast.app.platform.MastService
 import uniffi.mast_ffi.RuleDraft
@@ -54,9 +61,14 @@ sealed interface Route {
     data object CreateAccount : Route
     data object JoinAccount : Route
     data object AdmitDevice : Route
+    data object Proposals : Route
+    data class Proposal(val id: String) : Route
 }
 
-private val tabs = listOf(Route.Today to "Today", Route.Rules to "Rules", Route.Settings to "Settings")
+private val tabs = listOf(Route.Today to "Today", Route.Rules to "Rules", Route.Proposals to "Inbox", Route.Settings to "Settings")
+
+/** What every screen needs to know: whether this phone is off its account, and how many proposals wait. */
+private data class Frame(val linked: Boolean, val removed: Boolean, val proposals: Int)
 
 /** Where the person is: a stack of screens, the last on top. */
 class Nav(start: Route) {
@@ -95,14 +107,19 @@ class MainActivity : ComponentActivity() {
         open(intent)
     }
 
-    /** The block screen links here to show the rule that stopped an app. */
+    /** The block screen links here to show the rule that stopped an app, and a proposal notification to the inbox. */
     private fun open(intent: Intent) {
-        val rule = intent.getStringExtra(EXTRA_RULE) ?: return
-        if (nav.top != Route.Onboarding) nav.reset(Route.Rules, Route.Rule(rule))
+        if (nav.top == Route.Onboarding) return
+        intent.getStringExtra(EXTRA_RULE)?.let { nav.reset(Route.Rules, Route.Rule(it)) }
+        if (intent.getBooleanExtra(EXTRA_PROPOSALS, false)) nav.reset(Route.Proposals)
     }
 
     companion object {
         private const val EXTRA_RULE = "rule"
+        private const val EXTRA_PROPOSALS = "proposals"
+
+        fun showProposals(context: Context): Intent =
+            Intent(context, MainActivity::class.java).putExtra(EXTRA_PROPOSALS, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         fun showRule(context: Context, ruleId: String): Intent =
             Intent(context, MainActivity::class.java).putExtra(EXTRA_RULE, ruleId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -122,12 +139,23 @@ object Setup {
 private fun Screens(nav: Nav) {
     BackHandler(enabled = nav.stack.size > 1) { nav.back() }
     val holder = rememberSaveableStateHolder()
+    val revision by Mast.revision.collectAsState()
+    val frame = rememberPolled(5_000, revision) {
+        runCatching {
+            val status = Mast.device.status()
+            val linked = status.account != null
+            Frame(linked, status.removed, if (linked) Mast.device.proposals().size else 0)
+        }.getOrNull()
+    }
     Column(
         Modifier
             .fillMaxSize()
             .background(colors.page)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
+        if (frame?.removed == true && nav.top != Route.JoinAccount && nav.top != Route.Onboarding) {
+            RemovedBanner { nav.go(Route.JoinAccount) }
+        }
         AnimatedContent(
             targetState = nav.stack.size to nav.top,
             transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(90)) },
@@ -151,21 +179,28 @@ private fun Screens(nav: Nav) {
                         is Route.DeviceDetail -> DeviceDetailScreen(nav, route.id)
                         Route.CreateAccount -> CreateAccountScreen(nav)
                         Route.JoinAccount -> JoinAccountScreen(nav)
-                        Route.AdmitDevice -> AdmitDeviceScreen(nav)
+                        Route.AdmitDevice -> AdmitScreen(nav)
+                        Route.Proposals -> ProposalsScreen(nav)
+                        is Route.Proposal -> ProposalScreen(nav, route.id)
                     }
                 }
             }
         }
-        if (nav.stack.size == 1 && tabs.any { it.first == nav.top }) TabBar(nav)
+        if (nav.stack.size == 1 && tabs.any { it.first == nav.top }) TabBar(nav, frame)
     }
 }
 
 @Composable
-private fun TabBar(nav: Nav) {
+private fun TabBar(nav: Nav, frame: Frame?) {
     Column {
         Divider()
-        Row(Modifier.fillMaxWidth().padding(horizontal = Gutter - 12.dp)) {
-            for ((route, name) in tabs) {
+        // Scrolls sideways rather than clipping when the font is large.
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Gutter - 12.dp)) {
+            for ((route, label) in tabs) {
+                // The inbox is for an account's apps and agents; a phone on its own has none.
+                if (route == Route.Proposals && frame?.linked != true && nav.top != Route.Proposals) continue
+                val waiting = if (route == Route.Proposals) frame?.proposals ?: 0 else 0
+                val name = if (waiting > 0) "$label $waiting" else label
                 val selected = nav.top == route
                 Column(
                     Modifier
@@ -174,7 +209,16 @@ private fun TabBar(nav: Nav) {
                         .padding(top = 14.dp, bottom = 12.dp),
                     horizontalAlignment = Alignment.Start,
                 ) {
-                    Text(name, style = MastType.strong, color = if (selected) colors.ink else colors.fog)
+                    Text(
+                        name,
+                        style = MastType.strong,
+                        color = if (selected) colors.ink else colors.fog,
+                        modifier = if (route == Route.Proposals) {
+                            Modifier.semantics { contentDescription = if (waiting == 1) "Proposals, 1 waiting" else "Proposals, $waiting waiting" }
+                        } else {
+                            Modifier
+                        },
+                    )
                     Box(
                         Modifier
                             .padding(top = 5.dp)

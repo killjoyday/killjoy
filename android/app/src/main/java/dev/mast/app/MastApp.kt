@@ -9,7 +9,7 @@ import dev.mast.app.platform.Enforcer
 class MastApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        Mast.open(this, AndroidPlatform())
+        Mast.open(this, AndroidPlatform(this))
         enforcer = Enforcer(this, Mast.device)
     }
 
