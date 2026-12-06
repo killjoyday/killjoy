@@ -203,6 +203,80 @@ impl FakeBackend {
     }
 }
 
+/// Lower-level setters for building a believable state, such as the demo
+/// server's fortnight of data. Each tells open `/watch` streams what changed.
+impl FakeBackend {
+    /// Stores an event from `sender` with the given relay `received` time
+    /// (`None` for an event still in the outbox).
+    pub fn store_event(
+        &self,
+        sender: &str,
+        class: StreamClass,
+        body: Body,
+        received: Option<TimeMs>,
+    ) -> StoredEvent {
+        let mut inner = self.lock();
+        let mut event = inner.store(ClientId::new_unchecked(sender), class, body);
+        event.received = received;
+        if let Some(last) = inner.events.last_mut() {
+            last.received = received;
+        }
+        drop(inner);
+        self.notify(WatchMessage::Event {
+            event: event.clone(),
+        });
+        event
+    }
+
+    /// Records `rule` as received at `received`, then lets `state` set what
+    /// the engine would have worked out (lifted, retiring, retired, …). The
+    /// fake doesn't evaluate rules, so this is how tests show those states.
+    pub fn insert_rule(
+        &self,
+        rule: Rule,
+        received: TimeMs,
+        state: impl FnOnce(&mut RuleState),
+    ) -> RuleState {
+        let event = self.store_event(
+            DEVICE,
+            StreamClass::Rules,
+            CoreEvent::Rule(rule.clone()).to_body(received),
+            Some(received),
+        );
+        let mut rule_state = RuleState {
+            in_force: true,
+            rule,
+            event: event.id,
+            received: Some(received),
+            lifted: false,
+            lifted_until: None,
+            retiring: Vec::new(),
+            retired: None,
+            wins_against: Vec::new(),
+            unreadable: false,
+        };
+        state(&mut rule_state);
+        let mut inner = self.lock();
+        inner.rules.retain(|r| r.rule.id != rule_state.rule.id);
+        inner.rules.push(rule_state.clone());
+        drop(inner);
+        self.notify(WatchMessage::Rules);
+        rule_state
+    }
+
+    /// Changes a device in the account's list. Does nothing for an unknown id.
+    pub fn update_device(&self, id: &str, change: impl FnOnce(&mut DeviceInfo)) {
+        if let Some(device) = self.lock().devices.iter_mut().find(|d| d.id.as_str() == id) {
+            change(device);
+        }
+    }
+
+    /// Puts the device on an account, or makes it standalone with `None`.
+    pub fn set_account(&self, account: Option<AccountStatus>) {
+        self.lock().account = account;
+    }
+}
+
 fn capabilities() -> Capabilities {
     Capabilities {
         platform: "linux".into(),

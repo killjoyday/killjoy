@@ -19,6 +19,8 @@ mod types;
 
 #[cfg(feature = "client")]
 pub mod client;
+#[cfg(all(feature = "testing", feature = "server"))]
+pub mod demo;
 #[cfg(any(feature = "client", feature = "server"))]
 pub mod loopback;
 #[cfg(feature = "server")]
