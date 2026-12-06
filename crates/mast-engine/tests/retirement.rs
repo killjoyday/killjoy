@@ -141,3 +141,33 @@ fn retiring_an_allow_is_instant() {
     assert!(!w.blocked(t().plus(MIN - 1), &youtube()));
     assert!(w.blocked(t().plus(MIN), &youtube()));
 }
+
+#[test]
+fn rule_states_report_retirement_and_allow_maturity() {
+    let mut w = World::new();
+    let b = hour_block(&mut w);
+    let a = allow("a", me(), video());
+    w.rule(&laptop(), Some(t().plus(MIN)), &a);
+    w.retire(&phone(), Some(t().plus(2 * MIN)), &b.id);
+    let now = w.now(t().plus(30 * MIN));
+    let states = w.engine.rules(&w.facts, &now);
+    let block_state = states.iter().find(|s| s.rule.id == b.id).unwrap();
+    assert!(block_state.in_force);
+    assert!(!block_state.retired);
+    assert_eq!(block_state.retiring_at, Some(t().plus(HOUR + 2 * MIN)));
+    let allow_state = states.iter().find(|s| s.rule.id == a.id).unwrap();
+    assert!(allow_state.in_force);
+    assert!(allow_state.wins_against.is_empty());
+
+    let later = w.now(t().plus(HOUR + MIN));
+    let states = w.engine.rules(&w.facts, &later);
+    let allow_state = states.iter().find(|s| s.rule.id == a.id).unwrap();
+    assert_eq!(allow_state.wins_against, vec![b.id.clone()]);
+
+    let after = w.now(t().plus(2 * HOUR));
+    let states = w.engine.rules(&w.facts, &after);
+    let block_state = states.iter().find(|s| s.rule.id == b.id).unwrap();
+    assert!(block_state.retired);
+    assert!(!block_state.in_force);
+    assert_eq!(block_state.retiring_at, None);
+}

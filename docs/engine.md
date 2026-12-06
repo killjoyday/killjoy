@@ -11,6 +11,7 @@ The node owns one `Engine` and:
 1. calls `Engine::apply` with every verified, decrypted event, in any order and as often as it likes. That includes events this device made and hasn't sent (`received: None`); when the relay accepts one, the node applies the stamped copy, which replaces the unsent one;
 2. calls `Engine::evaluate(&facts, &now)` after new events arrive and at `next_change`. It returns the blocks in force, this device's contributions to publish, the rules whose exit this device must record, and the next time an answer could change without a new event;
 3. calls `Engine::decide(&facts, &now, &activity)` when the platform asks about one app, site or section.
+4. calls `Engine::rules(&facts, &now)` to list every rule with its state (in force, lifted, retiring, retired, and which blocks an allow wins against), for the local API. It changes nothing.
 
 `Facts` is what the engine can't learn from events: each client's kind, person and rule capabilities (from its verified grant), each stream's class and owner, and which client is this device. `Now` is the relay-clock time, the device's IANA zone, and when this device last heard from the relay.
 
