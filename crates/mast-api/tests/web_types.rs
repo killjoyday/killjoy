@@ -139,6 +139,19 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             })),
         ),
         (
+            "statusRevoked",
+            "Status",
+            parse::<Status>(json!({
+                "version": "0.1.0", "model_version": 1, "device": testing::DEVICE, "device_name": "laptop",
+                "person": testing::PERSON,
+                "capabilities": { "platform": "linux", "observe": ["foreground"], "enforce": ["block", "lock_out"] },
+                "zone": "Australia/Melbourne", "now": NOW.0, "clock_offset_ms": 0,
+                "account": { "account": "a_aaaaaaaaaaaaaaaaaaaaaaaaaa", "relay": "https://relay.example", "connected": false, "last_heard": NOW.0 - 600_000, "revoked": true },
+                "outbox": 0, "rejected": 0, "dropped": 0,
+                "relay_error": "this device was removed from the account"
+            })),
+        ),
+        (
             "createAccount",
             "CreateAccount",
             parse::<CreateAccount>(

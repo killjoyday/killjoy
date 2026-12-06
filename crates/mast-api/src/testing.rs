@@ -57,6 +57,10 @@ struct Inner {
     devices: Vec<DeviceInfo>,
     events: Vec<StoredEvent>,
     rules: Vec<RuleState>,
+    outbox: u64,
+    rejected: u64,
+    dropped: u64,
+    relay_error: Option<String>,
     calls: Calls,
     browser_observations: Vec<BrowserObservation>,
     browser_heartbeats: Vec<BrowserHeartbeat>,
@@ -170,6 +174,10 @@ impl FakeBackend {
                 devices: vec![this],
                 events: Vec::new(),
                 rules: Vec::new(),
+                outbox: 0,
+                rejected: 0,
+                dropped: 0,
+                relay_error: None,
                 calls: Calls::new(),
                 browser_observations: Vec::new(),
                 browser_heartbeats: Vec::new(),
@@ -380,6 +388,19 @@ impl FakeBackend {
         self.lock().account = account;
     }
 
+    /// Sets the `outbox`, `rejected` and `dropped` counters returned by `GET /status`.
+    pub fn set_status_counts(&self, outbox: u64, rejected: u64, dropped: u64) {
+        let mut inner = self.lock();
+        inner.outbox = outbox;
+        inner.rejected = rejected;
+        inner.dropped = dropped;
+    }
+
+    /// Sets the `relay_error` returned by `GET /status`.
+    pub fn set_relay_error(&self, error: Option<String>) {
+        self.lock().relay_error = error;
+    }
+
     /// Registers or replaces a waiting pairing request for `code`.
     pub fn set_waiting_pairing(&self, code: &str, client: &str, name: &str, kind: ClientKind) {
         self.lock().waiting_pairings.insert(
@@ -446,10 +467,10 @@ impl Backend for FakeBackend {
             now: now(),
             clock_offset_ms: 12,
             account: inner.account.clone(),
-            outbox: 0,
-            rejected: 0,
-            dropped: 0,
-            relay_error: None,
+            outbox: inner.outbox,
+            rejected: inner.rejected,
+            dropped: inner.dropped,
+            relay_error: inner.relay_error.clone(),
         })
     }
 
@@ -477,7 +498,7 @@ impl Backend for FakeBackend {
 
     async fn start_pairing(&self, _request: StartPairing) -> Result<PairingStarted, ApiError> {
         let mut inner = self.called("start_pairing");
-        if inner.account.is_some() {
+        if inner.account.as_ref().is_some_and(|a| !a.revoked) {
             return Err(ApiError::conflict("this device already has an account"));
         }
         let expires_at = now().plus(10 * TimeMs::MINUTE);
@@ -507,13 +528,22 @@ impl Backend for FakeBackend {
                     person: PersonId::new_unchecked(PERSON),
                 };
                 inner.pairing = Some(done.clone());
+                let relay = inner
+                    .account
+                    .as_ref()
+                    .map(|a| a.relay.clone())
+                    .unwrap_or_else(|| "https://relay.example".into());
                 inner.account = Some(AccountStatus {
                     account: AccountId::new_unchecked(ACCOUNT),
-                    relay: "https://relay.example".into(),
+                    relay,
                     connected: true,
                     last_heard: Some(now()),
                     revoked: false,
                 });
+                inner.relay_error = None;
+                if let Some(me) = inner.devices.iter_mut().find(|d| d.this_device) {
+                    me.valid = true;
+                }
                 done
             }
             state => state,

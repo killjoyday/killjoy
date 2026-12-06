@@ -24,17 +24,26 @@ const DEMO_TOKEN: &str = "demo-token-not-secret-demo-token-not-secret-0000";
 async fn main() -> std::io::Result<()> {
     let mut port = 47_311u16;
     let mut token = DEMO_TOKEN.to_owned();
+    let mut revoked = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        match (arg.as_str(), args.next()) {
-            ("--port", Some(value)) => {
+        match arg.as_str() {
+            "--port" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| std::io::Error::other("--port takes a number"))?;
                 port = value
                     .parse()
                     .map_err(|_| std::io::Error::other("--port takes a number"))?;
             }
-            ("--token", Some(value)) => token = value,
+            "--token" => {
+                token = args
+                    .next()
+                    .ok_or_else(|| std::io::Error::other("--token takes a value"))?;
+            }
+            "--revoked" => revoked = true,
             _ => {
-                eprintln!("usage: dashboard-demo [--port N] [--token T]");
+                eprintln!("usage: dashboard-demo [--port N] [--token T] [--revoked]");
                 std::process::exit(2);
             }
         }
@@ -42,6 +51,9 @@ async fn main() -> std::io::Result<()> {
     let token = Token::new(token)
         .ok_or_else(|| std::io::Error::other("a token is at least 32 letters, digits, - or _"))?;
     let backend = demo::fortnight(now());
+    if revoked {
+        demo::set_revoked(&backend, now());
+    }
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     println!("http://{addr}/?token={}", token.as_str());
 

@@ -35,6 +35,38 @@ export const status: T.Status = {
   "zone": "Australia/Melbourne"
 };
 
+export const statusRevoked: T.Status = {
+  "account": {
+    "account": "a_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "connected": false,
+    "last_heard": 1796499400000,
+    "relay": "https://relay.example",
+    "revoked": true
+  },
+  "capabilities": {
+    "enforce": [
+      "block",
+      "lock_out"
+    ],
+    "observe": [
+      "foreground"
+    ],
+    "platform": "linux"
+  },
+  "clock_offset_ms": 0,
+  "device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "device_name": "laptop",
+  "dropped": 0,
+  "model_version": 1,
+  "now": 1796500000000,
+  "outbox": 0,
+  "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "rejected": 0,
+  "relay_error": "this device was removed from the account",
+  "version": "0.1.0",
+  "zone": "Australia/Melbourne"
+};
+
 export const createAccount: T.CreateAccount = {
   "device_name": "laptop",
   "relay": "https://relay.example",

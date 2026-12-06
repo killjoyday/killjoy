@@ -58,10 +58,18 @@ function Foot() {
       {s && (
         <div>
           {s.device_name}
-          {s.account ? (s.account.connected ? ', synced' : ', relay unreachable') : ', standalone'}
+          {s.account
+            ? s.account.revoked
+              ? ', removed from account'
+              : s.account.connected
+                ? ', synced'
+                : ', relay unreachable'
+            : ', standalone'}
         </div>
       )}
-      {s?.account?.last_heard && !s.account.connected && <div>Last heard {relative(s.account.last_heard, now.value)}</div>}
+      {s?.account?.last_heard && !s.account.connected && !s.account.revoked && (
+        <div>Last heard {relative(s.account.last_heard, now.value)}</div>
+      )}
       {s && s.outbox > 0 && <div>{s.outbox} waiting to send</div>}
     </div>
   );
@@ -144,6 +152,13 @@ export function App() {
               <div class="banner" role="alert">
                 <strong>The Mast service isn’t running.</strong> What you see may be out of date, and changes can’t be
                 made. This page reconnects by itself when <code>mastd</code> starts again.
+              </div>
+            )}
+            {status.value?.account?.revoked && (
+              <div class="banner" role="alert">
+                <strong>This device was removed from the account.</strong> Existing rules still apply here, and nothing
+                is syncing with your other devices. To rejoin, start a new pairing on{' '}
+                <a href={href('devices')}>Devices</a> or run <code>mast pair start</code>.
               </div>
             )}
             {c === 'starting' && !status.value ? <p class="loading">Connecting to the Mast service…</p> : <Screen />}

@@ -69,10 +69,17 @@ export function Devices() {
         <>
           <ThisDevice />
           {s.account ? (
-            <>
-              <AdmitClient />
-              <DeviceList />
-            </>
+            s.account.revoked ? (
+              <>
+                <Rejoin relay={s.account.relay} deviceName={s.device_name} />
+                <DeviceList readOnly />
+              </>
+            ) : (
+              <>
+                <AdmitClient />
+                <DeviceList />
+              </>
+            )
           ) : (
             <Setup />
           )}
@@ -98,11 +105,19 @@ function ThisDevice() {
         <dt>Account</dt>
         <dd>
           {s.account ? (
-            <>
-              {s.account.connected ? 'Synced through ' : 'Can’t reach '}
-              <code>{s.account.relay}</code>
-              {s.account.last_heard && !s.account.connected && `, last heard ${relative(s.account.last_heard, now.value)}`}
-            </>
+            s.account.revoked ? (
+              <>
+                <span class="danger-text">Removed from the account</span> on <code>{s.account.relay}</code>
+                {s.account.last_heard && `, last heard ${relative(s.account.last_heard, now.value)}`}. Existing rules
+                still apply here, but nothing syncs until this device rejoins.
+              </>
+            ) : (
+              <>
+                {s.account.connected ? 'Synced through ' : 'Can’t reach '}
+                <code>{s.account.relay}</code>
+                {s.account.last_heard && !s.account.connected && `, last heard ${relative(s.account.last_heard, now.value)}`}
+              </>
+            )
           ) : (
             'None. This device runs on its own: its rules apply here only.'
           )}
@@ -210,9 +225,31 @@ function Create() {
   );
 }
 
-function Join() {
+function Rejoin({ relay, deviceName }: { relay: string; deviceName: string }) {
+  return (
+    <section class="section" aria-labelledby="rejoin-account">
+      <div class="section-head">
+        <h2 id="rejoin-account">Rejoin the account</h2>
+      </div>
+      <div class="stack measure" style={{ marginBottom: '16px' }}>
+        <p class="muted">
+          This device was removed from the account. Rules already on it still apply, and it can’t sync, admit other
+          clients or remove them until it rejoins.
+        </p>
+        <p class="muted">
+          Start a new pairing below and enter the code on another device in your account. You can also rejoin from a
+          terminal:
+        </p>
+        <pre class="command">{`mast pair start --relay ${relay} --device-name ${deviceName}`}</pre>
+      </div>
+      <Join initialRelay={relay} rejoin />
+    </section>
+  );
+}
+
+function Join({ initialRelay = '', rejoin = false }: { initialRelay?: string; rejoin?: boolean }) {
   const s = status.value!;
-  const [relay, setRelay] = useState('');
+  const [relay, setRelay] = useState(initialRelay);
   const [name, setName] = useState(s.device_name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -289,7 +326,7 @@ function Join() {
           Pairing didn’t finish: {pairing.reason}. Try again with a new code.
         </p>
       )}
-      <p class="muted">This shows a code. Enter it on a device already in the account to let this one in.</p>
+      {!rejoin && <p class="muted">This shows a code. Enter it on a device already in the account to let this one in.</p>}
       <Field label="Relay address" help="The same relay your other devices use. Its Devices screen shows it.">
         <input type="url" required placeholder="https://relay.example" value={relay} onInput={(e) => setRelay(e.currentTarget.value)} />
       </Field>
@@ -663,7 +700,7 @@ function AdmitClient() {
 
 // ------------------------------------------------------------ device list
 
-function DeviceList() {
+function DeviceList({ readOnly = false }: { readOnly?: boolean }) {
   const list_ = devices.value;
   const err = devicesError.value;
   const [revoking, setRevoking] = useState<DeviceInfo | null>(null);
@@ -699,7 +736,7 @@ function DeviceList() {
     <section class="section" aria-labelledby="device-list">
       <div class="section-head">
         <h2 id="device-list">On this account</h2>
-        <p>What each device, app or agent has access to</p>
+        <p>{readOnly ? 'Last known clients before this device was removed' : 'What each device, app or agent has access to'}</p>
       </div>
       {err ? (
         <p class="error-text">Couldn’t load the client list: {err}</p>
@@ -714,7 +751,7 @@ function DeviceList() {
               <h3 class="label">{KIND_GROUPS[kind]}</h3>
               <ul class="list">
                 {ds.map((d) => (
-                  <ClientRow key={d.id} d={d} onRevoke={() => (setError(null), setRevoking(d))} />
+                  <ClientRow key={d.id} d={d} readOnly={readOnly} onRevoke={() => (setError(null), setRevoking(d))} />
                 ))}
               </ul>
             </div>
@@ -758,7 +795,7 @@ function DeviceList() {
   );
 }
 
-function ClientRow({ d, onRevoke }: { d: DeviceInfo; onRevoke: () => void }) {
+function ClientRow({ d, readOnly = false, onRevoke }: { d: DeviceInfo; readOnly?: boolean; onRevoke: () => void }) {
   const t = now.value;
   const tz = zone.value;
   const inactive = inactiveReason(d, t);
@@ -809,7 +846,7 @@ function ClientRow({ d, onRevoke }: { d: DeviceInfo; onRevoke: () => void }) {
           )}
         </p>
       )}
-      {!d.this_device && d.valid && (
+      {!readOnly && !d.this_device && d.valid && (
         <div class="controls">
           <button
             type="button"

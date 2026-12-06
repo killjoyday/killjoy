@@ -604,6 +604,21 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
     backend
 }
 
+/// Switches a demo backend into the revoked-device state: the relay confirmed
+/// this device was removed from the account, syncing stopped, and existing
+/// rules continue to apply until the device rejoins.
+pub fn set_revoked(backend: &FakeBackend, now: TimeMs) {
+    backend.set_account(Some(AccountStatus {
+        account: AccountId::new_unchecked("a_demoaccountaaaaaaaaaaaaaa"),
+        relay: "https://mast-relay.example.workers.dev".into(),
+        connected: false,
+        last_heard: Some(now.minus(12 * MINUTE)),
+        revoked: true,
+    }));
+    backend.set_relay_error(Some("this device was removed from the account".into()));
+    backend.update_device(DEVICE, |d| d.valid = false);
+}
+
 fn session(
     backend: &FakeBackend,
     device: &str,
