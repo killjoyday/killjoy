@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { Identity, RelayClient, randomId, signGrant, signRevocation, b64, randomBytes } from "./client";
-import { BASE, SIGNUP_TOKEN, addClient, fetchRelay, newAccount, rootOf, sleep } from "./helpers";
+import {
+  type Envelope,
+  type GrantFields,
+  type StreamOp,
+  Identity,
+  RelayClient,
+  randomId,
+  signEvent,
+  signGrant,
+  signRevocation,
+  b64,
+  randomBytes,
+} from "./client";
+import { BASE, SIGNUP_TOKEN, addClient, fetchRelay, newAccount, newStream, rootOf, sleep } from "./helpers";
 
 describe("time, CORS and routing", () => {
   it("tells the time without authentication", async () => {
@@ -37,7 +49,7 @@ describe("accounts", () => {
   it("requires the signup token", async () => {
     const t = await newAccount();
     const other = randomId("a_");
-    const grant = await signGrant(t.root, t.root, { account: other, person: t.person, kind: "device", streams: {}, issue: true });
+    const grant = await signGrant(t.root, t.root, { account: other, person: t.person, kind: "device", streams: { "*": ["append", "read"] }, issue: true });
     expect((await t.client.createAccount(other, grant, "wrong")).body.error.code).toBe("forbidden");
     expect((await t.client.createAccount(other, grant)).status).toBe(403);
     expect((await t.client.createAccount(other, grant, SIGNUP_TOKEN)).status).toBe(201);
@@ -55,7 +67,7 @@ describe("accounts", () => {
     const person = randomId("p_");
     const root = await Identity.generate();
     const other = await Identity.generate();
-    const grant = await signGrant(root, root, { account, person, kind: "device", streams: {}, issue: true });
+    const grant = await signGrant(root, root, { account, person, kind: "device", streams: { "*": ["append", "read"] }, issue: true });
     const reply = await new RelayClient(BASE, other, fetchRelay).createAccount(account, grant, SIGNUP_TOKEN);
     expect(reply.status).toBe(401);
     // Nothing was created.
@@ -153,12 +165,51 @@ describe("grants", () => {
 
   it("only accepts grants from devices that may issue", async () => {
     const t = await newAccount();
-    const app = await addClient(t, rootOf(t), { kind: "app", issue: true });
+    const app = await addClient(t, rootOf(t), { kind: "app" });
     await addClient(t, app, {}, 403);
-    const agent = await addClient(t, rootOf(t), { kind: "agent", issue: true });
-    await addClient(t, agent, {}, 403);
     const device = await addClient(t, rootOf(t), { kind: "device", issue: false });
     await addClient(t, device, {}, 403);
+  });
+
+  it("lets only a device grant with every right carry issue", async () => {
+    const t = await newAccount();
+    const all: Record<string, StreamOp[]> = { "*": ["append", "read"] };
+    const full = { add_block: { max_retire_ms: null }, add_allow: true, retire: true };
+    // Each of these could hand out a grant wider than itself.
+    const narrower: Partial<GrantFields>[] = [
+      { kind: "app", streams: { ...all }, rules: full },
+      { kind: "agent", streams: { ...all }, rules: full },
+      { kind: "device", streams: { "*": ["read"] }, rules: full },
+      { kind: "device", streams: {}, rules: full },
+      { kind: "device", streams: { ...all }, rules: { ...full, add_block: { max_retire_ms: 3600000 } } },
+      { kind: "device", streams: { ...all }, rules: { ...full, add_allow: false } },
+      { kind: "device", streams: { ...all }, rules: { add_allow: true, retire: true } },
+      { kind: "device", streams: { ...all }, rules: null },
+    ];
+    for (const fields of narrower) {
+      await addClient(t, rootOf(t), { ...fields, issue: true }, 400);
+      await addClient(t, rootOf(t), { ...fields, rules: fields.rules ?? undefined, issue: false }, 201);
+    }
+    const device = await addClient(t, rootOf(t), { kind: "device", streams: { ...all }, rules: full, issue: true });
+    await addClient(t, device, {}, 201);
+  });
+
+  it("lets only the root issue a grant for another person", async () => {
+    const t = await newAccount();
+    const device = await addClient(t, rootOf(t), { kind: "device", issue: true, streams: { "*": ["append", "read"] } });
+    const partner = randomId("p_");
+    // A device can't make itself a client that speaks for someone else.
+    await addClient(t, device, { person: partner }, 403);
+    await addClient(t, device, { kind: "device", issue: true, streams: { "*": ["append", "read"] }, person: partner }, 403);
+    // The root is where people are added. Their devices then issue for them only.
+    const partnerPhone = await addClient(t, rootOf(t), {
+      kind: "device",
+      issue: true,
+      streams: { "*": ["append", "read"] },
+      person: partner,
+    });
+    await addClient(t, partnerPhone, { person: partner }, 201);
+    await addClient(t, partnerPhone, { person: t.person }, 403);
   });
 
   it("rejects a grant signed by someone other than its issuer", async () => {
@@ -174,7 +225,7 @@ describe("grants", () => {
   it("rejects a self-issued grant whose key is not a root", async () => {
     const t = await newAccount();
     const other = await Identity.generate();
-    const grant = await signGrant(other, other, { account: t.account, person: t.person, kind: "device", streams: {}, issue: true });
+    const grant = await signGrant(other, other, { account: t.account, person: t.person, kind: "device", streams: { "*": ["append", "read"] }, issue: true });
     expect((await t.client.registerGrant(t.account, grant)).status).toBe(403);
   });
 
@@ -266,17 +317,26 @@ describe("revocations", () => {
     expect(list.body.revocations).toEqual([{ revocation, registered_at: reply.body.registered_at }]);
   });
 
-  it("honours a backdated revoked_at for grants registered after it", async () => {
+  it("takes effect when registered, however far back revoked_at is dated", async () => {
     const t = await newAccount();
-    const device = await addClient(t, rootOf(t), { kind: "device", issue: true });
-    const before = await addClient(t, device, {});
-    await sleep(5);
-    const compromisedAt = Date.now();
-    await sleep(5);
-    const after = await addClient(t, device, {});
-    expect((await t.client.revoke(t.account, await signRevocation(t.root, t.account, device.identity.client, compromisedAt))).status).toBe(201);
-    expect((await before.client.getAccount(t.account)).status).toBe(200);
-    expect((await after.client.getAccount(t.account)).status).toBe(401);
+    const stream = await newStream(t);
+    const device = await addClient(t, rootOf(t), { kind: "device", issue: true, streams: { "*": ["append", "read"] } });
+    // The device issues a grant and sends an event (think of a block).
+    const app = await addClient(t, device, {});
+    const block = await signEvent(device.identity, { stream });
+    expect((await device.client.append(t.account, [block])).body.accepted).toHaveLength(1);
+
+    // It is then revoked with a revoked_at from before any of that.
+    const reply = await t.client.revoke(t.account, await signRevocation(t.root, t.account, device.identity.client, 0));
+    expect(reply.status).toBe(201);
+
+    // The revocation stops the device from now on, and unmakes nothing:
+    // the grant it issued is still valid and its event is still served.
+    expect((await device.client.getAccount(t.account)).status).toBe(401);
+    expect((await app.client.getAccount(t.account)).status).toBe(200);
+    const read = await t.client.read(t.account);
+    expect(read.body.events.map((e: Envelope) => e.id)).toEqual([block.id]);
+    expect(read.body.events[0].received).toBeLessThan(reply.body.registered_at + 1);
   });
 
   it("only accepts revocations from issuing devices, signed by them", async () => {

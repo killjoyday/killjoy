@@ -44,11 +44,17 @@ impl SignedPayload for GrantPayload {
         &self.issuer
     }
 
-    /// The client id must be derived from `sign_key`, and `enc_key` must be
-    /// 32 bytes.
+    /// The client id must be derived from `sign_key`, `enc_key` must be
+    /// 32 bytes, and only a device grant with every right may carry `issue`.
     fn check(&self) -> Result<(), CryptoError> {
         SignPublicKey::from_b64(&self.sign_key)?.check_client(&self.client)?;
         EncPublicKey::from_b64(&self.enc_key)?;
+        if self.issue && !self.has_every_right() {
+            return Err(malformed(
+                "grant",
+                "only a device grant with every right may have issue",
+            ));
+        }
         Ok(())
     }
 }
@@ -155,7 +161,7 @@ impl<T: SignedPayload> Signed<T> {
 
 #[cfg(test)]
 mod tests {
-    use mast_model::{ClientKind, PersonId, StreamOp, TimeMs, ALL_STREAMS};
+    use mast_model::{AddBlockCap, ClientKind, PersonId, RuleCaps, StreamOp, TimeMs, ALL_STREAMS};
 
     use super::*;
     use crate::ids::{new_account_id, new_person_id};
@@ -180,11 +186,54 @@ mod tests {
                 vec![StreamOp::Append, StreamOp::Read],
             )]
             .into(),
-            rules: None,
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap::default()),
+                add_allow: true,
+                retire: true,
+            }),
             issue: true,
             issued_at: TimeMs(0),
             expires_at: None,
             issuer: issuer.client_id().clone(),
+        }
+    }
+
+    #[test]
+    fn only_a_device_grant_with_every_right_may_issue() {
+        let account = new_account_id();
+        let (root, device) = (Identity::generate(), Identity::generate());
+        let full = grant(&account, &device, &root, &new_person_id());
+        let parse = |payload: &GrantPayload| {
+            Signed::<GrantPayload>::parse(&sign_payload(&root, payload), &account)
+        };
+        assert!(parse(&full).is_ok());
+
+        // Each of these would let a narrower grant hand out wider ones.
+        let mut agent = full.clone();
+        agent.kind = ClientKind::Agent;
+        let mut one_stream = full.clone();
+        one_stream.streams = [(ALL_STREAMS.to_owned(), vec![StreamOp::Append])].into();
+        let mut capped = full.clone();
+        capped.rules = Some(RuleCaps {
+            add_block: Some(AddBlockCap {
+                max_retire_ms: Some(1),
+            }),
+            add_allow: true,
+            retire: true,
+        });
+        let mut no_rules = full.clone();
+        no_rules.rules = None;
+        for narrower in [agent, one_stream, capped, no_rules] {
+            assert!(matches!(
+                parse(&narrower),
+                Err(CryptoError::Malformed { what: "grant", .. })
+            ));
+            // Without `issue` the same grant is fine.
+            assert!(parse(&GrantPayload {
+                issue: false,
+                ..narrower
+            })
+            .is_ok());
         }
     }
 

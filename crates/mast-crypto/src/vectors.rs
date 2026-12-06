@@ -264,8 +264,11 @@ fn grants() -> Value {
     let checks = [
         ("root", root.client_id(), T0, true),
         ("device", device.client_id(), T0 + 999, false),
-        ("device", device.client_id(), T0 + 9_999, true),
-        ("device", device.client_id(), T0 + 10_000, false),
+        // The revocation says `revoked_at` T0 + 10 s; what counts is when the
+        // relay registered it, half a second later.
+        ("device", device.client_id(), T0 + 10_000, true),
+        ("device", device.client_id(), T0 + 10_499, true),
+        ("device", device.client_id(), T0 + 10_500, false),
         ("app", app.client_id(), T0 + 30_000, true),
         ("late_app", late_app.client_id(), T0 + 30_000, false),
     ]

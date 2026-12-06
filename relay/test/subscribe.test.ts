@@ -1,7 +1,8 @@
-import { evictDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { type Envelope, RelayClient, signEvent, signRevocation } from "./client";
+import type { Account } from "../src/account";
 import { BASE, addClient, fetchRelay, newAccount, newStream, rootOf, sleep } from "./helpers";
 
 type Message = { t: string; [key: string]: any };
@@ -65,6 +66,35 @@ describe("subscribe", () => {
     expect(ids(live)).toEqual([e3.id]);
     expect(live.events[0].seq).toBe(3);
     sub.ws.close();
+  });
+
+  it("sends a large backlog in parts, closing with 4008 until none is left", async () => {
+    const t = await newAccount();
+    const stream = await newStream(t);
+    const events = await Promise.all([1, 2, 3].map(() => signEvent(t.root, { stream })));
+    await t.client.append(t.account, events);
+    // Make the limit smaller than two events, so each connection carries one.
+    await runInDurableObject(env.ACCOUNT.getByName(t.account), (account: Account) => {
+      account.maxBacklogBytes = 100;
+    });
+
+    let after = 0;
+    for (const [i, event] of events.entries()) {
+      const sub = await subscribe(t.client, t.account, after);
+      expect((await sub.next()).t).toBe("hello");
+      const part = await sub.next();
+      expect(ids(part)).toEqual([event.id]);
+      after = part.events[0].seq;
+      for (let n = 0; n < 20 && !sub.closed(); n++) await sleep(10);
+      if (i < events.length - 1) {
+        expect(sub.closed()).toMatchObject({ code: 4008 });
+      } else {
+        // Nothing is left, so the socket stays open for live events.
+        expect(sub.closed()).toBeNull();
+        expect(sub.pending()).toBe(0);
+        sub.ws.close();
+      }
+    }
   });
 
   it("keeps delivering after the object hibernates", async () => {

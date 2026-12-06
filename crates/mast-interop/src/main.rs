@@ -110,6 +110,17 @@ fn make_grant(
     sign_payload(issuer, &payload)
 }
 
+/// The rule rights a grant must carry before it may have `issue`.
+fn every_rule_right() -> RuleCaps {
+    RuleCaps {
+        add_block: Some(AddBlockCap {
+            max_retire_ms: None,
+        }),
+        add_allow: true,
+        retire: true,
+    }
+}
+
 fn all_streams_rw() -> BTreeMap<String, Vec<StreamOp>> {
     [(
         ALL_STREAMS.to_owned(),
@@ -295,7 +306,7 @@ async fn run() -> Result<()> {
                 ClientKind::Device,
                 "Interop Device 2",
                 all_streams_rw(),
-                None,
+                Some(every_rule_right()),
                 true,
                 now,
                 None,
@@ -415,6 +426,63 @@ async fn run() -> Result<()> {
                 "malformed grant",
             )?;
 
+            // A grant may only carry `issue` if it is a device grant with every right,
+            // so nothing it issues can be wider than itself.
+            let narrow = Identity::generate();
+            let narrow_issuer = make_grant(
+                &account,
+                &person,
+                &root,
+                &narrow,
+                ClientKind::Device,
+                "Narrow Issuer",
+                all_streams_rw(),
+                None,
+                true,
+                now,
+                None,
+            );
+            expect_relay_code(
+                root_client.register_grant(&account, &narrow_issuer).await,
+                RelayErrorCode::BadRequest,
+                "issuing grant without every right",
+            )?;
+
+            // Only a root key may issue a grant for another person.
+            let other_person = new_person_id();
+            let stranger = Identity::generate();
+            let other_person_grant = make_grant(
+                &account,
+                &other_person,
+                &device2,
+                &stranger,
+                ClientKind::Device,
+                "Other Person",
+                all_streams_rw(),
+                None,
+                false,
+                now,
+                None,
+            );
+            expect_relay_code(
+                device2_client
+                    .register_grant(&account, &other_person_grant)
+                    .await,
+                RelayErrorCode::Forbidden,
+                "non-root device issuing for another person",
+            )?;
+            let mut set = build_grant_set(
+                &account,
+                &account_info.roots,
+                &device2_client.get_grants(&account).await?,
+            )?;
+            set.add_grant(&other_person_grant, now)?;
+            ensure!(
+                set.grant_at(stranger.client_id(), now.plus(1_000))
+                    .is_none(),
+                "GrantSet should refuse a grant for another person from a non-root device"
+            );
+
             Ok(())
         },
     )
@@ -490,8 +558,8 @@ async fn run() -> Result<()> {
                 &d3,
                 ClientKind::Device,
                 "Chain 3",
-                BTreeMap::new(),
-                None,
+                all_streams_rw(),
+                Some(every_rule_right()),
                 true,
                 now,
                 None,
@@ -508,8 +576,8 @@ async fn run() -> Result<()> {
                 &d4,
                 ClientKind::Device,
                 "Chain 4",
-                BTreeMap::new(),
-                None,
+                all_streams_rw(),
+                Some(every_rule_right()),
                 true,
                 now,
                 None,
@@ -526,8 +594,8 @@ async fn run() -> Result<()> {
                 &d5,
                 ClientKind::Device,
                 "Chain 5 Too Long",
-                BTreeMap::new(),
-                None,
+                all_streams_rw(),
+                Some(every_rule_right()),
                 true,
                 now,
                 None,
@@ -1201,6 +1269,9 @@ async fn run() -> Result<()> {
             // Ensure revocation timestamp is strictly after agent's grant registration.
             tokio::time::sleep(Duration::from_millis(20)).await;
             let revoke_at = root_client.get_time().await?.now;
+            // The revocation claims a time an hour ago. The claim must decide nothing:
+            // a revocation takes effect when the relay registers it.
+            let claimed_at = revoke_at.minus(3_600_000);
 
             // Non-issuing device cannot revoke device2 -> forbidden.
             let illegal_rev = sign_payload(
@@ -1228,7 +1299,7 @@ async fn run() -> Result<()> {
                     v: 1,
                     account: account.clone(),
                     client: device2.client_id().clone(),
-                    revoked_at: revoke_at,
+                    revoked_at: claimed_at,
                     issuer: root.client_id().clone(),
                 },
             );
@@ -1310,6 +1381,11 @@ async fn run() -> Result<()> {
             ensure!(
                 set.grant_at(agent.client_id(), check_at).is_some(),
                 "GrantSet should still consider agent valid"
+            );
+            ensure!(
+                set.grant_at(device2.client_id(), revoke_at.minus(1))
+                    .is_some(),
+                "a backdated revocation must not reach back before it was registered"
             );
 
             Ok(())
@@ -1398,7 +1474,7 @@ async fn run() -> Result<()> {
                 ClientKind::Device,
                 &opened_req.name,
                 all_streams_rw(),
-                None,
+                Some(every_rule_right()),
                 true,
                 now_ms(),
                 None,

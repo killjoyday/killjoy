@@ -16,7 +16,7 @@ It is a Cloudflare Worker with two SQLite-backed Durable Object classes:
 
 ## How validity works
 
-Signatures are checked when a grant, revocation or stream key record is registered, and only checked values are stored. Whether a grant is valid is worked out again from stored data on every request, because it changes with time and revocations: a grant is valid if its client isn't revoked, it hasn't expired, and it is either a root grant for one of the account's root keys or its issuer held a valid `issue: true` device grant when the relay registered it. Chains are at most 4 grants long. See "Grants" in the protocol for how revocation times are compared.
+Signatures are checked when a grant, revocation or stream key record is registered, and only checked values are stored. Whether a grant is valid is worked out again from stored data on every request, because it changes with time and revocations: a grant is valid if its client isn't revoked, it hasn't expired, and it is either a root grant for one of the account's root keys or its issuer held a valid `issue: true` device grant when the relay registered it. A grant may have `issue` only if it is a device grant with every right, and only a root grant may issue for another person. Chains are at most 4 grants long. A revocation counts from the time the relay registered it; the `revoked_at` inside it is ignored. See "Grants" in the protocol.
 
 ## Tests
 
@@ -71,6 +71,6 @@ A rollback changes code only; Durable Object data stays as it is, so don't roll 
 
 ## Limits and what isn't done
 
-- Limits are in "Limits" in the protocol. Read responses also stop at about 4 MiB and set `more`.
+- Limits are in "Limits" in the protocol. Read responses also stop at about 4 MiB and set `more`. A subscription sends at most about 8 MiB of backlog, then closes with code 4008 so the client resumes from where it got to; the backlog is held in memory while it is sent, so it has to be bounded.
 - There is no rate limiting. The pairing mailbox is unauthenticated, so anyone can create mailboxes; each holds at most two 4 KiB boxes for 10 minutes.
 - Events are kept until replaced through their slot. Retention is not defined yet, and the record of replaced ids (kept so a retried old event isn't brought back) grows with it.

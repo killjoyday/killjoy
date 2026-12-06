@@ -302,7 +302,6 @@ describe("shared test vectors", () => {
     const parsedRevocations: Array<{
       client: string;
       issuer: string;
-      revokedAt: number;
       registeredAt: number;
     }> = [];
     for (const r of vector.revocations) {
@@ -314,7 +313,6 @@ describe("shared test vectors", () => {
       parsedRevocations.push({
         client: parsed.payload.client,
         issuer: parsed.payload.issuer,
-        revokedAt: parsed.payload.revoked_at,
         registeredAt: r.registered_at,
       });
     }
@@ -335,7 +333,8 @@ describe("shared test vectors", () => {
           // A revocation counts only if its issuer held a valid issuing device grant
           // at its registered_at, judged with only revocations registered before it.
           if (issuingGrantAt(store, rev.issuer, rev.registeredAt, 1, rev.registeredAt) === null) continue;
-          const cutoff = Math.min(rev.revokedAt, rev.registeredAt);
+          // `revoked_at` decides nothing; the registration time does.
+          const cutoff = rev.registeredAt;
           if (earliest === null || cutoff < earliest) earliest = cutoff;
         }
         return earliest;

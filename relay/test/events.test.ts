@@ -155,6 +155,16 @@ describe("slot replacement", () => {
     ]);
   });
 
+  it("refuses an empty slot, which would sign the same as no slot", async () => {
+    const t = await newAccount();
+    const stream = await newStream(t);
+    const plain = await signEvent(t.root, { stream });
+    // The same signature covers the event with no slot and with an empty one.
+    const reply = await t.client.append(t.account, [{ ...plain, slot: "" }]);
+    expect(reply.body.rejected).toEqual([{ id: plain.id, code: "bad_request" }]);
+    expect((await t.client.append(t.account, [plain])).body.accepted).toHaveLength(1);
+  });
+
   it("doesn't bring a replaced event back when it is sent again", async () => {
     const t = await newAccount();
     const stream = await newStream(t);
