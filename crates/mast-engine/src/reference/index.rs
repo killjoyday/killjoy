@@ -64,8 +64,15 @@ pub(crate) struct ReadRule {
 fn read_rule(data: &Value) -> Option<ReadRule> {
     let min_version = data.get("min_version").and_then(Value::as_u64).unwrap_or(1);
     if min_version <= u64::from(MODEL_VERSION) {
-        let rule: Rule = serde_json::from_value(data.clone()).ok()?;
+        let mut rule: Rule = serde_json::from_value(data.clone()).ok()?;
         rule.validate().ok()?;
+        if let Some(exit) = rule
+            .unless
+            .as_ref()
+            .and_then(|exit| mast_model::earlier_earned_exit(exit, &rule.id))
+        {
+            rule.unless = Some(exit);
+        }
         return Some(ReadRule {
             rule,
             unreadable: false,

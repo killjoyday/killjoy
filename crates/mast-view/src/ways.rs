@@ -27,9 +27,7 @@ use crate::ViewError;
 
 const ATTESTATION: &str = "core/attestation";
 
-/// How long after a use the exit can still fire. It fires when the node
-/// next evaluates, which is at once on a device that is awake.
-pub const TRIGGER_MS: u64 = 60_000;
+pub use mast_model::{earn_detail, WAY_TRIGGER_MS as TRIGGER_MS};
 /// How long a waited-for ask stays good once its wait is over. A phone that
 /// was asleep through the end of the wait opens the rule when it wakes, if
 /// that is within this long.
@@ -47,25 +45,13 @@ pub fn cap_of(way: &WayThrough) -> Option<WayCap> {
     }
 }
 
-/// What earns a rule's way through, as a claim of it states it. The claim
-/// names what earned it, so the rule reads back as the same way through and
-/// a claim made under different terms doesn't count.
-#[derive(serde::Serialize, serde::Deserialize)]
+/// What a claim of earned time says earned it ([`earn_detail`]), read
+/// back.
+#[derive(serde::Deserialize)]
 struct EarnSpec {
     minutes: u32,
     apps: Vec<String>,
     categories: Vec<String>,
-}
-
-/// The `detail` of a claim of earned time: JSON, in a fixed field order.
-pub fn earn_detail(apps: &[String], categories: &[String], minutes: u32) -> String {
-    let spec = EarnSpec {
-        minutes,
-        apps: apps.to_vec(),
-        categories: categories.to_vec(),
-    };
-    // Serialising a struct of strings and a number can't fail.
-    serde_json::to_string(&spec).unwrap_or_default()
 }
 
 /// The attestation that records a use of `way` on `rule`: its kind, subject
@@ -171,11 +157,15 @@ pub fn exit_of(
             if apps.is_empty() && categories.is_empty() {
                 return Err("Choose what earns it.".into());
             }
-            let mut claims = attested(Attestation::EARNED, rule.as_str(), None);
-            if let Source::Events { matching, .. } = &mut claims {
-                matching.insert("detail".into(), earn_detail(apps, categories, *minutes));
-            }
-            (vec![happened(&claims, TRIGGER_MS)], claims)
+            // Built in the model, since the engine reads earned time an
+            // earlier Android build wrote into this form too.
+            return Ok(mast_model::earned_exit(
+                rule,
+                apps,
+                categories,
+                *minutes,
+                u64::from(way.opens_minutes) * 60_000,
+            ));
         }
     };
     if let Some(cap) = cap_of(way) {
