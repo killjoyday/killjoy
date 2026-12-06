@@ -28,7 +28,7 @@ use thiserror::Error;
 pub use facts::{
     ActiveBlock, Activity, ClientFacts, Decision, Evaluation, Facts, Now, Restriction, StreamFacts,
 };
-pub use mast_model::{ClientId, EventId};
+use mast_model::{ClientId, EventId};
 pub use time::{day_start, week_start};
 
 use eval::{aggregates, is_shared, Ctx, View};
