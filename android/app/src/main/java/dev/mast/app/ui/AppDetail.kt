@@ -48,7 +48,8 @@ fun AppDetail(nav: Nav, app: String) {
         AppData(
             usage = usage,
             multiDevice = devices.size > 1 || usage.byDevice.size > 1,
-            rules = device.rules(now).filter { covers(it.draft, app, usage.category) },
+            // Rules about someone else cover their use of the app, not this phone's.
+            rules = device.rules(now).filter { it.subjectId == null && covers(it.draft, app, usage.category) },
             stopping = device.decide(app, now),
         )
     }
