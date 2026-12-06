@@ -500,7 +500,9 @@ export class MastClient {
           await this.cancelPairing();
           throw new MastError("pairing_expired", "no device answered before the pairing code expired");
         }
-        await sleep(pollMs, options.signal);
+        const retryAfterMs = error instanceof RelayError ? (error.retryAfterMs ?? 0) : 0;
+        const waitMs = Math.min(Math.max(pollMs, retryAfterMs), Math.max(0, expiresAt - this.#now()));
+        await sleep(waitMs, options.signal);
       }
     }
     // Only someone who knows the code could have sealed this, so what it
@@ -665,7 +667,10 @@ export class MastClient {
           } catch (error) {
             if (error instanceof RelayError && error.relayCode === "not_found") {
               problems.push(`no key of ${stream} epoch ${epoch} has been wrapped to this client`);
-            } else if (error instanceof MastError && error.code === "transport") {
+            } else if (
+              (error instanceof MastError && error.code === "transport") ||
+              (error instanceof RelayError && error.retryable)
+            ) {
               throw error;
             } else {
               problems.push(`key of ${stream} epoch ${epoch} could not be used: ${message(error)}`);

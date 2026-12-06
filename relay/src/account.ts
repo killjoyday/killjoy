@@ -6,6 +6,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { b64decode, b64encode, sha256, utf8 } from "./encoding";
 import { HttpError, handleErrors, parseJsonObject, readBody } from "./http";
+import { type AccountLimits, ClientAppendLimiter, accountLimits } from "./limits";
 import {
   ACCOUNT_ID,
   CLIENT_ID,
@@ -110,6 +111,22 @@ CREATE TABLE replaced (
 );
 `;
 
+// Stored byte counters live in separate tables created lazily so existing
+// accounts pick them up without altering any existing table and a rollback to
+// earlier code leaves them untouched.
+const QUOTA_SCHEMA = `
+CREATE TABLE IF NOT EXISTS quota_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  seq INTEGER NOT NULL,
+  total_bytes INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS client_usage (
+  sender TEXT PRIMARY KEY,
+  bytes INTEGER NOT NULL,
+  events INTEGER NOT NULL
+);
+`;
+
 /** An authenticated request's client and the single grant that applies now. */
 interface Caller {
   client: string;
@@ -180,8 +197,11 @@ function sendEvents(ws: WebSocket, envelopes: string[]): void {
 export class Account extends DurableObject<Env> {
   private sql = this.ctx.storage.sql;
   private meta: Meta | null;
+  private readonly appendLimiter = new ClientAppendLimiter();
   /** `MAX_BACKLOG_BYTES`, as a field so a test can make it small. */
   maxBacklogBytes = MAX_BACKLOG_BYTES;
+  /** Per-account limit overrides for tests (via `runInDurableObject`). */
+  limitsOverride: Partial<AccountLimits> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -467,7 +487,9 @@ export class Account extends DurableObject<Env> {
 
     this.ctx.storage.transactionSync(() => {
       for (const statement of SCHEMA.split(";").map((s) => s.trim()).filter(Boolean)) this.sql.exec(statement);
+      for (const statement of QUOTA_SCHEMA.split(";").map((s) => s.trim()).filter(Boolean)) this.sql.exec(statement);
       this.sql.exec("INSERT INTO meta (account, created_at, seq, last_received) VALUES (?, ?, 0, ?)", account, now, now);
+      this.sql.exec("INSERT INTO quota_state (id, seq, total_bytes) VALUES (1, 0, 0)");
       this.sql.exec("INSERT INTO roots (sign_key) VALUES (?)", p.sign_key);
       this.sql.exec(
         "INSERT INTO grants (value, client, payload, registered_at) VALUES (?, ?, ?, ?)",
@@ -579,11 +601,61 @@ export class Account extends DurableObject<Env> {
 
   // --- Events ----------------------------------------------------------------
 
+  private limits(): AccountLimits {
+    const base = accountLimits(this.env as unknown as Record<string, unknown>);
+    return this.limitsOverride ? { ...base, ...this.limitsOverride } : base;
+  }
+
+  /**
+   * Ensures `quota_state` and `client_usage` exist and match `metaSeq`.
+   * Backfills from `events` on first use for an existing account or after a
+   * rollback where earlier code appended without updating the counters.
+   */
+  private ensureQuotaCounters(metaSeq: number): number {
+    for (const statement of QUOTA_SCHEMA.split(";").map((s) => s.trim()).filter(Boolean)) {
+      this.sql.exec(statement);
+    }
+    const state = this.sql
+      .exec<{ seq: number; total_bytes: number }>("SELECT seq, total_bytes FROM quota_state WHERE id = 1")
+      .toArray()[0];
+    if (state && state.seq === metaSeq) return state.total_bytes;
+
+    this.sql.exec("DELETE FROM client_usage");
+    this.sql.exec(
+      `INSERT INTO client_usage (sender, bytes, events)
+       SELECT sender, COALESCE(SUM(LENGTH(CAST(envelope AS BLOB))), 0), COUNT(*)
+       FROM events
+       GROUP BY sender`,
+    );
+    const total = this.sql
+      .exec<{ total: number }>("SELECT COALESCE(SUM(bytes), 0) AS total FROM client_usage")
+      .one().total;
+    this.sql.exec(
+      `INSERT INTO quota_state (id, seq, total_bytes) VALUES (1, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, total_bytes = excluded.total_bytes`,
+      metaSeq,
+      total,
+    );
+    return total;
+  }
+
   private async append(caller: Caller, body: Record<string, unknown>): Promise<Response> {
     const events = body.events;
     if (!Array.isArray(events)) throw new HttpError("bad_request", "events must be an array");
     if (events.length > MAX_EVENTS_PER_APPEND) {
       throw new HttpError("too_large", `at most ${MAX_EVENTS_PER_APPEND} events per append`);
+    }
+
+    const limits = this.limits();
+    const retryAfter = this.appendLimiter.take(
+      caller.client,
+      events.length,
+      Date.now(),
+      limits.appendRateEvents,
+      limits.appendRateWindowMs,
+    );
+    if (retryAfter !== null) {
+      throw new HttpError("rate_limited", "client append rate limit exceeded", retryAfter);
     }
 
     // Check each event. Signature checks are async, so they all happen before
@@ -616,6 +688,17 @@ export class Account extends DurableObject<Env> {
     const meta = { ...this.meta! };
     this.ctx.storage.transactionSync(() => {
       const now = Math.max(Date.now(), meta.last_received);
+      let accountBytes = this.ensureQuotaCounters(meta.seq);
+      const clientRow = this.sql
+        .exec<{ bytes: number; events: number }>(
+          "SELECT bytes, events FROM client_usage WHERE sender = ?",
+          caller.client,
+        )
+        .toArray()[0];
+      let clientBytes = clientRow?.bytes ?? 0;
+      let clientEvents = clientRow?.events ?? 0;
+      let usageChanged = false;
+
       for (const { envelope: e } of checked) {
         const prior = this.sql
           .exec<{ stream: string; sender: string; seq: number; received: number }>(
@@ -637,29 +720,44 @@ export class Account extends DurableObject<Env> {
           rejected.push({ id: e.id, code: "not_found" });
           continue;
         }
+        let old: { id: string; seq: number; received: number; bytes: number } | undefined;
         if (e.slot !== undefined) {
-          const old = this.sql
-            .exec<{ id: string; seq: number; received: number }>(
-              "SELECT id, seq, received FROM events WHERE stream = ? AND sender = ? AND slot = ?",
+          old = this.sql
+            .exec<{ id: string; seq: number; received: number; bytes: number }>(
+              `SELECT id, seq, received, LENGTH(CAST(envelope AS BLOB)) AS bytes
+               FROM events WHERE stream = ? AND sender = ? AND slot = ?`,
               e.stream,
               e.sender,
               e.slot,
             )
             .toArray()[0];
-          if (old) {
-            this.sql.exec("DELETE FROM events WHERE seq = ?", old.seq);
-            this.sql.exec(
-              "INSERT INTO replaced (id, stream, sender, seq, received) VALUES (?, ?, ?, ?, ?)",
-              old.id,
-              e.stream,
-              e.sender,
-              old.seq,
-              old.received,
-            );
+        }
+        const seq = meta.seq + 1;
+        const json = JSON.stringify({ ...e, seq, received: now });
+        const newBytes = utf8.encode(json).byteLength;
+        const delta = newBytes - (old?.bytes ?? 0);
+        // Only net growth is checked against quotas, so slot replacements that
+        // don't grow storage (heartbeats, contributions) still work when full.
+        if (delta > 0) {
+          if (clientBytes + delta > limits.maxClientBytes) {
+            throw new HttpError("quota_exceeded", `client storage quota exceeded (${limits.maxClientBytes} bytes)`);
+          }
+          if (accountBytes + delta > limits.maxAccountBytes) {
+            throw new HttpError("quota_exceeded", `account storage quota exceeded (${limits.maxAccountBytes} bytes)`);
           }
         }
-        const seq = ++meta.seq;
-        const json = JSON.stringify({ ...e, seq, received: now });
+        if (old) {
+          this.sql.exec("DELETE FROM events WHERE seq = ?", old.seq);
+          this.sql.exec(
+            "INSERT INTO replaced (id, stream, sender, seq, received) VALUES (?, ?, ?, ?, ?)",
+            old.id,
+            e.stream,
+            e.sender,
+            old.seq,
+            old.received,
+          );
+        }
+        meta.seq = seq;
         this.sql.exec(
           "INSERT INTO events (seq, id, stream, sender, slot, received, envelope) VALUES (?, ?, ?, ?, ?, ?, ?)",
           seq,
@@ -670,11 +768,25 @@ export class Account extends DurableObject<Env> {
           now,
           json,
         );
+        clientBytes += delta;
+        accountBytes += delta;
+        if (!old) clientEvents += 1;
+        usageChanged = true;
         accepted.push({ id: e.id, seq, received: now });
         fresh.push({ stream: e.stream, json });
       }
       meta.last_received = now;
       this.sql.exec("UPDATE meta SET seq = ?, last_received = ?", meta.seq, meta.last_received);
+      if (usageChanged) {
+        this.sql.exec(
+          `INSERT INTO client_usage (sender, bytes, events) VALUES (?, ?, ?)
+           ON CONFLICT (sender) DO UPDATE SET bytes = excluded.bytes, events = excluded.events`,
+          caller.client,
+          clientBytes,
+          clientEvents,
+        );
+        this.sql.exec("UPDATE quota_state SET seq = ?, total_bytes = ? WHERE id = 1", meta.seq, accountBytes);
+      }
     });
     this.meta = meta;
 

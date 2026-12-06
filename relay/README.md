@@ -6,8 +6,9 @@ It is a Cloudflare Worker with two SQLite-backed Durable Object classes:
 
 | Path | What |
 |---|---|
-| `src/index.ts` | The Worker: routing, CORS, `GET /v1/time`, the pairing routes. |
-| `src/account.ts` | `Account`, one object per account id. Grants, revocations, stream keys, wrapped keys, events, request authentication and the subscribe WebSocket (hibernating). |
+| `src/index.ts` | The Worker: routing, CORS, per-address edge rate limits, `GET /v1/time`, the pairing routes. |
+| `src/account.ts` | `Account`, one object per account id. Grants, revocations, stream keys, wrapped keys, events, per-client append rate and storage byte quotas, request authentication and the subscribe WebSocket (hibernating). |
+| `src/limits.ts` | Rate limit and storage quota configuration, defaults, edge limiter helper and per-client append window limiter. |
 | `src/pairing.ts` | `Pairing`, one object per pairing id. Two write-once boxes, deleted by an alarm after 10 minutes. |
 | `src/protocol.ts` | Ids, signing inputs, parsing and verifying grants, revocations, stream key records and envelopes. |
 | `test/client.ts` | A reference client that signs requests, events, grants, revocations and stream key records. It shares no code with the relay. |
@@ -35,7 +36,8 @@ After changing `wrangler.jsonc`, run `pnpm types` to regenerate `worker-configur
 ## Run locally
 
 ```sh
-pnpm dev         # wrangler dev on http://localhost:8787
+pnpm dev                     # wrangler dev on http://localhost:8787
+pnpm exec wrangler dev --env test   # high rate limits for local integration tests
 ```
 
 Signup is open locally unless you put `SIGNUP_TOKEN=...` in `.dev.vars` (ignored by git).
@@ -71,6 +73,6 @@ A rollback changes code only; Durable Object data stays as it is, so don't roll 
 
 ## Limits and what isn't done
 
-- Limits are in "Limits" in the protocol. Read responses also stop at about 4 MiB and set `more`. A subscription sends at most about 8 MiB of backlog, then closes with code 4008 so the client resumes from where it got to; the backlog is held in memory while it is sent, so it has to be bounded.
-- There is no rate limiting. The pairing mailbox is unauthenticated, so anyone can create mailboxes; each holds at most two 4 KiB boxes for 10 minutes.
-- Events are kept until replaced through their slot. Retention is not defined yet, and the record of replaced ids (kept so a retried old event isn't brought back) grows with it.
+- Rate limits, storage byte quotas, defaults, operator configuration, retention design and rollback notes are in [`docs/relay.md`](../docs/relay.md). Structural limits are in "Limits" in [`docs/protocol.md`](../docs/protocol.md).
+- Read responses stop at about 4 MiB and set `more`. A subscription sends at most about 8 MiB of backlog, then closes with code 4008 so the client resumes from where it got to; the backlog is held in memory while it is sent, so it has to be bounded.
+- Events are kept until replaced through their slot. Automatic relay-side retention/deletion is intentionally not built yet (protocol v1 does not tell the relay which stream is `rules`, so deleting on its own would risk weakening blocks or tripping Decision D's rules log); per-client and per-account byte quotas refuse further growth with `507 quota_exceeded`. See [`docs/relay.md`](../docs/relay.md).

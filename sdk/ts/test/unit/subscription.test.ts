@@ -2,7 +2,8 @@
 // from the last event, backoff, pings, and the two ways it ends for good.
 
 import { describe, expect, test } from "vitest";
-import { type Envelope, Identity, MastError, RelayClient, type WebSocketLike, newAccountId, stripAuthQuery } from "../../src/index.ts";
+import { type Envelope, Identity, MastError, RelayClient, RelayError, type WebSocketLike, newAccountId, stripAuthQuery } from "../../src/index.ts";
+import { parseRetryAfterMs } from "../../src/relay.ts";
 
 class FakeSocket implements WebSocketLike {
   readonly url: string;
@@ -278,5 +279,69 @@ describe("reads and appends", () => {
     await expect(setup(appended(now + 6 * 60_000)).relay.appendEvents(account, [envelope(1)])).rejects.toThrowError(
       /in the future/,
     );
+  });
+
+  test("retries 429 honouring Retry-After and surfaces quota_exceeded without retrying", async () => {
+    expect(parseRetryAfterMs("3", 1_000)).toBe(3_000);
+    expect(parseRetryAfterMs("9999", 1_000)).toBe(5 * 60_000);
+    expect(parseRetryAfterMs(new Date(10_000).toUTCString(), 7_000)).toBe(3_000);
+    expect(parseRetryAfterMs("invalid", 1_000)).toBeUndefined();
+
+    // First call returns 429 with Retry-After: 1; second succeeds.
+    let calls = 0;
+    const { relay } = setup(() => {
+      calls += 1;
+      if (calls === 1) {
+        return Response.json(
+          { error: { code: "rate_limited", message: "slow down" } },
+          { status: 429, headers: { "retry-after": "1" } },
+        );
+      }
+      return Response.json({ now: 1234 });
+    });
+    const started = Date.now();
+    expect(await relay.time()).toBe(1234);
+    expect(calls).toBe(2);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+
+    // 507 quota_exceeded is surfaced immediately as non-retryable RelayError.
+    let quotaCalls = 0;
+    const quota = setup(() => {
+      quotaCalls += 1;
+      return Response.json(
+        { error: { code: "quota_exceeded", message: "client storage quota exceeded" } },
+        { status: 507 },
+      );
+    });
+    const err = await quota.relay.appendEvents(account, [envelope(1)]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RelayError);
+    expect((err as RelayError).relayCode).toBe("quota_exceeded");
+    expect((err as RelayError).status).toBe(507);
+    expect((err as RelayError).retryable).toBe(false);
+    expect(quotaCalls).toBe(1);
+  });
+
+  test("subscription honours Retry-After on 429 without treating it as revocation", async () => {
+    const busy = setup(() =>
+      Response.json(
+        { error: { code: "rate_limited", message: "slow down" } },
+        { status: 429, headers: { "retry-after": "1" } },
+      ),
+    );
+    let reportedRetryMs = 0;
+    const sub = busy.relay.subscribe(account, {
+      onEvents: () => {},
+      initialBackoffMs: 1,
+      onDisconnect: (_err, retryInMs) => {
+        reportedRetryMs = retryInMs;
+      },
+    });
+    busy.sockets[0]!.emit("error");
+    await tick(20);
+    // Must not have ended as revoked, and must schedule reconnect >= 1000 ms.
+    expect(reportedRetryMs).toBeGreaterThanOrEqual(1_000);
+    expect(busy.sockets).toHaveLength(1);
+    sub.close();
+    expect(await sub.ended).toBeUndefined();
   });
 });

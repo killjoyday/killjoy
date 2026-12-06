@@ -2574,3 +2574,123 @@ async fn hold_sends_standing_filters_allows_and_records_outcomes_and_tamper_once
         && e.body.data["rule"] == added.rule.id.as_str()
         && e.body.data["detail"] == "failed: guard unreachable"));
 }
+
+/// Starts a one-shot HTTP responder that answers every request with the given
+/// status, headers and JSON body.
+async fn start_fixed_http_responder(
+    status: u16,
+    extra_headers: &'static str,
+    body: &'static str,
+) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn rate_limit_and_quota_refusals_never_revoke_or_drop_outbox_events() {
+    let rate_limited_url = start_fixed_http_responder(
+        429,
+        "Retry-After: 5\r\n",
+        r#"{"error":{"code":"rate_limited","message":"slow down"}}"#,
+    )
+    .await;
+    let quota_url = start_fixed_http_responder(
+        507,
+        "",
+        r#"{"error":{"code":"quota_exceeded","message":"client storage quota exceeded"}}"#,
+    )
+    .await;
+
+    let f = fixture();
+    // Point the stored account at the 429 relay and reopen so Node initializes its RelayClient.
+    {
+        let mut st = f.node.state().unwrap();
+        st.account.settings.relay = Some(rate_limited_url);
+        st.account.save(&st.store).unwrap();
+    }
+    let node = open_in(f.dir.path(), &f.clock, &f.platform);
+    node.add_rule(rule(serde_json::json!({
+        "kind": "block",
+        "name": "No youtube",
+        "target": { "any": [{ "app": YOUTUBE }] },
+        "action": [{ "do": "block", "close": true }],
+    })))
+    .await
+    .unwrap();
+
+    let before_outbox = node
+        .state()
+        .unwrap()
+        .store
+        .take_outbox_batch(100)
+        .unwrap()
+        .len();
+    assert!(before_outbox >= 1);
+
+    let err = node.flush_outbox().await.unwrap_err();
+    match &err {
+        NodeError::Sync(sync_err) => {
+            assert_eq!(
+                sync_err.relay_code(),
+                Some(mast_sync::RelayErrorCode::RateLimited)
+            );
+            assert_eq!(sync_err.retry_after(), Some(Duration::from_secs(5)));
+            assert!(sync_err.is_retryable());
+        }
+        other => panic!("expected Sync(RateLimited), got {other:?}"),
+    }
+    // Never treated as revocation, and no outbox event was dropped.
+    assert!(!node.state().unwrap().revoked);
+    assert_eq!(
+        node.state()
+            .unwrap()
+            .store
+            .take_outbox_batch(100)
+            .unwrap()
+            .len(),
+        before_outbox
+    );
+
+    // Now point the node at the 507 quota_exceeded relay and reopen.
+    {
+        let mut st = node.state().unwrap();
+        st.account.settings.relay = Some(quota_url);
+        st.account.save(&st.store).unwrap();
+    }
+    let node = open_in(f.dir.path(), &f.clock, &f.platform);
+    let err = node.flush_outbox().await.unwrap_err();
+    match &err {
+        NodeError::Sync(sync_err) => {
+            assert_eq!(
+                sync_err.relay_code(),
+                Some(mast_sync::RelayErrorCode::QuotaExceeded)
+            );
+        }
+        other => panic!("expected Sync(QuotaExceeded), got {other:?}"),
+    }
+    assert!(!node.state().unwrap().revoked);
+    assert_eq!(
+        node.state()
+            .unwrap()
+            .store
+            .take_outbox_batch(100)
+            .unwrap()
+            .len(),
+        before_outbox
+    );
+}

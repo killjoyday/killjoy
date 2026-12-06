@@ -9,7 +9,7 @@ use url::Url;
 
 use crate::{
     auth::{join_api_url, local_now_ms, path_and_query},
-    error::error_from_http,
+    error::{error_from_http, parse_retry_after},
     subscribe::{connect_subscription, ResumingSubscription, Subscription},
     types::{
         check_not_future, check_stamps, AccountResponse, AppendResponse, ClockOffset,
@@ -402,13 +402,18 @@ impl RelayClient {
             .await
             .map_err(|e| SyncError::Transport(e.to_string()))?;
         let status = resp.status();
+        let retry_after = parse_retry_after(
+            resp.headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+        );
         let bytes = resp
             .bytes()
             .await
             .map_err(|e| SyncError::Transport(e.to_string()))?;
 
         if !status.is_success() {
-            return Err(error_from_http(status.as_u16(), &bytes));
+            return Err(error_from_http(status.as_u16(), retry_after, &bytes));
         }
 
         Ok(bytes.to_vec())

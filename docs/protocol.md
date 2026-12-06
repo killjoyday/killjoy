@@ -183,7 +183,7 @@ over `"mast/request/v1\n" + METHOD + "\n" + path-and-query + "\n" + time + "\n" 
 
 ## Relay API
 
-All paths are under `/v1`. Errors are `{ "error": { "code": "…", "message": "…" } }` with a matching HTTP status: `bad_request` (400), `unauthenticated` (401), `forbidden` (403), `not_found` (404), `conflict` (409), `too_large` (413), `rate_limited` (429).
+All paths are under `/v1`. Errors are `{ "error": { "code": "…", "message": "…" } }` with a matching HTTP status: `bad_request` (400), `unauthenticated` (401), `forbidden` (403), `not_found` (404), `conflict` (409), `too_large` (413), `rate_limited` (429), `quota_exceeded` (507). A `429` response includes a `Retry-After` header (integer seconds), exposed to browsers via `Access-Control-Expose-Headers`.
 
 | Method and path | Purpose |
 |---|---|
@@ -228,7 +228,8 @@ A mailbox lives for 10 minutes from its first write. Each side can be written on
 - An envelope is at most 64 KiB.
 - An append request holds at most 256 events.
 - Other request bodies are at most 64 KiB, a wrapped key at most 1 KiB and a pairing box at most 4 KiB, decoded.
-- The relay keeps every event that has not been replaced through its slot. Retention policy is not yet defined.
+- The relay enforces per-address rate limits (pairings, account creation, authentication failures), a per-client append rate limit, and per-client / per-account stored event byte quotas (refusing appends atomically with `507 quota_exceeded`, while still allowing idempotent retries and non-growing slot replacements). Defaults and operator settings are in `docs/relay.md`.
+- The relay keeps every event that has not been replaced through its slot. Automatic relay-side deletion is not yet defined in the protocol; see `docs/relay.md` for the retention design.
 
 ## Local API
 
