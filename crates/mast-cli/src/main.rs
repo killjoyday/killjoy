@@ -1,9 +1,11 @@
 //! `mast`: the command line client of the local API, and `mast mcp`, the MCP
 //! server for agents. See `docs/local-api.md`.
 
+mod browser;
 mod commands;
 mod format;
 mod mcp;
+mod native_host;
 mod parse;
 
 use std::path::PathBuf;
@@ -121,6 +123,20 @@ pub enum Command {
         /// The longest retirement delay of a block an agent may add, in hours.
         #[arg(long, default_value_t = 24)]
         max_retire_hours: u64,
+    },
+    /// Run the browser native messaging host on stdin and stdout.
+    NativeHost {
+        /// Override the browser app identity instead of reading the parent process.
+        #[arg(long)]
+        browser: Option<String>,
+        /// Extra positional arguments passed by Chromium/Firefox when spawning the host.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        _browser_args: Vec<String>,
+    },
+    /// Install, remove or inspect browser native messaging host manifests.
+    Browser {
+        #[command(subcommand)]
+        command: BrowserCommand,
     },
 }
 
@@ -384,6 +400,61 @@ pub struct LockArgs {
     pub allow: Vec<String>,
     #[command(flatten)]
     pub terms: TermsArgs,
+}
+
+#[derive(Debug, Default, Args)]
+pub struct BrowserSelectArgs {
+    #[arg(long)]
+    pub firefox: bool,
+    #[arg(long)]
+    pub chromium: bool,
+    #[arg(long)]
+    pub chrome: bool,
+    #[arg(long)]
+    pub brave: bool,
+    #[arg(long)]
+    pub edge: bool,
+    #[arg(long)]
+    pub librewolf: bool,
+    #[arg(long)]
+    pub zen: bool,
+    #[arg(long)]
+    pub all: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BrowserCommand {
+    /// Install the native messaging host manifest for one or more browsers.
+    Install {
+        #[command(flatten)]
+        browsers: BrowserSelectArgs,
+        /// Chromium extension ID for allowed_origins.
+        #[arg(long)]
+        extension_id: Option<String>,
+        /// Firefox extension ID for allowed_extensions.
+        #[arg(long)]
+        firefox_extension_id: Option<String>,
+        /// Absolute path to the `mast` binary (defaults to the current executable).
+        #[arg(long)]
+        host_binary: Option<PathBuf>,
+        /// Write the manifest and wrapper into this directory instead of per-user browser dirs.
+        #[arg(long)]
+        manifest_dir: Option<PathBuf>,
+    },
+    /// Remove installed native messaging host manifests.
+    Uninstall {
+        #[command(flatten)]
+        browsers: BrowserSelectArgs,
+        #[arg(long)]
+        manifest_dir: Option<PathBuf>,
+    },
+    /// Show whether native messaging host manifests are installed.
+    Status {
+        #[command(flatten)]
+        browsers: BrowserSelectArgs,
+        #[arg(long)]
+        manifest_dir: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
