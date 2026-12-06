@@ -33,9 +33,9 @@ use crate::{
     BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, CreateAccount, DecideQuery,
     Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery,
     InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingPreview,
-    PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded, RetireStarted, RuleAdded,
-    RuleExplanation, Rules, StartPairing, Status, Template, UsageDetail, UsageDetailQuery,
-    UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
+    PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded, RetireStarted,
+    RuleAccepted, RuleAdded, RuleExplanation, Rules, StartPairing, Status, Template, UsageDetail,
+    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchQuery, PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -85,6 +85,7 @@ pub(crate) fn router_with_shutdown(
         .route("/rules", get(rules).post(add_rule))
         .route("/rules/from-template", post(add_from_template))
         .route("/rules/{id}/retire", post(retire_rule))
+        .route("/rules/{id}/accept", post(accept_rule))
         .route("/rules/{id}/explain", get(explain_rule))
         .route("/retirements/{event}/cancel", post(cancel_retirement))
         .route("/mappings", post(change_mapping))
@@ -320,6 +321,14 @@ async fn add_from_template(
     input: Result<Json<Template>, JsonRejection>,
 ) -> ApiResult<RuleAdded> {
     s.backend.add_from_template(body(input)?).await.map(Json)
+}
+
+async fn accept_rule(
+    State(s): State<AppState>,
+    id: Result<UrlPath<String>, PathRejection>,
+) -> ApiResult<RuleAccepted> {
+    let id = RuleId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    s.backend.accept_rule(id).await.map(Json)
 }
 
 async fn retire_rule(

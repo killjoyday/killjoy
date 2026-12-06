@@ -283,6 +283,11 @@ impl Roster {
     /// What the engine needs to know about clients and streams.
     pub fn facts(&self, now: TimeMs) -> Facts {
         let mut facts = Facts::new(self.me.clone());
+        // Rules about someone else need their subject's acceptance from the
+        // account's first version 2 grant on. Before it, persons couldn't be
+        // trusted to accept anything, and the rules made then count as they
+        // did (`docs/protocol.md`, "Accepting a rule about you").
+        facts.consent_from = self.grants.first_v2().unwrap_or(TimeMs(i64::MAX));
         for class in [StreamClass::Summary, StreamClass::Rules, StreamClass::State] {
             facts
                 .streams

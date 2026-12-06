@@ -24,9 +24,9 @@ use crate::{
     DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery, GrantSummary, GroupBy, InspectPairing,
     Interval, NewEvent, NewRule, Order, PairingAccepted, PairingPreview, PairingStarted,
     PairingState, ProposalAccepted, ProposalItem, Proposals, Recorded, RetireStarted, Retirement,
-    RuleAdded, RuleExplanation, RuleState, Rules, StartPairing, Status, StoredEvent, Template,
-    UsageDetail, UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage,
-    WatchStream,
+    RuleAccepted, RuleAdded, RuleExplanation, RuleState, Rules, StartPairing, Status, StoredEvent,
+    Template, UsageDetail, UsageDetailQuery, UsageGroup, UsageSummary, UsageSummaryQuery,
+    WatchMessage, WatchStream,
 };
 
 pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -287,6 +287,8 @@ impl FakeBackend {
             retired: None,
             wins_against: Vec::new(),
             unreadable: false,
+            awaiting_acceptance: rule.owner != rule.subject,
+            accepted: None,
         });
         self.notify(WatchMessage::Rules);
         Ok(RuleAdded {
@@ -381,6 +383,8 @@ impl FakeBackend {
             retired: None,
             wins_against: Vec::new(),
             unreadable: false,
+            awaiting_acceptance: false,
+            accepted: None,
         };
         state(&mut rule_state);
         let mut inner = self.lock();
@@ -1005,6 +1009,35 @@ impl Backend for FakeBackend {
             self.now(),
         )?;
         self.add(rule)
+    }
+
+    async fn accept_rule(&self, id: RuleId) -> Result<RuleAccepted, ApiError> {
+        let inner = self.called("accept_rule");
+        let person = PersonId::new_unchecked(PERSON);
+        let state = inner
+            .rules
+            .iter()
+            .find(|r| r.rule.id == id && r.awaiting_acceptance && r.rule.subject == person)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found(format!("no rule {id} waits for you")))?;
+        drop(inner);
+        let at_now = self.now();
+        let event = self.record(
+            StreamClass::Rules,
+            CoreEvent::Attestation(Attestation::accept(&state.event)).to_body(at_now),
+        );
+        let mut inner = self.lock();
+        if let Some(rule) = inner.rules.iter_mut().find(|r| r.rule.id == id) {
+            rule.awaiting_acceptance = false;
+            rule.accepted = Some(event.received.unwrap_or(at_now));
+            rule.received = rule.accepted;
+        }
+        drop(inner);
+        self.notify(WatchMessage::Rules);
+        Ok(RuleAccepted {
+            event: event.id,
+            rule_event: state.event,
+        })
     }
 
     async fn retire_rule(&self, id: RuleId) -> Result<RetireStarted, ApiError> {

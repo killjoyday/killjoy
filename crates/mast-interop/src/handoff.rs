@@ -646,6 +646,7 @@ async fn read(relay_url: &str, path: &str, out: &str) -> Result<()> {
     // What the engine can't learn from events: who the clients are and which
     // stream is which.
     let mut facts = Facts::new(device.identity.client_id().clone());
+    facts.consent_from = set.first_v2().unwrap_or(mast_model::TimeMs(i64::MAX));
     for (client, grant) in valid_clients(&set, &payloads, now) {
         if grant.kind == ClientKind::Device {
             facts.streams.insert(

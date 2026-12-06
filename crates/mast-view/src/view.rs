@@ -638,6 +638,7 @@ impl Reader<'_> {
                 pending.clear();
             }
             let in_force = r.in_force && retired.is_none();
+            let waiting = r.awaiting_acceptance;
             let in_force_until = if in_force && r.rule.kind == RuleKind::Block {
                 let mut until = block_ends(engine, &r.rule.id, facts, &now);
                 if let Some(end) = one_off_end(&r.rule.when).filter(|t| *t > now.time) {
@@ -652,12 +653,13 @@ impl Reader<'_> {
             } else {
                 None
             };
-            let next_start = if !in_force && retired.is_none() && r.rule.kind == RuleKind::Block {
-                block_next_start(engine, &r.rule, facts, &now)
-            } else {
-                None
-            };
-            let progress = if retired.is_none() {
+            let next_start =
+                if !in_force && !waiting && retired.is_none() && r.rule.kind == RuleKind::Block {
+                    block_next_start(engine, &r.rule, facts, &now)
+                } else {
+                    None
+                };
+            let progress = if retired.is_none() && !waiting {
                 self.rule_progress(
                     engine,
                     &r.rule,
@@ -670,9 +672,15 @@ impl Reader<'_> {
                 None
             };
             let sender = sender_by_event.get(&r.event).cloned();
+            // Of several events waiting under one rule id, the first is listed.
+            if waiting && by_id.contains_key(&r.rule.id) {
+                continue;
+            }
             by_id.insert(
                 r.rule.id.clone(),
                 RuleState {
+                    awaiting_acceptance: waiting,
+                    accepted: r.accepted,
                     in_force,
                     in_force_until,
                     next_start,
@@ -707,6 +715,8 @@ impl Reader<'_> {
                     }
                 }
                 None => {
+                    // An allow about someone else waits for them as well.
+                    let waiting = rule.owner != rule.subject;
                     by_id.insert(
                         rule.id.clone(),
                         RuleState {
@@ -724,6 +734,8 @@ impl Reader<'_> {
                             retired: None,
                             wins_against: Vec::new(),
                             unreadable: false,
+                            awaiting_acceptance: waiting,
+                            accepted: None,
                         },
                     );
                 }

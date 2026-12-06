@@ -303,7 +303,10 @@ impl State {
                         self.refresh_facts();
                     }
                 }
-                CoreEvent::Rule(_) | CoreEvent::Retire(_) | CoreEvent::Cancel(_)
+                CoreEvent::Rule(_)
+                | CoreEvent::Retire(_)
+                | CoreEvent::Cancel(_)
+                | CoreEvent::Attestation(_)
                     if class == Some(StreamClass::Rules) =>
                 {
                     rules_changed = true;

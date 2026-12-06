@@ -113,7 +113,8 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
         },
         "lifted": true, "lifted_until": NOW.0 + 60_000,
         "retiring": [{ "event": "01JDEMAAAAAAAAAAAAAAAAAAAC", "requested": NOW.0, "at": NOW.0 + 86_400_000, "needs_approval": true }],
-        "retired": NOW.0 + 90_000_000, "wins_against": ["r_otheraaaaaaaaaaaaaaaaaaaaa"], "unreadable": true
+        "retired": NOW.0 + 90_000_000, "wins_against": ["r_otheraaaaaaaaaaaaaaaaaaaaa"], "unreadable": true,
+        "awaiting_acceptance": true, "accepted": NOW.0
     }));
 
     let template = |name: &str, params: Value| json!({ "template": name, "params": params });
@@ -357,6 +358,13 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             "RuleAdded",
             parse::<RuleAdded>(
                 json!({ "rule": everything_rule(), "event": "01JDEMAAAAAAAAAAAAAAAAAAAG" }),
+            ),
+        ),
+        (
+            "ruleAccepted",
+            "RuleAccepted",
+            parse::<RuleAccepted>(
+                json!({ "event": "01JDEMAAAAAAAAAAAAAAAAAAAJ", "rule_event": "01JDEMAAAAAAAAAAAAAAAAAAAG" }),
             ),
         ),
         (
