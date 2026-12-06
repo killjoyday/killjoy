@@ -51,6 +51,7 @@ interface DerivationFile {
 }
 
 interface EventFile {
+  malformed_envelopes: Array<{ label: string; envelope: Record<string, unknown> }>;
   sender: ClientVector;
   body_sha256: string;
   signing_input: string;
@@ -63,9 +64,10 @@ interface GrantsFile {
   account: string;
   roots: string[];
   clients: Record<string, ClientVector>;
-  grants: Array<SignedVector<Record<string, unknown>> & { label: string; registered_at: number }>;
+  grants: Array<SignedVector<Record<string, unknown>> & { label: string; client: string; registered_at: number }>;
   revocations: Array<SignedVector<Record<string, unknown>> & { label: string; registered_at: number }>;
-  checks: Array<{ label: string; client: string; at: number; valid: boolean }>;
+  malformed_grants: Array<SignedVector<Record<string, unknown>> & { label: string }>;
+  checks: Array<{ label: string; client: string; at: number; valid: boolean; grant: string | null }>;
 }
 
 interface RequestFile {
@@ -287,7 +289,9 @@ describe("shared test vectors", () => {
     const vector = vectorFile<GrantsFile>("grants.json");
     const wrongKey = vectorFile<RequestFile>("request.json").client.sign_key;
 
+    const roots = new Set(vector.roots);
     const parsedGrants: Array<{ payload: GrantPayload; registeredAt: number; order: number }> = [];
+    const payloadOf = new Map<string, GrantPayload>();
     for (const [order, g] of vector.grants.entries()) {
       const parsed = await parseGrant(g.value);
       expect(`mast/grant/v1\n${g.payload_b64}`, g.label).toBe(g.signing_input);
@@ -296,8 +300,15 @@ describe("shared test vectors", () => {
       expect(parsed.payload.account, g.label).toBe(vector.account);
       expect(parsed.payload.client, g.label).toBe(g.payload.client);
       expect(parsed.payload.issuer, g.label).toBe(g.payload.issuer);
+      payloadOf.set(g.label, parsed.payload);
+      // The relay refuses a grant for a root key that isn't the root's own
+      // at registration (account.ts), so it never reaches the store.
+      if (parsed.payload.issuer !== parsed.payload.client && roots.has(parsed.payload.sign_key)) continue;
       parsedGrants.push({ payload: parsed.payload, registeredAt: g.registered_at, order });
     }
+    const rootClients = new Set(
+      [...payloadOf.values()].filter((p) => p.issuer === p.client && roots.has(p.sign_key)).map((p) => p.client),
+    );
 
     const parsedRevocations: Array<{
       client: string;
@@ -310,6 +321,9 @@ describe("shared test vectors", () => {
       expect(await parsed.verify(r.signer_key), r.label).toBe(true);
       expect(await parsed.verify(wrongKey), r.label).toBe(false);
       expect(parsed.payload.account, r.label).toBe(vector.account);
+      // Likewise a revocation of a root by anyone but a root.
+      const issuerKey = [...payloadOf.values()].find((p) => p.client === parsed.payload.issuer)?.sign_key;
+      if (rootClients.has(parsed.payload.client) && !(issuerKey !== undefined && roots.has(issuerKey))) continue;
       parsedRevocations.push({
         client: parsed.payload.client,
         issuer: parsed.payload.issuer,
@@ -317,7 +331,6 @@ describe("shared test vectors", () => {
       });
     }
 
-    const roots = new Set(vector.roots);
     const store: GrantStore = {
       isRoot: (signKey) => roots.has(signKey),
       grantsFor: (client, at) =>
@@ -343,8 +356,25 @@ describe("shared test vectors", () => {
 
     expect(vector.checks.length).toBeGreaterThan(0);
     for (const check of vector.checks) {
-      const actual = validGrantAt(store, check.client, check.at) !== null;
-      expect(actual, `${check.label} at ${check.at}`).toBe(check.valid);
+      const applies = validGrantAt(store, check.client, check.at);
+      expect(applies !== null, `${check.label} at ${check.at}`).toBe(check.valid);
+      expect(applies, `${check.label} at ${check.at}`).toEqual(check.grant === null ? null : payloadOf.get(check.grant));
+    }
+  });
+
+  it("refuses every malformed grant", async () => {
+    const vector = vectorFile<GrantsFile>("grants.json");
+    expect(vector.malformed_grants.length).toBeGreaterThan(0);
+    for (const g of vector.malformed_grants) {
+      await expect(parseGrant(g.value), g.label).rejects.toThrow();
+    }
+  });
+
+  it("refuses every malformed envelope", () => {
+    const vector = vectorFile<EventFile>("event.json");
+    expect(vector.malformed_envelopes.length).toBeGreaterThan(0);
+    for (const { label, envelope } of vector.malformed_envelopes) {
+      expect(() => parseEnvelope(envelope), label).toThrow();
     }
   });
 });
