@@ -20,7 +20,7 @@ export async function newAccount() {
  * (the issuer's own client by default).
  */
 export async function addClient(
-  t: TestAccount,
+  t: { account: string; who: { person: string; person_key: string | null } },
   issuer: { identity: Identity; client: RelayClient },
   fields: Partial<GrantFields>,
   expectStatus = 201,
@@ -28,7 +28,7 @@ export async function addClient(
   const identity = await Identity.generate();
   const grant = await signGrant(issuer.identity, identity, {
     account: t.account,
-    person: t.person,
+    ...t.who,
     kind: "app",
     // A grant that may issue has to cover every stream.
     streams: fields.issue ? { "*": ["append", "read"] } : {},

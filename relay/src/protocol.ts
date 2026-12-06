@@ -23,15 +23,23 @@ export const MAX_CHAIN = 4;
 export type StreamOp = "append" | "read";
 export type ClientKind = "device" | "app" | "agent";
 
+/**
+ * A grant as the relay reads and stores it. It holds no `name`: version 2
+ * grants have none, and the relay drops it from version 1 grants.
+ * `person_signed` is the relay's own note that the grant carried a person
+ * signature, which `parseGrant` verified; it is not part of the payload.
+ * Payloads stored before version 2 lack `person_key` and `person_signed`.
+ */
 export interface GrantPayload {
-  v: 1;
+  v: 1 | 2;
   account: string;
   client: string;
   sign_key: string;
   enc_key: string;
   kind: ClientKind;
   person: string;
-  name: string;
+  person_key?: string | null;
+  person_signed?: boolean;
   streams: Record<string, StreamOp[]>;
   issue: boolean;
   issued_at: number;
@@ -74,6 +82,11 @@ export function grantAllows(grant: GrantPayload, stream: string, op: StreamOp): 
 /** `c_` + base32(SHA-256(signing public key)[0..16]). */
 export async function clientIdFor(signKey: Uint8Array): Promise<string> {
   return "c_" + base32encode((await sha256(signKey)).slice(0, 16));
+}
+
+/** `p_` + base32(SHA-256(person public key)[0..16]). */
+export async function personIdFor(personKey: Uint8Array): Promise<string> {
+  return "p_" + base32encode((await sha256(personKey)).slice(0, 16));
 }
 
 export async function verifyEd25519(
@@ -156,6 +169,11 @@ export interface GrantStore {
    * is the issuer's claim and decides nothing.
    */
   revokedAt(client: string, knownBefore?: number): number | null;
+  /**
+   * When the account's first version 2 grant was registered, or null. A
+   * version 1 grant registered at or after it is not valid.
+   */
+  firstV2At(): number | null;
 }
 
 export function canIssue(grant: GrantPayload): boolean {
@@ -173,18 +191,31 @@ export function grantChainValid(
 ): boolean {
   if (depth > MAX_CHAIN) return false;
   if (grant.expires_at !== null && grant.expires_at <= t) return false;
-  if (grant.issuer === grant.client) return store.isRoot(grant.sign_key);
+  if (grant.v === 1) {
+    // No version 1 grant counts from the account's first version 2 grant on:
+    // it could name any person.
+    const first = store.firstV2At();
+    if (first !== null && registeredAt >= first) return false;
+  }
+  if (grant.issuer === grant.client) {
+    return store.isRoot(grant.sign_key) && (grant.v === 1 || grant.person_signed === true);
+  }
   const issuer = issuingGrantAt(store, grant.issuer, registeredAt, depth + 1, knownBefore);
   return issuer !== null && mayIssueFor(issuer, grant);
 }
 
 /**
- * Only a root grant may issue a grant for another person; any other device
- * issues for its own person. Otherwise a device could make itself a client
- * that speaks for someone else on the account.
+ * The person rule (docs/protocol.md, "Grants"): a version 2 grant is valid
+ * only if its issuer's grant names the same person and person key, or it
+ * carries the person's signature and its issuer's grant is a root grant.
+ * Version 1 let a root issue for anyone and any other device for its own
+ * person.
  */
 export function mayIssueFor(issuer: GrantPayload, grant: GrantPayload): boolean {
-  return issuer.issuer === issuer.client || issuer.person === grant.person;
+  const issuerIsRoot = issuer.issuer === issuer.client;
+  if (grant.v === 1) return issuerIsRoot || issuer.person === grant.person;
+  const samePerson = issuer.person === grant.person && (issuer.person_key ?? null) === (grant.person_key ?? null);
+  return samePerson || (issuerIsRoot && grant.person_signed === true);
 }
 
 /**
@@ -226,7 +257,7 @@ export function eventSigningInput(e: Envelope, bodySha256: string): string {
   return `mast/event/v1\n${e.id}\n${e.stream}\n${e.sender}\n${e.epoch}\n${e.slot ?? ""}\n${bodySha256}`;
 }
 
-export type SignedContext = "mast/grant/v1" | "mast/revoke/v1" | "mast/streamkey/v1";
+export type SignedContext = "mast/grant/v1" | "mast/grant/v2" | "mast/revoke/v1" | "mast/streamkey/v1";
 
 // --- Signed values: payload_b64.sig_b64 ------------------------------------
 
@@ -320,13 +351,25 @@ function hasEveryRuleCap(rules: unknown): boolean {
 }
 
 /**
- * Parses a grant and checks its form, including that `client` is derived
- * from `sign_key` and that only a device grant with every right carries
- * `issue`. Does not check the signature or the chain.
+ * Parses a grant (`payload_b64.sig_b64`, or `payload_b64.sig_b64.person_sig_b64`)
+ * and checks its form: `client` derived from `sign_key`, only a device grant
+ * with every right carries `issue`, and for version 2, `person` derived from
+ * `person_key`, a person signature that verifies under it, and no `name`.
+ * Does not check the issuer's signature or the chain.
  */
 export async function parseGrant(value: unknown): Promise<Signed<GrantPayload>> {
   const what = "grant";
-  const { payloadB64, sig, json } = splitSigned(value, what);
+  let personSig: Uint8Array | null = null;
+  let issuerValue = value;
+  if (typeof value === "string") {
+    const parts = value.split(".");
+    if (parts.length === 3) {
+      personSig = parts[2] ? b64decode(parts[2]) : null;
+      if (!personSig) throw new HttpError("bad_request", "grant must be payload_b64.sig_b64[.person_sig_b64]");
+      issuerValue = `${parts[0]}.${parts[1]}`;
+    }
+  }
+  const { payloadB64, sig, json } = splitSigned(issuerValue, what);
   const o = json as Obj;
   const streams: Record<string, StreamOp[]> = {};
   const rawStreams = o.streams ?? {};
@@ -339,18 +382,29 @@ export async function parseGrant(value: unknown): Promise<Signed<GrantPayload>> 
   const kind = o.kind;
   if (kind !== "device" && kind !== "app" && kind !== "agent") bad(what, "kind");
   if (o.issue !== undefined && typeof o.issue !== "boolean") bad(what, "issue");
-  if (o.name !== undefined && typeof o.name !== "string") bad(what, "name");
+  const v = o.v;
+  if (v !== 1 && v !== 2) bad(what, "v");
+  if (v === 1 && o.name !== undefined && typeof o.name !== "string") bad(what, "name");
+  if (v === 2 && o.name !== undefined) {
+    throw new HttpError("bad_request", "grant: a version 2 grant has no name");
+  }
+  const rawPersonKey = o.person_key ?? null;
+  if (v === 1 && (rawPersonKey !== null || personSig !== null)) {
+    throw new HttpError("bad_request", "grant: a version 1 grant has no person key");
+  }
+  const personKey = rawPersonKey === null ? null : key32(o, "person_key", what);
   const expires = o.expires_at ?? null;
   if (expires !== null) uint(o, "expires_at", what);
   const payload: GrantPayload = {
-    v: version(o, what),
+    v,
     account: str(o, "account", what, ACCOUNT_ID),
     client: str(o, "client", what, CLIENT_ID),
     sign_key: key32(o, "sign_key", what),
     enc_key: key32(o, "enc_key", what),
     kind,
     person: str(o, "person", what, PERSON_ID),
-    name: (o.name as string | undefined) ?? "",
+    person_key: personKey,
+    person_signed: false,
     streams,
     issue: o.issue === true,
     issued_at: uint(o, "issued_at", what),
@@ -359,6 +413,20 @@ export async function parseGrant(value: unknown): Promise<Signed<GrantPayload>> 
   };
   if ((await clientIdFor(b64decode(payload.sign_key)!)) !== payload.client) {
     throw new HttpError("bad_request", "grant: client is not derived from sign_key");
+  }
+  if (personKey !== null) {
+    const keyBytes = b64decode(personKey)!;
+    if ((await personIdFor(keyBytes)) !== payload.person) {
+      throw new HttpError("bad_request", "grant: person is not derived from person_key");
+    }
+    if (personSig !== null) {
+      if (!(await verifyEd25519(keyBytes, personSig, `mast/person/v2\n${payloadB64}`))) {
+        throw new HttpError("bad_request", "grant: the person signature does not verify");
+      }
+      payload.person_signed = true;
+    }
+  } else if (personSig !== null) {
+    throw new HttpError("bad_request", "grant: a person signature needs a person_key");
   }
   // A grant that may issue must hold every right itself, so no grant can be
   // wider than the grant of the device that issued it.
@@ -369,7 +437,8 @@ export async function parseGrant(value: unknown): Promise<Signed<GrantPayload>> 
   ) {
     throw new HttpError("bad_request", "grant: only a device grant with every right may have issue");
   }
-  return signed(value as string, "mast/grant/v1", payloadB64, sig, payload);
+  const context = v === 1 ? "mast/grant/v1" : "mast/grant/v2";
+  return signed(value as string, context, payloadB64, sig, payload);
 }
 
 export function parseRevocation(value: unknown): Signed<RevocationPayload> {
