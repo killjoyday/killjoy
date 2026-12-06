@@ -608,3 +608,47 @@ fn an_account_made_with_version_1_grants_upgrades_without_losing_a_block() {
     assert_eq!(rules[0]["rule"]["id"], block["id"]);
     assert_eq!(rules[0]["in_force"], true);
 }
+
+/// Decision F in the browser, as on a device: the web app's own addition to
+/// a category is kept and counts against the blocks it could have added
+/// itself, not against a week-long one.
+#[test]
+fn the_web_apps_mapping_counts_only_against_blocks_within_its_cap() {
+    let mut w = World::new();
+    let games = |w: &World, name: &str, delay_ms: i64| {
+        let rule = json!({
+            "kind": "block",
+            "name": name,
+            "target": { "any": [{ "category": "games" }] },
+            "action": [{ "do": "block" }],
+            "retire": { "delay_ms": delay_ms },
+        });
+        serde_json::from_str::<Value>(&w.core.new_rule(&rule.to_string()).unwrap()).unwrap()
+    };
+    let (hour, week) = (games(&w, "hour", HOUR), games(&w, "week", 7 * 24 * HOUR));
+    let (device, web) = (w.device.clone(), w.web.clone());
+    let events = vec![
+        w.event(&device, StreamClass::Rules, "core/rule", 10_000, 10_000, hour.clone()),
+        w.event(&device, StreamClass::Rules, "core/rule", 10_000, 10_000, week),
+        w.event(
+            &web,
+            StreamClass::Rules,
+            "core/mapping",
+            11_000,
+            11_000,
+            json!({ "op": "add", "member": { "app": "org.example.chess" }, "label": { "category": "games" } }),
+        ),
+    ];
+    let out = w.ingest(events);
+    assert_eq!(out["stored"], 3, "{out}");
+    let decide = json!({ "app": "org.example.chess" }).to_string();
+    let at = json!({ "now": 20_000 }).to_string();
+    let decision: Value = serde_json::from_str(&w.core.decide(&decide, &at).unwrap()).unwrap();
+    let by: Vec<&Value> = decision["restrictions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["rule"])
+        .collect();
+    assert_eq!(by, vec![&hour["id"]]);
+}

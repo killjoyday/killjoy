@@ -25,8 +25,8 @@ use mast_crypto::{
 };
 use mast_model::{
     Action, AddBlockCap, Attestation, Body, ClientKind, CoreEvent, GrantPayload, Label, Mapping,
-    MappingOp, Matcher, PairingRequest, Retire, RuleCaps, RuleTime, StreamClass, StreamId,
-    StreamOp, Target, TimeMs, ALL_STREAMS,
+    MappingOp, Matcher, PairingRequest, Proposal, Retire, RuleCaps, RuleId, RuleTime, StreamClass,
+    StreamId, StreamOp, Target, TimeMs, ALL_STREAMS,
 };
 use mast_node::api::*;
 use mast_node::testing::FakePlatform;
@@ -562,7 +562,7 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
         rejoined.device
     ));
 
-    step("headless agent pairs with limited grant, respects caps, sends untrusted ext + proposal, and can be revoked");
+    step("headless agent pairs with limited grant, respects caps, maps within its cap, sends untrusted ext + proposals (one a mapping), and can be revoked");
     agent_scenario(relay, &a, &b).await?;
 
     step("B restarts and resumes with the same identity, account and rules");
@@ -769,12 +769,16 @@ async fn accept_scenario(
 /// 2. Verifies key-wrapping isolation (can unwrap `summary` & `rules`, cannot
 ///    fetch wrapped keys or events for A's `detail` stream).
 /// 3. Appends a block within cap (enforced on A and B) and 4 violations
-///    (block over cap, allow, retirement, mapping change — all dropped & counted).
-/// 4. Appends an `app.coach/checkin` event (`trusted: false`) and a
-///    `core/proposal` to its `ext` stream; A accepts the proposal via the
-///    proposals inbox, starting retirement with normal timing and clearing it
-///    from both A's and B's inboxes.
-/// 5. A revokes the agent; relay rejects further appends from it.
+///    (block over cap, allow, retirement, and a removal from a category,
+///    which needs `add_allow`: all dropped & counted).
+/// 4. Adds a site to a category: A and B keep it and count it against the
+///    agent's own block, not against A's week-long block on the same
+///    category (decision F).
+/// 5. Appends an `app.coach/checkin` event (`trusted: false`) and two
+///    `core/proposal`s to its `ext` stream: a retirement, which A accepts
+///    with normal timing, and a mapping, whose effect A's inbox states and
+///    which, once A accepts it, counts against both blocks on A and B.
+/// 6. A revokes the agent; relay rejects further appends from it.
 async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
     let agent_id = Identity::generate();
     let agent_client = RelayClient::new(relay, Arc::new(agent_id.clone()))?;
@@ -970,9 +974,26 @@ async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
     let a_dropped_before = a.node.status().await?.dropped;
     let b_dropped_before = b.node.status().await?.dropped;
 
-    // 1. Valid block within cap (1h <= 24h) on a test domain.
+    // A's own week-long block on a category the agent's block names too.
+    let coach_games = "coach-games";
+    let week_block = a
+        .node
+        .add_rule(NewRule::from_value(serde_json::json!({
+            "kind": "block",
+            "name": "Coach games, a week to retire",
+            "target": { "any": [{ "category": coach_games }] },
+            "action": [{ "do": "block" }],
+            "retire": { "delay_ms": 7 * 24 * 3_600_000i64 },
+        }))?)
+        .await?
+        .rule
+        .id;
+
+    // 1. Valid block within cap (1h <= 24h) on a test domain and a category.
     let agent_rule_id = new_rule_id();
     let blocked_domain = "agent-blocked.example";
+    let mapped_domain = "agent-mapped.example";
+    let proposed_domain = "agent-proposed.example";
     let t = agent_client.get_time().await?.now;
     let ok_block = seal_event(
         &agent_id,
@@ -990,14 +1011,15 @@ async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
                 "owner": resp.person,
                 "subject": resp.person,
                 "name": "Coach block",
-                "target": { "any": [{ "domain": blocked_domain }] },
+                "target": { "any": [{ "domain": blocked_domain }, { "category": coach_games }] },
                 "action": [{ "do": "block" }],
                 "retire": { "delay_ms": 3_600_000 },
             }),
         },
     )?;
 
-    // 2. Four cap violations: block over cap (48h), allow, retirement, mapping change.
+    // 2. Four cap violations: block over cap (48h), allow, retirement, and a
+    // removal from a category (taking something out needs add_allow).
     let over_cap_domain = "agent-overcap.example";
     let over_cap = seal_event(
         &agent_id,
@@ -1061,9 +1083,24 @@ async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
         new_event_id(t.plus(4)),
         None,
         &CoreEvent::Mapping(Mapping {
+            op: MappingOp::Remove,
+            member: Matcher::Domain(blocked_domain.into()),
+            label: Label::Category(coach_games.into()),
+        })
+        .to_body(t),
+    )?;
+    // An addition to a category, which a capped agent may make (decision F).
+    let ok_mapping = seal_event(
+        &agent_id,
+        &rules_stream,
+        rules_epoch,
+        &rules_key,
+        new_event_id(t.plus(7)),
+        None,
+        &CoreEvent::Mapping(Mapping {
             op: MappingOp::Add,
-            member: Matcher::Domain(over_cap_domain.into()),
-            label: Label::Category("video".into()),
+            member: Matcher::Domain(mapped_domain.into()),
+            label: Label::Category(coach_games.into()),
         })
         .to_body(t),
     )?;
@@ -1101,6 +1138,27 @@ async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
         },
     )?;
 
+    let map_prop_id = new_event_id(t.plus(8));
+    let map_prop_env = seal_event(
+        &agent_id,
+        &agent_ext_stream,
+        ext_epoch,
+        &ext_key,
+        map_prop_id.clone(),
+        None,
+        &CoreEvent::Proposal(Proposal {
+            add: None,
+            retire: None,
+            mapping: Some(Mapping {
+                op: MappingOp::Add,
+                member: Matcher::Domain(proposed_domain.into()),
+                label: Label::Category(coach_games.into()),
+            }),
+            reason: "This site is a game".into(),
+        })
+        .to_body(t),
+    )?;
+
     let append_res = agent_client
         .append_events(
             &resp.account,
@@ -1110,15 +1168,17 @@ async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
                 bad_allow,
                 bad_retire,
                 bad_mapping,
+                ok_mapping,
                 ext_env,
                 prop_env,
+                map_prop_env,
             ],
         )
         .await?;
-    if append_res.accepted.len() != 7 || !append_res.rejected.is_empty() {
+    if append_res.accepted.len() != 9 || !append_res.rejected.is_empty() {
         bail!("agent append failed: {append_res:?}");
     }
-    ok("agent appended valid block, 4 cap violations, ext event and proposal");
+    ok("agent appended valid block and mapping, 4 cap violations, ext event and two proposals");
 
     // Verify A and B enforce the valid block, ignore & count all 4 violations,
     // mark the ext event untrusted, and show the proposal in the inbox.
@@ -1147,6 +1207,34 @@ async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
                 && domain_allowed(b, over_cap_domain).await?
                 && a_st.dropped >= a_dropped_before + 4
                 && b_st.dropped >= b_dropped_before + 4)
+        },
+    )
+    .await?;
+
+    let restricted_by = |device: &Device, domain: &'static str| {
+        let node = device.node.clone();
+        async move {
+            let mut rules: Vec<RuleId> = node
+                .decide(DecideQuery {
+                    app: None,
+                    domain: Some(domain.into()),
+                })
+                .await?
+                .restrictions
+                .into_iter()
+                .map(|r| r.rule)
+                .collect();
+            rules.sort();
+            Ok::<_, anyhow::Error>(rules)
+        }
+    };
+    wait_for(
+        "A and B count the agent's mapping against its own block, not A's week-long one",
+        SYNC,
+        || async {
+            let only_agents = vec![agent_rule_id.clone()];
+            Ok(restricted_by(a, mapped_domain).await? == only_agents
+                && restricted_by(b, mapped_domain).await? == only_agents)
         },
     )
     .await?;
@@ -1212,6 +1300,43 @@ async fn agent_scenario(relay: &str, a: &Device, b: &Device) -> Result<()> {
                 .iter()
                 .any(|r| r.rule.id == agent_rule_id && !r.retiring.is_empty());
             Ok(!a_open && !b_open && b_retiring)
+        },
+    )
+    .await?;
+
+    // A's inbox says what the proposed mapping would do; accepting it makes
+    // A's own mapping, which counts against both blocks, beyond the agent's cap.
+    let mut both = vec![agent_rule_id.clone(), week_block.clone()];
+    both.sort();
+    let proposal = a
+        .node
+        .proposals()
+        .await?
+        .proposals
+        .into_iter()
+        .find(|p| p.event == map_prop_id)
+        .context("the mapping proposal is not in A's inbox")?;
+    let effect = proposal
+        .mapping_effect
+        .context("the mapping proposal has no effect")?;
+    let mut brings: Vec<RuleId> = effect.brings_under.into_iter().map(|r| r.id).collect();
+    brings.sort();
+    if brings != both || !effect.takes_out_of.is_empty() {
+        bail!("unexpected effect of the mapping proposal: {brings:?}");
+    }
+    if !restricted_by(a, proposed_domain).await?.is_empty() {
+        bail!("a proposed mapping counted before it was accepted");
+    }
+    let accepted = a.node.accept_proposal(map_prop_id.clone()).await?;
+    if accepted.mapped.is_none() {
+        bail!("accepting the mapping proposal made no mapping");
+    }
+    wait_for(
+        "the accepted mapping counts against both blocks on A and B",
+        SYNC,
+        || async {
+            Ok(restricted_by(a, proposed_domain).await? == both
+                && restricted_by(b, proposed_domain).await? == both)
         },
     )
     .await?;
