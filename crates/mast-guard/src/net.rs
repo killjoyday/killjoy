@@ -200,8 +200,11 @@ pub fn render(plan: &Plan, config: &Config) -> Ruleset {
     for (index, user, _) in &restricted {
         let uid = user.uid;
         w.chain(&format!("u{uid}_out"), "");
-        // Loopback stays open: local services, and the redirected DNS.
-        w.rule("oifname \"lo\" accept");
+        // Traffic to this machine's own addresses stays open: local
+        // services, and the DNS just redirected to the resolver. Matching on
+        // the destination, not the interface, because a redirected packet
+        // still carries the interface it was first routed to.
+        w.rule("fib daddr type local accept");
         if user.filters_dns() {
             // DNS over TLS anywhere, DNS over HTTPS to the well-known resolvers.
             w.rule("meta l4proto { tcp, udp } th dport 853 goto refuse");

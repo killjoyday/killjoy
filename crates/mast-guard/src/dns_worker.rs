@@ -209,12 +209,11 @@ impl Worker {
         self.report(&fresh, wait);
     }
 
-    /// Sends addresses to the guard and, if asked, waits until it says they
-    /// are in the firewall.
+    /// Sends addresses to the guard. With `wait`, returns only once the
+    /// guard says everything reported so far is in the firewall, including
+    /// reports other threads sent: an address this call found already known
+    /// may still be on its way there.
     fn report(&self, addresses: &[(u32, SetKind, IpAddr, u32)], wait: bool) {
-        if addresses.is_empty() {
-            return;
-        }
         let mut text = String::new();
         for (uid, kind, address, ttl) in addresses {
             let kind = match kind {
@@ -227,10 +226,12 @@ impl Worker {
             let Ok(mut reports) = self.reports.lock() else {
                 return;
             };
-            reports.1 += 1;
-            text.push_str(&format!("s {}\n", reports.1));
-            if reports.0.write_all(text.as_bytes()).is_err() {
-                return;
+            if !addresses.is_empty() {
+                reports.1 += 1;
+                text.push_str(&format!("s {}\n", reports.1));
+                if reports.0.write_all(text.as_bytes()).is_err() {
+                    return;
+                }
             }
             reports.1
         };
