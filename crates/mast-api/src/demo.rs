@@ -140,25 +140,28 @@ const fn titled(base: Use, title: &'static str) -> Use {
     }
 }
 
-const CODE: Use = titled(app("code", None, "work"), "mast — Visual Studio Code");
+const CODE: Use = titled(
+    app("code", Some("vscode"), "work/development"),
+    "mast — Visual Studio Code",
+);
 const TERMINAL: Use = app("org.gnome.Console", None, "work");
-const GITHUB: Use = site("github.com", None, Some("work"));
-const SLACK: Use = app("Slack", Some("slack"), "work");
+const GITHUB: Use = site("github.com", Some("github"), Some("work/development"));
+const SLACK: Use = app("Slack", Some("slack"), "work/chat");
 const GMAIL_WEB: Use = site("mail.google.com", Some("gmail"), Some("mail"));
 const HN: Use = site("news.ycombinator.com", Some("hacker_news"), Some("news"));
 const YOUTUBE_WEB: Use = site("youtube.com", Some("youtube"), Some("video"));
-const NETFLIX_WEB: Use = site("netflix.com", Some("netflix"), Some("video"));
-const REDDIT_WEB: Use = site("reddit.com", Some("reddit"), Some("social"));
+const NETFLIX_WEB: Use = site("netflix.com", Some("netflix"), Some("video/streaming"));
+const REDDIT_WEB: Use = site("reddit.com", Some("reddit"), Some("social/forums"));
 const DISCORD: Use = app("discord", Some("discord"), "social/messaging");
-const STEAM: Use = app("steam", Some("steam"), "games");
+const STEAM: Use = app("steam", Some("steam"), "games/launchers");
 const SPOTIFY_DESKTOP: Use = app("Spotify", Some("spotify"), "music");
-const WIKIPEDIA: Use = site("en.wikipedia.org", None, None);
+const WIKIPEDIA: Use = site("en.wikipedia.org", Some("wikipedia"), Some("education"));
 
 const INSTAGRAM: Use = app("com.instagram.android", Some("instagram"), "social");
 const WHATSAPP: Use = app("com.whatsapp", Some("whatsapp"), "social/messaging");
 const YOUTUBE: Use = app("com.google.android.youtube", Some("youtube"), "video");
 const TIKTOK: Use = app("com.zhiliaoapp.musically", Some("tiktok"), "social");
-const REDDIT: Use = app("com.reddit.frontpage", Some("reddit"), "social");
+const REDDIT: Use = app("com.reddit.frontpage", Some("reddit"), "social/forums");
 const SPOTIFY: Use = app("com.spotify.music", Some("spotify"), "music");
 const MAPS: Use = app("com.google.android.apps.maps", Some("maps"), "navigation");
 const GMAIL: Use = app("com.google.android.gm", Some("gmail"), "mail");
@@ -448,7 +451,9 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
                         let scrolling = use_.section.is_some() || use_.service == Some("tiktok");
                         let items = scrolling.then_some((length / 9) as u32);
                         if days_ago == 0 && device == DEVICE {
-                            let audible = use_.category == Some("video");
+                            let audible = use_
+                                .category
+                                .is_some_and(|c| mast_model::category_covers("video", c));
                             let duration_ms = (length * 1000) as u64;
                             backend.store_event(
                                 device,
@@ -512,7 +517,11 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
                                 Some(t.plus(length * 1000 + 2_000)),
                             );
                         }
-                        if days_ago == 0 && use_.category == Some("video") {
+                        if days_ago == 0
+                            && use_
+                                .category
+                                .is_some_and(|c| mast_model::category_covers("video", c))
+                        {
                             if device == DEVICE {
                                 video_laptop += length;
                             } else {
@@ -1218,7 +1227,9 @@ pub fn tick(backend: &FakeBackend, now: TimeMs, step: u64) {
         section: None,
         local: None,
     };
-    let blocked = matches!(use_.category, Some("video") | Some("news"));
+    let blocked = use_.category.is_some_and(|c| {
+        mast_model::category_covers("video", c) || mast_model::category_covers("news", c)
+    });
     let restrictions = if blocked {
         vec![mast_engine::Restriction {
             rule: rule_id("focusnow"),

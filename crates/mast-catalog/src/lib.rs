@@ -2,13 +2,17 @@
 //! category a service belongs to.
 //!
 //! Devices label their own usage with it before any account mappings apply.
-//! The data is one JSON file, `data/catalog.json`, compiled in. An account's
-//! own `core/mapping` events add to and override it; the engine handles those.
+//! The data is one JSON file, `data/catalog.json`, compiled in; `docs/catalogue.md`
+//! describes it, its category tree and how to add to it. An account's own
+//! `core/mapping` events add to and override it; the engine handles those.
+//!
+//! Where each identifier in the file came from is recorded beside it in
+//! `data/sources.json`, which is not compiled in.
 //!
 //! Who maintains the catalogue and how updates reach devices between releases
 //! is an open question in the spec.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use serde::Deserialize;
@@ -16,6 +20,9 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize)]
 struct Raw {
     version: u32,
+    /// The category tree. Version 1 files have none.
+    #[serde(default)]
+    categories: BTreeMap<String, Category>,
     services: HashMap<String, RawService>,
     #[serde(default)]
     sections: HashMap<String, Vec<String>>,
@@ -43,9 +50,45 @@ pub struct SectionPattern {
 struct RawService {
     category: String,
     #[serde(default)]
+    name: Option<String>,
+    /// Identifiers from any platform in one list, as version 1 files have
+    /// them. Read the same way as the per-platform lists.
+    #[serde(default)]
     apps: Vec<String>,
+    /// Android package names.
+    #[serde(default)]
+    android: Vec<String>,
+    /// Linux app ids as `mast-linux` reports them: desktop file ids, Flatpak
+    /// ids, Snap names and, where no desktop file names the window, its class.
+    #[serde(default)]
+    linux: Vec<String>,
+    /// Windows app ids as `mast-windows` reports them: an executable's name
+    /// in lower case without `.exe`, or a packaged app's family name (the part
+    /// of its model id before `!`).
+    #[serde(default)]
+    windows: Vec<String>,
     #[serde(default)]
     domains: Vec<String>,
+}
+
+impl RawService {
+    fn app_ids(&self) -> impl Iterator<Item = &String> {
+        self.apps
+            .iter()
+            .chain(&self.android)
+            .chain(&self.linux)
+            .chain(&self.windows)
+    }
+}
+
+/// A category in the catalogue's tree. Paths nest with `/`: a rule on
+/// `games` covers `games/launchers`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Category {
+    /// What people see, such as `Launchers and stores`.
+    pub name: String,
+    /// One line on what belongs in it.
+    pub about: String,
 }
 
 /// What the catalogue knows about one activity.
@@ -62,6 +105,8 @@ pub struct Catalog {
     by_domain: HashMap<String, String>,
     domains_by_service: HashMap<String, Vec<String>>,
     category_of: HashMap<String, String>,
+    name_of: HashMap<String, String>,
+    categories: BTreeMap<String, Category>,
     sections: HashMap<String, Vec<String>>,
     section_patterns: HashMap<String, HashMap<String, SectionPattern>>,
     browsers: Vec<String>,
@@ -85,13 +130,15 @@ impl Catalog {
             by_domain: HashMap::new(),
             domains_by_service: HashMap::new(),
             category_of: HashMap::new(),
+            name_of: HashMap::new(),
+            categories: raw.categories,
             sections: raw.sections,
             section_patterns: raw.section_patterns,
             browsers: raw.browsers,
         };
         for (service, entry) in raw.services {
-            for app in entry.apps {
-                catalog.by_app.insert(app, service.clone());
+            for app in entry.app_ids() {
+                catalog.by_app.insert(app.clone(), service.clone());
             }
             let mut domains = entry.domains;
             domains.sort();
@@ -101,6 +148,9 @@ impl Catalog {
             }
             if !domains.is_empty() {
                 catalog.domains_by_service.insert(service.clone(), domains);
+            }
+            if let Some(name) = entry.name {
+                catalog.name_of.insert(service.clone(), name);
             }
             catalog.category_of.insert(service, entry.category);
         }
@@ -117,7 +167,7 @@ impl Catalog {
     pub fn labels(&self, app: Option<&str>, domain: Option<&str>) -> Labels {
         let service = domain
             .and_then(|domain| self.service_of_domain(domain))
-            .or_else(|| app.and_then(|app| self.by_app.get(app)).map(String::as_str));
+            .or_else(|| app.and_then(|app| self.service_of_app(app)));
         Labels {
             service: service.map(str::to_owned),
             category: service
@@ -128,6 +178,29 @@ impl Catalog {
 
     pub fn category_of_service(&self, service: &str) -> Option<&str> {
         self.category_of.get(service).map(String::as_str)
+    }
+
+    /// The name people see for a service, such as `YouTube`.
+    pub fn service_name(&self, service: &str) -> Option<&str> {
+        self.name_of.get(service).map(String::as_str)
+    }
+
+    /// Every service in the catalogue, in no particular order.
+    pub fn services(&self) -> impl Iterator<Item = &str> {
+        self.category_of.keys().map(String::as_str)
+    }
+
+    /// The category tree, by path: `games` comes just before
+    /// `games/launchers`.
+    pub fn categories(&self) -> impl Iterator<Item = (&str, &Category)> {
+        self.categories
+            .iter()
+            .map(|(path, category)| (path.as_str(), category))
+    }
+
+    /// A category in the tree, by its path.
+    pub fn category(&self, path: &str) -> Option<&Category> {
+        self.categories.get(path)
     }
 
     /// Domains belonging to `service` in the catalogue.
@@ -189,118 +262,20 @@ impl Catalog {
         }
     }
 
-    /// The service the catalogue gives an app id.
+    /// The service the catalogue gives an app id. A Windows packaged app's
+    /// model id (`SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify`) also matches
+    /// an entry for its package family, the part before `!`, which is what
+    /// the catalogue lists.
     pub fn service_of_app(&self, app: &str) -> Option<&str> {
-        self.by_app.get(app).map(String::as_str)
+        self.by_app
+            .get(app)
+            .or_else(|| {
+                app.split_once('!')
+                    .and_then(|(family, _)| self.by_app.get(family))
+            })
+            .map(String::as_str)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn builtin_catalogue_loads() {
-        let catalog = Catalog::builtin();
-        assert_eq!(catalog.version(), 1);
-        assert!(catalog.category_of_service("youtube").is_some());
-        assert!(catalog
-            .domains_of("youtube")
-            .iter()
-            .any(|d| d == "youtube.com"));
-        assert!(catalog.domains_of("unknown-service").is_empty());
-        assert!(catalog
-            .domains_of_category("video")
-            .contains(&"youtube.com"));
-        // A category takes in the categories under it, and nothing that
-        // only shares its first letters.
-        assert!(catalog
-            .domains_of_category("social")
-            .contains(&"discord.com"));
-        assert!(catalog
-            .domains_of_category("social/messaging")
-            .contains(&"discord.com"));
-        assert!(catalog.domains_of_category("soc").is_empty());
-    }
-
-    #[test]
-    fn labels_by_app() {
-        let labels = Catalog::builtin().labels(Some("com.google.android.youtube"), None);
-        assert_eq!(labels.service.as_deref(), Some("youtube"));
-        assert_eq!(labels.category.as_deref(), Some("video"));
-    }
-
-    #[test]
-    fn domain_wins_over_browser_app_and_matches_subdomains() {
-        let catalog = Catalog::builtin();
-        let labels = catalog.labels(Some("org.mozilla.firefox"), Some("m.youtube.com"));
-        assert_eq!(labels.service.as_deref(), Some("youtube"));
-        assert_eq!(
-            catalog
-                .labels(None, Some("WWW.Instagram.com."))
-                .service
-                .as_deref(),
-            Some("instagram")
-        );
-        assert_eq!(catalog.labels(None, Some("notyoutube.com")).service, None);
-        assert!(catalog.is_browser("org.mozilla.firefox"));
-    }
-
-    #[test]
-    fn unknown_activity_has_no_labels() {
-        assert_eq!(
-            Catalog::builtin().labels(Some("org.example.unknown"), None),
-            Labels::default()
-        );
-    }
-
-    #[test]
-    fn no_app_or_domain_is_listed_under_two_services() {
-        let raw: Raw = serde_json::from_str(include_str!("../data/catalog.json")).unwrap();
-        let mut seen = HashMap::new();
-        for (service, entry) in &raw.services {
-            for key in entry.apps.iter().chain(&entry.domains) {
-                if let Some(other) = seen.insert(key.clone(), service.clone()) {
-                    panic!("{key} is listed under both {other} and {service}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn section_patterns_match_declared_services_and_sections() {
-        let raw: Raw = serde_json::from_str(include_str!("../data/catalog.json")).unwrap();
-        for (service, patterns) in &raw.section_patterns {
-            assert!(
-                raw.services.contains_key(service),
-                "section_patterns references unknown service {service}"
-            );
-            let declared = raw
-                .sections
-                .get(service)
-                .unwrap_or_else(|| panic!("service {service} has patterns but no sections list"));
-            for (section, pattern) in patterns {
-                assert!(
-                    declared.contains(section),
-                    "section_patterns references undeclared section {service}/{section}"
-                );
-                assert!(
-                    !pattern.paths.is_empty(),
-                    "section_patterns {service}/{section} has no paths"
-                );
-                for path in &pattern.paths {
-                    assert!(
-                        path.starts_with('/'),
-                        "section pattern path {path:?} for {service}/{section} must start with '/'"
-                    );
-                }
-            }
-        }
-        let catalog = Catalog::builtin();
-        let shorts = catalog
-            .section_pattern("youtube", "shorts")
-            .expect("youtube/shorts pattern");
-        assert!(shorts.paths.iter().any(|p| p == "/shorts/*"));
-        assert!(!shorts.hide_selectors.is_empty());
-    }
-}
+mod tests;

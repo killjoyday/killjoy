@@ -9,8 +9,8 @@ describe("classifyUrl - Public Suffix List and domain normalization", () => {
       category: "video",
       section: "watch",
     });
-    expect(classifyUrl("https://news.bbc.co.uk/sport/football")).toEqual({
-      domain: "bbc.co.uk",
+    expect(classifyUrl("https://news.example.co.uk/sport/football")).toEqual({
+      domain: "example.co.uk",
       service: null,
       category: null,
       section: null,
@@ -41,6 +41,11 @@ describe("classifyUrl - Public Suffix List and domain normalization", () => {
       category: "news",
     });
     expect(classifyUrl("https://docs.google.com/document/d/1")).toMatchObject({
+      domain: "docs.google.com",
+      service: "google_docs",
+      category: "work/office",
+    });
+    expect(classifyUrl("https://accounts.google.com/signin")).toMatchObject({
       domain: "google.com",
       service: null,
     });

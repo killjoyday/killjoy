@@ -1,51 +1,552 @@
 {
-  "version": 1,
+  "version": 2,
+  "categories": {
+    "video": {"name": "Video", "about": "Video sites and video players: anything mainly for watching that isn't in a subcategory."},
+    "video/streaming": {"name": "Streaming", "about": "Film and TV services, paid or free."},
+    "video/live": {"name": "Live streams", "about": "Live streaming sites."},
+    "music": {"name": "Music", "about": "Music streaming, radio and song recognition."},
+    "podcasts": {"name": "Podcasts", "about": "Podcast players and directories."},
+    "social": {"name": "Social", "about": "Feeds, stories and short videos from people and accounts you follow."},
+    "social/messaging": {"name": "Messaging", "about": "Chatting with people you know: messengers, SMS and group chats."},
+    "social/forums": {"name": "Forums", "about": "Discussion sites and boards."},
+    "dating": {"name": "Dating", "about": "Dating and hook-up apps."},
+    "games": {"name": "Games", "about": "Games themselves, on phones and computers."},
+    "games/launchers": {"name": "Launchers and stores", "about": "Game stores, launchers, cloud gaming and console companion apps."},
+    "news": {"name": "News", "about": "News sites, news apps, aggregators, feed readers and sports news."},
+    "reading": {"name": "Reading", "about": "Books, audiobooks, comics, fan fiction and long-form writing."},
+    "shopping": {"name": "Shopping", "about": "Online shops, marketplaces and food delivery."},
+    "gambling": {"name": "Gambling", "about": "Betting, casinos, poker and prediction markets."},
+    "adult": {"name": "Adult", "about": "Pornography and adult cam and subscription sites."},
+    "ai": {"name": "AI", "about": "AI assistants and chatbots."},
+    "ai/companions": {"name": "Companions", "about": "Chatbots that play characters or companions."},
+    "mail": {"name": "Mail", "about": "Email."},
+    "work": {"name": "Work", "about": "Tools for work; each service sits in one of the subcategories."},
+    "work/chat": {"name": "Team chat", "about": "Chat built for teams and workplaces."},
+    "work/meetings": {"name": "Meetings", "about": "Video meetings."},
+    "work/office": {"name": "Office", "about": "Documents, spreadsheets, slides, PDFs, file storage and whiteboards."},
+    "work/notes": {"name": "Notes", "about": "Note-taking and personal knowledge apps."},
+    "work/tasks": {"name": "Tasks and calendars", "about": "To-do lists, project trackers and calendars."},
+    "work/development": {"name": "Development", "about": "Code editors, IDEs, code hosting and programming questions."},
+    "creative": {"name": "Creative", "about": "Design, drawing, photo, video, audio, music-making and 3D tools."},
+    "navigation": {"name": "Maps", "about": "Maps, directions and public transport."},
+    "travel": {"name": "Travel", "about": "Rides, flights, hotels and booking."},
+    "finance": {"name": "Finance", "about": "Banking, payments, transfers and budgeting."},
+    "finance/trading": {"name": "Trading", "about": "Share and crypto trading and wallets."},
+    "health": {"name": "Health", "about": "Fitness, sleep, meditation and cycle tracking."},
+    "education": {"name": "Education", "about": "Courses, languages, flashcards, reference and translation."},
+    "system": {"name": "System", "about": "Settings, files, calculators, cameras, keyboards, password managers and other parts of the device."},
+    "essential": {"name": "Essentials", "about": "The phone and the clock: what a lock-out usually lets through."}
+  },
   "services": {
-    "youtube": { "category": "video", "apps": ["com.google.android.youtube", "com.google.android.apps.youtube.music", "app.revanced.android.youtube", "freetube", "FreeTube"], "domains": ["youtube.com", "youtu.be", "youtube-nocookie.com"] },
-    "netflix": { "category": "video", "apps": ["com.netflix.mediaclient"], "domains": ["netflix.com"] },
-    "twitch": { "category": "video", "apps": ["tv.twitch.android.app"], "domains": ["twitch.tv"] },
-    "disney_plus": { "category": "video", "apps": ["com.disney.disneyplus"], "domains": ["disneyplus.com"] },
-    "prime_video": { "category": "video", "apps": ["com.amazon.avod.thirdpartyclient"], "domains": ["primevideo.com"] },
-    "tiktok": { "category": "social", "apps": ["com.zhiliaoapp.musically", "com.ss.android.ugc.trill"], "domains": ["tiktok.com"] },
-    "instagram": { "category": "social", "apps": ["com.instagram.android", "com.instagram.lite"], "domains": ["instagram.com"] },
-    "facebook": { "category": "social", "apps": ["com.facebook.katana", "com.facebook.lite"], "domains": ["facebook.com", "fb.com"] },
-    "x": { "category": "social", "apps": ["com.twitter.android"], "domains": ["x.com", "twitter.com"] },
-    "threads": { "category": "social", "apps": ["com.instagram.barcelona"], "domains": ["threads.net", "threads.com"] },
-    "bluesky": { "category": "social", "apps": ["xyz.blueskyweb.app"], "domains": ["bsky.app"] },
-    "mastodon": { "category": "social", "apps": ["org.joinmastodon.android"], "domains": ["mastodon.social"] },
-    "reddit": { "category": "social", "apps": ["com.reddit.frontpage"], "domains": ["reddit.com"] },
-    "snapchat": { "category": "social", "apps": ["com.snapchat.android"], "domains": ["snapchat.com"] },
-    "pinterest": { "category": "social", "apps": ["com.pinterest"], "domains": ["pinterest.com"] },
-    "linkedin": { "category": "social", "apps": ["com.linkedin.android"], "domains": ["linkedin.com"] },
-    "tumblr": { "category": "social", "apps": ["com.tumblr"], "domains": ["tumblr.com"] },
-    "hacker_news": { "category": "news", "apps": [], "domains": ["news.ycombinator.com"] },
-    "whatsapp": { "category": "social/messaging", "apps": ["com.whatsapp", "com.whatsapp.w4b"], "domains": ["web.whatsapp.com"] },
-    "signal": { "category": "social/messaging", "apps": ["org.thoughtcrime.securesms", "signal", "Signal", "org.signal.Signal"], "domains": [] },
-    "telegram": { "category": "social/messaging", "apps": ["org.telegram.messenger", "org.telegram.desktop"], "domains": ["web.telegram.org"] },
-    "messenger": { "category": "social/messaging", "apps": ["com.facebook.orca"], "domains": ["messenger.com"] },
-    "discord": { "category": "social/messaging", "apps": ["com.discord", "discord"], "domains": ["discord.com"] },
-    "slack": { "category": "work", "apps": ["com.Slack", "Slack"], "domains": ["slack.com"] },
-    "spotify": { "category": "music", "apps": ["com.spotify.music", "Spotify", "spotify"], "domains": ["open.spotify.com"] },
-    "steam": { "category": "games", "apps": ["com.valvesoftware.android.steam.community", "steam", "Steam"], "domains": ["steampowered.com", "steamcommunity.com"] },
-    "amazon": { "category": "shopping", "apps": ["com.amazon.mShop.android.shopping"], "domains": ["amazon.com", "amazon.com.au", "amazon.co.uk"] },
-    "ebay": { "category": "shopping", "apps": ["com.ebay.mobile"], "domains": ["ebay.com", "ebay.com.au"] },
-    "gmail": { "category": "mail", "apps": ["com.google.android.gm"], "domains": ["mail.google.com"] },
-    "maps": { "category": "navigation", "apps": ["com.google.android.apps.maps"], "domains": [] },
-    "phone": { "category": "essential", "apps": ["com.google.android.dialer", "com.android.dialer", "com.samsung.android.dialer"], "domains": [] },
-    "clock": { "category": "essential", "apps": ["com.google.android.deskclock", "com.android.deskclock"], "domains": [] }
+    "youtube": {"name": "YouTube", "category": "video", "android": ["com.google.android.youtube", "com.google.android.apps.youtube.music", "com.google.android.apps.youtube.kids", "app.revanced.android.youtube"], "linux": ["io.freetubeapp.FreeTube", "freetube", "FreeTube"], "windows": ["freetube"], "domains": ["youtube.com", "youtu.be", "youtubekids.com", "youtube-nocookie.com"]},
+    "vimeo": {"name": "Vimeo", "category": "video", "android": ["com.vimeo.android.videoapp"], "domains": ["vimeo.com"]},
+    "dailymotion": {"name": "Dailymotion", "category": "video", "android": ["com.dailymotion.dailymotion"], "domains": ["dailymotion.com"]},
+    "rumble": {"name": "Rumble", "category": "video", "android": ["com.rumble.battles"], "domains": ["rumble.com"]},
+    "bilibili": {"name": "Bilibili", "category": "video", "android": ["com.bstar.intl"], "domains": ["bilibili.com", "bilibili.tv"]},
+    "ted": {"name": "TED", "category": "video", "android": ["com.ted.android"], "domains": ["ted.com"]},
+    "vlc": {"name": "VLC", "category": "video", "android": ["org.videolan.vlc"], "linux": ["org.videolan.VLC", "vlc"], "windows": ["vlc"]},
+    "mpv": {"name": "mpv", "category": "video", "linux": ["io.mpv.Mpv", "mpv"], "windows": ["mpv"]},
+    "kodi": {"name": "Kodi", "category": "video", "android": ["org.xbmc.kodi"], "linux": ["tv.kodi.Kodi", "kodi"], "windows": ["kodi"]},
+    "plex": {"name": "Plex", "category": "video", "android": ["com.plexapp.android"], "linux": ["tv.plex.PlexDesktop", "plex-desktop"], "windows": ["CAF9E577.Plex_aam28m9va5cke"], "domains": ["plex.tv"]},
+    "jellyfin": {"name": "Jellyfin", "category": "video", "android": ["org.jellyfin.mobile"], "linux": ["com.github.iwalton3.jellyfin-media-player"], "domains": ["jellyfin.org"]},
+    "stremio": {"name": "Stremio", "category": "video", "android": ["com.stremio.one"], "linux": ["com.stremio.Stremio"], "domains": ["stremio.com"]},
+    "netflix": {"name": "Netflix", "category": "video/streaming", "android": ["com.netflix.mediaclient"], "windows": ["4DF9E0F8.Netflix_mcm4njqhnhss8"], "domains": ["netflix.com"]},
+    "disney_plus": {"name": "Disney+", "category": "video/streaming", "android": ["com.disney.disneyplus"], "windows": ["Disney.37853FC22B2CE_6rarf9sa4v8jt"], "domains": ["disneyplus.com"]},
+    "prime_video": {"name": "Prime Video", "category": "video/streaming", "android": ["com.amazon.avod.thirdpartyclient"], "windows": ["AmazonVideo.PrimeVideo_pwbj9vvecjh7j"], "domains": ["primevideo.com"]},
+    "max": {"name": "HBO Max", "category": "video/streaming", "android": ["com.wbd.stream"], "domains": ["hbomax.com", "max.com"]},
+    "hulu": {"name": "Hulu", "category": "video/streaming", "android": ["com.hulu.plus"], "domains": ["hulu.com"]},
+    "paramount_plus": {"name": "Paramount+", "category": "video/streaming", "android": ["com.cbs.app"], "domains": ["paramountplus.com"]},
+    "peacock": {"name": "Peacock", "category": "video/streaming", "android": ["com.peacocktv.peacockandroid"], "domains": ["peacocktv.com"]},
+    "apple_tv": {"name": "Apple TV", "category": "video/streaming", "android": ["com.apple.atve.androidtv.appletv"], "windows": ["AppleInc.AppleTVWin_nzyj5cx40ttqa"], "domains": ["tv.apple.com"]},
+    "crunchyroll": {"name": "Crunchyroll", "category": "video/streaming", "android": ["com.crunchyroll.crunchyroid"], "domains": ["crunchyroll.com"]},
+    "pluto_tv": {"name": "Pluto TV", "category": "video/streaming", "android": ["tv.pluto.android"], "domains": ["pluto.tv"]},
+    "tubi": {"name": "Tubi", "category": "video/streaming", "android": ["com.tubitv"], "domains": ["tubitv.com"]},
+    "stan": {"name": "Stan", "category": "video/streaming", "android": ["au.com.stan.and"], "domains": ["stan.com.au"]},
+    "abc_iview": {"name": "ABC iview", "category": "video/streaming", "android": ["au.net.abc.iview"], "domains": ["iview.abc.net.au"]},
+    "bbc_iplayer": {"name": "BBC iPlayer", "category": "video/streaming", "android": ["bbc.iplayer.android"]},
+    "dazn": {"name": "DAZN", "category": "video/streaming", "android": ["com.dazn"], "domains": ["dazn.com"]},
+    "twitch": {"name": "Twitch", "category": "video/live", "android": ["tv.twitch.android.app"], "domains": ["twitch.tv"]},
+    "kick": {"name": "Kick", "category": "video/live", "android": ["com.kick.mobile"], "domains": ["kick.com"]},
+    "spotify": {"name": "Spotify", "category": "music", "android": ["com.spotify.music"], "linux": ["com.spotify.Client", "spotify", "spotify-launcher", "Spotify"], "windows": ["spotify", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0"], "domains": ["open.spotify.com"]},
+    "apple_music": {"name": "Apple Music", "category": "music", "android": ["com.apple.android.music"], "windows": ["AppleInc.AppleMusicWin_nzyj5cx40ttqa", "AppleInc.iTunes_nzyj5cx40ttqa"], "domains": ["music.apple.com"]},
+    "amazon_music": {"name": "Amazon Music", "category": "music", "android": ["com.amazon.mp3"], "windows": ["AmazonMobileLLC.AmazonMusic_kc6t79cpj4tp0"], "domains": ["music.amazon.com"]},
+    "deezer": {"name": "Deezer", "category": "music", "android": ["deezer.android.app"], "domains": ["deezer.com"]},
+    "tidal": {"name": "Tidal", "category": "music", "android": ["com.aspiro.tidal"], "domains": ["tidal.com"]},
+    "soundcloud": {"name": "SoundCloud", "category": "music", "android": ["com.soundcloud.android"], "domains": ["soundcloud.com"]},
+    "pandora": {"name": "Pandora", "category": "music", "android": ["com.pandora.android"], "domains": ["pandora.com"]},
+    "shazam": {"name": "Shazam", "category": "music", "android": ["com.shazam.android"], "domains": ["shazam.com"]},
+    "audiomack": {"name": "Audiomack", "category": "music", "android": ["com.audiomack"], "domains": ["audiomack.com"]},
+    "bandcamp": {"name": "Bandcamp", "category": "music", "android": ["com.bandcamp.android"], "domains": ["bandcamp.com"]},
+    "qobuz": {"name": "Qobuz", "category": "music", "android": ["com.qobuz.music"], "domains": ["qobuz.com"]},
+    "jiosaavn": {"name": "JioSaavn", "category": "music", "android": ["com.jio.media.jiobeats"], "domains": ["jiosaavn.com"]},
+    "gaana": {"name": "Gaana", "category": "music", "android": ["com.gaana"], "domains": ["gaana.com"]},
+    "anghami": {"name": "Anghami", "category": "music", "android": ["com.anghami"], "domains": ["anghami.com"]},
+    "boomplay": {"name": "Boomplay", "category": "music", "android": ["com.afmobi.boomplayer"], "domains": ["boomplay.com"]},
+    "iheartradio": {"name": "iHeartRadio", "category": "music", "android": ["com.clearchannel.iheartradio.controller"], "domains": ["iheart.com"]},
+    "tunein": {"name": "TuneIn", "category": "music", "android": ["tunein.player"], "domains": ["tunein.com"]},
+    "last_fm": {"name": "Last.fm", "category": "music", "android": ["fm.last.android"], "domains": ["last.fm"]},
+    "pocket_casts": {"name": "Pocket Casts", "category": "podcasts", "android": ["au.com.shiftyjelly.pocketcasts"], "domains": ["pocketcasts.com"]},
+    "apple_podcasts": {"name": "Apple Podcasts", "category": "podcasts", "domains": ["podcasts.apple.com"]},
+    "castbox": {"name": "Castbox", "category": "podcasts", "android": ["fm.castbox.audiobook.radio.podcast"], "domains": ["castbox.fm"]},
+    "podcast_addict": {"name": "Podcast Addict", "category": "podcasts", "android": ["com.bambuna.podcastaddict"], "domains": ["podcastaddict.com"]},
+    "antennapod": {"name": "AntennaPod", "category": "podcasts", "android": ["de.danoeh.antennapod"]},
+    "overcast": {"name": "Overcast", "category": "podcasts", "domains": ["overcast.fm"]},
+    "gpodder": {"name": "gPodder", "category": "podcasts", "linux": ["org.gpodder.gpodder", "gpodder"]},
+    "tiktok": {"name": "TikTok", "category": "social", "android": ["com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go"], "windows": ["BytedancePte.Ltd.TikTok_6yccndn6064se"], "domains": ["tiktok.com"]},
+    "instagram": {"name": "Instagram", "category": "social", "android": ["com.instagram.android", "com.instagram.lite"], "windows": ["Facebook.InstagramBeta_8xx8rvfyw5nnt"], "domains": ["instagram.com"]},
+    "facebook": {"name": "Facebook", "category": "social", "android": ["com.facebook.katana", "com.facebook.lite"], "windows": ["Facebook.Facebook_8xx8rvfyw5nnt"], "domains": ["facebook.com", "fb.com"]},
+    "x": {"name": "X", "category": "social", "android": ["com.twitter.android"], "domains": ["x.com", "twitter.com"]},
+    "threads": {"name": "Threads", "category": "social", "android": ["com.instagram.barcelona"], "domains": ["threads.net", "threads.com"]},
+    "bluesky": {"name": "Bluesky", "category": "social", "android": ["xyz.blueskyweb.app"], "domains": ["bsky.app"]},
+    "mastodon": {"name": "Mastodon", "category": "social", "android": ["org.joinmastodon.android", "com.keylesspalace.tusky"], "linux": ["dev.geopjr.Tuba"], "domains": ["mastodon.social"]},
+    "snapchat": {"name": "Snapchat", "category": "social", "android": ["com.snapchat.android"], "domains": ["snapchat.com"]},
+    "pinterest": {"name": "Pinterest", "category": "social", "android": ["com.pinterest"], "domains": ["pinterest.com"]},
+    "linkedin": {"name": "LinkedIn", "category": "social", "android": ["com.linkedin.android"], "windows": ["7EE7776C.LinkedInforWindows_w1wdnht996qgy"], "domains": ["linkedin.com"]},
+    "tumblr": {"name": "Tumblr", "category": "social", "android": ["com.tumblr"], "domains": ["tumblr.com"]},
+    "vk": {"name": "VK", "category": "social", "android": ["com.vkontakte.android"], "domains": ["vk.com"]},
+    "weibo": {"name": "Weibo", "category": "social", "android": ["com.sina.weibo"], "domains": ["weibo.com"]},
+    "rednote": {"name": "RedNote", "category": "social", "android": ["com.xingin.xhs"], "domains": ["xiaohongshu.com", "rednote.com"]},
+    "lemon8": {"name": "Lemon8", "category": "social", "android": ["com.bd.nproject"], "domains": ["lemon8-app.com"]},
+    "bereal": {"name": "BeReal", "category": "social", "android": ["com.bereal.ft"], "domains": ["bereal.com"]},
+    "nextdoor": {"name": "Nextdoor", "category": "social", "android": ["com.nextdoor"], "domains": ["nextdoor.com"]},
+    "kwai": {"name": "Kwai", "category": "social", "android": ["com.kwai.video"], "domains": ["kwai.com"]},
+    "sharechat": {"name": "ShareChat", "category": "social", "android": ["in.mohalla.sharechat"], "domains": ["sharechat.com"]},
+    "moj": {"name": "Moj", "category": "social", "android": ["in.mohalla.video"], "domains": ["mojapp.in"]},
+    "ninegag": {"name": "9GAG", "category": "social", "android": ["com.ninegag.android.app"], "domains": ["9gag.com"]},
+    "imgur": {"name": "Imgur", "category": "social", "android": ["com.imgur.mobile"], "domains": ["imgur.com"]},
+    "flickr": {"name": "Flickr", "category": "social", "domains": ["flickr.com"]},
+    "deviantart": {"name": "DeviantArt", "category": "social", "domains": ["deviantart.com"]},
+    "letterboxd": {"name": "Letterboxd", "category": "social", "android": ["com.letterboxd.letterboxd"], "domains": ["letterboxd.com"]},
+    "whatsapp": {"name": "WhatsApp", "category": "social/messaging", "android": ["com.whatsapp", "com.whatsapp.w4b"], "windows": ["5319275A.WhatsAppDesktop_cv1g1gvanyjgm"], "domains": ["web.whatsapp.com"]},
+    "signal": {"name": "Signal", "category": "social/messaging", "android": ["org.thoughtcrime.securesms"], "linux": ["org.signal.Signal", "signal-desktop", "signal", "Signal"], "windows": ["signal"]},
+    "telegram": {"name": "Telegram", "category": "social/messaging", "android": ["org.telegram.messenger", "org.thunderdog.challegram"], "linux": ["org.telegram.desktop", "telegram-desktop"], "windows": ["telegram", "TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm"], "domains": ["web.telegram.org"]},
+    "messenger": {"name": "Messenger", "category": "social/messaging", "android": ["com.facebook.orca"], "windows": ["Facebook.317180B0BB486_8xx8rvfyw5nnt"], "domains": ["messenger.com"]},
+    "discord": {"name": "Discord", "category": "social/messaging", "android": ["com.discord"], "linux": ["com.discordapp.Discord", "discord"], "windows": ["discord"], "domains": ["discord.com", "discord.gg", "discordapp.com"]},
+    "viber": {"name": "Viber", "category": "social/messaging", "android": ["com.viber.voip"], "domains": ["viber.com"]},
+    "line": {"name": "LINE", "category": "social/messaging", "android": ["jp.naver.line.android"], "domains": ["line.me"]},
+    "wechat": {"name": "WeChat", "category": "social/messaging", "android": ["com.tencent.mm"], "domains": ["wechat.com"]},
+    "kakaotalk": {"name": "KakaoTalk", "category": "social/messaging", "android": ["com.kakao.talk"]},
+    "google_messages": {"name": "Google Messages", "category": "social/messaging", "android": ["com.google.android.apps.messaging"], "domains": ["messages.google.com"]},
+    "element": {"name": "Element", "category": "social/messaging", "android": ["im.vector.app", "io.element.android.x"], "linux": ["im.riot.Riot", "io.element.Element"], "domains": ["app.element.io"]},
+    "threema": {"name": "Threema", "category": "social/messaging", "android": ["ch.threema.app"]},
+    "session": {"name": "Session", "category": "social/messaging", "android": ["network.loki.messenger"], "linux": ["network.loki.Session"]},
+    "zalo": {"name": "Zalo", "category": "social/messaging", "android": ["com.zing.zalo"], "domains": ["chat.zalo.me"]},
+    "imo": {"name": "imo", "category": "social/messaging", "android": ["com.imo.android.imoim"]},
+    "groupme": {"name": "GroupMe", "category": "social/messaging", "android": ["com.groupme.android"], "domains": ["groupme.com"]},
+    "wire": {"name": "Wire", "category": "social/messaging", "android": ["com.wire"], "linux": ["com.wire.WireDesktop"], "domains": ["app.wire.com"]},
+    "reddit": {"name": "Reddit", "category": "social/forums", "android": ["com.reddit.frontpage"], "domains": ["reddit.com", "redd.it"]},
+    "quora": {"name": "Quora", "category": "social/forums", "android": ["com.quora.android"], "domains": ["quora.com"]},
+    "fourchan": {"name": "4chan", "category": "social/forums", "domains": ["4chan.org", "4channel.org"]},
+    "tinder": {"name": "Tinder", "category": "dating", "android": ["com.tinder"], "domains": ["tinder.com"]},
+    "bumble": {"name": "Bumble", "category": "dating", "android": ["com.bumble.app"], "domains": ["bumble.com"]},
+    "hinge": {"name": "Hinge", "category": "dating", "android": ["co.hinge.app"], "domains": ["hinge.co"]},
+    "okcupid": {"name": "OkCupid", "category": "dating", "android": ["com.okcupid.okcupid"], "domains": ["okcupid.com"]},
+    "match": {"name": "Match", "category": "dating", "android": ["com.match.android.matchmobile"], "domains": ["match.com"]},
+    "pof": {"name": "Plenty of Fish", "category": "dating", "android": ["com.pof.android"], "domains": ["pof.com"]},
+    "grindr": {"name": "Grindr", "category": "dating", "android": ["com.grindrapp.android"], "domains": ["grindr.com"]},
+    "her": {"name": "HER", "category": "dating", "android": ["com.weareher.her"], "domains": ["weareher.com"]},
+    "badoo": {"name": "Badoo", "category": "dating", "android": ["com.badoo.mobile"], "domains": ["badoo.com"]},
+    "happn": {"name": "happn", "category": "dating", "android": ["com.ftw_and_co.happn"], "domains": ["happn.com"]},
+    "feeld": {"name": "Feeld", "category": "dating", "android": ["co.feeld"], "domains": ["feeld.co"]},
+    "coffee_meets_bagel": {"name": "Coffee Meets Bagel", "category": "dating", "android": ["com.coffeemeetsbagel"], "domains": ["coffeemeetsbagel.com"]},
+    "eharmony": {"name": "eharmony", "category": "dating", "android": ["com.eharmony"], "domains": ["eharmony.com"]},
+    "minecraft": {"name": "Minecraft", "category": "games", "android": ["com.mojang.minecraftpe"], "linux": ["org.prismlauncher.PrismLauncher"], "windows": ["Microsoft.MinecraftUWP_8wekyb3d8bbwe", "Microsoft.4297127D64EC6_8wekyb3d8bbwe"], "domains": ["minecraft.net"]},
+    "roblox": {"name": "Roblox", "category": "games", "android": ["com.roblox.client"], "linux": ["org.vinegarhq.Sober"], "windows": ["ROBLOXCorporation.RobloxGDK_55nm5eh3cm0pr", "robloxplayerbeta"], "domains": ["roblox.com"]},
+    "fortnite": {"name": "Fortnite", "category": "games", "android": ["com.epicgames.fortnite"], "domains": ["fortnite.com"]},
+    "pubg": {"name": "PUBG", "category": "games", "android": ["com.tencent.ig", "com.pubg.imobile", "com.pubg.krmobile"], "domains": ["pubg.com"]},
+    "free_fire": {"name": "Free Fire", "category": "games", "android": ["com.dts.freefireth", "com.dts.freefiremax"]},
+    "call_of_duty": {"name": "Call of Duty", "category": "games", "android": ["com.activision.callofduty.shooter"], "domains": ["callofduty.com"]},
+    "genshin_impact": {"name": "Genshin Impact", "category": "games", "android": ["com.miHoYo.GenshinImpact"]},
+    "honkai_star_rail": {"name": "Honkai: Star Rail", "category": "games", "android": ["com.HoYoverse.hkrpgoversea"]},
+    "clash_of_clans": {"name": "Clash of Clans", "category": "games", "android": ["com.supercell.clashofclans"]},
+    "clash_royale": {"name": "Clash Royale", "category": "games", "android": ["com.supercell.clashroyale"]},
+    "brawl_stars": {"name": "Brawl Stars", "category": "games", "android": ["com.supercell.brawlstars"]},
+    "hay_day": {"name": "Hay Day", "category": "games", "android": ["com.supercell.hayday"]},
+    "candy_crush": {"name": "Candy Crush", "category": "games", "android": ["com.king.candycrushsaga", "com.king.candycrushsodasaga"]},
+    "subway_surfers": {"name": "Subway Surfers", "category": "games", "android": ["com.kiloo.subwaysurf"]},
+    "among_us": {"name": "Among Us", "category": "games", "android": ["com.innersloth.spacemafia"]},
+    "pokemon_go": {"name": "Pokémon GO", "category": "games", "android": ["com.nianticlabs.pokemongo"]},
+    "pokemon_tcg_pocket": {"name": "Pokémon TCG Pocket", "category": "games", "android": ["jp.pokemon.pokemontcgp"]},
+    "monopoly_go": {"name": "Monopoly Go", "category": "games", "android": ["com.scopely.monopolygo"]},
+    "royal_match": {"name": "Royal Match", "category": "games", "android": ["com.dreamgames.royalmatch"]},
+    "coin_master": {"name": "Coin Master", "category": "games", "android": ["com.moonactive.coinmaster"]},
+    "eight_ball_pool": {"name": "8 Ball Pool", "category": "games", "android": ["com.miniclip.eightballpool"]},
+    "mobile_legends": {"name": "Mobile Legends", "category": "games", "android": ["com.mobile.legends"]},
+    "league_of_legends": {"name": "League of Legends", "category": "games", "android": ["com.riotgames.league.wildrift"], "windows": ["league of legends", "leagueclient", "leagueclientux", "leagueclientuxrenderer"], "domains": ["leagueoflegends.com"]},
+    "teamfight_tactics": {"name": "Teamfight Tactics", "category": "games", "android": ["com.riotgames.league.teamfighttactics"], "windows": ["tftclient"]},
+    "valorant": {"name": "Valorant", "category": "games", "windows": ["valorant", "valorant-win64-shipping"], "domains": ["playvalorant.com"]},
+    "hearthstone": {"name": "Hearthstone", "category": "games", "android": ["com.blizzard.wtcg.hearthstone"]},
+    "stumble_guys": {"name": "Stumble Guys", "category": "games", "android": ["com.kitkagames.fallbuddies"]},
+    "township": {"name": "Township", "category": "games", "android": ["com.playrix.township"]},
+    "gardenscapes": {"name": "Gardenscapes", "category": "games", "android": ["com.playrix.gardenscapes"]},
+    "homescapes": {"name": "Homescapes", "category": "games", "android": ["com.playrix.homescapes"]},
+    "ludo_king": {"name": "Ludo King", "category": "games", "android": ["com.ludo.king"]},
+    "block_blast": {"name": "Block Blast", "category": "games", "android": ["com.block.juggle"]},
+    "efootball": {"name": "eFootball", "category": "games", "android": ["jp.konami.pesam"]},
+    "ea_fc_mobile": {"name": "EA Sports FC Mobile", "category": "games", "android": ["com.ea.gp.fifamobile"]},
+    "marvel_snap": {"name": "Marvel Snap", "category": "games", "android": ["com.nvsgames.snap"]},
+    "chess_com": {"name": "Chess.com", "category": "games", "android": ["com.chess"], "domains": ["chess.com"]},
+    "lichess": {"name": "Lichess", "category": "games", "android": ["org.lichess.mobileV2"], "domains": ["lichess.org"]},
+    "nyt_games": {"name": "NYT Games", "category": "games", "android": ["com.nytimes.crossword"]},
+    "osu": {"name": "osu!", "category": "games", "linux": ["sh.ppy.osu"], "domains": ["osu.ppy.sh"]},
+    "supertuxkart": {"name": "SuperTuxKart", "category": "games", "android": ["org.supertuxkart.stk"], "linux": ["net.supertuxkart.SuperTuxKart", "supertuxkart"]},
+    "luanti": {"name": "Luanti", "category": "games", "android": ["net.minetest.minetest"], "linux": ["org.luanti.luanti"]},
+    "zero_ad": {"name": "0 A.D.", "category": "games", "linux": ["com.play0ad.zeroad", "0ad"]},
+    "solitaire": {"name": "Solitaire", "category": "games", "linux": ["org.gnome.Aisleriot", "org.kde.kpat", "sol"], "windows": ["Microsoft.MicrosoftSolitaireCollection_8wekyb3d8bbwe"]},
+    "gnome_mines": {"name": "Mines", "category": "games", "linux": ["org.gnome.Mines"]},
+    "gnome_sudoku": {"name": "Sudoku", "category": "games", "linux": ["org.gnome.Sudoku"]},
+    "steam": {"name": "Steam", "category": "games/launchers", "android": ["com.valvesoftware.android.steam.community"], "linux": ["com.valvesoftware.Steam", "steam", "Steam"], "windows": ["steam"], "domains": ["steampowered.com", "steamcommunity.com"]},
+    "epic_games": {"name": "Epic Games", "category": "games/launchers", "domains": ["epicgames.com"]},
+    "heroic": {"name": "Heroic Games Launcher", "category": "games/launchers", "linux": ["com.heroicgameslauncher.hgl"], "windows": ["heroic"]},
+    "gog": {"name": "GOG", "category": "games/launchers", "domains": ["gog.com"]},
+    "battle_net": {"name": "Battle.net", "category": "games/launchers", "android": ["com.blizzard.messenger"], "domains": ["battle.net", "blizzard.com"]},
+    "ea_app": {"name": "EA app", "category": "games/launchers", "domains": ["ea.com"]},
+    "ubisoft_connect": {"name": "Ubisoft Connect", "category": "games/launchers", "domains": ["ubisoft.com"]},
+    "xbox": {"name": "Xbox", "category": "games/launchers", "android": ["com.microsoft.xboxone.smartglass"], "windows": ["Microsoft.GamingApp_8wekyb3d8bbwe"], "domains": ["xbox.com"]},
+    "playstation": {"name": "PlayStation", "category": "games/launchers", "android": ["com.scee.psxandroid"], "domains": ["playstation.com"]},
+    "nintendo": {"name": "Nintendo Switch Online", "category": "games/launchers", "android": ["com.nintendo.znca"], "domains": ["nintendo.com"]},
+    "itch": {"name": "itch.io", "category": "games/launchers", "linux": ["io.itch.itch"], "domains": ["itch.io"]},
+    "lutris": {"name": "Lutris", "category": "games/launchers", "linux": ["net.lutris.Lutris"]},
+    "geforce_now": {"name": "GeForce NOW", "category": "games/launchers", "android": ["com.nvidia.geforcenow"], "domains": ["play.geforcenow.com"]},
+    "google_play_games": {"name": "Google Play Games", "category": "games/launchers", "android": ["com.google.android.play.games"]},
+    "retroarch": {"name": "RetroArch", "category": "games/launchers", "android": ["com.retroarch"], "linux": ["org.libretro.RetroArch", "com.libretro.RetroArch"]},
+    "riot_client": {"name": "Riot Client", "category": "games/launchers", "windows": ["riotclientservices"], "domains": ["riotgames.com"]},
+    "hacker_news": {"name": "Hacker News", "category": "news", "domains": ["news.ycombinator.com"]},
+    "google_news": {"name": "Google News", "category": "news", "android": ["com.google.android.apps.magazines"], "domains": ["news.google.com"]},
+    "bbc": {"name": "BBC", "category": "news", "android": ["bbc.mobile.news.ww", "bbc.mobile.news.uk"], "domains": ["bbc.com", "bbc.co.uk"]},
+    "cnn": {"name": "CNN", "category": "news", "android": ["com.cnn.mobile.android.phone"], "domains": ["cnn.com"]},
+    "nytimes": {"name": "The New York Times", "category": "news", "android": ["com.nytimes.android"], "domains": ["nytimes.com"]},
+    "guardian": {"name": "The Guardian", "category": "news", "android": ["com.guardian"], "domains": ["theguardian.com"]},
+    "washington_post": {"name": "The Washington Post", "category": "news", "android": ["com.washingtonpost.android"], "domains": ["washingtonpost.com"]},
+    "fox_news": {"name": "Fox News", "category": "news", "android": ["com.foxnews.android"], "domains": ["foxnews.com"]},
+    "reuters": {"name": "Reuters", "category": "news", "android": ["com.thomsonreuters.reuters"], "domains": ["reuters.com"]},
+    "ap_news": {"name": "AP News", "category": "news", "android": ["mnn.Android"], "domains": ["apnews.com"]},
+    "abc_news_au": {"name": "ABC News (Australia)", "category": "news", "domains": ["abc.net.au"]},
+    "smh": {"name": "The Sydney Morning Herald", "category": "news", "domains": ["smh.com.au"]},
+    "daily_mail": {"name": "Daily Mail", "category": "news", "android": ["com.dailymail.online"], "domains": ["dailymail.co.uk"]},
+    "wsj": {"name": "The Wall Street Journal", "category": "news", "android": ["wsj.reader_sp"], "domains": ["wsj.com"]},
+    "bloomberg": {"name": "Bloomberg", "category": "news", "android": ["com.bloomberg.android.plus"], "domains": ["bloomberg.com"]},
+    "economist": {"name": "The Economist", "category": "news", "android": ["com.economist.lamarr"], "domains": ["economist.com"]},
+    "espn": {"name": "ESPN", "category": "news", "android": ["com.espn.score_center"], "domains": ["espn.com"]},
+    "npr": {"name": "NPR", "category": "news", "domains": ["npr.org"]},
+    "al_jazeera": {"name": "Al Jazeera", "category": "news", "android": ["net.aljazeera.english"], "domains": ["aljazeera.com"]},
+    "yahoo_news": {"name": "Yahoo News", "category": "news", "android": ["com.yahoo.mobile.client.android.yahoo"], "domains": ["news.yahoo.com"]},
+    "msn": {"name": "MSN", "category": "news", "android": ["com.microsoft.amp.apps.bingnews"], "domains": ["msn.com"]},
+    "flipboard": {"name": "Flipboard", "category": "news", "android": ["flipboard.app"], "domains": ["flipboard.com"]},
+    "smartnews": {"name": "SmartNews", "category": "news", "android": ["jp.gocro.smartnews.android"], "domains": ["smartnews.com"]},
+    "newsbreak": {"name": "NewsBreak", "category": "news", "android": ["com.particlenews.newsbreak"], "domains": ["newsbreak.com"]},
+    "inshorts": {"name": "Inshorts", "category": "news", "android": ["com.nis.app"], "domains": ["inshorts.com"]},
+    "ground_news": {"name": "Ground News", "category": "news", "domains": ["ground.news"]},
+    "feedly": {"name": "Feedly", "category": "news", "android": ["com.devhd.feedly"], "domains": ["feedly.com"]},
+    "inoreader": {"name": "Inoreader", "category": "news", "android": ["com.innologica.inoreader"], "domains": ["inoreader.com"]},
+    "kindle": {"name": "Kindle", "category": "reading", "android": ["com.amazon.kindle"], "domains": ["read.amazon.com"]},
+    "goodreads": {"name": "Goodreads", "category": "reading", "android": ["com.goodreads"], "domains": ["goodreads.com"]},
+    "wattpad": {"name": "Wattpad", "category": "reading", "android": ["wp.wattpad"], "domains": ["wattpad.com"]},
+    "webtoon": {"name": "WEBTOON", "category": "reading", "android": ["com.naver.linewebtoon"], "domains": ["webtoons.com"]},
+    "tapas": {"name": "Tapas", "category": "reading", "android": ["com.tapastic"], "domains": ["tapas.io"]},
+    "audible": {"name": "Audible", "category": "reading", "android": ["com.audible.application"], "domains": ["audible.com", "audible.co.uk", "audible.com.au"]},
+    "medium": {"name": "Medium", "category": "reading", "android": ["com.medium.reader"], "domains": ["medium.com"]},
+    "substack": {"name": "Substack", "category": "reading", "android": ["com.substack.app"], "domains": ["substack.com"]},
+    "google_play_books": {"name": "Google Play Books", "category": "reading", "android": ["com.google.android.apps.books"]},
+    "kobo": {"name": "Kobo", "category": "reading", "android": ["com.kobobooks.android"], "domains": ["kobo.com"]},
+    "libby": {"name": "Libby", "category": "reading", "android": ["com.overdrive.mobile.android.libby"], "domains": ["libbyapp.com"]},
+    "scribd": {"name": "Everand (Scribd)", "category": "reading", "android": ["com.scribd.app.reader0"], "domains": ["scribd.com"]},
+    "ao3": {"name": "Archive of Our Own", "category": "reading", "domains": ["archiveofourown.org"]},
+    "fanfiction_net": {"name": "FanFiction.Net", "category": "reading", "domains": ["fanfiction.net"]},
+    "royal_road": {"name": "Royal Road", "category": "reading", "domains": ["royalroad.com"]},
+    "moon_reader": {"name": "Moon+ Reader", "category": "reading", "android": ["com.flyersoft.moonreader"]},
+    "foliate": {"name": "Foliate", "category": "reading", "linux": ["com.github.johnfactotum.Foliate"]},
+    "calibre": {"name": "calibre", "category": "reading", "linux": ["com.calibre_ebook.calibre", "calibre-ebook-edit", "calibre-ebook-viewer", "calibre-gui"]},
+    "amazon": {"name": "Amazon", "category": "shopping", "android": ["com.amazon.mShop.android.shopping"], "domains": ["amazon.com", "amazon.com.au", "amazon.co.uk", "amazon.ca", "amazon.de", "amazon.in"]},
+    "ebay": {"name": "eBay", "category": "shopping", "android": ["com.ebay.mobile"], "domains": ["ebay.com", "ebay.com.au", "ebay.co.uk"]},
+    "temu": {"name": "Temu", "category": "shopping", "android": ["com.einnovation.temu"], "domains": ["temu.com"]},
+    "shein": {"name": "SHEIN", "category": "shopping", "android": ["com.zzkko"], "domains": ["shein.com"]},
+    "aliexpress": {"name": "AliExpress", "category": "shopping", "android": ["com.alibaba.aliexpresshd"], "domains": ["aliexpress.com"]},
+    "etsy": {"name": "Etsy", "category": "shopping", "android": ["com.etsy.android"], "domains": ["etsy.com"]},
+    "walmart": {"name": "Walmart", "category": "shopping", "android": ["com.walmart.android"], "domains": ["walmart.com"]},
+    "target": {"name": "Target", "category": "shopping", "android": ["com.target.ui"], "domains": ["target.com"]},
+    "wish": {"name": "Wish", "category": "shopping", "android": ["com.contextlogic.wish"], "domains": ["wish.com"]},
+    "mercado_libre": {"name": "Mercado Libre", "category": "shopping", "android": ["com.mercadolibre"], "domains": ["mercadolibre.com"]},
+    "flipkart": {"name": "Flipkart", "category": "shopping", "android": ["com.flipkart.android"], "domains": ["flipkart.com"]},
+    "vinted": {"name": "Vinted", "category": "shopping", "android": ["fr.vinted"], "domains": ["vinted.com"]},
+    "depop": {"name": "Depop", "category": "shopping", "android": ["com.depop"], "domains": ["depop.com"]},
+    "ikea": {"name": "IKEA", "category": "shopping", "android": ["com.ingka.ikea.app"], "domains": ["ikea.com"]},
+    "best_buy": {"name": "Best Buy", "category": "shopping", "android": ["com.bestbuy.android"], "domains": ["bestbuy.com"]},
+    "costco": {"name": "Costco", "category": "shopping", "android": ["com.costco.app.android"], "domains": ["costco.com"]},
+    "asos": {"name": "ASOS", "category": "shopping", "android": ["com.asos.app"], "domains": ["asos.com"]},
+    "poshmark": {"name": "Poshmark", "category": "shopping", "android": ["com.poshmark.app"], "domains": ["poshmark.com"]},
+    "wayfair": {"name": "Wayfair", "category": "shopping", "android": ["com.wayfair.wayfair"], "domains": ["wayfair.com"]},
+    "mercari": {"name": "Mercari", "category": "shopping", "android": ["com.mercariapp.mercari"], "domains": ["mercari.com"]},
+    "groupon": {"name": "Groupon", "category": "shopping", "android": ["com.groupon"], "domains": ["groupon.com"]},
+    "taobao": {"name": "Taobao", "category": "shopping", "android": ["com.taobao.taobao"], "domains": ["taobao.com"]},
+    "lazada": {"name": "Lazada", "category": "shopping", "android": ["com.lazada.android"]},
+    "shop_app": {"name": "Shop", "category": "shopping", "android": ["com.shopify.arrive"]},
+    "uber_eats": {"name": "Uber Eats", "category": "shopping", "android": ["com.ubercab.eats"], "domains": ["ubereats.com"]},
+    "doordash": {"name": "DoorDash", "category": "shopping", "android": ["com.dd.doordash"], "domains": ["doordash.com"]},
+    "deliveroo": {"name": "Deliveroo", "category": "shopping", "android": ["com.deliveroo.orderapp"], "domains": ["deliveroo.co.uk"]},
+    "instacart": {"name": "Instacart", "category": "shopping", "android": ["com.instacart.client"], "domains": ["instacart.com"]},
+    "grubhub": {"name": "Grubhub", "category": "shopping", "android": ["com.grubhub.android"], "domains": ["grubhub.com"]},
+    "bet365": {"name": "bet365", "category": "gambling", "domains": ["bet365.com", "bet365.com.au"]},
+    "sportsbet": {"name": "Sportsbet", "category": "gambling", "domains": ["sportsbet.com.au"]},
+    "draftkings": {"name": "DraftKings", "category": "gambling", "android": ["com.draftkings.sportsbook"], "domains": ["draftkings.com"]},
+    "fanduel": {"name": "FanDuel", "category": "gambling", "android": ["com.fanduel.sportsbook"], "domains": ["fanduel.com"]},
+    "betmgm": {"name": "BetMGM", "category": "gambling", "domains": ["betmgm.com"]},
+    "william_hill": {"name": "William Hill", "category": "gambling", "domains": ["williamhill.com"]},
+    "paddy_power": {"name": "Paddy Power", "category": "gambling", "domains": ["paddypower.com"]},
+    "betfair": {"name": "Betfair", "category": "gambling", "domains": ["betfair.com", "betfair.com.au"]},
+    "ladbrokes": {"name": "Ladbrokes", "category": "gambling", "domains": ["ladbrokes.com", "ladbrokes.com.au"]},
+    "tab": {"name": "TAB", "category": "gambling", "domains": ["tab.com.au"]},
+    "neds": {"name": "Neds", "category": "gambling", "domains": ["neds.com.au"]},
+    "pointsbet": {"name": "PointsBet", "category": "gambling", "domains": ["pointsbet.com", "pointsbet.com.au"]},
+    "unibet": {"name": "Unibet", "category": "gambling", "domains": ["unibet.com"]},
+    "stake": {"name": "Stake", "category": "gambling", "domains": ["stake.com"]},
+    "pokerstars": {"name": "PokerStars", "category": "gambling", "domains": ["pokerstars.com"]},
+    "polymarket": {"name": "Polymarket", "category": "gambling", "domains": ["polymarket.com"]},
+    "kalshi": {"name": "Kalshi", "category": "gambling", "android": ["com.kalshi.mobile"], "domains": ["kalshi.com"]},
+    "pornhub": {"name": "Pornhub", "category": "adult", "domains": ["pornhub.com"]},
+    "xvideos": {"name": "XVideos", "category": "adult", "domains": ["xvideos.com"]},
+    "xnxx": {"name": "XNXX", "category": "adult", "domains": ["xnxx.com"]},
+    "xhamster": {"name": "xHamster", "category": "adult", "domains": ["xhamster.com"]},
+    "onlyfans": {"name": "OnlyFans", "category": "adult", "domains": ["onlyfans.com"]},
+    "fansly": {"name": "Fansly", "category": "adult", "domains": ["fansly.com"]},
+    "chaturbate": {"name": "Chaturbate", "category": "adult", "domains": ["chaturbate.com"]},
+    "stripchat": {"name": "Stripchat", "category": "adult", "domains": ["stripchat.com"]},
+    "youporn": {"name": "YouPorn", "category": "adult", "domains": ["youporn.com"]},
+    "redtube": {"name": "RedTube", "category": "adult", "domains": ["redtube.com"]},
+    "spankbang": {"name": "SpankBang", "category": "adult", "domains": ["spankbang.com"]},
+    "eporner": {"name": "Eporner", "category": "adult", "domains": ["eporner.com"]},
+    "livejasmin": {"name": "LiveJasmin", "category": "adult", "domains": ["livejasmin.com"]},
+    "bongacams": {"name": "BongaCams", "category": "adult", "domains": ["bongacams.com"]},
+    "chatgpt": {"name": "ChatGPT", "category": "ai", "android": ["com.openai.chatgpt"], "windows": ["OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0"], "domains": ["chatgpt.com", "chat.openai.com"]},
+    "claude": {"name": "Claude", "category": "ai", "android": ["com.anthropic.claude"], "windows": ["Claude_pzs8sxrjxfjjc"], "domains": ["claude.ai"]},
+    "gemini": {"name": "Gemini", "category": "ai", "android": ["com.google.android.apps.bard"], "domains": ["gemini.google.com"]},
+    "copilot": {"name": "Copilot", "category": "ai", "windows": ["Microsoft.Copilot_8wekyb3d8bbwe"], "domains": ["copilot.microsoft.com", "copilot.com"]},
+    "perplexity": {"name": "Perplexity", "category": "ai", "android": ["ai.perplexity.app.android"], "domains": ["perplexity.ai"]},
+    "poe": {"name": "Poe", "category": "ai", "android": ["com.poe.android"], "domains": ["poe.com"]},
+    "deepseek": {"name": "DeepSeek", "category": "ai", "android": ["com.deepseek.chat"], "domains": ["chat.deepseek.com"]},
+    "grok": {"name": "Grok", "category": "ai", "android": ["ai.x.grok"], "domains": ["grok.com"]},
+    "meta_ai": {"name": "Meta AI", "category": "ai", "android": ["com.facebook.stella"], "domains": ["meta.ai"]},
+    "le_chat": {"name": "Le Chat", "category": "ai", "domains": ["chat.mistral.ai"]},
+    "character_ai": {"name": "Character.AI", "category": "ai/companions", "android": ["ai.character.app"], "domains": ["character.ai"]},
+    "replika": {"name": "Replika", "category": "ai/companions", "android": ["ai.replika.app"], "domains": ["replika.com"]},
+    "janitor_ai": {"name": "Janitor AI", "category": "ai/companions", "domains": ["janitorai.com"]},
+    "talkie": {"name": "Talkie", "category": "ai/companions", "android": ["com.weaver.app.prod"], "domains": ["talkie-ai.com"]},
+    "chai": {"name": "Chai", "category": "ai/companions", "android": ["com.Beauchamp.Messenger.external"], "domains": ["chai.ml"]},
+    "gmail": {"name": "Gmail", "category": "mail", "android": ["com.google.android.gm"], "domains": ["mail.google.com"]},
+    "outlook": {"name": "Outlook", "category": "mail", "android": ["com.microsoft.office.outlook"], "windows": ["Microsoft.OutlookforWindows_8wekyb3d8bbwe"], "domains": ["outlook.live.com", "outlook.office.com", "outlook.office365.com"]},
+    "proton_mail": {"name": "Proton Mail", "category": "mail", "android": ["ch.protonmail.android"], "linux": ["me.proton.Mail"], "domains": ["mail.proton.me"]},
+    "yahoo_mail": {"name": "Yahoo Mail", "category": "mail", "android": ["com.yahoo.mobile.client.android.mail"], "domains": ["mail.yahoo.com"]},
+    "thunderbird": {"name": "Thunderbird", "category": "mail", "android": ["net.thunderbird.android", "com.fsck.k9"], "linux": ["org.mozilla.Thunderbird", "thunderbird"], "windows": ["thunderbird"]},
+    "samsung_email": {"name": "Samsung Email", "category": "mail", "android": ["com.samsung.android.email.provider"]},
+    "spark": {"name": "Spark", "category": "mail", "android": ["com.readdle.spark"]},
+    "fastmail": {"name": "Fastmail", "category": "mail", "android": ["com.fastmail.app"], "domains": ["fastmail.com"]},
+    "tuta": {"name": "Tuta Mail", "category": "mail", "android": ["de.tutao.tutanota"], "linux": ["com.tutanota.Tutanota"], "domains": ["app.tuta.com"]},
+    "geary": {"name": "Geary", "category": "mail", "linux": ["org.gnome.Geary"]},
+    "evolution": {"name": "Evolution", "category": "mail", "linux": ["org.gnome.Evolution"]},
+    "kmail": {"name": "KMail", "category": "mail", "linux": ["org.kde.kmail2"]},
+    "slack": {"name": "Slack", "category": "work/chat", "android": ["com.Slack"], "linux": ["com.slack.Slack", "slack", "Slack"], "windows": ["slack"], "domains": ["slack.com"]},
+    "teams": {"name": "Microsoft Teams", "category": "work/chat", "android": ["com.microsoft.teams"], "windows": ["MSTeams_8wekyb3d8bbwe"], "domains": ["teams.microsoft.com", "teams.live.com"]},
+    "google_chat": {"name": "Google Chat", "category": "work/chat", "android": ["com.google.android.apps.dynamite"], "domains": ["chat.google.com"]},
+    "mattermost": {"name": "Mattermost", "category": "work/chat", "android": ["com.mattermost.rn"], "linux": ["com.mattermost.Desktop", "mattermost-desktop"]},
+    "zulip": {"name": "Zulip", "category": "work/chat", "android": ["com.zulipmobile"], "linux": ["org.zulip.Zulip"], "domains": ["zulipchat.com"]},
+    "rocket_chat": {"name": "Rocket.Chat", "category": "work/chat", "android": ["chat.rocket.android"], "linux": ["chat.rocket.RocketChat", "rocketchat-desktop"]},
+    "zoom": {"name": "Zoom", "category": "work/meetings", "android": ["us.zoom.videomeetings"], "linux": ["us.zoom.Zoom", "zoom-client"], "domains": ["zoom.us", "zoom.com"]},
+    "google_meet": {"name": "Google Meet", "category": "work/meetings", "android": ["com.google.android.apps.tachyon"], "domains": ["meet.google.com"]},
+    "webex": {"name": "Webex", "category": "work/meetings", "domains": ["webex.com"]},
+    "jitsi_meet": {"name": "Jitsi Meet", "category": "work/meetings", "android": ["org.jitsi.meet"], "linux": ["org.jitsi.jitsi-meet"], "domains": ["meet.jit.si"]},
+    "microsoft_365": {"name": "Microsoft 365", "category": "work/office", "android": ["com.microsoft.office.officehubrow"], "domains": ["office.com", "microsoft365.com"]},
+    "word": {"name": "Word", "category": "work/office", "android": ["com.microsoft.office.word"]},
+    "excel": {"name": "Excel", "category": "work/office", "android": ["com.microsoft.office.excel"]},
+    "powerpoint": {"name": "PowerPoint", "category": "work/office", "android": ["com.microsoft.office.powerpoint"]},
+    "onedrive": {"name": "OneDrive", "category": "work/office", "android": ["com.microsoft.skydrive"], "domains": ["onedrive.live.com"]},
+    "google_docs": {"name": "Google Docs", "category": "work/office", "android": ["com.google.android.apps.docs.editors.docs"], "domains": ["docs.google.com"]},
+    "google_sheets": {"name": "Google Sheets", "category": "work/office", "android": ["com.google.android.apps.docs.editors.sheets"]},
+    "google_slides": {"name": "Google Slides", "category": "work/office", "android": ["com.google.android.apps.docs.editors.slides"]},
+    "google_drive": {"name": "Google Drive", "category": "work/office", "android": ["com.google.android.apps.docs"], "domains": ["drive.google.com"]},
+    "dropbox": {"name": "Dropbox", "category": "work/office", "android": ["com.dropbox.android"], "linux": ["com.dropbox.Client"], "domains": ["dropbox.com"]},
+    "libreoffice": {"name": "LibreOffice", "category": "work/office", "android": ["org.documentfoundation.libreoffice"], "linux": ["org.libreoffice.LibreOffice", "libreoffice", "libreoffice-base", "libreoffice-calc", "libreoffice-draw", "libreoffice-impress", "libreoffice-math", "libreoffice-startcenter", "libreoffice-writer"]},
+    "onlyoffice": {"name": "ONLYOFFICE", "category": "work/office", "linux": ["org.onlyoffice.desktopeditors", "onlyoffice-desktopeditors"], "domains": ["onlyoffice.com"]},
+    "wps_office": {"name": "WPS Office", "category": "work/office", "android": ["cn.wps.moffice_eng"], "linux": ["com.wps.Office"]},
+    "adobe_acrobat": {"name": "Adobe Acrobat", "category": "work/office", "android": ["com.adobe.reader"], "domains": ["acrobat.adobe.com"]},
+    "miro": {"name": "Miro", "category": "work/office", "android": ["com.realtimeboard"], "domains": ["miro.com"]},
+    "notion": {"name": "Notion", "category": "work/notes", "android": ["notion.id"], "windows": ["com.notion.app.desktop.notion_87smfmv0eebam"], "domains": ["notion.so", "notion.com"]},
+    "obsidian": {"name": "Obsidian", "category": "work/notes", "android": ["md.obsidian"], "linux": ["md.obsidian.Obsidian", "obsidian"], "windows": ["obsidian"], "domains": ["obsidian.md"]},
+    "evernote": {"name": "Evernote", "category": "work/notes", "android": ["com.evernote"], "domains": ["evernote.com"]},
+    "onenote": {"name": "OneNote", "category": "work/notes", "android": ["com.microsoft.office.onenote"], "windows": ["Microsoft.Office.OneNote_8wekyb3d8bbwe"], "domains": ["onenote.com"]},
+    "google_keep": {"name": "Google Keep", "category": "work/notes", "android": ["com.google.android.keep"], "domains": ["keep.google.com"]},
+    "joplin": {"name": "Joplin", "category": "work/notes", "android": ["net.cozic.joplin"], "linux": ["net.cozic.joplin_desktop"], "windows": ["joplin"]},
+    "logseq": {"name": "Logseq", "category": "work/notes", "linux": ["com.logseq.Logseq"], "domains": ["logseq.com"]},
+    "standard_notes": {"name": "Standard Notes", "category": "work/notes", "android": ["com.standardnotes"], "linux": ["org.standardnotes.standardnotes"], "domains": ["app.standardnotes.com"]},
+    "simplenote": {"name": "Simplenote", "category": "work/notes", "android": ["com.automattic.simplenote"], "domains": ["app.simplenote.com"]},
+    "todoist": {"name": "Todoist", "category": "work/tasks", "android": ["com.todoist"], "linux": ["com.todoist.Todoist", "todoist"], "domains": ["todoist.com"]},
+    "trello": {"name": "Trello", "category": "work/tasks", "android": ["com.trello"], "domains": ["trello.com"]},
+    "asana": {"name": "Asana", "category": "work/tasks", "android": ["com.asana.app"], "domains": ["asana.com"]},
+    "atlassian": {"name": "Jira and Confluence", "category": "work/tasks", "android": ["com.atlassian.android.jira.core", "com.atlassian.android.confluence.core"], "domains": ["atlassian.net"]},
+    "linear": {"name": "Linear", "category": "work/tasks", "domains": ["linear.app"]},
+    "clickup": {"name": "ClickUp", "category": "work/tasks", "domains": ["clickup.com"]},
+    "monday": {"name": "monday.com", "category": "work/tasks", "android": ["com.monday.monday"], "domains": ["monday.com"]},
+    "ticktick": {"name": "TickTick", "category": "work/tasks", "android": ["com.ticktick.task"], "domains": ["ticktick.com"]},
+    "microsoft_todo": {"name": "Microsoft To Do", "category": "work/tasks", "android": ["com.microsoft.todos"], "windows": ["Microsoft.Todos_8wekyb3d8bbwe"], "domains": ["to-do.office.com"]},
+    "google_tasks": {"name": "Google Tasks", "category": "work/tasks", "android": ["com.google.android.apps.tasks"]},
+    "google_calendar": {"name": "Google Calendar", "category": "work/tasks", "android": ["com.google.android.calendar"], "domains": ["calendar.google.com"]},
+    "any_do": {"name": "Any.do", "category": "work/tasks", "android": ["com.anydo"], "domains": ["any.do"]},
+    "airtable": {"name": "Airtable", "category": "work/tasks", "android": ["com.formagrid.airtable"], "domains": ["airtable.com"]},
+    "basecamp": {"name": "Basecamp", "category": "work/tasks", "android": ["com.basecamp.bc3"], "domains": ["basecamp.com"]},
+    "github": {"name": "GitHub", "category": "work/development", "android": ["com.github.android"], "windows": ["githubdesktop"], "domains": ["github.com"]},
+    "gitlab": {"name": "GitLab", "category": "work/development", "domains": ["gitlab.com"]},
+    "stack_overflow": {"name": "Stack Overflow", "category": "work/development", "domains": ["stackoverflow.com", "stackexchange.com"]},
+    "vscode": {"name": "Visual Studio Code", "category": "work/development", "linux": ["com.visualstudio.code", "code", "code-oss"], "windows": ["code"], "domains": ["vscode.dev"]},
+    "vscodium": {"name": "VSCodium", "category": "work/development", "linux": ["com.vscodium.codium", "codium"], "windows": ["vscodium"]},
+    "cursor": {"name": "Cursor", "category": "work/development", "windows": ["cursor"], "domains": ["cursor.com"]},
+    "zed": {"name": "Zed", "category": "work/development", "linux": ["dev.zed.Zed"], "domains": ["zed.dev"]},
+    "sublime_text": {"name": "Sublime Text", "category": "work/development", "linux": ["com.sublimetext.three", "sublime-text"], "windows": ["sublime_text"]},
+    "intellij_idea": {"name": "IntelliJ IDEA", "category": "work/development", "linux": ["com.jetbrains.IntelliJ-IDEA-Community", "com.jetbrains.IntelliJ-IDEA-Ultimate", "intellij-idea-community", "intellij-idea-ultimate"], "windows": ["idea64"]},
+    "pycharm": {"name": "PyCharm", "category": "work/development", "linux": ["com.jetbrains.PyCharm-Community", "com.jetbrains.PyCharm-Professional", "pycharm-community", "pycharm-professional", "pycharm"], "windows": ["pycharm64"]},
+    "android_studio": {"name": "Android Studio", "category": "work/development", "linux": ["com.google.AndroidStudio", "android-studio"], "windows": ["studio64"]},
+    "emacs": {"name": "Emacs", "category": "work/development", "linux": ["org.gnu.emacs", "emacs"], "windows": ["emacs"]},
+    "kate": {"name": "Kate", "category": "work/development", "linux": ["org.kde.kate"]},
+    "postman": {"name": "Postman", "category": "work/development", "linux": ["com.getpostman.Postman", "postman"], "windows": ["postman"], "domains": ["postman.com"]},
+    "termux": {"name": "Termux", "category": "work/development", "android": ["com.termux"]},
+    "replit": {"name": "Replit", "category": "work/development", "android": ["com.replit.app"], "domains": ["replit.com"]},
+    "leetcode": {"name": "LeetCode", "category": "work/development", "domains": ["leetcode.com"]},
+    "figma": {"name": "Figma", "category": "creative", "windows": ["figma"], "domains": ["figma.com"]},
+    "canva": {"name": "Canva", "category": "creative", "android": ["com.canva.editor"], "domains": ["canva.com"]},
+    "photopea": {"name": "Photopea", "category": "creative", "domains": ["photopea.com"]},
+    "adobe_lightroom": {"name": "Adobe Lightroom", "category": "creative", "android": ["com.adobe.lrmobile"]},
+    "adobe_express": {"name": "Adobe Express", "category": "creative", "android": ["com.adobe.spark.post"], "domains": ["express.adobe.com"]},
+    "gimp": {"name": "GIMP", "category": "creative", "linux": ["org.gimp.GIMP", "gimp"]},
+    "krita": {"name": "Krita", "category": "creative", "android": ["org.krita"], "linux": ["org.kde.krita", "krita"], "windows": ["krita"]},
+    "inkscape": {"name": "Inkscape", "category": "creative", "linux": ["org.inkscape.Inkscape", "inkscape"], "windows": ["inkscape"]},
+    "blender": {"name": "Blender", "category": "creative", "linux": ["org.blender.Blender", "blender"], "windows": ["blender"]},
+    "darktable": {"name": "darktable", "category": "creative", "linux": ["org.darktable.Darktable", "org.darktable.darktable"], "windows": ["darktable"]},
+    "kdenlive": {"name": "Kdenlive", "category": "creative", "linux": ["org.kde.kdenlive"], "windows": ["kdenlive"]},
+    "shotcut": {"name": "Shotcut", "category": "creative", "linux": ["org.shotcut.Shotcut"], "windows": ["shotcut"]},
+    "obs_studio": {"name": "OBS Studio", "category": "creative", "linux": ["com.obsproject.Studio"], "windows": ["obs64"]},
+    "audacity": {"name": "Audacity", "category": "creative", "linux": ["org.audacityteam.Audacity", "audacity"]},
+    "lmms": {"name": "LMMS", "category": "creative", "linux": ["io.lmms.LMMS", "lmms"], "windows": ["lmms"]},
+    "ardour": {"name": "Ardour", "category": "creative", "linux": ["org.ardour.Ardour"]},
+    "musescore": {"name": "MuseScore", "category": "creative", "android": ["com.musescore.playerlite"], "linux": ["org.musescore.MuseScore"], "windows": ["musescore"], "domains": ["musescore.com"]},
+    "freecad": {"name": "FreeCAD", "category": "creative", "linux": ["org.freecad.FreeCAD"], "windows": ["freecad"]},
+    "capcut": {"name": "CapCut", "category": "creative", "android": ["com.lemon.lvoverseas"], "domains": ["capcut.com"]},
+    "picsart": {"name": "Picsart", "category": "creative", "android": ["com.picsart.studio"], "domains": ["picsart.com"]},
+    "ibis_paint": {"name": "ibis Paint X", "category": "creative", "android": ["jp.ne.ibis.ibispaintx.app"]},
+    "snapseed": {"name": "Snapseed", "category": "creative", "android": ["com.niksoftware.snapseed"]},
+    "vsco": {"name": "VSCO", "category": "creative", "android": ["com.vsco.cam"], "domains": ["vsco.co"]},
+    "inshot": {"name": "InShot", "category": "creative", "android": ["com.camerasideas.instashot"]},
+    "maps": {"name": "Google Maps", "category": "navigation", "android": ["com.google.android.apps.maps"]},
+    "waze": {"name": "Waze", "category": "navigation", "android": ["com.waze"], "domains": ["waze.com"]},
+    "citymapper": {"name": "Citymapper", "category": "navigation", "android": ["com.citymapper.app.release"], "domains": ["citymapper.com"]},
+    "osmand": {"name": "OsmAnd", "category": "navigation", "android": ["net.osmand"]},
+    "organic_maps": {"name": "Organic Maps", "category": "navigation", "android": ["app.organicmaps"], "linux": ["app.organicmaps.desktop"]},
+    "gnome_maps": {"name": "GNOME Maps", "category": "navigation", "linux": ["org.gnome.Maps"]},
+    "transit": {"name": "Transit", "category": "navigation", "android": ["com.thetransitapp.droid"]},
+    "moovit": {"name": "Moovit", "category": "navigation", "android": ["com.tranzmate"]},
+    "uber": {"name": "Uber", "category": "travel", "android": ["com.ubercab"], "domains": ["uber.com"]},
+    "lyft": {"name": "Lyft", "category": "travel", "android": ["me.lyft.android"], "domains": ["lyft.com"]},
+    "didi": {"name": "DiDi", "category": "travel", "android": ["com.sdu.didi.psnger"]},
+    "grab": {"name": "Grab", "category": "travel", "android": ["com.grabtaxi.passenger"]},
+    "bolt": {"name": "Bolt", "category": "travel", "android": ["ee.mtakso.client"]},
+    "airbnb": {"name": "Airbnb", "category": "travel", "android": ["com.airbnb.android"], "domains": ["airbnb.com"]},
+    "booking": {"name": "Booking.com", "category": "travel", "android": ["com.booking"], "domains": ["booking.com"]},
+    "expedia": {"name": "Expedia", "category": "travel", "android": ["com.expedia.bookings"], "domains": ["expedia.com"]},
+    "tripadvisor": {"name": "Tripadvisor", "category": "travel", "android": ["com.tripadvisor.tripadvisor"], "domains": ["tripadvisor.com"]},
+    "skyscanner": {"name": "Skyscanner", "category": "travel", "android": ["net.skyscanner.android.main"], "domains": ["skyscanner.net"]},
+    "kayak": {"name": "KAYAK", "category": "travel", "android": ["com.kayak.android"], "domains": ["kayak.com"]},
+    "agoda": {"name": "Agoda", "category": "travel", "android": ["com.agoda.mobile.consumer"], "domains": ["agoda.com"]},
+    "trip_com": {"name": "Trip.com", "category": "travel", "android": ["ctrip.english"], "domains": ["trip.com"]},
+    "trainline": {"name": "Trainline", "category": "travel", "android": ["com.thetrainline"], "domains": ["thetrainline.com"]},
+    "paypal": {"name": "PayPal", "category": "finance", "android": ["com.paypal.android.p2pmobile"], "domains": ["paypal.com"]},
+    "venmo": {"name": "Venmo", "category": "finance", "android": ["com.venmo"], "domains": ["venmo.com"]},
+    "cash_app": {"name": "Cash App", "category": "finance", "android": ["com.squareup.cash"], "domains": ["cash.app"]},
+    "wise": {"name": "Wise", "category": "finance", "android": ["com.transferwise.android"], "domains": ["wise.com"]},
+    "revolut": {"name": "Revolut", "category": "finance", "android": ["com.revolut.revolut"], "domains": ["revolut.com"]},
+    "monzo": {"name": "Monzo", "category": "finance", "android": ["co.uk.getmondo"], "domains": ["monzo.com"]},
+    "klarna": {"name": "Klarna", "category": "finance", "android": ["com.myklarnamobile"], "domains": ["klarna.com"]},
+    "afterpay": {"name": "Afterpay", "category": "finance", "android": ["com.afterpaymobile"], "domains": ["afterpay.com"]},
+    "google_wallet": {"name": "Google Wallet", "category": "finance", "android": ["com.google.android.apps.walletnfcrel"]},
+    "ynab": {"name": "YNAB", "category": "finance", "android": ["com.youneedabudget.evergreen.app"], "domains": ["ynab.com"]},
+    "chase": {"name": "Chase", "category": "finance", "android": ["com.chase.sig.android"], "domains": ["chase.com"]},
+    "bank_of_america": {"name": "Bank of America", "category": "finance", "android": ["com.infonow.bofa"], "domains": ["bankofamerica.com"]},
+    "commbank": {"name": "CommBank", "category": "finance", "android": ["com.commbank.netbank"], "domains": ["commbank.com.au"]},
+    "robinhood": {"name": "Robinhood", "category": "finance/trading", "android": ["com.robinhood.android"], "domains": ["robinhood.com"]},
+    "coinbase": {"name": "Coinbase", "category": "finance/trading", "android": ["com.coinbase.android"], "domains": ["coinbase.com"]},
+    "binance": {"name": "Binance", "category": "finance/trading", "android": ["com.binance.dev"], "domains": ["binance.com"]},
+    "kraken": {"name": "Kraken", "category": "finance/trading", "android": ["com.kraken.invest.app"], "domains": ["kraken.com"]},
+    "etoro": {"name": "eToro", "category": "finance/trading", "android": ["com.etoro.openbook"], "domains": ["etoro.com"]},
+    "webull": {"name": "Webull", "category": "finance/trading", "android": ["org.dayup.stocks"], "domains": ["webull.com"]},
+    "tradingview": {"name": "TradingView", "category": "finance/trading", "android": ["com.tradingview.tradingviewapp"], "domains": ["tradingview.com"]},
+    "crypto_com": {"name": "Crypto.com", "category": "finance/trading", "android": ["co.mona.android"], "domains": ["crypto.com"]},
+    "interactive_brokers": {"name": "Interactive Brokers", "category": "finance/trading", "android": ["atws.app"], "domains": ["interactivebrokers.com"]},
+    "metamask": {"name": "MetaMask", "category": "finance/trading", "android": ["io.metamask"], "domains": ["metamask.io", "metamask.com"]},
+    "strava": {"name": "Strava", "category": "health", "android": ["com.strava"], "domains": ["strava.com"]},
+    "myfitnesspal": {"name": "MyFitnessPal", "category": "health", "android": ["com.myfitnesspal.android"], "domains": ["myfitnesspal.com"]},
+    "fitbit": {"name": "Fitbit", "category": "health", "android": ["com.fitbit.FitbitMobile"], "domains": ["fitbit.com"]},
+    "google_fit": {"name": "Google Fit", "category": "health", "android": ["com.google.android.apps.fitness"]},
+    "samsung_health": {"name": "Samsung Health", "category": "health", "android": ["com.sec.android.app.shealth"]},
+    "headspace": {"name": "Headspace", "category": "health", "android": ["com.getsomeheadspace.android"], "domains": ["headspace.com"]},
+    "calm": {"name": "Calm", "category": "health", "android": ["com.calm.android"], "domains": ["calm.com"]},
+    "flo": {"name": "Flo", "category": "health", "android": ["org.iggymedia.periodtracker"]},
+    "nike_run_club": {"name": "Nike Run Club", "category": "health", "android": ["com.nike.plusgps"]},
+    "garmin_connect": {"name": "Garmin Connect", "category": "health", "android": ["com.garmin.android.apps.connectmobile"], "domains": ["connect.garmin.com"]},
+    "peloton": {"name": "Peloton", "category": "health", "android": ["com.onepeloton.callisto"]},
+    "sleep_cycle": {"name": "Sleep Cycle", "category": "health", "android": ["com.northcube.sleepcycle"]},
+    "clue": {"name": "Clue", "category": "health", "android": ["com.clue.android"]},
+    "oura": {"name": "Oura", "category": "health", "android": ["com.ouraring.oura"]},
+    "duolingo": {"name": "Duolingo", "category": "education", "android": ["com.duolingo"], "domains": ["duolingo.com"]},
+    "khan_academy": {"name": "Khan Academy", "category": "education", "android": ["org.khanacademy.android"], "domains": ["khanacademy.org"]},
+    "coursera": {"name": "Coursera", "category": "education", "android": ["org.coursera.android"], "domains": ["coursera.org"]},
+    "udemy": {"name": "Udemy", "category": "education", "android": ["com.udemy.android"], "domains": ["udemy.com"]},
+    "edx": {"name": "edX", "category": "education", "android": ["org.edx.mobile"], "domains": ["edx.org"]},
+    "quizlet": {"name": "Quizlet", "category": "education", "android": ["com.quizlet.quizletandroid"], "domains": ["quizlet.com"]},
+    "wikipedia": {"name": "Wikipedia", "category": "education", "android": ["org.wikipedia"], "domains": ["wikipedia.org"]},
+    "anki": {"name": "Anki", "category": "education", "android": ["com.ichi2.anki"], "linux": ["net.ankiweb.Anki"], "domains": ["ankiweb.net"]},
+    "brilliant": {"name": "Brilliant", "category": "education", "android": ["org.brilliant.android"], "domains": ["brilliant.org"]},
+    "google_classroom": {"name": "Google Classroom", "category": "education", "android": ["com.google.android.apps.classroom"], "domains": ["classroom.google.com"]},
+    "canvas_lms": {"name": "Canvas", "category": "education", "android": ["com.instructure.candroid"], "domains": ["instructure.com"]},
+    "photomath": {"name": "Photomath", "category": "education", "android": ["com.microblink.photomath"]},
+    "memrise": {"name": "Memrise", "category": "education", "android": ["com.memrise.android.memrisecompanion"], "domains": ["memrise.com"]},
+    "babbel": {"name": "Babbel", "category": "education", "android": ["com.babbel.mobile.android.en"], "domains": ["babbel.com"]},
+    "busuu": {"name": "Busuu", "category": "education", "android": ["com.busuu.android.enc"], "domains": ["busuu.com"]},
+    "chegg": {"name": "Chegg", "category": "education", "android": ["com.chegg"], "domains": ["chegg.com"]},
+    "kahoot": {"name": "Kahoot!", "category": "education", "android": ["no.mobitroll.kahoot.android"], "domains": ["kahoot.com", "kahoot.it"]},
+    "wolfram_alpha": {"name": "Wolfram|Alpha", "category": "education", "android": ["com.wolfram.android.alpha"], "domains": ["wolframalpha.com"]},
+    "desmos": {"name": "Desmos", "category": "education", "android": ["com.desmos.calculator"], "domains": ["desmos.com"]},
+    "sololearn": {"name": "Sololearn", "category": "education", "android": ["com.sololearn"], "domains": ["sololearn.com"]},
+    "codecademy": {"name": "Codecademy", "category": "education", "android": ["com.ryzac.codecademygo"], "domains": ["codecademy.com"]},
+    "google_translate": {"name": "Google Translate", "category": "education", "android": ["com.google.android.apps.translate"], "domains": ["translate.google.com"]},
+    "settings": {"name": "Settings", "category": "system", "android": ["com.android.settings"], "linux": ["org.gnome.Settings", "systemsettings"], "windows": ["windows.immersivecontrolpanel_cw5n1h2txyewy"]},
+    "files": {"name": "Files", "category": "system", "android": ["com.google.android.apps.nbu.files"], "linux": ["org.gnome.Nautilus", "org.kde.dolphin"]},
+    "calculator": {"name": "Calculator", "category": "system", "android": ["com.google.android.calculator"], "linux": ["org.gnome.Calculator", "org.kde.kcalc"], "windows": ["Microsoft.WindowsCalculator_8wekyb3d8bbwe"]},
+    "google_photos": {"name": "Google Photos", "category": "system", "android": ["com.google.android.apps.photos"], "domains": ["photos.google.com"]},
+    "google_app": {"name": "Google", "category": "system", "android": ["com.google.android.googlequicksearchbox"]},
+    "contacts": {"name": "Contacts", "category": "system", "android": ["com.google.android.contacts", "com.android.contacts"], "linux": ["org.gnome.Contacts"]},
+    "camera": {"name": "Camera", "category": "system", "android": ["com.google.android.GoogleCamera", "com.android.camera2"], "linux": ["org.gnome.Snapshot"]},
+    "bitwarden": {"name": "Bitwarden", "category": "system", "android": ["com.x8bit.bitwarden"], "linux": ["com.bitwarden.desktop", "bitwarden"], "windows": ["bitwarden"], "domains": ["vault.bitwarden.com"]},
+    "one_password": {"name": "1Password", "category": "system", "android": ["com.onepassword.android"], "domains": ["my.1password.com"]},
+    "gboard": {"name": "Gboard", "category": "system", "android": ["com.google.android.inputmethod.latin"]},
+    "text_editor": {"name": "Text Editor", "category": "system", "linux": ["org.gnome.TextEditor"], "windows": ["Microsoft.WindowsNotepad_8wekyb3d8bbwe"]},
+    "phone": {"name": "Phone", "category": "essential", "android": ["com.google.android.dialer", "com.android.dialer", "com.samsung.android.dialer"]},
+    "clock": {"name": "Clock", "category": "essential", "android": ["com.google.android.deskclock", "com.android.deskclock"], "linux": ["org.gnome.clocks"]}
   },
   "sections": {
     "youtube": ["shorts", "feed", "search", "subscriptions", "watch"],
     "instagram": ["reels", "feed", "stories", "messages", "search"],
-    "facebook": ["reels", "feed", "messages"],
+    "facebook": ["reels", "feed", "messages", "watch", "marketplace"],
     "tiktok": ["feed", "messages", "search"],
     "x": ["feed", "messages", "search"],
-    "reddit": ["feed", "search"]
+    "reddit": ["feed", "search"],
+    "snapchat": ["spotlight"],
+    "linkedin": ["feed", "messages", "jobs"],
+    "pinterest": ["feed", "search"],
+    "tumblr": ["feed"]
   },
   "section_patterns": {
     "youtube": {
       "shorts": {
-        "paths": ["/shorts", "/shorts/*"],
+        "paths": [
+          "/shorts",
+          "/shorts/*"
+        ],
         "hide_selectors": [
           "ytd-reel-shelf-renderer",
           "ytd-rich-section-renderer:has(ytd-rich-shelf-renderer[is-shorts])",
@@ -57,25 +558,37 @@
         ]
       },
       "feed": {
-        "paths": ["/"],
+        "paths": [
+          "/"
+        ],
         "hide_selectors": [
           "ytd-browse[page-subtype='home'] #contents",
           "[data-mast-section='feed']"
         ]
       },
       "search": {
-        "paths": ["/results"]
+        "paths": [
+          "/results"
+        ]
       },
       "subscriptions": {
-        "paths": ["/feed/subscriptions"]
+        "paths": [
+          "/feed/subscriptions"
+        ]
       },
       "watch": {
-        "paths": ["/watch"]
+        "paths": [
+          "/watch"
+        ]
       }
     },
     "instagram": {
       "reels": {
-        "paths": ["/reels", "/reels/*", "/reel/*"],
+        "paths": [
+          "/reels",
+          "/reels/*",
+          "/reel/*"
+        ],
         "hide_selectors": [
           "a[href='/reels/']",
           "a[href^='/reels/']",
@@ -83,25 +596,39 @@
         ]
       },
       "feed": {
-        "paths": ["/"]
+        "paths": [
+          "/"
+        ]
       },
       "stories": {
-        "paths": ["/stories/*"],
+        "paths": [
+          "/stories/*"
+        ],
         "hide_selectors": [
           "div[role='menu'] + div [role='presentation']",
           "[data-mast-section='stories']"
         ]
       },
       "messages": {
-        "paths": ["/direct", "/direct/*"]
+        "paths": [
+          "/direct",
+          "/direct/*"
+        ]
       },
       "search": {
-        "paths": ["/explore", "/explore/*"]
+        "paths": [
+          "/explore",
+          "/explore/*"
+        ]
       }
     },
     "facebook": {
       "reels": {
-        "paths": ["/reel/*", "/reels", "/reels/*"],
+        "paths": [
+          "/reel/*",
+          "/reels",
+          "/reels/*"
+        ],
         "hide_selectors": [
           "a[href*='/reel/']",
           "a[href='/reels/']",
@@ -109,42 +636,137 @@
         ]
       },
       "feed": {
-        "paths": ["/"]
+        "paths": [
+          "/"
+        ]
       },
       "messages": {
-        "paths": ["/messages", "/messages/*"]
+        "paths": [
+          "/messages",
+          "/messages/*"
+        ]
+      },
+      "watch": {
+        "paths": [
+          "/watch",
+          "/watch/*"
+        ]
+      },
+      "marketplace": {
+        "paths": [
+          "/marketplace",
+          "/marketplace/*"
+        ]
       }
     },
     "tiktok": {
       "feed": {
-        "paths": ["/", "/foryou", "/following"]
+        "paths": [
+          "/",
+          "/foryou",
+          "/following"
+        ]
       },
       "messages": {
-        "paths": ["/messages", "/messages/*"]
+        "paths": [
+          "/messages",
+          "/messages/*"
+        ]
       },
       "search": {
-        "paths": ["/search", "/search/*"]
+        "paths": [
+          "/search",
+          "/search/*"
+        ]
       }
     },
     "x": {
       "feed": {
-        "paths": ["/home", "/"]
+        "paths": [
+          "/home",
+          "/"
+        ]
       },
       "messages": {
-        "paths": ["/messages", "/messages/*"]
+        "paths": [
+          "/messages",
+          "/messages/*"
+        ]
       },
       "search": {
-        "paths": ["/search", "/explore", "/explore/*"]
+        "paths": [
+          "/search",
+          "/explore",
+          "/explore/*"
+        ]
       }
     },
     "reddit": {
       "feed": {
-        "paths": ["/", "/r/popular", "/r/popular/*", "/r/all", "/r/all/*"]
+        "paths": [
+          "/",
+          "/r/popular",
+          "/r/popular/*",
+          "/r/all",
+          "/r/all/*"
+        ]
       },
       "search": {
-        "paths": ["/search", "/search/*"]
+        "paths": [
+          "/search",
+          "/search/*"
+        ]
+      }
+    },
+    "snapchat": {
+      "spotlight": {
+        "paths": [
+          "/spotlight",
+          "/spotlight/*"
+        ]
+      }
+    },
+    "linkedin": {
+      "feed": {
+        "paths": [
+          "/feed",
+          "/feed/*"
+        ]
+      },
+      "messages": {
+        "paths": [
+          "/messaging",
+          "/messaging/*"
+        ]
+      },
+      "jobs": {
+        "paths": [
+          "/jobs",
+          "/jobs/*"
+        ]
+      }
+    },
+    "pinterest": {
+      "feed": {
+        "paths": [
+          "/"
+        ]
+      },
+      "search": {
+        "paths": [
+          "/search",
+          "/search/*"
+        ]
+      }
+    },
+    "tumblr": {
+      "feed": {
+        "paths": [
+          "/dashboard",
+          "/dashboard/*"
+        ]
       }
     }
   },
-  "browsers": ["com.android.chrome", "org.mozilla.firefox", "org.mozilla.fenix", "com.brave.browser", "com.microsoft.emmx", "firefox", "Firefox", "google-chrome", "Google-chrome", "chromium", "Chromium", "brave-browser", "Brave-browser", "zen", "librewolf", "org.mozilla.firefox.desktop"]
+  "browsers": ["com.android.chrome", "org.mozilla.firefox", "org.mozilla.fenix", "com.brave.browser", "com.microsoft.emmx", "firefox", "Firefox", "google-chrome", "Google-chrome", "chromium", "Chromium", "brave-browser", "Brave-browser", "zen", "librewolf", "org.mozilla.firefox.desktop", "com.opera.browser", "com.opera.gx", "com.sec.android.app.sbrowser", "com.duckduckgo.mobile.android", "com.vivaldi.browser", "org.mozilla.focus"]
 }
