@@ -1,5 +1,26 @@
 {
   "account": "a_hn52xv7rywl7bblfhygosmh3he",
+  "checks": [
+    {
+      "at": 1796100003000,
+      "use": "encrypt",
+      "valid": true
+    },
+    {
+      "at": 1796100010499,
+      "use": "encrypt",
+      "valid": true
+    },
+    {
+      "at": 1796100010500,
+      "use": "encrypt",
+      "valid": false
+    },
+    {
+      "use": "read",
+      "valid": true
+    }
+  ],
   "epoch": 2,
   "issuer": {
     "client": "c_gghazvp7f3qxwkellwp4lgycqi",

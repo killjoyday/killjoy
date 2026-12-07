@@ -31,11 +31,9 @@ import {
   type ClientKind,
   GRANT,
   type GrantPayload,
-  STREAM_KEY,
   type StreamOp,
   grantAllows,
   parseSigned,
-  verifySigned,
 } from "./signed.ts";
 import type { Storage } from "./storage.ts";
 import { unwrapStreamKey } from "./stream-key.ts";
@@ -692,8 +690,8 @@ export class MastClient {
       } catch (error) {
         // Not to encrypt to. An epoch announced by a device revoked since
         // still holds what was sent to it while the device was valid, so a
-        // reader keeps using it if the record is the signed word of one of
-        // the account's clients. A wrong key could only stop it reading:
+        // reader keeps using it if the record is the signed word of a device
+        // that could announce keys. A wrong key could only stop it reading:
         // every event is checked against its sender's grant anyway.
         const signedBy = grantAllows(grant, stream, "read") ? this.#signedRecord(grants, record, stream, epoch) : undefined;
         if (!signedBy) {
@@ -744,14 +742,12 @@ export class MastClient {
     return this.access();
   }
 
-  /** The public key in a stream key record signed by any client of the account, or `undefined`. */
+  /** The public key in a stream key record to read under (`GrantSet.verifyStreamKeyToRead`), or `undefined`. */
   #signedRecord(grants: GrantSet, record: string, stream: string, epoch: number): Uint8Array | undefined {
     try {
-      const signed = parseSigned(STREAM_KEY, record, grants.account);
-      const issuerKey = grants.signKey(signed.payload.issuer);
-      if (!issuerKey || signed.payload.stream !== stream || signed.payload.epoch !== epoch) return undefined;
-      verifySigned(STREAM_KEY, signed, issuerKey);
-      return parseEncKey(signed.payload.enc_key);
+      const payload = grants.verifyStreamKeyToRead(record);
+      if (payload.stream !== stream || payload.epoch !== epoch) return undefined;
+      return parseEncKey(payload.enc_key);
     } catch {
       return undefined;
     }

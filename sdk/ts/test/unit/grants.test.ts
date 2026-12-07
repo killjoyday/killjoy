@@ -557,4 +557,30 @@ describe("GrantSet", () => {
     account.revoke(account.root, device, 30, 30);
     expect(code(() => account.set.verifyStreamKey(record(device), 30))).toBe("not_authorized");
   });
+
+  it("a revoked device's stream key records still read what was sealed to them", () => {
+    const account = new Account();
+    const device = account.grant(account.root, "device", 10);
+    const app = account.grant(device, "app", 10);
+    const stream = newExtStreamId();
+    const record = (issuer: Identity) =>
+      signPayload(issuer, STREAM_KEY, {
+        v: 1,
+        account: account.id,
+        stream,
+        epoch: 2,
+        enc_key: EncKeyPair.generate().publicKeyB64,
+        issued_at: 20,
+        issuer: issuer.client,
+      });
+    const made = record(device);
+    account.revoke(account.root, device, 30, 30);
+    expect(code(() => account.set.verifyStreamKey(made, 30))).toBe("not_authorized");
+    expect(account.set.verifyStreamKeyToRead(made).epoch).toBe(2);
+    expect(code(() => account.set.verifyStreamKeyToRead(record(app)))).toBe("not_authorized");
+    expect(code(() => account.set.verifyStreamKeyToRead(record(Identity.generate())))).toBe("not_authorized");
+    const [payload] = made.split(".");
+    const forged = `${payload}.${record(app).split(".")[1]}`;
+    expect(() => account.set.verifyStreamKeyToRead(forged)).toThrow();
+  });
 });

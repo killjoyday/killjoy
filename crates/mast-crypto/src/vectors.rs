@@ -1046,6 +1046,47 @@ fn stream_keys() -> Value {
     let unwrapped =
         unwrap_stream_key(&reader, &wrapped, &stream, epoch).expect("the vector unwraps");
     assert_eq!(unwrapped.public_key(), key.public_key());
+    // The issuer is the device of grants.json, revoked at T0 + 10.5 s.
+    // Judged with that file's grants and revocations, the record is one to
+    // encrypt to until then and one to read under after.
+    let listed = grants();
+    let mut set = GrantSet::new(
+        account.clone(),
+        listed["roots"]
+            .as_array()
+            .expect("roots")
+            .iter()
+            .map(|r| SignPublicKey::from_b64(r.as_str().expect("root")).expect("root key"))
+            .collect(),
+    );
+    for grant in listed["grants"].as_array().expect("grants") {
+        // Some of grants.json's grants are refused on purpose.
+        let _ = set.add_grant(
+            grant["value"].as_str().expect("value"),
+            TimeMs(grant["registered_at"].as_i64().expect("time")),
+        );
+    }
+    for revocation in listed["revocations"].as_array().expect("revocations") {
+        let _ = set.add_revocation(
+            revocation["value"].as_str().expect("value"),
+            TimeMs(revocation["registered_at"].as_i64().expect("time")),
+        );
+    }
+    let record_value = record["value"].as_str().expect("record");
+    let checks: Vec<Value> = [T0 + 3_000, T0 + 10_499, T0 + 10_500]
+        .into_iter()
+        .map(|at| {
+            json!({
+                "use": "encrypt",
+                "at": at,
+                "valid": set.verify_stream_key(record_value, TimeMs(at)).is_ok(),
+            })
+        })
+        .chain([json!({
+            "use": "read",
+            "valid": set.verify_stream_key_to_read(record_value).is_ok(),
+        })])
+        .collect();
     json!({
         "account": account,
         "stream": stream,
@@ -1061,6 +1102,7 @@ fn stream_keys() -> Value {
             "ikm_e": b64(&ikm_e),
             "wrapped": wrapped,
         },
+        "checks": checks,
     })
 }
 
