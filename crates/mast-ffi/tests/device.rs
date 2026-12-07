@@ -2033,6 +2033,7 @@ fn places_and_context_observations_enforce_and_update_views() {
 
     // A fresh fix far away without Wi-Fi state still fails closed because the
     // Office place also has a Wi-Fi zone whose state is unknown.
+    advance_to(&clock, NOON + 2_000);
     device.observe_location(-33.9000, 151.2093, Some(15.0), NOON + 2_000);
     assert_eq!(
         device.decide(Some(VIDEO.into()), None, NOON + 2_000).len(),
@@ -2041,12 +2042,14 @@ fn places_and_context_observations_enforce_and_update_views() {
 
     // Once Wi-Fi state is observed (disconnected / other network), both zones
     // are known to be false and the block lifts.
+    advance_to(&clock, NOON + 2_500);
     device.observe_context("network".into(), "".into(), NOON + 2_500);
     assert!(device
         .decide(Some(VIDEO.into()), None, NOON + 2_500)
         .is_empty());
 
     // Connecting to OfficeWiFi matches the place and blocks again.
+    advance_to(&clock, NOON + 3_000);
     device.observe_context("network".into(), "OfficeWiFi".into(), NOON + 3_000);
     assert_eq!(
         device.decide(Some(VIDEO.into()), None, NOON + 3_000).len(),
@@ -2060,13 +2063,16 @@ fn places_and_context_observations_enforce_and_update_views() {
     assert_eq!(places[0].zones.len(), 2);
 
     // Focus mode condition also works cleanly.
+    advance_to(&clock, NOON + 4_000);
     let mut dnd_rule = block(&[NOTES]);
     dnd_rule.only_focus = Some(mast_ffi::DraftFocus::Dnd);
     device.add_rule(dnd_rule, NOON + 4_000).unwrap();
+    advance_to(&clock, NOON + 5_000);
     device.observe_context("focus_mode".into(), "off".into(), NOON + 5_000);
     assert!(device
         .decide(Some(NOTES.into()), None, NOON + 5_000)
         .is_empty());
+    advance_to(&clock, NOON + 6_000);
     device.observe_context("focus_mode".into(), "dnd".into(), NOON + 6_000);
     assert_eq!(
         device.decide(Some(NOTES.into()), None, NOON + 6_000).len(),
