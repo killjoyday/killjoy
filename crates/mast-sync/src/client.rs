@@ -416,6 +416,7 @@ impl RelayClient {
         authenticated: bool,
     ) -> Result<Vec<u8>, SyncError> {
         let target = path_and_query(&url);
+        let path = url.path().to_owned();
         let body_bytes = body.as_deref().unwrap_or(&[]);
 
         let mut req = self.http.request(method.clone(), url);
@@ -441,7 +442,7 @@ impl RelayClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| SyncError::Transport(e.to_string()))?;
+            .map_err(|e| SyncError::Transport(format!("{method} {path}: {e}")))?;
         let status = resp.status();
         let retry_after = parse_retry_after(
             resp.headers()
@@ -451,7 +452,7 @@ impl RelayClient {
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| SyncError::Transport(e.to_string()))?;
+            .map_err(|e| SyncError::Transport(format!("{method} {path}: {e}")))?;
 
         if !status.is_success() {
             return Err(error_from_http(status.as_u16(), retry_after, &bytes));

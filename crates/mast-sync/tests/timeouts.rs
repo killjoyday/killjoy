@@ -61,8 +61,8 @@ async fn http_times_out_when_server_accepts_and_says_nothing() {
     let elapsed = started.elapsed();
 
     assert!(
-        matches!(err, SyncError::Transport(_)),
-        "expected Transport timeout, got {err:?}"
+        matches!(&err, SyncError::Transport(msg) if msg.contains("GET /v1/time")),
+        "expected Transport timeout naming method and path, got {err:?}"
     );
     assert!(err.is_retryable());
     assert!(
@@ -102,8 +102,8 @@ async fn http_times_out_when_server_stalls_mid_body() {
         .expect("mid-body stall must time out")
         .unwrap_err();
     assert!(
-        matches!(err, SyncError::Transport(_)),
-        "expected Transport timeout, got {err:?}"
+        matches!(&err, SyncError::Transport(msg) if msg.contains("GET /v1/time")),
+        "expected Transport timeout naming method and path, got {err:?}"
     );
     assert!(err.is_retryable());
 
@@ -197,8 +197,8 @@ async fn websocket_handshake_times_out_when_server_says_nothing() {
     let elapsed = started.elapsed();
 
     assert!(
-        matches!(err, SyncError::Transport(_)),
-        "expected Transport timeout on WS handshake, got {err:?}"
+        matches!(&err, SyncError::Transport(msg) if msg.contains("GET /v1/accounts/") && msg.contains("/subscribe")),
+        "expected Transport timeout on WS handshake naming method and path, got {err:?}"
     );
     assert!(err.is_retryable());
     assert!(

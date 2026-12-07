@@ -71,6 +71,7 @@ pub(crate) async fn connect_subscription(
     after: u64,
     config: SubscribeConfig,
 ) -> Result<Subscription, SyncError> {
+    let ws_path = format!("/v1/accounts/{account}/subscribe");
     let ws_url = build_signed_ws_url(
         base_url,
         signer,
@@ -83,7 +84,9 @@ pub(crate) async fn connect_subscription(
     let (ws_stream, _response) =
         tokio::time::timeout(connect_timeout, connect_async(ws_url.as_str()))
             .await
-            .map_err(|_| SyncError::Transport("websocket connect timed out".into()))?
+            .map_err(|_| {
+                SyncError::Transport(format!("GET {ws_path}: websocket connect timed out"))
+            })?
             .map_err(map_connect_error)?;
 
     let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
