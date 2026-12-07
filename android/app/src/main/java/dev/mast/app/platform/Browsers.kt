@@ -127,7 +127,10 @@ object Browsers {
      * Chrome and its relatives keep one tab for the pages Mast opens. False
      * if the browser doesn't take an empty page from another app.
      */
-    fun leaveSite(context: Context, app: String): Boolean = open(context, app, BLANK)
+    fun leaveSite(context: Context, app: String): Boolean =
+        open(context, app, BLANK).also { left ->
+            if (left) MastAccessibilityService.instance?.forgetSite(app)
+        }
 
     /** Opens [site] in [app]. */
     fun openSite(context: Context, app: String, site: String): Boolean = open(context, app, "https://$site")
@@ -148,4 +151,112 @@ object Browsers {
 
     private const val BLANK = "about:blank"
     private const val TOOLBAR_DEPTH = 8
+}
+
+/** Reported by [BrowserSiteTracker.onAddressRead] only when the site changed. */
+internal data class SiteUpdate(val site: String?)
+
+/**
+ * Tracks which site the foreground browser shows and remembers the last site
+ * seen in each browser package. When someone returns to a browser whose
+ * address bar is scrolled away or hidden (or still being edited), the browser
+ * is taken to still be on that site until the bar says otherwise.
+ */
+internal class BrowserSiteTracker(
+    private val parse: (String) -> String?,
+) {
+    private var currentApp: String? = null
+
+    /** The site the foreground browser is taken to show right now. */
+    var currentSite: String? = null
+        private set
+
+    /** Whether the foreground browser's address bar has been read since it came to front. */
+    var addressRead: Boolean = false
+        private set
+
+    /** What that bar last said, so [parse] is asked only when the text changes. */
+    private var lastAddress: String? = null
+
+    /** The last site read from each browser's address bar. */
+    private val remembered = HashMap<String, String?>()
+
+    /**
+     * Records that [app] came to the front, with [read] from its address bar if
+     * it is a browser whose window is already available. Returns the site to
+     * report to the enforcer and core.
+     */
+    fun onForeground(app: String, isBrowser: Boolean, read: Address?): String? {
+        if (!isBrowser) {
+            currentApp = null
+            currentSite = null
+            addressRead = false
+            lastAddress = null
+            return null
+        }
+        currentApp = app
+        when (read) {
+            is Address.Showing -> {
+                addressRead = true
+                lastAddress = read.text
+                val shown = parse(read.text)
+                currentSite = shown
+                remembered[app] = shown
+            }
+            Address.Hidden, Address.Editing -> {
+                addressRead = false
+                lastAddress = null
+                currentSite = remembered[app]
+            }
+            null -> {
+                // Window isn't ready to inspect yet; the follow-up read will
+                // either read the bar or fall back to what was last seen.
+                addressRead = false
+                lastAddress = null
+                currentSite = null
+            }
+        }
+        return currentSite
+    }
+
+    /**
+     * Records a subsequent address-bar read while [app] is in front. Returns a
+     * [SiteUpdate] only when the site changed.
+     */
+    fun onAddressRead(app: String, read: Address): SiteUpdate? {
+        if (app != currentApp) return null
+        return when (read) {
+            is Address.Showing -> {
+                addressRead = true
+                if (read.text == lastAddress) return null
+                lastAddress = read.text
+                val shown = parse(read.text)
+                remembered[app] = shown
+                if (shown == currentSite) return null
+                currentSite = shown
+                SiteUpdate(shown)
+            }
+            Address.Hidden, Address.Editing -> {
+                // If the window wasn't ready on foreground and the bar is still
+                // out of sight, restore the site this browser was last showing.
+                if (addressRead || currentSite != null) return null
+                val last = remembered[app] ?: return null
+                currentSite = last
+                SiteUpdate(last)
+            }
+        }
+    }
+
+    /** Records that Mast sent the foreground app home. Remembered sites stay. */
+    fun onSentHome() {
+        currentApp = null
+        currentSite = null
+        addressRead = false
+        lastAddress = null
+    }
+
+    /** Forgets the remembered site for [app] after Mast navigated it off a blocked page. */
+    fun forget(app: String) {
+        remembered.remove(app)
+    }
 }

@@ -418,7 +418,8 @@ browser's address bar.
 - **While typing.** An address being typed isn't where the browser is, so
   the bar is ignored while it has the keyboard. While the bar is out of
   sight (scrolled away, a video filling the screen) the browser is taken to
-  be where it last was.
+  be where it last was, including when returning to it from another app,
+  until the bar is read again or Mast sends the browser off a blocked page.
 - **Blocking a browser apart from some sites.** Block the browser, and make
   the sites always open; or block everything except them. The browser's own
   pages (a new tab, the page for typing an address) are not one of the

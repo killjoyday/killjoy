@@ -165,7 +165,10 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
         val siteOnly = site != null && stop is Stop.Block && stopFor(app, now, null) == null
         if (!siteOnly) return goHomeThenShowBlockScreen(service, app, site)
         // A browser that won't take an empty page from Mast goes back a page instead.
-        if (!Browsers.leaveSite(context, app)) service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        if (!Browsers.leaveSite(context, app)) {
+            service.forgetSite(app)
+            service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        }
         main.postDelayed({ goHomeThenShowBlockScreen(service, app, site) }, LEAVE_SITE_MS)
     }
 
