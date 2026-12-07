@@ -344,6 +344,9 @@ struct Memo {
     volatile: bool,
     /// By activity index: 0 unknown, 1 no, 2 yes.
     by_act: Vec<u8>,
+    /// The same, for where an open came from, which mappings loosen the
+    /// other way round (see [`Eval::opened`]).
+    by_from: Vec<u8>,
 }
 
 /// The running value of one aggregate over this device's usage or opens in a
@@ -1231,12 +1234,23 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
 
     /// Whether one of this device's activities matches the rule's target.
     fn act_matches(&mut self, act: u32) -> bool {
+        self.matches_as(act, false)
+    }
+
+    /// Whether one of this device's activities matches the rule's target,
+    /// as what was in front before an open (`from`) or as anything else.
+    fn matches_as(&mut self, act: u32, from: bool) -> bool {
         let slot = act as usize;
         let memo = &mut self.cache.memo;
-        if memo.by_act.len() <= slot {
-            memo.by_act.resize(slot + 1, 0);
+        let by_act = if from {
+            &mut memo.by_from
+        } else {
+            &mut memo.by_act
+        };
+        if by_act.len() <= slot {
+            by_act.resize(slot + 1, 0);
         }
-        if memo.by_act[slot] == 0 {
+        if by_act[slot] == 0 {
             let env = self.env;
             let ActOwned {
                 app,
@@ -1254,17 +1268,33 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 section: section.as_deref(),
                 local: None,
             };
-            let view = View::block(self.r);
+            let view = if from {
+                View::block(self.r).flipped()
+            } else {
+                View::block(self.r)
+            };
             let matches = env.matches(&self.r.rule.target, &act, view, &self.memo_w);
-            memo.by_act[slot] = if matches { 2 } else { 1 };
+            let memo = &mut self.cache.memo;
+            let by_act = if from {
+                &mut memo.by_from
+            } else {
+                &mut memo.by_act
+            };
+            by_act[slot] = if matches { 2 } else { 1 };
         }
-        memo.by_act[slot] == 2
+        let memo = &self.cache.memo;
+        let by_act = if from { &memo.by_from } else { &memo.by_act };
+        by_act[slot] == 2
     }
 
     /// Whether an open moved the front into the rule's target: what it
     /// opened matches, and what was in front before it, if known, doesn't.
+    /// Matching `from` makes an open count less, so there a mapping that
+    /// adds to the target is the looser change and one that removes from
+    /// it the stricter (`docs/engine.md`, "Mappings"): `from` is matched as
+    /// an allow's target would be (third review, finding 1).
     fn opened(&mut self, act: u32, from: Option<u32>) -> bool {
-        self.act_matches(act) && !from.is_some_and(|from| self.act_matches(from))
+        self.act_matches(act) && !from.is_some_and(|from| self.matches_as(from, true))
     }
 
     /// This device's own value of a target aggregate over a calendar or

@@ -28,6 +28,25 @@ describe("ActivityDebouncer", () => {
     vi.useRealTimers();
   });
 
+  // Third review, finding 2: a page that changes its title more often than
+  // the delay restarted the timer for good, so the site was never reported
+  // and its time counted towards the site in front before it.
+  it("emits a changed site even while its title keeps changing", () => {
+    vi.useFakeTimers();
+    const emitted: ActivitySnapshot[] = [];
+    const debouncer = new ActivityDebouncer(250, (s) => emitted.push(s));
+    debouncer.update(
+      { domain: "example.com", section: null, title: "A", incognito: false, audible: false, video: false },
+      { immediate: true }
+    );
+    for (let i = 0; i < 20; i++) {
+      debouncer.update({ domain: "youtube.com", section: null, title: `YT${i % 2}`, incognito: false, audible: false, video: false });
+      vi.advanceTimersByTime(100);
+    }
+    expect(emitted.map((s) => s.domain)).toEqual(["example.com", "youtube.com"]);
+    vi.useRealTimers();
+  });
+
   it("deduplicates unchanged activity even when title changes", () => {
     vi.useFakeTimers();
     const emitted: ActivitySnapshot[] = [];

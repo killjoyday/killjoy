@@ -3046,7 +3046,7 @@ impl OtherDevice {
     async fn contribute(&mut self, f: &Fixture, rule: &RuleId, window_start: TimeMs, value: f64) {
         f.clock.advance(1);
         let now = f.node.status().await.unwrap().now;
-        self.seq += 1;
+        self.seq = f.node.state().unwrap().take_loopback_seq();
         let body = CoreEvent::Contribution(mast_model::Contribution {
             rule: rule.clone(),
             aggregate: 0,
@@ -4224,7 +4224,6 @@ async fn the_run_loop_keeps_time_with_the_relay() {
 struct TestClient {
     identity: mast_crypto::Identity,
     ext: mast_model::StreamId,
-    seq: std::cell::Cell<u64>,
 }
 
 impl TestClient {
@@ -4280,11 +4279,7 @@ impl TestClient {
         let ext_key = st.account.new_key(ext.clone(), 1, now);
         Account::save_key(&st.store, &ext_key).unwrap();
         st.refresh_facts();
-        Self {
-            identity,
-            ext,
-            seq: std::cell::Cell::new(1_000),
-        }
+        Self { identity, ext }
     }
 
     /// Seals `event` into the `rules` stream, or into this client's `ext`
@@ -4296,15 +4291,14 @@ impl TestClient {
         event: Body,
         received: TimeMs,
     ) -> mast_model::Envelope {
-        let st = f.node.state().unwrap();
+        let mut st = f.node.state().unwrap();
         let stream = if rules {
             st.account.stream(StreamClass::Rules, None)
         } else {
             self.ext.clone()
         };
         let (epoch, public) = st.account.public[&stream].clone();
-        let seq = self.seq.get() + 1;
-        self.seq.set(seq);
+        let seq = st.take_loopback_seq();
         let mut env = mast_crypto::seal_event(
             &self.identity,
             &stream,
@@ -4694,6 +4688,44 @@ async fn an_earned_way_through_cannot_be_claimed_without_earning_it() {
         matches!(&refused, Err(NodeError::Conflict(m)) if m == "Today's has been used."),
         "{refused:?}"
     );
+}
+
+/// Third review, finding 4: earned time counts use by category, and a
+/// mapping that adds an app to a category counts at once (for blocks an add
+/// is the stricter side). Earning is the other way round: mapping what was
+/// used today into the category that earns must not earn anything.
+#[tokio::test]
+async fn a_mapping_does_not_earn_time() {
+    let f = fixture();
+    let id = f
+        .way_through(mast_api::WayThrough {
+            how: mast_api::WayHow::Earn {
+                apps: Vec::new(),
+                categories: vec!["education".into()],
+                minutes: 30,
+            },
+            opens_minutes: 20,
+            cap: None,
+        })
+        .await;
+    // Half an hour of something that isn't education.
+    f.front("org.example.game").await;
+    f.pass(31 * MINUTE).await;
+    f.node
+        .change_mapping(Mapping {
+            op: MappingOp::Add,
+            member: Matcher::App("org.example.game".into()),
+            label: mast_model::Label::Category("education".into()),
+        })
+        .await
+        .unwrap();
+    let refused = f.node.use_way(id.clone(), WayUse::Claim).await;
+    assert!(
+        matches!(&refused, Err(NodeError::Conflict(m)) if m == "That isn't earned yet."),
+        "{refused:?}"
+    );
+    f.pass(15_000).await;
+    assert!(!f.youtube_allowed().await, "a mapping earned the time");
 }
 
 #[tokio::test]
