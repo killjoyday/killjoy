@@ -1,0 +1,102 @@
+# Signing in
+
+How a person signs in to Mast and how signing in gets their keys onto a device. Decided 2026-12-07; being built. Where this page and the code disagree while it is being built, say so in the commit and change the page.
+
+## Words
+
+- **Account** keeps its meaning from `docs/protocol.md`: `a_…`, a set of streams, grants and roots on a relay.
+- **Sign-in**: a record at the accounts service (`u_…`) with one or more ways of proving who you are. A sign-in belongs to one person in one account.
+- **Accounts service**: a Worker at `https://accounts.mast.day`, in `accounts/`. It is separate from the relay. The relay stays unable to read anything.
+- **Keeper**: a device client of the person that exists only as keys in a bundle. Nobody carries it.
+- **Bundle**: everything a device needs to admit itself as the keeper would.
+
+## What the person sees
+
+Three ways to get a device into an account, all kept:
+
+1. **Sign in** (the default). Google, GitHub, an email address with a one-time code, or a passkey. The accounts service keeps the bundle and hands it to a device after sign-in. The service could read the account's data in this mode, and the pages say so plainly.
+2. **Passkey lock** (the alternative). The bundle is encrypted in the browser under a key that comes from the passkey (WebAuthn PRF), so the service stores it and can't open it. Offered only where the passkey supports PRF; otherwise a passkey is just a way to sign in under 1.
+3. **Pairing from another device**, as today, with no sign-in at all. Self-hosters and anyone who wants neither of the above use this.
+
+A person can add or remove ways of signing in, change their email address, see and end sessions, switch between 1 and 2, download nothing (there is nothing of theirs here but the bundle), and delete the sign-in, which revokes the keeper.
+
+## The keeper
+
+The protocol is unchanged. A keeper is an ordinary `device` client with every right and `issue: true`, admitted by a device of the same person under the same-person rule. Its keys are in the bundle instead of on a device. Whoever holds the bundle can admit a new device for that person: issue it a grant, and wrap it the stream keys that were wrapped to the keeper.
+
+Consequences the core has to handle:
+
+- **The keeper never reports.** It appends nothing and sends no heartbeat. Every place that treats a quiet device as a problem (silence lock-out, missing rules, "hasn't been seen" on Devices) must know a keeper and leave it out. Mark it in the encrypted `core/directory`, not in the grant: the relay must not be able to tell a keeper from a device.
+- **Stream keys must reach it.** Devices already wrap keys to every reader on rotation. The keeper can't ask with `wants_keys`, so a device that may issue checks on refresh that the keeper holds a wrap for every epoch and wraps what is missing.
+- **Chain length.** Chains are at most 4. A keeper admitted by a root is at depth 2, the devices it admits at 3. A keeper admitted by a device at depth 3 could admit devices that can admit nothing. Make the keeper from the shallowest device of the person that may issue, and refuse at depth 3 or more with a message that says which device to use.
+- **Revoking the keeper** is how a sign-in is detached. It takes nothing back, as any revocation.
+- **One keeper per person.** Making a second revokes the first.
+
+## Bundle
+
+JSON, version 1:
+
+```jsonc
+{
+  "v": 1,
+  "relay": "https://relay.mast.day",
+  "account": "a_…",
+  "roots": ["b64"],
+  "account_secret": "b64",
+  "person": "p_…",
+  "first_v2": 0,                 // as in a pairing answer; absent if the device holds none
+  "keeper": {
+    "client": "c_…",
+    "sign_key": "b64",           // Ed25519 secret key seed, 32 bytes
+    "enc_key": "b64",            // X25519 secret key, 32 bytes, clamped as stream keys are
+    "grant": "payload.sig"       // the keeper's own grant
+  }
+}
+```
+
+A device that receives a bundle checks it as it checks a pairing answer (the relay lists the keeper's grant as valid, `first_v2` agrees), makes its own keys, issues and registers its own grant as the keeper, wraps itself the stream keys, joins, and then erases the keeper's keys. It never stores the bundle.
+
+## Linking a device
+
+Every client gets a bundle the same way, through a browser, so a daemon with no screen and a phone behave alike, and a passkey can be used anywhere.
+
+All sealed boxes here are HPKE as in the protocol (base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305, carried as `enc || ciphertext`, then base64). `testdata/vectors/account_link.json` holds an example of each box; the Rust core and the TypeScript in `accounts/` both check it.
+
+1. **Ask.** The client makes an X25519 key pair `(d_sk, d_pk)` and a random 16-byte link id, shown as base32. It computes the **check code**: the first 6 characters of `base32(SHA-256("mast/account/link/v1\n" + link id bytes + d_pk))`, shown as `ABC-DEF`. It calls
+
+   `POST /v1/links` with `{ "id", "key": b64(d_pk), "name", "kind": "device" | "app", "purpose": "join" | "attach" }`
+
+   and opens, or shows as a QR code and a URL, `https://accounts.mast.day/link/{id}`. `join` asks for a bundle. `attach` offers one: this device is already in an account and wants a sign-in for it (or is making a new account; see "A new account").
+2. **Sign in.** The page has the person sign in, or make a sign-in. It shows the client's name and the check code and asks the person to confirm the same code is on the device. This is what stops someone sending a link to a stranger and collecting their bundle: say so on the page.
+3. **Answer.** For `join`, the page gets the bundle (from the service, or by decrypting it with the passkey), seals it to `d_pk` with `info = "mast/account/link/v1"`, `aad = link id bytes`, and `PUT /v1/links/{id}/answer` with `{ "box" }`. For `attach`, the page makes its own X25519 key pair `(p_sk, p_pk)` and answers with a box, sealed the same way, holding `{ "attach": { "key": b64(p_pk), "signup_ticket": "…" } }`; `signup_ticket` is there only when the sign-in has no account yet.
+4. **Collect.** The client polls `GET /v1/links/{id}/answer` (`not_found` until written) and opens the box. On `join` it has the bundle. On `attach` it makes the keeper (and the account first, if it has a ticket), builds the bundle, seals it to `p_pk` with `info = "mast/account/bundle/v1"`, `aad = link id bytes`, and `PUT /v1/links/{id}/bundle` with `{ "box" }`. The page opens it and either hands it to the service to keep or encrypts it under the passkey and stores that.
+
+A link lives 10 minutes from its first write and each side is written once, as a pairing mailbox. The service learns the link's timing, and in sign-in mode the bundle; in passkey mode it sees only boxes it can't open.
+
+**A box under a passkey** is `nonce (12 bytes) || ChaCha20-Poly1305 ciphertext`, key `HKDF-SHA256(PRF output, info = "mast/account/passkey/v1")`, associated data the UTF-8 sign-in id. Only the browser makes or opens these.
+
+## A new account
+
+A device with no account, told to make one, runs a link with `purpose: "attach"`. The answer carries a **signup ticket**: `payload_b64 + "." + sig_b64`, Ed25519 by the accounts service over `"mast/signup/v1\n" + payload_b64`, payload `{ "v": 1, "sub": "u_…", "relay": "https://relay.mast.day", "exp": ms, "jti": "…" }`. The relay accepts `POST /accounts` with `signup_ticket` in place of `signup_token` when the signature verifies under its `SIGNUP_TICKET_KEYS` (public keys, comma separated), `relay` is its own address, `exp` is ahead and `jti` hasn't been used. `SIGNUP_TOKEN` keeps working. A sign-in gets at most 3 tickets a day.
+
+## The accounts service
+
+Storage is one D1 database, `mast-accounts`: sign-ins, their identities (provider and subject, unique), passkey credentials, email codes (hashed, 10 minutes, 5 tries), sessions (hashed tokens), bundles, links, used ticket ids. In sign-in mode a bundle is encrypted at rest under `BUNDLE_KEY`, a Worker secret, so a copy of the database alone opens nothing. OAuth client secrets and the ticket signing key are Worker secrets too. Nothing else is stored: no names, no profile pictures, no access or refresh tokens from Google or GitHub (only the stable subject id and the verified email are kept).
+
+- **Google and GitHub**: authorization code flow with PKCE and `state`, callbacks at `/auth/google/callback` and `/auth/github/callback`. Scopes: `openid email` for Google; `read:user user:email` for GitHub. Configured by `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`; a provider with no client id is not offered.
+- **Email**: a 6-digit code and a link that carries it, sent from `Mast <sign-in@mast.day>` through the Worker's `send_email` binding (Cloudflare Email Service). Plain and HTML parts. Changing the address means proving the new one before the old one is dropped.
+- **Passkeys**: WebAuthn with RP ID `mast.day`, discoverable credentials, user verification required, PRF asked for and its availability recorded per credential.
+- **Sessions**: a `__Host-` cookie, `HttpOnly`, `Secure`, `SameSite=Lax`, 30 days sliding. State-changing requests check `Origin`.
+- **Pages**: `/` (sign in or the account page), `/link/{id}`, `/account` (ways to sign in, sessions, how the bundle is kept, delete). Server-rendered HTML with small scripts, a strict CSP, no third-party requests, the look of the web app (`web/src/styles.css`) and the one-colour mark (`design/icons/mast-line-small.svg`). Every page links `https://mast.day/privacy`.
+- **Limits**: Workers rate limiting bindings as the relay uses, per address, on sign-in starts, code checks, link writes and ticket issue.
+
+## Clients
+
+- **Core** (`mast-node`, `mast-api`, `mast-cli`, `mast-ffi`): make a keeper, build a bundle, admit oneself from a bundle, run a link as a client. Local API and CLI: `mast account status | sign-in | attach | detach`. `sign-in` on a machine with no account joins or makes one; `attach` gives an existing account a sign-in; `detach` revokes the keeper.
+- **Dashboard and web app**: an Account screen (state, attach, detach). The web app, opened with no session, offers "Sign in" beside pairing and joins as an `app` client from the bundle.
+- **Extension**: the popup says whether this machine is signed in and links to the dashboard's Account screen. It holds no keys.
+- **Android**: sign in or make an account from the first screen through a Custom Tab, and an Account screen in Settings.
+
+## Not here
+
+A hosted connector for Claude and ChatGPT will live in the accounts service later; nothing in this page builds it. Payments likewise.
