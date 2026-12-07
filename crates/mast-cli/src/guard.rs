@@ -283,8 +283,8 @@ mod tests {
     #[test]
     fn extracts_domain_host_from_relay_urls() {
         assert_eq!(
-            extract_relay_host("https://mast-relay.callumalpass.workers.dev"),
-            Some("mast-relay.callumalpass.workers.dev".to_owned())
+            extract_relay_host("https://relay.mast.day"),
+            Some("relay.mast.day".to_owned())
         );
         assert_eq!(
             extract_relay_host("https://Relay.Example.NET:8443/v1"),

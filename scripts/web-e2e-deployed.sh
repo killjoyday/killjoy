@@ -22,7 +22,7 @@ source "$env_file"
 : "${MAST_RELAY_URL:?$env_file sets no MAST_RELAY_URL}"
 : "${MAST_SIGNUP_TOKEN:?$env_file sets no MAST_SIGNUP_TOKEN}"
 
-export MAST_E2E_APP_URL="${MAST_WEB_APP_URL:-https://mast-web-app.callumalpass.workers.dev}"
+export MAST_E2E_APP_URL="${MAST_WEB_APP_URL:-https://app.mast.day}"
 export MAST_E2E_RELAY="$MAST_RELAY_URL"
 export MAST_E2E_SIGNUP_TOKEN="$MAST_SIGNUP_TOKEN"
 unset MAST_SIGNUP_TOKEN

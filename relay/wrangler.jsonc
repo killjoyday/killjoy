@@ -3,8 +3,11 @@
   "name": "mast-relay",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  // The relay's address is https://relay.mast.day. The workers.dev address stays on, because
+  // devices that joined through it keep it as their relay.
   "workers_dev": true,
   "preview_urls": false,
+  "routes": [{ "pattern": "relay.mast.day", "custom_domain": true }],
   "durable_objects": {
     "bindings": [
       { "name": "ACCOUNT", "class_name": "Account" },
@@ -71,6 +74,7 @@
   // High limits for local integration test suites that create many accounts and pairings from localhost.
   "env": {
     "test": {
+      "routes": [],
       "durable_objects": {
         "bindings": [
           { "name": "ACCOUNT", "class_name": "Account" },

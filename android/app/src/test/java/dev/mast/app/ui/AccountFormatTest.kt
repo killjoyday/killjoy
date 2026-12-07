@@ -45,8 +45,8 @@ class AccountFormatTest {
     @Test
     fun relayHostExtractsHostnameCleanly() {
         assertEquals(
-            "mast-relay.callumalpass.workers.dev",
-            AccountWords.relayHost("https://mast-relay.callumalpass.workers.dev"),
+            "relay.mast.day",
+            AccountWords.relayHost("https://relay.mast.day"),
         )
         assertEquals("not a url", AccountWords.relayHost("not a url"))
     }

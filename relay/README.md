@@ -44,7 +44,7 @@ Signup is open locally unless you put `SIGNUP_TOKEN=...` in `.dev.vars` (ignored
 
 ## Deploy
 
-The deployment is the Worker `mast-relay` on the Cloudflare account starting `a738`, at https://mast-relay.callumalpass.workers.dev, with no custom domain. Its URL and signup token are in `~/.config/mast/relay.env` (mode 600) as `MAST_RELAY_URL` and `MAST_SIGNUP_TOKEN`.
+The deployment is the Worker `mast-relay` on the Cloudflare account starting `a738`, at https://relay.mast.day (a custom domain in the `mast.day` zone, set in `wrangler.jsonc`). It also still answers at its first address, https://mast-relay.callumalpass.workers.dev, which devices that joined through it keep as their relay; don't turn `workers_dev` off while any such device exists. Its URL and signup token are in `~/.config/mast/relay.env` (mode 600) as `MAST_RELAY_URL` and `MAST_SIGNUP_TOKEN`.
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=a738af70299a1b59abd43fe1275f5892

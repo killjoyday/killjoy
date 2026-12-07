@@ -126,7 +126,7 @@ Revoke it from a device: `mast device revoke <client id>`, or Remove on a device
 - **No third-party requests.** The page uses system fonts, an icon of its own and no analytics. The end-to-end test fails on any request to another origin.
 - **Subresource integrity.** The script and stylesheet carry `integrity` hashes, and the script fetches the WebAssembly with its own `integrity` hash. A copy of the files changed anywhere but `index.html` won't run.
 - **Nothing secret is logged or sent.** Keys, the account secret, the pairing code and decrypted events go to the relay only as the protocol says (the pairing code never does; decrypted bodies never do) and are never logged.
-- **Relays.** Which relays the page may use is fixed when it is built, because the CSP must name them. The join screen offers those, the first by default. A self-hosted copy for another relay is built with `MAST_RELAYS=https://your.relay`.
+- **Relays.** Which relays the page may use is fixed when it is built, because the CSP must name them. The join screen offers those in `MAST_RELAYS`, the first by default. `MAST_RELAYS_KEPT` lists relays the page no longer offers but may still reach, so a browser that joined through an address a relay used to have keeps working; the published copy is built with `MAST_RELAYS_KEPT=https://mast-relay.callumalpass.workers.dev` for that reason. A self-hosted copy for another relay is built with `MAST_RELAYS=https://your.relay`.
 
 **No service worker.** The page needs the relay to show anything, so working offline would gain little. A service worker would also make updates sticky: a bad or malicious version could keep serving itself after the host was fixed. Installation works without one: the page has a manifest and icons.
 

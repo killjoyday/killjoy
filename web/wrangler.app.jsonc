@@ -10,6 +10,10 @@
   "$schema": "../relay/node_modules/wrangler/config-schema.json",
   "name": "mast-web-app",
   "compatibility_date": "2026-12-01",
+  // The page's address is https://app.mast.day. The workers.dev address stays on: a browser keeps
+  // what it joined with under the address it joined at.
+  "workers_dev": true,
+  "routes": [{ "pattern": "app.mast.day", "custom_domain": true }],
   "assets": {
     "directory": "./build-app"
   }
