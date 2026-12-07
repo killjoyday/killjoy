@@ -794,6 +794,7 @@ impl Core {
                 CoreEvent::Rule(_)
                 | CoreEvent::Retire(_)
                 | CoreEvent::Cancel(_)
+                | CoreEvent::Place(_)
                 | CoreEvent::UnlockRequest(_),
             )) if class == StreamClass::Rules => {
                 rules_changed = true;
