@@ -4,6 +4,7 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { getOAuthApi } from "@cloudflare/workers-oauth-provider";
 import { Connection } from "./connection.ts";
+import { checkRateLimit, clientAddress, limitPeriods } from "./limits.ts";
 import {
   extractConnectionIdFromToken,
   getOAuthForOrigin,
@@ -33,6 +34,16 @@ async function handleMcpHttp(
       headers: { allow: "POST, DELETE" },
     });
   }
+
+  const periods = limitPeriods(env);
+  const limited = await checkRateLimit({
+    limiter: env.RL_MCP,
+    scope: "mcp",
+    key: connectionId,
+    periodSeconds: periods.mcp,
+    message: "Too many MCP requests for this connection. Wait a moment and try again.",
+  });
+  if (limited) return limited;
 
   let body: unknown;
   try {
@@ -142,6 +153,40 @@ async function handleRevocation(
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    const periods = limitPeriods(env);
+    const address = clientAddress(request);
+
+    if (request.method === "POST" && url.pathname === "/register") {
+      const limited = await checkRateLimit({
+        limiter: env.RL_REGISTER,
+        scope: "register",
+        key: address,
+        periodSeconds: periods.register,
+        message: "Too many client registrations. Try again shortly.",
+      });
+      if (limited) return limited;
+    } else if (url.pathname === "/authorize" || url.pathname.startsWith("/authorize/")) {
+      const limited = await checkRateLimit({
+        limiter: env.RL_AUTHORIZE,
+        scope: "authorize",
+        key: address,
+        periodSeconds: periods.authorize,
+        message: "Too many authorization attempts. Wait a moment and try again.",
+        request,
+        htmlWhenBrowser: true,
+      });
+      if (limited) return limited;
+    } else if (request.method === "POST" && (url.pathname === "/token" || url.pathname === "/revoke")) {
+      const limited = await checkRateLimit({
+        limiter: env.RL_TOKEN,
+        scope: "token",
+        key: address,
+        periodSeconds: periods.token,
+        message: "Too many token requests. Try again shortly.",
+      });
+      if (limited) return limited;
+    }
+
     const { provider } = getOAuthForOrigin(url.origin, handleMcpHttp);
 
     if (

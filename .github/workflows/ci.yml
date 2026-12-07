@@ -34,12 +34,14 @@ jobs:
       deny: ${{ steps.filter.outputs.deny }}
       relay: ${{ steps.filter.outputs.relay }}
       accounts: ${{ steps.filter.outputs.accounts }}
+      connector: ${{ steps.filter.outputs.connector }}
       web: ${{ steps.filter.outputs.web }}
       web_app: ${{ steps.filter.outputs.web_app }}
       extension: ${{ steps.filter.outputs.extension }}
       sdk_ts: ${{ steps.filter.outputs.sdk_ts }}
       android: ${{ steps.filter.outputs.android }}
       icons: ${{ steps.filter.outputs.icons }}
+      has_connector: ${{ steps.present.outputs.connector }}
       has_web: ${{ steps.present.outputs.web }}
       has_web_app: ${{ steps.present.outputs.web_app }}
       has_extension: ${{ steps.present.outputs.extension }}
@@ -59,6 +61,7 @@ jobs:
         shell: bash
         run: |
           {
+            echo "connector=$(test -f connector/package.json && test -d crates/mast-web && test -f scripts/web-build-core.sh && echo true || echo false)"
             echo "web=$(test -f web/package.json && echo true || echo false)"
             echo "web_app=$(test -f web/package.json && test -d crates/mast-web && test -f scripts/web-build-app.sh && echo true || echo false)"
             echo "extension=$(test -f extension/package.json && echo true || echo false)"
@@ -77,6 +80,7 @@ jobs:
               - 'crates/**'
               - 'tests/**'
               - 'testdata/vectors/**'
+              - 'testdata/mcp-tools.json'
               - '.github/workflows/ci.yml'
             deny:
               - 'Cargo.toml'
@@ -92,6 +96,26 @@ jobs:
               - 'accounts/**'
               - 'sdk/ts/src/**'
               - 'testdata/vectors/**'
+              - '.github/workflows/ci.yml'
+            connector:
+              - 'connector/**'
+              - 'sdk/ts/**'
+              - 'relay/**'
+              - 'crates/mast-web/**'
+              - 'crates/mast-view/**'
+              - 'crates/mast-engine/**'
+              - 'crates/mast-model/**'
+              - 'crates/mast-catalog/**'
+              - 'crates/mast-crypto/**'
+              - 'crates/mast-api/**'
+              - 'crates/mast-node/**'
+              - 'crates/mast-cli/**'
+              - 'crates/mastd/**'
+              - 'testdata/mcp-tools.json'
+              - 'scripts/web-build-core.sh'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
               - '.github/workflows/ci.yml'
             web:
               - 'web/**'
@@ -316,6 +340,91 @@ jobs:
 
       - name: Browser tests (passkeys and the link page)
         run: pnpm run test:browser
+
+  connector:
+    name: Connector
+    needs: changes
+    if: >-
+      needs.changes.outputs.has_connector == 'true' &&
+      (github.event_name == 'workflow_dispatch' || needs.changes.outputs.connector == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain and wasm32 target
+        shell: bash
+        run: |
+          rustup toolchain install "$MAST_RUST" --profile minimal --component clippy --component rustfmt
+          rustup override set "$MAST_RUST"
+          rustup show active-toolchain
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: connector
+
+      - name: Cache wasm-bindgen-cli 0.2.130
+        id: wasm-bindgen-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install wasm-bindgen-cli 0.2.130
+        if: steps.wasm-bindgen-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo install --locked --root "$HOME/.wasm-bindgen-0.2.130" wasm-bindgen-cli --version 0.2.130
+
+      - name: Add wasm-bindgen to PATH
+        shell: bash
+        run: |
+          echo "$HOME/.wasm-bindgen-0.2.130/bin" >> "$GITHUB_PATH"
+          "$HOME/.wasm-bindgen-0.2.130/bin/wasm-bindgen" --version
+
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            connector/pnpm-lock.yaml
+            sdk/ts/pnpm-lock.yaml
+            relay/pnpm-lock.yaml
+
+      - name: Install JavaScript dependencies
+        shell: bash
+        run: |
+          pnpm --dir sdk/ts install --frozen-lockfile
+          pnpm --dir relay install --frozen-lockfile
+          pnpm --dir connector install --frozen-lockfile
+
+      - name: Build WebAssembly core
+        shell: bash
+        run: bash scripts/web-build-core.sh
+
+      - name: Typecheck
+        shell: bash
+        run: pnpm --dir connector run typecheck
+
+      - name: Worker unit and integration tests
+        shell: bash
+        run: pnpm --dir connector run test
+
+      - name: Build mastd and mast for e2e
+        shell: bash
+        run: cargo build -p mastd -p mast-cli
+
+      - name: End-to-end tests against real mastd and relay
+        shell: bash
+        run: pnpm --dir connector run test:e2e
 
   icons:
     name: Icons

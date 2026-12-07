@@ -125,6 +125,32 @@ export function extractConnectionIdFromToken(token: string): string | null {
 
 export type McpApiHandler = (request: Request, env: Env, connectionId: string, oauthApi: OAuthHelpers) => Promise<Response>;
 
+const noopHandler = {
+  async fetch(): Promise<Response> {
+    return new Response(null, { status: 404 });
+  },
+};
+
+const kvOnlyOptions: OAuthProviderOptions<Env> = {
+  apiRoute: "/mcp",
+  apiHandler: noopHandler,
+  defaultHandler: noopHandler,
+  authorizeEndpoint: "/authorize",
+  tokenEndpoint: "/token",
+  resourceMetadata: {
+    resource: "https://mcp.mast.day/mcp",
+    authorization_servers: ["https://mcp.mast.day"],
+  },
+};
+
+/**
+ * Returns OAuthHelpers bound to `env.OAUTH_KV` for out-of-band housekeeping
+ * (such as Durable Object alarms checking or revoking OAuth grants).
+ */
+export function getOAuthHelpers(env: Env): OAuthHelpers {
+  return getOAuthApi(kvOnlyOptions, env);
+}
+
 const providerCache = new Map<string, { options: OAuthProviderOptions<Env>; provider: OAuthProvider<Env> }>();
 
 export function getOAuthForOrigin(origin: string, handleMcp: McpApiHandler): {

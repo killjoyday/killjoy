@@ -80,7 +80,7 @@ Updated as work lands. Newest first.
 
 ## In progress
 
-- **The hosted connector** (`docs/connector.md`): an MCP server at `mcp.mast.day` that Claude, ChatGPT and other AI apps sign in to through `accounts.mast.day`. Design written 2026-12-08; nothing built yet.
+- **The hosted connector** (`docs/connector.md`): an MCP server at `mcp.mast.day` that Claude, ChatGPT and other AI apps sign in to through `accounts.mast.day`. Design written 2026-12-08. The connector Worker (`connector/`, `mast-connector`) is built and tested: OAuth 2.1 with PKCE and dynamic client registration (`@cloudflare/workers-oauth-provider`), browser-bound `/authorize` with both device pairing code and `ACCOUNTS` service-binding sign-in (tested against a stub), SQLite-backed Durable Objects sealed under `STORE_KEY`, static `mast-web` WebAssembly core, all 24 MCP tools driven from `testdata/mcp-tools.json` (checked by `crates/mast-cli`) and filtered by grant, daily housekeeping alarm and edge rate limits, CI job, and an end-to-end suite against a real `mastd` and local relay. Not yet deployed; the accounts-service consent page and `/account` Connections section are separate work.
 
 ## Next
 

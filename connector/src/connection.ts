@@ -17,6 +17,7 @@ import {
   handleInitialize,
   listToolsForGrant,
 } from "./mcp.ts";
+import { getOAuthHelpers, revokeAllGrantsForConnection } from "./oauth.ts";
 import { SealedSqlStorage } from "./sealed-storage.ts";
 
 const META_KEY = "conn/meta";
@@ -60,9 +61,6 @@ export type McpDispatchResult =
 export class Connection extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    ctx.blockConcurrencyWhile(async () => {
-      SealedSqlStorage.initSchema(this.ctx.storage.sql);
-    });
   }
 
   #storageFor(connectionId: string): SealedSqlStorage {
@@ -72,10 +70,20 @@ export class Connection extends DurableObject<Env> {
     return new SealedSqlStorage(this.ctx.storage.sql, this.env.STORE_KEY, connectionId);
   }
 
-  #recordLifecycle(connectionId: string, now = Date.now()): void {
-    const existing = this.ctx.storage.sql
-      .exec<{ connection_id: string }>("SELECT connection_id FROM lifecycle WHERE id = 1")
+  #readLifecycle(): { connection_id: string; created_at: number; last_used_at: number } | undefined {
+    const tables = this.ctx.storage.sql
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='lifecycle'")
+      .toArray();
+    if (tables.length === 0) return undefined;
+    return this.ctx.storage.sql
+      .exec<{ connection_id: string; created_at: number; last_used_at: number }>(
+        "SELECT connection_id, created_at, last_used_at FROM lifecycle WHERE id = 1",
+      )
       .toArray()[0];
+  }
+
+  #recordLifecycle(connectionId: string, now = Date.now()): void {
+    const existing = this.#readLifecycle();
     if (!existing) {
       this.ctx.storage.sql.exec(
         "INSERT INTO lifecycle (id, connection_id, created_at, last_used_at) VALUES (1, ?, ?, ?)",
@@ -85,6 +93,15 @@ export class Connection extends DurableObject<Env> {
       );
     } else {
       this.ctx.storage.sql.exec("UPDATE lifecycle SET last_used_at = ? WHERE id = 1", now);
+    }
+  }
+
+  async #revokeOAuthGrants(connectionId: string): Promise<void> {
+    if (!this.env.OAUTH_KV) return;
+    try {
+      await revokeAllGrantsForConnection(getOAuthHelpers(this.env), connectionId);
+    } catch {
+      // Best-effort cleanup of OAuth grants during alarm housekeeping.
     }
   }
 
@@ -111,6 +128,7 @@ export class Connection extends DurableObject<Env> {
     connectionId: string,
     options: { relay: string; name: string; zone?: string },
   ): Promise<PairingCode & { clientId: string }> {
+    SealedSqlStorage.initSchema(this.ctx.storage.sql);
     const storage = this.#storageFor(connectionId);
     const now = Date.now();
     this.#recordLifecycle(connectionId, now);
@@ -139,6 +157,7 @@ export class Connection extends DurableObject<Env> {
     connectionId: string,
     options: { name: string; zone?: string },
   ): Promise<SignInLinkStarted> {
+    SealedSqlStorage.initSchema(this.ctx.storage.sql);
     const storage = this.#storageFor(connectionId);
     const now = Date.now();
     this.#recordLifecycle(connectionId, now);
@@ -278,6 +297,11 @@ export class Connection extends DurableObject<Env> {
       return reply({ jsonrpc: "2.0", id, result: {} });
     }
 
+    const life = this.#readLifecycle();
+    if (!life || life.connection_id !== connectionId) {
+      return { kind: "revoked" };
+    }
+
     const storage = this.#storageFor(connectionId);
     let client: MastClient;
     try {
@@ -372,29 +396,39 @@ export class Connection extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
-    const row = this.ctx.storage.sql
-      .exec<{ connection_id: string; last_used_at: number }>(
-        "SELECT connection_id, last_used_at FROM lifecycle WHERE id = 1",
-      )
-      .toArray()[0];
+    const row = this.#readLifecycle();
     if (!row) {
       await this.destroy();
       return;
     }
     const now = Date.now();
     if (now - row.last_used_at >= IDLE_EXPIRY_MS) {
+      await this.#revokeOAuthGrants(row.connection_id);
       await this.destroy();
       return;
+    }
+    if (this.env.OAUTH_KV) {
+      try {
+        const listed = await getOAuthHelpers(this.env).listUserGrants(row.connection_id);
+        if (listed.items.length === 0) {
+          await this.destroy();
+          return;
+        }
+      } catch {
+        // Transient KV failure: keep data and try again tomorrow.
+      }
     }
     try {
       const storage = this.#storageFor(row.connection_id);
       const client = await MastClient.open({ storage });
       if (client.state !== "joined") {
+        await this.#revokeOAuthGrants(row.connection_id);
         await this.destroy();
         return;
       }
     } catch (error) {
       if (error instanceof MastError && error.code === "revoked") {
+        await this.#revokeOAuthGrants(row.connection_id);
         await this.destroy();
         return;
       }

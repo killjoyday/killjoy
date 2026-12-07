@@ -41,7 +41,7 @@
     {
       "name": "RL_AUTHORIZE",
       "namespace_id": "473502",
-      "simple": { "limit": 30, "period": 60 }
+      "simple": { "limit": 60, "period": 60 }
     },
     {
       "name": "RL_TOKEN",
