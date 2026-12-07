@@ -139,6 +139,11 @@ function webApp(): Plugin {
           // its fetches to the relay are CORS requests, so it can be.
           '  Cross-Origin-Embedder-Policy: require-corp',
           '  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+          // `no-transform` tells whatever serves the page not to rewrite it.
+          // Cloudflare, in front of a zone with Web Analytics on, otherwise
+          // adds its beacon script to the HTML: the CSP stops it running,
+          // but the page a browser gets no longer matches build.txt.
+          '  Cache-Control: public, max-age=0, must-revalidate, no-transform',
           '',
         ].join('\n'),
       });
