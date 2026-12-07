@@ -334,13 +334,16 @@ async fn handle_create_account(
         account: AccountId,
         root_grant: String,
         signup_token: Option<String>,
+        signup_ticket: Option<String>,
     }
     let req: Req = match serde_json::from_slice(&body) {
         Ok(r) => r,
         Err(e) => return relay_err(StatusCode::BAD_REQUEST, "bad_request", e.to_string()),
     };
     if let Some(expected) = state.signup_token.lock().unwrap().as_deref() {
-        if req.signup_token.as_deref() != Some(expected) {
+        let ok_token = req.signup_token.as_deref() == Some(expected);
+        let ok_ticket = req.signup_ticket.as_deref() == Some(expected);
+        if !ok_token && !ok_ticket {
             return relay_err(StatusCode::FORBIDDEN, "forbidden", "bad signup token");
         }
     }
@@ -1646,5 +1649,120 @@ async fn subscribe_resuming_honours_retry_after_on_429() {
         started.elapsed() >= Duration::from_millis(900),
         "expected ResumingSubscription to honour Retry-After: 1, elapsed {:?}",
         started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn create_account_with_ticket_sends_signup_ticket() {
+    let state = MockRelayState::new();
+    let signer = test_identity(9);
+    state.register_client(&signer);
+    *state.signup_token.lock().unwrap() = Some("ticket-payload.sig".into());
+
+    let base_url = start_mock_relay(Arc::clone(&state)).await;
+    let client = RelayClient::new(&base_url, signer).unwrap();
+    let account = make_account();
+
+    client
+        .create_account_with_ticket(&account, "rg.sig", "ticket-payload.sig")
+        .await
+        .unwrap();
+    let got = client.get_account(&account).await.unwrap();
+    assert_eq!(got.account, account);
+}
+
+#[tokio::test]
+async fn accounts_client_round_trips_links() {
+    use axum::{
+        extract::{Path, State},
+        routing::{get, post, put},
+        Json, Router,
+    };
+    use mast_model::{ClientKind, LinkPurpose};
+    use mast_sync::AccountsClient;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct Links {
+        answer: Option<String>,
+        bundle: Option<String>,
+    }
+    let store: Arc<Mutex<HashMap<String, Links>>> = Arc::new(Mutex::new(HashMap::new()));
+
+    let app =
+        Router::new()
+            .route(
+                "/v1/links",
+                post(
+                    |State(s): State<Arc<Mutex<HashMap<String, Links>>>>,
+                     Json(body): Json<serde_json::Value>| async move {
+                        let id = body["id"].as_str().unwrap().to_owned();
+                        s.lock().unwrap().insert(id, Links::default());
+                        StatusCode::CREATED
+                    },
+                ),
+            )
+            .route(
+                "/v1/links/{id}/answer",
+                get(
+                    |State(s): State<Arc<Mutex<HashMap<String, Links>>>>,
+                     Path(id): Path<String>| async move {
+                        match s.lock().unwrap().get(&id).and_then(|l| l.answer.clone()) {
+                            Some(b) => (StatusCode::OK, Json(serde_json::json!({ "box": b })))
+                                .into_response(),
+                            None => relay_err(StatusCode::NOT_FOUND, "not_found", "waiting"),
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/v1/links/{id}/bundle",
+                put(
+                    |State(s): State<Arc<Mutex<HashMap<String, Links>>>>,
+                     Path(id): Path<String>,
+                     Json(body): Json<serde_json::Value>| async move {
+                        if let Some(link) = s.lock().unwrap().get_mut(&id) {
+                            link.bundle = body["box"].as_str().map(str::to_owned);
+                            StatusCode::OK.into_response()
+                        } else {
+                            relay_err(StatusCode::NOT_FOUND, "not_found", "missing")
+                        }
+                    },
+                ),
+            )
+            .with_state(store.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let accounts = AccountsClient::new(&format!("http://{addr}")).unwrap();
+    assert_eq!(
+        accounts.link_url("abc").unwrap(),
+        format!("http://{addr}/link/abc")
+    );
+    accounts
+        .create_link(
+            "abc",
+            "pk_b64",
+            "Laptop",
+            ClientKind::Device,
+            LinkPurpose::Attach,
+        )
+        .await
+        .unwrap();
+    let err = accounts.get_link_answer("abc").await.unwrap_err();
+    assert_eq!(err.relay_code(), Some(RelayErrorCode::NotFound));
+
+    store.lock().unwrap().get_mut("abc").unwrap().answer = Some("ans_box".into());
+    assert_eq!(
+        accounts.get_link_answer("abc").await.unwrap().data,
+        "ans_box"
+    );
+
+    accounts.put_link_bundle("abc", "bun_box").await.unwrap();
+    assert_eq!(
+        store.lock().unwrap().get("abc").unwrap().bundle.as_deref(),
+        Some("bun_box")
     );
 }

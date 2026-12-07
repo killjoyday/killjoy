@@ -101,6 +101,9 @@ pub struct NodeConfig {
     /// The relay a device with no account asks for the time, until the
     /// person chooses otherwise. Defaults to [`DEFAULT_TIME_RELAY`].
     pub time_relay: Option<String>,
+    /// The accounts service address used for sign-in, attach and new-account
+    /// links. Defaults to [`mast_sync::DEFAULT_ACCOUNTS_URL`].
+    pub accounts_url: String,
     /// How long a release of a revoked device's missing rules waits:
     /// [`mast_model::RELEASE_DELAY_MS`]. Only a debug build can shorten it,
     /// for end-to-end tests, with `with_release_delay`.
@@ -122,6 +125,7 @@ impl NodeConfig {
             clock: Arc::new(SystemClock::new()),
             secrets: None,
             time_relay: DEFAULT_TIME_RELAY.map(str::to_owned),
+            accounts_url: mast_sync::DEFAULT_ACCOUNTS_URL.to_owned(),
             release_delay_ms: mast_model::RELEASE_DELAY_MS,
         }
     }
@@ -147,6 +151,12 @@ impl NodeConfig {
     /// through [`Node::set_time_relay`], wins.
     pub fn with_time_relay(mut self, relay: Option<String>) -> Self {
         self.time_relay = relay;
+        self
+    }
+
+    /// Sets the accounts service address used for sign-in and attach links.
+    pub fn with_accounts_url(mut self, url: impl Into<String>) -> Self {
+        self.accounts_url = url.into();
         self
     }
 
@@ -190,6 +200,12 @@ struct Inner {
     pairing: Mutex<Option<PairingState>>,
     /// The pairing still waiting, which `cancel_pairing` can stop.
     waiting: Mutex<Option<Waiting>>,
+    /// Configured accounts service address (default `https://accounts.mast.day`).
+    accounts_url: String,
+    /// The account link this device started, if any.
+    account_link: Mutex<Option<AccountLinkState>>,
+    /// The account link still waiting, which `cancel_account_link` can stop.
+    account_link_waiting: Mutex<Option<account_link::AccountLinkWaiting>>,
     /// When the run loop must next wake, as the last evaluation planned it.
     /// Evaluations also run outside the loop (an observation passed to
     /// [`Node::observe`], events arriving from the relay, a request), and
@@ -349,6 +365,7 @@ impl Node {
             dropped: 0,
             key_requests: false,
             keys_answered: BTreeSet::new(),
+            keeper_keys_verified: BTreeSet::new(),
             published: Published::default(),
             desktop_foreground: None,
             desktop_active: true,
@@ -384,6 +401,9 @@ impl Node {
                 shutdown: watch::channel(false).0,
                 pairing: Mutex::new(None),
                 waiting: Mutex::new(None),
+                accounts_url: config.accounts_url,
+                account_link: Mutex::new(None),
+                account_link_waiting: Mutex::new(None),
                 next_change: watch::Sender::new(None),
                 run_lock: tokio::sync::Mutex::new(()),
                 send_lock: tokio::sync::Mutex::new(()),
@@ -1851,11 +1871,14 @@ impl Node {
     }
 
     /// Refreshes the account, then rotates any stream whose key a removed
-    /// client could hold ([`Node::rotate_stale_keys`]).
+    /// client could hold ([`Node::rotate_stale_keys`]), answers key requests,
+    /// and repairs any stream-key wraps missing for valid keepers.
     async fn refresh_and_rotate(&self) -> Result<()> {
         self.refresh_account().await?;
         self.rotate_stale_keys().await?;
-        self.answer_key_requests().await
+        self.answer_key_requests().await?;
+        let _ = self.repair_keeper_keys().await?;
+        Ok(())
     }
 
     /// Catches up if this device is missing another device's `rules`
@@ -2246,6 +2269,8 @@ impl Node {
             st.account = account;
             st.time.use_relay();
             st.published = Published::default();
+            st.keys_answered.clear();
+            st.keeper_keys_verified.clear();
             st.revoked = false;
             st.relay_error = None;
             st.pruned_at = None;
@@ -2824,6 +2849,19 @@ impl Node {
         name: String,
         relay: String,
     ) -> Result<()> {
+        self.join_inner(client, response, identity, name, relay, None)
+            .await
+    }
+
+    async fn join_inner(
+        &self,
+        client: RelayClient,
+        response: PairingResponse,
+        identity: Identity,
+        name: String,
+        relay: String,
+        pinned_keeper: Option<ClientId>,
+    ) -> Result<()> {
         {
             let st = self.state()?;
             if st.revoked && st.has_unretired_blocks() && response.account != st.account.id {
@@ -2834,6 +2872,9 @@ impl Node {
             }
         }
         let mut account = Account::joined(identity, &response, name, relay)?;
+        if let Some(keeper) = pinned_keeper {
+            account.roster.pin_keeper(keeper);
+        }
         let listed = client.get_grants(&account.id).await?;
         let grants: Vec<StoredGrant> = listed
             .grants
@@ -4288,11 +4329,18 @@ fn tamper(detail: String) -> Receipt {
     }
 }
 
+#[path = "account_link.rs"]
+mod account_link;
+
 #[path = "retention.rs"]
 mod retention;
 
 #[path = "ways.rs"]
 mod ways;
+
+#[cfg(test)]
+#[path = "account_link_tests.rs"]
+mod account_link_tests;
 
 #[cfg(test)]
 #[path = "release_tests.rs"]

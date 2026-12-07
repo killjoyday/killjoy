@@ -235,15 +235,15 @@ impl Roster {
     }
 
     /// The time at which to judge grants and stream key records "now": now,
-    /// but no earlier than the latest registration, so a slightly slow clock
-    /// estimate doesn't reject a record whose issuer was registered a moment
-    /// ago.
+    /// but no earlier than the latest grant or revocation registration, so a
+    /// slightly slow clock estimate doesn't reject a grant registered a moment
+    /// ago or miss a revocation registered a moment ago.
     pub fn check_time(&self, now: TimeMs) -> TimeMs {
         self.grant_list
             .iter()
             .map(|(_, at)| *at)
-            .max()
-            .map_or(now, |latest| latest.max(now))
+            .chain(self.revocations.iter().map(|(_, at)| *at))
+            .fold(now, TimeMs::max)
     }
 
     /// Summarizes a [`GrantPayload`] into stream classes, rule caps, issuing

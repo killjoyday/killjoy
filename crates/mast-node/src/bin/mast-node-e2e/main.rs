@@ -369,7 +369,11 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
                 step("silent connection scenario only (MAST_E2E_ONLY=silent)");
                 silent_connection_scenario(relay, dir, &a).await?;
             }
-            other => bail!("unknown MAST_E2E_ONLY={other:?} (supported: release, silent)"),
+            "account" => {
+                step("bundle sign-in scenario only (MAST_E2E_ONLY=account)");
+                bundle_sign_in_scenario(relay, token, dir).await?;
+            }
+            other => bail!("unknown MAST_E2E_ONLY={other:?} (supported: release, silent, account)"),
         }
         for device in [a, b, c] {
             device.stop().await?;
@@ -887,6 +891,9 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
 
     step("a device whose connection goes silent stops reporting connected within the pong deadline, and recovers once the relay answers again");
     silent_connection_scenario(relay, dir, &a).await?;
+
+    step("sign in from a bundle via the accounts link flow: a second node reads and enforces what the first did, and a third joins after the first node is revoked");
+    bundle_sign_in_scenario(relay, token, dir).await?;
 
     step("shut down");
     for device in [a, b, c] {
@@ -2692,6 +2699,427 @@ async fn agent_scenario(relay: &str, dir: &Path, a: &Device, b: &Device) -> Resu
     }
     ok("the newcomer agrees with A and B on rules, retirements, mappings and the empty inbox, and holds none of the agent's proposals");
     newcomer.stop().await?;
+    Ok(())
+}
+
+/// Small in-process fake accounts service implementing only the three link
+/// endpoints (`POST /v1/links`, `GET /v1/links/{id}/answer`,
+/// `PUT /v1/links/{id}/bundle`) so `mast-node-e2e` exercises the real link
+/// client against a local relay without the accounts Worker.
+mod fake_accounts {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use anyhow::Result;
+    use mast_crypto::{open_link_bundle, seal_link_answer, EncKeyPair, EncPublicKey, LinkId};
+    use mast_model::{AttachAnswer, AttachOffer};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[derive(Clone)]
+    struct Record {
+        key_b64: String,
+        answer_box: Option<String>,
+        bundle_box: Option<String>,
+    }
+
+    #[derive(Clone)]
+    pub struct FakeAccounts {
+        pub url: String,
+        links: Arc<Mutex<BTreeMap<String, Record>>>,
+    }
+
+    impl FakeAccounts {
+        pub async fn start() -> Result<Self> {
+            let links: Arc<Mutex<BTreeMap<String, Record>>> = Arc::new(Mutex::new(BTreeMap::new()));
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let addr = listener.local_addr()?;
+            let shared = links.clone();
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let shared = shared.clone();
+                    tokio::spawn(async move {
+                        let mut raw = Vec::new();
+                        let mut buf = [0u8; 8192];
+                        let (head, body) = loop {
+                            let Ok(n) = stream.read(&mut buf).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            raw.extend_from_slice(&buf[..n]);
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let head = String::from_utf8_lossy(&raw[..pos]).into_owned();
+                                let len = head
+                                    .lines()
+                                    .find_map(|l| {
+                                        l.to_ascii_lowercase()
+                                            .strip_prefix("content-length:")
+                                            .and_then(|v| v.trim().parse::<usize>().ok())
+                                    })
+                                    .unwrap_or(0);
+                                if raw.len() >= pos + 4 + len {
+                                    let body =
+                                        String::from_utf8_lossy(&raw[pos + 4..pos + 4 + len])
+                                            .into_owned();
+                                    break (head, body);
+                                }
+                            }
+                        };
+                        let mut words = head.split_whitespace();
+                        let method = words.next().unwrap_or("");
+                        let path = words.next().unwrap_or("");
+                        let (status, reply) = handle(&shared, method, path, &body);
+                        let resp = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                            reply.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+            Ok(Self {
+                url: format!("http://{addr}"),
+                links,
+            })
+        }
+
+        pub fn answer_attach(&self, id: &str) -> Result<EncKeyPair> {
+            let key_b64 = self.links.lock().unwrap()[id].key_b64.clone();
+            let link_id = LinkId::from_base32(id)?;
+            let device_pk = EncPublicKey::from_b64(&key_b64)?;
+            let page = EncKeyPair::generate();
+            let plain = serde_json::to_vec(&AttachAnswer {
+                attach: AttachOffer {
+                    key: page.public_key().to_b64(),
+                    signup_ticket: None,
+                },
+            })?;
+            let boxed = seal_link_answer(&device_pk, &link_id, &plain)?;
+            self.links.lock().unwrap().get_mut(id).unwrap().answer_box = Some(boxed);
+            Ok(page)
+        }
+
+        pub fn open_uploaded_bundle(&self, id: &str, page: &EncKeyPair) -> Result<String> {
+            let link_id = LinkId::from_base32(id)?;
+            let boxed = self.links.lock().unwrap()[id]
+                .bundle_box
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("bundle not uploaded yet"))?;
+            let plain = open_link_bundle(page, &link_id, &boxed)?;
+            Ok(String::from_utf8(plain.to_vec())?)
+        }
+
+        pub fn answer_join(&self, id: &str, bundle_json: &str) -> Result<()> {
+            let key_b64 = self.links.lock().unwrap()[id].key_b64.clone();
+            let link_id = LinkId::from_base32(id)?;
+            let device_pk = EncPublicKey::from_b64(&key_b64)?;
+            let boxed = seal_link_answer(&device_pk, &link_id, bundle_json.as_bytes())?;
+            self.links.lock().unwrap().get_mut(id).unwrap().answer_box = Some(boxed);
+            Ok(())
+        }
+    }
+
+    fn handle(
+        links: &Arc<Mutex<BTreeMap<String, Record>>>,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> (u16, String) {
+        let err = |status: u16, code: &str, msg: &str| {
+            (
+                status,
+                serde_json::json!({ "error": { "code": code, "message": msg } }).to_string(),
+            )
+        };
+        let mut st = links.lock().unwrap();
+        if method == "POST" && path == "/v1/links" {
+            let v: serde_json::Value = match serde_json::from_str(body) {
+                Ok(v) => v,
+                Err(_) => return err(400, "bad_request", "invalid json"),
+            };
+            let id = v["id"].as_str().unwrap_or_default().to_owned();
+            let key_b64 = v["key"].as_str().unwrap_or_default().to_owned();
+            st.insert(
+                id,
+                Record {
+                    key_b64,
+                    answer_box: None,
+                    bundle_box: None,
+                },
+            );
+            return (201, "{}".into());
+        }
+        let Some(rest) = path.strip_prefix("/v1/links/") else {
+            return err(404, "not_found", "no route");
+        };
+        let parts: Vec<&str> = rest.split('/').collect();
+        match (method, parts.as_slice()) {
+            ("GET", [id, "answer"]) => match st.get(*id).and_then(|r| r.answer_box.as_ref()) {
+                Some(boxed) => (200, serde_json::json!({ "box": boxed }).to_string()),
+                None => err(404, "not_found", "waiting"),
+            },
+            ("PUT", [id, "bundle"]) => match st.get_mut(*id) {
+                Some(rec) => {
+                    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+                    rec.bundle_box = v["box"].as_str().map(str::to_owned);
+                    (200, "{}".into())
+                }
+                None => err(404, "not_found", "no link"),
+            },
+            _ => err(404, "not_found", "no route"),
+        }
+    }
+}
+
+/// Exercises sign-in from a bundle end to end against a real local relay:
+/// - Root `R` creates a fresh account and pairs `first` (depth 2).
+/// - `first` adds a block (with `on_silence: Enforce` and a 24h retirement
+///   delay) and attaches a sign-in via the fake accounts service, producing a
+///   keeper (depth 3) and a sealed bundle.
+/// - `second` signs in from that bundle (depth 4) and enforces `first`'s block;
+///   the keeper is invisible in `devices()` and never trips `on_silence`.
+/// - `R` revokes `first` (rotating stream keys, which reach the keeper).
+/// - `third` signs in from the same bundle *after* `first` is revoked and
+///   still reads and enforces `first`'s block with no missing rules.
+/// - `R` detaches the sign-in (revoking the keeper), after which a fourth node
+///   cannot sign in with the old bundle.
+async fn bundle_sign_in_scenario(relay: &str, token: &str, dir: &Path) -> Result<()> {
+    const BUNDLE_APP: &str = "org.example.bundleapp";
+    let accounts = fake_accounts::FakeAccounts::start().await?;
+    let sub_dir = dir.join("bundle-sign-in");
+    std::fs::create_dir_all(&sub_dir)?;
+
+    let open = |name: &str| -> Result<Device> {
+        let platform = FakePlatform::new(&["block", "lock_out", "inform"]);
+        let config = NodeConfig::new(sub_dir.join(name), name, "Etc/UTC", platform.clone())
+            .with_accounts_url(accounts.url.clone());
+        Device::open_config(name, config, platform)
+    };
+
+    let root = open("bundle-root")?;
+    root.node
+        .create_account(CreateAccount {
+            relay: relay.into(),
+            signup_token: token.into(),
+            device_name: "Bundle Root".into(),
+        })
+        .await?;
+    wait_for("bundle root connects", SYNC, || async {
+        Ok(root
+            .node
+            .status()
+            .await?
+            .account
+            .is_some_and(|a| a.connected))
+    })
+    .await?;
+
+    // Pair `first` onto the account at depth 2.
+    let first = open("bundle-first")?;
+    let pair = first
+        .node
+        .start_pairing(StartPairing {
+            relay: relay.into(),
+            device_name: "First".into(),
+        })
+        .await?;
+    root.node
+        .accept_pairing(AcceptPairing {
+            code: pair.code,
+            kind: None,
+            grant: None,
+        })
+        .await?;
+    wait_for("first paired and connected", SYNC, || async {
+        Ok(first
+            .node
+            .status()
+            .await?
+            .account
+            .is_some_and(|a| a.connected))
+    })
+    .await?;
+
+    // First adds a block on BUNDLE_APP with a 24h retirement delay and
+    // `on_silence: Enforce`, so any keeper mistaken for a silent device would
+    // lock everything down.
+    let block_added = first
+        .node
+        .add_rule(NewRule::from_value(serde_json::json!({
+            "kind": "block",
+            "name": "No bundle app",
+            "target": { "any": [{ "app": BUNDLE_APP }] },
+            "when": "always",
+            "action": [{ "do": "block", "close": true }],
+            "on_silence": { "policy": "enforce", "after_ms": 60_000 },
+            "retire": { "delay_ms": 86_400_000 }
+        }))?)
+        .await?;
+    wait_for("root receives first's block", SYNC, || async {
+        Ok(!root.allowed(BUNDLE_APP).await?)
+    })
+    .await?;
+
+    // First attaches a sign-in via the fake accounts service -> keeper + bundle.
+    let attach = first
+        .node
+        .start_account_link(StartAccountLink {
+            purpose: mast_model::LinkPurpose::Attach,
+            accounts_url: Some(accounts.url.clone()),
+            device_name: String::new(),
+        })
+        .await?;
+    let page_key = accounts.answer_attach(&attach.id)?;
+    wait_for("first finishes attach link", SYNC, || async {
+        Ok(matches!(
+            first.node.account_link_state().await,
+            Ok(AccountLinkState::Done { .. })
+        ))
+    })
+    .await?;
+    let bundle_json = accounts.open_uploaded_bundle(&attach.id, &page_key)?;
+    let keeper_id = first
+        .node
+        .account_sign_in_status()
+        .await?
+        .keeper
+        .context("first should have an active keeper")?;
+    if first
+        .node
+        .devices()
+        .await?
+        .devices
+        .iter()
+        .any(|d| d.id == keeper_id)
+    {
+        bail!("keeper {keeper_id} leaked into first's devices()");
+    }
+    ok(format!(
+        "first attached sign-in with keeper {keeper_id} (invisible in devices)"
+    ));
+
+    // Second node signs in from the bundle.
+    let second = open("bundle-second")?;
+    let join2 = second
+        .node
+        .start_account_link(StartAccountLink {
+            purpose: mast_model::LinkPurpose::Join,
+            accounts_url: Some(accounts.url.clone()),
+            device_name: "Second".into(),
+        })
+        .await?;
+    accounts.answer_join(&join2.id, &bundle_json)?;
+    wait_for("second signs in from bundle", SYNC, || async {
+        Ok(matches!(
+            second.node.account_link_state().await,
+            Ok(AccountLinkState::Done { .. })
+        ))
+    })
+    .await?;
+    wait_for(
+        "second reads and enforces first's block with no missing rules",
+        SYNC,
+        || async {
+            Ok(second.node.facts()?.rules_missing.is_empty()
+                && !second.allowed(BUNDLE_APP).await?
+                && second.allowed(CALCULATOR).await?)
+        },
+    )
+    .await?;
+    // Confirm the retirement delay holds on second (signing in loosens nothing).
+    let retire = second.node.retire_rule(block_added.rule.id.clone()).await?;
+    if second.allowed(BUNDLE_APP).await? {
+        bail!("retiring on bundle-joined device loosened the 24h delay");
+    }
+    second.node.cancel_retirement(retire.event).await?;
+    if second
+        .node
+        .devices()
+        .await?
+        .devices
+        .iter()
+        .any(|d| d.id == keeper_id)
+    {
+        bail!("keeper {keeper_id} leaked into second's devices()");
+    }
+    ok("second signed in from the bundle, enforces first's block and respects its retirement delay");
+
+    // Revoke `first` from `root` (rotates stream keys; keeper receives new epochs).
+    let first_id = first.node.device()?;
+    root.node.revoke_device(first_id.clone(), None).await?;
+    wait_for("first sees itself revoked", SYNC, || async {
+        Ok(first
+            .node
+            .status()
+            .await?
+            .account
+            .is_some_and(|a| a.revoked))
+    })
+    .await?;
+    ok(format!(
+        "root revoked first ({first_id}) and rotated stream keys"
+    ));
+
+    // Third node signs in from the SAME bundle AFTER `first` is revoked!
+    let third = open("bundle-third")?;
+    let join3 = third
+        .node
+        .start_account_link(StartAccountLink {
+            purpose: mast_model::LinkPurpose::Join,
+            accounts_url: Some(accounts.url.clone()),
+            device_name: "Third".into(),
+        })
+        .await?;
+    accounts.answer_join(&join3.id, &bundle_json)?;
+    wait_for(
+        "third signs in from bundle after first was revoked",
+        SYNC,
+        || async {
+            Ok(matches!(
+                third.node.account_link_state().await,
+                Ok(AccountLinkState::Done { .. })
+            ))
+        },
+    )
+    .await?;
+    wait_for(
+        "third reads and enforces first's block with no missing rules",
+        SYNC,
+        || async {
+            Ok(third.node.facts()?.rules_missing.is_empty()
+                && !third.allowed(BUNDLE_APP).await?
+                && third.allowed(CALCULATOR).await?)
+        },
+    )
+    .await?;
+    ok("third joined from the bundle after first was revoked and still enforces first's block");
+
+    // Detach revokes the keeper; a fourth node trying the old bundle fails.
+    root.node.detach_account().await?;
+    let fourth = open("bundle-fourth")?;
+    let join4 = fourth
+        .node
+        .start_account_link(StartAccountLink {
+            purpose: mast_model::LinkPurpose::Join,
+            accounts_url: Some(accounts.url.clone()),
+            device_name: "Fourth".into(),
+        })
+        .await?;
+    accounts.answer_join(&join4.id, &bundle_json)?;
+    wait_for("fourth fails after detach", SYNC, || async {
+        Ok(matches!(
+            fourth.node.account_link_state().await,
+            Ok(AccountLinkState::Failed { .. })
+        ))
+    })
+    .await?;
+    ok("after detach, signing in with the old bundle is refused");
+
+    for dev in [root, first, second, third, fourth] {
+        dev.stop().await?;
+    }
     Ok(())
 }
 

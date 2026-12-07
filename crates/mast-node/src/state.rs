@@ -179,6 +179,9 @@ pub(crate) struct State {
     /// Keys this device has wrapped to a client that asked for them, so it
     /// doesn't wrap them again on every heartbeat while the ask stands.
     pub keys_answered: BTreeSet<(ClientId, StreamId, u32)>,
+    /// Stream epochs already verified (or repaired) on the relay for a valid
+    /// keeper, so refreshes only check newly seen epochs or new keepers.
+    pub keeper_keys_verified: BTreeSet<(ClientId, StreamId, u32)>,
 }
 
 impl State {

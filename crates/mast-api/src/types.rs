@@ -5,8 +5,8 @@
 //! named array, so fields can be added later without breaking clients.
 
 use mast_model::{
-    Body, Capabilities, ClientId, ClientKind, Decoded, EventId, PersonId, Proposal, Rule, RuleCaps,
-    RuleId, StreamClass, StreamId, TimeMs, Usage,
+    Body, Capabilities, ClientId, ClientKind, Decoded, EventId, LinkPurpose, PersonId, Proposal,
+    Rule, RuleCaps, RuleId, StreamClass, StreamId, TimeMs, Usage,
 };
 use serde::{Deserialize, Serialize};
 
@@ -123,6 +123,95 @@ pub struct AccountCreated {
     pub account: mast_model::AccountId,
     pub person: PersonId,
     pub device: ClientId,
+}
+
+/// `GET /account/status`: whether this device has a sign-in attached (via a
+/// keeper), whether this device can attach one, and any link currently in
+/// flight (`docs/accounts.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSignInStatus {
+    /// Whether this device belongs to a relay account (false when standalone).
+    pub has_account: bool,
+    /// Whether this device's person currently has an active keeper (sign-in attached).
+    pub signed_in: bool,
+    /// The active keeper's client id when `signed_in` is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeper: Option<ClientId>,
+    /// Whether this device can attach a sign-in now (has an active non-revoked
+    /// account, may issue, and sits at grant chain depth < 3).
+    pub can_attach: bool,
+    /// Plain-language explanation when `can_attach` is false (naming the
+    /// shallowest device to use when blocked by grant chain depth).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach_blocked_reason: Option<String>,
+    /// Configured accounts service base URL (default `https://accounts.mast.day`).
+    pub accounts_url: String,
+    /// State of the current or most recent account link started on this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<AccountLinkState>,
+}
+
+/// `POST /account/link/start`: start a `join` or `attach` link against the
+/// accounts service (`docs/accounts.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartAccountLink {
+    pub purpose: LinkPurpose,
+    /// Optional override for the accounts service URL (defaults to the node's
+    /// configured accounts URL, normally `https://accounts.mast.day`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounts_url: Option<String>,
+    /// Optional device display name (empty keeps the node's configured name).
+    #[serde(default)]
+    pub device_name: String,
+}
+
+/// Response to `POST /account/link/start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountLinkStarted {
+    pub id: String,
+    /// The URL to open in a browser or show as a QR code.
+    pub url: String,
+    /// The check code (`ABC-DEF`) to compare with the browser page.
+    pub check_code: String,
+    pub purpose: LinkPurpose,
+    pub expires_at: TimeMs,
+}
+
+/// State of an account link started on this device (`GET /account/link` and
+/// `AccountSignInStatus::link`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AccountLinkState {
+    Waiting {
+        id: String,
+        url: String,
+        check_code: String,
+        purpose: LinkPurpose,
+        expires_at: TimeMs,
+    },
+    Done {
+        purpose: LinkPurpose,
+        account: mast_model::AccountId,
+        person: PersonId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keeper: Option<ClientId>,
+    },
+    Failed {
+        reason: String,
+    },
+    Cancelled,
+}
+
+/// Response to `POST /account/link/cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountLinkCancelled {
+    pub id: String,
+}
+
+/// Response to `POST /account/detach`: the keeper client(s) revoked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountDetached {
+    pub revoked: Vec<ClientId>,
 }
 
 /// `POST /pairing/start`.
