@@ -223,7 +223,12 @@ where
 {
     let start = Instant::now();
     loop {
-        if check().await? {
+        // A check that never returns fails the wait too, saying what it was.
+        let left = timeout.saturating_sub(start.elapsed()) + Duration::from_secs(5);
+        let done = tokio::time::timeout(left, check()).await.map_err(|_| {
+            anyhow::anyhow!("timed out waiting for: {what} (a check never returned)")
+        })??;
+        if done {
             ok(format!("{what} ({} ms)", start.elapsed().as_millis()));
             return Ok(());
         }
@@ -235,6 +240,17 @@ where
 }
 
 const SYNC: Duration = Duration::from_secs(20);
+
+/// Awaits one call a scenario makes, failing with `what` if it takes longer
+/// than `limit`, so a call that hangs fails the run instead of stalling it.
+async fn within<T>(what: &str, limit: Duration, call: impl Future<Output = T>) -> Result<T> {
+    tokio::time::timeout(limit, call)
+        .await
+        .map_err(|_| anyhow::anyhow!("{what} took longer than {} s", limit.as_secs()))
+}
+
+/// How long one call to a device may take in a scenario.
+const CALL: Duration = Duration::from_secs(60);
 
 /// How far past a limit shared by two devices the total may go: one step of
 /// unsent use (`MIN_STEP_SECONDS`, 5 s) and the relay's delivery, given 2 s
@@ -1166,7 +1182,7 @@ async fn revoked_keys_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()
             })
             .map(|(_, issuer)| issuer)
     };
-    wait_for(
+    let waited = wait_for(
         "R, started again, lists a rules epoch newer than K's, announced by a device that isn't K",
         SYNC,
         || async {
@@ -1174,7 +1190,11 @@ async fn revoked_keys_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()
             Ok(rotator().is_some())
         },
     )
-    .await?;
+    .await;
+    if let Err(error) = waited {
+        let relay_error = r.node.status().await.ok().and_then(|s| s.relay_error);
+        return Err(error.context(format!("R's last relay error: {relay_error:?}")));
+    }
     let who = if rotator().as_deref() == Some(r_id.as_str()) {
         "R"
     } else {
@@ -1329,7 +1349,7 @@ async fn release_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
         },
     )
     .await?;
-    l.stop().await?;
+    within("L stopping", CALL, l.stop()).await??;
     if proxy.withheld().is_empty() {
         bail!("the proxy withheld nothing, so R and W blocked for another reason");
     }
@@ -1339,7 +1359,12 @@ async fn release_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
     if r.node.may_revoke(&a.node.device()?)? || !r.node.may_revoke(&l_id)? {
         bail!("R may revoke the root A, or may not revoke L");
     }
-    let first = r.node.release_device(l_id.clone()).await?;
+    let first = within(
+        "R revoking L and giving up its missing rules",
+        CALL,
+        r.node.release_device(l_id.clone()),
+    )
+    .await??;
     let Some(first_at) = first.at else {
         bail!("R's release wasn't stamped by the relay");
     };
@@ -1360,7 +1385,12 @@ async fn release_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
         },
     )
     .await?;
-    r.node.cancel_release(first.event.clone()).await?;
+    within(
+        "R cancelling its release",
+        CALL,
+        r.node.cancel_release(first.event.clone()),
+    )
+    .await??;
     wait_for("W sees the cancellation", SYNC, || async {
         Ok(w.node
             .releases()
@@ -1377,7 +1407,12 @@ async fn release_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
     }
     ok("after the cancelled release's time, R and W still block everything");
 
-    let second = r.node.release_device(l_id.clone()).await?;
+    let second = within(
+        "R giving up L's missing rules again",
+        CALL,
+        r.node.release_device(l_id.clone()),
+    )
+    .await??;
     let Some(second_at) = second.at else {
         bail!("R's second release wasn't stamped by the relay");
     };
