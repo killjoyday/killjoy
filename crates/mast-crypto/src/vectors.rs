@@ -2002,6 +2002,7 @@ fn model() -> Value {
                 name: name.into(),
             })
             .collect(),
+            keepers: Vec::new(),
         }),
     ];
     let bodies: Vec<Value> = events
@@ -2185,6 +2186,131 @@ fn model() -> Value {
     })
 }
 
+fn account_link() -> Value {
+    use crate::account_link::{
+        link_check_code, open_link_answer, open_link_bundle, seal_link_answer_with,
+        seal_link_bundle_with, AccountBundle, LinkId,
+    };
+    use crate::signed::sign_grant;
+    use mast_model::{AttachAnswer, AttachOffer, GRANT_VERSION};
+    use std::collections::BTreeMap;
+
+    let id_bytes: [u8; 16] = seed("account-link/id")[..16].try_into().unwrap();
+    let link_id = LinkId::from_bytes(id_bytes);
+    let (device_key, _) = stream_key("account-link/device-key");
+    let (page_key, _) = stream_key("account-link/page-key");
+    let check_code = link_check_code(&link_id, device_key.public_key());
+
+    let account = id(AccountId::new_unchecked, "a_", "account-link/account");
+    let (root, _) = identity("account-link/root");
+    let person_key = PersonKey::from_seed(&seed("account-link/person"));
+    let (keeper, _) = identity("account-link/keeper");
+    let secret = AccountSecret::from_bytes(seed("account-link/secret"));
+    let keeper_payload = GrantPayload {
+        v: GRANT_VERSION,
+        account: account.clone(),
+        client: keeper.client_id().clone(),
+        sign_key: keeper.sign_key().to_b64(),
+        enc_key: keeper.enc_key().to_b64(),
+        kind: ClientKind::Device,
+        person: person_key.person_id(),
+        person_key: Some(person_key.public_key().to_b64()),
+        streams: BTreeMap::from([(
+            ALL_STREAMS.to_owned(),
+            vec![StreamOp::Append, StreamOp::Read],
+        )]),
+        rules: Some(RuleCaps {
+            add_block: Some(AddBlockCap {
+                max_retire_ms: None,
+            }),
+            add_allow: true,
+            retire: true,
+        }),
+        issue: true,
+        issued_at: TimeMs(T0 + 1_000),
+        expires_at: None,
+        issuer: root.client_id().clone(),
+    };
+    let keeper_grant = sign_grant(&root, &keeper_payload, None);
+    let bundle = AccountBundle::build(
+        "https://relay.mast.day".into(),
+        account,
+        vec![root.sign_key().to_b64()],
+        &secret,
+        person_key.person_id(),
+        Some(TimeMs(T0)),
+        &keeper,
+        keeper_grant,
+    );
+    let join_plain = serde_json::to_string(&bundle).expect("bundle json");
+    let join_box = seal_link_answer_with(
+        device_key.public_key(),
+        &link_id,
+        join_plain.as_bytes(),
+        &mut FixedRng(seed("account-link/join-ephemeral").to_vec()),
+    )
+    .expect("seal join");
+    assert_eq!(
+        open_link_answer(&device_key, &link_id, &join_box)
+            .expect("open join")
+            .as_slice(),
+        join_plain.as_bytes()
+    );
+
+    let attach = AttachAnswer {
+        attach: AttachOffer {
+            key: page_key.public_key().to_b64(),
+            signup_ticket: None,
+        },
+    };
+    let attach_plain = serde_json::to_string(&attach).expect("attach json");
+    let attach_box = seal_link_answer_with(
+        device_key.public_key(),
+        &link_id,
+        attach_plain.as_bytes(),
+        &mut FixedRng(seed("account-link/attach-ephemeral").to_vec()),
+    )
+    .expect("seal attach");
+    assert_eq!(
+        open_link_answer(&device_key, &link_id, &attach_box)
+            .expect("open attach")
+            .as_slice(),
+        attach_plain.as_bytes()
+    );
+
+    let bundle_plain = join_plain.clone();
+    let bundle_box = seal_link_bundle_with(
+        page_key.public_key(),
+        &link_id,
+        bundle_plain.as_bytes(),
+        &mut FixedRng(seed("account-link/bundle-ephemeral").to_vec()),
+    )
+    .expect("seal bundle");
+    assert_eq!(
+        open_link_bundle(&page_key, &link_id, &bundle_box)
+            .expect("open bundle")
+            .as_slice(),
+        bundle_plain.as_bytes()
+    );
+
+    json!({
+        "link": {
+            "id": link_id.to_base32(),
+            "device_sk": b64(device_key.to_bytes().as_ref()),
+            "device_pk": device_key.public_key().to_b64(),
+            "check_code": check_code,
+            "join_plain": join_plain,
+            "join_box": join_box,
+            "attach_plain": attach_plain,
+            "attach_box": attach_box,
+            "page_sk": b64(page_key.to_bytes().as_ref()),
+            "page_pk": page_key.public_key().to_b64(),
+            "bundle_plain": bundle_plain,
+            "bundle_box": bundle_box,
+        }
+    })
+}
+
 fn all() -> Vec<(&'static str, Value)> {
     vec![
         ("event.json", event()),
@@ -2196,6 +2322,7 @@ fn all() -> Vec<(&'static str, Value)> {
         ("derivation.json", derivation()),
         ("event_unslotted.json", event_unslotted()),
         ("model.json", model()),
+        ("account_link.rs.json", account_link()),
     ]
 }
 
@@ -2265,4 +2392,135 @@ fn every_signature_verifies_from_public_fields() {
     // requests, one stream key record, two prune records (one clearing a
     // revoked app's stream); and five person signatures.
     assert_eq!(count, 52);
+}
+
+/// Checks every `testdata/vectors/account_link*.json` file so that after
+/// `account_link.ts.json` lands from the accounts-service branch, Rust checks
+/// both its own vectors and the TypeScript vectors.
+#[test]
+fn account_link_vectors_verify() {
+    use crate::account_link::{
+        link_check_code, open_link_answer, open_link_bundle, AccountBundle, AccountLink,
+        LinkAnswer, LinkId,
+    };
+
+    let mut checked = 0usize;
+    for entry in std::fs::read_dir(dir()).expect("read vectors dir") {
+        let path = entry.expect("dir entry").path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("account_link") || !name.ends_with(".json") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("read vector");
+        let value: Value = serde_json::from_str(&text).expect("parse vector json");
+        let link = &value["link"];
+
+        let link_id = LinkId::from_base32(link["id"].as_str().expect("id")).expect("valid link id");
+        let device_sk: [u8; 32] = from_b64(link["device_sk"].as_str().expect("device_sk"))
+            .expect("b64")
+            .try_into()
+            .expect("32 bytes");
+        let device_key = EncKeyPair::from_bytes(&device_sk);
+        assert_eq!(
+            device_key.public_key().to_b64(),
+            link["device_pk"].as_str().expect("device_pk"),
+            "{name}: device_pk"
+        );
+        assert_eq!(
+            link_check_code(&link_id, device_key.public_key()),
+            link["check_code"].as_str().expect("check_code"),
+            "{name}: check_code"
+        );
+
+        let page_sk: [u8; 32] = from_b64(link["page_sk"].as_str().expect("page_sk"))
+            .expect("b64")
+            .try_into()
+            .expect("32 bytes");
+        let page_key = EncKeyPair::from_bytes(&page_sk);
+        assert_eq!(
+            page_key.public_key().to_b64(),
+            link["page_pk"].as_str().expect("page_pk"),
+            "{name}: page_pk"
+        );
+
+        let join_plain = link["join_plain"].as_str().expect("join_plain");
+        let join_box = link["join_box"].as_str().expect("join_box");
+        let opened_join = open_link_answer(&device_key, &link_id, join_box).expect("open join_box");
+        assert_eq!(
+            std::str::from_utf8(&opened_join).expect("utf8"),
+            join_plain,
+            "{name}: join_plain"
+        );
+        let account_link = AccountLink::from_parts(link_id.clone(), device_key.clone());
+        match account_link
+            .open_answer(join_box)
+            .expect("parse join answer")
+        {
+            LinkAnswer::Join(bundle) => {
+                bundle.keeper_identity().expect("valid keeper identity");
+                bundle.account_secret().expect("valid account secret");
+            }
+            LinkAnswer::Attach(_) => panic!("{name}: expected join bundle"),
+        }
+
+        let attach_plain = link["attach_plain"].as_str().expect("attach_plain");
+        let attach_box = link["attach_box"].as_str().expect("attach_box");
+        let opened_attach =
+            open_link_answer(&device_key, &link_id, attach_box).expect("open attach_box");
+        assert_eq!(
+            std::str::from_utf8(&opened_attach).expect("utf8"),
+            attach_plain,
+            "{name}: attach_plain"
+        );
+        match account_link
+            .open_answer(attach_box)
+            .expect("parse attach answer")
+        {
+            LinkAnswer::Attach(offer) => {
+                assert_eq!(
+                    offer.key,
+                    page_key.public_key().to_b64(),
+                    "{name}: offer key"
+                );
+            }
+            LinkAnswer::Join(_) => panic!("{name}: expected attach offer"),
+        }
+
+        let bundle_plain = link["bundle_plain"].as_str().expect("bundle_plain");
+        let bundle_box = link["bundle_box"].as_str().expect("bundle_box");
+        let opened_bundle =
+            open_link_bundle(&page_key, &link_id, bundle_box).expect("open bundle_box");
+        assert_eq!(
+            std::str::from_utf8(&opened_bundle).expect("utf8"),
+            bundle_plain,
+            "{name}: bundle_plain"
+        );
+        let bundle: AccountBundle = serde_json::from_str(bundle_plain).expect("parse bundle_plain");
+        bundle.keeper_identity().expect("valid bundle keeper");
+
+        // Re-sealing with our implementation must also open cleanly.
+        let resealed = account_link
+            .seal_bundle(page_key.public_key(), &bundle)
+            .expect("reseal bundle");
+        let reopened = open_link_bundle(&page_key, &link_id, &resealed).expect("reopen");
+        let reparsed: AccountBundle = serde_json::from_slice(&reopened).expect("reparse resealed");
+        assert_eq!(reparsed, bundle, "{name}: round-trip bundle");
+
+        checked += 1;
+    }
+    assert!(checked >= 1, "expected at least account_link.rs.json");
+}
+
+#[test]
+#[ignore = "writes target/tmp/account_link.rs.json for rcargo --pull"]
+fn write_account_link_vector() {
+    let text = serde_json::to_string_pretty(&account_link()).expect("json") + "\n";
+    let out =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/account_link.rs.json");
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).expect("create target/tmp");
+    }
+    std::fs::write(&out, text).expect("write vector");
 }

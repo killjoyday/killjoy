@@ -707,10 +707,16 @@ pub struct Snapshot {
     pub state: serde_json::Value,
 }
 
-/// The streams whose ids can't be derived. Replaced through its slot.
+/// The streams whose ids can't be derived, plus any keepers for the sender's
+/// person. Replaced through its slot.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Directory {
     pub streams: Vec<DirectoryEntry>,
+    /// Client ids of keepers for the sender's person (active and revoked),
+    /// kept in the encrypted directory so the relay can't tell a keeper from
+    /// a real device (`docs/protocol.md`, "Keepers").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keepers: Vec<ClientId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
