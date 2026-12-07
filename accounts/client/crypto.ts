@@ -5,6 +5,12 @@
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import {
+  type AdmitAccess,
+  admitWithBundle,
+  renewWithBundle,
+  revokeWithBundle,
+} from "../../sdk/ts/src/client.ts";
+import {
   b64,
   concat,
   fromB64,
@@ -18,7 +24,17 @@ import {
 import { hpkeSeal } from "../../sdk/ts/src/hpke.ts";
 import { EncKeyPair } from "../../sdk/ts/src/keys.ts";
 
-export { b64, fromB64, fromBase32, randomBytes, EncKeyPair };
+export {
+  type AdmitAccess,
+  admitWithBundle,
+  b64,
+  fromB64,
+  fromBase32,
+  randomBytes,
+  renewWithBundle,
+  revokeWithBundle,
+  EncKeyPair,
+};
 
 export const LINK_INFO = "mast/account/link/v1";
 export const BUNDLE_INFO = "mast/account/bundle/v1";

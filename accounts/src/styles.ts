@@ -284,6 +284,19 @@ footer.foot a {
   border-bottom: 1px solid var(--rule);
 }
 
+.redirect-banner {
+  padding: 12px 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+}
+
+.redirect-host {
+  margin-top: 4px;
+  font-size: 18px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
 .notice {
   padding: 10px 14px;
   border-radius: var(--radius);

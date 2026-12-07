@@ -286,6 +286,7 @@ export async function deleteSignIn(
 
   // Delete child rows explicitly alongside users (SQLite foreign_keys may vary per connection).
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM connections WHERE user_id = ?").bind(userId),
     env.DB.prepare("DELETE FROM bundles WHERE user_id = ?").bind(userId),
     env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId),
     env.DB.prepare("DELETE FROM passkeys WHERE user_id = ?").bind(userId),

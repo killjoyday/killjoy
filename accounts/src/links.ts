@@ -4,7 +4,8 @@
 // Each link lives 10 minutes from its first write. Each side is write-once
 // (identical retries return 200; a different value returns 409 conflict).
 
-import { LINK_ID_RE, computeCheckCode, tryFromB64, tryFromBase32 } from "./crypto";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { CLIENT_ID_RE, LINK_ID_RE, base32, computeCheckCode, sha256, tryFromB64, tryFromBase32 } from "./crypto";
 import type { LinkRow } from "./db";
 import { HttpError } from "./http";
 
@@ -13,6 +14,8 @@ export const LINK_TTL_MS = 10 * 60 * 1000;
 export const MIN_LINK_BOX_BYTES = 48;
 export const MAX_LINK_BOX_BYTES = 16 * 1024;
 const MAX_NAME_LENGTH = 128;
+const MAX_HOST_LENGTH = 255;
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 
 export interface CreateLinkInput {
   id: string;
@@ -20,6 +23,25 @@ export interface CreateLinkInput {
   name: string;
   kind: "device" | "app";
   purpose: "join" | "attach";
+}
+
+export interface CreateAgentLinkInput {
+  id: string;
+  key: string;
+  client: string;
+  sign_key: string;
+  enc_key: string;
+  app: {
+    name: string;
+    host: string;
+  };
+  return_to: string;
+}
+
+export interface CreateAgentLinkResult {
+  status: 200 | 201;
+  id: string;
+  expires_at: number;
 }
 
 export function validateLinkId(id: unknown): { id: string; bytes: Uint8Array } {
@@ -67,16 +89,18 @@ export async function createLink(
 
   const name = body.name.trim();
   const existing = await db.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
+  if (
+    existing &&
+    existing.expires_at > now &&
+    existing.kind === body.kind &&
+    existing.device_key === body.key &&
+    existing.name === name &&
+    existing.purpose === body.purpose
+  ) {
+    return { status: 200, id, expiresAt: existing.expires_at };
+  }
   if (existing) {
     if (existing.expires_at > now) {
-      if (
-        existing.device_key === body.key &&
-        existing.name === name &&
-        existing.kind === body.kind &&
-        existing.purpose === body.purpose
-      ) {
-        return { status: 200, id, expiresAt: existing.expires_at };
-      }
       throw new HttpError("conflict", "link id is already in use");
     }
     await db.prepare("DELETE FROM links WHERE id = ? AND expires_at <= ?").bind(id, now).run();
@@ -108,6 +132,125 @@ export async function createLink(
   }
 
   return { status: 201, id, expiresAt };
+}
+
+/**
+ * Creates a short-lived agent link for the hosted connector (`docs/connector.md`,
+ * "Connecting / By signing in"). Reachable only via the Worker's RPC entrypoint
+ * over a service binding — never through the public `POST /v1/links` route.
+ */
+export async function createAgentLink(
+  db: D1Database,
+  rawInput: unknown,
+  allowedConnectorOrigins: readonly string[],
+  now = Date.now(),
+): Promise<CreateAgentLinkResult> {
+  if (typeof rawInput !== "object" || rawInput === null || Array.isArray(rawInput)) {
+    throw new HttpError("bad_request", "agent link input must be an object");
+  }
+  const input = rawInput as Record<string, unknown>;
+  const { id } = validateLinkId(input.id);
+
+  if (typeof input.key !== "string" || tryFromB64(input.key)?.byteLength !== 32) {
+    throw new HttpError("bad_request", "key must be a 32-byte base64url X25519 public key");
+  }
+  if (typeof input.sign_key !== "string") {
+    throw new HttpError("bad_request", "sign_key must be a 32-byte base64url Ed25519 public key");
+  }
+  const signKeyBytes = tryFromB64(input.sign_key);
+  if (!signKeyBytes || signKeyBytes.byteLength !== 32) {
+    throw new HttpError("bad_request", "sign_key must be a 32-byte base64url Ed25519 public key");
+  }
+  try {
+    ed25519.Point.fromBytes(signKeyBytes, false);
+  } catch {
+    throw new HttpError("bad_request", "sign_key is not a valid Ed25519 public key");
+  }
+  const derivedClient = "c_" + base32(sha256(signKeyBytes).subarray(0, 16));
+  if (typeof input.client !== "string" || !CLIENT_ID_RE.test(input.client) || input.client !== derivedClient) {
+    throw new HttpError("bad_request", "client must match the id derived from sign_key");
+  }
+  if (typeof input.enc_key !== "string" || tryFromB64(input.enc_key)?.byteLength !== 32) {
+    throw new HttpError("bad_request", "enc_key must be a 32-byte base64url X25519 public key");
+  }
+
+  if (typeof input.app !== "object" || input.app === null || Array.isArray(input.app)) {
+    throw new HttpError("bad_request", "app must be an object with name and host");
+  }
+  const app = input.app as Record<string, unknown>;
+  if (typeof app.name !== "string" || CONTROL_CHARS_RE.test(app.name)) {
+    throw new HttpError("bad_request", `app.name must be a string up to ${MAX_NAME_LENGTH} characters`);
+  }
+  const appName = app.name.trim();
+  if (!appName || appName.length > MAX_NAME_LENGTH) {
+    throw new HttpError("bad_request", `app.name must be 1 to ${MAX_NAME_LENGTH} characters`);
+  }
+  if (typeof app.host !== "string" || CONTROL_CHARS_RE.test(app.host) || /\s/.test(app.host.trim())) {
+    throw new HttpError("bad_request", `app.host must be a hostname up to ${MAX_HOST_LENGTH} characters`);
+  }
+  const appHost = app.host.trim();
+  if (!appHost || appHost.length > MAX_HOST_LENGTH) {
+    throw new HttpError("bad_request", `app.host must be 1 to ${MAX_HOST_LENGTH} characters`);
+  }
+
+  if (typeof input.return_to !== "string") {
+    throw new HttpError("bad_request", "return_to must be a URL on an allowed connector origin");
+  }
+  let returnUrl: URL;
+  try {
+    returnUrl = new URL(input.return_to);
+  } catch {
+    throw new HttpError("bad_request", "return_to must be a valid URL");
+  }
+  if (
+    (returnUrl.protocol !== "https:" && returnUrl.protocol !== "http:") ||
+    returnUrl.username !== "" ||
+    returnUrl.password !== "" ||
+    !allowedConnectorOrigins.includes(returnUrl.origin)
+  ) {
+    throw new HttpError("bad_request", "return_to must be on an allowed connector origin");
+  }
+  const returnTo = returnUrl.toString();
+
+  const matches = (row: LinkRow): boolean =>
+    row.kind === "agent" &&
+    row.device_key === input.key &&
+    row.name === appName &&
+    row.client_id === input.client &&
+    row.sign_key === input.sign_key &&
+    row.enc_key === input.enc_key &&
+    row.app_host === appHost &&
+    row.return_to === returnTo;
+
+  const existing = await db.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
+  if (existing) {
+    if (existing.expires_at > now) {
+      if (matches(existing)) return { status: 200, id, expires_at: existing.expires_at };
+      throw new HttpError("conflict", "link id is already in use");
+    }
+    await db.prepare("DELETE FROM links WHERE id = ? AND expires_at <= ?").bind(id, now).run();
+  }
+
+  const expiresAt = now + LINK_TTL_MS;
+  try {
+    await db
+      .prepare(
+        `INSERT INTO links
+           (id, device_key, name, kind, purpose, user_id, answer_box, bundle_box,
+            client_id, sign_key, enc_key, app_host, return_to, created_at, expires_at)
+         VALUES (?, ?, ?, 'agent', 'join', NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(id, input.key, appName, input.client, input.sign_key, input.enc_key, appHost, returnTo, now, expiresAt)
+      .run();
+  } catch {
+    const raced = await db.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
+    if (raced && raced.expires_at > now && matches(raced)) {
+      return { status: 200, id, expires_at: raced.expires_at };
+    }
+    throw new HttpError("conflict", "link id is already in use");
+  }
+
+  return { status: 201, id, expires_at: expiresAt };
 }
 
 export async function putLinkAnswer(
@@ -144,6 +287,20 @@ export async function putLinkAnswer(
     }
     throw new HttpError("conflict", "link answer has already been written");
   }
+
+  if (link.kind === "agent" && link.client_id && link.app_host !== null) {
+    await db
+      .prepare(
+        `INSERT INTO connections (user_id, client_id, app_name, app_host, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, client_id) DO UPDATE SET
+           app_name = excluded.app_name,
+           app_host = excluded.app_host`,
+      )
+      .bind(userId, link.client_id, link.name, link.app_host, now)
+      .run();
+  }
+
   return 201;
 }
 
@@ -168,6 +325,9 @@ export async function putLinkBundle(
   const link = await db.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
   if (!link || link.expires_at <= now) {
     throw new HttpError("not_found", "link not found or expired");
+  }
+  if (link.kind === "agent") {
+    throw new HttpError("conflict", "agent links do not accept bundles");
   }
   // No check of `purpose`: a join is answered with an offer to make an account
   // when the sign-in has none (`renderLinkPage`), and the device then sends a
