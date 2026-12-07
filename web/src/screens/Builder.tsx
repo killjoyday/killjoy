@@ -1,13 +1,14 @@
 import type { ComponentChildren } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
-import type { Action, Cmp, Rule, RuleKind, Scope, SilencePolicy } from '../api/types';
+import type { Action, Cmp, Rule, RuleKind, Scope, SilencePolicy, WayThrough } from '../api/types';
 import {
   addChild,
   addToRoot,
   draftIssues,
   draftToRule,
   emptyDraft,
+  generateRuleId,
   item,
   move,
   newCondition,
@@ -20,6 +21,7 @@ import {
   type CondKind,
   type CondNode,
   type Draft,
+  type ExitKind,
   type Issue,
   type Item,
   type Section,
@@ -36,6 +38,7 @@ import {
   targetText,
 } from '../lib/describe';
 import { durationWords } from '../lib/format';
+import { wayText } from '../lib/ways';
 import { go, href } from '../lib/route';
 import { browserZone, isZone, isoDateTime, parseIsoDateTime } from '../lib/time';
 import { api, connection, ctx, currentNow, devices, refreshRules, rules, status, zone } from '../state/store';
@@ -634,7 +637,17 @@ export function Builder({ fromId }: { fromId: string | null }) {
   const local = useMemo(() => draftIssues(draft), [draft]);
   const issues = [...(showIssues ? local : []), ...(serverIssue ? [serverIssue] : [])];
   const rule = draftToRule(draft);
-  const preview: Rule = { id: 'r_preview', owner: c.person ?? 'p_you', subject: c.person ?? 'p_you', ...rule } as Rule;
+  const preview: Rule = { id: rule.id ?? 'r_preview', owner: c.person ?? 'p_you', subject: c.person ?? 'p_you', ...rule } as Rule;
+  const previewWay: WayThrough | undefined =
+    draft.kind === 'block' && draft.hasExit && (draft.exitKind === 'passes' || draft.exitKind === 'ask')
+      ? {
+          how: { kind: 'ask', wait_minutes: draft.exitKind === 'passes' ? 0 : draft.wayWaitMinutes },
+          opens_minutes: draft.wayOpensMinutes,
+          ...(draft.exitKind === 'passes' || draft.wayCapCount > 0
+            ? { cap: { count: draft.wayCapCount, per: draft.wayCapPer } }
+            : {}),
+        }
+      : undefined;
   // How the condition editor names the rule's own target: "Time spent on video".
   const targetWord = draft.targetMode === 'any' && draft.matchers.length === 0 ? 'the target' : targetText(rule.target, c);
   const offline = connection.value === 'offline';
@@ -730,27 +743,125 @@ export function Builder({ fromId }: { fromId: string | null }) {
             help="An exit lifts this rule (and only this one) while it holds, or for a set time once it first holds: focus time earned, a tag scanned, a partner’s approval."
           >
             <label class="check">
-              <input type="checkbox" checked={draft.hasExit} onChange={(e) => update({ hasExit: e.currentTarget.checked })} />
+              <input
+                type="checkbox"
+                checked={draft.hasExit}
+                onChange={(e) => {
+                  const checked = e.currentTarget.checked;
+                  update({
+                    hasExit: checked,
+                    ...(checked && (draft.exitKind === 'passes' || draft.exitKind === 'ask') && !draft.ruleId
+                      ? { ruleId: generateRuleId() }
+                      : {}),
+                  });
+                }}
+              />
               This block has an exit
             </label>
             {draft.hasExit && (
               <div class="stack" style={{ marginTop: '12px' }}>
-                <ConditionEditor node={draft.exit} onChange={(n) => update({ exit: n })} issues={issues} root={draft.exit} setRoot={(n) => update({ exit: n })} target={targetWord} />
-                <AddCondition label="Add an exit condition" onAdd={(k) => update({ exit: addToRoot(draft.exit, newCondition(k, currentNow())) })} />
-                <fieldset>
-                  <legend class="field-label">Once it holds</legend>
-                  <div class="row">
-                    <label class="check">
-                      <input type="radio" name="grant" checked={draft.grantsMs === null} onChange={() => update({ grantsMs: null })} />
-                      Lift the rule only while it holds
-                    </label>
-                    <label class="check">
-                      <input type="radio" name="grant" checked={draft.grantsMs !== null} onChange={() => update({ grantsMs: 30 * 60_000 })} />
-                      Lift it for
-                    </label>
-                    {draft.grantsMs !== null && <DurationInput label="Lift for" value={draft.grantsMs} onChange={(ms) => update({ grantsMs: ms })} />}
+                <Segmented
+                  label="Exit kind"
+                  value={draft.exitKind}
+                  options={[
+                    ['passes', 'Passes'],
+                    ['ask', 'Ask, then wait'],
+                    ['custom', 'Custom condition'],
+                  ]}
+                  onChange={(k: ExitKind) =>
+                    update({
+                      exitKind: k,
+                      ...((k === 'passes' || k === 'ask') && !draft.ruleId ? { ruleId: generateRuleId() } : {}),
+                    })
+                  }
+                />
+                {draft.exitKind === 'passes' && (
+                  <div class="fields">
+                    <Field label="Passes">
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={draft.wayCapCount}
+                        onInput={(e) => update({ wayCapCount: Math.max(1, Math.round(Number(e.currentTarget.value) || 0)) })}
+                      />
+                    </Field>
+                    <Field label="Per">
+                      <select value={draft.wayCapPer} onChange={(e) => update({ wayCapPer: e.currentTarget.value as 'day' | 'week' })}>
+                        <option value="day">day</option>
+                        <option value="week">week</option>
+                      </select>
+                    </Field>
+                    <Field label="Each pass opens for (minutes)">
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={draft.wayOpensMinutes}
+                        onInput={(e) => update({ wayOpensMinutes: Math.max(1, Math.round(Number(e.currentTarget.value) || 0)) })}
+                      />
+                    </Field>
                   </div>
-                </fieldset>
+                )}
+                {draft.exitKind === 'ask' && (
+                  <div class="fields">
+                    <Field label="Wait before opening (minutes)">
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={draft.wayWaitMinutes}
+                        onInput={(e) => update({ wayWaitMinutes: Math.max(1, Math.round(Number(e.currentTarget.value) || 0)) })}
+                      />
+                    </Field>
+                    <Field label="Opens for (minutes)">
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={draft.wayOpensMinutes}
+                        onInput={(e) => update({ wayOpensMinutes: Math.max(1, Math.round(Number(e.currentTarget.value) || 0)) })}
+                      />
+                    </Field>
+                    <Field label="Limit (0 for no cap)">
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={draft.wayCapCount}
+                        onInput={(e) => update({ wayCapCount: Math.max(0, Math.round(Number(e.currentTarget.value) || 0)) })}
+                      />
+                    </Field>
+                    {draft.wayCapCount > 0 && (
+                      <Field label="Per">
+                        <select value={draft.wayCapPer} onChange={(e) => update({ wayCapPer: e.currentTarget.value as 'day' | 'week' })}>
+                          <option value="day">day</option>
+                          <option value="week">week</option>
+                        </select>
+                      </Field>
+                    )}
+                  </div>
+                )}
+                {draft.exitKind === 'custom' && (
+                  <>
+                    <ConditionEditor node={draft.exit} onChange={(n) => update({ exit: n })} issues={issues} root={draft.exit} setRoot={(n) => update({ exit: n })} target={targetWord} />
+                    <AddCondition label="Add an exit condition" onAdd={(k) => update({ exit: addToRoot(draft.exit, newCondition(k, currentNow())) })} />
+                    <fieldset>
+                      <legend class="field-label">Once it holds</legend>
+                      <div class="row">
+                        <label class="check">
+                          <input type="radio" name="grant" checked={draft.grantsMs === null} onChange={() => update({ grantsMs: null })} />
+                          Lift the rule only while it holds
+                        </label>
+                        <label class="check">
+                          <input type="radio" name="grant" checked={draft.grantsMs !== null} onChange={() => update({ grantsMs: 30 * 60_000 })} />
+                          Lift it for
+                        </label>
+                        {draft.grantsMs !== null && <DurationInput label="Lift for" value={draft.grantsMs} onChange={(ms) => update({ grantsMs: ms })} />}
+                      </div>
+                    </fieldset>
+                  </>
+                )}
               </div>
             )}
           </Step>
@@ -844,7 +955,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
           <h2>As you’ve written it</h2>
         </div>
         <div class="reading" aria-live="polite">
-          {ruleParagraph(preview, c).map((p, i) => (
+          {ruleParagraph(preview, c, previewWay).map((p, i) => (
             <p key={i} class={i ? 'secondary' : ''}>
               {p}
             </p>
@@ -894,7 +1005,9 @@ export function Builder({ fromId }: { fromId: string | null }) {
           <p>It counts at once against blocks added after it. Against each existing block it waits that block’s own retirement terms before it wins.</p>
         )}
         <p>{retireText(preview, c)}</p>
-        {draft.hasExit && draft.kind === 'block' && <p class="muted">{exitText(rule.unless!, c)}</p>}
+        {draft.hasExit && draft.kind === 'block' && (
+          <p class="muted">{previewWay ? wayText(previewWay) : exitText(rule.unless!, c)}</p>
+        )}
         {original && original.retired === undefined && (
           <label class="check" style={{ alignItems: 'flex-start' }}>
             <input type="checkbox" checked={retireOld} onChange={(e) => setRetireOld(e.currentTarget.checked)} style={{ marginTop: '4px' }} />

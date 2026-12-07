@@ -58,6 +58,25 @@ export type CondNode =
   | { id: string; kind: 'place'; name: string; scope: Scope };
 
 export type CondKind = CondNode['kind'];
+export type ExitKind = 'custom' | 'passes' | 'ask';
+
+const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
+
+export function generateRuleId(): string {
+  const bytes = new Uint8Array(26);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let id = 'r_';
+  for (let i = 0; i < bytes.length; i += 1) {
+    id += BASE32_ALPHABET[bytes[i]! & 31];
+  }
+  return id;
+}
 
 export interface Item<T> {
   id: string;
@@ -67,10 +86,17 @@ export interface Item<T> {
 export interface Draft {
   kind: RuleKind;
   name: string;
+  /** Optional preset rule id when a pass/ask exit binds to the rule's own id. */
+  ruleId?: string;
   targetMode: 'any' | 'all_except';
   matchers: Item<Matcher>[];
   when: CondNode;
   hasExit: boolean;
+  exitKind: ExitKind;
+  wayOpensMinutes: number;
+  wayWaitMinutes: number;
+  wayCapCount: number;
+  wayCapPer: 'day' | 'week';
   exit: CondNode;
   /** null: lifted only while the exit holds. */
   grantsMs: number | null;
@@ -128,6 +154,11 @@ export function emptyDraft(kind: RuleKind = 'block'): Draft {
     matchers: [],
     when: newCondition('always'),
     hasExit: false,
+    exitKind: 'custom',
+    wayOpensMinutes: 10,
+    wayWaitMinutes: 15,
+    wayCapCount: 2,
+    wayCapPer: 'day',
     exit: newCondition('aggregate'),
     grantsMs: 30 * 60_000,
     actions: kind === 'block' ? [item<Action>({ do: 'block' })] : [],
@@ -225,9 +256,55 @@ function condRequiredVersion(node: CondNode): number {
   }
 }
 
-/** The rule to send to `POST /rules`. Id, owner and subject are left to the service. */
+const WAY_TRIGGER_MS = 60_000;
+const ASK_GOOD_FOR_MS = 3_600_000;
+
+function wayExit(d: Draft, ruleId: string): NonNullable<Rule['unless']> {
+  const uses: Source = {
+    events: {
+      type: 'core/attestation',
+      matching: { kind: 'pass', subject: ruleId },
+    },
+  };
+  const happened = (withinMs: number): Condition => ({
+    aggregate: {
+      source: uses,
+      window: { rolling_ms: withinMs },
+      scope: 'local',
+      cmp: 'at_least',
+      value: 1,
+    },
+  });
+  const parts: Condition[] =
+    d.exitKind === 'passes'
+      ? [happened(WAY_TRIGGER_MS)]
+      : [
+          happened(d.wayWaitMinutes * 60_000 + ASK_GOOD_FOR_MS),
+          { not: happened(d.wayWaitMinutes * 60_000) },
+        ];
+  if (d.exitKind === 'passes' || d.wayCapCount > 0) {
+    parts.push({
+      aggregate: {
+        source: uses,
+        window: d.wayCapPer,
+        scope: 'local',
+        cmp: 'under',
+        value: d.wayCapCount + 1,
+      },
+    });
+  }
+  return {
+    when: parts.length === 1 ? parts[0]! : { all: parts },
+    grants_ms: d.wayOpensMinutes * 60_000,
+  };
+}
+
+/** The rule to send to `POST /rules`. Id, owner and subject are left to the service unless a pass/ask exit binds to the rule id. */
 export function draftToRule(d: Draft): NewRule {
-  const required = Math.max(condRequiredVersion(d.when), d.hasExit ? condRequiredVersion(d.exit) : 1);
+  const required = Math.max(
+    condRequiredVersion(d.when),
+    d.hasExit && d.exitKind === 'custom' ? condRequiredVersion(d.exit) : 1,
+  );
   const rule: NewRule = {
     kind: d.kind,
     target: d.targetMode === 'any' ? { any: d.matchers.map((m) => m.value) } : { all_except: d.matchers.map((m) => m.value) },
@@ -240,12 +317,18 @@ export function draftToRule(d: Draft): NewRule {
   if (d.kind === 'block') {
     rule.action = d.actions.map((a) => a.value);
     if (d.hasExit) {
-      rule.unless = {
-        when: conditionOf(d.exit),
-        ...(d.grantsMs !== null ? { grants_ms: d.grantsMs } : {}),
-        ...(d.exitLabel ? { label: d.exitLabel } : {}),
-        ...(d.exitUrl ? { url: d.exitUrl } : {}),
-      };
+      if (d.exitKind === 'passes' || d.exitKind === 'ask') {
+        const id = d.ruleId ?? generateRuleId();
+        rule.id = id;
+        rule.unless = wayExit(d, id);
+      } else {
+        rule.unless = {
+          when: conditionOf(d.exit),
+          ...(d.grantsMs !== null ? { grants_ms: d.grantsMs } : {}),
+          ...(d.exitLabel ? { label: d.exitLabel } : {}),
+          ...(d.exitUrl ? { url: d.exitUrl } : {}),
+        };
+      }
     }
     rule.retire = { delay_ms: d.delayMs };
     if (d.notBefore !== null) rule.retire.not_before = d.notBefore;
@@ -475,8 +558,27 @@ export function draftIssues(d: Draft): Issue[] {
   if (d.kind === 'block') {
     if (d.actions.length === 0) out.push({ section: 'actions', message: 'A block needs at least one action.' });
     if (d.hasExit) {
-      conditionIssues(d.exit, 'exit', out);
-      if (d.exit.kind === 'always') out.push({ section: 'exit', message: 'An exit that always holds means the rule never applies.' });
+      if (d.exitKind === 'passes') {
+        if (!Number.isFinite(d.wayOpensMinutes) || d.wayOpensMinutes < 1) {
+          out.push({ section: 'exit', message: 'Say how many minutes each pass opens it for.' });
+        }
+        if (!Number.isFinite(d.wayCapCount) || d.wayCapCount < 1) {
+          out.push({ section: 'exit', message: 'Passes need a cap of at least 1.' });
+        }
+      } else if (d.exitKind === 'ask') {
+        if (!Number.isFinite(d.wayWaitMinutes) || d.wayWaitMinutes < 1) {
+          out.push({ section: 'exit', message: 'Say how many minutes to wait after asking.' });
+        }
+        if (!Number.isFinite(d.wayOpensMinutes) || d.wayOpensMinutes < 1) {
+          out.push({ section: 'exit', message: 'Say how many minutes it opens for.' });
+        }
+        if (!Number.isFinite(d.wayCapCount) || d.wayCapCount < 0) {
+          out.push({ section: 'exit', message: 'The cap can’t be negative.' });
+        }
+      } else {
+        conditionIssues(d.exit, 'exit', out);
+        if (d.exit.kind === 'always') out.push({ section: 'exit', message: 'An exit that always holds means the rule never applies.' });
+      }
     }
     if (d.delayMs < 0) out.push({ section: 'retire', message: 'The delay can’t be negative.' });
   }

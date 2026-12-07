@@ -11,7 +11,7 @@ import { go, href, route } from "../../web/src/lib/route";
 import { Mark } from "../../web/src/mark.gen";
 import { Settings } from "../../web/src/screens/Settings";
 import { connection, now, start, status, useBackend } from "../../web/src/state/store";
-import { isAllowedIncognitoAccess } from "./browser-api";
+import { ext, isAllowedIncognitoAccess } from "./browser-api";
 import {
   ExtensionApi,
   extensionWatch,
@@ -51,9 +51,19 @@ function ServiceModePage({ mode }: { mode: MastModeResponse }) {
           desktop dashboard.
         </p>
         {mode.replaced_device && (
-          <div class="banner" role="alert" data-testid="replaced-device-notice">
-            <strong>This browser stopped running as its own device.</strong>{" "}
-            {mode.replaced_device.message}
+          <div
+            role="alert"
+            data-testid="replaced-device-notice"
+            style={{
+              borderTop: "1px solid var(--hairline)",
+              borderBottom: "1px solid var(--hairline)",
+              padding: "14px 0",
+            }}
+          >
+            <div style={{ color: "var(--brass)", fontWeight: 600, marginBottom: "4px" }}>
+              This browser stopped running as its own device
+            </div>
+            <p class="small muted">{mode.replaced_device.message}</p>
           </div>
         )}
         {mode.service_dashboard ? (
@@ -191,6 +201,31 @@ function ExtensionApp() {
       }
       setChecking(false);
     })();
+    // Switch cleanly to ServiceModePage if the desktop service takes over while
+    // this tab is already open.
+    const runtime = ext().runtime;
+    let watchPort: chrome.runtime.Port | null = null;
+    try {
+      watchPort = runtime.connect({ name: "mast/watch" });
+      watchPort.onMessage.addListener((raw: unknown) => {
+        if (raw && typeof raw === "object" && (raw as { kind?: string }).kind === "status") {
+          void getExtensionMode().then((next) => {
+            if (next?.mode === "service") {
+              setMode(next);
+            }
+          });
+        }
+      });
+    } catch {
+      watchPort = null;
+    }
+    return () => {
+      try {
+        watchPort?.disconnect();
+      } catch {
+        // Already disconnected.
+      }
+    };
   }, []);
 
   if (checking) {

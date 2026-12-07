@@ -75,6 +75,55 @@ describe('draft and rule', () => {
     expect(rule.retire).toBeUndefined();
     expect(rule.unless).toBeUndefined();
   });
+
+  it('builds a pass exit bound to the rule id', () => {
+    const d = emptyDraft('block');
+    d.name = 'Reddit with passes';
+    d.matchers = [item({ domain: 'reddit.com' })];
+    d.hasExit = true;
+    d.exitKind = 'passes';
+    d.ruleId = 'r_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    d.wayCapCount = 2;
+    d.wayCapPer = 'day';
+    d.wayOpensMinutes = 10;
+    const rule = draftToRule(d);
+    expect(rule.id).toBe('r_aaaaaaaaaaaaaaaaaaaaaaaaaa');
+    expect(rule.unless).toEqual({
+      when: {
+        all: [
+          {
+            aggregate: {
+              source: {
+                events: {
+                  type: 'core/attestation',
+                  matching: { kind: 'pass', subject: 'r_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+                },
+              },
+              window: { rolling_ms: 60_000 },
+              scope: 'local',
+              cmp: 'at_least',
+              value: 1,
+            },
+          },
+          {
+            aggregate: {
+              source: {
+                events: {
+                  type: 'core/attestation',
+                  matching: { kind: 'pass', subject: 'r_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+                },
+              },
+              window: 'day',
+              scope: 'local',
+              cmp: 'under',
+              value: 3,
+            },
+          },
+        ],
+      },
+      grants_ms: 600_000,
+    });
+  });
 });
 
 describe('issues', () => {
