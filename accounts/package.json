@@ -1,0 +1,30 @@
+{
+  "name": "mast-accounts",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "dev": "pnpm build:client && wrangler dev",
+    "deploy": "pnpm build:client && wrangler deploy",
+    "test": "pnpm build:client && vitest run",
+    "test:browser": "pnpm build:client && playwright test",
+    "typecheck": "pnpm build:client && wrangler types --check && tsc -p . && tsc -p client && tsc -p test",
+    "types": "wrangler types",
+    "vectors": "node --experimental-strip-types scripts/generate-vector.ts"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.4.0",
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.3",
+    "@playwright/test": "1.65.2",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vite": "8.4.1",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
+  }
+}
