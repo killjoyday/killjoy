@@ -1,33 +1,22 @@
 // mast-connector Cloudflare Worker.
-// Step (a) entry: landing page, static CSS, and Streamable HTTP /mcp routed to
-// a Connection Durable Object. OAuth wraps this in the next commit.
+// OAuth 2.1 authorization server + protected MCP Streamable HTTP resource at /mcp.
 
+import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+import { getOAuthApi } from "@cloudflare/workers-oauth-provider";
 import { Connection } from "./connection.ts";
-import { PAGE_CSS, renderLandingPage } from "./pages.ts";
+import {
+  extractConnectionIdFromToken,
+  getOAuthForOrigin,
+  revokeAllGrantsForConnection,
+} from "./oauth.ts";
 
 export { Connection };
 
-const SECURITY_HEADERS: Record<string, string> = {
-  "content-security-policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "same-origin",
-  "x-frame-options": "DENY",
-  "cache-control": "no-store",
-};
-
-function withSecurityHeaders(response: Response): Response {
-  const out = new Response(response.body, response);
-  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
-    if (!out.headers.has(k)) out.headers.set(k, v);
-  }
-  return out;
-}
-
-export async function handleMcpHttp(
+async function handleMcpHttp(
   request: Request,
   env: Env,
   connectionId: string,
+  oauthApi: OAuthHelpers,
 ): Promise<Response> {
   if (request.method === "GET") {
     return new Response("Method Not Allowed", {
@@ -83,9 +72,15 @@ export async function handleMcpHttp(
     }
     const dispatched = await stub.handleMcp(connectionId, JSON.stringify(item));
     if (dispatched.kind === "revoked") {
+      await revokeAllGrantsForConnection(oauthApi, connectionId);
       return Response.json(
         { error: "invalid_token", error_description: "connection was revoked" },
-        { status: 401 },
+        {
+          status: 401,
+          headers: {
+            "www-authenticate": 'Bearer error="invalid_token", error_description="connection was revoked"',
+          },
+        },
       );
     }
     if (dispatched.kind === "response") {
@@ -103,33 +98,79 @@ export async function handleMcpHttp(
   });
 }
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/") {
-      return withSecurityHeaders(
-        new Response(renderLandingPage(), {
-          headers: { "content-type": "text/html; charset=utf-8" },
-        }),
-      );
-    }
-    if (request.method === "GET" && url.pathname === "/assets/app.css") {
-      return withSecurityHeaders(
-        new Response(PAGE_CSS, {
-          headers: {
-            "content-type": "text/css; charset=utf-8",
-            "cache-control": "public, max-age=300",
-          },
-        }),
-      );
-    }
-    if (url.pathname === "/mcp") {
-      const connectionId = request.headers.get("x-mast-connection");
-      if (!connectionId) {
-        return new Response("Unauthorized", { status: 401 });
+async function handleRevocation(
+  request: Request,
+  url: URL,
+  env: Env,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  const { options, provider } = getOAuthForOrigin(url.origin, handleMcpHttp);
+  const cloned = request.clone();
+  let candidateConnectionId: string | null = null;
+  try {
+    const contentType = request.headers.get("content-type")?.toLowerCase() ?? "";
+    if (contentType.includes("application/x-www-form-urlencoded")) {
+      const form = new URLSearchParams(await cloned.text());
+      const token = form.get("token");
+      if (token && !form.has("grant_type")) {
+        candidateConnectionId = extractConnectionIdFromToken(token);
       }
-      return handleMcpHttp(request, env, connectionId);
     }
-    return new Response("Not Found", { status: 404 });
+  } catch {
+    // Let the OAuth provider handle malformed bodies.
+  }
+
+  // @cloudflare/workers-oauth-provider handles RFC 7009 revocation at tokenEndpoint.
+  const forwarded =
+    url.pathname === "/revoke"
+      ? new Request(new URL("/token", url.origin), request)
+      : request;
+  const response = await provider.fetch(forwarded, env, ctx);
+
+  // Only destroy the connection DO if the provider actually revoked the grant
+  // (so an unauthenticated or invalid token cannot delete someone else's DO).
+  if (response.ok && candidateConnectionId) {
+    const oauthApi = getOAuthApi(options, env);
+    const remaining = await oauthApi.listUserGrants(candidateConnectionId);
+    if (remaining.items.length === 0) {
+      await env.CONNECTION.getByName(candidateConnectionId).destroy();
+    }
+  }
+  return response;
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    const { provider } = getOAuthForOrigin(url.origin, handleMcpHttp);
+
+    if (
+      (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") &&
+      url.pathname === "/.well-known/oauth-protected-resource"
+    ) {
+      const forwarded = new Request(
+        new URL("/.well-known/oauth-protected-resource/mcp", url.origin),
+        request,
+      );
+      return provider.fetch(forwarded, env, ctx);
+    }
+
+    if (request.method === "GET" && url.pathname === "/.well-known/oauth-authorization-server") {
+      const res = await provider.fetch(request, env, ctx);
+      if (res.ok) {
+        const meta = (await res.json()) as Record<string, unknown>;
+        meta.revocation_endpoint = `${url.origin}/revoke`;
+        const headers = new Headers(res.headers);
+        headers.delete("content-length");
+        return new Response(JSON.stringify(meta), { status: res.status, headers });
+      }
+      return res;
+    }
+
+    if (request.method === "POST" && (url.pathname === "/revoke" || url.pathname === "/token")) {
+      return handleRevocation(request, url, env, ctx);
+    }
+
+    return provider.fetch(request, env, ctx);
   },
 } satisfies ExportedHandler<Env>;
