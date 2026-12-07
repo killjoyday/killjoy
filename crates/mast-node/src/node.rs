@@ -1513,6 +1513,12 @@ impl Node {
                                 self.note_error(&error);
                             }
                         }
+                        Some(Ok(SubscribeMessage::Disconnected { reason })) => {
+                            if let Ok(mut st) = self.state() {
+                                st.connected = false;
+                                st.relay_error = Some(reason);
+                            }
+                        }
                         Some(Err(error)) => {
                             if let Ok(mut st) = self.state() {
                                 st.connected = false;
@@ -1794,9 +1800,17 @@ impl Node {
             wraps
         };
         for ((reader, stream, epoch), wrapped) in wraps {
-            client
+            if let Err(error) = client
                 .put_wrapped_key(&account, &stream, epoch, &reader, &wrapped)
-                .await?;
+                .await
+            {
+                // Leave the flag set so the next refresh or receive retries
+                // any wraps that didn't reach the relay.
+                if let Ok(mut st) = self.state() {
+                    st.key_requests = true;
+                }
+                return Err(error.into());
+            }
             self.state()?.keys_answered.insert((reader, stream, epoch));
         }
         Ok(())
@@ -2384,10 +2398,13 @@ impl Node {
             Err(error) => return Err(error.into()),
         };
         // A root that withdrew the invitation closed the side it would admit in.
-        if let Ok(boxed) = client.get_pairing_request(&secret.invite_grant_id()).await {
-            if secret.is_withdrawn_admission(&boxed.data) {
+        match client.get_pairing_request(&secret.invite_grant_id()).await {
+            Ok(boxed) if secret.is_withdrawn_admission(&boxed.data) => {
                 return Err(withdrawn_invitation());
             }
+            Ok(_) => {}
+            Err(error) if not_found(&error) => {}
+            Err(error) => return Err(error.into()),
         }
         let now = client.get_time().await?.now;
         let payload_b64 = {
@@ -2552,11 +2569,10 @@ impl Node {
             Err(error) if error.relay_code() == Some(RelayErrorCode::Conflict) => {
                 // Written already: by the new device cancelling, which is as
                 // good, or by this root admitting them.
-                let closed = client
+                let boxed = client
                     .get_pairing_request(&secret.invite_grant_id())
-                    .await
-                    .is_ok_and(|boxed| secret.is_withdrawn_admission(&boxed.data));
-                if !closed {
+                    .await?;
+                if !secret.is_withdrawn_admission(&boxed.data) {
                     return Err(NodeError::Conflict(
                         "that person has already been admitted".into(),
                     ));
