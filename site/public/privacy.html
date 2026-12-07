@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="What Mast records, where it goes, and who can read it." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/site.css" />
+    <title>Privacy · Mast</title>
+  </head>
+  <body>
+    <header>
+      <a class="name" href="/"><img src="/icon.svg" alt="" />Mast</a>
+    </header>
+    <main>
+      <h1>Privacy</h1>
+      <p class="dated">Last changed 7 December 2026.</p>
+
+      <p class="lede">Mast records which apps and sites you use, so that it can hold you to rules you set. That record is encrypted on your devices before it leaves them. Whether the people who run Mast can read it depends on how you get your devices into your account, and that is your choice.</p>
+      <p>We don't sell or share what Mast records, show advertising, or put analytics or tracking scripts in the apps or on these pages.</p>
+
+      <h2>Who runs Mast</h2>
+      <p>Mast is a small independent project based in Australia. "We" on this page means the people who run the services at mast.day. Write to <a href="mailto:privacy@mast.day">privacy@mast.day</a> about anything here.</p>
+
+      <h2>What Mast records</h2>
+      <p>On each device where you install it, Mast records:</p>
+      <ul>
+        <li>which app or site was in front and for how long. For a site this is its domain and, for some services, the section of it (a feed as against messages, say), not the full address;</li>
+        <li>on a computer, the title of the window in front;</li>
+        <li>whether you were active or idle, whether sound or video was playing, and, in some feeds, how many items you scrolled past;</li>
+        <li>when the device was unlocked or an app opened, and what led to it (a notification, a link);</li>
+        <li>that a notification arrived and from which app, not what it said;</li>
+        <li>the rules you make, each change to them, and what Mast did to enforce them, including attempts to get round a block;</li>
+        <li>things you tell it, such as why you are opening an app when a rule asks;</li>
+        <li>the names you give your devices and the apps and agents you connect.</li>
+      </ul>
+      <p>Mast does not record what you type, what is on the screen, the text of messages or notifications, your contacts, or your location.</p>
+
+      <h3>How the apps see this</h3>
+      <ul>
+        <li><strong>Android.</strong> The app uses an accessibility service to see which app is in front, which part of some apps you are in, and, in a browser, the address in the address bar. It reads these only to count time and enforce your rules, and records only what is listed above.</li>
+        <li><strong>Browser extension.</strong> The extension reads the address of the page in front and passes it to the Mast service on the same computer. It sends nothing to us or anyone else.</li>
+        <li><strong>Linux and Windows.</strong> The service reads which window is in front from the desktop.</li>
+      </ul>
+
+      <h2>Where it goes</h2>
+      <p>Your devices have to share rules and counts with each other, so each one encrypts what it records and sends it to a relay we run at relay.mast.day. Your other devices fetch it from there and decrypt it.</p>
+      <p>The relay can't read what it carries. It does not learn which apps or sites you use, what your rules are, or what your devices are called. What it does hold, for each account:</p>
+      <ul>
+        <li>a random account id, and the public keys of each device, app and agent in the account;</li>
+        <li>for each of those, whether it is a device, an app or an agent, what it is allowed to do, and when it was added or removed;</li>
+        <li>the encrypted records themselves, with their size and the time each arrived.</li>
+      </ul>
+      <p>The relay uses your internet address to limit how fast any one address can make requests, and does not keep it.</p>
+
+      <h2>Signing in</h2>
+      <p class="note">Signing in is being built and is not open yet. Today a device joins an account only by pairing with a device already in it, and we hold nothing that identifies you. This section describes how sign-in will work when it opens, and this page will change if what is built differs.</p>
+      <p>You will be able to sign in with Google, GitHub, an email address or a passkey, so that a new device can join your account without another device to hand. To do that, a copy of the keys to your account is kept at accounts.mast.day. There are two ways to keep it, and you choose:</p>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr><th>How the keys are kept</th><th>Who can read your records</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Signed in, the ordinary way</td><td>Your devices, and we could. The copy is encrypted with a key that the service holds.</td></tr>
+            <tr><td>Locked with a passkey</td><td>Only your devices. The copy is encrypted with a key that comes from your passkey, and we can't open it.</td></tr>
+            <tr><td>No sign-in, pairing only</td><td>Only your devices. We hold no copy.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>"We could" means the service is able to, not that anyone does. We read nobody's records, and the ordinary way exists because it is the simplest to use. If you want it to be impossible instead of merely not done, use a passkey lock or pairing.</p>
+      <p>When you are signed in, the accounts service holds:</p>
+      <ul>
+        <li>your email address, if you sign in by email or if Google or GitHub gives us a verified one;</li>
+        <li>for Google or GitHub, the id they give your account with them. We ask for nothing else and keep no access to your Google or GitHub account;</li>
+        <li>for a passkey, its public key;</li>
+        <li>your sessions, so you stay signed in, in a cookie that only accounts.mast.day reads;</li>
+        <li>the encrypted copy of your keys.</li>
+      </ul>
+      <p>We send email only to let you sign in or to confirm a change of address. Google or GitHub learn that you signed in to Mast and when, as with any site you sign in to through them.</p>
+
+      <h2>The web app</h2>
+      <p>The web app at app.mast.day runs in your browser. It joins your account as an app, keeps its keys in that browser's storage, fetches your encrypted records from the relay and decrypts them there. It sets no cookies.</p>
+
+      <h2>Apps and agents you connect</h2>
+      <p>You can let other apps and AI agents read some of your records or add rules. Each gets only what you grant it, and you can remove it. What it does with what it reads is up to whoever makes it, so check before you connect one.</p>
+
+      <h2>Others who handle data for us</h2>
+      <ul>
+        <li><strong>Cloudflare</strong> hosts the relay, the accounts service, the web app and these pages, and delivers the sign-in email. As the host it handles the internet address of each request.</li>
+        <li><strong>Google</strong> and <strong>GitHub</strong>, only if you choose to sign in with them.</li>
+      </ul>
+      <p>We use no one else, and take no payments.</p>
+
+      <h2>Keeping and deleting</h2>
+      <ul>
+        <li>Records stay on your devices and, encrypted, on the relay, until your devices clear old ones or the account is deleted.</li>
+        <li>Removing a device from your account stops it reading anything new.</li>
+        <li>There is no button to delete an account from the relay yet. Write to us and we will delete it, after you show from one of its devices that it is yours.</li>
+        <li>Deleting your sign-in, when sign-in opens, removes everything the accounts service holds about you at once.</li>
+      </ul>
+
+      <h2>Children</h2>
+      <p>Mast doesn't ask anyone's age and has no accounts for children. It is built for people setting rules for themselves.</p>
+
+      <h2>Your rights</h2>
+      <p>Wherever you live, you can ask us what we hold about you, to correct it, or to delete it, and we will. Write to <a href="mailto:privacy@mast.day">privacy@mast.day</a>.</p>
+
+      <h2>Changes to this page</h2>
+      <p>When this page changes, the date at the top changes with it. If a change would let us read more than this page says, the page will say so before the change takes effect.</p>
+    </main>
+    <footer>
+      <a href="/">Mast</a>
+      <a href="https://app.mast.day">Web app</a>
+      <a href="mailto:privacy@mast.day">privacy@mast.day</a>
+    </footer>
+  </body>
+</html>

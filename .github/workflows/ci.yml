@@ -118,6 +118,7 @@ jobs:
               - 'design/icons/**'
               - 'android/app/src/main/res/drawable/**'
               - 'web/app/public/**'
+              - 'site/public/**'
               - 'web/index.html'
               - 'web/src/mark.gen.tsx'
               - 'extension/src/ui/**'

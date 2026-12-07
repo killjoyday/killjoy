@@ -363,6 +363,10 @@ png('web/app/public/icon-maskable-512.png', maskable, 512);
 // iOS rounds the touch icon itself and shows black behind any transparency.
 png('web/app/public/apple-touch-icon.png', fullBig, 180);
 
+// The site at mast.day.
+text('site/public/icon.svg', `${roundedBig}\n`);
+text('site/public/favicon.svg', `${roundedSmall}\n`);
+
 // The dashboard is served by the daemon with no files of its own beside the
 // build, so its tab icon is written into the page.
 patch(

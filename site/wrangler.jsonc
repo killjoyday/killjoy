@@ -1,0 +1,19 @@
+// The site at https://mast.day: a home page and the privacy page, as static
+// files with no Worker code. Workers static assets applies public/_headers.
+// Deploy from relay/ (which has wrangler installed):
+//
+//   pnpm exec wrangler deploy --config ../site/wrangler.jsonc
+//
+// /privacy is public/privacy.html: static assets drop the .html.
+{
+  "$schema": "../relay/node_modules/wrangler/config-schema.json",
+  "name": "mast-site",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "mast.day", "custom_domain": true }],
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "404-page"
+  }
+}

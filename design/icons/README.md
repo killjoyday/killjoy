@@ -19,6 +19,7 @@ The drawing is in [`scripts/icons.mjs`](../../scripts/icons.mjs), which writes e
 | Android | `android/app/src/main/res/drawable/ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`, `ic_stat_mast.xml` |
 | Web app | `web/app/public/`: `icon.svg`, `favicon.svg`, `icon-192.png`, `icon-512.png`, `icon-maskable-192.png`, `icon-maskable-512.png`, `apple-touch-icon.png` |
 | Dashboard | the tab icon written into `web/index.html` |
+| Site | `site/public/`: `icon.svg`, `favicon.svg` |
 | Dashboard and web app | `web/src/mark.gen.tsx`, the mark beside the name |
 | Browser extension | `extension/src/ui/`: `icon-16.png`, `icon-32.png`, `icon-48.png`, `icon-128.png`, `mark.svg` |
 
