@@ -93,7 +93,8 @@ describe("account_link shared test vectors", () => {
         expect(parseBundleV1(JSON.parse(openedBundle)).v).toBe(1);
       });
 
-      it("verifies the Ed25519 signup ticket", async () => {
+      // Only the accounts service signs tickets, so only its vector file has one.
+      it.skipIf(vec.ticket === undefined)("verifies the Ed25519 signup ticket", async () => {
         const parts = vec.ticket.ticket.split(".");
         expect(parts.length).toBe(2);
         expect(fromUtf8(fromB64(parts[0]!))).toBe(vec.ticket.payload);

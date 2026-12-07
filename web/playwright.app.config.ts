@@ -1,11 +1,11 @@
 import { defineConfig } from '@playwright/test';
-import { APP, DEPLOYED, RELAY } from './e2e-app/target';
+import { APP, DEPLOYED, RELAY, SIGNUP_TOKEN } from './e2e-app/target';
 
 // The web app against a relay and a real device. By default everything is
 // local. Before running:
 //
-//   1. the relay: `pnpm install` in relay/ and `SIGNUP_TOKEN=test` in
-//      relay/.dev.vars; this starts `wrangler dev` if nothing answers;
+//   1. the relay: `pnpm install` in relay/; this starts `wrangler dev`
+//      with the signup token the tests use if nothing answers;
 //   2. the device: `rcargo --pull mastd --pull mast build -p mastd -p mast-cli`;
 //   3. the page: `pnpm build:core`, then
 //      `MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app`; it is served
@@ -47,7 +47,10 @@ export default defineConfig({
     ? []
     : [
         {
-          command: `pnpm exec wrangler dev --port ${relayPort} --ip 127.0.0.1`,
+          // The token is passed here, not left to relay/.dev.vars: the relay's
+          // config names the accounts service's ticket key, so a relay with
+          // no token set is not open to sign-up.
+          command: `pnpm exec wrangler dev --port ${relayPort} --ip 127.0.0.1 --var SIGNUP_TOKEN:${SIGNUP_TOKEN}`,
           cwd: '../relay',
           url: `http://127.0.0.1:${relayPort}/v1/time`,
           reuseExistingServer: true,

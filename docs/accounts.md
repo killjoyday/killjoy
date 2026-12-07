@@ -60,7 +60,7 @@ A device that receives a bundle checks it as it checks a pairing answer (the rel
 
 Every client gets a bundle the same way, through a browser, so a daemon with no screen and a phone behave alike, and a passkey can be used anywhere.
 
-All sealed boxes here are HPKE as in the protocol (base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305, carried as `enc || ciphertext`, then base64). `testdata/vectors/account_link.json` holds an example of each box; the Rust core and the TypeScript in `accounts/` both check it.
+All sealed boxes here are HPKE as in the protocol (base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305, carried as `enc || ciphertext`, then base64). `testdata/vectors/account_link.ts.json` (made by `accounts/`) and `account_link.rs.json` (made by the Rust core) each hold an example of each box, and each side checks both files. The first also holds a signup ticket, which the relay's tests verify; the core signs no tickets, so its file has none.
 
 1. **Ask.** The client makes an X25519 key pair `(d_sk, d_pk)` and a random 16-byte link id, shown as base32. It computes the **check code**: the first 6 characters of `base32(SHA-256("mast/account/link/v1\n" + link id bytes + d_pk))`, shown as `ABC-DEF`. It calls
 

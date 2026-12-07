@@ -41,7 +41,7 @@ pnpm typecheck:app                                # the web app's own code; need
 Its end-to-end tests run the built page against a local relay and a real `mastd` on its scripted test platform:
 
 ```sh
-# once: pnpm install in ../relay and SIGNUP_TOKEN=test in ../relay/.dev.vars
+# once: pnpm install in ../relay
 rcargo --pull mastd --pull mast build -p mastd -p mast-cli   # from the repository root
 MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app
 pnpm e2e:app                                     # starts wrangler dev on :8789 if nothing answers there (another

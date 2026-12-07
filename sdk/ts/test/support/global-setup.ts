@@ -1,7 +1,7 @@
 // Makes sure a local relay answers before the relay-backed tests run. If
 // nothing listens at the test relay's address, this starts `wrangler dev` in
-// relay/ (which needs `pnpm install` there and `SIGNUP_TOKEN=test` in
-// relay/.dev.vars) and stops it afterwards.
+// relay/ (which needs `pnpm install` there) with the signup token `test`,
+// and stops it afterwards.
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { relayUrl, repoRoot } from "../../vitest.shared.ts";
@@ -23,7 +23,7 @@ export default async function setup(): Promise<() => Promise<void>> {
   let output = "";
   const child: ChildProcess = spawn(
     "pnpm",
-    ["exec", "wrangler", "dev", "--env", "test", "--port", port, "--ip", "127.0.0.1"],
+    ["exec", "wrangler", "dev", "--env", "test", "--port", port, "--ip", "127.0.0.1", "--var", "SIGNUP_TOKEN:test"],
     {
     cwd: `${repoRoot}/relay`,
     // Its own process group, so wrangler and the workerd it starts stop together.

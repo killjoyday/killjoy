@@ -457,9 +457,12 @@ describe("shared test vectors", () => {
 
   it("verifies signup tickets in every account_link*.json vector", async () => {
     const files = import.meta.glob<{
-      ticket: { public_key: string; payload: string; ticket: string };
+      ticket?: { public_key: string; payload: string; ticket: string };
     }>("../../testdata/vectors/account_link*.json", { eager: true, import: "default" });
-    const entries = Object.entries(files);
+    // Only the accounts service signs tickets, so only its vector file has one.
+    const entries = Object.entries(files).flatMap(([path, vec]) =>
+      vec.ticket ? [[path, { ticket: vec.ticket }] as const] : [],
+    );
     expect(entries.length).toBeGreaterThanOrEqual(1);
     for (const [path, vec] of entries) {
       const parsed = parseSignupTicket(vec.ticket.ticket);
