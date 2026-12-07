@@ -370,31 +370,33 @@ impl Device {
     // ---- Rules ------------------------------------------------------------
 
     /// The rule a draft would become, as JSON, without adding it.
-    pub fn preview(&self, draft: RuleDraft, at: i64) -> Result<String, DeviceError> {
+    pub fn preview(&self, draft: RuleDraft, _at: i64) -> Result<String, DeviceError> {
         let node = self.node();
         let status = self.runtime.block_on(node.status())?;
+        let draft = in_node_time(draft, status.clock_offset_ms);
         let rule = rule_from_draft(
             &draft,
             new_rule_id(),
             &status.person,
             &status.device,
-            TimeMs(at),
+            status.now,
         )
         .map_err(DeviceError::Invalid)?;
         serde_json::to_string_pretty(&rule).map_err(|error| DeviceError::Invalid(error.to_string()))
     }
 
     /// Adds a rule. A block applies at once. Returns the new rule's id.
-    pub fn add_rule(&self, draft: RuleDraft, at: i64) -> Result<String, DeviceError> {
+    pub fn add_rule(&self, draft: RuleDraft, _at: i64) -> Result<String, DeviceError> {
         let node = self.node();
         self.runtime.block_on(async {
             let status = node.status().await?;
+            let draft = in_node_time(draft, status.clock_offset_ms);
             let rule = rule_from_draft(
                 &draft,
                 new_rule_id(),
                 &status.person,
                 &status.device,
-                TimeMs(at),
+                status.now,
             )
             .map_err(DeviceError::Invalid)?;
             let added = node.add_rule(NewRule::from_rule(&rule)).await?;
@@ -1655,6 +1657,19 @@ impl Device {
 }
 
 // ---- Pure helpers ---------------------------------------------------------
+
+/// Restates the times a draft names in the node's time. A draft says them
+/// by the phone's clock, and the node keeps its own (`docs/security.md`,
+/// decision A), which runs behind once the phone or the app has been off.
+/// `offset_ms` is the node's time less the phone's. With this a rule "for 15
+/// minutes" starts at once and ends when the phone's clock reads the time
+/// that was chosen, instead of both coming late by however far behind the
+/// node is.
+fn in_node_time(mut draft: RuleDraft, offset_ms: i64) -> RuleDraft {
+    draft.until = draft.until.map(|t| t.saturating_add(offset_ms));
+    draft.keep_until = draft.keep_until.map(|t| t.saturating_add(offset_ms));
+    draft
+}
 
 fn retiring_at_of(state: &RuleState) -> Option<i64> {
     state.retiring.first().and_then(|r| r.at.map(|t| t.0))
