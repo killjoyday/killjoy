@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "mast-accounts",
-      "database_id": "REPLACE_WITH_D1_ID",
+      "database_id": "cd8af5f5-c2b3-4d4b-8a1d-202331d44d0c",
       "migrations_dir": "migrations"
     }
   ],

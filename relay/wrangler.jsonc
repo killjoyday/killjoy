@@ -60,7 +60,7 @@
     "PRUNE_MIN_AGE_MS": "7776000000",
     // Comma-separated base64url Ed25519 public keys of the accounts service that may sign
     // signup_ticket values accepted by POST /v1/accounts in place of SIGNUP_TOKEN.
-    "SIGNUP_TICKET_KEYS": ""
+    "SIGNUP_TICKET_KEYS": "s_uN-OuIJ3DSKz-V7O8IDFZxOwMDy-zw3WeCc6_MNl4"
   },
   // SIGNUP_TOKEN gates POST /v1/accounts. When it is unset, anyone may sign up.
   "secrets": { "required": ["SIGNUP_TOKEN"] },
