@@ -268,7 +268,8 @@ Precisely, whether a client holds a valid grant at time T is decided from the re
 - The issuer's grant is judged at the grant's `registered_at`, not at T, and must be a `device` grant with `issue: true` and meet the person rule. So a grant stays valid after its issuer is revoked or expires, if it was registered before.
 - A chain counts every grant up to and including the root grant: root alone is 1, root → device → app is 3.
 - A client is revoked from the `registered_at` of a valid revocation naming it. A revocation is valid if its signature verifies and its issuer held a valid `device` grant with `issue: true` at the revocation's `registered_at`, judged with only the revocations registered before it. Only a root may revoke a root.
-- If several of a client's grants are valid at T, the most recently registered one applies. A device ignores a grant that gives a client another `kind` or `person` than one of its earlier grants (`docs/security.md`, finding 4).
+- If several of a client's grants are valid at T, the most recently registered one applies.
+- **A client keeps the kind and person of its first grant**: its earliest registered, the first registered among equals, valid or not. A grant that gives it another `kind` or `person` is refused by the relay with `forbidden`, and if a relay lists one anyway (one registered before the relay refused them, or a relay that doesn't refuse) it is never valid: the relay, `GrantSet` and the SDK skip it and judge the client by its other grants. Otherwise another member's issuing device could register an `app` grant for one of this person's devices under its own person, and have it counted as an app, in the apps' share, by the newest-grant rule (`docs/security.md`, first review finding 4 and third review question B). A revoked client is never granted again, so a removed device that rejoins does so with a new key, as a new client with a first grant of its own.
 - A grant's `client` must equal the id derived from its `sign_key`, and its `account` must be the account it is registered to.
 - A version 1 grant is valid only if it was registered before the account's first version 2 grant (see "Grant version 1"), as the reader first learned that time.
 
@@ -278,6 +279,7 @@ Precisely, whether a client holds a valid grant at time T is decided from the re
 
 - A grant whose person signature is present but doesn't verify under its `person_key`, whose `person` isn't derived from its `person_key`, or that has a person signature but no `person_key`, is malformed. The relay refuses it with `bad_request`; `GrantSet` and the SDK don't take it in.
 - A grant that lacks a person signature it needs (a root grant, or a grant from a root for another person) is refused by the relay with `forbidden`. A reader that is handed one anyway, by a relay it doesn't trust, takes it in but never finds it valid. Its client then holds no grant: the relay refuses its requests, every device drops its events and counts them as dropped, the SDK skips them, and nothing it issued is valid.
+- A grant that changes its client's kind or person is refused by the relay with `forbidden`; `GrantSet` and the SDK take one in if listed, which can set the cut-off for version 1 grants as any version 2 grant does, but never find it valid.
 - The engine is not told about grants, only each client's kind, person and rule rights over time (`ClientFacts`), so it doesn't change. What changes is that the person in those facts can no longer be one another person's root made up.
 
 ### Persons
@@ -492,7 +494,7 @@ It then deletes, in one transaction, `client`'s events in `stream` below `before
 - An envelope is at most 64 KiB.
 - An append request holds at most 256 events.
 - Other request bodies are at most 64 KiB, a wrapped key at most 1 KiB and a pairing box at most 4 KiB, decoded.
-- The relay enforces per-address rate limits (pairings, account creation, authentication failures), a per-client append rate limit, and stored event byte quotas (refusing appends atomically with `507 quota_exceeded`, while still allowing idempotent retries and non-growing slot replacements). An account's storage is split in two shares: its apps and agents together may hold one, smaller share, each with a smaller limit than a device's, and its devices hold the rest, so nothing an app or agent stores can stop a device sending. A client counts as an app or agent if any of its grants is one. Defaults and operator settings are in `docs/relay.md`.
+- The relay enforces per-address rate limits (pairings, account creation, authentication failures), a per-client append rate limit, and stored event byte quotas (refusing appends atomically with `507 quota_exceeded`, while still allowing idempotent retries and non-growing slot replacements). An account's storage is split in two shares: its apps and agents together may hold one, smaller share, each with a smaller limit than a device's, and its devices hold the rest, so nothing an app or agent stores can stop a device sending. A client counts as an app or agent if its first grant is one, as its kind is fixed by that grant ("Grants"). Defaults and operator settings are in `docs/relay.md`.
 - The relay keeps every event that has not been replaced through its slot, until its sender asks for it to be deleted (see "Pruning"). It deletes nothing on its own; see `docs/relay.md`.
 
 ## Local API

@@ -78,25 +78,24 @@ impl Roster {
 
     /// Adds grants, given as their text and `registered_at`, whose chains
     /// verify, trying again until no more verify. A grant that gives a client
-    /// another kind or person than one of its earlier grants is refused: the
-    /// engine knows one kind and person per client, and judges each event by
-    /// the rule rights in force when it was received, so a re-issued grant
-    /// can't recast what the client did. Returns whether anything was added.
+    /// another kind or person than its first grant is taken into the
+    /// [`GrantSet`], which never finds it valid ([`GrantSet::recasts`]), and
+    /// left out of `grant_list`: the engine knows one kind and person per
+    /// client, and judges each event by the rule rights in force when it was
+    /// received, so a re-issued grant can't recast what the client did.
+    /// Returns whether `grant_list` changed.
     pub fn add_grants<'a>(&mut self, grants: impl IntoIterator<Item = (&'a str, TimeMs)>) -> bool {
         let mut pending: Vec<(&str, TimeMs)> = grants
             .into_iter()
             .filter(|(g, _)| !self.grant_texts.contains(*g))
             .collect();
         pending.sort_by_key(|(_, registered_at)| *registered_at);
+        let start = self.grant_list.clone();
         let mut added = false;
         loop {
             let before = pending.len();
-            pending.retain(|(g, registered_at)| {
-                if self.recasts(g) {
-                    self.grant_texts.insert((*g).to_owned());
-                    return false;
-                }
-                match self.grants.add_grant(g, *registered_at) {
+            pending.retain(
+                |(g, registered_at)| match self.grants.add_grant(g, *registered_at) {
                     Ok(()) => {
                         if let Ok(signed) = Signed::<GrantPayload>::parse(g, self.grants.account())
                         {
@@ -107,23 +106,17 @@ impl Roster {
                         false
                     }
                     Err(_) => true,
-                }
-            });
+                },
+            );
             if pending.is_empty() || pending.len() == before {
-                return added;
+                break;
             }
         }
-    }
-
-    /// Whether `grant` gives its client another kind or person than a grant
-    /// already held for it.
-    fn recasts(&self, grant: &str) -> bool {
-        Signed::<GrantPayload>::parse(grant, self.grants.account()).is_ok_and(|signed| {
-            let new = &signed.payload;
-            self.grant_list.iter().any(|(old, _)| {
-                old.client == new.client && (old.kind != new.kind || old.person != new.person)
-            })
-        })
+        // A grant listed later can be registered earlier than one already
+        // held, and so become the client's first: judge them all again.
+        let set = &self.grants;
+        self.grant_list.retain(|(grant, _)| !set.recasts(grant));
+        added && self.grant_list != start
     }
 
     /// Adds revocations, given as their text and `registered_at`, whose

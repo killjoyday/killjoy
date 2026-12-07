@@ -5,8 +5,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Account } from "../src/account";
-import { extStreamFor, type StreamOp } from "../src/protocol";
-import { Identity, RelayClient, b64, randomBytes, signEvent, signGrant, signPrune, signRevocation, signStreamKey } from "./client";
+import { extStreamFor, parseGrant, type StreamOp } from "../src/protocol";
+import { Identity, RelayClient, b64, newPerson, randomBytes, signEvent, signGrant, signPrune, signRevocation, signStreamKey } from "./client";
 import { BASE, addClient, fetchRelay, newAccount, newStream, rootOf, sleep, type TestAccount } from "./helpers";
 
 /** Sets limit overrides on the account's Durable Object. */
@@ -331,5 +331,83 @@ describe("the share of apps and agents", () => {
     // The app's own stream, by the device that may issue.
     expect((await device.client.prune(t.account, await signClear(device.identity, t.account, app.identity.client, app.ext, top))).status).toBe(201);
     expect((await t.client.read(t.account, { stream: [rules] })).body.events).toHaveLength(1);
+  });
+});
+
+// Third review (docs/security.md), question B: another member's issuing device
+// could register an `app` grant naming one of this person's device keys under
+// its own person. The relay then counted that device as an app, in the apps'
+// share, and took the newest grant as the one in force. A client now keeps
+// the kind and person of its first grant.
+describe("a grant that changes a client's kind or person", () => {
+  const all = { "*": ["append", "read"] as StreamOp[] };
+  const device = { kind: "device" as const, issue: true, streams: all };
+
+  /** This person's phone, the partner's phone, and a stream both append to. */
+  async function household() {
+    const t = await newAccount();
+    const stream = await newStream(t);
+    const phone = await addClient(t, rootOf(t), device);
+    const partner = await newPerson();
+    const asPartner = { person: partner.person, person_key: partner.person_key };
+    const partnerPhone = await addClient(t, rootOf(t), { ...device, ...asPartner, personSigner: partner.signer });
+    return { t, stream, phone, partnerPhone, asPartner };
+  }
+
+  /** Appends one event as `who`: whether the relay took it. */
+  async function send(t: TestAccount, who: { identity: Identity; client: RelayClient }, stream: string) {
+    const reply = await who.client.append(t.account, [await signEvent(who.identity, { stream, body: randomBytes(200) })]);
+    return reply.status === 200 && reply.body.rejected.length === 0 && reply.body.accepted.length === 1;
+  }
+
+  it("is refused, and the victim's device stays a device in the devices' share", async () => {
+    const { t, stream, phone, partnerPhone, asPartner } = await household();
+    expect(await send(t, phone, stream)).toBe(true);
+    // The apps' share is nearly gone: a client counted as an app is refused.
+    await setLimits(t, { maxLimitedClientBytes: 1, maxLimitedBytes: 1 });
+    const before = await counters(t, phone.identity.client);
+
+    // The partner's phone makes this person's phone its app.
+    const asApp = await signGrant(partnerPhone.identity, phone.identity, { account: t.account, ...asPartner, kind: "app", streams: {} });
+    const refused = await partnerPhone.client.registerGrant(t.account, asApp);
+    expect(refused.status).toBe(403);
+    expect(refused.body.error.message).toContain("kind and person of its first grant");
+    // Nor can its own person's root change its kind, or a device its person.
+    const asAgent = await signGrant(t.root, phone.identity, { account: t.account, ...t.who, kind: "agent", streams: {} });
+    expect((await t.client.registerGrant(t.account, asAgent)).status).toBe(403);
+
+    // Nothing about the phone changed: same counters, and it still sends as a
+    // device, past the apps' exhausted share.
+    expect(await counters(t, phone.identity.client)).toEqual(before);
+    expect(await send(t, phone, stream)).toBe(true);
+    const listed = await t.client.listGrants(t.account);
+    expect(listed.body.grants.filter((g: { grant: string }) => g.grant === asApp)).toEqual([]);
+  });
+
+  it("registered before the relay refused them, counts for nothing: the first grant stands", async () => {
+    const { t, stream, phone, partnerPhone, asPartner } = await household();
+    // As an account on a relay from before this rule might hold it: the
+    // recasting grant stored after the phone's own.
+    const asApp = await signGrant(partnerPhone.identity, phone.identity, { account: t.account, ...asPartner, kind: "app", streams: {} });
+    const parsed = await parseGrant(asApp);
+    await sleep(2);
+    await runInDurableObject(env.ACCOUNT.getByName(t.account), (_account, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO grants (value, client, payload, registered_at) VALUES (?, ?, ?, ?)",
+        asApp,
+        phone.identity.client,
+        JSON.stringify(parsed.payload),
+        Date.now(),
+      );
+    });
+    await setLimits(t, { maxLimitedClientBytes: 1, maxLimitedBytes: 1 });
+
+    // The phone still holds its device grant: it reads, and sends in the
+    // devices' share, not the apps'.
+    expect((await phone.client.getAccount(t.account)).status).toBe(200);
+    expect(await send(t, phone, stream)).toBe(true);
+    // The listing keeps both, for readers to judge the same way.
+    const listed = await t.client.listGrants(t.account);
+    expect(listed.body.grants.filter((g: { grant: string }) => g.grant === asApp)).toHaveLength(1);
   });
 });

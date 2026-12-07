@@ -386,6 +386,7 @@ impl<'a> GrantVectors<'a> {
     fn finish(self, clients: Value, checks: Value) -> Value {
         json!({
             "account": self.account,
+            "first_v2": self.set.first_v2(),
             "roots": [self.root.sign_key().to_b64()],
             "clients": clients,
             "grants": self.grants,
@@ -649,6 +650,31 @@ fn grants() -> Value {
         T0 + 50_000,
     );
 
+    // Third review, question B: a client keeps the kind and person of its
+    // first grant. Another person's issuing device registers an app grant
+    // for this person's phone under its own person, and the phone's own
+    // person re-issues the app as an agent. A relay refuses both now; listed
+    // anyway, neither ever applies, and the first grants stand.
+    v.grant(
+        "phone_as_partner_app",
+        "phone",
+        who("partner_laptop"),
+        partners(app_grant(phone, who("partner_laptop"), T0 + 51_000)),
+        None,
+        T0 + 51_000,
+    );
+    v.grant(
+        "app_as_agent",
+        "app",
+        phone,
+        GrantPayload {
+            kind: ClientKind::Agent,
+            ..app_grant(who("app"), phone, T0 + 52_000)
+        },
+        None,
+        T0 + 52_000,
+    );
+
     let checks = v.checks(
         who,
         &[
@@ -679,6 +705,8 @@ fn grants() -> Value {
             ("partner_phone", T0 + 49_500, None),
             ("partner_laptop", T0 + 50_000, Some("partner_laptop")),
             ("partner_agent", T0 + 50_000, Some("partner_agent")),
+            ("phone", T0 + 51_000, Some("phone")),
+            ("app", T0 + 52_000, Some("app")),
         ],
     );
 
@@ -919,6 +947,28 @@ fn version_1_grants() -> Value {
         full(who("v1_forged"), root, 2, &partner, T0 + 31_000),
         None,
         T0 + 31_000,
+    );
+    // The laptop makes the partner's phone an app of the root's person, as
+    // version 2's same-person rule would allow for a new client. It keeps
+    // the kind and person of its first grant, a version 1 one.
+    v.grant(
+        "v1_recast",
+        "v1_partner_phone",
+        who("v1_laptop"),
+        GrantPayload {
+            kind: ClientKind::App,
+            rules: None,
+            issue: false,
+            ..full(
+                who("v1_partner_phone"),
+                who("v1_laptop"),
+                2,
+                &person,
+                T0 + 35_000,
+            )
+        },
+        None,
+        T0 + 35_000,
     );
     let checks = v.checks(
         who,
@@ -2114,9 +2164,9 @@ fn every_signature_verifies_from_public_fields() {
     for (_, value) in all() {
         walk(&value, &mut count);
     }
-    // Two events, sixteen grants, four revocations, nine malformed grants,
+    // Two events, nineteen grants, four revocations, nine malformed grants,
     // six version 1 account grants, two header requests, two WebSocket
     // requests, one stream key record, two prune records (one clearing a
     // revoked app's stream); and five person signatures.
-    assert_eq!(count, 49);
+    assert_eq!(count, 52);
 }

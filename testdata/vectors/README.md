@@ -45,6 +45,7 @@ An event with no slot, sent by an app to its `ext` stream: the path a connected 
 Grant chains on one account made with grant version 2, with the expected result of chain checks, and an account made with version 1 (`version_1`). Times are offsets from `T0` (1 December 2026, 04:40 UTC).
 
 - `account`, `roots`: the account and its root signing keys.
+- `first_v2`: when the account's first version 2 grant was registered, the cut-off for version 1 grants, as every reader learns it from these grants. A reader takes every listed grant in, recasting ones too.
 - `persons`: the person keys of `root` (the root's person) and `partner`.
 - `clients`: every client named below, keyed by label.
 - `grants`: signed values plus `label` (the grant's own name), `client` (the label of the client it is for) and `registered_at` (the relay's time), in registration order. Every grant is version 2 and names the root's person and person key unless it says otherwise:
@@ -61,6 +62,7 @@ Grant chains on one account made with grant version 2, with the expected result 
   - `tablet`: a device without `issue`. `tablet_app`, which it issued, is not valid.
   - `phone2`, `phone3`: a chain root → phone → phone2 → phone3, four long and valid. `deep_app`, issued by `phone3`, would make five and is not valid.
   - `partner_agent`: an agent issued by `partner_laptop` after `partner_phone` was revoked. Valid: a person's second device admits clients for them without the first.
+  - `phone_as_partner_app`: an `app` grant for `phone`'s key under the partner's person, issued by `partner_laptop` at 51 s. `app_as_agent`: an `agent` grant for `app`, issued by `phone` at 52 s. Neither is ever valid: a client keeps the kind and person of its first grant (its earliest registered), so `phone` and `app` keep their first grants. A relay refuses both at registration; these are as a relay that lists them anyway would.
 - `revocations`: signed values plus `label` and `registered_at`, in registration order:
   - `device`: the root revokes the device with `revoked_at` 10 s, registered half a second later. The registration time is the one that counts: the device is still valid at 10.499 s and not at 10.5 s.
   - `root_by_phone`: `phone` revokes the root. It counts for nothing: only a root may revoke a root.
@@ -74,6 +76,7 @@ Grant chains on one account made with grant version 2, with the expected result 
   - `v1_late`: a version 1 grant registered at 20 s, after the first version 2 grant. Not valid.
   - `v1_partner_agent`: a version 2 grant from the partner's phone for the partner. Valid.
   - `v1_forged`: a version 2 grant from the root for the partner. Not valid: the partner has no key to sign it.
+  - `v1_recast`: a version 2 `app` grant for `v1_partner_phone`'s key under the root's person, from `v1_laptop`, at 35 s. Never valid: the partner's phone keeps the kind and person of its version 1 grant.
 
 ### `request.json`
 

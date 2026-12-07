@@ -72,6 +72,8 @@ interface Revocation {
  *   device grant when it was registered, judged with only the revocations
  *   registered before it. Only a root may revoke a root.
  * - A chain is at most MAX_CHAIN grants long.
+ * - A client's first grant fixes its kind and person: a grant that gives it
+ *   another is taken in, but is never valid (`recasts`).
  */
 export class GrantSet {
   readonly account: string;
@@ -212,9 +214,29 @@ export class GrantSet {
     return [...new Set(this.#grants.map((grant) => grant.payload.client))];
   }
 
-  /** The newest registered grant of a client, whether or not it is valid. For display. */
+  /**
+   * The newest registered grant of a client, whether or not it is valid,
+   * leaving out any that recasts it. For display.
+   */
   newestGrant(client: string): GrantPayload | undefined {
-    return this.#grants.findLast((grant) => grant.payload.client === client)?.payload;
+    return this.#grants.findLast((grant) => grant.payload.client === client && !this.recasts(grant.payload))?.payload;
+  }
+
+  /**
+   * Whether `grant` gives its client another kind or person than the client's
+   * first grant: the earliest registered of its grants this set holds, the
+   * first added among equals, whether or not that one is valid. Such a grant
+   * is never valid (docs/protocol.md, "Grants"; docs/security.md, third
+   * review, question B). The relay refuses to register one; a relay that
+   * lists one anyway changes nothing.
+   */
+  recasts(grant: GrantPayload): boolean {
+    let first: Grant | undefined;
+    for (const candidate of this.#grants) {
+      if (candidate.payload.client !== grant.client) continue;
+      if (first === undefined || candidate.registeredAt < first.registeredAt) first = candidate;
+    }
+    return first !== undefined && (first.payload.kind !== grant.kind || first.payload.person !== grant.person);
   }
 
   /**
@@ -273,6 +295,7 @@ export class GrantSet {
       const { payload, registeredAt } = grant;
       if (payload.client !== client || registeredAt > at) continue;
       if (payload.expires_at !== null && at >= payload.expires_at) continue;
+      if (this.recasts(payload)) continue;
       // No version 1 grant counts from the account's first version 2 grant
       // on: it could name any person.
       if (payload.v === 1 && this.#firstV2 !== undefined && registeredAt >= this.#firstV2) continue;
