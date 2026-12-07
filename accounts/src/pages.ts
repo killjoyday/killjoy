@@ -481,20 +481,27 @@ export function renderLinkPage(opts: {
 
   const displayName = opts.link.name || (opts.link.kind === "app" ? "App" : "Device");
   const kindLabel = opts.link.kind === "app" ? "app" : "device";
-  const isAttach = opts.link.purpose === "attach";
   const hasBundle = opts.bundle !== null;
+  // What this page does follows what the sign-in holds, not only what the
+  // device asked for. A device that asked to join gets the keys if the sign-in
+  // has an account, and is set up with a new account if it has none: the
+  // device handles either answer, so the person never has to know in advance
+  // whether they are signing in or signing up.
+  // Only a device can make an account; an app (the web app) can only join one.
+  const newAccount = opts.link.purpose === "join" && !hasBundle && opts.link.kind === "device";
+  const isAttach = opts.link.purpose === "attach" || newAccount;
 
   let actionArea = "";
   if (!isAttach) {
-    // purpose === "join"
     if (!hasBundle) {
       actionArea = `
         <div class="notice warn">
-          This sign-in does not have a Mast account attached yet. To create a new account, start from your device and choose to create an account, or attach an existing device first.
+          This sign-in has no Mast account yet, and ${escapeHtml(displayName)} can only join one. Sign in on a phone or computer running Mast first, which makes the account.
         </div>
         <p><a class="button" href="/account">Go to account</a></p>
       `;
     } else {
+      // The sign-in has an account: hand its keys to the device.
       const modeHint =
         opts.bundle!.mode === "passkey"
           ? `<p class="muted small">Your bundle is locked with your passkey. Your browser will ask for your passkey to unlock and seal it directly to this ${kindLabel}.</p>`
@@ -514,7 +521,9 @@ export function renderLinkPage(opts: {
     // purpose === "attach"
     const replaceWarning = hasBundle
       ? `<div class="notice warn">This sign-in already holds a Mast account. Continuing replaces the stored keeper bundle for this sign-in.</div>`
-      : "";
+      : newAccount
+        ? `<p>This sign-in has no Mast account yet. Approving makes a new one on ${escapeHtml(displayName)}. If you already have an account on another device, cancel on ${escapeHtml(displayName)} and attach this sign-in from that device first.</p>`
+        : "";
 
     const hasPrf = opts.prfPasskeys.length > 0;
     const prfSelect = hasPrf
@@ -576,7 +585,7 @@ export function renderLinkPage(opts: {
 
   const body = `
     <div class="page-head">
-      <h1>${isAttach ? "Attach" : "Connect"} ${escapeHtml(displayName)}</h1>
+      <h1>${newAccount ? "Set up" : isAttach ? "Attach" : "Connect"} ${escapeHtml(displayName)}</h1>
       <p>Requested by ${escapeHtml(displayName)} (${escapeHtml(kindLabel)}) · Signed in as ${escapeHtml(
         opts.user.email ?? opts.user.id,
       )}</p>
@@ -599,14 +608,15 @@ export function renderLinkPage(opts: {
   `;
 
   return layout({
-    title: `${isAttach ? "Attach" : "Connect"} ${displayName}`,
+    title: `${newAccount ? "Set up" : isAttach ? "Attach" : "Connect"} ${displayName}`,
     page: "link",
     signedIn: true,
     body,
     mainAttrs: {
       "link-id": opts.link.id,
       "device-key": opts.link.device_key,
-      "link-purpose": opts.link.purpose,
+      // The flow the page script runs, which for a join with no account is the attach flow.
+      "link-purpose": isAttach ? "attach" : "join",
       "has-bundle": hasBundle ? "1" : "0",
       "bundle-mode": opts.bundle?.mode ?? "none",
       "user-id": opts.user.id,

@@ -169,9 +169,9 @@ export async function putLinkBundle(
   if (!link || link.expires_at <= now) {
     throw new HttpError("not_found", "link not found or expired");
   }
-  if (link.purpose !== "attach") {
-    throw new HttpError("bad_request", "bundle upload is only valid for attach links");
-  }
+  // No check of `purpose`: a join is answered with an offer to make an account
+  // when the sign-in has none (`renderLinkPage`), and the device then sends a
+  // bundle as on an attach. The box is sealed to a key only that answer held.
   if (link.answer_box === null) {
     throw new HttpError("conflict", "link has not been answered yet");
   }

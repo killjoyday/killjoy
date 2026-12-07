@@ -225,3 +225,49 @@ describe("device links and signup tickets", () => {
     expect((await b.fetch(`/v1/links/${linkId}/answer`)).status).toBe(404);
   });
 });
+
+describe("a join by a sign-in with no account", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  async function signedIn(email: string): Promise<TestBrowser> {
+    const b = new TestBrowser();
+    await b.fetch("/auth/email/start", { method: "POST", json: { email } });
+    const outbox = (await (await b.fetch("/__dev/outbox")).json()) as { messages: Array<{ text_body: string }> };
+    const code = outbox.messages[0]!.text_body.match(/\b(\d{6})\b/)![1]!;
+    await b.fetch("/auth/email/verify", { method: "POST", json: { email, code } });
+    return b;
+  }
+
+  it("offers a device a new account and takes its bundle; tells an app it can only join", async () => {
+    const b = await signedIn("fresh@example.com");
+    const keys = EncKeyPair.generate();
+
+    const deviceId = base32(randomBytes(16));
+    await b.fetch("/v1/links", {
+      method: "POST",
+      json: { id: deviceId, key: keys.publicKeyB64, name: "Phone", kind: "device", purpose: "join" },
+    });
+    const page = await (await b.fetch(`/link/${deviceId}`, { headers: { accept: "text/html" } })).text();
+    expect(page).toContain('data-link-purpose="attach"');
+    expect(page).toContain("Approving makes a new one on Phone");
+    expect(page).toContain('id="link-approve-btn"');
+
+    // The page answers with an offer; the device then sends its bundle, as on an attach.
+    const offer = sealLinkAnswer(keys.publicKeyB64, deviceId, JSON.stringify({ attach: { key: keys.publicKeyB64 } }));
+    expect((await b.fetch(`/v1/links/${deviceId}/answer`, { method: "PUT", json: { box: offer } })).status).toBe(201);
+    const bundleBox = sealLinkAnswer(keys.publicKeyB64, deviceId, "{}");
+    const put = await new TestBrowser().fetch(`/v1/links/${deviceId}/bundle`, { method: "PUT", json: { box: bundleBox } });
+    expect(put.status).toBe(201);
+
+    const appId = base32(randomBytes(16));
+    await b.fetch("/v1/links", {
+      method: "POST",
+      json: { id: appId, key: keys.publicKeyB64, name: "Browser", kind: "app", purpose: "join" },
+    });
+    const appPage = await (await b.fetch(`/link/${appId}`, { headers: { accept: "text/html" } })).text();
+    expect(appPage).toContain("can only join one");
+    expect(appPage).not.toContain('id="link-approve-btn"');
+  });
+});
