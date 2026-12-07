@@ -34,6 +34,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.mast_ffi.AccountSignInStatusView
 import uniffi.mast_ffi.ClockStatusView
 import uniffi.mast_ffi.DeviceException
 import uniffi.mast_ffi.DeviceInfoView
@@ -41,6 +42,7 @@ import uniffi.mast_ffi.DeviceStatus
 
 private class SettingsAccountData(
     val status: DeviceStatus,
+    val signIn: AccountSignInStatusView?,
     val clock: ClockStatusView,
     val devices: List<DeviceInfoView>,
     val hasBlocks: Boolean,
@@ -56,6 +58,7 @@ fun SettingsScreen(nav: Nav) {
     val accountData = rememberPolled(4_000, revision) { at ->
         SettingsAccountData(
             status = Mast.device.status(),
+            signIn = runCatching { Mast.device.accountSignInStatus() }.getOrNull(),
             clock = Mast.device.clockStatus(),
             devices = Mast.device.devices(),
             hasBlocks = Mast.device.rules(at).any { !it.draft.allow },
@@ -80,16 +83,27 @@ fun SettingsScreen(nav: Nav) {
                     Quiet("Remove active local rules before linking an account.")
                 }
                 Gap(8.dp)
-                TextAction("Join existing account") { nav.go(Route.JoinAccount) }
-                TextAction("Create account") { nav.go(Route.CreateAccount) }
+                TextAction("Account") { nav.go(Route.Account) }
+                TextAction("Pair with a device") { nav.go(Route.JoinAccount) }
                 TextAction("Join as a new person") { nav.go(Route.JoinAsPerson) }
             }
             status.removed -> {
-                RemovedDeviceNotice(onRejoin = { nav.go(Route.JoinAccount) }, onJoinAsPerson = { nav.go(Route.JoinAsPerson) })
+                RemovedDeviceNotice(
+                    onSignIn = { nav.go(Route.AccountLink(AccountLinkMode.SignIn)) },
+                    onRejoin = { nav.go(Route.JoinAccount) },
+                    onJoinAsPerson = { nav.go(Route.JoinAsPerson) },
+                )
             }
             else -> {
                 val activeCount = accountData.devices.count { it.valid && it.kind == "device" }
                 val (syncLabel, tone) = AccountWords.syncState(status, now)
+                accountData.signIn?.let { signIn ->
+                    Fact(
+                        "Sign-in",
+                        if (signIn.signedIn) "Attached" else "Not attached",
+                        if (signIn.signedIn) colors.tide else colors.fog,
+                    )
+                }
                 Fact(
                     "Devices",
                     if (activeCount == 1) "1 device" else "$activeCount linked",
@@ -110,6 +124,7 @@ fun SettingsScreen(nav: Nav) {
                     Quiet(AccountWords.friendlyError(status.relayError))
                 }
                 Gap(4.dp)
+                TextAction("Account") { nav.go(Route.Account) }
                 TextAction("Devices, apps, and agents") { nav.go(Route.Devices) }
                 TextAction("Link device, app, or agent") { nav.go(Route.AdmitDevice) }
                 if (accountData.canInvite) TextAction("Add a person") { nav.go(Route.InvitePerson) }

@@ -80,15 +80,19 @@ fun DevicesScreen(nav: Nav) {
                 color = colors.fog,
             )
             Gap(20.dp)
-            PrimaryButton("Join existing account") { nav.go(Route.JoinAccount) }
+            PrimaryButton("Account and sign-in") { nav.go(Route.Account) }
             Gap(6.dp)
-            TextAction("Create account") { nav.go(Route.CreateAccount) }
+            TextAction("Pair with a device") { nav.go(Route.JoinAccount) }
             TextAction("Join as a new person") { nav.go(Route.JoinAsPerson) }
             return@Page
         }
 
         if (status.removed) {
-            RemovedDeviceNotice(onRejoin = { nav.go(Route.JoinAccount) }, onJoinAsPerson = { nav.go(Route.JoinAsPerson) })
+            RemovedDeviceNotice(
+                onSignIn = { nav.go(Route.AccountLink(AccountLinkMode.SignIn)) },
+                onRejoin = { nav.go(Route.JoinAccount) },
+                onJoinAsPerson = { nav.go(Route.JoinAsPerson) },
+            )
             Gap(20.dp)
         } else {
             val (syncLabel, tone) = AccountWords.syncState(status, now)

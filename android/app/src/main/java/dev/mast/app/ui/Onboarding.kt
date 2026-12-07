@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -87,9 +88,16 @@ fun openSettings(context: Context, requirement: Requirement) {
 @Composable
 fun Onboarding(nav: Nav) {
     val context = LocalContext.current
+    val revision by Mast.revision.collectAsState()
     var step by rememberSaveable { mutableIntStateOf(0) }
     val steps = asks.size + 2
     val now = rememberNow(1_000)
+    val accountLinked = rememberPolled(5_000, revision) {
+        runCatching {
+            val status = Mast.device.status()
+            status.account != null && !status.removed
+        }.getOrDefault(false)
+    } ?: false
 
     fun finish(alwaysOpen: List<String>) {
         if (alwaysOpen.isNotEmpty()) {
@@ -108,21 +116,49 @@ fun Onboarding(nav: Nav) {
     BackHandler(enabled = step > 0) { step -= 1 }
 
     when {
-        step == 0 -> Page(footer = { PrimaryButton("Set up Mast") { step = 1 } }) {
-            Gap(56.dp)
-            Text("Mast", style = MastType.figure, color = colors.ink)
-            Gap(16.dp)
-            Text(
-                "Set screen time limits and schedules you can't impulsively bypass.",
-                style = MastType.sentence,
-                color = colors.ink,
-            )
-            Gap(20.dp)
-            Text(
-                "Rules take effect immediately and wait out your chosen delay before they can be removed. All data stays on this phone unless you link an account.",
-                style = MastType.body,
-                color = colors.fog,
-            )
+        step == 0 -> if (accountLinked) {
+            Page(footer = { PrimaryButton("Set up Mast") { step = 1 } }) {
+                Gap(56.dp)
+                Text("Mast", style = MastType.figure, color = colors.ink)
+                Gap(16.dp)
+                Text(
+                    "Set screen time limits and schedules you can't impulsively bypass.",
+                    style = MastType.sentence,
+                    color = colors.ink,
+                )
+                Gap(20.dp)
+                Text(
+                    "Rules take effect immediately and wait out your chosen delay before they can be removed.",
+                    style = MastType.body,
+                    color = colors.fog,
+                )
+            }
+        } else {
+            Page(
+                footer = {
+                    PrimaryButton("Sign in") { nav.go(Route.AccountLink(AccountLinkMode.SignIn)) }
+                    TextAction("Create account") { nav.go(Route.AccountLink(AccountLinkMode.Create)) }
+                    TextAction("Pair with a device") { nav.go(Route.JoinAccount) }
+                    TextAction("Use on this phone only", color = colors.fog) { step = 1 }
+                },
+            ) {
+                Gap(24.dp)
+                Text("Mast", style = MastType.figure, color = colors.ink)
+                Gap(12.dp)
+                Text(
+                    "Set screen time limits and schedules you can't impulsively bypass.",
+                    style = MastType.sentence,
+                    color = colors.ink,
+                )
+                Gap(14.dp)
+                Text(
+                    "Rules take effect immediately and wait out your chosen delay before they can be removed.",
+                    style = MastType.body,
+                    color = colors.fog,
+                )
+                Gap(20.dp)
+                SignInPrivacyNote()
+            }
         }
 
         step <= asks.size -> {
