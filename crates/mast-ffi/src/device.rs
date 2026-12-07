@@ -253,7 +253,8 @@ impl Device {
             ReceiptOutcome::Unenforced => ReceiptKind::Unenforced,
             ReceiptOutcome::Tamper => ReceiptKind::Tamper,
         };
-        let rule = rule_id.and_then(|id| RuleId::parse(id).ok());
+        // The missing-rules block is enforced too, under its `m_` id.
+        let rule = rule_id.and_then(|id| RuleId::parse_enforced(id).ok());
         let receipt = Receipt {
             kind,
             rule,
