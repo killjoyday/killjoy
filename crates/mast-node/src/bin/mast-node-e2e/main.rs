@@ -1182,9 +1182,12 @@ async fn revoked_keys_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()
             })
             .map(|(_, issuer)| issuer)
     };
+    // Rotating announces a new epoch of every stream K could read and wraps
+    // each to every reader, one request at a time through the proxy, so it
+    // takes longer than one sync on a busy machine.
     let waited = wait_for(
         "R, started again, lists a rules epoch newer than K's, announced by a device that isn't K",
-        SYNC,
+        Duration::from_secs(60),
         || async {
             r.node.refresh_account().await?;
             Ok(rotator().is_some())
