@@ -445,9 +445,6 @@ fun AccountScreen(nav: Nav) {
                     nav.go(Route.AccountLink(AccountLinkMode.SignIn))
                 }
                 Gap(4.dp)
-                if (!data.hasBlocks) {
-                    TextAction("Create account") { nav.go(Route.AccountLink(AccountLinkMode.Create)) }
-                }
                 TextAction("Pair with a device") { nav.go(Route.JoinAccount) }
                 TextAction("Join as a new person") { nav.go(Route.JoinAsPerson) }
                 TextAction("Create account on a custom relay", color = colors.fog) { nav.go(Route.CreateAccount) }

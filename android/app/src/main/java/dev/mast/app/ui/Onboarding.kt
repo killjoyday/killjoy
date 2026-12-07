@@ -136,8 +136,8 @@ fun Onboarding(nav: Nav) {
         } else {
             Page(
                 footer = {
+                    // Signing in joins the person's account, or makes one if the sign-in has none.
                     PrimaryButton("Sign in") { nav.go(Route.AccountLink(AccountLinkMode.SignIn)) }
-                    TextAction("Create account") { nav.go(Route.AccountLink(AccountLinkMode.Create)) }
                     TextAction("Pair with a device") { nav.go(Route.JoinAccount) }
                     TextAction("Use on this phone only", color = colors.fog) { step = 1 }
                 },
