@@ -38,6 +38,7 @@ jobs:
       extension: ${{ steps.filter.outputs.extension }}
       sdk_ts: ${{ steps.filter.outputs.sdk_ts }}
       android: ${{ steps.filter.outputs.android }}
+      icons: ${{ steps.filter.outputs.icons }}
       has_web: ${{ steps.present.outputs.web }}
       has_web_app: ${{ steps.present.outputs.web_app }}
       has_extension: ${{ steps.present.outputs.extension }}
@@ -111,6 +112,15 @@ jobs:
               - 'android/**'
               - 'crates/mast-ffi/**'
               - 'scripts/android-build-*.sh'
+              - '.github/workflows/ci.yml'
+            icons:
+              - 'scripts/icons.mjs'
+              - 'design/icons/**'
+              - 'android/app/src/main/res/drawable/**'
+              - 'web/app/public/**'
+              - 'web/index.html'
+              - 'web/src/mark.gen.tsx'
+              - 'extension/src/ui/**'
               - '.github/workflows/ci.yml'
 
   rust:
@@ -253,6 +263,26 @@ jobs:
 
       - name: Tests
         run: pnpm run test
+
+  icons:
+    name: Icons
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.icons == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      # Compares the text files only: a PNG depends on the librsvg that drew it.
+      - name: Icon files match the drawing
+        run: node scripts/icons.mjs --check
 
   web:
     name: Web dashboard

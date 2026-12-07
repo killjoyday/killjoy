@@ -268,7 +268,17 @@ _run-e2e suite:
       MAST_E2E_PRUNE_FLOOR_LOWERED=1 ./target/debug/mast-node-e2e "$url" "$token" "$work/node-data"
     fi
 
+# --- Icons ---
+
+# Write every icon file from the drawing in scripts/icons.mjs (needs rsvg-convert).
+icons:
+    node scripts/icons.mjs
+
+# Fail if an icon file is not what scripts/icons.mjs writes.
+icons-check:
+    node scripts/icons.mjs --check
+
 # --- Combined pre-push check ---
 
 # Run the main Rust, web dashboard and relay checks before pushing.
-ci: fmt-check web-typecheck web-test web-build lint test wasm-check deny relay-typecheck relay-test
+ci: icons-check fmt-check web-typecheck web-test web-build lint test wasm-check deny relay-typecheck relay-test

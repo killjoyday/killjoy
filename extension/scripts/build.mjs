@@ -35,9 +35,11 @@ function makeManifest(target) {
     description:
       "Reports the active website to the local Mast service and enforces screen time rules.",
     permissions: COMMON_PERMISSIONS,
+    icons: Object.fromEntries(ICON_SIZES.map((size) => [size, `icon-${size}.png`])),
     action: {
       default_title: "Mast Screen Time",
       default_popup: "popup.html",
+      default_icon: { 16: "icon-16.png", 32: "icon-32.png" },
     },
     content_scripts: [
       {
@@ -90,7 +92,17 @@ function makeManifest(target) {
   };
 }
 
-const STATIC_FILES = ["popup.html", "popup.css", "blocked.html", "blocked.css"];
+// The icons and mark.svg are written by scripts/icons.mjs at the top of the
+// repository.
+const ICON_SIZES = [16, 32, 48, 128];
+const STATIC_FILES = [
+  "popup.html",
+  "popup.css",
+  "blocked.html",
+  "blocked.css",
+  "mark.svg",
+  ...ICON_SIZES.map((size) => `icon-${size}.png`),
+];
 
 async function buildTarget(target) {
   const outDir = path.join(distRoot, target);

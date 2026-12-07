@@ -40,6 +40,18 @@ body {
   margin-bottom: 14px;
 }
 
+/* The Mast mark in the badge's colour. mark.svg is only the shape. */
+.mark {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-right: 4px;
+  vertical-align: -3px;
+  background: currentColor;
+  -webkit-mask: url("mark.svg") center / contain no-repeat;
+  mask: url("mark.svg") center / contain no-repeat;
+}
+
 h1 {
   margin: 0 0 8px;
   font-size: 24px;

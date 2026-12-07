@@ -9,6 +9,7 @@ import { Devices } from './screens/Devices';
 import { History } from './screens/History';
 import { Proposals } from './screens/Proposals';
 import { RuleDetail, Rules } from './screens/Rules';
+import { Mark } from './mark.gen';
 import { NewRule } from './screens/NewRule';
 import { Today } from './screens/Today';
 import { awaitsMe } from './lib/describe';
@@ -154,6 +155,7 @@ export function App({ shell }: { shell?: Shell } = {}) {
       </a>
       <nav class="nav" aria-label="Screens">
         <div class="brand">
+          <Mark />
           Mast<small>Screen time, by your rules</small>
         </div>
         <ul>

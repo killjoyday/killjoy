@@ -1,3 +1,5 @@
+<img src="design/icons/mast.svg" width="56" height="56" alt="">
+
 # Mast
 
 A cross-device screen time system built around commitments you make ahead of time.
