@@ -23,7 +23,13 @@
 //! it, so a limit on opens counts the moments the front moves into its
 //! target (`mast_model::Session`).
 //!
-//! Finished intervals come back from [`Tracker::on`] to be recorded. The two
+//! A third stream is what sits in a floating mini viewer
+//! (picture-in-picture) beside what is in front, where a platform reports
+//! one. Each of its intervals names what was in front throughout, so it
+//! ends when the front changes as well as when the viewer does
+//! (`mast_model::Floating`).
+//!
+//! Finished intervals come back from [`Tracker::on`] to be recorded. Those
 //! still growing are in [`Tracker::open`], for the node to show the engine
 //! as it goes. Intervals of no length are never recorded. Whether time
 //! counts as use is decided later, from both streams together, by
@@ -32,8 +38,8 @@
 use mast_catalog::Catalog;
 use mast_model::observe::{Beats, Interval, LONGEST_INTERVAL_MS, PULSE_MS};
 use mast_model::{
-    CoreEvent, Foreground as ForegroundEvent, Front, Notification, Presence, PresenceState,
-    Session, SessionCause, TimeMs,
+    CoreEvent, Floating, Foreground as ForegroundEvent, Front, Notification, Presence,
+    PresenceState, Session, SessionCause, TimeMs,
 };
 
 /// An app opened this soon after one of its notifications was opened by it.
@@ -142,6 +148,10 @@ pub enum Signal {
     /// The session was locked or the screen went off.
     Locked,
     Unlocked,
+    /// A different app took the floating mini viewer (picture-in-picture),
+    /// or with `None` the viewer went away. Only the app, site and section
+    /// are used.
+    Floating(Option<Foreground>),
     /// A notification arrived from this app.
     Notification {
         app: String,
@@ -162,6 +172,11 @@ pub struct Tracker {
     /// The title the open foreground interval started with.
     title: Option<String>,
     presence: Beats<PresenceState>,
+    /// What is in a floating mini viewer, whether or not anyone is looking.
+    viewer: Option<Foreground>,
+    /// The viewer's intervals: what was in it and what was in front, with
+    /// no length until one is recorded.
+    floating: Beats<Floating>,
     last_notification: Option<(String, TimeMs)>,
     /// What is in front stopped playing and counts as playing until then
     /// (see [`SOUND_HOLD_MS`]).
@@ -181,6 +196,8 @@ impl Tracker {
             shown: Beats::new(PULSE_MS),
             title: None,
             presence: Beats::new(PULSE_MS),
+            viewer: None,
+            floating: Beats::new(PULSE_MS),
             last_notification: None,
             held: None,
             no_site: None,
@@ -212,6 +229,7 @@ impl Tracker {
                 self.no_site = None;
                 self.change_front(at, next, &mut out);
             }
+            Signal::Floating(next) => self.viewer = next,
             Signal::Idle => self.idle = true,
             Signal::Active => self.idle = false,
             Signal::Locked => {
@@ -268,7 +286,7 @@ impl Tracker {
         self.front = next;
     }
 
-    /// Finishes both intervals, for a clean shutdown.
+    /// Finishes every interval, for a clean shutdown.
     pub fn stop(&mut self, at: TimeMs) -> Vec<(TimeMs, CoreEvent)> {
         let mut out = Vec::new();
         self.end_holds(at, &mut out);
@@ -279,12 +297,15 @@ impl Tracker {
         if let Some(interval) = self.presence.finish() {
             push_presence(interval, &mut out);
         }
+        if let Some(interval) = self.floating.finish() {
+            push_floating(interval, &mut out);
+        }
         out
     }
 
     /// The intervals still growing, as the events they will be when
-    /// finished: the foreground interval first, then presence. Intervals of
-    /// no length are left out.
+    /// finished: the foreground interval first, then presence, then the
+    /// mini viewer's. Intervals of no length are left out.
     pub fn open(&self) -> Vec<(TimeMs, CoreEvent)> {
         let mut out = Vec::new();
         if let Some(interval) = self.shown.newest() {
@@ -292,6 +313,9 @@ impl Tracker {
         }
         if let Some(interval) = self.presence.newest() {
             push_presence(interval.clone(), &mut out);
+        }
+        if let Some(interval) = self.floating.newest() {
+            push_floating(interval.clone(), &mut out);
         }
         out
     }
@@ -306,14 +330,20 @@ impl Tracker {
         self.counting().then_some((interval.start, front))
     }
 
-    /// Whether time from now on counts as use of what is in front: it is
-    /// unlocked, and the person is active or it plays sound or a visible
-    /// video (or is in its hold). Going idle with nothing playing stops
-    /// counting at once, though the foreground interval goes on.
+    /// Whether time from now on counts as use of what is in front or in a
+    /// mini viewer: it is unlocked, and the person is active or what is in
+    /// front plays sound or a visible video (or is in its hold). Going idle
+    /// with nothing playing stops counting at once, though the intervals
+    /// go on.
     pub fn counting(&self) -> bool {
-        self.front.as_ref().is_some_and(|front| {
-            !self.locked && (!self.idle || front.plays() || self.held.is_some())
-        })
+        if self.locked {
+            return false;
+        }
+        let front = self
+            .front
+            .as_ref()
+            .is_some_and(|front| !self.idle || front.plays() || self.held.is_some());
+        front || (self.viewer.is_some() && !self.idle)
     }
 
     /// When the next hold runs out, if one is running: the hold on what is
@@ -453,6 +483,46 @@ impl Tracker {
                 }
             }
         }
+        // The mini viewer, beside what is in front. The same thing in both
+        // places is recorded once, as what is in front.
+        let floating = self
+            .viewer
+            .as_ref()
+            .filter(|viewer| !self.locked && front.is_none_or(|front| !front.same_activity(viewer)))
+            .map(|viewer| {
+                let shown = self.front_of(viewer);
+                Floating {
+                    duration_ms: 0,
+                    app: shown.app,
+                    domain: shown.domain,
+                    service: shown.service,
+                    category: shown.category,
+                    section: shown.section,
+                    over: front.map(|front| self.front_of(front)),
+                }
+            });
+        match floating {
+            Some(floating) => {
+                if let Some(finished) = self.floating.beat(at, floating.clone()) {
+                    push_floating(finished, out);
+                }
+                if self
+                    .floating
+                    .newest()
+                    .is_some_and(|open| open.len_ms() >= LONGEST_INTERVAL_MS)
+                {
+                    if let Some(finished) = self.floating.finish() {
+                        push_floating(finished, out);
+                    }
+                    self.floating.beat(at, floating);
+                }
+            }
+            None => {
+                if let Some(finished) = self.floating.finish() {
+                    push_floating(finished, out);
+                }
+            }
+        }
     }
 
     fn push_foreground(&self, interval: Interval<Shown>, out: &mut Vec<(TimeMs, CoreEvent)>) {
@@ -511,6 +581,20 @@ impl Tracker {
             section: foreground.section.clone(),
         }
     }
+}
+
+fn push_floating(interval: Interval<Floating>, out: &mut Vec<(TimeMs, CoreEvent)>) {
+    let duration_ms = interval.len_ms();
+    if duration_ms == 0 {
+        return;
+    }
+    out.push((
+        interval.start,
+        CoreEvent::Floating(Floating {
+            duration_ms: u64::try_from(duration_ms).unwrap_or(0),
+            ..interval.data
+        }),
+    ));
 }
 
 fn push_presence(interval: Interval<PresenceState>, out: &mut Vec<(TimeMs, CoreEvent)>) {
@@ -944,6 +1028,98 @@ mod tests {
             vec![(0, PresenceState::Active, 95_000)]
         );
         assert!(tracker.open().is_empty());
+    }
+
+    fn viewer(name: Option<&str>) -> Signal {
+        Signal::Floating(name.map(|name| Foreground {
+            app: Some(name.into()),
+            ..Foreground::default()
+        }))
+    }
+
+    /// Finished mini viewer intervals as (start, app, what was in front,
+    /// milliseconds).
+    fn floats(events: &[(TimeMs, CoreEvent)]) -> Vec<(i64, Option<String>, Option<String>, u64)> {
+        events
+            .iter()
+            .filter_map(|(at, event)| match event {
+                CoreEvent::Floating(f) => Some((
+                    at.0,
+                    f.app.clone(),
+                    f.over.as_ref().and_then(|over| over.app.clone()),
+                    f.duration_ms,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_mini_viewer_is_recorded_beside_what_is_in_front() {
+        let mut tracker = tracker();
+        // A video goes into the viewer as the person leaves it for the home
+        // screen, then opens something else under it.
+        tracker.on(TimeMs(0), app("video"));
+        tracker.on(TimeMs(10_000), Signal::Foreground(None));
+        assert!(tracker.on(TimeMs(10_000), viewer(Some("video"))).is_empty());
+        assert!(tracker.counting());
+        assert!(ticks(&mut tracker, 15_000, 60_000).is_empty());
+        // What is in front changes: the viewer's interval ends there and
+        // another starts, naming what it is over now.
+        let events = tracker.on(TimeMs(70_000), app("notes"));
+        assert_eq!(floats(&events), vec![(10_000, some("video"), None, 60_000)]);
+        // Entering the viewer is not an open of the video; this is one of
+        // notes, from nothing.
+        assert_eq!(opens(&events).len(), 1);
+        ticks(&mut tracker, 75_000, 120_000);
+        // The viewer closes.
+        let events = tracker.on(TimeMs(130_000), viewer(None));
+        assert_eq!(
+            floats(&events),
+            vec![(70_000, some("video"), some("notes"), 60_000)]
+        );
+        assert!(fgs(&events).is_empty());
+        let stopped = tracker.stop(TimeMs(140_000));
+        assert!(floats(&stopped).is_empty());
+        assert_eq!(fgs(&stopped), vec![(70_000, some("notes"), 70_000)]);
+    }
+
+    #[test]
+    fn a_mini_viewer_stops_with_the_lock_and_carries_on_after_it() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), viewer(Some("video")));
+        ticks(&mut tracker, 15_000, 30_000);
+        let events = tracker.on(TimeMs(40_000), Signal::Locked);
+        assert_eq!(floats(&events), vec![(0, some("video"), None, 40_000)]);
+        assert!(!tracker.counting());
+        assert!(ticks(&mut tracker, 45_000, 90_000).is_empty());
+        tracker.on(TimeMs(100_000), Signal::Unlocked);
+        ticks(&mut tracker, 105_000, 120_000);
+        // Still growing: the node shows it to the engine after presence.
+        let open = tracker.open();
+        let CoreEvent::Floating(growing) = &open[open.len() - 1].1 else {
+            panic!("no mini viewer interval is open: {open:?}");
+        };
+        assert_eq!(growing.duration_ms, 20_000);
+        assert_eq!(
+            floats(&tracker.stop(TimeMs(130_000))),
+            vec![(100_000, some("video"), None, 30_000)]
+        );
+    }
+
+    #[test]
+    fn the_same_thing_in_front_and_in_the_viewer_is_recorded_once() {
+        let mut tracker = tracker();
+        tracker.on(TimeMs(0), app("video"));
+        tracker.on(TimeMs(0), viewer(Some("video")));
+        ticks(&mut tracker, 15_000, 60_000);
+        // Something else comes to the front: only now is the viewer beside it.
+        tracker.on(TimeMs(60_000), app("notes"));
+        let stopped = tracker.stop(TimeMs(90_000));
+        assert_eq!(
+            floats(&stopped),
+            vec![(60_000, some("video"), some("notes"), 30_000)]
+        );
     }
 
     #[test]

@@ -1039,6 +1039,19 @@ impl State {
                 f.category = labels.category;
                 CoreEvent::Foreground(f)
             }
+            CoreEvent::Floating(mut f) => {
+                let labels = self.labeler.own(f.app.as_deref(), f.domain.as_deref());
+                f.service = labels.service;
+                f.category = labels.category;
+                if let Some(over) = &mut f.over {
+                    let labels = self
+                        .labeler
+                        .own(over.app.as_deref(), over.domain.as_deref());
+                    over.service = labels.service;
+                    over.category = labels.category;
+                }
+                CoreEvent::Floating(f)
+            }
             CoreEvent::Session(mut session) => {
                 let labels = self
                     .labeler
@@ -1299,18 +1312,19 @@ impl State {
         Ok(wake)
     }
 
-    /// The ends of the foreground intervals the tracker is still growing,
-    /// by the ids the engine knows them under.
+    /// The ends of the foreground and mini viewer intervals the tracker is
+    /// still growing, by the ids the engine knows them under.
     fn open_foreground_ends(&self) -> BTreeMap<EventId, TimeMs> {
         self.open
             .iter()
-            .filter_map(|(id, body)| match CoreEvent::from_body(body) {
-                Ok(Some(CoreEvent::Foreground(f))) => Some((
-                    id.clone(),
-                    body.time
-                        .plus(i64::try_from(f.duration_ms).unwrap_or(i64::MAX / 4)),
-                )),
-                _ => None,
+            .filter_map(|(id, body)| {
+                let duration_ms = match CoreEvent::from_body(body) {
+                    Ok(Some(CoreEvent::Foreground(f))) => f.duration_ms,
+                    Ok(Some(CoreEvent::Floating(f))) => f.duration_ms,
+                    _ => return None,
+                };
+                let length = i64::try_from(duration_ms).unwrap_or(i64::MAX / 4);
+                Some((id.clone(), body.time.plus(length)))
             })
             .collect()
     }
@@ -1354,11 +1368,17 @@ impl State {
             if &used.device != self.me() {
                 continue;
             }
+            // A mini viewer over something with the same label adds
+            // nothing: that label already counts the time.
             if let Some(category) = used.usage.category.clone() {
-                *sums.entry((true, category)).or_default() += used.ms();
+                if used.counts_under(|usage| usage.category.clone()) {
+                    *sums.entry((true, category)).or_default() += used.ms();
+                }
             }
             if let Some(service) = used.usage.service.clone() {
-                *sums.entry((false, service)).or_default() += used.ms();
+                if used.counts_under(|usage| usage.service.clone()) {
+                    *sums.entry((false, service)).or_default() += used.ms();
+                }
             }
         }
         for ((is_category, label), ms) in sums {
