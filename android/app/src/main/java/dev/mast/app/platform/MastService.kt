@@ -21,9 +21,15 @@ import dev.mast.app.MastApp
 import dev.mast.app.R
 import dev.mast.app.core.Mast
 import dev.mast.app.ui.MainActivity
+import java.io.FileDescriptor
+import java.io.PrintWriter
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import uniffi.mast_ffi.DeviceException
+import uniffi.mast_ffi.EventsFilter
 
 /**
  * Keeps Mast's process alive and ties the Rust device node's run loop to the
@@ -64,7 +70,7 @@ class MastService : Service() {
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(), foregroundType())
         usageStats = UsageStatsSource(this)
         polledUntil = System.currentTimeMillis()
-        ContextCompat.registerReceiver(this, screenReceiver, ScreenReceiver.filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, screenReceiver, ScreenReceiver.filter, ContextCompat.RECEIVER_EXPORTED)
         contentResolver.registerContentObserver(
             Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
             false,
@@ -75,6 +81,7 @@ class MastService : Service() {
         } catch (error: DeviceException) {
             Log.e(MastApp.TAG, "starting Mast node failed", error)
         }
+        ScreenReceiver.begin(this, System.currentTimeMillis())
         ServiceState.foregroundServiceRunning = true
         handler.post(housekeeping)
     }
@@ -91,6 +98,67 @@ class MastService : Service() {
         worker.shutdown()
         ServiceState.foregroundServiceRunning = false
         super.onDestroy()
+    }
+
+    /**
+     * Mast's own account of itself, for finding out why a rule did or didn't
+     * act: `adb shell dumpsys activity service <package>/dev.mast.app.platform.MastService`.
+     * Only the shell and the system can ask for it. A number as the first
+     * argument is how many hours of events to list (6 by default); any other
+     * arguments are packages to say what would stop them now.
+     */
+    override fun dump(fd: FileDescriptor, out: PrintWriter, args: Array<out String>?) {
+        val now = System.currentTimeMillis()
+        val clock = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
+        fun at(ms: Long) = clock.format(Instant.ofEpochMilli(ms))
+        val hours = args?.firstOrNull()?.toLongOrNull() ?: 6
+        val asked = args.orEmpty().filter { it.toLongOrNull() == null }
+
+        out.println("now ${at(now)}")
+        out.println(
+            "accessibility=${ServiceState.accessibilityConnected} node=${ServiceState.nodeRunning}" +
+                " running=${Mast.device.isRunning()} enforce=${MastApp.enforcer.enforceable}",
+        )
+        out.println("in front: ${ServiceState.foreground} since ${at(ServiceState.foregroundSince)}")
+        ServiceState.lastTamper?.let { out.println("tamper: $it") }
+        try {
+            val status = Mast.device.status()
+            out.println("core ${status.version}, its time ${at(status.now)} (offset ${status.clockOffsetMs} ms), account=${status.account != null}")
+        } catch (error: DeviceException) {
+            out.println("status failed: $error")
+        }
+
+        out.println()
+        out.println("rules")
+        for (rule in Mast.device.rules(now)) {
+            out.println(
+                "  ${rule.id} inForce=${rule.inForce} until=${rule.inForceUntil?.let(::at)} lifted=${rule.lifted}" +
+                    " liftedUntil=${rule.liftedUntil?.let(::at)} progress=${rule.progress?.let { "${it.value}/${it.limit}" }}" +
+                    " exit=${rule.exit} retiringAt=${rule.retiringAt?.let(::at)} unreadable=${rule.unreadable}",
+            )
+            out.println("    ${rule.json}")
+        }
+
+        for (app in asked + listOfNotNull(ServiceState.foreground)) {
+            out.println()
+            out.println("stopping $app: ${Mast.device.decide(app, now)}")
+        }
+
+        out.println()
+        val day = Mast.device.day(now)
+        out.println("today from ${at(day.start)}: ${day.thisDeviceSeconds} s here, ${day.unlocks} unlocks")
+        for (app in day.apps.take(15)) out.println("  $app")
+
+        out.println()
+        out.println("events of the last $hours h")
+        try {
+            val events = Mast.device.queryEvents(
+                EventsFilter(null, null, null, now - hours * 3_600_000L, null, 5_000u, false),
+            )
+            for (event in events) out.println("  ${at(event.time)} ${event.kind} ${event.dataJson.take(300)}")
+        } catch (error: DeviceException) {
+            out.println("  failed: $error")
+        }
     }
 
     /** While the accessibility service is off, reports what usage stats saw instead. */

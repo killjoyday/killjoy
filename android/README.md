@@ -337,6 +337,22 @@ comes to the front, and Android's home screen doesn't always announce itself,
 so without this an app left open when its way through ran out could stay
 open.
 
+## Finding out why a rule did or didn't act
+
+The service describes itself to `dumpsys`, which only the shell and the
+system may call:
+
+```sh
+adb shell dumpsys activity service net.callumalpass.mast/dev.mast.app.platform.MastService 6 com.google.android.youtube
+```
+
+It prints whether the accessibility service and the core are running, the
+app Mast believes is in front, the core's time and how far it is from the
+phone's, every rule with whether it is in force and how far along its limit
+is, what would stop each package named, today's use by app, and the events
+of the last so many hours (6 unless a number is given). A day with opens
+but no `core/usage` events means the core thinks the phone is locked.
+
 ## Platform limits found so far
 
 - From Android 14, an app can only end its own background processes, so the
@@ -347,7 +363,18 @@ open.
   starts.
 - Without a keyguard, Android sends no `USER_PRESENT`, so the screen coming on
   counts as the unlock.
-
+- With a keyguard, `USER_PRESENT` comes from the lock screen, which is not the
+  system server, so a receiver registered as not exported never hears it. The
+  core counts no time while it believes the phone locked, so with that
+  registration nothing was counted after the first time the screen went off,
+  and no limit was ever reached. The receiver is registered as exported (its
+  actions are ones only the system may send), and when an app comes to the
+  front Mast also checks whether the phone is in use, in case an unlock still
+  goes unheard.
+- Window changes say what comes to the front, not what is already there. When
+  Mast starts with an app in front, after an update or a restart, it asks
+  Android's usage record which app that is. Without usage access it learns
+  at the next window change.
 - With an event timeout on the accessibility service, Android delivers only
   the last window event of a burst, so an app that opens straight into a
   dialog was missed. The timeout is 0, and a dialog from an app someone can
