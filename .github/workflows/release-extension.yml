@@ -1,0 +1,138 @@
+# Manual release workflow for the Mast browser extension.
+#
+# Never runs on push or pull_request; trigger manually from the Actions tab
+# (workflow_dispatch) when ready to upload a Chrome Web Store draft or submit
+# it for review.
+#
+# Required secrets in the `chrome-web-store` environment:
+#   - CWS_PUBLISHER_ID   Chrome Web Store publisher ID (Developer Dashboard -> Account)
+#   - CWS_EXTENSION_ID   32-character Chrome Web Store item ID
+#   - CWS_CLIENT_ID      Google OAuth2 client ID
+#   - CWS_CLIENT_SECRET  Google OAuth2 client secret
+#   - CWS_REFRESH_TOKEN  Google OAuth2 refresh token scoped to chromewebstore
+
+name: Release browser extension
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Submit uploaded Chrome Web Store draft for review (leave unchecked for draft upload only)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release-extension
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  MAST_RUST: "1.94.0"
+
+jobs:
+  release:
+    name: Build, package, and upload extension
+    runs-on: ubuntu-latest
+    environment: chrome-web-store
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain and wasm32 target
+        shell: bash
+        run: |
+          rustup toolchain install "$MAST_RUST" --profile minimal
+          rustup override set "$MAST_RUST"
+          rustup show active-toolchain
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: extension-release
+
+      - name: Cache wasm-bindgen-cli 0.2.130
+        id: wasm-bindgen-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install wasm-bindgen-cli 0.2.130
+        if: steps.wasm-bindgen-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo install --locked --root "$HOME/.wasm-bindgen-0.2.130" wasm-bindgen-cli --version 0.2.130
+
+      - name: Install Binaryen (wasm-opt)
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binaryen
+          wasm-opt --version
+
+      - name: Add wasm-bindgen to PATH
+        shell: bash
+        run: |
+          echo "$HOME/.wasm-bindgen-0.2.130/bin" >> "$GITHUB_PATH"
+          "$HOME/.wasm-bindgen-0.2.130/bin/wasm-bindgen" --version
+
+      - name: Build extension WebAssembly core
+        shell: bash
+        run: bash scripts/extension-build-core.sh
+
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: extension/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: extension
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        working-directory: extension
+        run: pnpm run typecheck
+
+      - name: Unit tests and bundle invariants
+        working-directory: extension
+        run: pnpm run test
+
+      - name: Lint Firefox bundle
+        working-directory: extension
+        run: pnpm run lint:firefox
+
+      - name: Package deterministic store archives
+        working-directory: extension
+        run: pnpm run package
+
+      - name: Upload store archives as workflow artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mast-extension-packages
+          path: |
+            extension/dist/mast-chromium-*.zip
+            extension/dist/mast-firefox-*.zip
+          if-no-files-found: error
+
+      - name: Upload to Chrome Web Store
+        env:
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: |
+          if [[ "${{ inputs.publish }}" == "true" ]]; then
+            node extension/scripts/publish-chrome.mjs --publish
+          else
+            node extension/scripts/publish-chrome.mjs
+          fi

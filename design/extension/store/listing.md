@@ -35,7 +35,7 @@ Privacy:
 - `webNavigation`: Detects navigations and single-page app route changes early so blocked sites and sections are stopped before they load.
 - `idle`: Detects when the computer is idle or locked so Mast stops counting screen time while you are away.
 - `alarms`: Schedules periodic heartbeats, rule rechecks, and sync retries while the Manifest V3 service worker sleeps.
-- `storage`: Saves local rules, usage state, pending sync items, and extension setup state in the browser.
+- `storage`: Saves extension mode and setup state plus cached active restrictions (when the desktop service restarts) in `chrome.storage.local`. Local device rules, usage intervals, and cryptographic keys live encrypted inside the extension's private IndexedDB.
 - Host access (`http://*/*`, `https://*/*` content scripts): Applies rule-defined section hiding (such as hiding Shorts or Reels feeds), shows wait and intent prompts on matched pages, and detects visible playing video in top pages and embedded frames.
 
 ## Store assets
