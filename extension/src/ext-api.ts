@@ -1,8 +1,10 @@
 // Backend adapter for Mast extension pages (`app.html`, `popup.html`, `blocked.html`).
 //
-// Speaks the contract with the extension background (`lane/extension-node`):
+// Speaks the contract with the extension background (`background.ts`):
 //   - `chrome.runtime.sendMessage({ type: "mast/mode" })`
-//       -> `{ mode: "service" | "device" | "none", service_dashboard?: string }`
+//       -> `{ mode: "service" | "device" | "none", service_dashboard?: string, replaced_device?: ReplacedDeviceNotice }`
+//   - `chrome.runtime.sendMessage({ type: "mast/standalone" })`
+//       -> `{ ok: boolean, mode: ExtensionMode, error?: string }`
 //   - `chrome.runtime.sendMessage({ type: "mast/api", method, path, body? })`
 //       -> `{ status: number, body: unknown }` (local API routes & error bodies)
 //   - `chrome.runtime.connect({ name: "mast/watch" })`
@@ -11,13 +13,15 @@
 import { Api, ApiError } from "../../web/src/api/client";
 import type { ErrorBody, WatchMessage } from "../../web/src/api/types";
 import type { WatchHandlers } from "../../web/src/api/watch";
-import { ext, storageGet, storageSet } from "./browser-api";
+import { ext } from "./browser-api";
+import type { ExtensionMode, MastModeResponse, ReplacedDeviceNotice } from "./mode";
 
-export type ExtensionMode = "service" | "device" | "none";
+export type { ExtensionMode, MastModeResponse, ReplacedDeviceNotice };
 
-export interface MastModeResponse {
-  mode: ExtensionMode;
-  service_dashboard?: string;
+export interface MastStandaloneResponse {
+  ok: boolean;
+  mode?: ExtensionMode;
+  error?: string;
 }
 
 export interface MastApiResponse {
@@ -25,7 +29,18 @@ export interface MastApiResponse {
   body: unknown;
 }
 
-const STANDALONE_PREF_KEY = "mast_ext_standalone_v1";
+/**
+ * Returns true if this extension page is being rendered inside a subframe
+ * (e.g. an iframe). Sensitive extension pages (`app.html`, `blocked.html`)
+ * refuse to render or message the background when framed.
+ */
+export function isEmbeddedInFrame(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
 
 /** Sends a runtime message cleanly across Chrome callback and Firefox Promise APIs. */
 export function sendRuntimeMessage<T = unknown>(message: unknown): Promise<T | undefined> {
@@ -57,11 +72,24 @@ export function sendRuntimeMessage<T = unknown>(message: unknown): Promise<T | u
   });
 }
 
-/**
- * Asks the background what mode the extension is running in.
- * Returns `null` when the background does not implement the new contract yet
- * (e.g. legacy native-host-only `background.ts`).
- */
+function parseReplacedDevice(raw: unknown): ReplacedDeviceNotice | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.device === "string" &&
+    typeof r.device_name === "string" &&
+    typeof r.message === "string"
+  ) {
+    return {
+      device: r.device,
+      device_name: r.device_name,
+      message: r.message,
+    };
+  }
+  return undefined;
+}
+
+/** Asks the background what mode the extension is running in. */
 export async function getExtensionMode(): Promise<MastModeResponse | null> {
   const raw = await sendRuntimeMessage<unknown>({ type: "mast/mode" });
   if (!raw || typeof raw !== "object") return null;
@@ -69,33 +97,50 @@ export async function getExtensionMode(): Promise<MastModeResponse | null> {
   if (obj.mode !== "service" && obj.mode !== "device" && obj.mode !== "none") {
     return null;
   }
+  const replaced = parseReplacedDevice(obj.replaced_device);
   return {
     mode: obj.mode,
     ...(typeof obj.service_dashboard === "string" && obj.service_dashboard.length > 0
       ? { service_dashboard: obj.service_dashboard }
       : {}),
+    ...(replaced ? { replaced_device: replaced } : {}),
   };
 }
 
 /**
- * Signals that the user chose "Use on this browser only" during first run.
- * Notifies the background (`mast/use_standalone`) and records the local choice.
+ * Activates browser-only standalone mode (`mast/standalone`). The background
+ * persists this choice in `chrome.storage.local` (`mast_device_mode_v1`).
  */
-export async function enterStandaloneMode(): Promise<MastModeResponse | null> {
-  await storageSet({ [STANDALONE_PREF_KEY]: true });
-  const resp = await sendRuntimeMessage<unknown>({ type: "mast/use_standalone" });
-  if (resp && typeof resp === "object" && "mode" in resp) {
-    return resp as MastModeResponse;
+export async function enterStandaloneMode(): Promise<MastStandaloneResponse> {
+  const raw = await sendRuntimeMessage<unknown>({ type: "mast/standalone" });
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    const mode =
+      obj.mode === "service" || obj.mode === "device" || obj.mode === "none"
+        ? obj.mode
+        : undefined;
+    const error = typeof obj.error === "string" ? obj.error : undefined;
+    if (obj.ok === true) {
+      return { ok: true, mode: mode ?? "device" };
+    }
+    throw new Error(error ?? "Could not start browser-only mode.");
   }
-  return getExtensionMode();
+  throw new Error("Mast isn’t answering in this browser.");
 }
 
-export async function isStandaloneChosen(): Promise<boolean> {
-  return Boolean(await storageGet<boolean>(STANDALONE_PREF_KEY));
-}
-
-export async function clearStandaloneChoice(): Promise<void> {
-  await storageSet({ [STANDALONE_PREF_KEY]: false });
+/**
+ * Opens the desktop service dashboard in `service` mode: prefers `open_account`
+ * (so `mast native-host` launches the authenticated loopback URL) and falls
+ * back to opening `serviceDashboard` directly if provided.
+ */
+export async function openServiceDashboard(serviceDashboard?: string): Promise<boolean> {
+  const resp = await sendRuntimeMessage<{ ok?: boolean }>({ type: "open_account" });
+  if (resp?.ok) return true;
+  if (serviceDashboard) {
+    openExtensionTab(serviceDashboard);
+    return true;
+  }
+  return false;
 }
 
 /**

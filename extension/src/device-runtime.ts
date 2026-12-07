@@ -67,6 +67,9 @@ function ensureWasmLoaded(): Promise<void> {
   return wasmInitPromise;
 }
 
+const ROUTINE_PERSIST_INTERVAL_MS = 30_000;
+const EVENT_PERSIST_DEBOUNCE_MS = 2_000;
+
 export class DeviceRuntime {
   readonly browser: DetectedBrowser = detectBrowser();
   private readonly db = new SealedDeviceDb();
@@ -75,11 +78,9 @@ export class DeviceRuntime {
   private releaseLock: (() => void) | null = null;
   private watchHandle: WatchHandle | null = null;
   private dirtyTimer: ReturnType<typeof setInterval> | null = null;
+  private debouncePersistTimer: ReturnType<typeof setTimeout> | null = null;
   private runLoopStarted = false;
   private knownHasAccount = false;
-  private lastSavedChanges = -1;
-  private persistInFlight: Promise<void> | null = null;
-  private persistQueued = false;
 
   constructor(private readonly callbacks: DeviceRuntimeCallbacks) {}
 
@@ -124,25 +125,23 @@ export class DeviceRuntime {
       const snapshot = await this.db.loadSnapshot();
       const overrideAccountsUrl = await storageGet<string>(ACCOUNTS_URL_OVERRIDE_KEY);
       const zone = detectTimeZone();
+      // Pass `saveSnapshot` into Rust so `PersistingTransport` flushes dirty
+      // SQLite state to IndexedDB before any mutating relay/accounts push.
       const node = ExtensionNode.open(
         snapshot,
         this.browser.name,
         zone,
         typeof overrideAccountsUrl === "string" && overrideAccountsUrl.trim().length > 0
           ? overrideAccountsUrl.trim()
-          : undefined
+          : undefined,
+        (bytes: Uint8Array) => this.db.saveSnapshot(bytes)
       );
       this.releaseLock = release;
       this.node = node;
-      this.lastSavedChanges = node.change_count();
       this.knownHasAccount = node.has_account();
 
-      // If this was a fresh DB (or recovery wrote open intervals), save once.
-      if (snapshot.length === 0) {
-        await this.persistNow();
-      } else {
-        await this.persistIfDirty();
-      }
+      // Persist initial identity/database (or any open-interval recovery writes).
+      await this.persistIfDirty();
 
       this.watchHandle = node.subscribe_watch((rawJson: string) => {
         try {
@@ -151,11 +150,13 @@ export class DeviceRuntime {
           if (msg.kind === "rules" || msg.kind === "decision") {
             this.callbacks.onRulesOrDecision(msg.kind);
           }
+          if (msg.kind === "event" || msg.kind === "rules") {
+            this.scheduleEventPersist();
+          }
         } catch {
           // Ignore malformed watch payloads.
         }
         this.checkAccountTransition();
-        void this.persistIfDirty();
       });
 
       this.ensureDirtyTimer();
@@ -167,12 +168,23 @@ export class DeviceRuntime {
     }
   }
 
+  private scheduleEventPersist(): void {
+    if (this.debouncePersistTimer !== null) return;
+    this.debouncePersistTimer = setTimeout(() => {
+      this.debouncePersistTimer = null;
+      void this.persistIfDirty();
+    }, EVENT_PERSIST_DEBOUNCE_MS);
+  }
+
   private ensureDirtyTimer(): void {
     if (this.dirtyTimer === null) {
+      // Routine usage ticks and incoming read-only sync cursor updates persist
+      // on a 30-second cadence; mutating API calls and outgoing relay pushes
+      // persist immediately via `callApi` and `PersistingTransport`.
       this.dirtyTimer = setInterval(() => {
         this.checkAccountTransition();
         void this.persistIfDirty();
-      }, 1_000);
+      }, ROUTINE_PERSIST_INTERVAL_MS);
     }
   }
 
@@ -209,35 +221,7 @@ export class DeviceRuntime {
   /** Persists a new encrypted snapshot if SQLite recorded any writes since the last save. */
   async persistIfDirty(): Promise<void> {
     if (!this.node) return;
-    const current = this.node.change_count();
-    if (current === this.lastSavedChanges) return;
-    await this.persistNow();
-  }
-
-  private async persistNow(): Promise<void> {
-    if (!this.node) return;
-    if (this.persistInFlight) {
-      this.persistQueued = true;
-      await this.persistInFlight;
-      if (this.persistQueued) {
-        this.persistQueued = false;
-        await this.persistNow();
-      }
-      return;
-    }
-    const run = (async () => {
-      if (!this.node) return;
-      const changes = this.node.change_count();
-      const bytes = this.node.snapshot();
-      await this.db.saveSnapshot(bytes);
-      this.lastSavedChanges = changes;
-    })();
-    this.persistInFlight = run;
-    try {
-      await run;
-    } finally {
-      this.persistInFlight = null;
-    }
+    await this.node.persist_if_dirty();
   }
 
   /** Dispatches a local API request through `mast_api::server::router`. */
@@ -247,7 +231,10 @@ export class DeviceRuntime {
     const raw = await node.api(method, path, bodyJson);
     const parsed = JSON.parse(raw) as ApiResult;
     this.checkAccountTransition();
-    await this.persistIfDirty();
+    const upper = method.trim().toUpperCase();
+    if (upper !== "GET" && upper !== "HEAD") {
+      await this.persistIfDirty();
+    }
     return parsed;
   }
 
@@ -265,7 +252,6 @@ export class DeviceRuntime {
       video: obs.video,
     });
     const raw = await node.observe_tab(payload);
-    await this.persistIfDirty();
     return JSON.parse(raw) as BrowserDecision;
   }
 
@@ -289,13 +275,14 @@ export class DeviceRuntime {
   async observeUnfocused(): Promise<void> {
     if (!this.node) return;
     await this.node.observe_unfocused();
-    await this.persistIfDirty();
   }
 
   async observeIdleState(state: chrome.idle.IdleState): Promise<void> {
     if (!this.node) return;
     await this.node.observe_idle_state(state);
-    await this.persistIfDirty();
+    if (state === "locked") {
+      await this.persistIfDirty();
+    }
   }
 
   async tick(): Promise<void> {
@@ -351,6 +338,10 @@ export class DeviceRuntime {
     if (this.dirtyTimer !== null) {
       clearInterval(this.dirtyTimer);
       this.dirtyTimer = null;
+    }
+    if (this.debouncePersistTimer !== null) {
+      clearTimeout(this.debouncePersistTimer);
+      this.debouncePersistTimer = null;
     }
     if (this.watchHandle) {
       this.watchHandle.close();

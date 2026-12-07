@@ -143,6 +143,7 @@ export async function refreshUnlockRequests(): Promise<void> {
 
 const devicesSoon = debounce(() => void refreshDevices(), 1500);
 const statusSoon = debounce(() => void refreshStatus(), 1500);
+const rulesSoon = debounce(() => void refreshRules(), 1000);
 const proposalsSoon = debounce(() => void refreshProposals(), 500);
 const unlocksSoon = debounce(() => void refreshUnlockRequests(), 500);
 
@@ -209,6 +210,7 @@ export function start(): void {
         const type = message.event.type;
         if (type === 'core/heartbeat' || type === 'core/capabilities') devicesSoon();
         if (type === 'core/rule' || type === 'core/retire' || type === 'core/cancel') void refreshRules();
+        if (type === 'core/foreground' || type === 'core/floating' || type === 'core/usage' || type === 'core/contribution') rulesSoon();
         if (type === 'core/proposal' || type === 'core/attestation') proposalsSoon();
         if (type === 'core/unlock_request' || type === 'core/unlock_answer') unlocksSoon();
         statusSoon();

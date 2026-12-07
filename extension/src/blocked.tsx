@@ -18,6 +18,7 @@ import {
   ExtensionApi,
   extensionWatch,
   getExtensionMode,
+  isEmbeddedInFrame,
   openMastApp,
   sendRuntimeMessage,
   type MastModeResponse,
@@ -126,7 +127,7 @@ function BlockPage() {
     }
   };
 
-  const triggerLegacyRecheck = () => {
+  const triggerServiceRecheck = () => {
     void sendRuntimeMessage<{ lifted?: boolean }>({ type: "recheck_blocked_tab" });
   };
 
@@ -160,20 +161,36 @@ function BlockPage() {
     }
   };
 
-  // Detect extension contract vs legacy background.ts
   useEffect(() => {
     void (async () => {
       const detected = await getExtensionMode();
       setMode(detected);
-      if (detected && (detected.mode === "device" || detected.mode === "service")) {
+      if (detected?.mode === "device") {
         await refreshLive();
       }
     })();
   }, []);
 
-  // Subscribe to mast/watch when running under the new contract
+  // Subscribe to mast/watch for live lifts in both `device` and `service` modes.
   useEffect(() => {
     if (mode === "loading" || mode === null || mode.mode === "none") return;
+    if (mode.mode === "service") {
+      const stop = extensionWatch(extApi, {
+        onOpen: () => {},
+        onDown: () => {},
+        onMessage: (msg) => {
+          if (msg.kind === "rules" || msg.kind === "decision") {
+            triggerServiceRecheck();
+          }
+        },
+      });
+      const recheck = setInterval(triggerServiceRecheck, 15_000);
+      return () => {
+        stop();
+        clearInterval(recheck);
+      };
+    }
+
     const stop = extensionWatch(extApi, {
       onOpen: () => void refreshLive(),
       onDown: () => {},
@@ -190,30 +207,27 @@ function BlockPage() {
     };
   }, [mode]);
 
-  // 1-second clock tick + legacy fallback re-check
+  // 1-second clock tick for countdowns.
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1_000);
-    const recheck = setInterval(() => {
-      if (mode === null) triggerLegacyRecheck();
-    }, 15_000);
-    return () => {
-      clearInterval(timer);
-      clearInterval(recheck);
-    };
-  }, [mode]);
+    return () => clearInterval(timer);
+  }, []);
 
   const effectiveEndsAt = rule?.in_force_until ?? params.endsAt;
 
   useEffect(() => {
     if (effectiveEndsAt !== null && now >= effectiveEndsAt && !recheckTriggeredRef.current) {
       recheckTriggeredRef.current = true;
-      if (mode === null) triggerLegacyRecheck();
-      else void refreshLive();
+      if (mode !== "loading" && mode?.mode === "device") {
+        void refreshLive();
+      } else {
+        triggerServiceRecheck();
+      }
     }
   }, [now, effectiveEndsAt, mode]);
 
   const tz = status?.zone ?? browserZone();
-  const isLegacy = mode === null || mode === "loading";
+  const isDeviceMode = mode !== "loading" && mode?.mode === "device";
 
   // Friction modes: wait and/or intent (matching BlockActivity.kt `Friction`)
   const ruleActions = rule?.rule.action ?? [];
@@ -225,7 +239,7 @@ function BlockPage() {
     !lifted && (params.action === "intent" || (params.action === null && !ruleActions.some((a) => a.do === "block" || a.do === "lock_out") && Boolean(intentAct)));
   const waitSeconds = params.waitSeconds || waitAct?.seconds || 0;
 
-  if (!isLegacy && (isWaitMode || isIntentMode)) {
+  if (isDeviceMode && (isWaitMode || isIntentMode)) {
     return (
       <FrictionScreen
         params={params}
@@ -336,7 +350,7 @@ function BlockPage() {
             </p>
             {sentence && <p class="block-sentence">{sentence}</p>}
 
-            {!isLegacy && rule?.way_through && (
+            {isDeviceMode && rule?.way_through && (
               <WayThroughSection
                 rule={rule}
                 wayState={rule.way_through}
@@ -356,9 +370,9 @@ function BlockPage() {
         )}
       </div>
 
-      {/* Only render secondary links when running under the full contract (never in legacy fallback,
-          preserving e2e-chromium.mjs's zero click-through check on plain blocks). */}
-      {!isLegacy && !lifted && params.ruleId && (
+      {/* Only render "View rule" in device mode (service mode keeps the block page
+          free of any interactive buttons or links). */}
+      {isDeviceMode && !lifted && params.ruleId && (
         <footer class="block-footer">
           <button
             type="button"
@@ -784,6 +798,6 @@ function FrictionScreen({
 }
 
 const root = document.getElementById("blocked-root");
-if (root) {
+if (root && !isEmbeddedInFrame()) {
   render(<BlockPage />, root);
 }

@@ -14,8 +14,27 @@ use crate::{BrowserCommand, BrowserSelectArgs};
 pub const NATIVE_HOST_NAME: &str = "dev.mast.native_host";
 /// Firefox WebExtension id (matches `browser_specific_settings.gecko.id`).
 pub const FIREFOX_EXTENSION_ID: &str = "mast-extension@mast.dev";
-/// Deterministic Chromium extension id derived from the extension's manifest public key.
-pub const DEFAULT_CHROMIUM_EXTENSION_ID: &str = "fcpddjdedcmfnjfmnoobmnnpjonodbjp";
+/// Unpacked Chromium development extension id derived from `CHROMIUM_PUBLIC_KEY`
+/// in `extension/scripts/build.mjs`.
+pub const DEV_CHROMIUM_EXTENSION_ID: &str = "fcpddjdedcmfnjfmnoobmnnpjonodbjp";
+/// Published Chrome Web Store extension id. Fill this in after creating the
+/// first Chrome Web Store draft (see `docs/browser.md`, "First-release ordering").
+/// Once `CHROMIUM_PUBLIC_KEY` in `extension/scripts/build.mjs` is also replaced
+/// with the store's public key, dev and store builds share this single id.
+pub const STORE_CHROMIUM_EXTENSION_ID: Option<&str> = None;
+
+/// Allowed Chromium extension ids written to the native messaging host manifest
+/// when `--extension-id` is not passed on the command line.
+pub fn default_chromium_extension_ids() -> Vec<&'static str> {
+    let mut ids = Vec::new();
+    if let Some(store) = STORE_CHROMIUM_EXTENSION_ID.filter(|s| !s.is_empty()) {
+        ids.push(store);
+    }
+    if !ids.contains(&DEV_CHROMIUM_EXTENSION_ID) {
+        ids.push(DEV_CHROMIUM_EXTENSION_ID);
+    }
+    ids
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,11 +152,14 @@ pub fn run(command: BrowserCommand, socket: Option<PathBuf>, json: bool) -> Resu
             host_binary,
             manifest_dir,
         } => {
+            let default_ids = default_chromium_extension_ids();
+            let override_ids: Vec<&str> = extension_id
+                .as_deref()
+                .map(|id| vec![id])
+                .unwrap_or_else(|| default_ids.clone());
             let report = install(
                 &browsers,
-                extension_id
-                    .as_deref()
-                    .unwrap_or(DEFAULT_CHROMIUM_EXTENSION_ID),
+                &override_ids,
                 firefox_extension_id
                     .as_deref()
                     .unwrap_or(FIREFOX_EXTENSION_ID),
@@ -285,7 +307,7 @@ fn selected_browsers(
 pub fn build_manifest_json(
     browser: BrowserKind,
     wrapper_path: &Path,
-    chromium_extension_id: &str,
+    chromium_extension_ids: &[&str],
     firefox_extension_id: &str,
 ) -> serde_json::Value {
     let path_str = wrapper_path.to_string_lossy().into_owned();
@@ -297,13 +319,19 @@ pub fn build_manifest_json(
             "type": "stdio",
             "allowed_extensions": [firefox_extension_id],
         }),
-        ManifestFamily::Chromium => serde_json::json!({
-            "name": NATIVE_HOST_NAME,
-            "description": "Mast screen time native messaging host",
-            "path": path_str,
-            "type": "stdio",
-            "allowed_origins": [format!("chrome-extension://{chromium_extension_id}/")],
-        }),
+        ManifestFamily::Chromium => {
+            let allowed_origins: Vec<String> = chromium_extension_ids
+                .iter()
+                .map(|id| format!("chrome-extension://{id}/"))
+                .collect();
+            serde_json::json!({
+                "name": NATIVE_HOST_NAME,
+                "description": "Mast screen time native messaging host",
+                "path": path_str,
+                "type": "stdio",
+                "allowed_origins": allowed_origins,
+            })
+        }
     }
 }
 
@@ -333,7 +361,7 @@ fn shell_quote(s: &str) -> String {
 
 pub fn install(
     select: &BrowserSelectArgs,
-    chromium_extension_id: &str,
+    chromium_extension_ids: &[&str],
     firefox_extension_id: &str,
     host_binary: Option<PathBuf>,
     socket: Option<PathBuf>,
@@ -380,7 +408,7 @@ pub fn install(
         let manifest = build_manifest_json(
             browser,
             &wrapper_path,
-            chromium_extension_id,
+            chromium_extension_ids,
             firefox_extension_id,
         );
         let serialized = format!("{}\n", serde_json::to_string_pretty(&manifest)?);
@@ -480,10 +508,11 @@ mod tests {
 
     #[test]
     fn builds_firefox_and_chromium_manifests() {
+        let default_ids = default_chromium_extension_ids();
         let ff = build_manifest_json(
             BrowserKind::Firefox,
             Path::new("/opt/mast/native-host.sh"),
-            DEFAULT_CHROMIUM_EXTENSION_ID,
+            &default_ids,
             FIREFOX_EXTENSION_ID,
         );
         assert_eq!(ff["name"], NATIVE_HOST_NAME);
@@ -497,16 +526,32 @@ mod tests {
         let cr = build_manifest_json(
             BrowserKind::Chromium,
             Path::new("/opt/mast/native-host.sh"),
-            DEFAULT_CHROMIUM_EXTENSION_ID,
+            &default_ids,
             FIREFOX_EXTENSION_ID,
         );
         assert_eq!(
             cr["allowed_origins"],
-            serde_json::json!([format!(
-                "chrome-extension://{DEFAULT_CHROMIUM_EXTENSION_ID}/"
-            )])
+            serde_json::json!([format!("chrome-extension://{DEV_CHROMIUM_EXTENSION_ID}/")])
         );
         assert!(cr.get("allowed_extensions").is_none());
+
+        // Multiple ids (e.g. store id alongside dev id) emit one origin each.
+        let both = build_manifest_json(
+            BrowserKind::Chromium,
+            Path::new("/opt/mast/native-host.sh"),
+            &[
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                DEV_CHROMIUM_EXTENSION_ID,
+            ],
+            FIREFOX_EXTENSION_ID,
+        );
+        assert_eq!(
+            both["allowed_origins"],
+            serde_json::json!([
+                "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/",
+                format!("chrome-extension://{DEV_CHROMIUM_EXTENSION_ID}/"),
+            ])
+        );
     }
 
     #[test]

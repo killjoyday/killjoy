@@ -151,6 +151,7 @@ let reconnectBackoffMs = 1_000;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingApiCalls = 0;
 let deferredRecheck = false;
+const deferredWatchMessages: WatchMessage[] = [];
 
 const pendingRequests = new Map<number, PendingRequest>();
 const tabActions = new Map<number, PageActionPayload>();
@@ -173,8 +174,22 @@ function scheduleDeviceRecheck(): void {
   }, 50);
 }
 
+function flushDeferredWatchMessages(): void {
+  if (deferredWatchMessages.length === 0) return;
+  const queued = deferredWatchMessages.splice(0, deferredWatchMessages.length);
+  setTimeout(() => {
+    for (const msg of queued) {
+      broadcastWatchMessage(msg);
+    }
+  }, 0);
+}
+
 const deviceRuntime = new DeviceRuntime({
   onWatchMessage: (msg) => {
+    if (pendingApiCalls > 0) {
+      deferredWatchMessages.push(msg);
+      return;
+    }
     broadcastWatchMessage(msg);
   },
   onRulesOrDecision: () => {
@@ -367,6 +382,7 @@ async function enterServiceMode(
   handleHostMessage(firstMessage);
   await sendHeartbeat();
   await observeCurrentActiveTab({ immediate: true, force: true });
+  broadcastWatchMessage({ kind: "status" });
 }
 
 async function enterDeviceMode(): Promise<void> {
@@ -1350,6 +1366,9 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
       void handleMastApi(method, path, msg.body)
         .then(({ result, shouldRecheck }) => {
           sendResponse(result);
+          if (pendingApiCalls === 0) {
+            flushDeferredWatchMessages();
+          }
           if (shouldRecheck) {
             scheduleDeviceRecheck();
           }
@@ -1362,6 +1381,9 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
               message: err instanceof Error ? err.message : String(err),
             },
           });
+          if (pendingApiCalls === 0) {
+            flushDeferredWatchMessages();
+          }
         });
       return true;
     }

@@ -1,8 +1,9 @@
-// Test-only MV3 service worker standing in for `lane/extension-node`.
-// Speaks the exact extension UI contract (`mast/mode`, `mast/api`, `mast/watch`,
-// `mast/use_standalone`) against rich, deterministic local-API fixtures so
-// `e2e-ui.mjs` and `store-shots.mjs` can exercise every screen, mode, and
-// block-page way through without external network calls.
+// Test-only MV3 service worker standing in for `background.ts`.
+// Speaks the exact extension UI contract (`mast/mode`, `mast/standalone`,
+// `mast/api`, `mast/watch`, and `get_popup_state` in service mode) against
+// deterministic local-API fixtures so `e2e-ui.mjs` and `store-shots.mjs` can
+// exercise every screen, mode, and block-page way through without external
+// network calls.
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -1123,9 +1124,6 @@ function handleTestControl(msg) {
   switch (msg.action) {
     case "reset": {
       state = buildPreset(msg.preset || "device");
-      if (msg.preset === "none" && chrome.storage?.local) {
-        chrome.storage.local.set({ mast_ext_standalone_v1: false });
-      }
       broadcastWatch({ kind: "rules" });
       return { ok: true, mode: state.mode };
     }
@@ -1216,14 +1214,54 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     sendResponse({
       mode: state.mode,
       ...(state.service_dashboard ? { service_dashboard: state.service_dashboard } : {}),
+      ...(state.replaced_device ? { replaced_device: state.replaced_device } : {}),
     });
     return false;
   }
 
-  if (message.type === "mast/use_standalone") {
+  if (message.type === "mast/standalone") {
+    if (state.mode === "service") {
+      sendResponse({
+        ok: false,
+        mode: "service",
+        error: "Desktop Mast service is active on this machine.",
+      });
+      return false;
+    }
     state = buildPreset("standalone");
     broadcastWatch({ kind: "rules" });
-    sendResponse({ mode: state.mode });
+    sendResponse({ ok: true, mode: state.mode });
+    return false;
+  }
+
+  if (message.type === "get_popup_state") {
+    const todayTotal = summarizeUsage(
+      startOfLocalDay(state.now),
+      state.now + 60_000,
+      "category",
+    ).total_seconds;
+    sendResponse({
+      connection: state.offline ? "service_unavailable" : "connected",
+      connectionMessage: state.offline
+        ? "The Mast service isn’t running."
+        : "Connected to Mast service",
+      browser: "chromium",
+      incognitoAllowed: true,
+      currentDomain: null,
+      currentService: null,
+      currentSection: null,
+      todaySeconds: state.offline ? null : todayTotal,
+      serviceVersion: state.status.version,
+      deviceName: state.status.device_name,
+      signedIn: true,
+      accountUrl: state.service_dashboard ?? null,
+      rules: [],
+    });
+    return false;
+  }
+
+  if (message.type === "open_account") {
+    sendResponse({ ok: Boolean(state.service_dashboard && !state.offline) });
     return false;
   }
 

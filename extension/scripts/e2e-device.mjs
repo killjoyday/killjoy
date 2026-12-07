@@ -7,322 +7,25 @@
 // Everything lives under `<repo>/.e2e-device` and is deleted on exit.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
-import https from "node:https";
-import net from "node:net";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const extRoot = path.resolve(here, "..");
-const repoRoot = path.resolve(extRoot, "..");
-const relayDir = path.join(repoRoot, "relay");
-const accountsDir = path.join(repoRoot, "accounts");
-const distChromium = path.join(extRoot, "dist", "chromium");
-const mastBin = path.join(repoRoot, "target", "debug", "mast");
-const mastdBin = path.join(repoRoot, "target", "debug", "mastd");
-const EXPECTED_EXT_ID = "fcpddjdedcmfnjfmnoobmnnpjonodbjp";
-
-// Deterministic test-only 32-byte base64url keys for the local accounts Worker.
-const TEST_BUNDLE_KEY = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI";
-const TEST_TICKET_KEY = "ERERERERERERERERERERERERERERERERERERERERERE";
-const PKCS8_ED25519_PREFIX = Uint8Array.from([
-  0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
-]);
-
-function fromBase64Url(s) {
-  const padded = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
-  return new Uint8Array(Buffer.from(padded, "base64"));
-}
-
-async function ed25519PublicKeyFromSeed(seedB64) {
-  const seed = fromBase64Url(seedB64);
-  const pkcs8 = new Uint8Array(PKCS8_ED25519_PREFIX.length + seed.length);
-  pkcs8.set(PKCS8_ED25519_PREFIX, 0);
-  pkcs8.set(seed, PKCS8_ED25519_PREFIX.length);
-  const priv = await globalThis.crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, true, [
-    "sign",
-  ]);
-  const jwk = await globalThis.crypto.subtle.exportKey("jwk", priv);
-  if (!jwk.x) throw new Error("Failed to derive Ed25519 public key");
-  return jwk.x;
-}
-
-function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      server.close((err) => (err ? reject(err) : resolve(port)));
-    });
-    server.on("error", reject);
-  });
-}
-
-function findChromiumExecutable() {
-  const cacheDir = path.join(os.homedir(), ".cache", "ms-playwright");
-  if (!fs.existsSync(cacheDir)) {
-    throw new Error(`Playwright cache not found at ${cacheDir}`);
-  }
-  const dirs = fs
-    .readdirSync(cacheDir)
-    .filter((d) => d.startsWith("chromium-"))
-    .sort()
-    .reverse();
-  for (const dir of dirs) {
-    for (const rel of ["chrome-linux64/chrome", "chrome-linux/chrome"]) {
-      const full = path.join(cacheDir, dir, rel);
-      if (fs.existsSync(full)) return full;
-    }
-  }
-  throw new Error(`No chromium binary found under ${cacheDir}`);
-}
-
-function randomRuleId() {
-  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
-  let id = "r_";
-  for (let i = 0; i < 26; i += 1) {
-    id += alphabet[Math.floor(Math.random() * alphabet.length)];
-  }
-  return id;
-}
-
-function passesRule(id, domain) {
-  const uses = { events: { type: "core/attestation", matching: { kind: "pass", subject: id } } };
-  return {
-    id,
-    kind: "block",
-    name: `${domain} block with passes`,
-    target: { any: [{ domain }] },
-    action: [{ do: "block" }],
-    unless: {
-      when: {
-        all: [
-          {
-            aggregate: {
-              source: uses,
-              window: { rolling_ms: 60_000 },
-              scope: "local",
-              cmp: "at_least",
-              value: 1,
-            },
-          },
-          {
-            aggregate: {
-              source: uses,
-              window: "day",
-              scope: "local",
-              cmp: "under",
-              value: 3,
-            },
-          },
-        ],
-      },
-      grants_ms: 600_000,
-    },
-    retire: { delay_ms: 0 },
-  };
-}
-
-function startSiteServer(workDir) {
-  const keyPath = path.join(workDir, "test.key");
-  const certPath = path.join(workDir, "test.crt");
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-keyout",
-      keyPath,
-      "-out",
-      certPath,
-      "-days",
-      "1",
-      "-subj",
-      "/CN=example.com",
-    ],
-    { stdio: "pipe" }
-  );
-  const tlsOptions = {
-    key: fs.readFileSync(keyPath),
-    cert: fs.readFileSync(certPath),
-  };
-
-  return new Promise((resolve) => {
-    const server = https.createServer(tlsOptions, (req, res) => {
-      const host = (req.headers.host ?? "").split(":")[0].toLowerCase();
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(
-        `<!doctype html><html><head><title>${host}</title></head><body><h1 id="page-heading">${host}</h1></body></html>`
-      );
-    });
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      resolve({ server, port: addr.port });
-    });
-  });
-}
-
-async function waitForHttp(url, proc, name, timeoutMs = 30_000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (proc.exitCode !== null) {
-      throw new Error(`${name} exited early with code ${proc.exitCode}`);
-    }
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(1_000) });
-      if (res.ok) return;
-    } catch {
-      // Wait for listener.
-    }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  throw new Error(`Timed out waiting for ${name} at ${url}`);
-}
-
-async function waitForFile(filePath, timeoutMs = 15_000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (fs.existsSync(filePath)) return;
-    await new Promise((r) => setTimeout(r, 50));
-  }
-  throw new Error(`Timed out waiting for ${filePath}`);
-}
-
-async function waitForCondition(fn, description, timeoutMs = 25_000, intervalMs = 250) {
-  const start = Date.now();
-  let lastErr;
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const val = await fn();
-      if (val) return val;
-    } catch (err) {
-      lastErr = err;
-    }
-    await new Promise((r) => setTimeout(r, intervalMs));
-  }
-  throw new Error(`Timed out waiting for ${description}${lastErr ? `: ${lastErr}` : ""}`);
-}
-
-function mast(sockPath, args, input = undefined) {
-  return execFileSync(mastBin, ["--socket", sockPath, ...args], {
-    encoding: "utf8",
-    input,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-}
-
-function mastJson(sockPath, args, input = undefined) {
-  return JSON.parse(mast(sockPath, ["--json", ...args], input));
-}
-
-function appendObservation(platformDir, kind) {
-  fs.appendFileSync(path.join(platformDir, "observations.jsonl"), `${JSON.stringify(kind)}\n`);
-}
-
-async function launchBrowser({
-  chromiumExe,
-  profileDir,
-  isolatedHome,
-  isolatedConfig,
-  isolatedData,
-  sitePort,
-}) {
-  const context = await chromium.launchPersistentContext(profileDir, {
-    executablePath: chromiumExe,
-    headless: false,
-    ignoreHTTPSErrors: true,
-    env: {
-      ...process.env,
-      HOME: isolatedHome,
-      XDG_CONFIG_HOME: isolatedConfig,
-      XDG_DATA_HOME: isolatedData,
-    },
-    args: [
-      "--headless=new",
-      "--no-sandbox",
-      "--no-first-run",
-      "--no-default-browser-check",
-      `--disable-extensions-except=${distChromium}`,
-      `--load-extension=${distChromium}`,
-      "--host-resolver-rules=" +
-        "MAP *.example.com 127.0.0.1, MAP example.com 127.0.0.1, " +
-        "MAP *.youtube.com 127.0.0.1, MAP youtube.com 127.0.0.1, " +
-        "MAP *.reddit.com 127.0.0.1, MAP reddit.com 127.0.0.1, " +
-        "MAP *.vimeo.com 127.0.0.1, MAP vimeo.com 127.0.0.1",
-      "--ignore-certificate-errors",
-    ],
-  });
-
-  let sw = context.serviceWorkers()[0];
-  if (!sw) {
-    sw = await context.waitForEvent("serviceworker", { timeout: 15_000 });
-  }
-  const extId = new URL(sw.url()).host;
-  assert.equal(extId, EXPECTED_EXT_ID, "extension ID should match pinned manifest key");
-
-  // Keep a small extension control page open so every call goes through real
-  // `chrome.runtime.sendMessage` / `chrome.runtime.connect` from an extension origin.
-  const controlPage = await context.newPage();
-  await controlPage.goto(`chrome-extension://${extId}/popup.html`, {
-    waitUntil: "domcontentloaded",
-  });
-
-  const sendMsg = (msg) =>
-    controlPage.evaluate(
-      (payload) =>
-        new Promise((resolve, reject) => {
-          chrome.runtime.sendMessage(payload, (resp) => {
-            if (chrome.runtime.lastError) {
-              reject(new Error(chrome.runtime.lastError.message));
-            } else {
-              resolve(resp);
-            }
-          });
-        }),
-      msg
-    );
-
-  const api = (method, apiPath, body = undefined) =>
-    sendMsg({ type: "mast/api", method, path: apiPath, ...(body !== undefined ? { body } : {}) });
-
-  const mode = () => sendMsg({ type: "mast/mode" });
-
-  // Open a real `mast/watch` port and record incoming messages on window.__watchEvents.
-  await controlPage.evaluate(() => {
-    window.__watchEvents = [];
-    const p = chrome.runtime.connect({ name: "mast/watch" });
-    p.onMessage.addListener((m) => {
-      window.__watchEvents.push(m);
-    });
-    window.__watchPort = p;
-  });
-
-  const getWatchEvents = () => controlPage.evaluate(() => window.__watchEvents.slice());
-
-  const browsePage = context.pages().find((p) => p !== controlPage) ?? (await context.newPage());
-  await browsePage.bringToFront();
-
-  return {
-    context,
-    extId,
-    sw,
-    controlPage,
-    browsePage,
-    sendMsg,
-    api,
-    mode,
-    getWatchEvents,
-    siteUrl: (host, p = "/") => `https://${host}:${sitePort}${p}`,
-  };
-}
+import {
+  appendObservation,
+  distChromium,
+  findChromiumExecutable,
+  installNativeHostManifest,
+  launchBrowser,
+  mast,
+  mastBin,
+  mastdBin,
+  mastJson,
+  passesRule,
+  randomRuleId,
+  repoRoot,
+  startLocalServices,
+  startSiteServer,
+  waitForCondition,
+} from "./e2e-helpers.mjs";
 
 async function main() {
   for (const bin of [mastBin, mastdBin]) {
@@ -348,143 +51,15 @@ async function main() {
   fs.mkdirSync(isolatedConfig, { recursive: true });
   fs.mkdirSync(isolatedData, { recursive: true });
 
-  const relayPort = await getFreePort();
-  const accountsPort = await getFreePort();
-  const relayUrl = `http://127.0.0.1:${relayPort}`;
-  const accountsUrl = `http://127.0.0.1:${accountsPort}`;
-  const ticketPubB64 = await ed25519PublicKeyFromSeed(TEST_TICKET_KEY);
-
-  const relayPersistDir = path.join(workDir, "wrangler-relay");
-  const accountsPersistDir = path.join(workDir, "wrangler-accounts");
-  const mastdDataDir = path.join(workDir, "mastd-data");
-  const mastdPlatformDir = path.join(workDir, "mastd-platform");
-  const mastdSock = path.join(workDir, "mastd.sock");
-  fs.mkdirSync(mastdDataDir, { recursive: true });
-  fs.mkdirSync(mastdPlatformDir, { recursive: true });
-
   const { server: siteServer, port: sitePort } = await startSiteServer(workDir);
-  const children = [];
   let activeContext = null;
-
-  const relayLogs = [];
-  const accountsLogs = [];
-  const mastdLogs = [];
+  let services = null;
 
   try {
-    // 1. Apply accounts D1 migrations and start local relay + accounts Workers.
-    execFileSync(
-      "pnpm",
-      [
-        "exec",
-        "wrangler",
-        "d1",
-        "migrations",
-        "apply",
-        "mast-accounts",
-        "--local",
-        "--env",
-        "test",
-        "--persist-to",
-        accountsPersistDir,
-      ],
-      { cwd: accountsDir, stdio: "pipe" }
-    );
-
-    const relayProc = spawn(
-      "pnpm",
-      [
-        "exec",
-        "wrangler",
-        "dev",
-        "--env",
-        "test",
-        "--ip",
-        "127.0.0.1",
-        "--port",
-        String(relayPort),
-        "--persist-to",
-        relayPersistDir,
-        "--var",
-        "SIGNUP_TOKEN:test",
-        "--var",
-        `SIGNUP_TICKET_KEYS:${ticketPubB64}`,
-        "--show-interactive-dev-session=false",
-      ],
-      { cwd: relayDir, stdio: ["ignore", "pipe", "pipe"] }
-    );
-    children.push(relayProc);
-    relayProc.stderr.on("data", (d) => relayLogs.push(d.toString()));
-    relayProc.stdout.on("data", (d) => relayLogs.push(d.toString()));
-    await waitForHttp(`${relayUrl}/v1/time`, relayProc, "local relay");
+    services = await startLocalServices(workDir);
+    const { relayUrl, accountsUrl, mastdSock, mastdPlatformDir } = services;
     console.log(`Local relay ready at ${relayUrl}`);
-
-    const accountsProc = spawn(
-      "pnpm",
-      [
-        "exec",
-        "wrangler",
-        "dev",
-        "--env",
-        "test",
-        "--ip",
-        "127.0.0.1",
-        "--port",
-        String(accountsPort),
-        "--persist-to",
-        accountsPersistDir,
-        "--var",
-        `BUNDLE_KEY:${TEST_BUNDLE_KEY}`,
-        "--var",
-        `TICKET_SIGNING_KEY:${TEST_TICKET_KEY}`,
-        "--var",
-        `RELAY_URL:${relayUrl}`,
-        "--var",
-        "DEV_EMAIL_OUTBOX:1",
-        "--show-interactive-dev-session=false",
-      ],
-      { cwd: accountsDir, stdio: ["ignore", "pipe", "pipe"] }
-    );
-    children.push(accountsProc);
-    accountsProc.stderr.on("data", (d) => accountsLogs.push(d.toString()));
-    accountsProc.stdout.on("data", (d) => accountsLogs.push(d.toString()));
-    await waitForHttp(`${accountsUrl}/`, accountsProc, "local accounts");
     console.log(`Local accounts ready at ${accountsUrl}`);
-
-    // 2. Start real `mastd` on scripted platform and create an account.
-    // Match Chromium's local IANA time zone so `zone: "device"` daily shared
-    // limits share the same day window across both devices.
-    const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Etc/UTC";
-    const mastdProc = spawn(
-      mastdBin,
-      [
-        "--data-dir",
-        mastdDataDir,
-        "--socket",
-        mastdSock,
-        "--test-platform",
-        mastdPlatformDir,
-        "--no-dashboard",
-        "--zone",
-        localZone,
-        "--device-name",
-        "Desktop",
-      ],
-      { stdio: ["ignore", "pipe", "pipe"] }
-    );
-    children.push(mastdProc);
-    mastdProc.stderr.on("data", (d) => mastdLogs.push(d.toString()));
-    await waitForFile(mastdSock);
-
-    mast(mastdSock, [
-      "account",
-      "create",
-      "--relay",
-      relayUrl,
-      "--signup-token",
-      "test",
-      "--device-name",
-      "Desktop",
-    ]);
     console.log("Created account on real mastd (Desktop)");
 
     // =========================================================================
@@ -861,31 +436,13 @@ async function main() {
       );
 
       // Test 10: Desktop service installed later takes over cleanly with replaced_device notice
-      const hostManifestDir = path.join(signinProfile, "NativeMessagingHosts");
-      fs.mkdirSync(hostManifestDir, { recursive: true });
-      execFileSync(
-        mastBin,
-        [
-          "--socket",
-          mastdSock,
-          "browser",
-          "install",
-          "--chromium",
-          "--host-binary",
-          mastBin,
-          "--manifest-dir",
-          hostManifestDir,
-        ],
-        {
-          stdio: "pipe",
-          env: {
-            ...process.env,
-            HOME: isolatedHome,
-            XDG_CONFIG_HOME: isolatedConfig,
-            XDG_DATA_HOME: isolatedData,
-          },
-        }
-      );
+      installNativeHostManifest({
+        sockPath: mastdSock,
+        profileDir: signinProfile,
+        isolatedHome,
+        isolatedConfig,
+        isolatedData,
+      });
 
       const takeover = await s.sendMsg({ type: "mast/probe_service" });
       assert.equal(takeover.mode, "service", `expected transition to service mode: ${JSON.stringify(takeover)}`);
@@ -905,25 +462,17 @@ async function main() {
     console.log("ALL EXTENSION DEVICE-MODE E2E ASSERTIONS PASSED!");
   } catch (err) {
     console.error("E2E FAILURE:", err);
-    if (mastdLogs.length) console.error("mastd stderr:\n", mastdLogs.join("").slice(-3000));
-    if (relayLogs.length) console.error("relay logs:\n", relayLogs.join("").slice(-2000));
-    if (accountsLogs.length) console.error("accounts logs:\n", accountsLogs.join("").slice(-2000));
+    if (services?.mastdLogs.length) console.error("mastd stderr:\n", services.mastdLogs.join("").slice(-3000));
+    if (services?.relayLogs.length) console.error("relay logs:\n", services.relayLogs.join("").slice(-2000));
+    if (services?.accountsLogs.length) console.error("accounts logs:\n", services.accountsLogs.join("").slice(-2000));
     throw err;
   } finally {
     if (activeContext) {
       await activeContext.close().catch(() => {});
     }
     siteServer.close();
-    for (const child of children) {
-      if (child.exitCode === null) {
-        child.kill("SIGTERM");
-      }
-    }
-    await new Promise((r) => setTimeout(r, 400));
-    for (const child of children) {
-      if (child.exitCode === null) {
-        child.kill("SIGKILL");
-      }
+    if (services) {
+      await services.stopAll();
     }
     fs.rmSync(workDir, { recursive: true, force: true });
   }

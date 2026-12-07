@@ -451,9 +451,7 @@ impl Node {
     /// extension) can persist snapshots atomically.
     pub fn snapshot_store(&self) -> Result<(u64, Vec<u8>)> {
         let st = self.state()?;
-        let changes = st.store.change_count()?;
-        let bytes = st.store.to_bytes()?;
-        Ok((changes, bytes))
+        Ok(st.store.to_bytes_with_changes()?)
     }
 
     /// Returns the cumulative number of row modifications on the underlying

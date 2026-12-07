@@ -13,12 +13,46 @@ const STORE_VALUES = "values";
 const STORE_KEYS = "keys";
 const WRAP_KEY_NAME = "wrap";
 const SNAPSHOT_KEY = "sqlite-db-v1";
+const SNAPSHOT_AAD_V1 = new TextEncoder().encode(SNAPSHOT_KEY);
+const SNAPSHOT_AAD_V2 = new TextEncoder().encode("sqlite-db-v2:deflate-raw");
 const LOCK_NAME = "mast-extension-device-db";
 
-interface SealedRecord {
+interface SealedRecordV1 {
   v: 1;
   iv: Uint8Array;
   ciphertext: Uint8Array;
+}
+
+interface SealedRecordV2 {
+  v: 2;
+  encoding: "deflate-raw";
+  iv: Uint8Array;
+  ciphertext: Uint8Array;
+}
+
+type SealedRecord = SealedRecordV1 | SealedRecordV2;
+
+function toBufferSource(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+  ) {
+    return bytes as Uint8Array<ArrayBuffer>;
+  }
+  return new Uint8Array(bytes);
+}
+
+async function compressDeflateRaw(bytes: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+  const cs = new CompressionStream("deflate-raw");
+  const stream = new Blob([toBufferSource(bytes)]).stream().pipeThrough(cs);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function decompressDeflateRaw(bytes: ArrayBuffer): Promise<Uint8Array> {
+  const ds = new DecompressionStream("deflate-raw");
+  const stream = new Blob([bytes]).stream().pipeThrough(ds);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
 function idbRequest<T>(req: IDBRequest<T>): Promise<T> {
@@ -121,43 +155,57 @@ export class SealedDeviceDb {
     }
     const rec = raw as Partial<SealedRecord>;
     if (
-      rec.v !== 1 ||
+      (rec.v !== 1 && rec.v !== 2) ||
       !(rec.iv instanceof Uint8Array) ||
       !(rec.ciphertext instanceof Uint8Array)
     ) {
       throw new Error("Stored device database snapshot is malformed");
     }
     const key = await this.wrapKey();
+    const aad = rec.v === 2 ? SNAPSHOT_AAD_V2 : SNAPSHOT_AAD_V1;
     const plain = await crypto.subtle.decrypt(
       {
         name: "AES-GCM",
-        iv: new Uint8Array(rec.iv),
-        additionalData: new TextEncoder().encode(SNAPSHOT_KEY),
+        iv: toBufferSource(rec.iv),
+        additionalData: aad,
       },
       key,
-      new Uint8Array(rec.ciphertext)
+      toBufferSource(rec.ciphertext)
     );
+    if (rec.v === 2) {
+      return decompressDeflateRaw(plain);
+    }
     return new Uint8Array(plain);
   }
 
-  /** Encrypts and atomically replaces the SQLite snapshot in IndexedDB. */
+  /** Compresses, encrypts, and atomically replaces the SQLite snapshot in IndexedDB. */
   async saveSnapshot(bytes: Uint8Array): Promise<void> {
     const key = await this.wrapKey();
     const iv = crypto.getRandomValues(new Uint8Array(12));
+    const useCompression = typeof CompressionStream !== "undefined";
+    const payload = useCompression ? await compressDeflateRaw(bytes) : toBufferSource(bytes);
+    const aad = useCompression ? SNAPSHOT_AAD_V2 : SNAPSHOT_AAD_V1;
     const sealed = await crypto.subtle.encrypt(
       {
         name: "AES-GCM",
         iv,
-        additionalData: new TextEncoder().encode(SNAPSHOT_KEY),
+        additionalData: aad,
       },
       key,
-      new Uint8Array(bytes)
+      payload
     );
-    const record: SealedRecord = {
-      v: 1,
-      iv,
-      ciphertext: new Uint8Array(sealed),
-    };
+    const record: SealedRecord = useCompression
+      ? {
+          v: 2,
+          encoding: "deflate-raw",
+          iv,
+          ciphertext: new Uint8Array(sealed),
+        }
+      : {
+          v: 1,
+          iv,
+          ciphertext: new Uint8Array(sealed),
+        };
     const db = await this.open();
     const tx = db.transaction(STORE_VALUES, "readwrite");
     tx.objectStore(STORE_VALUES).put(record, SNAPSHOT_KEY);

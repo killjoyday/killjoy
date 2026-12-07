@@ -128,6 +128,15 @@ opt-level = 3
 inherits = "release"
 debug-assertions = true
 
+# Size-optimised release profile for WebAssembly bundles (`crates/mast-extension`).
+# Kept separate from `[profile.release]` so Android UniFFI keeps `panic = "unwind"`
+# and its symbol table for `uniffi-bindgen`.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+panic = "abort"
+
 # Line tables are enough for backtraces, and full debug info makes each
 # checkout's `target/` several times larger: a dozen worktrees filled the
 # shared build machine's disk.

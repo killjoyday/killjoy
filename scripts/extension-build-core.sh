@@ -34,18 +34,48 @@ if [[ "$found" != "$version" ]]; then
 fi
 
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
-wasm_rel="wasm32-unknown-unknown/release/mast_extension.wasm"
+wasm_rel="wasm32-unknown-unknown/wasm-release/mast_extension.wasm"
 
 if [[ -z "${MAST_LOCAL_CARGO:-}" && -z "${CI:-}" ]] && command -v rcargo >/dev/null 2>&1; then
-  rcargo --pull "$wasm_rel" build --release --locked --target wasm32-unknown-unknown -p mast-extension
+  rcargo --pull "$wasm_rel" build --profile wasm-release --locked --target wasm32-unknown-unknown -p mast-extension
 else
   cargo_home="${CARGO_HOME:-$HOME/.cargo}"
   export RUSTFLAGS="--remap-path-prefix=$root=/mast --remap-path-prefix=$cargo_home=/cargo ${RUSTFLAGS:-}"
-  cargo build --release --locked --target wasm32-unknown-unknown -p mast-extension
+  cargo build --profile wasm-release --locked --target wasm32-unknown-unknown -p mast-extension
 fi
 
 out="$root/extension/src/core/generated"
 rm -rf "$out"
 mkdir -p "$out"
 "$bindgen" --target web --out-dir "$out" "$target_dir/$wasm_rel"
+
+# Run wasm-opt -Oz when available (Binaryen) to shrink the bundled WASM further.
+wasm_opt="${WASM_OPT:-}"
+if [[ -z "$wasm_opt" ]]; then
+  if command -v wasm-opt >/dev/null 2>&1; then
+    wasm_opt="wasm-opt"
+  else
+    for candidate in "$HOME"/.cache/worker-build/wasm-opt-*/bin/wasm-opt "$HOME"/.cache/.wasm-pack/wasm-opt-*/bin/wasm-opt; do
+      if [[ -x "$candidate" ]]; then
+        wasm_opt="$candidate"
+        break
+      fi
+    done
+  fi
+fi
+
+wasm_file="$out/mast_extension_bg.wasm"
+if [[ -n "$wasm_opt" ]]; then
+  before="$(wc -c < "$wasm_file")"
+  "$wasm_opt" -Oz \
+    --strip-debug \
+    --enable-bulk-memory \
+    --enable-nontrapping-float-to-int \
+    --enable-sign-ext \
+    --enable-mutable-globals \
+    "$wasm_file" -o "${wasm_file}.opt"
+  mv "${wasm_file}.opt" "$wasm_file"
+  after="$(wc -c < "$wasm_file")"
+  echo "wasm-opt -Oz: ${before} -> ${after} bytes"
+fi
 echo "wrote $out"
