@@ -1,0 +1,234 @@
+import { expect, test } from "@playwright/test";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { b64, base32, fromB64, fromUtf8, randomBytes, sha256, utf8 } from "../../../sdk/ts/src/encoding.ts";
+import { hpkeOpen, hpkeSeal } from "../../../sdk/ts/src/hpke.ts";
+import { EncKeyPair, Identity } from "../../../sdk/ts/src/keys.ts";
+import { computeCheckCode } from "../../src/crypto.ts";
+
+function makeBundle() {
+  const accountId = "a_" + base32(randomBytes(16));
+  const personSeed = randomBytes(32);
+  const personPub = ed25519.getPublicKey(personSeed);
+  const personId = "p_" + base32(sha256(personPub).subarray(0, 16));
+  const root = Identity.generate();
+  const keeperSignSeed = randomBytes(32);
+  const keeperEnc = EncKeyPair.generate();
+  const keeper = Identity.fromSeeds(keeperSignSeed, keeperEnc.toBytes());
+
+  const grantPayload = {
+    v: 2,
+    account: accountId,
+    client: keeper.client,
+    sign_key: keeper.signKeyB64,
+    enc_key: keeper.encKeyB64,
+    kind: "device",
+    person: personId,
+    person_key: b64(personPub),
+    streams: { "*": ["append", "read"] },
+    rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true },
+    issue: true,
+    issued_at: Date.now(),
+    expires_at: null,
+    issuer: root.client,
+  };
+  const payloadB64 = b64(utf8(JSON.stringify(grantPayload)));
+  const grantSig = root.signB64(`mast/grant/v2\n${payloadB64}`);
+
+  return {
+    v: 1,
+    relay: "https://relay.mast.day",
+    account: accountId,
+    roots: [root.signKeyB64],
+    account_secret: b64(randomBytes(32)),
+    person: personId,
+    first_v2: Date.now(),
+    keeper: {
+      client: keeper.client,
+      sign_key: b64(keeperSignSeed),
+      enc_key: b64(keeperEnc.toBytes()),
+      grant: `${payloadB64}.${grantSig}`,
+    },
+  };
+}
+
+async function signInWithEmailInBrowser(page: import("@playwright/test").Page, baseURL: string, email: string) {
+  await page.goto("/");
+  await page.fill("#signin-email", email);
+  await page.click('#email-start-form button[type="submit"]');
+  await expect(page.locator("#email-status")).toContainText("10 minutes");
+
+  const outboxRes = await page.request.get(`${baseURL}/__dev/outbox`);
+  const { messages } = (await outboxRes.json()) as {
+    messages: Array<{ to_email: string; text_body: string }>;
+  };
+  const msg = messages.find((m) => m.to_email === email.toLowerCase());
+  expect(msg).toBeTruthy();
+  const code = msg!.text_body.match(/\b(\d{6})\b/)![1]!;
+
+  await page.fill("#verify-code", code);
+  await page.click('#email-verify-form button[type="submit"]');
+  await page.waitForURL("**/account");
+}
+
+test.describe("browser flows: passkey PRF and /link/{id}", () => {
+  test("registers a PRF passkey, signs back in with it, completes passkey-locked attach and join links, and switches modes", async ({
+    browser,
+    baseURL,
+  }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: {
+        protocol: "ctap2",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        hasPrf: true,
+      },
+    });
+
+    // 1. Sign in with email and register a PRF-capable passkey
+    await signInWithEmailInBrowser(page, baseURL!, "prf-user@example.com");
+    await page.click("#add-passkey-btn");
+    await expect(page.locator(".tag.accent", { hasText: /^PRF$/ })).toBeVisible({ timeout: 10_000 });
+
+    // 2. Sign out and sign back in using the discoverable passkey
+    await page.click('button:has-text("Sign out")');
+    await page.waitForURL(`${baseURL}/`);
+    await page.click("#passkey-signin-btn");
+    await page.waitForURL("**/account");
+    await expect(page.locator("h1")).toHaveText("Account");
+
+    // 3. Attach a device using passkey lock mode on /link/{id}
+    const attachIdBytes = randomBytes(16);
+    const attachId = base32(attachIdBytes);
+    const device1 = EncKeyPair.generate();
+    const expectedCode = computeCheckCode(attachIdBytes, device1.publicKey);
+
+    const createAttach = await page.request.post(`${baseURL}/v1/links`, {
+      data: {
+        id: attachId,
+        key: device1.publicKeyB64,
+        name: "Workstation",
+        kind: "device",
+        purpose: "attach",
+      },
+    });
+    expect(createAttach.status()).toBe(201);
+
+    await page.goto(`/link/${attachId}`);
+    await expect(page.locator("#link-check-code")).toHaveText(expectedCode);
+    await expect(page.locator("h1")).toContainText("Workstation");
+
+    // Choose passkey lock mode and approve
+    await page.check('input[name="bundle_mode"][value="passkey"]');
+    await page.click("#link-approve-btn");
+    await expect(page.locator("#link-status")).toContainText("Waiting for your device");
+
+    // Device 1 polls answer, decrypts page_pk + signup_ticket, uploads HPKE-sealed bundle
+    const ans1Res = await page.request.get(`${baseURL}/v1/links/${attachId}/answer`);
+    expect(ans1Res.status()).toBe(200);
+    const { box: ans1Box } = (await ans1Res.json()) as { box: string };
+    const openedAttach = JSON.parse(
+      fromUtf8(hpkeOpen(device1.toBytes(), "mast/account/link/v1", attachIdBytes, fromB64(ans1Box))),
+    ) as { attach: { key: string; signup_ticket?: string } };
+    expect(openedAttach.attach.signup_ticket).toBeTruthy();
+
+    const bundle = makeBundle();
+    const sealedBundle = b64(
+      hpkeSeal(
+        fromB64(openedAttach.attach.key),
+        "mast/account/bundle/v1",
+        attachIdBytes,
+        utf8(JSON.stringify(bundle)),
+      ),
+    );
+    const putBundle = await page.request.put(`${baseURL}/v1/links/${attachId}/bundle`, {
+      data: { box: sealedBundle },
+    });
+    expect(putBundle.status()).toBe(201);
+
+    // Browser opens bundle, runs WebAuthn PRF, and stores encrypted passkey box
+    await expect(page.locator("#link-status")).toContainText("Done. Your Mast sign-in is ready.", {
+      timeout: 15_000,
+    });
+
+    // Verify /account now shows Passkey lock mode
+    await page.goto("/account");
+    await expect(page.locator("text=Mode: Passkey lock")).toBeVisible();
+
+    // 4. Join a second device from the passkey-locked bundle
+    const joinIdBytes = randomBytes(16);
+    const joinId = base32(joinIdBytes);
+    const device2 = EncKeyPair.generate();
+    const joinCode = computeCheckCode(joinIdBytes, device2.publicKey);
+
+    const createJoin = await page.request.post(`${baseURL}/v1/links`, {
+      data: {
+        id: joinId,
+        key: device2.publicKeyB64,
+        name: "Phone",
+        kind: "device",
+        purpose: "join",
+      },
+    });
+    expect(createJoin.status()).toBe(201);
+
+    await page.goto(`/link/${joinId}`);
+    await expect(page.locator("#link-check-code")).toHaveText(joinCode);
+    await page.click("#link-approve-btn");
+    await expect(page.locator("#link-status")).toContainText("Approved. You can return to your device now.", {
+      timeout: 10_000,
+    });
+
+    const joinAnsRes = await page.request.get(`${baseURL}/v1/links/${joinId}/answer`);
+    expect(joinAnsRes.status()).toBe(200);
+    const { box: joinBox } = (await joinAnsRes.json()) as { box: string };
+    const openedJoin = JSON.parse(
+      fromUtf8(hpkeOpen(device2.toBytes(), "mast/account/link/v1", joinIdBytes, fromB64(joinBox))),
+    );
+    expect(openedJoin).toEqual(bundle);
+
+    // 5. Switch from Passkey lock -> Sign-in mode -> back to Passkey lock on /account
+    await page.goto("/account");
+    await page.click("#switch-to-service-btn");
+    await expect(page.locator("text=Mode: Sign in")).toBeVisible({ timeout: 10_000 });
+    await page.click("#switch-to-passkey-btn");
+    await expect(page.locator("text=Mode: Passkey lock")).toBeVisible({ timeout: 10_000 });
+
+    await context.close();
+  });
+
+  test("shows a clear fallback when the passkey authenticator does not support PRF", async ({
+    browser,
+    baseURL,
+  }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: {
+        protocol: "ctap2",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        hasPrf: false,
+      },
+    });
+
+    await signInWithEmailInBrowser(page, baseURL!, "noprf-user@example.com");
+    await page.click("#add-passkey-btn");
+    await expect(page.locator("#passkey-note")).toContainText("did not report WebAuthn PRF support", {
+      timeout: 10_000,
+    });
+    // After reload, passkey is tagged "Sign-in only"
+    await expect(page.locator("text=Sign-in only")).toBeVisible({ timeout: 10_000 });
+
+    await context.close();
+  });
+});

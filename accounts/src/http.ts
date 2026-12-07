@@ -39,7 +39,9 @@ export const STRICT_CSP =
 export const SECURITY_HEADERS: Record<string, string> = {
   "content-security-policy": STRICT_CSP,
   "x-content-type-options": "nosniff",
-  "referrer-policy": "no-referrer",
+  // same-origin never leaks Referer to third parties (OAuth providers, privacy link),
+  // while keeping browsers sending a real Origin header on same-origin HTML form POSTs.
+  "referrer-policy": "same-origin",
   "x-frame-options": "DENY",
   "cache-control": "no-store",
 };

@@ -1,5 +1,6 @@
 node_modules/
 .wrangler/
+.wrangler-e2e/
 .dev.vars
 test-results/
 playwright-report/
