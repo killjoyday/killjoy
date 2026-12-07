@@ -3,7 +3,7 @@
 
 use futures_util::stream::{self, StreamExt};
 use mast_api::*;
-use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
+use mast_model::{Attestation, ClientId, EventId, Mapping, Place, RuleId};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::Node;
@@ -182,6 +182,18 @@ impl Backend for Node {
 
     async fn change_mapping(&self, mapping: Mapping) -> Result<Recorded, ApiError> {
         Ok(Node::change_mapping(self, mapping).await?)
+    }
+
+    async fn places(&self) -> Result<Places, ApiError> {
+        Ok(Node::places(self).await?)
+    }
+
+    async fn change_place(&self, place: Place) -> Result<Recorded, ApiError> {
+        Ok(Node::change_place(self, place).await?)
+    }
+
+    async fn context(&self) -> Result<ContextResponse, ApiError> {
+        Ok(Node::context(self).await?)
     }
 
     async fn decide(&self, query: DecideQuery) -> Result<Decision, ApiError> {

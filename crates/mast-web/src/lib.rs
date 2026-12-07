@@ -563,6 +563,26 @@ impl Core {
         )
     }
 
+    /// `GET /places`.
+    pub fn places(&self, now: f64) -> Result<String, Fail> {
+        let now = Now {
+            time: TimeMs(now as i64),
+            zone: self.zone.clone(),
+            last_heard: None,
+        };
+        json(&self.reader().places(&self.engine, &now).map_err(bad)?)
+    }
+
+    /// `GET /context`.
+    pub fn context(&self, now: f64) -> Result<String, Fail> {
+        let now = Now {
+            time: TimeMs(now as i64),
+            zone: self.zone.clone(),
+            last_heard: None,
+        };
+        json(&self.reader().context(&self.engine, &now).map_err(bad)?)
+    }
+
     /// `GET /devices`.
     pub fn devices(&self, now: f64) -> Result<String, Fail> {
         json(&self.reader().devices(TimeMs(now as i64)).map_err(bad)?)

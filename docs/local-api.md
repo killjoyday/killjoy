@@ -527,7 +527,8 @@ Accept an open proposal. Takes no body. Performs the proposed `add` (with this d
   "event": "01J…",                        // core/attestation recording acceptance
   "added": { "rule": { … }, "event": "01J…" },          // present when proposal.add was set
   "retired": { "event": "01J…", "at": ms, "needs_approval": false },  // present when proposal.retire was set
-  "mapped": { "event": "01J…" }                         // present when proposal.mapping was set
+  "mapped": { "event": "01J…" },                        // present when proposal.mapping was set
+  "placed": { "event": "01J…" }                         // present when proposal.place was set
 }
 ```
 
@@ -552,6 +553,22 @@ List unlock requests on live approval rules, newest first. Optional query parame
 ### `POST /unlock-requests/{event}/answer`
 
 Grant or decline an open `core/unlock_request`, recording a `core/unlock_answer` in this client's `ext` stream. Body `{ "decision": "grant" | "decline", "note"?: "…" }`. Refused (`forbidden`) if the caller is not the rule's approver, or (`conflict`) if the request is expired, unsynced, already answered, or the rule's cap is exhausted. Response `{ "event", "request", "decision", "lifted_until"? }`.
+
+## Places and context
+
+Endpoints for named places (`core/place`), ephemeral location fixes (`core/location`), and live device context (`core/context`, such as `network` Wi-Fi SSID and `focus_mode`).
+
+### `GET /places`
+
+List named places with their active zones, live match status (`inside`, per-zone `matched`), pending removal maturity (`removing_at` when waiting out a block's retirement delay), and dependent `rule_count`. Response `{ "places": [ PlaceView ] }`.
+
+### `POST /places`
+
+Add or remove a zone on a named place. Body `{ "op": "add" | "remove", "name": "Office", "zone": { "kind": "circle", "lat": -33.8688, "lon": 151.2093, "radius_m": 200 } | { "kind": "wifi", "ssid": "OfficeWiFi" } }`. Response `{ "event": "01J…" }`.
+
+### `GET /context`
+
+Current context entries (`entries`: `key`, `value`, `observed_at`), latest geographic fixes per device (`locations`), currently matched place names (`inside_places`), and `needs_location` (true when any live rule on this device uses a `Place` condition with geographic circles).
 
 ## Browser
 
@@ -665,6 +682,8 @@ Response:
 | `mast agent status [--dir <dir>]` | Shows the paired agent's client id, grant summary and readable streams |
 | `mast retirement cancel <event>` | `POST /retirements/{event}/cancel` |
 | `mast map add/remove <member> --category or --service` | `POST /mappings` |
+| `mast place list \| add-circle \| remove-circle \| add-wifi \| remove-wifi` | `GET /places`, `POST /places` |
+| `mast context` | `GET /context` |
 | `mast decide --app/--domain` | `GET /decide` |
 | `mast attest <kind> [--subject --value --detail]` | `POST /attestations`; refuses `pass`, `scan` and `earned`, pointing to `mast rule pass`, `ask` or `claim` |
 | `mast open [--print]` | Opens the dashboard, signed in (see [Loopback and the dashboard](#loopback-and-the-dashboard)) |
@@ -690,9 +709,12 @@ Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago)
 | `lookup_catalog(query?, category?, limit?)` | Built-in `mast-catalog`: search category paths, services, domains and site sections |
 | `list_unlock_requests(status?, for_me?, rule?)` | `GET /unlock-requests` (or relay `rules` + own `ext` in `--agent` mode); defaults to `status: "open"`, `for_me: true` |
 | `answer_unlock_request(request, decision, note?)` | `POST /unlock-requests/{event}/answer` (or seals `core/unlock_answer` to own `ext` in `--agent` mode) |
+| `list_places()` | `GET /places`: named places, their zones, live match status and pending removals |
+| `change_place(op, name, zone)` | `POST /places`: add or remove a circle or Wi-Fi zone on a named place |
+| `get_context()` | `GET /context`: current device context entries, latest location fixes and matched places |
 | `add_block(rule)` | `POST /rules`, refusing anything but a block within the limits below |
 | `add_block_from_template(template, params)` | `POST /rules/from-template`, enforcing the same retirement cap (timed `focus_session` and `lock_now` templates must end within the cap) |
-| `propose(add?, retire?, mapping?, reason)` | `POST /events` with a `core/proposal`; `add` is filled in like `POST /rules` (new id, this device's person); `mapping` is a `core/mapping` body, checked before it is filed |
+| `propose(add?, retire?, mapping?, place?, reason)` | `POST /events` with a `core/proposal`; `add` is filled in like `POST /rules` (new id, this device's person); `mapping` and `place` are checked before filing |
 
 Run from a device's own account the MCP server has the device's full rights, so the server itself enforces the agent limits in the spec:
 

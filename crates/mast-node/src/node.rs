@@ -627,6 +627,7 @@ impl Node {
                 ObservationKind::Locked => Signal::Locked,
                 ObservationKind::Unlocked => Signal::Unlocked,
                 ObservationKind::Notification { app } => Signal::Notification { app },
+                ObservationKind::Context { .. } | ObservationKind::Location(_) => continue,
             };
             tracked.extend(tracker.on(obs.at, signal));
             last = Some(obs.at);
@@ -675,70 +676,149 @@ impl Node {
     /// Handles one observation from the platform. [`Node::run`] calls this for
     /// each; drivers and tests may call it directly.
     pub async fn observe(&self, observation: Observation) -> Result<()> {
-        {
-            let mut st = self.state()?;
-            let signal = match observation.kind {
-                ObservationKind::Foreground(fg) => {
-                    let prev_browser = st
-                        .desktop_foreground
-                        .as_ref()
-                        .and_then(|f| f.app.as_deref())
-                        .filter(|a| browser::is_browser(State::catalog(), a))
-                        .map(browser::canonical_browser);
-                    // The platform's word on sound stands for a native app;
-                    // for a browser, `enrich_foreground` puts the extension's
-                    // report of the tab in its place while it is reporting.
-                    let desktop_fg = fg.map(|fg| tracker::Foreground {
-                        app: (!fg.app.is_empty()).then_some(fg.app),
-                        domain: fg.domain,
-                        section: None,
-                        title: fg.title,
-                        audible: fg.audible,
-                        video: false,
-                    });
-                    let next_browser = desktop_fg
-                        .as_ref()
-                        .and_then(|f| f.app.as_deref())
-                        .filter(|a| browser::is_browser(State::catalog(), a))
-                        .map(browser::canonical_browser);
-                    if prev_browser != next_browser {
-                        if let Some(prev) = prev_browser {
-                            if let Some(bstate) = st.browsers.get_mut(&prev) {
-                                bstate.last_silence_receipt = None;
+        let mut send_now = false;
+        match observation.kind {
+            ObservationKind::Context { key, value } => {
+                let recorded = {
+                    let mut st = self.state()?;
+                    let at = st.now();
+                    let should_record = !matches!(
+                        st.published.context.get(&key),
+                        Some((prev, prev_at))
+                            if prev == &value && at.since(*prev_at) < 4 * TimeMs::MINUTE
+                    );
+                    if should_record {
+                        st.record_core(
+                            To::Detail,
+                            CoreEvent::Context(mast_model::Context {
+                                key: key.clone(),
+                                value: value.clone(),
+                            }),
+                            at,
+                            None,
+                        )?;
+                        st.published.context.insert(key, (value, at));
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !recorded {
+                    return Ok(());
+                }
+                send_now = true;
+            }
+            ObservationKind::Location(fix) => {
+                let recorded = {
+                    let mut st = self.state()?;
+                    let at = st.now();
+                    let next_coords = fix.map(|f| (f.lat, f.lon));
+                    let should_record = match st.published.location {
+                        Some((prev_coords, prev_at)) if at.since(prev_at) < 3 * TimeMs::MINUTE => {
+                            match (prev_coords, next_coords) {
+                                (None, None) => false,
+                                (Some((la1, lo1)), Some((la2, lo2))) => {
+                                    mast_model::haversine_m(la1, lo1, la2, lo2) >= 10.0
+                                }
+                                _ => true,
                             }
                         }
+                        _ => true,
+                    };
+                    if should_record {
+                        let loc = match fix {
+                            Some(f) => mast_model::Location::fix(f.lat, f.lon, f.accuracy_m),
+                            None => mast_model::Location::unavailable(),
+                        };
+                        st.record_core(
+                            To::State,
+                            CoreEvent::Location(loc),
+                            at,
+                            Some("location".into()),
+                        )?;
+                        st.published.location = Some((next_coords, at));
+                        true
+                    } else {
+                        false
                     }
-                    st.desktop_foreground = desktop_fg.clone();
-                    let effective = st.enrich_foreground(desktop_fg);
-                    st.set_effective_foreground(effective.clone());
-                    Signal::Foreground(effective)
+                };
+                if !recorded {
+                    return Ok(());
                 }
-                ObservationKind::Floating(viewer) => Signal::Floating(viewer.map(in_viewer)),
-                ObservationKind::Idle => {
-                    st.desktop_active = false;
-                    Signal::Idle
-                }
-                ObservationKind::Active => {
-                    st.desktop_active = true;
-                    Signal::Active
-                }
-                ObservationKind::Locked => {
-                    st.desktop_active = false;
-                    Signal::Locked
-                }
-                ObservationKind::Unlocked => {
-                    st.desktop_active = true;
-                    Signal::Unlocked
-                }
-                ObservationKind::Notification { app } => Signal::Notification { app },
-            };
-            // The node's guarded clock, not the platform's report: intervals
-            // are measured on the same time as everything else.
-            let at = st.now();
-            let events = st.tracker.on(at, signal);
-            st.record_tracked(events)?;
+                send_now = true;
+            }
+            other => {
+                let mut st = self.state()?;
+                let signal = match other {
+                    ObservationKind::Foreground(fg) => {
+                        let prev_browser = st
+                            .desktop_foreground
+                            .as_ref()
+                            .and_then(|f| f.app.as_deref())
+                            .filter(|a| browser::is_browser(State::catalog(), a))
+                            .map(browser::canonical_browser);
+                        // The platform's word on sound stands for a native app;
+                        // for a browser, `enrich_foreground` puts the extension's
+                        // report of the tab in its place while it is reporting.
+                        let desktop_fg = fg.map(|fg| tracker::Foreground {
+                            app: (!fg.app.is_empty()).then_some(fg.app),
+                            domain: fg.domain,
+                            section: None,
+                            title: fg.title,
+                            audible: fg.audible,
+                            video: false,
+                        });
+                        let next_browser = desktop_fg
+                            .as_ref()
+                            .and_then(|f| f.app.as_deref())
+                            .filter(|a| browser::is_browser(State::catalog(), a))
+                            .map(browser::canonical_browser);
+                        if prev_browser != next_browser {
+                            if let Some(prev) = prev_browser {
+                                if let Some(bstate) = st.browsers.get_mut(&prev) {
+                                    bstate.last_silence_receipt = None;
+                                }
+                            }
+                        }
+                        st.desktop_foreground = desktop_fg.clone();
+                        let effective = st.enrich_foreground(desktop_fg);
+                        st.set_effective_foreground(effective.clone());
+                        Signal::Foreground(effective)
+                    }
+                    ObservationKind::Floating(viewer) => Signal::Floating(viewer.map(in_viewer)),
+                    ObservationKind::Idle => {
+                        st.desktop_active = false;
+                        Signal::Idle
+                    }
+                    ObservationKind::Active => {
+                        st.desktop_active = true;
+                        Signal::Active
+                    }
+                    ObservationKind::Locked => {
+                        st.desktop_active = false;
+                        Signal::Locked
+                    }
+                    ObservationKind::Unlocked => {
+                        st.desktop_active = true;
+                        Signal::Unlocked
+                    }
+                    ObservationKind::Notification { app } => Signal::Notification { app },
+                    ObservationKind::Context { .. } | ObservationKind::Location(_) => {
+                        unreachable!("handled above")
+                    }
+                };
+                // The node's guarded clock, not the platform's report: intervals
+                // are measured on the same time as everything else.
+                let at = st.now();
+                let events = st.tracker.on(at, signal);
+                st.record_tracked(events)?;
+            }
         }
-        self.evaluate().await
+        self.evaluate().await?;
+        if send_now {
+            self.send_now().await;
+        }
+        Ok(())
     }
 
     /// The periodic work: time passes for the tracker, the clock is checked,
@@ -3869,6 +3949,36 @@ impl Node {
         Ok(Recorded { event: event.id })
     }
 
+    /// `GET /places`: named places, their zones, and live match status.
+    pub async fn places(&self) -> Result<Places> {
+        let st = self.state()?;
+        let now = st.engine_now();
+        let history = StoreHistory(&st.store);
+        Ok(st.reader(&history).places(&st.engine, &now)?)
+    }
+
+    /// `POST /places`: adds or removes a zone from a named place.
+    pub async fn change_place(&self, place: mast_model::Place) -> Result<Recorded> {
+        place.validate()?;
+        let event = {
+            let mut st = self.state()?;
+            let now = st.now();
+            st.record_core(To::Rules, CoreEvent::Place(place), now, None)?
+        };
+        self.evaluate().await?;
+        self.send_now().await;
+        let _ = self.state()?.events.send(WatchMessage::Rules);
+        Ok(Recorded { event: event.id })
+    }
+
+    /// `GET /context`: current device context, latest locations, and matched places.
+    pub async fn context(&self) -> Result<ContextResponse> {
+        let st = self.state()?;
+        let now = st.engine_now();
+        let history = StoreHistory(&st.store);
+        Ok(st.reader(&history).context(&st.engine, &now)?)
+    }
+
     /// `POST /events`: adds an `app.*` event, or a `core/proposal`, to this
     /// device's `ext` stream.
     pub async fn add_event(&self, event: NewEvent) -> Result<Recorded> {
@@ -3928,12 +4038,12 @@ impl Node {
     /// stream. The mapping is this device's own `core/mapping`, so it counts
     /// from when the relay receives it, as one made here would.
     pub async fn accept_proposal(&self, event_id: EventId) -> Result<ProposalAccepted> {
-        let (rule_to_add, rule_to_retire, mapping) = {
+        let (rule_to_add, rule_to_retire, mapping, place) = {
             let st = self.state()?;
             let proposal = load_open_proposal(&st, &event_id)?;
             let now = st.engine_now();
 
-            // Pre-validate both halves before mutating anything.
+            // Pre-validate all parts before mutating anything.
             let rule_to_add = match proposal.add {
                 None => None,
                 Some(mut rule) => {
@@ -3981,7 +4091,15 @@ impl Node {
             if let Some(mapping) = &proposal.mapping {
                 mapping.validate()?;
             }
-            (rule_to_add, proposal.retire, proposal.mapping)
+            if let Some(place) = &proposal.place {
+                place.validate()?;
+            }
+            (
+                rule_to_add,
+                proposal.retire,
+                proposal.mapping,
+                proposal.place,
+            )
         };
 
         let added = match rule_to_add {
@@ -3996,6 +4114,10 @@ impl Node {
             Some(mapping) => Some(self.change_mapping(mapping).await?),
             None => None,
         };
+        let placed = match place {
+            Some(place) => Some(self.change_place(place).await?),
+            None => None,
+        };
         let att_event = {
             let mut st = self.state()?;
             let now = st.now();
@@ -4008,6 +4130,9 @@ impl Node {
             }
             if let Some(m) = &mapped {
                 parts.push(format!("mapping {}", m.event));
+            }
+            if let Some(p) = &placed {
+                parts.push(format!("place {}", p.event));
             }
             st.record_core(
                 To::State,
@@ -4029,6 +4154,7 @@ impl Node {
             added,
             retired,
             mapped,
+            placed,
         })
     }
 

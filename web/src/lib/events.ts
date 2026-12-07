@@ -88,6 +88,14 @@ export function eventText(e: StoredEvent, ctx: Context): string {
       const m = d as unknown as Mapping;
       return `${m.op === 'add' ? 'Added' : 'Removed'} ${matcherLabel(m.member, ctx)} ${m.op === 'add' ? 'to' : 'from'} ${labelText(m.label)}`;
     }
+    case 'core/place': {
+      const op = d.op === 'remove' ? 'Removed a zone from' : 'Added a zone to';
+      return `${op} ${str(d.name) ?? 'a place'}`;
+    }
+    case 'core/location':
+      return typeof d.lat === 'number' && typeof d.lon === 'number'
+        ? `Location fix (${d.lat.toFixed(4)}, ${d.lon.toFixed(4)})`
+        : 'Location unavailable';
     case 'core/contribution':
       return `Counted ${Number(d.value) || 0} toward ${ruleName(str(d.rule) ?? '', ctx)}`;
     case 'core/heartbeat':

@@ -255,6 +255,30 @@ pub fn check_rules_stream_capability(
             }
             Ok(())
         }
+        "core/place" => {
+            let Ok(Some(CoreEvent::Place(place))) = CoreEvent::from_body(body) else {
+                return Err("malformed core/place");
+            };
+            if place.validate().is_err() {
+                return Err("invalid core/place");
+            }
+            if grant.kind == ClientKind::Device {
+                return Ok(());
+            }
+            let allowed = caps.is_some_and(|c| match place.op {
+                MappingOp::Add => c.add_block.is_some(),
+                MappingOp::Remove => c.add_allow,
+            });
+            if !allowed {
+                return Err(match place.op {
+                    MappingOp::Add => "sender may not add blocks, so may not add a place zone",
+                    MappingOp::Remove => {
+                        "sender may not add allows, so may not remove a place zone"
+                    }
+                });
+            }
+            Ok(())
+        }
         "core/unlock_request" => {
             if grant.kind != ClientKind::Device {
                 return Err("only a device may request an unlock");

@@ -259,6 +259,18 @@ fn print_observation(obs: &Observation, json: bool) -> Result<()> {
         ObservationKind::Notification { app } => {
             println!("[{}] notification app={:?}", obs.at.0, app);
         }
+        ObservationKind::Context { key, value } => {
+            println!("[{}] context {}={:?}", obs.at.0, key, value);
+        }
+        ObservationKind::Location(Some(fix)) => {
+            println!(
+                "[{}] location lat={:.6} lon={:.6} accuracy_m={:?}",
+                obs.at.0, fix.lat, fix.lon, fix.accuracy_m
+            );
+        }
+        ObservationKind::Location(None) => {
+            println!("[{}] location <unavailable>", obs.at.0);
+        }
     }
     Ok(())
 }

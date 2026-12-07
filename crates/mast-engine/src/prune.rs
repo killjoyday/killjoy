@@ -51,13 +51,14 @@ const WEEK_REACH: i64 = 8 * TimeMs::DAY + 2 * TimeMs::HOUR;
 
 /// Core types the relay keeps only the latest of per slot. Recent ones are
 /// not kept for their own sake.
-const REPLACED: [&str; 6] = [
+const REPLACED: [&str; 7] = [
     "core/heartbeat",
     "core/contribution",
     "core/capabilities",
     "core/total",
     "core/snapshot",
     "core/directory",
+    "core/location",
 ];
 
 /// How far back something has to be kept.
@@ -207,6 +208,7 @@ impl Engine {
                 | Parsed::Cancel(_)
                 | Parsed::Release(_)
                 | Parsed::Mapping(_)
+                | Parsed::Place(_)
                 | Parsed::Approval { .. }
                 | Parsed::Accept { .. } => true,
                 Parsed::UnlockRequest(req) => req.expires_at > time,
@@ -288,6 +290,7 @@ type Origin = (ClientId, StreamId);
 #[derive(Default)]
 struct Latest {
     heartbeats: BTreeMap<Origin, (TimeMs, EventId)>,
+    locations: BTreeMap<Origin, (TimeMs, EventId)>,
     contributions: BTreeMap<(Origin, RuleId, u32), (TimeMs, EventId)>,
     /// By the event's own time.
     context: BTreeMap<(Origin, String), (TimeMs, EventId)>,
@@ -318,7 +321,8 @@ impl Latest {
         let source = || (e.sender.clone(), e.stream.clone());
         let order = (received, e.id.clone());
         match &e.parsed {
-            Parsed::Heartbeat => newest(&mut self.heartbeats, source(), order),
+            Parsed::Heartbeat { .. } => newest(&mut self.heartbeats, source(), order),
+            Parsed::Location(_) => newest(&mut self.locations, source(), order),
             Parsed::Contribution(c) => newest(
                 &mut self.contributions,
                 (source(), c.rule.clone(), c.aggregate),
@@ -353,8 +357,12 @@ impl Latest {
         };
         let source = || (e.sender.clone(), e.stream.clone());
         match &e.parsed {
-            Parsed::Heartbeat => self
+            Parsed::Heartbeat { .. } => self
                 .heartbeats
+                .get(&source())
+                .is_some_and(|(_, id)| id == &e.id),
+            Parsed::Location(_) => self
+                .locations
                 .get(&source())
                 .is_some_and(|(_, id)| id == &e.id),
             Parsed::Contribution(c) => self

@@ -10,4 +10,6 @@ pub enum ModelError {
     InvalidRule(String),
     #[error("invalid mapping: {0}")]
     InvalidMapping(String),
+    #[error("invalid place: {0}")]
+    InvalidPlace(String),
 }

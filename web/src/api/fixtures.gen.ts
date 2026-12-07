@@ -1143,7 +1143,7 @@ export const rules: T.Rules = {
         ],
         "id": "r_futureruleaaaaaaaaaaaaaaaa",
         "kind": "block",
-        "min_version": 4,
+        "min_version": 5,
         "name": "Shared with a newer phone app",
         "on_silence": {
           "after_ms": 900000,

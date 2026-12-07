@@ -127,10 +127,7 @@ fn an_open_interval_grows_through_revisions() {
 fn audible_is_context_this_device_can_name() {
     let mut w = World::new();
     // "Video that is playing sound."
-    let playing = Condition::Context(ContextIs {
-        key: "audible".into(),
-        is: "true".into(),
-    });
+    let playing = Condition::Context(ContextIs::new("audible", "true"));
     let rule = block("playing", me(), video(), playing, 0);
     w.rule(&phone(), Some(t("05:00")), &rule);
     w.foreground(&phone(), t("08:00"), 5, &youtube(), false);

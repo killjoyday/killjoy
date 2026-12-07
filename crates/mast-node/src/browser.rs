@@ -415,6 +415,8 @@ fn describe_reason(condition: &Condition) -> String {
         Condition::Between { .. } => "Focus session".into(),
         Condition::Schedule(_) => "Scheduled block".into(),
         Condition::Context(_) => "Context restriction".into(),
+        Condition::Device(_) => "Device restriction".into(),
+        Condition::Place(p) => format!("Blocked at {}", p.name),
         Condition::All(parts) | Condition::Any(parts) => parts
             .first()
             .map(describe_reason)

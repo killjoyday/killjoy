@@ -2347,6 +2347,7 @@ async fn agent_scenario(relay: &str, dir: &Path, a: &Device, b: &Device) -> Resu
                 member: Matcher::Domain(proposed_domain.into()),
                 label: Label::Category(coach_games.into()),
             }),
+            place: None,
             reason: "This site is a game".into(),
         })
         .to_body(t),

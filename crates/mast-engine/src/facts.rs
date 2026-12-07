@@ -21,6 +21,11 @@ use crate::store::Stored;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
     pub this_device: ClientId,
+    /// Platform name of `this_device` (e.g. `"android"`, `"linux"`, `"windows"`),
+    /// used to evaluate `Condition::Device(DeviceMatch::Platform(_))`. When
+    /// absent, the engine falls back to `this_device`'s latest `core/heartbeat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub this_platform: Option<String>,
     pub clients: BTreeMap<ClientId, ClientFacts>,
     pub streams: BTreeMap<StreamId, StreamFacts>,
     /// Devices whose `rules` events this device knows it is missing: their
@@ -138,6 +143,7 @@ impl Facts {
     pub fn new(this_device: ClientId) -> Self {
         Self {
             this_device,
+            this_platform: None,
             clients: BTreeMap::new(),
             streams: BTreeMap::new(),
             rules_missing: BTreeSet::new(),

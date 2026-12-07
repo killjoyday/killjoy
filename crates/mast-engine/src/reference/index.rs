@@ -10,8 +10,9 @@ use chrono_tz::Tz;
 use mast_model::observe::{usage_pieces, Interval, Playing};
 use mast_model::{
     Action, Body, ClientId, ClientKind, Condition, Contribution, CoreEvent, EventId, Label,
-    MappingOp, Matcher, PersonId, PresenceState, ReceiptKind, RetireTerms, Rule, RuleId, RuleKind,
-    RuleTime, SessionKind, Silence, StreamClass, StreamId, Target, TimeMs, MODEL_VERSION,
+    Location, MappingOp, Matcher, PersonId, PlaceZone, PresenceState, ReceiptKind, RetireTerms,
+    Rule, RuleId, RuleKind, RuleTime, SessionKind, Silence, StreamClass, StreamId, Target, TimeMs,
+    MODEL_VERSION,
 };
 use serde_json::Value;
 
@@ -218,6 +219,17 @@ pub(crate) struct MappingEntry<'a> {
 }
 
 #[derive(Debug)]
+pub(crate) struct PlaceEntry<'a> {
+    pub event: &'a EventId,
+    pub op: MappingOp,
+    pub name: &'a str,
+    pub zone: &'a PlaceZone,
+    pub received: Option<TimeMs>,
+    pub add_block: Option<mast_model::AddBlockCap>,
+    pub add_allow: bool,
+}
+
+#[derive(Debug)]
 pub(crate) struct ExitReceipt<'a> {
     pub rule: &'a RuleId,
     pub person: &'a PersonId,
@@ -319,9 +331,14 @@ pub(crate) struct Index<'a> {
     /// rule that counts holds, by rule id and event id.
     pub awaiting: Vec<RuleEntry>,
     pub mappings: Vec<MappingEntry<'a>>,
+    pub places: Vec<PlaceEntry<'a>>,
     pub exits: Vec<ExitReceipt<'a>>,
     /// Latest heartbeat `received` per device.
     pub heartbeats: BTreeMap<&'a ClientId, TimeMs>,
+    /// Platform reported in each device's heartbeats, by `received`.
+    pub device_platforms: BTreeMap<&'a ClientId, BTreeMap<(TimeMs, &'a EventId), &'a str>>,
+    /// Geographic fixes per device in `state`, by `received.unwrap_or(body.time)`.
+    pub locations: BTreeMap<&'a ClientId, BTreeMap<(TimeMs, &'a EventId), &'a Location>>,
     /// Latest contribution per other device, rule and aggregate.
     pub contributions: BTreeMap<(&'a ClientId, &'a RuleId, u32), (Order<'a>, &'a Contribution)>,
     /// This device's usage: `core/usage` events, then what its foreground
@@ -332,8 +349,8 @@ pub(crate) struct Index<'a> {
     pub opens: Vec<OpenEntry<'a>>,
     /// This device's unlock times, by its own clock.
     pub unlocks: Vec<TimeMs>,
-    /// Latest context value per key on this device, by the event's own time.
-    pub context: BTreeMap<&'a str, ((TimeMs, &'a EventId), &'a str)>,
+    /// Context values per key on this device, by the event's own time.
+    pub context: BTreeMap<&'a str, BTreeMap<(TimeMs, &'a EventId), &'a str>>,
     pub countable: Vec<Countable<'a>>,
     /// Per rule id, whether an unsent event claims it and when the relay
     /// received each of the others that do.
@@ -480,6 +497,23 @@ impl<'a> Index<'a> {
                 add_block: caps.and_then(|c| c.add_block.clone()),
                 add_allow: caps.is_some_and(|c| c.add_allow),
             }),
+            CoreEvent::Place(place) if in_rules && place.validate().is_ok() => {
+                self.places.push(PlaceEntry {
+                    event: &e.id,
+                    op: place.op,
+                    name: &place.name,
+                    zone: &place.zone,
+                    received: e.received,
+                    add_block: caps.and_then(|c| c.add_block.clone()),
+                    add_allow: caps.is_some_and(|c| c.add_allow),
+                });
+            }
+            CoreEvent::Location(location) if in_state => {
+                self.locations
+                    .entry(&e.sender)
+                    .or_default()
+                    .insert((e.received.unwrap_or(e.body.time), &e.id), location);
+            }
             CoreEvent::Attestation(attestation) if in_state && attestation.kind == "approval" => {
                 if let (Some(subject), Some(received)) = (&attestation.subject, e.received) {
                     self.approvals.push(Approval {
@@ -525,10 +559,16 @@ impl<'a> Index<'a> {
                     });
                 }
             }
-            CoreEvent::Heartbeat(_) if in_state => {
+            CoreEvent::Heartbeat(hb) if in_state => {
                 if let Some(received) = e.received {
                     let latest = self.heartbeats.entry(&e.sender).or_insert(received);
                     *latest = (*latest).max(received);
+                    if !hb.platform.is_empty() {
+                        self.device_platforms
+                            .entry(&e.sender)
+                            .or_default()
+                            .insert((received, &e.id), &hb.platform);
+                    }
                 }
             }
             CoreEvent::Contribution(contribution) if in_state && !mine => {
@@ -665,14 +705,9 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// Keeps a context value if it is the latest for its key so far.
+    /// Records a context value for `key` at `order`.
     fn set_context(&mut self, key: &'a str, order: Order<'a>, value: &'a str) {
-        match self.context.get(key) {
-            Some((existing, _)) if *existing >= order => {}
-            _ => {
-                self.context.insert(key, (order, value));
-            }
-        }
+        self.context.entry(key).or_default().insert(order, value);
     }
 
     /// Admits a `core/rule` from the `rules` stream if its sender may add it.

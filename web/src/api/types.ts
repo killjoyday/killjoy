@@ -68,6 +68,16 @@ export interface Schedule {
 export interface ContextIs {
   key: string;
   is: string;
+  fail_closed?: boolean;
+  max_age_ms?: number;
+}
+
+export type DeviceMatch = { client: ClientId } | { platform: string };
+
+export interface PlaceCondition {
+  name: string;
+  scope?: Scope;
+  max_age_ms?: number;
 }
 
 export type Condition =
@@ -78,7 +88,9 @@ export type Condition =
   | { aggregate: Aggregate }
   | { schedule: Schedule }
   | { between: { from: TimeMs; to: TimeMs } }
-  | { context: ContextIs };
+  | { context: ContextIs }
+  | { device: DeviceMatch }
+  | { place: PlaceCondition };
 
 export interface Exit {
   when: Condition;
@@ -832,10 +844,83 @@ export interface ProposalAccepted {
   added?: RuleAdded;
   retired?: RetireStarted;
   mapped?: Recorded;
+  placed?: Recorded;
 }
 
 export interface DeclineProposal {
   reason?: string;
+}
+
+export type PlaceZone =
+  | { kind: 'circle'; lat: number; lon: number; radius_m: number }
+  | { kind: 'wifi'; ssid: string };
+
+export interface Place {
+  op: MappingOp;
+  name: string;
+  zone: PlaceZone;
+}
+
+export interface PlaceZoneView {
+  zone: PlaceZone;
+  matched: boolean;
+  added_at?: TimeMs;
+  removing_at?: TimeMs;
+}
+
+export interface PlaceView {
+  name: string;
+  zones: PlaceZoneView[];
+  inside: boolean;
+  rule_count: number;
+}
+
+export interface Places {
+  places: PlaceView[];
+}
+
+export interface ContextEntryView {
+  key: string;
+  value: string;
+  observed_at: TimeMs;
+}
+
+export interface LocationFixView {
+  device: ClientId;
+  device_name?: string;
+  this_device: boolean;
+  lat?: number;
+  lon?: number;
+  accuracy_m?: number;
+  observed_at: TimeMs;
+}
+
+export interface ContextResponse {
+  entries: ContextEntryView[];
+  locations: LocationFixView[];
+  inside_places: string[];
+  needs_location: boolean;
+}
+
+export interface PlaceScope {
+  name: string;
+  negate?: boolean;
+  scope?: Scope;
+  max_age_ms?: number;
+}
+
+export interface ContextScope {
+  is: string;
+  negate?: boolean;
+  fail_closed?: boolean;
+  max_age_ms?: number;
+}
+
+export interface WhenScope {
+  device?: DeviceMatch;
+  place?: PlaceScope;
+  network?: ContextScope;
+  focus_mode?: ContextScope;
 }
 
 // ---------------------------------------------------------------------------
@@ -844,6 +929,8 @@ export interface DeclineProposal {
 export interface Terms {
   time?: RuleTime;
   retire?: RetireTerms;
+  name?: string;
+  only?: WhenScope;
 }
 
 export interface DailyLimit extends Terms {
@@ -894,6 +981,11 @@ export interface AskSomeone extends Terms {
   action?: Action[];
 }
 
+export interface BlockWhen extends Terms {
+  target: Target;
+  action?: Action[];
+}
+
 export type Template =
   | { template: 'daily_limit'; params: DailyLimit }
   | { template: 'bedtime'; params: Bedtime }
@@ -901,7 +993,8 @@ export type Template =
   | { template: 'break_the_loop'; params: BreakTheLoop }
   | { template: 'earn_it'; params: EarnIt }
   | { template: 'lock_now'; params: LockNow }
-  | { template: 'ask_someone'; params: AskSomeone };
+  | { template: 'ask_someone'; params: AskSomeone }
+  | { template: 'block_when'; params: BlockWhen };
 
 export type TemplateName = Template['template'];
 

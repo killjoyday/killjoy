@@ -9,6 +9,7 @@
 //! - Idle and lock state via Wayland `ext-idle-notify-v1`, X11 `MIT-SCREEN-SAVER`,
 //!   `org.gnome.Mutter.IdleMonitor`, `systemd-logind`, and session D-Bus ScreenSaver services
 
+pub mod context;
 pub mod detect;
 pub mod enforcer;
 mod fd_wait;
@@ -621,7 +622,10 @@ impl Observer for LinuxPlatform {
                 }));
             }
 
-            // 4. Sound: which app is playing, from PipeWire or PulseAudio. No
+            // 4. Context: Wi-Fi SSID (`network`) and Do Not Disturb (`focus_mode`).
+            context::spawn_observer(tx.clone(), stop_rx.clone());
+
+            // 5. Sound: which app is playing, from PipeWire or PulseAudio. No
             //    sound server only means nothing is known to be playing.
             let streams = sound::spawn_watcher(stop_rx.clone());
             tokio::spawn(sound::merge(inner_rx, streams, out_tx, sound::proc_parent));

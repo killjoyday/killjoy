@@ -142,7 +142,8 @@ impl Engine {
                 })
                 .map(|a| {
                     if ctx.live(a) {
-                        let (when, bound) = ctx.cond_bound(a, &a.rule.when, &mut 0, false);
+                        let (when, bound) =
+                            ctx.cond_bound(a, a, &a.rule.when, &mut 0, false, false);
                         (a, when, bound)
                     } else {
                         (a, false, Bound::AnyMoment)
@@ -269,7 +270,9 @@ impl Engine {
             .filter(|b| ctx.block_in_force(b) && ctx.matches(&b.rule.target, &act, View::block(b)))
             .filter(|b| {
                 !allows.iter().any(|a| {
-                    ctx.matches(&a.rule.target, &act, View::allow(b)) && ctx.allow_wins(a, b)
+                    ctx.matches(&a.rule.target, &act, View::allow(b))
+                        && ctx.allow_wins(a, b)
+                        && ctx.allow_when_against(a, b)
                 })
             })
             .map(|b| Restriction {

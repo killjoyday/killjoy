@@ -185,6 +185,11 @@ export function conditionText(c: Condition, ctx: Context, depth = 0): string {
   if ('aggregate' in c) return `after ${aggregateText(c.aggregate, ctx)}`;
   if ('schedule' in c) return scheduleText(c.schedule);
   if ('between' in c) return `from ${when(c.between.from, ctx.zone, ctx.now)} until ${when(c.between.to, ctx.zone, ctx.now)}`;
+  if ('device' in c) {
+    if ('client' in c.device) return `on ${clientName(c.device.client, ctx)}`;
+    return `on ${c.device.platform}`;
+  }
+  if ('place' in c) return `at ${c.place.name}`;
   return `while ${contextText(c.context.key, c.context.is)}`;
 }
 

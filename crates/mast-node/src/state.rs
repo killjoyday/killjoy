@@ -70,11 +70,12 @@ pub(crate) const HISTORY_RETENTION_MS: i64 = 90 * TimeMs::DAY;
 
 /// Ephemeral coordination events deleted from SQLite as soon as the engine
 /// drops them.
-const EPHEMERAL_KINDS: [&str; 4] = [
+const EPHEMERAL_KINDS: [&str; 5] = [
     "core/heartbeat",
     "core/contribution",
     "core/snapshot",
     "core/context",
+    "core/location",
 ];
 
 /// What one pruning pass did.
@@ -120,6 +121,10 @@ pub(crate) struct Published {
     /// The keys the last heartbeat asked for.
     pub wants_keys: Vec<WantedKey>,
     pub totals_at: Option<TimeMs>,
+    /// Last context value and timestamp published per key.
+    pub context: BTreeMap<String, (String, TimeMs)>,
+    /// Last location coords (`None` if unavailable) and timestamp published.
+    pub location: Option<(Option<(f64, f64)>, TimeMs)>,
 }
 
 pub(crate) struct State {
@@ -376,6 +381,8 @@ impl State {
 
     pub fn refresh_facts(&mut self) {
         self.facts = self.account.facts(self.now());
+        self.facts.this_platform =
+            (!self.capabilities.platform.is_empty()).then(|| self.capabilities.platform.clone());
         self.facts.release_delay_ms = self.release_delay_ms;
         self.refresh_rules_missing();
     }

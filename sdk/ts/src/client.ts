@@ -30,6 +30,7 @@ import {
   type Exit,
   MAX_UNLOCK_NOTE_CHARS,
   Mapping,
+  Place,
   Proposal,
   Retire,
   Rule,
@@ -1629,6 +1630,41 @@ export class MastClient {
     }
     const stream = this.#rulesStream(joined, has);
     return this.#append(joined, stream, "core/mapping", parsed, options);
+  }
+
+  /**
+   * Adds or removes a geographic circle or Wi-Fi network from a named place.
+   * Mirrors `changeMapping` capability rules.
+   */
+  async changePlace(place: Place, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<Published> {
+    const parsed = Place.parse(place);
+    if (!parsed.name.trim() || parsed.name !== parsed.name.trim()) {
+      throw new MastError("invalid_argument", "place name must be non-empty with no surrounding whitespace");
+    }
+    if (parsed.zone.kind === "circle") {
+      const { lat, lon, radius_m } = parsed.zone;
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) {
+        throw new MastError("invalid_argument", "circle latitude/longitude out of range");
+      }
+      if (!Number.isFinite(radius_m) || radius_m <= 0 || radius_m > 100_000) {
+        throw new MastError("invalid_argument", "circle radius_m must be between 0 and 100000");
+      }
+    } else if (!parsed.zone.ssid.trim()) {
+      throw new MastError("invalid_argument", "Wi-Fi SSID must not be empty");
+    }
+    const joined = await this.#fresh();
+    const has = this.#has(joined);
+    const rules = joined.grant.rules;
+    if (joined.grant.kind !== "device") {
+      if (parsed.op === "add" && !rules?.add_block) {
+        throw new NotAllowedError("the rule capability add_block, to add a place zone", has);
+      }
+      if (parsed.op === "remove" && !rules?.add_allow) {
+        throw new NotAllowedError("the rule capability add_allow, to remove a place zone", has);
+      }
+    }
+    const stream = this.#rulesStream(joined, has);
+    return this.#append(joined, stream, "core/place", parsed, options);
   }
 
   /**

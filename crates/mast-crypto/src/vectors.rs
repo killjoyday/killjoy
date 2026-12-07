@@ -1426,6 +1426,8 @@ fn every_variant_has_a_sample(
         | CoreEvent::Cancel(_)
         | CoreEvent::Release(_)
         | CoreEvent::Mapping(_)
+        | CoreEvent::Place(_)
+        | CoreEvent::Location(_)
         | CoreEvent::Contribution(_)
         | CoreEvent::Heartbeat(_)
         | CoreEvent::Capabilities(_)
@@ -1456,7 +1458,9 @@ fn every_variant_has_a_sample(
         | Condition::Aggregate(_)
         | Condition::Schedule(_)
         | Condition::Between { .. }
-        | Condition::Context(_) => {}
+        | Condition::Context(_)
+        | Condition::Device(_)
+        | Condition::Place(_) => {}
     }
     match enums.3 {
         Source::TargetSeconds
@@ -1600,10 +1604,9 @@ fn model() -> Value {
                     start: 22 * 60,
                     end: 6 * 60,
                 }),
-                Condition::Not(Box::new(Condition::Context(ContextIs {
-                    key: "location".into(),
-                    is: "home".into(),
-                }))),
+                Condition::Not(Box::new(Condition::Context(ContextIs::new(
+                    "location", "home",
+                )))),
                 Condition::Always,
             ]),
             Condition::Between {
@@ -2038,26 +2041,10 @@ fn model() -> Value {
             add: Some(capped),
             retire: Some(block.id.clone()),
             mapping: None,
+            place: None,
             reason: "Video is over three hours today.".into(),
         }),
         // An agent asking for a new app to be put under a category.
-        CoreEvent::UnlockRequest(mast_model::UnlockRequest {
-            rule: approval_rule.id.clone(),
-            note: Some("Finished 500 words in Notion".into()),
-            expires_at: TimeMs(T0 + TimeMs::HOUR),
-        }),
-        CoreEvent::UnlockAnswer(mast_model::UnlockAnswer {
-            rule: approval_rule.id.clone(),
-            request: Some(event_id("unlock request")),
-            decision: mast_model::UnlockDecision::Grant,
-            note: Some("Looks good!".into()),
-        }),
-        CoreEvent::UnlockAnswer(mast_model::UnlockAnswer {
-            rule: approval_rule.id.clone(),
-            request: Some(event_id("unlock request 2")),
-            decision: mast_model::UnlockDecision::Decline,
-            note: Some("Only 200 words so far.".into()),
-        }),
         CoreEvent::Proposal(Proposal {
             add: None,
             retire: None,
@@ -2066,7 +2053,70 @@ fn model() -> Value {
                 member: Matcher::App("com.example.puzzles".into()),
                 label: Label::Category("games".into()),
             }),
+            place: None,
             reason: "This new app is a game.".into(),
+        }),
+        // Model v4: reusable place zones (circles + Wi-Fi), slotted location
+        // fixes, and a rule using Device, Place, and strict Context conditions.
+        CoreEvent::Place(mast_model::Place {
+            op: MappingOp::Add,
+            name: "Office".into(),
+            zone: mast_model::PlaceZone::Circle {
+                lat: -33.8688,
+                lon: 151.2093,
+                radius_m: 150.0,
+            },
+        }),
+        CoreEvent::Place(mast_model::Place {
+            op: MappingOp::Add,
+            name: "Office".into(),
+            zone: mast_model::PlaceZone::Wifi {
+                ssid: "CorpWiFi".into(),
+            },
+        }),
+        CoreEvent::Location(mast_model::Location::fix(-33.8688, 151.2093, Some(12.5))),
+        CoreEvent::Location(mast_model::Location::unavailable()),
+        CoreEvent::Rule(Rule {
+            id: rule_id("place and device block"),
+            kind: RuleKind::Block,
+            owner: person.clone(),
+            subject: person.clone(),
+            name: "No video at office on Android".into(),
+            target: Target::Any(vec![Matcher::Category("video".into())]),
+            when: Condition::All(vec![
+                Condition::Device(mast_model::DeviceMatch::Platform("android".into())),
+                Condition::Device(mast_model::DeviceMatch::Client(device.client_id().clone())),
+                Condition::Place(mast_model::PlaceCondition {
+                    name: "Office".into(),
+                    scope: Scope::Shared,
+                    max_age_ms: Some(900_000),
+                }),
+                Condition::Context(ContextIs {
+                    key: "focus_mode".into(),
+                    is: "dnd".into(),
+                    fail_closed: true,
+                    max_age_ms: Some(600_000),
+                }),
+            ]),
+            unless: None,
+            action: vec![Action::Block { close: true }],
+            time: RuleTime::default(),
+            on_silence: Silence::default(),
+            min_version: 4,
+            retire: RetireTerms::default(),
+        }),
+        CoreEvent::Proposal(Proposal {
+            add: None,
+            retire: None,
+            mapping: None,
+            place: Some(mast_model::Place {
+                op: MappingOp::Add,
+                name: "Office".into(),
+                zone: mast_model::PlaceZone::Wifi {
+                    ssid: "OfficeGuest".into(),
+                },
+            }),
+            reason: "Add the office Wi-Fi network.".into(),
         }),
         CoreEvent::Snapshot(Snapshot {
             upto: 1042,

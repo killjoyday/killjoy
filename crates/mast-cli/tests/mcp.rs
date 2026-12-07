@@ -170,9 +170,12 @@ fn lists_tools_and_calls_each() {
             "add_block_from_template",
             "add_event",
             "answer_unlock_request",
+            "change_place",
             "decide",
             "explain_rule",
+            "get_context",
             "list_events",
+            "list_places",
             "list_rules",
             "list_unlock_requests",
             "lookup_catalog",
@@ -209,6 +212,20 @@ fn lists_tools_and_calls_each() {
     let status = mcp.ok("status", json!({}));
     assert_eq!(status["person"], testing::PERSON);
     assert_eq!(status["device"], testing::DEVICE);
+
+    let ctx = mcp.ok("get_context", json!({}));
+    assert!(ctx["entries"].is_array());
+    let changed = mcp.ok(
+        "change_place",
+        json!({
+            "op": "add",
+            "name": "Office",
+            "zone": { "kind": "circle", "lat": -33.8688, "lon": 151.2093, "radius_m": 200 }
+        }),
+    );
+    assert!(changed["event"].is_string());
+    let places = mcp.ok("list_places", json!({}));
+    assert_eq!(places["places"][0]["name"], "Office");
 
     let catalog = mcp.ok("lookup_catalog", json!({ "query": "youtube" }));
     assert!(

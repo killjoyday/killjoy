@@ -52,10 +52,12 @@ const COND_NAMES: Record<CondKind, string> = {
   aggregate: 'Amount of use or events',
   schedule: 'Times and days',
   between: 'A fixed window',
-  context: 'Context (place, network, focus mode)',
+  context: 'Context (Wi-Fi, focus mode)',
+  device: 'Device or platform',
+  place: 'At a place (geofence / Wi-Fi)',
 };
 
-const ADDABLE: CondKind[] = ['aggregate', 'schedule', 'between', 'context', 'all', 'any'];
+const ADDABLE: CondKind[] = ['aggregate', 'schedule', 'between', 'place', 'device', 'context', 'all', 'any'];
 
 // --------------------------------------------------------------- conditions
 
@@ -252,6 +254,78 @@ function ConditionEditor({
           </div>
           <p class="help" style={{ marginTop: '6px' }}>
             Holds while this device’s latest context report for it has this value.
+          </p>
+          {errors}
+        </div>
+      );
+    case 'device':
+      return (
+        <div class="cond">
+          {head('Device or platform')}
+          <div class="fields">
+            <Field label="Match by">
+              <select
+                value={node.mode}
+                onChange={(e) =>
+                  onChange({
+                    ...node,
+                    mode: e.currentTarget.value as 'client' | 'platform',
+                    value: e.currentTarget.value === 'platform' ? 'android' : '',
+                  })
+                }
+              >
+                <option value="platform">Platform</option>
+                <option value="client">Specific device id</option>
+              </select>
+            </Field>
+            <Field label={node.mode === 'platform' ? 'Platform' : 'Device id'}>
+              {node.mode === 'platform' ? (
+                <select value={node.value} onChange={(e) => onChange({ ...node, value: e.currentTarget.value })}>
+                  <option value="android">Android</option>
+                  <option value="linux">Linux</option>
+                  <option value="windows">Windows</option>
+                  <option value="macos">macOS</option>
+                  <option value="ios">iOS</option>
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={node.value}
+                  placeholder="c_…"
+                  onInput={(e) => onChange({ ...node, value: e.currentTarget.value })}
+                  spellcheck={false}
+                />
+              )}
+            </Field>
+          </div>
+          {errors}
+        </div>
+      );
+    case 'place':
+      return (
+        <div class="cond">
+          {head('Place')}
+          <div class="fields">
+            <Field label="Place name">
+              <input
+                type="text"
+                value={node.name}
+                placeholder="Office"
+                onInput={(e) => onChange({ ...node, name: e.currentTarget.value })}
+              />
+            </Field>
+            <Field label="Sensors">
+              <select
+                value={node.scope}
+                onChange={(e) => onChange({ ...node, scope: e.currentTarget.value as 'local' | 'shared' })}
+              >
+                <option value="local">This device only</option>
+                <option value="shared">Any of my devices (e.g. phone GPS)</option>
+              </select>
+            </Field>
+          </div>
+          <p class="help" style={{ marginTop: '6px' }}>
+            Holds while inside any circle or Wi-Fi zone of this place. Fails closed if location is unavailable.
           </p>
           {errors}
         </div>

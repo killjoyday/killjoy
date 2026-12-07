@@ -462,10 +462,7 @@ fn rules<F: FnMut(Decoded)>(h: &mut History<F>) {
         "at-work",
         me(),
         any(&[category("games")]),
-        Condition::Context(ContextIs {
-            key: "location".into(),
-            is: "work".into(),
-        }),
+        Condition::Context(ContextIs::new("location", "work")),
         DAY,
     ));
     let mut library = block(
@@ -476,10 +473,7 @@ fn rules<F: FnMut(Decoded)>(h: &mut History<F>) {
         3 * DAY,
     );
     library.unless = Some(Exit {
-        when: Condition::Context(ContextIs {
-            key: "location".into(),
-            is: "library".into(),
-        }),
+        when: Condition::Context(ContextIs::new("location", "library")),
         grants_ms: None,
         label: None,
         url: None,

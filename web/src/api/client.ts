@@ -14,6 +14,7 @@ import type {
   AccountSignInStatus,
   AnswerUnlock,
   ClockStatus,
+  ContextResponse,
   CreateAccount,
   Decision,
   DeclineProposal,
@@ -32,6 +33,8 @@ import type {
   PairingPreview,
   PairingStarted,
   PairingState,
+  Place,
+  Places,
   ProposalAccepted,
   Proposals,
   Recorded,
@@ -255,6 +258,9 @@ export class Api {
     this.post<UnlockAnswered>(`/unlock-requests/${encodeURIComponent(event)}/answer`, body);
   cancelRetirement = (event: string) => this.post<Recorded>(`/retirements/${encodeURIComponent(event)}/cancel`);
   changeMapping = (mapping: Mapping) => this.post<Recorded>('/mappings', mapping);
+  places = () => this.get<Places>('/places');
+  changePlace = (place: Place) => this.post<Recorded>('/places', place);
+  context = () => this.get<ContextResponse>('/context');
   decide = (q: { app?: string; domain?: string }) => this.get<Decision>('/decide', q);
   proposals = () => this.get<Proposals>('/proposals');
   acceptProposal = (event: string) => this.post<ProposalAccepted>(`/proposals/${encodeURIComponent(event)}/accept`);

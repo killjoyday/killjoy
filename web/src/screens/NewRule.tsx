@@ -249,6 +249,8 @@ export function TemplateForm({ name }: { name: TemplateName }) {
             retire,
           },
         };
+      case 'block_when':
+        return { template: name, params: { target, action: actions.map((a) => a.value), time, retire } };
     }
   })();
 

@@ -795,35 +795,6 @@
     },
     {
       "data": {
-        "expires_at": 1796103600000,
-        "note": "Finished 500 words in Notion",
-        "rule": "r_c3vur7rtlugdhas47vztqpltei"
-      },
-      "time": 1796100043000,
-      "type": "core/unlock_request"
-    },
-    {
-      "data": {
-        "decision": "grant",
-        "note": "Looks good!",
-        "request": "01M8QYE280PD16D7TPDA7VGDX1",
-        "rule": "r_c3vur7rtlugdhas47vztqpltei"
-      },
-      "time": 1796100044000,
-      "type": "core/unlock_answer"
-    },
-    {
-      "data": {
-        "decision": "decline",
-        "note": "Only 200 words so far.",
-        "request": "01M8QYE280FTAKJ7FZ1JTM18ZG",
-        "rule": "r_c3vur7rtlugdhas47vztqpltei"
-      },
-      "time": 1796100045000,
-      "type": "core/unlock_answer"
-    },
-    {
-      "data": {
         "mapping": {
           "label": {
             "category": "games"
@@ -835,7 +806,127 @@
         },
         "reason": "This new app is a game."
       },
+      "time": 1796100043000,
+      "type": "core/proposal"
+    },
+    {
+      "data": {
+        "name": "Office",
+        "op": "add",
+        "zone": {
+          "kind": "circle",
+          "lat": -33.8688,
+          "lon": 151.2093,
+          "radius_m": 150.0
+        }
+      },
+      "time": 1796100044000,
+      "type": "core/place"
+    },
+    {
+      "data": {
+        "name": "Office",
+        "op": "add",
+        "zone": {
+          "kind": "wifi",
+          "ssid": "CorpWiFi"
+        }
+      },
+      "time": 1796100045000,
+      "type": "core/place"
+    },
+    {
+      "data": {
+        "accuracy_m": 12.5,
+        "lat": -33.8688,
+        "lon": 151.2093
+      },
       "time": 1796100046000,
+      "type": "core/location"
+    },
+    {
+      "data": {},
+      "time": 1796100047000,
+      "type": "core/location"
+    },
+    {
+      "data": {
+        "action": [
+          {
+            "close": true,
+            "do": "block"
+          }
+        ],
+        "id": "r_45lzkcfg7zan3hvc7yapmj7q2q",
+        "kind": "block",
+        "min_version": 4,
+        "name": "No video at office on Android",
+        "on_silence": {
+          "after_ms": 900000,
+          "policy": "ignore"
+        },
+        "owner": "p_gcy5zwkivxrpbd65afwg3fge5i",
+        "retire": {
+          "delay_ms": 0
+        },
+        "subject": "p_gcy5zwkivxrpbd65afwg3fge5i",
+        "target": {
+          "any": [
+            {
+              "category": "video"
+            }
+          ]
+        },
+        "time": {
+          "day_resets": 240,
+          "zone": "device"
+        },
+        "when": {
+          "all": [
+            {
+              "device": {
+                "platform": "android"
+              }
+            },
+            {
+              "device": {
+                "client": "c_gghazvp7f3qxwkellwp4lgycqi"
+              }
+            },
+            {
+              "place": {
+                "max_age_ms": 900000,
+                "name": "Office",
+                "scope": "shared"
+              }
+            },
+            {
+              "context": {
+                "fail_closed": true,
+                "is": "dnd",
+                "key": "focus_mode",
+                "max_age_ms": 600000
+              }
+            }
+          ]
+        }
+      },
+      "time": 1796100048000,
+      "type": "core/rule"
+    },
+    {
+      "data": {
+        "place": {
+          "name": "Office",
+          "op": "add",
+          "zone": {
+            "kind": "wifi",
+            "ssid": "OfficeGuest"
+          }
+        },
+        "reason": "Add the office Wi-Fi network."
+      },
+      "time": 1796100049000,
       "type": "core/proposal"
     },
     {
@@ -846,7 +937,7 @@
         },
         "upto": 1042
       },
-      "time": 1796100047000,
+      "time": 1796100050000,
       "type": "core/snapshot"
     },
     {
@@ -884,7 +975,7 @@
           }
         ]
       },
-      "time": 1796100048000,
+      "time": 1796100051000,
       "type": "core/directory"
     }
   ],
