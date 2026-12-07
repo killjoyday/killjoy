@@ -202,6 +202,26 @@ export interface GrantStore {
    * version 1 grant registered at or after it is not valid.
    */
   firstV2At(): number | null;
+  /**
+   * The client's first grant: its earliest registered, the first registered
+   * among equals, or null if it has none. It fixes the client's kind and
+   * person (see `recasts`).
+   */
+  firstGrant(client: string): GrantPayload | null;
+}
+
+/**
+ * Whether `grant` gives its client another kind or person than the client's
+ * first grant. The relay refuses to register such a grant, and none counts:
+ * otherwise another member's device could register an `app` grant for one of
+ * this person's devices and have it counted as an app, or move a client to
+ * another person (docs/protocol.md, "Grants"; docs/security.md, third review,
+ * question B). A grant registered before this rule keeps its place in the
+ * list but is never valid, so the first one stands.
+ */
+export function recasts(store: GrantStore, grant: GrantPayload): boolean {
+  const first = store.firstGrant(grant.client);
+  return first !== null && (first.kind !== grant.kind || first.person !== grant.person);
 }
 
 export function canIssue(grant: GrantPayload): boolean {
@@ -262,6 +282,7 @@ export function validGrantAt(
   const cutoff = store.revokedAt(client, knownBefore);
   if (cutoff !== null && cutoff <= t) return null;
   for (const { payload, registeredAt } of store.grantsFor(client, t)) {
+    if (recasts(store, payload)) continue;
     if (grantChainValid(store, payload, registeredAt, t, depth, knownBefore)) {
       return payload;
     }

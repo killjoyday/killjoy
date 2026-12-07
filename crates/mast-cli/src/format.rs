@@ -440,7 +440,7 @@ pub fn way_state(
         WayHow::Earn { minutes, .. } => {
             let needed = u64::from(*minutes) * 60;
             let earned = state.earned_seconds.map(u64::from);
-            if state.used.unwrap_or(0) > 0 {
+            let mut lines = if state.used.unwrap_or(0) > 0 {
                 vec!["Today's earned time has been used.".into()]
             } else if earned.is_some_and(|e| e >= needed) {
                 vec![
@@ -456,7 +456,11 @@ pub fn way_state(
                     ));
                 }
                 lines
+            };
+            if state.arrived_late {
+                lines.push("This claim arrived too late to count: it reached the relay after the day it was earned for.".into());
             }
+            lines
         }
     }
 }

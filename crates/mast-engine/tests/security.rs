@@ -55,6 +55,7 @@ fn only_a_device_of_the_approver_can_approve() {
             subject: Some(retire.as_str().into()),
             value: None,
             detail: None,
+            day: None,
         }),
     );
     assert!(w.blocked(t().plus(2 * HOUR), &youtube()));
@@ -202,7 +203,7 @@ fn missing_rules_from_a_device_block_everything_until_caught_up() {
         w.blocked(t().plus(HOUR), &dialer()),
         "not even an older allow wins"
     );
-    let missing = RuleId::new_unchecked(format!("r_{}", &laptop().as_str()[2..]));
+    let missing = mast_engine::missing_rule_id(&laptop());
     assert_eq!(w.active(t().plus(HOUR)), vec![missing.clone()]);
     let rules = w.engine.rules(&w.facts, &w.now(t().plus(HOUR)));
     let listed = rules.iter().find(|r| r.rule.id == missing).unwrap();
@@ -274,6 +275,7 @@ fn an_app_cannot_open_a_way_through() {
             subject: Some(rule.id.to_string()),
             value: None,
             detail: detail.map(str::to_owned),
+            day: None,
         })
     };
     for (kind, detail) in [("earned", Some(detail)), ("pass", None)] {

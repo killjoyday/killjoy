@@ -142,7 +142,9 @@ A block made on Android can have a way through: passes, an ask that opens after 
 - refuses a use of the wrong kind, a tag other than the rule's, or a scan on a device other than the one that made the rule;
 - refuses an ask while one is waiting, a use while the last one waits for the relay, and a use past the cap;
 - refuses a claim of earned time until this device's own use of the earning apps or categories today reaches the rule's minutes. Categories are the catalogue's, without the account's mappings: an added mapping counts at once for blocks, as the stricter side, and would otherwise earn time with the day's use of whatever it adds;
-- then records the attestation in the account's `rules` stream, evaluates, and sends at once.
+- then records the attestation in the account's `rules` stream, evaluates, and sends at once. A claim of earned time names the rule-day it was earned for (`day`, `docs/protocol.md`, "Using a way through"), and the engines count it only if the relay takes it within that day.
+
+A claim that reached the relay after its day had ended opens nothing. `way_state` leaves it out of `used`, so it doesn't use up the day it arrived in, and sets `arrived_late` while it arrived in the current day, so a screen can say "This claim arrived too late to count". Time earned today can then be claimed as usual. The choice near midnight is strict on purpose: a claim made at 23:59 on a phone that is offline counts as now while unsent and so opens the block on that phone until the day ends, but if it reaches the relay after the day's reset it counts nowhere. The person loses that claim, not the next day's.
 
 The dashboard's "Use a pass…" is tested against a real standalone `mastd` (`web/e2e/device.spec.ts`): the pass opens the block on the device, the count on the page goes down, and `mast rules` agrees. "Ask to open it" and "Use it now" are tested against the demo's fake backend only.
 

@@ -1596,6 +1596,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             .iter()
             .filter(|_| unsent_counts)
             .map(|id| (id, now));
+        let (zone, resets) = (self.r.zone, self.r.rule.time.day_resets);
         // Summed in event id order, so the total doesn't depend on how the
         // events are indexed.
         let mut values: Vec<(&EventId, f64)> = stamped
@@ -1617,6 +1618,22 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 matching.iter().all(|(key, value)| {
                     e.body.data.get(key).and_then(|v| v.as_str()) == Some(value)
                 })
+            })
+            // An attestation that names its day counts only within it. An
+            // unsent one counts as now, so it stops counting when the day
+            // ends.
+            .filter(|(e, time)| {
+                if kind.as_str() != ATTESTATION {
+                    return true;
+                }
+                let Some((day, day_end)) = time::stated_day(zone, resets, &e.body.data) else {
+                    return true;
+                };
+                if e.received.is_none() {
+                    self.w.note(day);
+                    self.w.note(day_end);
+                }
+                day <= *time && *time < day_end
             })
             .map(|(e, time)| {
                 if let Some(length) = rolling {

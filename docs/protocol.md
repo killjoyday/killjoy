@@ -22,6 +22,8 @@ This is the contract between devices, clients and the relay. `docs/spec.md` says
 | Rule | `r_` + base32(16 random bytes) |
 | Event | ULID (26 characters, Crockford base32, upper case) |
 
+A rule event must carry a rule id of the form above; a rule with any other id isn't valid and counts nowhere. Ids of other forms name blocks a device makes for itself, never sent in a rule: `m_` and a device's base32 is the block standing for the rules this device is missing from that device ("Giving up a revoked device's missing rules"). Such an id may appear where a device reports what it enforced, in a `core/receipt`'s `rule`.
+
 A client id is derived from its key, so an id can't be claimed by another key. The same holds for a person id made since grant version 2 (see "Persons").
 
 Where an id's form matters, readers check it. Every id joined into a signing input with line feeds (an envelope's `id`, `stream` and `sender`, and its `slot`) must have its exact form, or the envelope doesn't parse. In a signed grant, `client` must be derived from `sign_key`, `person` from `person_key` when there is one, `issuer` from the key that verifies the signature, and `account` must be the expected account. Every other id (a grant's `person` and the keys of its `streams`, the ids inside event bodies) is only compared with others and never joined into anything signed, so one in the wrong form matches nothing; the Rust model doesn't check those when it reads them. The relay checks the form of every id it stores, and the local API checks ids in its paths.
@@ -213,8 +215,10 @@ A block can have a way through: an `unless` with `grants_ms` over `core/attestat
 ```jsonc
 { "kind": "pass",   "subject": "r_…" }                     // a pass, or an ask that opens after a wait
 { "kind": "scan",   "subject": "<tag id>" }                 // the NFC tag, from the phone the rule names
-{ "kind": "earned", "subject": "r_…", "detail": "<what earns it>" }  // earned time, once a day
+{ "kind": "earned", "subject": "r_…", "detail": "<what earns it>", "day": ms }  // earned time, once a day
 ```
+
+**A claim counts on its day.** `day` is the start of the rule-day the time was earned in, as the rule's `time` defines it on the claiming device (`mast_engine::day_start`). Engines count any `core/attestation` that has a `day` only while its `received` time (now, for this device's unsent one) falls within the rule-day that contains `day`, in the zone and with the reset the evaluating engine uses for the rule. Nothing is added for slow connections: a claim the relay takes after that day has ended opens nothing and doesn't count against the next day's cap, and one waiting to be sent stops counting when its day ends. A `day` that isn't a whole number counts on no day. An attestation without `day`, such as a claim from a build before December 2026, counts whenever it arrives, as before; builds from before then ignore `day` and still count a late claim.
 
 **Only from the person's own device.** Engines count `core/attestation` events in an `events` source (these kinds, or any other a rule names) only from a `device` client of the rule's subject, in the `rules` stream or the `state` stream, where uses were recorded before December 2026. An app, an agent or a browser can't open a way through, whatever stream it writes to. Nodes check a use before recording it (the cap, the wait, the tag, what was earned) and the local API's generic attestation path refuses these kinds.
 
@@ -266,7 +270,8 @@ Precisely, whether a client holds a valid grant at time T is decided from the re
 - The issuer's grant is judged at the grant's `registered_at`, not at T, and must be a `device` grant with `issue: true` and meet the person rule. So a grant stays valid after its issuer is revoked or expires, if it was registered before.
 - A chain counts every grant up to and including the root grant: root alone is 1, root → device → app is 3.
 - A client is revoked from the `registered_at` of a valid revocation naming it. A revocation is valid if its signature verifies and its issuer held a valid `device` grant with `issue: true` at the revocation's `registered_at`, judged with only the revocations registered before it. Only a root may revoke a root.
-- If several of a client's grants are valid at T, the most recently registered one applies. A device ignores a grant that gives a client another `kind` or `person` than one of its earlier grants (`docs/security.md`, finding 4).
+- If several of a client's grants are valid at T, the most recently registered one applies.
+- **A client keeps the kind and person of its first grant**: its earliest registered, the first registered among equals, valid or not. A grant that gives it another `kind` or `person` is refused by the relay with `forbidden`, and if a relay lists one anyway (one registered before the relay refused them, or a relay that doesn't refuse) it is never valid: the relay, `GrantSet` and the SDK skip it and judge the client by its other grants. Otherwise another member's issuing device could register an `app` grant for one of this person's devices under its own person, and have it counted as an app, in the apps' share, by the newest-grant rule (`docs/security.md`, first review finding 4 and third review question B). A revoked client is never granted again, so a removed device that rejoins does so with a new key, as a new client with a first grant of its own.
 - A grant's `client` must equal the id derived from its `sign_key`, and its `account` must be the account it is registered to.
 - A version 1 grant is valid only if it was registered before the account's first version 2 grant (see "Grant version 1"), as the reader first learned that time.
 
@@ -276,6 +281,7 @@ Precisely, whether a client holds a valid grant at time T is decided from the re
 
 - A grant whose person signature is present but doesn't verify under its `person_key`, whose `person` isn't derived from its `person_key`, or that has a person signature but no `person_key`, is malformed. The relay refuses it with `bad_request`; `GrantSet` and the SDK don't take it in.
 - A grant that lacks a person signature it needs (a root grant, or a grant from a root for another person) is refused by the relay with `forbidden`. A reader that is handed one anyway, by a relay it doesn't trust, takes it in but never finds it valid. Its client then holds no grant: the relay refuses its requests, every device drops its events and counts them as dropped, the SDK skips them, and nothing it issued is valid.
+- A grant that changes its client's kind or person is refused by the relay with `forbidden`; `GrantSet` and the SDK take one in if listed, which can set the cut-off for version 1 grants as any version 2 grant does, but never find it valid.
 - The engine is not told about grants, only each client's kind, person and rule rights over time (`ClientFacts`), so it doesn't change. What changes is that the person in those facts can no longer be one another person's root made up.
 
 ### Persons
@@ -490,7 +496,7 @@ It then deletes, in one transaction, `client`'s events in `stream` below `before
 - An envelope is at most 64 KiB.
 - An append request holds at most 256 events.
 - Other request bodies are at most 64 KiB, a wrapped key at most 1 KiB and a pairing box at most 4 KiB, decoded.
-- The relay enforces per-address rate limits (pairings, account creation, authentication failures), a per-client append rate limit, and stored event byte quotas (refusing appends atomically with `507 quota_exceeded`, while still allowing idempotent retries and non-growing slot replacements). An account's storage is split in two shares: its apps and agents together may hold one, smaller share, each with a smaller limit than a device's, and its devices hold the rest, so nothing an app or agent stores can stop a device sending. A client counts as an app or agent if any of its grants is one. Defaults and operator settings are in `docs/relay.md`.
+- The relay enforces per-address rate limits (pairings, account creation, authentication failures), a per-client append rate limit, and stored event byte quotas (refusing appends atomically with `507 quota_exceeded`, while still allowing idempotent retries and non-growing slot replacements). An account's storage is split in two shares: its apps and agents together may hold one, smaller share, each with a smaller limit than a device's, and its devices hold the rest, so nothing an app or agent stores can stop a device sending. A client counts as an app or agent if its first grant is one, as its kind is fixed by that grant ("Grants"). Defaults and operator settings are in `docs/relay.md`.
 - The relay keeps every event that has not been replaced through its slot, until its sender asks for it to be deleted (see "Pruning"). It deletes nothing on its own; see `docs/relay.md`.
 
 ## Local API

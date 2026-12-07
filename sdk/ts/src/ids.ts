@@ -10,6 +10,12 @@ export const CLIENT_ID = /^c_[a-z2-7]{26}$/;
 export const PERSON_ID = /^p_[a-z2-7]{26}$/;
 export const STREAM_ID = /^s_[a-z2-7]{26}$/;
 export const RULE_ID = /^r_[a-z2-7]{26}$/;
+/**
+ * What a receipt may name: a rule, or the block a device makes for itself
+ * standing for the rules it is missing from another device (`m_`), which
+ * no rule event may carry.
+ */
+export const ENFORCED_RULE_ID = /^[rm]_[a-z2-7]{26}$/;
 /** A ULID: 26 Crockford base32 characters, upper case. */
 export const EVENT_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 export const PAIRING_ID = /^[a-z2-7]{16}$/;

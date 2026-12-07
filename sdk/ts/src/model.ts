@@ -9,7 +9,7 @@
 // the type of what that schema accepts.
 
 import { MastError } from "./errors.ts";
-import { CLIENT_ID, EVENT_ID, PERSON_ID, RULE_ID, STREAM_ID } from "./ids.ts";
+import { CLIENT_ID, ENFORCED_RULE_ID, EVENT_ID, PERSON_ID, RULE_ID, STREAM_ID } from "./ids.ts";
 import {
   type Infer,
   type InferInput,
@@ -377,7 +377,7 @@ export const ReceiptKind = enumOf("ReceiptKind", ["enforced", "attempt", "exit_u
 /** Something enforcement did or saw. */
 export const Receipt = object("Receipt", {
   kind: ReceiptKind,
-  rule: optional(ruleId()),
+  rule: optional(pattern(ENFORCED_RULE_ID, "a rule id")),
   action: optional(string()),
   app: optional(string()),
   detail: optional(string()),
@@ -484,6 +484,11 @@ export const Attestation = object("Attestation", {
   subject: optional(string()),
   value: optional(number()),
   detail: optional(string()),
+  /**
+   * The start of the rule-day it speaks for, on a claim of earned time. Engines count an attestation with a `day` only
+   * while its `received` time falls within that day of the rule.
+   */
+  day: optional(timeMs()),
 });
 export type Attestation = Infer<typeof Attestation>;
 

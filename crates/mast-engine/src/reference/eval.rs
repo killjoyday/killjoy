@@ -774,6 +774,22 @@ impl<'a> Ctx<'a> {
                     .iter()
                     .all(|(key, value)| e.data.get(key).and_then(|v| v.as_str()) == Some(value))
             })
+            // An attestation that names its day counts only within it; an
+            // unsent one, counted as now, stops when the day ends.
+            .filter(|e| {
+                if e.kind != "core/attestation" {
+                    return true;
+                }
+                let Some((day, day_end)) = time::stated_day(r.zone, r.rule.time.day_resets, e.data)
+                else {
+                    return true;
+                };
+                if e.unsent {
+                    self.wake(day);
+                    self.wake(day_end);
+                }
+                day <= e.time && e.time < day_end
+            })
             .map(|e| {
                 if let Some(length) = rolling {
                     self.wake(e.time.plus(length).plus(1));

@@ -267,7 +267,7 @@ fn an_unlock_dated_ahead_of_the_clock_is_announced() {
 #[test]
 fn an_unlock_resets_a_session_count_of_other_events() {
     let mut w = World::new();
-    let mut rule = block("after-focus", me(), video(), Condition::Always, DAY);
+    let mut rule = block("afterfocus", me(), video(), Condition::Always, DAY);
     rule.when = Condition::Aggregate(Aggregate {
         source: Source::Events {
             kind: "app.focus/session".into(),

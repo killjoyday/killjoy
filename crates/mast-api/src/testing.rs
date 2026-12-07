@@ -1232,6 +1232,7 @@ impl Backend for FakeBackend {
                 subject: Some(id.to_string()),
                 value: None,
                 detail: None,
+                day: None,
             })
             .to_body(at),
         );
@@ -1598,6 +1599,7 @@ impl Backend for FakeBackend {
                 subject: Some(event_id.to_string()),
                 value: None,
                 detail: None,
+                day: None,
             })
             .to_body(self.now()),
         );
@@ -1646,6 +1648,7 @@ impl Backend for FakeBackend {
                 subject: Some(event_id.to_string()),
                 value: None,
                 detail: request.reason,
+                day: None,
             })
             .to_body(self.now()),
         );

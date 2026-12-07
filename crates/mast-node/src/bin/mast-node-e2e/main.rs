@@ -630,6 +630,7 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
             subject: Some("c-before-revocation".into()),
             value: Some(1.0),
             detail: None,
+            day: None,
         })
         .await?;
     let has_c_event = |device: &Device| {
@@ -670,6 +671,7 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
             subject: Some("c-after-revocation".into()),
             value: Some(1.0),
             detail: None,
+            day: None,
         })
         .await?;
     let refused = match c.node.flush_outbox().await {
