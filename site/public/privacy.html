@@ -15,7 +15,7 @@
     </header>
     <main>
       <h1>Privacy</h1>
-      <p class="dated">Last changed 7 December 2026.</p>
+      <p class="dated">Last changed 8 December 2026.</p>
 
       <p class="lede">Mast records which apps and sites you use, so that it can hold you to rules you set. That record is encrypted on your devices before it leaves them. Whether the people who run Mast can read it depends on how you get your devices into your account, and that is your choice.</p>
       <p>We don't sell or share what Mast records, show advertising, or put analytics or tracking scripts in the apps or on these pages.</p>
@@ -70,13 +70,15 @@
         </table>
       </div>
       <p>"We could" means the service is able to, not that anyone does. We read nobody's records, and the ordinary way exists because it is the simplest to use. If you want it to be impossible instead of merely not done, use a passkey lock or pairing.</p>
+      <p>This table is about your devices' records as the relay and the accounts service hold them. Connecting an AI app through our connector is a separate choice with its own answer, under "Apps and agents you connect" below.</p>
       <p>When you are signed in, the accounts service holds:</p>
       <ul>
         <li>your email address, if you sign in by email or if Google or GitHub gives us a verified one;</li>
         <li>for Google or GitHub, the id they give your account with them. We ask for nothing else and keep no access to your Google or GitHub account;</li>
         <li>for a passkey, its public key;</li>
         <li>your sessions, so you stay signed in, in a cookie that only accounts.mast.day reads, each with the browser and system it was made on (such as "Firefox on Linux") so you can tell them apart;</li>
-        <li>the encrypted copy of your keys.</li>
+        <li>the encrypted copy of your keys;</li>
+        <li>a list of the AI apps you connected by signing in, each with its name, the site it belongs to and when you connected it, so you can see and remove them.</li>
       </ul>
       <p>We send email only to let you sign in or to confirm a change of address. If you ask for a sign-in code, we keep a record that one was sent to that address for a day, whether or not you finish signing in, to limit how many can be sent. Google or GitHub learn that you signed in to Mast and when, as with any site you sign in to through them.</p>
       <p>The accounts service keeps this in a database in Cloudflare's Oceania region.</p>
@@ -87,10 +89,18 @@
       <h2>Apps and agents you connect</h2>
       <p>You can let other apps and AI agents read some of your records or add rules. Each gets only what you grant it, and you can remove it. What it does with what it reads is up to whoever makes it, so check before you connect one.</p>
 
+      <h3>An AI app connected through mcp.mast.day</h3>
+      <p>You can connect an AI app you already use, such as Claude or ChatGPT, through a connector we run at mcp.mast.day. Mast runs no AI model of its own. The connector passes the app's requests to your account and the answers back, so the app can work with your account when none of your devices is switched on.</p>
+      <p>To do that, the connector holds a set of keys for each app you connect. So for a connected app, we could read whatever you allowed that app to read, for as long as it stays connected. This is so however the keys to your account are kept, including a passkey lock or pairing only: the copy of your account's keys stays closed to us, but the connection has keys of its own. With the widest access, that is your rules, your usage on every device, and what other apps you connected have recorded. The page where you approve a connection says this and lets you choose what the app may do. As above, "could" means the service is able to, not that anyone does.</p>
+      <p>For each connection the connector holds its keys, the name of the AI app, the time zone of the browser you approved it in, and a copy of the records it has read so that it need not fetch them again. These are encrypted with a key the service holds. It keeps no log of what the app asked or was told.</p>
+      <p>The AI app receives the answers to what it asks. What it does with them is up to its maker, such as Anthropic for Claude or OpenAI for ChatGPT, under their terms with you. We send them nothing unless you connect their app and it asks.</p>
+      <p>You can disconnect an AI app on your page at accounts.mast.day or by removing it on any of your devices. It can then read nothing new, and the connector deletes what it holds for it within a day. A connection not used for 90 days is deleted the same way.</p>
+
       <h2>Others who handle data for us</h2>
       <ul>
-        <li><strong>Cloudflare</strong> hosts the relay, the accounts service, the web app and these pages, and delivers the sign-in email. As the host it handles the internet address of each request.</li>
+        <li><strong>Cloudflare</strong> hosts the relay, the accounts service, the connector, the web app and these pages, and delivers the sign-in email. As the host it handles the internet address of each request.</li>
         <li><strong>Google</strong> and <strong>GitHub</strong>, only if you choose to sign in with them.</li>
+        <li>The maker of an AI app, only if you connect that app, and only for what it asks.</li>
       </ul>
       <p>We use no one else, and take no payments.</p>
 

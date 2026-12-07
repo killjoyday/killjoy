@@ -188,7 +188,8 @@ describe("a real device node admits the SDK", () => {
     expect(app.access()).toMatchObject({ kind: "app", rules: { addBlock: null, addAllow: false, retire: false } });
     expect(app.access().ownStream).toMatch(/^s_/);
     expect(app.access().ownStream).not.toBe(access.ownStream);
-    expect(app.access().streams.filter((s) => s.read)).toEqual([]);
+    // An app reads its own stream and nothing else.
+    expect(app.access().streams.filter((s) => s.read).map((s) => s.own)).toEqual([true]);
 
     // The node lists both, with what it granted.
     const { devices } = await mast<{ devices: { id: string; kind: string; valid: boolean; grant: unknown }[] }>("devices");
@@ -202,7 +203,9 @@ describe("a real device node admits the SDK", () => {
 
   test("the agent reads only the streams it was granted", async () => {
     const readable = agent.access().streams.filter((s) => s.read);
-    expect(readable.map((s) => s.class).sort()).toEqual(["rules", "summary"]);
+    // What it was granted, and its own stream.
+    expect(readable.map((s) => s.class).sort()).toEqual(["ext", "rules", "summary"]);
+    expect(readable.filter((s) => s.class === "ext").map((s) => s.own)).toEqual([true]);
     // Each has a key wrapped to it.
     for (const stream of readable) expect(stream.readableEpochs.length).toBeGreaterThan(0);
 
