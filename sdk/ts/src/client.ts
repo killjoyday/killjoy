@@ -572,6 +572,33 @@ export class MastClient {
   }
 
   /**
+   * Checks once whether a device has answered the pending pairing. Returns
+   * `null` if no answer has arrived yet, or the new `Access` once admitted
+   * and stored. Throws `pairing_expired` once the mailbox has expired.
+   */
+  async checkAdmission(): Promise<Access | null> {
+    const pairing = this.#pairing;
+    if (!pairing) throw new MastError("invalid_argument", "no pairing was started");
+    const secret = PairingSecret.fromCode(pairing.code);
+    const relay = this.#relayFor(pairing.relay);
+    const expiresAt = Number(pairing.started_at) + PAIRING_TTL_MS;
+    let box: string;
+    try {
+      box = await relay.getPairingResponse(secret.id());
+    } catch (error) {
+      if (error instanceof RelayError && error.relayCode === "not_found") {
+        if (this.#now() >= expiresAt) {
+          await this.cancelPairing();
+          throw new MastError("pairing_expired", "no device answered before the pairing code expired");
+        }
+        return null;
+      }
+      throw error;
+    }
+    return this.#completePairing(pairing, secret, relay, box);
+  }
+
+  /**
    * Waits for a device to answer the pairing, then checks and stores what it
    * sent and loads the account. Fails with code `pairing_expired` if no
    * device answers before the mailbox expires, and `aborted` on `signal`.
@@ -600,6 +627,10 @@ export class MastClient {
         await sleep(waitMs, options.signal);
       }
     }
+    return this.#completePairing(pairing, secret, relay, box);
+  }
+
+  async #completePairing(pairing: StoredPairing, secret: PairingSecret, relay: RelayClient, box: string): Promise<Access> {
     // Only someone who knows the code could have sealed this, so what it
     // says about the account (above all, the root keys) is the person's word.
     const response = secret.openResponse(box);

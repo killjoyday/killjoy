@@ -9,7 +9,7 @@ import { sha256 as nobleSha256 } from "@noble/hashes/sha2.js";
 import { malformed } from "./errors.ts";
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 
 export function utf8(text: string): Uint8Array {
   return encoder.encode(text);
@@ -156,6 +156,6 @@ export function hkdf32(ikm: Uint8Array, info: string): Uint8Array {
 /** Bytes from the platform's random source (`crypto.getRandomValues`). */
 export function randomBytes(length: number): Uint8Array {
   const bytes = new Uint8Array(length);
-  globalThis.crypto.getRandomValues(bytes);
+  crypto.getRandomValues(bytes);
   return bytes;
 }

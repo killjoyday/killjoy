@@ -1,0 +1,28 @@
+{
+  "name": "mast-connector",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync:core": "node scripts/sync-core.mjs",
+    "build:core": "../scripts/web-build-core.sh && node scripts/sync-core.mjs",
+    "dev": "pnpm sync:core && wrangler dev",
+    "deploy": "pnpm sync:core && wrangler deploy",
+    "test": "pnpm sync:core && vitest run",
+    "typecheck": "pnpm sync:core && wrangler types --check && tsc -p . && tsc -p test",
+    "types": "wrangler types"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.4.0",
+    "@noble/ciphers": "^2.4.0",
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.3",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vite": "8.4.1",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
+  }
+}
