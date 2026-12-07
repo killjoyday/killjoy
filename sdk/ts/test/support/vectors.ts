@@ -13,6 +13,34 @@ import streamKey from "../../../../testdata/vectors/stream_key.json" with { type
 import { Identity } from "../../src/protocol.ts";
 import { fromB64 } from "../../src/protocol.ts";
 
+export interface AccountLinkVector {
+  link: {
+    id: string;
+    device_sk: string;
+    device_pk: string;
+    check_code: string;
+    page_sk: string;
+    page_pk: string;
+    join_plain: string;
+    join_box: string;
+    attach_plain: string;
+    attach_box: string;
+    bundle_plain: string;
+    bundle_box: string;
+  };
+}
+
+// Discover every `testdata/vectors/account_link*.json` file so both the Rust
+// core's vector and the accounts service's vector (once merged) are checked.
+const accountLinkModules = import.meta.glob<AccountLinkVector>(
+  "../../../../testdata/vectors/account_link*.json",
+  { eager: true, import: "default" },
+);
+
+export const accountLinkVectors: [string, AccountLinkVector][] = Object.entries(accountLinkModules)
+  .map(([path, data]): [string, AccountLinkVector] => [path.split("/").pop() ?? path, data])
+  .sort(([a], [b]) => a.localeCompare(b));
+
 export { derivation, event, eventUnslotted, grants, model, pairing, request, streamKey };
 
 export const ALL_VECTORS = { derivation, event, eventUnslotted, grants, model, pairing, request, streamKey };

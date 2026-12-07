@@ -2002,7 +2002,7 @@ fn model() -> Value {
                 name: name.into(),
             })
             .collect(),
-            keepers: Vec::new(),
+            keepers: vec![identity("keeper").0.client_id().clone()],
         }),
     ];
     let bodies: Vec<Value> = events
@@ -2514,11 +2514,10 @@ fn account_link_vectors_verify() {
 }
 
 #[test]
-#[ignore = "writes target/tmp/account_link.rs.json for rcargo --pull"]
-fn write_account_link_vector() {
-    let text = serde_json::to_string_pretty(&account_link()).expect("json") + "\n";
-    let out =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/account_link.rs.json");
+#[ignore = "writes target/tmp/model.json for rcargo --pull"]
+fn write_model_vector() {
+    let text = serde_json::to_string_pretty(&model()).expect("json") + "\n";
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/model.json");
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).expect("create target/tmp");
     }

@@ -240,11 +240,15 @@ export class GrantSet {
   }
 
   /**
-   * The latest `registered_at` among the grants added. The relay's clock has
-   * passed it, so a client judges "now" no earlier than this.
+   * The latest `registered_at` among the grants and revocations added. The
+   * relay's clock has passed it, so a client judges "now" no earlier than this.
    */
   latestRegistration(): number {
-    return Math.max(0, ...this.#grants.map((g) => g.registeredAt));
+    return Math.max(
+      0,
+      ...this.#grants.map((g) => g.registeredAt),
+      ...this.#revocations.map((r) => r.registeredAt),
+    );
   }
 
   /** The grant `client` holds at time `at`, or `undefined` if it holds none. */

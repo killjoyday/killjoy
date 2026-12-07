@@ -2,6 +2,7 @@
 // Most applications want `MastClient` from the package root instead; this is
 // for building other clients and tools.
 
+export * from "./account-link.ts";
 export * from "./encoding.ts";
 export * from "./errors.ts";
 export * from "./event.ts";
