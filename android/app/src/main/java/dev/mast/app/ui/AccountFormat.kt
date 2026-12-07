@@ -153,6 +153,8 @@ object AccountWords {
                 "That code has already been used. Ask for a new one."
             raw.contains("this device is joining", ignoreCase = true) ->
                 "Too late to cancel: the other device has already answered, and this phone is joining."
+            raw.contains("only a root may revoke a root", ignoreCase = true) ->
+                "That device made this account, so it can only be removed from another device that did."
             raw.contains("transport error", ignoreCase = true) || raw.contains("dns", ignoreCase = true) ->
                 "Couldn't reach the relay. Check your connection and relay address."
             else -> raw

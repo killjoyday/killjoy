@@ -11,7 +11,7 @@ class ReleaseWordsTest {
     private val now = 1_796_644_800_000L
     private val week = 7L * 24 * 60 * 60 * 1000
 
-    private fun missing(revoked: Boolean = true, pruned: Boolean = false, releasedAt: Long? = null) = MissingRulesView(
+    private fun missing(revoked: Boolean = true, pruned: Boolean = false, releasedAt: Long? = null, canGiveUp: Boolean = true) = MissingRulesView(
         deviceId = "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
         ruleId = "r_bbbbbbbbbbbbbbbbbbbbbbbbbb",
         name = "old phone",
@@ -19,6 +19,7 @@ class ReleaseWordsTest {
         pruned = pruned,
         blocking = releasedAt == null || releasedAt > now,
         releasedAt = releasedAt,
+        canGiveUp = canGiveUp,
     )
 
     private fun release(at: Long?, cancelled: Boolean = false, countsHere: Boolean = true) = ReleaseView(
@@ -38,6 +39,18 @@ class ReleaseWordsTest {
         assertTrue(ReleaseWords.why(missing(pruned = true)).contains("asked the relay to delete rules"))
         assertTrue(ReleaseWords.state(missing(), now).contains("seven days"))
         assertTrue(ReleaseWords.state(missing(releasedAt = now + week), now).startsWith("Its missing rules are given up "))
+    }
+
+    @Test
+    fun aDeviceThatMadeTheAccountCantBeGivenUpFromHere() {
+        assertEquals(
+            "Everything stays blocked until they arrive. Old phone made this account, so this phone can't remove it or give up its missing rules.",
+            ReleaseWords.state(missing(revoked = false, canGiveUp = false), now),
+        )
+        assertEquals(
+            "That device made this account, so it can only be removed from another device that did.",
+            AccountWords.friendlyError("relay: relay error (Forbidden, HTTP 403): only a root may revoke a root"),
+        )
     }
 
     @Test

@@ -46,9 +46,13 @@ object ReleaseWords {
             "${name(m.name).replaceFirstChar(Char::uppercase)} says it set rules that haven't reached this phone."
         }
 
-    fun state(m: MissingRulesView, now: Long): String = when (val at = m.releasedAt) {
-        null -> "Everything stays blocked until they arrive. If ${name(m.name)} is lost for good, its missing rules can be given up instead, which takes seven days."
-        else -> "Its missing rules are given up ${atTime(at, now)}. Until then everything stays blocked."
+    fun state(m: MissingRulesView, now: Long): String {
+        val at = m.releasedAt
+        return when {
+            at != null -> "Its missing rules are given up ${atTime(at, now)}. Until then everything stays blocked."
+            !m.canGiveUp -> "Everything stays blocked until they arrive. ${name(m.name).replaceFirstChar(Char::uppercase)} made this account, so this phone can't remove it or give up its missing rules."
+            else -> "Everything stays blocked until they arrive. If ${name(m.name)} is lost for good, its missing rules can be given up instead, which takes seven days."
+        }
     }
 
     /** What the confirmation says before giving them up. */
@@ -135,7 +139,7 @@ fun MissingRulesScreen(nav: Nav) {
             Text(ReleaseWords.why(m), style = MastType.body, color = colors.ink)
             Gap(8.dp)
             Text(ReleaseWords.state(m, now), style = MastType.body, color = colors.fog)
-            if (canAct && m.releasedAt == null) {
+            if (canAct && m.releasedAt == null && m.canGiveUp) {
                 Gap(12.dp)
                 PrimaryButton("Give up its missing rules") {
                     error = null

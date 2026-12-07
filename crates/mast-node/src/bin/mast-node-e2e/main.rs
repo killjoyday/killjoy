@@ -1094,6 +1094,11 @@ async fn release_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
         bail!("the proxy withheld nothing, so R and W blocked for another reason");
     }
 
+    // A is the account's root, and only a root may revoke a root, so R
+    // can't give up A's missing rules; L it can.
+    if r.node.may_revoke(&a.node.device()?)? || !r.node.may_revoke(&l_id)? {
+        bail!("R may revoke the root A, or may not revoke L");
+    }
     let first = r.node.release_device(l_id.clone()).await?;
     let Some(first_at) = first.at else {
         bail!("R's release wasn't stamped by the relay");

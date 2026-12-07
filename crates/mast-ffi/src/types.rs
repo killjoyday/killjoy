@@ -364,6 +364,9 @@ pub struct DeviceInfoView {
     pub access: Option<String>,
     /// When its access ends, if it was given an end.
     pub expires_at: Option<i64>,
+    /// This phone may remove it: only a root may remove a root.
+    #[uniffi(default = true)]
+    pub can_remove: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -388,6 +391,10 @@ pub struct MissingRulesView {
     pub blocking: bool,
     /// When a release lifts the block here.
     pub released_at: Option<i64>,
+    /// This phone may give up its missing rules: it is revoked already, or
+    /// this phone may revoke it (only a root may revoke a root).
+    #[uniffi(default = true)]
+    pub can_give_up: bool,
 }
 
 /// One `core/release` of a revoked device's missing rules.

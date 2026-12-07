@@ -2696,6 +2696,15 @@ impl Node {
         Ok(self.state()?.account.is_root())
     }
 
+    /// Whether the relay would take this device's revocation of `client`:
+    /// only a root may revoke a root (`docs/protocol.md`, "Grants"). So a
+    /// screen offers removing a device, or giving up its missing rules, only
+    /// where that can work.
+    pub fn may_revoke(&self, client: &ClientId) -> Result<bool> {
+        let st = self.state()?;
+        Ok(st.account.is_root() || !st.account.roster.grants.is_root_client(client))
+    }
+
     /// `GET /pairing`: how the pairing this device started is going.
     pub async fn pairing_state(&self) -> Result<PairingState> {
         lock(&self.inner.pairing)?

@@ -874,6 +874,7 @@ impl Device {
             .devices
             .into_iter()
             .map(|d| DeviceInfoView {
+                can_remove: node.may_revoke(&d.id).unwrap_or(false),
                 id: d.id.to_string(),
                 kind: kind_name(d.kind).to_owned(),
                 access: d.grant.as_ref().map(|g| g.describe_capabilities(d.kind)),
@@ -913,6 +914,7 @@ impl Device {
                 .missing
                 .into_iter()
                 .map(|m| MissingRulesView {
+                    can_give_up: m.revoked || node.may_revoke(&m.device).unwrap_or(false),
                     rule_id: mast_engine::missing_rule_id(&m.device).to_string(),
                     device_id: m.device.to_string(),
                     name: m.name,
