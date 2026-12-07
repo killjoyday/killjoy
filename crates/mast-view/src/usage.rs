@@ -8,15 +8,20 @@
 //! explained interval by interval. `core/usage` events, which devices
 //! recorded before they recorded intervals, are read as they are.
 //!
+//! What sat in a floating mini viewer (`core/floating`) is use too, beside
+//! what was in front. Its stretches overlap the foreground's, so a sum has
+//! to leave one out wherever it would count the same time twice:
+//! [`Used::counts_under`] and [`Used::beside`] say where.
+//!
 //! A device node and the web app both answer from here, so a browser shows
 //! the same usage as `mast usage` on a device holding the same events.
 
 use std::collections::BTreeMap;
 
-use mast_model::observe::{usage_pieces, Basis, Interval, LONGEST_INTERVAL_MS};
+use mast_model::observe::{usage_pieces, Basis, Interval, Playing, LONGEST_INTERVAL_MS};
 use mast_model::summary;
 use mast_model::{
-    ClientId, CoreEvent, Decoded, EventId, PresenceState, StreamClass, TimeMs, Usage,
+    ClientId, CoreEvent, Decoded, EventId, Front, PresenceState, StreamClass, TimeMs, Usage,
 };
 
 use crate::history::Query;
@@ -26,7 +31,8 @@ use crate::ViewError;
 /// One stretch of use inside a window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Used {
-    /// The `core/foreground` or `core/usage` event it comes from.
+    /// The `core/foreground`, `core/floating` or `core/usage` event it
+    /// comes from.
     pub event: EventId,
     pub device: ClientId,
     pub start: TimeMs,
@@ -37,11 +43,42 @@ pub struct Used {
     /// `[start, end)`. Labels are the catalogue's with the account's
     /// mappings applied now.
     pub usage: Usage,
+    /// For time in a floating mini viewer over something in front, what was
+    /// in front, labelled as `usage` is. `None` for everything else,
+    /// including a viewer over a home screen.
+    pub over: Option<Front>,
 }
 
 impl Used {
     pub fn ms(&self) -> i64 {
         self.end.since(self.start)
+    }
+
+    /// Whether this was a mini viewer beside something in front, whose own
+    /// stretch covers the same time. A device's total leaves these out, so
+    /// each minute counts once.
+    pub fn beside(&self) -> bool {
+        self.over.is_some()
+    }
+
+    /// Whether this adds to the sum for `key(usage)`: not when it was a
+    /// mini viewer over something with the same key, which that sum already
+    /// counts. `key` is given the labels of what was in front as a `Usage`
+    /// with nothing else set.
+    pub fn counts_under<K: PartialEq>(&self, key: impl Fn(&Usage) -> K) -> bool {
+        self.over
+            .as_ref()
+            .is_none_or(|over| key(&over.as_usage()) != key(&self.usage))
+    }
+
+    /// Whether this adds to a sum over everything `counts` accepts: not
+    /// when it was a mini viewer over something `counts` accepts too.
+    pub fn counts_for(&self, counts: impl Fn(&Usage) -> bool) -> bool {
+        counts(&self.usage)
+            && !self
+                .over
+                .as_ref()
+                .is_some_and(|over| counts(&over.as_usage()))
     }
 }
 
@@ -59,7 +96,12 @@ impl Reader<'_> {
         // Recorded intervals are never longer than this, so one reaching
         // into the window starts no earlier.
         let query = Query::new()
-            .kinds(["core/foreground", "core/presence", "core/usage"])
+            .kinds([
+                "core/foreground",
+                "core/floating",
+                "core/presence",
+                "core/usage",
+            ])
             .from(from.minus(LONGEST_INTERVAL_MS))
             .to(to)
             .oldest_first();
@@ -113,7 +155,30 @@ impl Reader<'_> {
                         }
                         let mut usage = usage.clone();
                         usage.items = items_here.then_some(piece.items);
-                        push(&mut out, event, a, b.max(a), Some(piece.basis), usage);
+                        push(&mut out, event, a, b.max(a), Some(piece.basis), usage, None);
+                    }
+                }
+                // Judged by presence as a foreground interval that plays
+                // nothing (`docs/engine.md`, "Mini viewers").
+                Ok(Some(CoreEvent::Floating(f))) => {
+                    let start = event.body.time;
+                    let end = end_of(start, f.duration_ms);
+                    let seen = presence.get(&event.sender).map_or(&[][..], Vec::as_slice);
+                    let usage = f.front().as_usage();
+                    for piece in usage_pieces(start, end, Playing::Nothing, 0, seen) {
+                        let (a, b) = (piece.start.max(from), piece.end.min(to));
+                        if b > a {
+                            let over = f.over.clone();
+                            push(
+                                &mut out,
+                                event,
+                                a,
+                                b,
+                                Some(piece.basis),
+                                usage.clone(),
+                                over,
+                            );
+                        }
                     }
                 }
                 Ok(Some(CoreEvent::Usage(usage))) => {
@@ -121,7 +186,7 @@ impl Reader<'_> {
                     let end = start.plus(i64::from(usage.seconds) * TimeMs::SECOND);
                     let (a, b) = (start.max(from), end.min(to));
                     if b > a {
-                        push(&mut out, event, a, b, None, usage);
+                        push(&mut out, event, a, b, None, usage, None);
                     }
                 }
                 _ => {}
@@ -142,6 +207,17 @@ impl Reader<'_> {
                 );
                 u.service = labels.service;
                 u.category = labels.category;
+            }
+            if let Some(over) = &mut used.over {
+                if over.app.is_some() || over.domain.is_some() {
+                    let labels = self.labeler.labels(
+                        over.app.as_deref(),
+                        over.domain.as_deref(),
+                        over.section.as_deref(),
+                    );
+                    over.service = labels.service;
+                    over.category = labels.category;
+                }
             }
         }
         out.sort_by(|a, b| (a.start, &a.event).cmp(&(b.start, &b.event)));
@@ -204,6 +280,7 @@ pub fn flood(used: Vec<Used>) -> Vec<Used> {
     for intervals in by_device.into_values() {
         let joined = summary::flood_with(intervals, 0, |last, next| {
             let same = last.basis == next.basis
+                && last.over == next.over
                 && Usage {
                     seconds: 0,
                     items: None,
@@ -247,6 +324,7 @@ fn push(
     end: TimeMs,
     basis: Option<Basis>,
     mut usage: Usage,
+    over: Option<Front>,
 ) {
     usage.seconds = seconds(end.since(start));
     out.push(Used {
@@ -256,6 +334,7 @@ fn push(
         end,
         basis,
         usage,
+        over,
     });
 }
 

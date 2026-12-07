@@ -132,11 +132,27 @@ impl Reader<'_> {
         // Merged by key in milliseconds, so pieces shorter than a second
         // count, then the longest first.
         let used = self.used_in(query.from, query.to, query.active)?;
-        let mut totals = summary::merge_by_key(used.into_iter().map(|used| ObservedInterval {
-            start: used.start,
-            end: used.end,
-            data: query.group_by.key(&used.usage, &used.device),
-        }));
+        let merged = |counts: &dyn Fn(&Used) -> bool| {
+            summary::merge_by_key(used.iter().filter(|used| counts(used)).map(|used| {
+                ObservedInterval {
+                    start: used.start,
+                    end: used.end,
+                    data: query.group_by.key(&used.usage, &used.device),
+                }
+            }))
+        };
+        let seconds = |ms: i64| u64::try_from(ms / TimeMs::SECOND).unwrap_or(0);
+        // Time in a mini viewer adds to its own group unless what was in
+        // front is in that group too (grouped by device, it always is). The
+        // total counts each minute of a device once, so it leaves out a
+        // viewer beside something in front and can be less than the groups
+        // add up to.
+        let mut totals =
+            merged(&|used| used.counts_under(|usage| query.group_by.key(usage, &used.device)));
+        let total_seconds = merged(&|used| !used.beside())
+            .into_iter()
+            .map(|total| seconds(total.ms))
+            .sum();
         summary::sort_by_duration(&mut totals);
         let groups: Vec<UsageGroup> = totals
             .into_iter()
@@ -146,14 +162,14 @@ impl Reader<'_> {
                     _ => None,
                 },
                 key: total.key,
-                seconds: u64::try_from(total.ms / TimeMs::SECOND).unwrap_or(0),
+                seconds: seconds(total.ms),
             })
             .collect();
         Ok(UsageSummary {
             from: query.from,
             to: query.to,
             group_by: query.group_by,
-            total_seconds: groups.iter().map(|g| g.seconds).sum(),
+            total_seconds,
             groups,
         })
     }
@@ -194,6 +210,7 @@ impl Reader<'_> {
                 end: used.end,
                 basis: used.basis,
                 usage: used.usage,
+                over: used.over,
             })
             .collect();
         let excess = intervals.len().saturating_sub(limit);

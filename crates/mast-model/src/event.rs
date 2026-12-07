@@ -309,6 +309,21 @@ pub struct Front {
     pub section: Option<String>,
 }
 
+impl Front {
+    /// The same labels as a [`Usage`] of no length, for code that reads
+    /// labels from one.
+    pub fn as_usage(&self) -> Usage {
+        Usage {
+            app: self.app.clone(),
+            domain: self.domain.clone(),
+            service: self.service.clone(),
+            category: self.category.clone(),
+            section: self.section.clone(),
+            ..Usage::default()
+        }
+    }
+}
+
 impl Session {
     /// An unlock, which names nothing.
     pub fn unlock() -> Self {

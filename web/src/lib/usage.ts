@@ -26,19 +26,35 @@ export function intervalSeconds(i: Interval): number {
   return (i.end - i.start) / 1000;
 }
 
+/**
+ * Seconds of use, each minute of a device counted once: a mini viewer beside
+ * something in front adds nothing, since what was in front covers that time.
+ */
+export function totalSeconds(intervals: Interval[]): number {
+  return intervals.reduce((a, i) => (i.over ? a : a + intervalSeconds(i)), 0);
+}
+
 /** Event types whose arrival can change usage. */
-export const USAGE_TYPES = ['core/foreground', 'core/presence', 'core/usage'];
+export const USAGE_TYPES = ['core/foreground', 'core/floating', 'core/presence', 'core/usage'];
 
 export interface Group {
   key: string | null;
   seconds: number;
 }
 
-/** Seconds per group, largest first. */
+/**
+ * Seconds per group, largest first. A mini viewer adds to its own group
+ * unless what was in front is in that group too, as GET /usage/summary
+ * counts it; so the groups can add up to more than `totalSeconds`.
+ */
 export function groupIntervals(intervals: Interval[], by: GroupBy): Group[] {
   const totals = new Map<string | null, number>();
   for (const i of intervals) {
     const key = groupKey(i, by);
+    if (i.over) {
+      const { app, domain, service, category, section } = i.over;
+      if (groupKey({ ...i, app, domain, service, category, section }, by) === key) continue;
+    }
     totals.set(key, (totals.get(key) ?? 0) + intervalSeconds(i));
   }
   return [...totals.entries()]
@@ -77,8 +93,15 @@ export function intervalTitle(i: Interval): string {
   return `${where}${section}`;
 }
 
-/** Why time that wasn't plainly active counted, for a line of detail. */
+/**
+ * Why time that wasn't plainly active counted, for a line of detail, and
+ * whether it was in a mini viewer over something else.
+ */
 export function basisNote(i: Interval): string {
+  return `${i.over ? ', in a mini viewer' : ''}${basisOnly(i)}`;
+}
+
+function basisOnly(i: Interval): string {
   switch (i.basis) {
     case 'audible':
       return ', idle but playing sound';
