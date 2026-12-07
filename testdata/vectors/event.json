@@ -168,6 +168,10 @@
     },
     {
       "may_have_slot": false,
+      "type": "core/floating"
+    },
+    {
+      "may_have_slot": false,
       "type": "core/presence"
     },
     {

@@ -326,6 +326,34 @@ export const Foreground = object("Foreground", {
 });
 export type Foreground = Infer<typeof Foreground>;
 
+/** What was in front: an app, and the site and section it showed. */
+export const Front = object("Front", {
+  app: optional(string()),
+  domain: optional(string()),
+  service: optional(string()),
+  category: optional(string()),
+  section: optional(string()),
+});
+export type Front = Infer<typeof Front>;
+
+/**
+ * What was in a floating mini viewer (picture-in-picture) on the sending
+ * device, from the body's `time` for `duration_ms`, beside what was in
+ * front. Its time counts as use toward a target that matches the viewer and
+ * doesn't match `over`, which already counts that time.
+ */
+export const Floating = object("Floating", {
+  duration_ms: u64(),
+  app: optional(string()),
+  domain: optional(string()),
+  service: optional(string()),
+  category: optional(string()),
+  section: optional(string()),
+  /** What was in front throughout. Absent when nothing was. */
+  over: optional(Front),
+});
+export type Floating = Infer<typeof Floating>;
+
 export const PresenceState = enumOf("PresenceState", ["active", "idle", "locked"]);
 
 /** Whether the person was there, from the body's `time` for `duration_ms`. */
@@ -337,16 +365,6 @@ export type Presence = Infer<typeof Presence>;
 
 export const SessionKind = enumOf("SessionKind", ["unlock", "open"]);
 export const SessionCause = enumOf("SessionCause", ["notification", "link", "launcher", "unknown"]);
-
-/** What was in front: an app, and the site and section it showed. */
-export const Front = object("Front", {
-  app: optional(string()),
-  domain: optional(string()),
-  service: optional(string()),
-  category: optional(string()),
-  section: optional(string()),
-});
-export type Front = Infer<typeof Front>;
 
 /**
  * An unlock, or something coming to the front. An open's `from` is what was
@@ -527,6 +545,7 @@ export type Directory = Infer<typeof Directory>;
 export const CORE_EVENTS = {
   "core/usage": Usage,
   "core/foreground": Foreground,
+  "core/floating": Floating,
   "core/presence": Presence,
   "core/session": Session,
   "core/notification": Notification,
