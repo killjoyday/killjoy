@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mast icon: the set</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --fg: var(--foreground, CanvasText);
+    --soft: var(--muted-foreground, color-mix(in srgb, CanvasText 62%, Canvas));
+    --line: var(--border, color-mix(in srgb, CanvasText 16%, Canvas));
+    --night: #0e2128;
+    --foam: #eef2f0;
+    --amber: #e3b556;
+  }
+  body { margin: 0; font: 14px/1.5 var(--font-sans, system-ui, sans-serif); color: var(--fg); }
+  p { margin: 0; }
+  .intro { color: var(--soft); max-width: 62ch; margin-bottom: 20px; }
+  .part { padding: 22px 0; border-top: 1px solid var(--line); }
+  .part:first-of-type { border-top: 0; padding-top: 0; }
+  .part h2 { font-size: 15px; font-weight: 600; margin: 0 0 2px; display: flex; gap: 8px; align-items: baseline; }
+  .part h2 span { font-weight: 400; color: var(--soft); font-size: 12px; }
+  .part > p { color: var(--soft); max-width: 62ch; margin-bottom: 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 18px 20px; align-items: flex-end; }
+  .cell { display: flex; flex-direction: column; align-items: center; gap: 7px; font-size: 11px; line-height: 1.35; color: var(--soft); text-align: center; }
+  .cell b { color: var(--fg); font-weight: 600; }
+  .tile { display: block; flex: none; background: var(--night); overflow: hidden; }
+  .tile svg, .glyph svg { display: block; width: 100%; height: 100%; }
+  .glyph { display: block; flex: none; }
+  .sq { border-radius: 22.5%; }
+  .circle { border-radius: 50%; }
+  .squircle { border-radius: 34%; }
+  .place { display: flex; align-items: center; gap: 10px; border-radius: 8px; padding: 0 12px; font-size: 12px; width: min(100%, 420px); box-sizing: border-box; }
+  .place + .place { margin-top: 10px; }
+  .place .grow { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .place .dot { width: 14px; height: 14px; border-radius: 50%; background: currentColor; opacity: 0.28; flex: none; }
+  .label { font-size: 11px; color: var(--soft); margin: 14px 0 6px; }
+  ul { margin: 0; padding-left: 18px; color: var(--soft); max-width: 62ch; }
+  li { margin: 2px 0; }
+  code { font: 12px var(--font-mono, ui-monospace, monospace); color: var(--fg); }
+</style>
+</head>
+<body>
+<p class="intro">The set I would go with: Whipping in Night's three colours, drawn three ways by size. They are one drawing at three levels of detail, so the icon on a home screen, the one in a browser tab and the one in a status bar read as the same thing.</p>
+
+<section class="part">
+  <h2>Launcher and store <span>Twisted</span></h2>
+  <p>Where the icon is big enough to show rope: the phone's home screen, the store listing, the extension's page, the web app when installed. Android cuts its own shape out of the icon, so there the mark is drawn smaller to stay inside the part every shape keeps.</p>
+  <div class="row" id="large"></div>
+</section>
+
+<section class="part">
+  <h2>Small sizes <span>Flat</span></h2>
+  <p>The same binding without the strand marks, for anything under about 56 pixels: the browser tab, the extension's toolbar button, lists of apps. At 24 and below it goes to three heavier wraps.</p>
+  <div class="row" id="small"></div>
+</section>
+
+<section class="part">
+  <h2>One colour <span>Line</span></h2>
+  <p>Where the system supplies the colour and only the shape is ours: Android's status bar and notifications, its themed icons, a monochrome toolbar. The gaps where cord crosses the mast are cut out, so it works on any ground.</p>
+  <div class="row" id="mono"></div>
+</section>
+
+<section class="part">
+  <h2>In place</h2>
+  <p>Roughly as they would sit: a phone's status bar, a browser tab, and a browser toolbar with other extensions.</p>
+  <div id="places"></div>
+</section>
+
+<section class="part">
+  <h2>What gets made from this</h2>
+  <ul>
+    <li><b style="color:var(--fg)">Android:</b> an adaptive launcher icon (night ground, Twisted mark, and Line as its themed layer), and Line as the notification icon.</li>
+    <li><b style="color:var(--fg)">Browser extension:</b> 128 pixels in Twisted for the store and the extensions page; 48, 32 and 16 in Flat.</li>
+    <li><b style="color:var(--fg)">Web app and dashboard:</b> <code>icon.svg</code> in Flat as the favicon, a 180-pixel touch icon and 192 and 512-pixel manifest icons in Twisted, and a maskable 512.</li>
+  </ul>
+</section>
+
+<script>
+const BIG = { mx: 27, mw: 10, my: 7, mh: 50, ys: [27, 32.5, 38, 43.5], x0: 22.5, x1: 41.5, rise: 5, w: 3.4, gap: 6.4 };
+const SMALL = { mx: 26, mw: 12, my: 6, mh: 52, ys: [28.5, 36, 43.5], x0: 20, x1: 44, rise: 6, w: 5, gap: 9 };
+const C = { fg: 'var(--foam)', accent: 'var(--amber)', bg: 'var(--night)' };
+
+let uid = 0;
+const wrap = (g, y) => `M${g.x0} ${y} L${g.x1} ${y - g.rise}`;
+const stroke = (d, colour, w) =>
+  `<path d="${d}" fill="none" stroke="${colour}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+const mast = (g) => `<rect x="${g.mx}" y="${g.my}" width="${g.mw}" height="${g.mh}" rx="2.5" fill="${C.fg}"/>`;
+const cords = (g, w = g.w, gap = g.gap) =>
+  g.ys.map((y) => stroke(wrap(g, y), C.bg, gap)).join('') + g.ys.map((y) => stroke(wrap(g, y), C.accent, w)).join('');
+
+const flat = (g) => mast(g) + cords(g);
+const twisted = (g) => {
+  const w = 4.5;
+  const dark = `color-mix(in srgb, ${C.accent} 58%, #000)`;
+  const marks = g.ys
+    .map((y) =>
+      [0.12, 0.31, 0.5, 0.69, 0.88]
+        .map((t) => {
+          const px = g.x0 + t * (g.x1 - g.x0);
+          const py = y - t * g.rise;
+          return stroke(`M${px - 1.05} ${py - w / 2 + 0.5} L${px + 1.05} ${py + w / 2 - 0.5}`, dark, 0.85);
+        })
+        .join(''),
+    )
+    .join('');
+  return mast(g) + cords(g, w, 6.6) + marks;
+};
+// One colour, with the gaps cut out and not painted, so any ground shows through.
+const line = (g) => {
+  const id = `m${uid++}`;
+  const sw = g === SMALL ? 3.8 : 2.5;
+  return (
+    `<defs><mask id="${id}"><rect width="64" height="64" fill="#fff"/>${g.ys.map((y) => stroke(wrap(g, y), '#000', sw * 2.5)).join('')}</mask></defs>` +
+    `<rect mask="url(#${id})" x="${g.mx - 1 + sw / 2}" y="${g.my + sw / 2}" width="${g.mw + 2 - sw}" height="${g.mh - sw}" rx="2.2" fill="none" stroke="currentColor" stroke-width="${sw}"/>` +
+    g.ys.map((y) => stroke(wrap(g, y), 'currentColor', sw)).join('')
+  );
+};
+
+const svg = (inner, scale = 1) =>
+  `<svg viewBox="0 0 64 64" role="img" aria-label="Mast">${scale === 1 ? inner : `<g transform="translate(32 32) scale(${scale}) translate(-32 -32)">${inner}</g>`}</svg>`;
+const tile = (inner, size, shape = 'sq', scale = 1) =>
+  `<span class="tile ${shape}" style="width:${size}px;height:${size}px">${svg(inner, scale)}</span>`;
+const glyph = (inner, size, colour) =>
+  `<span class="glyph" style="width:${size}px;height:${size}px;color:${colour}">${svg(inner)}</span>`;
+const cell = (html, name, note) => `<span class="cell">${html}<span><b>${name}</b>${note ? `<br>${note}` : ''}</span></span>`;
+
+// Android keeps the middle 66 of an adaptive icon's 108 units whatever the shape.
+const SAFE = 0.78;
+
+document.getElementById('large').innerHTML = [
+  cell(tile(twisted(BIG), 144), 'Store, extension page', '512 and 128 px'),
+  cell(tile(twisted(BIG), 96, 'circle', SAFE), 'Android, round', 'adaptive'),
+  cell(tile(twisted(BIG), 96, 'squircle', SAFE), 'Android, squircle', 'adaptive'),
+  cell(tile(twisted(BIG), 72), 'Installed web app', '192 px'),
+  cell(tile(twisted(BIG), 56), 'Smallest Twisted', '56 px'),
+].join('');
+
+document.getElementById('small').innerHTML = [
+  cell(tile(flat(BIG), 48), '48', 'extension'),
+  cell(tile(flat(BIG), 32), '32', 'favicon'),
+  cell(tile(flat(SMALL), 24), '24', ''),
+  cell(tile(flat(SMALL), 16), '16', 'tab, toolbar'),
+].join('');
+
+const swatch = (bg, colour, size, g, shape = 'sq') =>
+  `<span class="tile ${shape}" style="width:${size}px;height:${size}px;background:${bg};color:${colour};display:grid;place-items:center">` +
+  `<span class="glyph" style="width:${Math.round(size * 0.72)}px;height:${Math.round(size * 0.72)}px">${svg(line(g))}</span></span>`;
+document.getElementById('mono').innerHTML = [
+  cell(swatch('#1b1b1d', '#f2f2f2', 56, BIG), 'On dark', '40 px'),
+  cell(swatch('#ececec', '#1d1c1a', 56, BIG), 'On light', '40 px'),
+  cell(swatch('#1b1b1d', '#f2f2f2', 34, SMALL), 'Notification', '24 px'),
+  cell(swatch('#1b1b1d', '#f2f2f2', 24, SMALL), 'Status bar', '16 px'),
+  cell(swatch('#d7e3ff', '#1b3a6b', 72, BIG, 'circle'), 'Themed icon', 'blue wallpaper'),
+  cell(swatch('#22352a', '#b9d8bd', 72, BIG, 'circle'), 'Themed icon', 'green, dark'),
+].join('');
+
+const dots = (n) => Array.from({ length: n }, () => '<span class="dot"></span>').join('');
+document.getElementById('places').innerHTML = `
+  <div class="label">Status bar</div>
+  <div class="place" style="background:#111;color:#f2f2f2;height:30px">
+    <span>9:41</span>${glyph(line(SMALL), 16, '#f2f2f2')}<span class="grow"></span>${dots(3)}
+  </div>
+  <div class="label">Browser tab</div>
+  <div class="place" style="background:#ececec;color:#222;height:36px;border-radius:8px 8px 0 0">
+    ${tile(flat(SMALL), 16)}<span class="grow">Mast</span><span style="opacity:.5">×</span>
+  </div>
+  <div class="place" style="background:#26272b;color:#e9e9ea;height:36px;border-radius:8px 8px 0 0">
+    ${tile(flat(SMALL), 16)}<span class="grow">Mast</span><span style="opacity:.5">×</span>
+  </div>
+  <div class="label">Browser toolbar</div>
+  <div class="place" style="background:#ececec;color:#222;height:40px">
+    <span class="grow" style="opacity:.5">app.mast.day</span>${dots(2)}${tile(flat(SMALL), 20)}${dots(1)}
+  </div>`;
+</script>
+</body>
+</html>
