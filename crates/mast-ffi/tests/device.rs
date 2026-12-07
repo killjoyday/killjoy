@@ -361,6 +361,38 @@ fn a_daily_limit_bites_once_it_is_used_up_and_lifts_at_the_day_reset() {
     assert!(device.decide(VIDEO.into(), NOON + 17 * HOUR).is_empty());
 }
 
+/// A video left playing in a floating mini viewer is use of the video app:
+/// it uses up a limit on it, and the day counts each minute once.
+#[test]
+fn time_in_a_mini_viewer_counts_and_uses_up_a_limit() {
+    let (device, clock, _) = open("mini-viewer");
+    let mut draft = block(&[VIDEO]);
+    draft.limit = Some(Limit::Time {
+        minutes: 2,
+        per: Per::Day,
+    });
+    device.add_rule(draft, NOON).unwrap();
+
+    // A minute over the home screen, then two with notes in front.
+    device.floating(Some(VIDEO.into()), NOON);
+    wait_until(&device, &clock, NOON + MINUTE);
+    assert!(device.decide(VIDEO.into(), NOON + MINUTE).is_empty());
+    let end = use_app(&device, &clock, NOTES, NOON + MINUTE, 2);
+    assert_eq!(device.decide(VIDEO.into(), end).len(), 1);
+    assert_eq!(device.rules(end)[0].progress.unwrap().value, 180.0);
+    device.floating(None, end);
+
+    let day = device.day(end);
+    assert_eq!(day.total_seconds, 3 * 60);
+    assert_eq!(day.this_device_seconds, 3 * 60);
+    assert_eq!(day.hours[8], 3 * 60);
+    let seconds = |app: &str| day.apps.iter().find(|a| a.app == app).map(|a| a.seconds);
+    assert_eq!(seconds(VIDEO), Some(3 * 60));
+    assert_eq!(seconds(NOTES), Some(2 * 60));
+    assert_eq!(device.app_usage(VIDEO.into(), 7, end).today_seconds, 3 * 60);
+    assert_eq!(device.daily_totals(None, 7, end)[6].seconds, 3 * 60);
+}
+
 #[test]
 fn removing_a_block_takes_its_delay_and_can_be_taken_back() {
     let (device, clock, _) = open("retire");
