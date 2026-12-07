@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -62,9 +63,11 @@ const PAIRING_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const PAIRING_POLL: Duration = Duration::from_secs(2);
 /// Where the node keeps the person's choice of time relay, once made.
 const TIME_RELAY_KEY: &str = "node/time_relay";
-/// How often a device with no account measures its time relay's clock.
+/// How often a device with no account measures its time relay's clock, or
+/// the time the system has from the network.
 const TIME_CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
-/// The first and longest waits before measuring a time relay that failed.
+/// The first and longest waits before measuring again after a time relay
+/// failed, or while there is nothing to measure.
 const TIME_RETRY_MIN: Duration = Duration::from_secs(5);
 const TIME_RETRY_MAX: Duration = Duration::from_secs(10 * 60);
 
@@ -167,6 +170,10 @@ struct Inner {
     time_relay: Mutex<Option<(String, RelayClient)>>,
     /// When a relay's clock was last measured.
     measured_at: Mutex<Option<TimeMs>>,
+    /// Whether the last look at the time the system has from the network
+    /// (`Clock::network_time`) found one. Only looked at with no account and
+    /// no time relay.
+    network_time_read: AtomicBool,
     enforcer: tokio::sync::Mutex<Enforcer>,
     events: broadcast::Sender<WatchMessage>,
     outbox: Arc<Notify>,
@@ -360,6 +367,7 @@ impl Node {
                 relay: Mutex::new(relay),
                 time_relay: Mutex::new(time_relay),
                 measured_at: Mutex::new(None),
+                network_time_read: AtomicBool::new(false),
                 enforcer: tokio::sync::Mutex::new(Enforcer::default()),
                 events,
                 outbox,
@@ -794,9 +802,7 @@ impl Node {
             (reestimate, should_prune)
         };
         if reestimate {
-            if let Some(client) = self.clock_client()? {
-                let _ = self.estimate_clock(&client).await;
-            }
+            let _ = self.measure_time().await;
         }
         if pruned {
             // What this device just deleted from its own store may go from
@@ -1742,26 +1748,62 @@ impl Node {
         }
     }
 
-    /// Measures the relay's clock. The estimate follows it back, and forward
-    /// only as far as the running clock and the time this device couldn't
-    /// count allow (see `clock.rs`). A relay more than two minutes behind
-    /// the estimate, or ahead of it by more than can be followed, is recorded
-    /// as a tamper receipt.
-    ///
-    /// A device with no account that holds no block has nothing to protect,
-    /// so it takes the measurement whole, as a new account's first one is.
+    /// Measures the relay's clock. See [`Node::take_measurement`] for what
+    /// the estimate does with it.
     async fn estimate_clock(&self, client: &RelayClient) -> Result<()> {
         let started = Instant::now();
         let relay = client.get_time().await?.now;
         let rtt = i64::try_from(started.elapsed().as_millis()).unwrap_or(0);
+        self.take_measurement(relay.plus(rtt / 2), "the relay's clock")
+    }
+
+    /// Measures the time from what this device keeps time with: the
+    /// account's relay; with no account, the time relay if the person turned
+    /// that on, and otherwise the time the system has itself fetched from
+    /// the network, where it has one (`Clock::network_time`). `false` if
+    /// there was nothing to measure.
+    ///
+    /// The system's network time is asked of the device, not of a server, so
+    /// a device with no account still sends nothing. It is used only with no
+    /// account and no time relay: an account's delays run on its relay's
+    /// clock, and a time relay is what the person chose.
+    async fn measure_time(&self) -> Result<bool> {
+        if let Some(client) = self.clock_client()? {
+            self.estimate_clock(&client).await?;
+            return Ok(true);
+        }
+        if !self.state()?.account.standalone() {
+            return Ok(false);
+        }
+        let time = self.inner.clock.network_time();
+        self.inner
+            .network_time_read
+            .store(time.is_some(), Ordering::SeqCst);
+        match time {
+            Some(time) => {
+                self.take_measurement(time, "this device's network time")?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Takes a measurement of the time: `time` is what `source` ("the
+    /// relay's clock") says it is now. The estimate follows it back, and
+    /// forward only as far as the running clock and the time this device
+    /// couldn't count allow (see `clock.rs`). A source more than two minutes
+    /// behind the estimate, or ahead of it by more than can be followed, is
+    /// recorded as a tamper receipt.
+    ///
+    /// A device with no account that holds no block has nothing to protect,
+    /// so it takes the measurement whole, as a new account's first one is.
+    fn take_measurement(&self, time: TimeMs, source: &str) -> Result<()> {
         let mut st = self.state()?;
         let standalone = st.account.standalone();
         if standalone && !st.has_unretired_blocks() {
             st.time.trust_next();
         }
-        let measured = st
-            .time
-            .measure(self.inner.clock.as_ref(), relay.plus(rtt / 2));
+        let measured = st.time.measure(self.inner.clock.as_ref(), time);
         let now = st.now();
         *lock(&self.inner.measured_at)? = Some(now);
         if !standalone {
@@ -1769,12 +1811,12 @@ impl Node {
         }
         let note = if measured.refused > JUMP_LIMIT_MS {
             Some(format!(
-                "the relay's clock is {} s ahead of what this device can count; not followed",
+                "{source} is {} s ahead of what this device can count; not followed",
                 measured.refused / 1000
             ))
         } else if measured.gap < -JUMP_LIMIT_MS {
             Some(format!(
-                "the relay's clock is {} s behind this device's estimate",
+                "{source} is {} s behind this device's estimate",
                 -measured.gap / 1000
             ))
         } else {
@@ -1804,10 +1846,11 @@ impl Node {
             .map(|(_, client)| client.clone()))
     }
 
-    /// With no account: measures the time relay's clock, if there is one,
-    /// every [`TIME_CHECK_EVERY`] and with backoff while it fails, until the
-    /// account or the setting changes (`false`) or the node shuts down
-    /// (`true`).
+    /// With no account: measures the time ([`Node::measure_time`]) every
+    /// [`TIME_CHECK_EVERY`], and with backoff while the time relay fails or
+    /// there is nothing to measure yet (a phone just started has no time
+    /// from the network until it has been online), until the account or the
+    /// setting changes (`false`) or the node shuts down (`true`).
     async fn keep_time(
         &self,
         shutdown: &mut watch::Receiver<bool>,
@@ -1815,30 +1858,18 @@ impl Node {
     ) -> bool {
         let mut retry = TIME_RETRY_MIN;
         loop {
-            let client = self.clock_client().ok().flatten();
-            let wait = match client {
-                None => None,
-                Some(client) => match self.estimate_clock(&client).await {
-                    Ok(()) => {
-                        retry = TIME_RETRY_MIN;
-                        Some(TIME_CHECK_EVERY)
-                    }
-                    Err(_) => {
-                        let wait = retry;
-                        retry = (retry * 2).min(TIME_RETRY_MAX);
-                        Some(wait)
-                    }
-                },
+            let wait = if self.measure_time().await.unwrap_or(false) {
+                retry = TIME_RETRY_MIN;
+                TIME_CHECK_EVERY
+            } else {
+                let wait = retry;
+                retry = (retry * 2).min(TIME_RETRY_MAX);
+                wait
             };
             tokio::select! {
                 _ = wait_shutdown(shutdown) => return true,
                 _ = account_changed.changed() => return false,
-                _ = async {
-                    match wait {
-                        Some(wait) => tokio::time::sleep(wait).await,
-                        None => std::future::pending().await,
-                    }
-                } => {}
+                _ = tokio::time::sleep(wait) => {}
             }
         }
     }
@@ -1871,7 +1902,7 @@ impl Node {
         let measured_at = *lock(&self.inner.measured_at)?;
         let st = self.state()?;
         let corrected = if st.account.standalone() {
-            time_relay.is_some()
+            time_relay.is_some() || self.inner.network_time_read.load(Ordering::SeqCst)
         } else {
             !st.revoked
         };

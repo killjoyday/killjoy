@@ -68,11 +68,14 @@ pub struct ClockStatus {
     /// milliseconds: positive when Mast's time is behind. For showing a
     /// person only; the device's clock can be set, so nothing trusts it.
     pub ahead_ms: i64,
-    /// Whether a relay's clock corrects the estimate: the account's relay,
-    /// or with no account the relay this device keeps time with. When
-    /// false, time lost while the device was off stays lost.
+    /// Whether something corrects the estimate: the account's relay; with
+    /// no account the relay this device keeps time with, or with neither
+    /// the time the operating system itself has from the network, where the
+    /// device has one (Android). When false, time lost while the device was
+    /// off stays lost.
     pub corrected: bool,
-    /// When a relay's clock was last measured since the node started.
+    /// When a relay's clock, or the system's network time, was last
+    /// measured since the node started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measured_at: Option<TimeMs>,
     /// With no account, the relay this device asks for the time, if

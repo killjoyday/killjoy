@@ -16,6 +16,12 @@ describe('clock words', () => {
     expect(clockNeedsAdvice(s)).toBe(false);
   });
 
+  it('credits the device’s own network time when there is no relay', () => {
+    const s = { clock: { ahead_ms: 500, corrected: true } };
+    expect(clockWords(s)).toBe('Agrees with this device’s clock; kept right by the time this device gets from the network');
+    expect(clockNeedsAdvice(s)).toBe(false);
+  });
+
   it('credits the account’s relay', () => {
     const s = { account, clock: { ahead_ms: -5000, corrected: true } };
     expect(clockWords(s)).toBe('5 seconds ahead of this device’s clock; the account’s relay keeps it right');

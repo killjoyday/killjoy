@@ -723,6 +723,9 @@ fn clock_words(s: &Status) -> (String, Option<String>) {
     let kept = match (&s.account, &c.time_relay) {
         (Some(_), _) if c.corrected => "; the account's relay keeps it right".to_owned(),
         (None, Some(relay)) => format!("; kept right by asking {relay} the time"),
+        (None, None) if c.corrected => {
+            "; kept right by the time this device gets from the network".to_owned()
+        }
         _ => "; nothing corrects it".to_owned(),
     };
     let advice = (!c.corrected && c.ahead_ms >= TimeMs::MINUTE).then(|| {
@@ -1747,6 +1750,12 @@ mod tests {
             time_relay: None,
             ..kept
         };
+        let (words, advice) = clock_words(&status(account.clone(), false));
+        assert_eq!(
+            words,
+            "5s ahead of this device's clock; kept right by the time this device gets from the network"
+        );
+        assert_eq!(advice, None);
         let (words, _) = clock_words(&status(account, true));
         assert_eq!(
             words,

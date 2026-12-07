@@ -22,6 +22,7 @@ export function clockWords(s: Pick<Status, 'account' | 'clock'>): string {
         : `${gap} ahead of this device’s clock`;
   if (s.account && corrected) return `${compared}; the account’s relay keeps it right`;
   if (!s.account && relay) return `${compared}; kept right by asking ${relay} the time`;
+  if (!s.account && corrected) return `${compared}; kept right by the time this device gets from the network`;
   return `${compared}; nothing corrects it`;
 }
 
