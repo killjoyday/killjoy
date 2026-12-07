@@ -10,6 +10,7 @@
 // repository root; these tests fail with that instruction if they are
 // missing.
 
+import { createServer } from "node:http";
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -17,6 +18,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import {
+  type AccountBundle,
+  EncKeyPair,
   type EventSubscription,
   MastClient,
   type MastError,
@@ -26,11 +29,17 @@ import {
   RelayError,
   Rule,
   STREAM_KEY,
+  admitWithBundle,
+  extStreamFor,
+  fromB64,
+  linkIdBytes,
   newEventId,
   newRuleId,
+  openLinkBundle,
   parseEncKey,
   parseSigned,
   sealEvent,
+  sealLinkAnswer,
 } from "../../src/index.ts";
 import { repoRoot } from "../../vitest.shared.ts";
 import { RELAY, SIGNUP_TOKEN, until } from "../support/env.ts";
@@ -350,5 +359,153 @@ describe("a real device node admits the SDK", () => {
     // The app is untouched.
     await app.refresh();
     expect((await app.publish("app.workout/finished", { minutes: 5 })).stream).toBe(app.access().ownStream);
+  });
+
+  test("an agent admitted via a keeper bundle shows by name on mastd and works as a block approver", async () => {
+    // 1. Run a tiny in-process accounts link server so `mast account attach`
+    //    hands us a real keeper bundle created by `mastd`.
+    const pageKeys = EncKeyPair.generate();
+    let capturedBundle: AccountBundle | undefined;
+    const answers = new Map<string, string>();
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+        const parts = url.pathname.split("/").filter(Boolean);
+        if (req.method === "POST" && url.pathname === "/v1/links") {
+          const parsed = JSON.parse(body) as { id: string; key: string };
+          const idBytes = linkIdBytes(parsed.id);
+          const ansBox = sealLinkAnswer(fromB64(parsed.key), idBytes, {
+            attach: { key: pageKeys.publicKeyB64 },
+          });
+          answers.set(parsed.id, ansBox);
+          res.writeHead(201, { "content-type": "application/json" });
+          res.end(JSON.stringify({ id: parsed.id, url: `${url.origin}/link/${parsed.id}`, expires_at: Date.now() + 600_000 }));
+          return;
+        }
+        if (req.method === "GET" && parts[0] === "v1" && parts[1] === "links" && parts[3] === "answer") {
+          const box = answers.get(parts[2]!);
+          if (!box) {
+            res.writeHead(404, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: { code: "not_found", message: "none" } }));
+            return;
+          }
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ box }));
+          return;
+        }
+        if (req.method === "PUT" && parts[0] === "v1" && parts[1] === "links" && parts[3] === "bundle") {
+          const parsed = JSON.parse(body) as { box: string };
+          capturedBundle = openLinkBundle(pageKeys.toBytes(), linkIdBytes(parts[2]!), parsed.box);
+          res.writeHead(201, { "content-type": "application/json" });
+          res.end(JSON.stringify({}));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("server failed to listen");
+    const accountsUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      await promisify(execFile)(MAST, ["--socket", socket, "account", "attach", "--accounts", accountsUrl, "--no-open"], {
+        timeout: 60_000,
+      });
+      expect(capturedBundle).toBeDefined();
+      const bundle = capturedBundle!;
+
+      // 2. Admit a fresh agent client ("Claude") using `admitWithBundle`.
+      const claude = await MastClient.open({ storage: new MemoryStorage() });
+      const admitted = await admitWithBundle(bundle, {
+        target: {
+          client: claude.identity.client,
+          sign_key: claude.identity.signKeyB64,
+          enc_key: claude.identity.encKeyB64,
+          kind: "agent",
+          name: "Claude",
+        },
+        access: {
+          read: ["summary", "rules", "state", "detail", "ext"],
+          rules: { add_block: { max_retire_ms: 30 * 24 * HOUR }, add_allow: false, retire: false },
+          expiresInMs: null,
+        },
+      });
+      expect(admitted.ext_stream).toBe(extStreamFor(bundle.account, claude.identity.client));
+      await claude.joinFromAdmission(admitted, { name: "Claude" });
+
+      // 3. `mast devices` on the running `mastd` immediately lists Claude by name
+      //    (and still hides the keeper).
+      const listedClaude = await until(async () => {
+        const { devices } = await mast<{ devices: { id: string; name: string; kind: string; valid: boolean }[] }>(
+          "devices",
+        );
+        expect(devices.some((d) => d.id === bundle.keeper.client)).toBe(false);
+        return devices.find((d) => d.id === claude.clientId && d.name === "Claude" && d.valid);
+      }, "Claude to appear by name in mast devices", 30_000);
+      expect(listedClaude).toMatchObject({ id: claude.clientId, name: "Claude", kind: "agent", valid: true });
+
+      // 4. Add a block naming Claude as approver, ask on mastd, grant from Claude,
+      //    and see mastd lift the block.
+      const APPROVAL_APP = "org.example.approved";
+      const ruleId = newRuleId();
+      const approvalRuleId = await deviceRule({
+        id: ruleId,
+        kind: "block",
+        min_version: 3,
+        name: "Approved app",
+        target: { any: [{ app: APPROVAL_APP }] },
+        action: [{ do: "block" }],
+        unless: {
+          when: {
+            aggregate: {
+              source: {
+                events: {
+                  type: "core/unlock_answer",
+                  from: claude.clientId,
+                  matching: { rule: ruleId, decision: "grant" },
+                },
+              },
+              window: { rolling_ms: 30 * 60 * 1000 },
+              scope: "local",
+              cmp: "at_least",
+              value: 1,
+            },
+          },
+          label: "Finish 500 words first",
+        },
+        retire: { delay_ms: 24 * HOUR },
+      });
+      expect(approvalRuleId).toBe(ruleId);
+      expect(await blocked(APPROVAL_APP)).toBe(true);
+
+      // Verify `mast rules` shows Claude's name and valid approver state on the rule.
+      const { rules } = await mast<{ rules: any[] }>("rules");
+      const added = rules.find((r) => r.rule.id === ruleId);
+      expect(added?.way_through?.approver_valid).toBe(true);
+
+      // Ask Claude for an unlock on mastd.
+      const asked = await mast<{ event: string }>("unlock", "request", ruleId, "--note", "Done 500 words");
+      expect(asked.event).toBeTruthy();
+
+      // Claude reads the unlock request via sdk/ts and grants it.
+      const req = await until(async () => {
+        const list = await claude.listUnlockRequests({ status: "open", forMe: true });
+        return list.find((r) => r.event === asked.event);
+      }, "Claude to see the unlock request", 30_000);
+      expect(req.condition).toBe("Finish 500 words first");
+      expect(req.note).toBe("Done 500 words");
+
+      await claude.answerUnlockRequest(req.event, { decision: "grant", note: "Verified!" });
+
+      // mastd receives Claude's unlock answer and lifts the block.
+      await until(async () => !(await blocked(APPROVAL_APP)), "mastd to lift the block after Claude granted unlock", 30_000);
+    } finally {
+      server.close();
+    }
   });
 });

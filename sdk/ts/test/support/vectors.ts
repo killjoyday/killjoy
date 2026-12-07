@@ -25,6 +25,8 @@ export interface AccountLinkVector {
     join_box: string;
     attach_plain: string;
     attach_box: string;
+    admitted_plain?: string;
+    admitted_box?: string;
     bundle_plain: string;
     bundle_box: string;
   };

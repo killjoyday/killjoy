@@ -2,7 +2,7 @@
 // come from the signing key (see keys.ts) and core stream ids from the
 // account secret.
 
-import { base32, randomBytes } from "./encoding.ts";
+import { base32, randomBytes, sha256, utf8 } from "./encoding.ts";
 import { malformed } from "./errors.ts";
 
 export const ACCOUNT_ID = /^a_[a-z2-7]{26}$/;
@@ -35,6 +35,14 @@ export function newRuleId(): string {
 /** A random id for an `ext` stream. */
 export function newExtStreamId(): string {
   return randomId("s_");
+}
+
+/**
+ * The derived `ext` stream id for an app or agent (`docs/protocol.md`, "Streams"):
+ * `s_` + base32(SHA-256("mast/ext/v1\n" + account + "\n" + client)[0..16]).
+ */
+export function extStreamFor(account: string, client: string): string {
+  return "s_" + base32(sha256(utf8(`mast/ext/v1\n${account}\n${client}`)).subarray(0, 16));
 }
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";

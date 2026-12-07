@@ -498,6 +498,16 @@ describe("account_link*.json", () => {
         expect({ attach: attach.attach }).toEqual(JSON.parse(link.attach_plain));
       }
 
+      if (link.admitted_box !== undefined && link.admitted_plain !== undefined) {
+        const admitted = openLinkAnswer(deviceKey.toBytes(), idBytes, link.admitted_box);
+        expect(admitted.kind).toBe("admitted");
+        if (admitted.kind === "admitted") {
+          expect({ admitted: admitted.admitted }).toEqual(JSON.parse(link.admitted_plain));
+          const resealedAdmitted = sealLinkAnswer(deviceKey.publicKey, idBytes, { admitted: admitted.admitted });
+          expect(openLinkAnswer(deviceKey.toBytes(), idBytes, resealedAdmitted)).toEqual(admitted);
+        }
+      }
+
       const bundle = openLinkBundle(pageKey.toBytes(), idBytes, link.bundle_box);
       expect(bundle).toEqual(JSON.parse(link.bundle_plain));
       const resealedBundle = sealLinkBundle(pageKey.publicKey, idBytes, bundle);
