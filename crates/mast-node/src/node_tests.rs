@@ -2278,6 +2278,7 @@ async fn a_heartbeat_counting_rules_events_this_device_lacks_blocks_everything()
             seq: Some(901),
             received: Some(START.plus(2 * MINUTE)),
             body: CoreEvent::Heartbeat(Heartbeat {
+                wants_keys: Vec::new(),
                 version: MODEL_VERSION,
                 clock: START,
                 platform: "test".into(),

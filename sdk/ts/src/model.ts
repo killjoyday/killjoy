@@ -475,11 +475,17 @@ export type Release = Infer<typeof Release>;
 /** How long after the relay receives a `core/release` it takes effect. */
 export const RELEASE_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** A stream epoch a device asks other devices to wrap the key of to it. */
+export const WantedKey = object("WantedKey", { stream: streamId(), epoch: u32() });
+export type WantedKey = Infer<typeof WantedKey>;
+
 export const Heartbeat = object("Heartbeat", {
   version: u32(),
   clock: timeMs(),
   platform: string(),
   rules: optional(RulesLog),
+  /** Stream epochs the sender may read but holds no key for (protocol.md, "Asking for a key"). */
+  wants_keys: optional(array(WantedKey)),
 });
 export type Heartbeat = Infer<typeof Heartbeat>;
 

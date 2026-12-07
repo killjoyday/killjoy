@@ -437,7 +437,8 @@ export const releases: T.Releases = {
       "device": "c_tabletaaaaaaaaaaaaaaaaaaa",
       "name": "",
       "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "revoked": false
+      "revoked": false,
+      "unreadable": true
     }
   ],
   "releases": [

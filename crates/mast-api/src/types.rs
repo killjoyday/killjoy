@@ -494,6 +494,11 @@ pub struct MissingRules {
     /// its latest heartbeat counts `rules` events this device doesn't hold.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pruned: bool,
+    /// Some of its `rules` events reached this client, but it holds no key
+    /// for the stream epoch they were sealed to, so it can't read them. It
+    /// asks for the key again at every refresh.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreadable: bool,
     /// Everything is blocked here because of it now.
     pub blocking: bool,
     /// When a release of it lifts the block here, if one is pending or has

@@ -96,6 +96,7 @@ A stream key record and the private key wrapped to one reader.
 - `record`: the signed stream key record.
 - `reader`: the client the key is wrapped to (the `app` of `grants.json`).
 - `wrap`: `info`, `aad`, `plaintext` (the 32-byte private key as wrapped, clamped), `ikm_e` and `wrapped` (the HPKE output).
+- `checks`: `{ use, at, valid }`, the record judged with the grants and revocations of `grants.json`, whose `device` is revoked at `T0 + 10.5 s`. `use: "encrypt"` asks whether to encrypt to the key at `at` (the issuer must hold an issuing device grant then); `use: "read"` whether to read under it, at any time (the issuer must have held one; `docs/protocol.md`, "Stream keys").
 
 ### `prune.json`
 

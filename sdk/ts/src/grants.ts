@@ -281,6 +281,26 @@ export class GrantSet {
   }
 
   /**
+   * Parses and checks a stream key record for reading what was sealed to it:
+   * its issuer held a device grant that may issue when one of its grants was
+   * registered, and the signature verifies. Unlike `verifyStreamKey`, which
+   * says whether to encrypt to the key now, this holds after the issuer is
+   * revoked or expires: what was sealed to the key while it was valid stays
+   * readable (`docs/protocol.md`, "Stream keys").
+   */
+  verifyStreamKeyToRead(record: string): StreamKeyPayload {
+    const signed = parseSigned(STREAM_KEY, record, this.account);
+    const issuer = signed.payload.issuer;
+    const grant = this.#grants
+      .filter((g) => g.payload.client === issuer)
+      .map((g) => this.#validAt(issuer, g.registeredAt, undefined, 1))
+      .find((g) => g !== undefined && canIssue(g.payload));
+    if (!grant) throw new MastError("not_authorized", `${issuer} never held a grant that may announce stream keys`);
+    verifySigned(STREAM_KEY, signed, grant.key);
+    return signed.payload;
+  }
+
+  /**
    * The newest grant of `client` valid at `at`. `knownBefore` limits the
    * revocations considered to those registered strictly before it, which is
    * how a revocation's own issuer is judged. `depth` is the position of this

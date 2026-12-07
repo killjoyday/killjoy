@@ -1473,6 +1473,7 @@ impl Play {
             }
             Op::Heartbeat { device: d, recv } => {
                 let heartbeat = CoreEvent::Heartbeat(Heartbeat {
+                    wants_keys: Vec::new(),
                     version: MODEL_VERSION,
                     clock: now,
                     platform: "test".into(),

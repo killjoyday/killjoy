@@ -8,7 +8,9 @@
 //! what it has been told to hold: events of one sender in one stream, from
 //! `GET /events` answers and the subscription, and grants of one client, from
 //! `GET /grants` answers; and it moves the `registered_at` of one client's
-//! grants in `GET /grants` answers when told to. It sees what the relay
+//! grants in `GET /grants` answers when told to. It can also answer that a
+//! stream key one device made was never wrapped to another, and fail every
+//! announcement of a new stream key (as a dropped connection would). It sees what the relay
 //! sees, envelopes and grants, and nothing more; it can't read an event.
 //! `release` stops all of it, after which the relay's own answers pass.
 //!
@@ -36,14 +38,25 @@ pub enum Hold {
     /// Not a hold: `client`'s grants listed as registered `by_ms` later
     /// (earlier, if negative) than the relay registered them.
     Restamp { client: ClientId, by_ms: i64 },
+    /// The keys `issuer` announced, wrapped to anyone: `GET` answers
+    /// `not_found`, as if nobody had wrapped them, and a `PUT` of one is
+    /// answered as if the relay took it but never reaches the relay. The
+    /// proxy learns who announced which stream epoch from the
+    /// `GET /streams` answers that pass through it.
+    WrappedKeys { issuer: ClientId },
+    /// Every announcement of a stream key (`PUT .../keys/{epoch}`) fails
+    /// before it reaches the relay.
+    KeyAnnouncements,
 }
 
 #[derive(Default)]
 struct Shared {
     holds: Vec<Hold>,
-    /// What was left out of some answer, without repeats: event ids, and
-    /// `grant:<client>` for grants.
+    /// What was left out of some answer, without repeats: event ids,
+    /// `grant:<client>` for grants and `key:<stream>/<epoch>` for keys.
     withheld: Vec<String>,
+    /// Who announced each stream epoch, as listed so far.
+    issuers: std::collections::HashMap<(String, u64), String>,
 }
 
 pub struct Proxy {
@@ -97,6 +110,12 @@ impl Proxy {
     pub fn withheld(&self) -> Vec<String> {
         lock(&self.shared).withheld.clone()
     }
+
+    /// Who announced each stream epoch, from the listings that passed
+    /// through: `(stream, epoch) -> issuer`.
+    pub fn issuers(&self) -> std::collections::HashMap<(String, u64), String> {
+        lock(&self.shared).issuers.clone()
+    }
 }
 
 impl Drop for Proxy {
@@ -122,7 +141,7 @@ fn filter_events(shared: &Mutex<Shared>, events: &mut Vec<Value>) -> bool {
             Hold::Events { stream, sender } => {
                 envelope["stream"] == stream.as_str() && envelope["sender"] == sender.as_str()
             }
-            Hold::Grant { .. } | Hold::Restamp { .. } => false,
+            _ => false,
         });
         if held {
             dropped.push(envelope["id"].as_str().unwrap_or_default().to_owned());
@@ -139,9 +158,85 @@ fn filter_events(shared: &Mutex<Shared>, events: &mut Vec<Value>) -> bool {
 
 /// The client a grant (`payload_b64.sig_b64[.person_sig_b64]`) is for.
 fn grant_client(grant: &str) -> Option<String> {
-    let payload = grant.split('.').next()?;
+    signed_field(grant, "client")
+}
+
+/// A field of the payload of a signed value (`payload_b64.sig_b64…`).
+fn signed_field(value: &str, field: &str) -> Option<String> {
+    let payload = value.split('.').next()?;
     let json: Value = serde_json::from_slice(&mast_crypto::from_b64(payload).ok()?).ok()?;
-    json["client"].as_str().map(str::to_owned)
+    json[field].as_str().map(str::to_owned)
+}
+
+/// `(stream, epoch, reader)` for `/v1/accounts/{a}/streams/{s}/keys/{e}/wrapped/{c}`,
+/// with no reader for `/v1/accounts/{a}/streams/{s}/keys/{e}`.
+fn key_path(path: &str) -> Option<(String, u64, Option<String>)> {
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["v1", "accounts", _, "streams", stream, "keys", epoch] => {
+            Some((stream.to_string(), epoch.parse().ok()?, None))
+        }
+        ["v1", "accounts", _, "streams", stream, "keys", epoch, "wrapped", reader] => Some((
+            stream.to_string(),
+            epoch.parse().ok()?,
+            Some(reader.to_string()),
+        )),
+        _ => None,
+    }
+}
+
+/// Whether to answer a request for a stream key instead of passing it on,
+/// and how: a wrapped key held back is `not_found`, one sent is taken and
+/// dropped, and an announcement held back fails as an unavailable relay
+/// would.
+fn refuse_key(
+    shared: &Mutex<Shared>,
+    method: &str,
+    (stream, epoch, reader): (String, u64, Option<String>),
+) -> Option<(u16, &'static str, &'static str)> {
+    let mut shared = lock(shared);
+    match (method, reader) {
+        ("GET" | "PUT", Some(_)) => {
+            let issuer = shared.issuers.get(&(stream.clone(), epoch)).cloned()?;
+            let held = shared.holds.iter().any(
+                |hold| matches!(hold, Hold::WrappedKeys { issuer: i } if i.as_str() == issuer),
+            );
+            if !held {
+                return None;
+            }
+            let id = format!("key:{stream}/{epoch}");
+            if !shared.withheld.contains(&id) {
+                shared.withheld.push(id);
+            }
+            if method == "PUT" {
+                Some((200, "", ""))
+            } else {
+                Some((404, "not_found", "no wrapped key"))
+            }
+        }
+        ("PUT", None) if shared.holds.contains(&Hold::KeyAnnouncements) => {
+            Some((503, "unavailable", "held by the proxy"))
+        }
+        _ => None,
+    }
+}
+
+/// An answer the proxy makes up instead of asking the relay: an error, or
+/// for status 200 the relay's answer to a `PUT` it took.
+async fn answer(stream: &mut TcpStream, status: u16, code: &str, message: &str) -> Result<()> {
+    let body = if status == 200 {
+        serde_json::json!({ "registered_at": 0 }).to_string()
+    } else {
+        serde_json::json!({ "error": { "code": code, "message": message } }).to_string()
+    };
+    let head = format!(
+        "HTTP/1.1 {status} Proxy\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body.as_bytes()).await?;
+    stream.shutdown().await?;
+    Ok(())
 }
 
 /// Removes held grants from a `GET /grants` answer, and restamps the ones
@@ -173,7 +268,7 @@ fn filter_grants(shared: &Mutex<Shared>, listed: &mut Value) {
         let client = g["grant"].as_str().and_then(grant_client);
         let held = shared.holds.iter().any(|hold| match hold {
             Hold::Grant { client: held } => client.as_deref() == Some(held.as_str()),
-            Hold::Events { .. } | Hold::Restamp { .. } => false,
+            _ => false,
         });
         if held {
             dropped.push(format!("grant:{}", client.unwrap_or_default()));
@@ -271,6 +366,12 @@ async fn plain(
         body.extend_from_slice(&chunk[..n]);
     }
 
+    let path = target.split('?').next().unwrap_or_default().to_owned();
+    if let Some(refusal) = key_path(&path).and_then(|key| refuse_key(shared, &method, key)) {
+        let (status, code, message) = refusal;
+        return answer(&mut stream, status, code, message).await;
+    }
+
     let mut request = http.request(
         reqwest::Method::from_bytes(method.as_bytes())?,
         format!("{upstream}{target}"),
@@ -278,7 +379,7 @@ async fn plain(
     for (name, value) in &headers {
         request = request.header(name, value);
     }
-    let response = request.body(body).send().await?;
+    let response = request.body(body.clone()).send().await?;
     let status = response.status();
     let kept: Vec<(String, String)> = response
         .headers()
@@ -292,7 +393,24 @@ async fn plain(
         .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
         .collect();
     let mut body = response.bytes().await?.to_vec();
-    let path = target.split('?').next().unwrap_or_default();
+    if method == "GET" && status.is_success() && path.ends_with("/streams") {
+        let listed: Value = serde_json::from_slice(&body)?;
+        let mut shared_now = lock(shared);
+        for key in listed["streams"].as_array().into_iter().flatten() {
+            let (Some(key_stream), Some(epoch), Some(issuer)) = (
+                key["stream"].as_str(),
+                key["epoch"].as_u64(),
+                key["record"]
+                    .as_str()
+                    .and_then(|r| signed_field(r, "issuer")),
+            ) else {
+                continue;
+            };
+            shared_now
+                .issuers
+                .insert((key_stream.to_owned(), epoch), issuer);
+        }
+    }
     if method == "GET" && status.is_success() {
         if path.ends_with("/events") {
             let mut answer: Value = serde_json::from_slice(&body)?;

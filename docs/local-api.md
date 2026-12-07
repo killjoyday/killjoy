@@ -223,6 +223,7 @@ The devices this device is missing `rules` events from, which make it block ever
     "device": "c_…", "name": "Old phone", "person": "p_…",
     "revoked": true,            // only a revoked device's missing rules can be given up
     "pruned": true,             // absent unless it asked the relay to delete what it may not
+    "unreadable": true,         // absent unless some of its rules reached this device sealed to a key it doesn't hold
     "blocking": true,           // everything is blocked here because of it now
     "released_at": ms           // absent unless a release lifts the block here at that time
   } ],

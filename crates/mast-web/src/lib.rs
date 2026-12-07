@@ -601,7 +601,7 @@ impl Core {
         let now = self.now(at)?;
         let releases = self
             .reader()
-            .releases(&self.engine, &now, &BTreeSet::new())
+            .releases(&self.engine, &now, &BTreeSet::new(), &BTreeSet::new())
             .map_err(bad)?;
         json(&releases)
     }

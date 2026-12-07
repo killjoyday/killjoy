@@ -704,6 +704,7 @@ pub fn fortnight(now: TimeMs) -> FakeBackend {
             device,
             StreamClass::State,
             CoreEvent::Heartbeat(Heartbeat {
+                wants_keys: Vec::new(),
                 version: 1,
                 clock: now.minus(ago),
                 platform: platform.into(),

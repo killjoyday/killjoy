@@ -211,6 +211,11 @@ _run-e2e suite:
         kill "$relay_pid" 2>/dev/null || true
         wait "$relay_pid" 2>/dev/null || true
       fi
+      # A failed run deletes the relay's log with the rest, so show its end.
+      if [[ "$status" -ne 0 && -n "${log:-}" && -f "$log" ]]; then
+        echo "==> The local relay's log, last 80 lines:" >&2
+        tail -n 80 "$log" >&2
+      fi
       rm -rf "$work"
       exit "$status"
     }

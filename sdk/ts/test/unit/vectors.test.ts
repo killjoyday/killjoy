@@ -365,6 +365,24 @@ describe("stream_key.json", () => {
     const { issued_at } = streamKey.record.payload;
     expect(set.verifyStreamKey(streamKey.record.value, issued_at).enc_key).toBe(key.publicKeyB64);
     expect(() => set.verifyStreamKey(streamKey.record.value, issued_at + 60_000)).toThrowError(/no valid grant/);
+    // Judged as Rust judged it: one to encrypt to until the issuer's
+    // revocation, and one to read under after it.
+    expect(streamKey.checks.length).toBeGreaterThan(0);
+    for (const check of streamKey.checks) {
+      const passes = (judge: () => unknown) => {
+        try {
+          judge();
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const valid =
+        check.use === "read"
+          ? passes(() => set.verifyStreamKeyToRead(streamKey.record.value))
+          : passes(() => set.verifyStreamKey(streamKey.record.value, check.at!));
+      expect({ ...check, valid }).toEqual(check);
+    }
   });
 
   it("unwraps what Rust wrapped and reproduces it", () => {

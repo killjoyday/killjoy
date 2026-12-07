@@ -54,6 +54,10 @@ const CLIPS: &str = "org.example.clips";
 const FIREFOX: &str = "firefox";
 /// Blocked only by the lost device's withheld block in the release step.
 const SKETCH: &str = "org.example.sketchpad";
+/// Blocked by rules sealed to keys of a device revoked since, and after it.
+const PUZZLE: &str = "org.example.puzzle";
+const CHESS: &str = "org.example.chess";
+const DICE: &str = "org.example.dice";
 
 struct Device {
     name: &'static str,
@@ -219,7 +223,12 @@ where
 {
     let start = Instant::now();
     loop {
-        if check().await? {
+        // A check that never returns fails the wait too, saying what it was.
+        let left = timeout.saturating_sub(start.elapsed()) + Duration::from_secs(5);
+        let done = tokio::time::timeout(left, check()).await.map_err(|_| {
+            anyhow::anyhow!("timed out waiting for: {what} (a check never returned)")
+        })??;
+        if done {
             ok(format!("{what} ({} ms)", start.elapsed().as_millis()));
             return Ok(());
         }
@@ -231,6 +240,17 @@ where
 }
 
 const SYNC: Duration = Duration::from_secs(20);
+
+/// Awaits one call a scenario makes, failing with `what` if it takes longer
+/// than `limit`, so a call that hangs fails the run instead of stalling it.
+async fn within<T>(what: &str, limit: Duration, call: impl Future<Output = T>) -> Result<T> {
+    tokio::time::timeout(limit, call)
+        .await
+        .map_err(|_| anyhow::anyhow!("{what} took longer than {} s", limit.as_secs()))
+}
+
+/// How long one call to a device may take in a scenario.
+const CALL: Duration = Duration::from_secs(60);
 
 /// How far past a limit shared by two devices the total may go: one step of
 /// unsent use (`MIN_STEP_SECONDS`, 5 s) and the relay's delivery, given 2 s
@@ -789,6 +809,9 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     step("a relay that withholds the root grant, the account's first version 2 grant, from a device joining, or lists it at another time than the cut-off in the pairing answer: the device joins only with the answer's cut-off");
     withheld_root_grant_scenario(relay, dir, &a).await?;
 
+    step("a device that rotated the stream keys is revoked, and the device that revokes it is cut off before it rotates: a device rotates at its next start, and devices that join later read every device's rules, also one that couldn't get the revoked device's keys at first and recovers by itself");
+    revoked_keys_scenario(relay, dir, &a).await?;
+
     #[cfg(debug_assertions)]
     {
         step("a lost device's rules that a relay withholds from two devices: one releases it, cancels, releases again; both block everything until the (shortened) wait is up, and its withheld block applies once it arrives");
@@ -1018,6 +1041,244 @@ async fn withhold_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
     Ok(())
 }
 
+/// Whether `device` holds every device's rules in the revoked keys
+/// scenario: it misses nobody's, blocks each block's app, and nothing else.
+async fn holds_every_block(device: &Device) -> Result<bool> {
+    Ok(device.node.facts()?.rules_missing.is_empty()
+        && device.allowed(CALCULATOR).await?
+        && !device.allowed(PUZZLE).await?
+        && !device.allowed(CHESS).await?
+        && !device.allowed(DICE).await?)
+}
+
+/// Stream keys of a revoked device (`docs/security.md`, "Stream keys of a
+/// revoked device"). K revokes a spare device, which makes K announce a new
+/// epoch of every stream, and adds a block sealed to K's key. R revokes K,
+/// but its rotation is cut off (the proxy fails every key announcement), so
+/// the newest epoch of the `rules` stream is still K's. R rotates when it
+/// starts again, unless another device that may issue refreshed first and
+/// did. A and R add a block each. Then:
+///
+/// - N2 joins and must hold every device's rules: before the fix it refused
+///   K's keys, because K is revoked now, dropped K's block and counted K as
+///   missing rules, blocking everything.
+/// - R admits N through a proxy that drops K's keys: N blocks
+///   everything and says which device's rules it can't read and why. Its
+///   store is then put in the state a device on an older build was left in
+///   (no note of why). Its admitter's wraps of K's keys never reached the
+///   relay, so N asks for them in its heartbeat, a device that holds them
+///   wraps them to N, and N recovers by itself.
+async fn revoked_keys_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
+    let proxy = Proxy::start(relay).await?;
+    let k = Device::open(dir, "keymaker")?;
+    let spare = Device::open(dir, "spare")?;
+    let r = Device::open(dir, "rotator")?;
+    pair(relay, a, &k).await?;
+    let spare_id = pair(relay, a, &spare).await?.device;
+    pair(proxy.url(), a, &r).await?;
+    let k_id = k.node.device()?;
+    let r_id = r.node.device()?;
+    let rules_stream = a
+        .node
+        .facts()?
+        .streams
+        .iter()
+        .find(|(_, s)| s.class == StreamClass::Rules)
+        .map(|(id, _)| id.to_string())
+        .context("A knows no rules stream")?;
+
+    k.node.revoke_device(spare_id, None).await?;
+    let block = |name: &str, app: &str| {
+        NewRule::from_value(serde_json::json!({
+            "kind": "block",
+            "name": name,
+            "target": { "any": [{ "app": app }] },
+            "action": [{ "do": "block", "close": true }],
+        }))
+    };
+    k.node.add_rule(block("No puzzle", PUZZLE)?).await?;
+    wait_for("A and R hold K's block", SYNC, || async {
+        Ok(!a.allowed(PUZZLE).await? && !r.allowed(PUZZLE).await?)
+    })
+    .await?;
+    ok("K revoked a spare device, announcing new keys, and added a block sealed to K's key");
+
+    proxy.hold(Hold::KeyAnnouncements);
+    let revoked = Instant::now();
+    match r.node.revoke_device(k_id.clone(), None).await {
+        Ok(_) => bail!("R's rotation went through although the proxy failed it"),
+        Err(error) => ok(format!(
+            "R revoked K, and its rotation was cut off: {error}"
+        )),
+    }
+    // K does nothing: the relay closing K's subscription is what tells it.
+    wait_for(
+        "K, idle, says it was removed and no longer connected",
+        Duration::from_secs(10),
+        || async {
+            let status = k.node.status().await?;
+            Ok(status
+                .account
+                .is_some_and(|account| account.revoked && !account.connected))
+        },
+    )
+    .await?;
+    ok(format!(
+        "K said it was removed {} ms after R revoked it",
+        revoked.elapsed().as_millis()
+    ));
+    // Other devices hear of it at their next refresh; with no new key
+    // announced, nothing makes A refresh sooner.
+    if !r
+        .node
+        .devices()
+        .await?
+        .devices
+        .iter()
+        .any(|d| d.id == k_id && !d.valid)
+    {
+        bail!("R doesn't list K as revoked");
+    }
+    // R lists the stream keys through the proxy, which learns who announced
+    // which epoch from it.
+    r.node.refresh_account().await?;
+    let k_epochs: Vec<u64> = proxy
+        .issuers()
+        .into_iter()
+        .filter(|((stream, _), issuer)| *stream == rules_stream && *issuer == k_id.as_str())
+        .map(|((_, epoch), _)| epoch)
+        .collect();
+    let newest_k = k_epochs
+        .iter()
+        .copied()
+        .max()
+        .context("R never listed a rules epoch of K's")?;
+    if proxy
+        .issuers()
+        .keys()
+        .any(|(stream, epoch)| *stream == rules_stream && *epoch > newest_k)
+    {
+        bail!("an epoch of the rules stream newer than K's was announced although R's rotation failed");
+    }
+    ok(format!(
+        "the newest epoch of the rules stream is still K's ({newest_k})"
+    ));
+
+    proxy.release();
+    let r = {
+        r.stop().await?;
+        Device::open(dir, "rotator")?
+    };
+    // R rotates when it starts again, unless another device that may issue
+    // refreshed first (A does on reconnecting) and rotated already; then R
+    // finds the stream rotated and leaves it.
+    let rotated = Instant::now();
+    let rotator = || {
+        proxy
+            .issuers()
+            .into_iter()
+            .find(|((stream, epoch), issuer)| {
+                *stream == rules_stream && *epoch > newest_k && *issuer != k_id.as_str()
+            })
+            .map(|(_, issuer)| issuer)
+    };
+    // Rotating announces a new epoch of every stream K could read and wraps
+    // each to every reader, one request at a time through the proxy, so it
+    // takes longer than one sync on a busy machine.
+    let waited = wait_for(
+        "R, started again, lists a rules epoch newer than K's, announced by a device that isn't K",
+        Duration::from_secs(60),
+        || async {
+            r.node.refresh_account().await?;
+            Ok(rotator().is_some())
+        },
+    )
+    .await;
+    if let Err(error) = waited {
+        let relay_error = r.node.status().await.ok().and_then(|s| s.relay_error);
+        return Err(error.context(format!("R's last relay error: {relay_error:?}")));
+    }
+    let who = if rotator().as_deref() == Some(r_id.as_str()) {
+        "R"
+    } else {
+        "another device"
+    };
+    ok(format!(
+        "{who} rotated the keys a removed device holds, {} ms after R started again",
+        rotated.elapsed().as_millis()
+    ));
+    a.node.add_rule(block("No chess", CHESS)?).await?;
+    r.node.add_rule(block("No dice", DICE)?).await?;
+    wait_for("A and R hold each other's blocks", SYNC, || async {
+        Ok(!a.allowed(DICE).await? && !r.allowed(CHESS).await?)
+    })
+    .await?;
+
+    let n2 = Device::open(dir, "latecomer")?;
+    pair(relay, a, &n2).await?;
+    wait_for(
+        "N2, joining after K's removal, holds K's block and every other: nothing else is blocked",
+        SYNC,
+        || holds_every_block(&n2),
+    )
+    .await?;
+    ok("N2 reads what was sealed to K's keys and blocks only what the rules name");
+
+    // R admits N, both through the proxy, which drops R's wraps of K's keys
+    // to N and won't hand N any wrap of them.
+    proxy.hold(Hold::WrappedKeys {
+        issuer: k_id.clone(),
+    });
+    let n = Device::open(dir, "keyless")?;
+    pair(proxy.url(), &r, &n).await?;
+    wait_for(
+        "N, with none of K's keys, blocks everything and says it can't read K's rules",
+        SYNC,
+        || async {
+            let releases = n.node.releases().await?;
+            let unreadable = releases
+                .missing
+                .iter()
+                .any(|m| m.device == k_id && m.unreadable && m.blocking);
+            Ok(unreadable && !n.allowed(CALCULATOR).await? && !n.allowed(CHESS).await?)
+        },
+    )
+    .await?;
+    if !proxy.withheld().iter().any(|w| w.starts_with("key:")) {
+        bail!("the proxy withheld no key, so N blocked for another reason");
+    }
+    ok("N blocks everything and names K as the device whose rules it can't read");
+
+    // What a device on an older build was left with: K's keys refused, K's
+    // events dropped, and no note of why. No wrap of K's keys to N is on the
+    // relay: N's heartbeat asks for them, and A or R wraps them to N.
+    n.stop().await?;
+    mast_store::Store::open(dir.join("keyless").join("node.db"))?.kv_delete("node/unreadable")?;
+    proxy.release();
+    let n = Device::open(dir, "keyless")?;
+    wait_for(
+        "N, started again, asks for K's keys, is given them, reads K's rules and lifts the block on everything",
+        Duration::from_secs(90),
+        || holds_every_block(&n),
+    )
+    .await?;
+    if n.node
+        .releases()
+        .await?
+        .missing
+        .iter()
+        .any(|m| m.unreadable)
+    {
+        bail!("N still says it can't read some device's rules");
+    }
+    ok("N recovered by itself");
+
+    for device in [k, spare, r, n2, n] {
+        device.stop().await?;
+    }
+    Ok(())
+}
+
 /// Giving up a lost device's missing rules (`docs/protocol.md`, "Giving up
 /// a revoked device's missing rules"), with the week shortened to
 /// `RELEASE_WAIT`. The proxy withholds L's `rules` events from R and W, so
@@ -1091,7 +1352,7 @@ async fn release_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
         },
     )
     .await?;
-    l.stop().await?;
+    within("L stopping", CALL, l.stop()).await??;
     if proxy.withheld().is_empty() {
         bail!("the proxy withheld nothing, so R and W blocked for another reason");
     }
@@ -1101,7 +1362,12 @@ async fn release_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
     if r.node.may_revoke(&a.node.device()?)? || !r.node.may_revoke(&l_id)? {
         bail!("R may revoke the root A, or may not revoke L");
     }
-    let first = r.node.release_device(l_id.clone()).await?;
+    let first = within(
+        "R revoking L and giving up its missing rules",
+        CALL,
+        r.node.release_device(l_id.clone()),
+    )
+    .await??;
     let Some(first_at) = first.at else {
         bail!("R's release wasn't stamped by the relay");
     };
@@ -1122,7 +1388,12 @@ async fn release_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
         },
     )
     .await?;
-    r.node.cancel_release(first.event.clone()).await?;
+    within(
+        "R cancelling its release",
+        CALL,
+        r.node.cancel_release(first.event.clone()),
+    )
+    .await??;
     wait_for("W sees the cancellation", SYNC, || async {
         Ok(w.node
             .releases()
@@ -1139,7 +1410,12 @@ async fn release_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
     }
     ok("after the cancelled release's time, R and W still block everything");
 
-    let second = r.node.release_device(l_id.clone()).await?;
+    let second = within(
+        "R giving up L's missing rules again",
+        CALL,
+        r.node.release_device(l_id.clone()),
+    )
+    .await??;
     let Some(second_at) = second.at else {
         bail!("R's second release wasn't stamped by the relay");
     };

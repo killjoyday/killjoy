@@ -343,6 +343,8 @@ export interface MissingRules {
   revoked: boolean;
   /** It asked the relay to delete events it may not have. */
   pruned?: boolean;
+  /** Some of its rules reached this device sealed to a key it doesn't hold. */
+  unreadable?: boolean;
   /** Everything is blocked here because of it now. */
   blocking: boolean;
   /** When a release lifts the block here. */

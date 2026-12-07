@@ -335,6 +335,28 @@ impl GrantSet {
         Ok(signed.payload)
     }
 
+    /// Parses and checks a stream key record for reading what was sealed to
+    /// it: its issuer held a device grant that may issue when one of its
+    /// grants was registered, and the signature verifies. Unlike
+    /// [`GrantSet::verify_stream_key`], which says whether to encrypt to the
+    /// key now, this holds after the issuer is revoked or expires: what was
+    /// sealed to the key while it was valid stays readable. A record never
+    /// makes an event count; every event is judged by its own sender's grant
+    /// (`docs/protocol.md`, "Stream keys").
+    pub fn verify_stream_key_to_read(&self, record: &str) -> Result<StreamKeyPayload, CryptoError> {
+        let signed = Signed::<StreamKeyPayload>::parse(record, &self.account)?;
+        let issuer = &signed.payload.issuer;
+        let grant = self
+            .grants
+            .iter()
+            .filter(|grant| grant.payload.client == *issuer)
+            .filter_map(|grant| self.valid_at(issuer, grant.registered_at, None, 1))
+            .find(|grant| can_issue(&grant.payload))
+            .ok_or_else(|| CryptoError::NotAuthorized(issuer.clone()))?;
+        signed.verify(&grant.key)?;
+        Ok(signed.payload)
+    }
+
     /// Parses and checks a prune record as the relay lists it: its signer
     /// (its client, or its `issuer` when it clears another client's stream)
     /// held a grant that may issue (a device with every right) when the
@@ -1288,6 +1310,56 @@ mod tests {
             account.set.verify_stream_key(&record(&app), TimeMs(2)),
             Err(CryptoError::NotAuthorized(app.client_id().clone()))
         );
+    }
+
+    /// A record its issuer made while it could issue still reads after the
+    /// issuer is revoked, but is no longer one to encrypt to. One from a
+    /// client that never could issue reads nothing.
+    #[test]
+    fn a_revoked_issuers_stream_key_records_read_but_take_no_new_events() {
+        let mut account = Account::new();
+        let root = account.root.clone();
+        let device = account.grant(&root, ClientKind::Device, 1);
+        let app = account.grant(&root, ClientKind::App, 1);
+        let stranger = Identity::generate();
+        let stream = AccountSecret::generate().stream_id(StreamClass::Rules, None);
+        let id = account.id.clone();
+        let record = |issuer: &Identity| {
+            sign_payload(
+                issuer,
+                &StreamKeyPayload {
+                    v: 1,
+                    account: id.clone(),
+                    stream: stream.clone(),
+                    epoch: 2,
+                    enc_key: EncKeyPair::generate().public_key().to_b64(),
+                    issued_at: TimeMs(2),
+                    issuer: issuer.client_id().clone(),
+                },
+            )
+        };
+        let made = record(&device);
+        account.revoke(&root, &device, 3, 3);
+
+        assert!(account.set.verify_stream_key(&made, TimeMs(2)).is_ok());
+        assert_eq!(
+            account.set.verify_stream_key(&made, TimeMs(3)),
+            Err(CryptoError::NotAuthorized(device.client_id().clone()))
+        );
+        assert_eq!(
+            account.set.verify_stream_key_to_read(&made).unwrap().epoch,
+            2
+        );
+        for never in [&app, &stranger] {
+            assert_eq!(
+                account.set.verify_stream_key_to_read(&record(never)),
+                Err(CryptoError::NotAuthorized(never.client_id().clone()))
+            );
+        }
+        // A record whose signature isn't the issuer's reads nothing either.
+        let (payload, _) = made.split_once('.').unwrap();
+        let forged = format!("{payload}.{}", record(&app).split_once('.').unwrap().1);
+        assert!(account.set.verify_stream_key_to_read(&forged).is_err());
     }
 
     #[test]
