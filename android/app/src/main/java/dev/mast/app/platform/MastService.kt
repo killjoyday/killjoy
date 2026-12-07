@@ -54,7 +54,10 @@ class MastService : Service() {
                 importEarlierUsage()
                 fillGaps(now)
             }
-            MastAccessibilityService.instance?.checkMiniViewer(again = true)
+            MastAccessibilityService.instance?.run {
+                checkMiniViewer(again = true)
+                checkSite()
+            }
             handler.postDelayed(this, POLL_MS)
         }
     }
@@ -121,6 +124,9 @@ class MastService : Service() {
                 " running=${Mast.device.isRunning()} enforce=${MastApp.enforcer.enforceable}",
         )
         out.println("in front: ${ServiceState.foreground} since ${at(ServiceState.foregroundSince)}")
+        ServiceState.foreground?.takeIf(Browsers::isKnown)?.let {
+            out.println("site: ${ServiceState.site} (address bar ${if (ServiceState.addressRead) "read" else "not found"})")
+        }
         ServiceState.miniViewer?.let { out.println("mini viewer: $it") }
         ServiceState.lastTamper?.let { out.println("tamper: $it") }
         try {
@@ -142,9 +148,14 @@ class MastService : Service() {
             out.println("    ${rule.json}")
         }
 
-        for (app in asked + listOfNotNull(ServiceState.foreground)) {
+        for (app in asked) {
             out.println()
-            out.println("stopping $app: ${Mast.device.decide(app, now)}")
+            out.println("stopping $app: ${Mast.device.decide(app, null, now)}")
+        }
+        ServiceState.foreground?.let { app ->
+            val site = ServiceState.site
+            out.println()
+            out.println("stopping $app${site?.let { " on $it" }.orEmpty()}: ${Mast.device.decide(app, site, now)}")
         }
 
         out.println()
@@ -169,7 +180,7 @@ class MastService : Service() {
         if (!ServiceState.accessibilityConnected && Requirement.UsageAccess.isGranted(this)) {
             val home = Apps.homePackages(this)
             for ((app, at) in usageStats.foregroundChanges(polledUntil, now)) {
-                Mast.device.foreground(app.takeUnless { it in home }, at)
+                Mast.device.foreground(app.takeUnless { it in home }, null, at)
             }
         }
         polledUntil = now

@@ -13,11 +13,12 @@ pub struct ClockStatusView {
     /// How far the device's own clock is ahead of Mast's, in milliseconds:
     /// positive when Mast's time is behind. For showing only.
     pub ahead_ms: i64,
-    /// Whether a relay's clock corrects Mast's: the account's relay, or with
-    /// no account the time relay. When false, time the device spends off is
-    /// lost for good.
+    /// Whether something corrects Mast's clock: the account's relay, or
+    /// with no account the time relay, or with neither the time the phone
+    /// itself has from the network. When false, time the device spends off
+    /// is lost for good.
     pub corrected: bool,
-    /// When a relay's clock was last measured since the app started, in
+    /// When the time was last measured since the app started, in
     /// milliseconds since the Unix epoch.
     pub measured_at: Option<i64>,
     /// With no account, the relay asked for the time, if that is turned on.

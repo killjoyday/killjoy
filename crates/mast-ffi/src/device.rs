@@ -17,7 +17,7 @@ use mast_node::api::{
     EventsQuery, InspectPairing, Interval, JoinAsPerson, NewEvent, NewRule, Order, PairingState,
     RuleState, StartPairing, UsageDetailQuery, WatchMessage, WayUse,
 };
-use mast_node::clock::{Clock, SystemClock};
+use mast_node::clock::Clock;
 use mast_node::{Node, NodeConfig};
 use mast_platform::{
     Foreground as PlatformForeground, Observation as PlatformObservation,
@@ -36,8 +36,9 @@ use crate::draft::{draft_from_rule, rule_from_draft, RuleDraft};
 use crate::migrate::{
     load_or_init_meta, migrate_legacy_into_store, needs_legacy_migration, save_meta, FfiMeta,
 };
-use crate::platform::{view_action, CallbackPlatform, PlatformCallback};
+use crate::platform::{view_action, CallbackPlatform, HostClock, PlatformCallback};
 use crate::secrets::{CallbackSecretStore, SecretStoreCallback};
+use crate::site;
 pub(crate) mod time;
 
 use crate::types::{
@@ -46,7 +47,7 @@ use crate::types::{
     DeviceUsage, EventView, EventsFilter, ExitState, MissingRulesView, Observation,
     ObservationKind, PairingAcceptedView, PairingCancelledView, PairingStartedView,
     PairingStateView, Progress, ReceiptOutcome, ReleaseStartedView, ReleaseView, ReleasesView,
-    Restriction, RuleView,
+    Restriction, RuleView, SiteUsage,
 };
 
 #[derive(Default)]
@@ -88,12 +89,13 @@ impl Device {
     ) -> Result<Arc<Self>, DeviceError> {
         let secret_store: Option<Arc<dyn SecretStore>> =
             secrets.map(|cb| CallbackSecretStore::new(Arc::from(cb)) as Arc<dyn SecretStore>);
+        let platform: Arc<dyn PlatformCallback> = Arc::from(platform);
         Self::open_with_clock_and_secrets(
             dir,
             device_name,
             zone,
-            Arc::from(platform),
-            Arc::new(SystemClock::new()),
+            Arc::clone(&platform),
+            Arc::new(HostClock::new(platform)),
             secret_store,
         )
     }
@@ -202,11 +204,13 @@ impl Device {
         ));
     }
 
-    /// A different app is in front, or nothing trackable is (`None`).
-    pub fn foreground(&self, app: Option<String>, at: i64) {
+    /// A different app is in front, or nothing trackable is (`None`). For a
+    /// browser, `site` is the address it shows, if the app could read one:
+    /// the core counts and judges the time as that site's.
+    pub fn foreground(&self, app: Option<String>, site: Option<String>, at: i64) {
         let fg = app.map(|app| PlatformForeground {
             app,
-            title: None,
+            domain: site.as_deref().and_then(site::site),
             ..Default::default()
         });
         self.send_observation(PlatformObservation::new(
@@ -276,6 +280,7 @@ impl Device {
             app,
             detail,
         };
+        let at = self.clocks().node(at);
         let _ = self
             .runtime
             .block_on(self.node.record_receipt(receipt, Some(TimeMs(at))));
@@ -289,6 +294,7 @@ impl Device {
             value: None,
             app: Some(app),
         };
+        let at = self.clocks().node(at);
         let _ = self
             .runtime
             .block_on(self.node.record_report(report, Some(TimeMs(at))));
@@ -296,14 +302,16 @@ impl Device {
 
     // ---- Decisions --------------------------------------------------------
 
-    /// The blocks that restrict `app` now. Empty means it may be used.
-    pub fn decide(&self, app: String, _at: i64) -> Vec<Restriction> {
+    /// The blocks that restrict `app` now, showing `site` if it is a browser
+    /// showing one. Empty means it may be used.
+    pub fn decide(&self, app: Option<String>, site: Option<String>, _at: i64) -> Vec<Restriction> {
         let node = self.node();
+        let clocks = self.clocks();
         self.runtime.block_on(async {
             let Ok(decision) = node
                 .decide(DecideQuery {
-                    app: Some(app),
-                    domain: None,
+                    app,
+                    domain: site.as_deref().and_then(site::site),
                 })
                 .await
             else {
@@ -322,7 +330,7 @@ impl Device {
                         rule_id: restriction.rule.to_string(),
                         rule_name: state.rule.name.clone(),
                         actions: restriction.action.iter().map(view_action).collect(),
-                        until: state.in_force_until.map(|t| t.0),
+                        until: state.in_force_until.map(|t| clocks.phone(t.0)),
                     })
                 })
                 .collect()
@@ -333,6 +341,7 @@ impl Device {
     /// the whole device.
     pub fn lock_out(&self, _at: i64) -> Option<Restriction> {
         let node = self.node();
+        let clocks = self.clocks();
         self.runtime.block_on(async {
             let rules = node.rules().await.ok()?.rules;
             rules
@@ -347,7 +356,7 @@ impl Device {
                     rule_id: state.rule.id.to_string(),
                     rule_name: state.rule.name.clone(),
                     actions: state.rule.action.iter().map(view_action).collect(),
-                    until: state.in_force_until.map(|t| t.0),
+                    until: state.in_force_until.map(|t| clocks.phone(t.0)),
                 })
                 .next()
         })
@@ -364,7 +373,7 @@ impl Device {
     pub fn preview(&self, draft: RuleDraft, _at: i64) -> Result<String, DeviceError> {
         let node = self.node();
         let status = self.runtime.block_on(node.status())?;
-        let draft = in_node_time(draft, status.clock_offset_ms);
+        let draft = self.clocks().node_draft(draft);
         let rule = rule_from_draft(
             &draft,
             new_rule_id(),
@@ -381,7 +390,7 @@ impl Device {
         let node = self.node();
         self.runtime.block_on(async {
             let status = node.status().await?;
-            let draft = in_node_time(draft, status.clock_offset_ms);
+            let draft = self.clocks().node_draft(draft);
             let rule = rule_from_draft(
                 &draft,
                 new_rule_id(),
@@ -439,14 +448,15 @@ impl Device {
         self.runtime.block_on(async {
             // If removal is already pending, return its effective time rather
             // than recording a duplicate retirement event.
+            let clocks = self.clocks();
             let current = node.rules().await?.rules;
             if let Some(existing) = current.iter().find(|r| r.rule.id == parsed) {
                 if let Some(pending) = retiring_at_of(existing) {
-                    return Ok(pending);
+                    return Ok(clocks.phone(pending));
                 }
             }
             let started = node.retire_rule(parsed).await?;
-            Ok(started.at.map(|t| t.0).unwrap_or(at))
+            Ok(started.at.map(|t| clocks.phone(t.0)).unwrap_or(at))
         })
     }
 
@@ -546,7 +556,19 @@ impl Device {
     pub fn app_usage(&self, app: String, days: u32, at: i64) -> AppUsageSummary {
         let node = self.node();
         self.runtime
-            .block_on(async { self.build_app_usage(&node, &app, days, at).await })
+            .block_on(async { self.build_usage(&node, Subject::App(&app), days, at).await })
+    }
+
+    /// Usage of one site, in every browser and on every device that names
+    /// the sites it shows. `site` is an address as [`crate::site_of`] gives
+    /// it; anything else has no usage.
+    pub fn site_usage(&self, site: String, days: u32, at: i64) -> AppUsageSummary {
+        let node = self.node();
+        let site = site::site(&site).unwrap_or(site);
+        self.runtime.block_on(async {
+            self.build_usage(&node, Subject::Site(&site), days, at)
+                .await
+        })
     }
 
     /// An app's category as people see it, such as `social`: the
@@ -1138,6 +1160,14 @@ impl Device {
         Arc::clone(&self.node)
     }
 
+    /// The phone's clock beside the node's, now. If the node can't say, the
+    /// two are taken to agree.
+    fn clocks(&self) -> Clocks {
+        Clocks {
+            ahead_ms: self.node.clock_status().map_or(0, |clock| clock.ahead_ms),
+        }
+    }
+
     /// The node underneath, for Rust tests that need to set up what only a
     /// relay or another device could (`mast_node::testing`). Not exported
     /// to Kotlin.
@@ -1169,7 +1199,8 @@ impl Device {
             return Vec::new();
         };
         let status = node.status().await.ok();
-        let now = status.as_ref().map(|s| s.now.0).unwrap_or(at);
+        let clocks = self.clocks();
+        let now = status.as_ref().map_or_else(|| clocks.node(at), |s| s.now.0);
         let me = status.as_ref().map(|s| s.device.clone());
         let my_person = status.as_ref().map(|s| s.person.clone());
         let other_than_me = |person: &mast_model::PersonId| {
@@ -1198,11 +1229,15 @@ impl Device {
             }
             let rule = &state.rule;
             let (draft, custom) = draft_from_rule(rule);
+            let draft = clocks.phone_draft(draft);
             let exit = match &state.way_through {
-                Some(way) if !custom => Some(ExitState::from(way)),
+                Some(way) if !custom => Some(ExitState {
+                    opens_at: way.opens_at.map(|t| clocks.phone(t.0)),
+                    ..ExitState::from(way)
+                }),
                 _ => None,
             };
-            let retiring_at = retiring_at_of(&state);
+            let retiring_at = retiring_at_of(&state).map(|t| clocks.phone(t));
             let retiring_pending_sync = state
                 .retiring
                 .iter()
@@ -1216,7 +1251,7 @@ impl Device {
                 ),
                 None => (None, None, true),
             };
-            let added_at = state.received.map(|t| t.0).unwrap_or(now);
+            let added_at = clocks.phone(state.received.map(|t| t.0).unwrap_or(now));
 
             let (progress, shared, contributions) = match state.progress {
                 Some(p) => {
@@ -1249,8 +1284,8 @@ impl Device {
                 json: serde_json::to_string_pretty(rule).unwrap_or_default(),
                 added_at,
                 in_force: state.in_force,
-                in_force_until: state.in_force_until.map(|t| t.0),
-                next_start: state.next_start.map(|t| t.0),
+                in_force_until: state.in_force_until.map(|t| clocks.phone(t.0)),
+                next_start: state.next_start.map(|t| clocks.phone(t.0)),
                 progress,
                 retiring_at,
                 sender_id,
@@ -1262,7 +1297,7 @@ impl Device {
                 retiring_pending_sync,
                 retiring_needs_approval,
                 lifted: state.lifted,
-                lifted_until: state.lifted_until.map(|t| t.0),
+                lifted_until: state.lifted_until.map(|t| clocks.phone(t.0)),
                 exit,
                 unreadable: state.unreadable,
                 awaiting_acceptance: state.awaiting_acceptance,
@@ -1335,6 +1370,7 @@ impl Device {
         let mut ms_by_app_device: HashMap<(String, ClientId), i64> = HashMap::new();
         let mut labels_by_app: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
         let mut ms_by_device: HashMap<ClientId, i64> = HashMap::new();
+        let mut ms_by_app_site: HashMap<String, HashMap<String, i64>> = HashMap::new();
 
         for iv in &intervals {
             let from = iv.start.0.max(start);
@@ -1361,6 +1397,13 @@ impl Device {
             *ms_by_app_device
                 .entry((app_key.clone(), iv.device.clone()))
                 .or_default() += dur;
+            if let (Some(_), Some(domain)) = (&iv.usage.app, &iv.usage.domain) {
+                *ms_by_app_site
+                    .entry(app_key.clone())
+                    .or_default()
+                    .entry(domain.clone())
+                    .or_default() += dur;
+            }
             labels_by_app
                 .entry(app_key)
                 .or_insert_with(|| (iv.usage.service.clone(), iv.usage.category.clone()));
@@ -1443,6 +1486,7 @@ impl Device {
                     .cmp(&a.seconds)
                     .then_with(|| a.device_name.cmp(&b.device_name))
             });
+            let sites = sites_by_time(ms_by_app_site.remove(&app).unwrap_or_default());
             all_apps.insert(
                 app.clone(),
                 AppStats {
@@ -1453,6 +1497,7 @@ impl Device {
                     opens: 0,
                     notifications: 0,
                     by_device,
+                    sites,
                 },
             );
         }
@@ -1467,6 +1512,7 @@ impl Device {
                     opens: 0,
                     notifications: 0,
                     by_device: Vec::new(),
+                    sites: Vec::new(),
                 })
                 .opens = count;
         }
@@ -1481,6 +1527,7 @@ impl Device {
                     opens: 0,
                     notifications: 0,
                     by_device: Vec::new(),
+                    sites: Vec::new(),
                 })
                 .notifications = count;
         }
@@ -1581,10 +1628,25 @@ impl Device {
             .collect()
     }
 
-    async fn build_app_usage(&self, node: &Node, app: &str, days: u32, at: i64) -> AppUsageSummary {
+    async fn build_usage(
+        &self,
+        node: &Node,
+        subject: Subject<'_>,
+        days: u32,
+        at: i64,
+    ) -> AppUsageSummary {
         let tz = self.tz();
         let (start, end) = day_window(tz, at);
-        let labels = node.labels(Some(app), None).unwrap_or_default();
+        let key = subject.key();
+        // A site's page is about the site alone: time in the app of the
+        // same service is that app's, as a rule about the site leaves it.
+        let labels = match subject {
+            Subject::App(app) => node.labels(Some(app), None).unwrap_or_default(),
+            Subject::Site(site) => mast_view::Labels {
+                service: None,
+                ..node.labels(None, Some(site)).unwrap_or_default()
+            },
+        };
         let me = node.device().ok();
         let devices_list = node.devices().await.map(|d| d.devices).unwrap_or_default();
         let device_meta: HashMap<ClientId, (String, bool)> = devices_list
@@ -1595,14 +1657,21 @@ impl Device {
         let intervals = self.own_usage(node, start, end, None).await;
 
         let mut ms_by_device: HashMap<ClientId, i64> = HashMap::new();
+        let mut ms_by_site: HashMap<String, i64> = HashMap::new();
         for iv in &intervals {
-            if !counts_toward(Some(app), labels.service.as_deref(), iv) {
+            if !counts_toward(Some(key), labels.service.as_deref(), iv) {
                 continue;
             }
             let from = iv.start.0.max(start);
             let to = iv.end.0.min(end);
-            if to > from {
-                *ms_by_device.entry(iv.device.clone()).or_default() += to - from;
+            if to <= from {
+                continue;
+            }
+            *ms_by_device.entry(iv.device.clone()).or_default() += to - from;
+            if let (Subject::App(app), Some(domain)) = (subject, &iv.usage.domain) {
+                if iv.usage.app.as_deref() == Some(app) {
+                    *ms_by_site.entry(domain.clone()).or_default() += to - from;
+                }
             }
         }
         let sessions = node
@@ -1616,22 +1685,33 @@ impl Device {
             .await
             .map(|e| e.events)
             .unwrap_or_default();
-        // An open of the app is a move into it from something else, as the
-        // day's figures and opens limits count it: going between sites in a
-        // browser, or between screens of one service, isn't another open.
-        let is_this = |front_app: Option<&String>, service: Option<&String>| {
-            front_app.map(String::as_str) == Some(app)
-                || (labels.service.is_some() && service == labels.service.as_ref())
-        };
+        // An open is a move into it from something else, as the day's
+        // figures and opens limits count it: going between sites in a
+        // browser, or between screens of one service, isn't another open of
+        // the app, and going between pages of a site isn't another of the
+        // site.
+        let is_this =
+            |app: Option<&String>, domain: Option<&String>, service: Option<&String>| match subject
+            {
+                Subject::App(this) => {
+                    app.map(String::as_str) == Some(this)
+                        || (labels.service.is_some() && service == labels.service.as_ref())
+                }
+                Subject::Site(this) => domain.map(String::as_str) == Some(this),
+            };
         let opens = sessions
             .into_iter()
             .filter(|ev| match CoreEvent::from_body(&ev.body) {
                 Ok(Some(CoreEvent::Session(s))) => {
-                    is_this(s.app.as_ref(), s.service.as_ref())
-                        && !s
-                            .from
-                            .as_ref()
-                            .is_some_and(|from| is_this(from.app.as_ref(), from.service.as_ref()))
+                    s.kind == SessionKind::Open
+                        && is_this(s.app.as_ref(), s.domain.as_ref(), s.service.as_ref())
+                        && !s.from.as_ref().is_some_and(|from| {
+                            is_this(
+                                from.app.as_ref(),
+                                from.domain.as_ref(),
+                                from.service.as_ref(),
+                            )
+                        })
                 }
                 _ => false,
             })
@@ -1652,7 +1732,7 @@ impl Device {
             .into_iter()
             .filter(|ev| match CoreEvent::from_body(&ev.body) {
                 Ok(Some(CoreEvent::Notification(n))) => {
-                    n.app == app || (labels.service.is_some() && n.service == labels.service)
+                    n.app == key || (labels.service.is_some() && n.service == labels.service)
                 }
                 _ => false,
             })
@@ -1686,11 +1766,11 @@ impl Device {
         });
 
         let week = self
-            .build_daily_totals(node, Some(app), None, days, at)
+            .build_daily_totals(node, Some(key), None, days, at)
             .await;
 
         AppUsageSummary {
-            app: app.to_owned(),
+            app: key.to_owned(),
             service: labels.service,
             category: labels.category,
             today_seconds: u32::try_from(total_ms / 1000).unwrap_or(u32::MAX),
@@ -1699,23 +1779,70 @@ impl Device {
             notifications,
             by_device,
             week,
+            sites: sites_by_time(ms_by_site),
+        }
+    }
+}
+
+/// What a page of usage is about.
+#[derive(Clone, Copy)]
+enum Subject<'a> {
+    /// An app, with its service on this person's other devices.
+    App(&'a str),
+    /// A site, by the address a rule names it by, in whichever browser.
+    Site(&'a str),
+}
+
+impl<'a> Subject<'a> {
+    /// What stretches of use are recorded under: the app, or the site's
+    /// address.
+    fn key(self) -> &'a str {
+        match self {
+            Subject::App(key) | Subject::Site(key) => key,
         }
     }
 }
 
 // ---- Pure helpers ---------------------------------------------------------
 
-/// Restates the times a draft names in the node's time. A draft says them
-/// by the phone's clock, and the node keeps its own (`docs/security.md`,
-/// decision A), which runs behind once the phone or the app has been off.
-/// `offset_ms` is the node's time less the phone's. With this a rule "for 15
-/// minutes" starts at once and ends when the phone's clock reads the time
-/// that was chosen, instead of both coming late by however far behind the
-/// node is.
-fn in_node_time(mut draft: RuleDraft, offset_ms: i64) -> RuleDraft {
-    draft.until = draft.until.map(|t| t.saturating_add(offset_ms));
-    draft.keep_until = draft.keep_until.map(|t| t.saturating_add(offset_ms));
-    draft
+/// The phone's clock beside the node's. The node keeps its own time
+/// (`docs/security.md`, decision A), which runs behind the phone's once the
+/// phone has been off, and everything it records and answers is in that
+/// time. A person reads the phone's clock, so what a rule's screens show and
+/// take is restated here: a rule "for 15 minutes" starts at once and ends
+/// when the phone's clock reads the time that was chosen, and "12 minutes
+/// left" is what is left. Only moments are restated; the phone's clock
+/// decides nothing.
+#[derive(Debug, Clone, Copy)]
+struct Clocks {
+    /// The phone's time less the node's.
+    ahead_ms: i64,
+}
+
+impl Clocks {
+    /// A moment of the node's, as the phone's clock reads it.
+    fn phone(self, node: i64) -> i64 {
+        node.saturating_add(self.ahead_ms)
+    }
+
+    /// A moment by the phone's clock, in the node's time.
+    fn node(self, phone: i64) -> i64 {
+        phone.saturating_sub(self.ahead_ms)
+    }
+
+    /// A draft that says its times by the phone's clock, in the node's time.
+    fn node_draft(self, mut draft: RuleDraft) -> RuleDraft {
+        draft.until = draft.until.map(|t| self.node(t));
+        draft.keep_until = draft.keep_until.map(|t| self.node(t));
+        draft
+    }
+
+    /// A rule's draft, saying its times by the phone's clock.
+    fn phone_draft(self, mut draft: RuleDraft) -> RuleDraft {
+        draft.until = draft.until.map(|t| self.phone(t));
+        draft.keep_until = draft.keep_until.map(|t| self.phone(t));
+        draft
+    }
 }
 
 fn retiring_at_of(state: &RuleState) -> Option<i64> {
@@ -1730,6 +1857,25 @@ fn stream_class_name(class: StreamClass) -> &'static str {
         StreamClass::Detail => "detail",
         StreamClass::Ext => "ext",
     }
+}
+
+/// Sites and the time on each, most used first, without those that came
+/// to less than a second.
+fn sites_by_time(ms_by_site: HashMap<String, i64>) -> Vec<SiteUsage> {
+    let mut sites: Vec<SiteUsage> = ms_by_site
+        .into_iter()
+        .map(|(domain, ms)| SiteUsage {
+            domain,
+            seconds: u32::try_from(ms / 1000).unwrap_or(u32::MAX),
+        })
+        .filter(|site| site.seconds > 0)
+        .collect();
+    sites.sort_by(|a, b| {
+        b.seconds
+            .cmp(&a.seconds)
+            .then_with(|| a.domain.cmp(&b.domain))
+    });
+    sites
 }
 
 /// Whether a stretch of use adds to the time of `app` (or, with no app, of

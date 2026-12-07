@@ -12,6 +12,7 @@ mod draft;
 mod migrate;
 mod platform;
 mod secrets;
+mod site;
 mod types;
 
 pub use catalog::{catalog_categories, service_name, CategoryView};
@@ -29,12 +30,13 @@ pub use platform::{
     ApplyOutcome, PlatformCallback, PlatformCapabilities, PlatformDirective, PlatformDirectiveKind,
 };
 pub use secrets::{SecretStoreCallback, SecretStoreError};
+pub use site::{catalog_sites, site_of, site_shown, SiteView};
 pub use types::{
     AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
     DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
     DeviceUsage, EventView, EventsFilter, ExitState, Observation, ObservationKind,
     PairingAcceptedView, PairingCancelledView, PairingStartedView, PairingStateView, Progress,
-    ReceiptOutcome, RelayWait, Restriction, RuleView,
+    ReceiptOutcome, RelayWait, Restriction, RuleView, SiteUsage,
 };
 
 use mast_model::{PersonId, Rule, RuleId};

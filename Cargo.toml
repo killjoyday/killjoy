@@ -21,6 +21,8 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 url = "2"
+# The Public Suffix List, compiled in: which part of a host is the site.
+psl = "2"
 mast-model = { path = "crates/mast-model" }
 mast-crypto = { path = "crates/mast-crypto" }
 mast-engine = { path = "crates/mast-engine" }

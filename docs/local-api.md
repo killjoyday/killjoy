@@ -89,14 +89,14 @@ A failed request gets the HTTP status below and the body:
   "relay_error": "…",              // the latest error talking to the relay; absent once it works again
   "clock": {                       // how the node keeps time
     "ahead_ms": 4500000,           // how far the device's clock is ahead of `now`: positive when Mast is behind
-    "corrected": false,            // whether a relay's clock corrects `now`
-    "measured_at": 1796499990000,  // when a relay's clock was last measured since the service started; absent if never
+    "corrected": false,            // whether a relay's clock, or the system's network time, corrects `now`
+    "measured_at": 1796499990000,  // when that was last measured since the service started; absent if never
     "time_relay": "https://…"      // with no account, the relay asked for the time; absent when that is off
   }
 }
 ```
 
-`clock` is for telling the person, never for deciding anything: the device's clock can be set, and `now` never follows it. `ahead_ms` grows when the device is off and nothing corrects the estimate, which is the case with no account and keeping time with a relay off (`POST /clock/relay`). `corrected` is true with an account (until the device is removed from it) and, with no account, while a time relay is set. `clock_offset_ms` is the same difference with the opposite sign.
+`clock` is for telling the person, never for deciding anything: the device's clock can be set, and `now` never follows it. `ahead_ms` grows when the device is off and nothing corrects the estimate, which is the case with no account, keeping time with a relay off (`POST /clock/relay`) and no network time from the system. `corrected` is true with an account (until the device is removed from it) and, with no account, while a time relay is set or the node has a reading of the time the operating system itself fetched from the network (Android; `docs/node.md`, "Time"). `clock_offset_ms` is the same difference with the opposite sign.
 
 `capabilities` is a `mast_model::Capabilities`. Once a device's grant is revoked on the relay, the node confirms removal (ruling out clock skew), stops its send and receive loops while continuing to enforce existing rules, sets `account.revoked: true`, and sets `relay_error` to `"this device was removed from the account"`. This state persists across restarts until the device rejoins through `POST /pairing/start`.
 

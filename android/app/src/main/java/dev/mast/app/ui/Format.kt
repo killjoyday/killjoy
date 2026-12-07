@@ -172,20 +172,32 @@ fun categoryName(category: String): String = Catalogue.builtin.name(category)
 /** Reads rules out in words. [label] gives an app's name from its package. */
 class RuleWords(private val category: (String) -> String = ::categoryName, private val label: (String) -> String) {
     private fun covered(draft: RuleDraft): List<String> =
-        draft.apps.map(label) + draft.categories.map(category)
+        draft.apps.map(label) + draft.sites + draft.categories.map(category)
 
-    /** The apps by name, then the categories as one item: "YouTube and anything in Social or Video". */
-    private fun items(apps: List<String>, categories: List<String>): List<String> =
-        apps.map(label) + listOfNotNull(
+    /**
+     * The apps by name, the sites by address, then the categories as one
+     * item: "YouTube, reddit.com and anything in Social or Video".
+     */
+    private fun items(apps: List<String>, categories: List<String>, sites: List<String> = emptyList()): List<String> =
+        apps.map(label) + sites + listOfNotNull(
             categories.takeIf { it.isNotEmpty() }?.let { "anything in ${joined(it.map(category), limit = 4, last = "or")}" },
         )
 
-    private fun plural(draft: RuleDraft) =
-        !draft.everythingExcept && items(draft.apps, draft.categories).size > 1
+    private fun items(draft: RuleDraft) = items(draft.apps, draft.categories, draft.sites)
 
-    /** What the rule covers: "YouTube and TikTok", "anything in Social", "everything except Phone". */
+    /**
+     * The text with a capital to open a sentence or a title, unless it
+     * opens with one of the rule's sites: an address stays as it is typed.
+     */
+    private fun String.opening(draft: RuleDraft): String =
+        if (draft.sites.any { startsWith(it) }) this else replaceFirstChar(Char::uppercase)
+
+    private fun plural(draft: RuleDraft) =
+        !draft.everythingExcept && items(draft).size > 1
+
+    /** What the rule covers: "YouTube and TikTok", "reddit.com", "anything in Social", "everything except Phone". */
     fun target(draft: RuleDraft): String {
-        val items = items(draft.apps, draft.categories)
+        val items = items(draft)
         return when {
             !draft.everythingExcept -> joined(items).ifEmpty { "nothing yet" }
             items.isEmpty() -> "everything"
@@ -211,13 +223,13 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
         val what = when {
             draft.everythingExcept -> "Everything"
             items.isEmpty() -> "New rule"
-            items.size == 1 -> items[0].replaceFirstChar(Char::uppercase)
-            else -> "${items[0].replaceFirstChar(Char::uppercase)} + ${items.size - 1}"
+            items.size == 1 -> items[0].opening(draft)
+            else -> "${items[0].opening(draft)} + ${items.size - 1}"
         }
         val lock = draft.action is DraftAction.LockOut
         if (!lock && !draft.everythingExcept && items.isEmpty()) return "New rule"
         return when {
-            draft.allow -> joined(items, 2).replaceFirstChar(Char::uppercase)
+            draft.allow -> joined(items, 2).opening(draft)
             lock && draft.schedules.isNotEmpty() -> "Scheduled lock"
             lock -> "Phone lock"
             draft.until != null -> "$what for now"
@@ -320,10 +332,10 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
     fun sentence(draft: RuleDraft, now: Long = System.currentTimeMillis()): String {
         val what = target(draft)
         val many = plural(draft)
-        if (!draft.everythingExcept && draft.apps.isEmpty() && draft.categories.isEmpty()) return "Nothing chosen yet."
+        if (!draft.everythingExcept && items(draft).isEmpty()) return "Nothing chosen yet."
         if (draft.allow) {
             val hours = if (draft.schedules.isEmpty()) "" else ", ${condition(draft.copy(limit = null, until = null), now)}"
-            return "${what.replaceFirstChar(Char::uppercase)} ${if (many) "stay" else "stays"} open whatever else is blocked$hours."
+            return "${what.opening(draft)} ${if (many) "stay" else "stays"} open whatever else is blocked$hours."
         }
         val condition = condition(draft, now)
         val action = draft.action
@@ -342,7 +354,7 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
             action is DraftAction.Intent -> "before $what ${if (many) "open" else "opens"}, you say what for."
             action is DraftAction.Inform -> "Mast tells you when you open $what, and stops nothing."
             else -> "$clause."
-        }.replaceFirstChar(Char::uppercase)
+        }.opening(draft)
         val open = (action as? DraftAction.LockOut)?.allow.orEmpty().map(label)
         return listOfNotNull(
             main,

@@ -21,7 +21,10 @@
 //!   followed, and that is recorded as tampering. A relay that lies, even one
 //!   the bound person runs, gains no more than this. A device with no account
 //!   may measure a relay the same way, under the same bounds, if the person
-//!   turns that on; otherwise nothing makes up the time it couldn't count.
+//!   turns that on. Without one it measures the time the operating system
+//!   has itself fetched from the network ([`Clock::network_time`]), where
+//!   there is such a thing, again under the same bounds. Where there is
+//!   neither, nothing makes up the time it couldn't count.
 //! - **A stamp** far ahead of what the device can account for is refused.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -59,6 +62,18 @@ pub trait Clock: Send + Sync + 'static {
     /// reboots, if the platform offers one. With it, a restart can tell
     /// whether [`Clock::monotonic_ms`] still counts from the same start.
     fn boot_id(&self) -> Option<String> {
+        None
+    }
+    /// The time the operating system has itself fetched from the network,
+    /// if it keeps that apart from the wall clock, so that setting the
+    /// device's clock doesn't change it (Android's network time clock).
+    /// `None` where there is no such clock, or while it has no reading.
+    ///
+    /// It is a measurement, not a clock to run on: a device with no account
+    /// takes it under the same bounds as a relay's time
+    /// ([`TimeKeeper::measure`]), since someone who controls the network or
+    /// the system's time server can make it say anything.
+    fn network_time(&self) -> Option<TimeMs> {
         None
     }
 }
@@ -143,7 +158,13 @@ pub struct FakeClock {
     /// The number of reboots, which names the boot; negative for a clock
     /// with no boot id.
     boot: Arc<AtomicI64>,
+    /// How far the time the system has from the network is ahead of the
+    /// wall clock, or `NO_NETWORK_TIME` if it has none.
+    network_ahead: Arc<AtomicI64>,
 }
+
+/// What [`FakeClock`] holds while the system has no time from the network.
+const NO_NETWORK_TIME: i64 = i64::MIN;
 
 impl FakeClock {
     pub fn new(start: TimeMs) -> Self {
@@ -152,6 +173,7 @@ impl FakeClock {
             monotonic: Arc::new(AtomicI64::new(0)),
             counts_suspend: Arc::new(AtomicBool::new(true)),
             boot: Arc::new(AtomicI64::new(0)),
+            network_ahead: Arc::new(AtomicI64::new(NO_NETWORK_TIME)),
         }
     }
 
@@ -161,9 +183,19 @@ impl FakeClock {
         self.monotonic.fetch_add(ms, Ordering::SeqCst);
     }
 
-    /// Sets the wall clock alone, as a person changing the clock does.
+    /// Sets the wall clock alone, as a person changing the clock does. The
+    /// time the system has from the network stays what it was.
     pub fn set_wall(&self, time: TimeMs) {
+        let network = self.network_time();
         self.wall.store(time.0, Ordering::SeqCst);
+        self.set_network_time(network);
+    }
+
+    /// Sets the time the system has from the network, or takes it away. It
+    /// then moves on with [`FakeClock::advance`].
+    pub fn set_network_time(&self, time: Option<TimeMs>) {
+        let ahead = time.map_or(NO_NETWORK_TIME, |t| t.since(self.now()));
+        self.network_ahead.store(ahead, Ordering::SeqCst);
     }
 
     /// Restarts the monotonic clock from zero, as rebooting the device does.
@@ -205,6 +237,11 @@ impl Clock for FakeClock {
     fn boot_id(&self) -> Option<String> {
         let boot = self.boot.load(Ordering::SeqCst);
         (boot >= 0).then(|| format!("boot-{boot}"))
+    }
+
+    fn network_time(&self) -> Option<TimeMs> {
+        let ahead = self.network_ahead.load(Ordering::SeqCst);
+        (ahead != NO_NETWORK_TIME).then(|| self.now().plus(ahead))
     }
 }
 
@@ -414,6 +451,8 @@ impl TimeKeeper {
     }
 
     /// Takes a measurement of the relay's clock, `relay` being its time now.
+    /// A device with no account measures its time relay this way, or the
+    /// time the system has from the network ([`Clock::network_time`]).
     pub fn measure(&mut self, clock: &dyn Clock, relay: TimeMs) -> Measured {
         let mono = clock.monotonic_ms();
         let estimate = self.now(clock);

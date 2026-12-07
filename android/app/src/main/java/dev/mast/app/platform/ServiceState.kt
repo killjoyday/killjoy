@@ -8,6 +8,12 @@ object ServiceState {
     @Volatile var foreground: String? = null
     @Volatile var foregroundSince = 0L
 
+    /** The site the browser in front shows, if it is one Mast can read the address of. */
+    @Volatile var site: String? = null
+
+    /** Whether the address bar of the browser in front has been found since it came to the front. */
+    @Volatile var addressRead = false
+
     /** The app showing in a floating mini viewer, if one is. */
     @Volatile var miniViewer: String? = null
     @Volatile var lastTamper: String? = null

@@ -11,7 +11,7 @@ use mast_ffi::{
     ApplyOutcome, CapPer, Device, DeviceError, DraftAction, DraftExit, DraftSchedule, EventsFilter,
     ExitCap, ExitHow, Limit, Observation, ObservationKind, PairingStateView, Per, PlatformCallback,
     PlatformCapabilities, PlatformDirective, PlatformDirectiveKind, ReceiptOutcome, RuleDraft,
-    SecretStoreCallback, SecretStoreError,
+    SecretStoreCallback, SecretStoreError, SiteUsage,
 };
 use mast_model::TimeMs;
 use mast_node::clock::FakeClock;
@@ -22,6 +22,7 @@ const HOUR: i64 = 60 * MINUTE;
 const NOON: i64 = 1_796_644_800_000;
 const VIDEO: &str = "com.google.android.youtube";
 const NOTES: &str = "com.example.notes";
+const BROWSER: &str = "com.android.chrome";
 
 #[derive(Default)]
 struct FakePlatform {
@@ -29,6 +30,9 @@ struct FakePlatform {
     stopped: AtomicU32,
     rules_changed: AtomicU32,
     directives: Mutex<Vec<PlatformDirective>>,
+    /// What the system's network time is ahead of the real clock by, if the
+    /// phone has one.
+    network_ahead: Option<i64>,
 }
 
 impl FakePlatform {
@@ -72,6 +76,11 @@ impl PlatformCallback for FakePlatform {
     fn on_rules_changed(&self) {
         self.rules_changed.fetch_add(1, Ordering::SeqCst);
     }
+
+    fn network_time(&self) -> Option<i64> {
+        self.network_ahead
+            .map(|ahead| mast_platform::now_ms().0 + ahead)
+    }
 }
 
 fn dir(name: &str) -> String {
@@ -107,6 +116,7 @@ fn block(apps: &[&str]) -> RuleDraft {
         allow: false,
         apps: apps.iter().map(|app| app.to_string()).collect(),
         categories: Vec::new(),
+        sites: Vec::new(),
         everything_except: false,
         limit: None,
         limit_here_only: false,
@@ -133,8 +143,20 @@ fn wait_until(device: &Device, clock: &FakeClock, target: i64) {
 /// Keeps `app` in front from `from` for `minutes`, advancing the clock and
 /// ticking as the service does.
 fn use_app(device: &Device, clock: &FakeClock, app: &str, from: i64, minutes: i64) -> i64 {
+    use_site(device, clock, app, None, from, minutes)
+}
+
+/// The same, with a browser showing the address `site`.
+fn use_site(
+    device: &Device,
+    clock: &FakeClock,
+    app: &str,
+    site: Option<&str>,
+    from: i64,
+    minutes: i64,
+) -> i64 {
     advance_to(clock, from);
-    device.foreground(Some(app.into()), from);
+    device.foreground(Some(app.into()), site.map(str::to_owned), from);
     let end = from + minutes * MINUTE;
     let mut at = from;
     while at < end {
@@ -143,7 +165,7 @@ fn use_app(device: &Device, clock: &FakeClock, app: &str, from: i64, minutes: i6
         device.tick(at);
     }
     advance_to(clock, end);
-    device.foreground(None, end);
+    device.foreground(None, None, end);
     end
 }
 
@@ -152,16 +174,18 @@ fn a_block_applies_at_once_and_only_to_its_target() {
     let (device, clock, platform) = open("block");
     device.add_rule(block(&[VIDEO]), NOON).unwrap();
     advance_to(&clock, NOON + 1_000);
-    let restrictions = device.decide(VIDEO.into(), NOON + 1_000);
+    let restrictions = device.decide(Some(VIDEO.into()), None, NOON + 1_000);
     assert_eq!(restrictions.len(), 1);
     assert_eq!(
         restrictions[0].actions,
         vec![DraftAction::Block { close: false }]
     );
-    assert!(device.decide(NOTES.into(), NOON + 1_000).is_empty());
+    assert!(device
+        .decide(Some(NOTES.into()), None, NOON + 1_000)
+        .is_empty());
 
     // Bringing the blocked app to the foreground sends a directive through the callback platform.
-    device.foreground(Some(VIDEO.into()), NOON + 2_000);
+    device.foreground(Some(VIDEO.into()), None, NOON + 2_000);
     let directives = platform.take_directives();
     assert!(directives.iter().any(|d| matches!(
         &d.kind,
@@ -219,7 +243,9 @@ fn a_rule_from_another_person_counts_once_accepted_here() {
     assert!(!waiting.in_force);
     assert_eq!(waiting.owner_id, Some(rule.owner.to_string()));
     assert_eq!(waiting.subject_id, None, "it is about this person");
-    assert!(device.decide(VIDEO.into(), NOON + 1_000).is_empty());
+    assert!(device
+        .decide(Some(VIDEO.into()), None, NOON + 1_000)
+        .is_empty());
 
     device.accept_rule(id.clone()).unwrap();
     advance_to(&clock, NOON + 2_000);
@@ -231,7 +257,10 @@ fn a_rule_from_another_person_counts_once_accepted_here() {
     assert!(!accepted.awaiting_acceptance);
     assert!(!accepted.awaiting_you);
     assert!(accepted.in_force);
-    assert_eq!(device.decide(VIDEO.into(), NOON + 2_000).len(), 1);
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, NOON + 2_000).len(),
+        1
+    );
 
     // Accepted once and for all, and only its owner can remove it.
     assert!(matches!(
@@ -252,8 +281,13 @@ fn a_category_block_covers_apps_the_catalogue_knows() {
     device.add_rule(draft, NOON).unwrap();
     advance_to(&clock, NOON + 1_000);
     assert_eq!(device.category_of(VIDEO.into()).as_deref(), Some("video"));
-    assert_eq!(device.decide(VIDEO.into(), NOON + 1_000).len(), 1);
-    assert!(device.decide(NOTES.into(), NOON + 1_000).is_empty());
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, NOON + 1_000).len(),
+        1
+    );
+    assert!(device
+        .decide(Some(NOTES.into()), None, NOON + 1_000)
+        .is_empty());
 }
 
 /// The editor's app list and the names on screen follow the account's own
@@ -329,7 +363,10 @@ fn the_accounts_mappings_name_apps_and_categories() {
     draft.categories = vec!["hobbies/birds".into()];
     device.add_rule(draft, NOON).unwrap();
     advance_to(&clock, NOON + 1_000);
-    assert_eq!(device.decide(NOTES.into(), NOON + 1_000).len(), 1);
+    assert_eq!(
+        device.decide(Some(NOTES.into()), None, NOON + 1_000).len(),
+        1
+    );
 }
 
 #[test]
@@ -343,7 +380,9 @@ fn a_daily_limit_bites_once_it_is_used_up_and_lifts_at_the_day_reset() {
     device.add_rule(draft, NOON).unwrap();
 
     let after_one = use_app(&device, &clock, VIDEO, NOON, 1);
-    assert!(device.decide(VIDEO.into(), after_one).is_empty());
+    assert!(device
+        .decide(Some(VIDEO.into()), None, after_one)
+        .is_empty());
     let rule = &device.rules(after_one)[0];
     assert!(!rule.in_force);
     assert!(rule.shared);
@@ -351,14 +390,16 @@ fn a_daily_limit_bites_once_it_is_used_up_and_lifts_at_the_day_reset() {
     assert_eq!((progress.value, progress.limit), (60.0, 120.0));
 
     let after_three = use_app(&device, &clock, VIDEO, after_one + MINUTE, 2);
-    let restrictions = device.decide(VIDEO.into(), after_three);
+    let restrictions = device.decide(Some(VIDEO.into()), None, after_three);
     assert_eq!(restrictions.len(), 1);
     // The day resets at 04:00 the next morning.
     assert_eq!(restrictions[0].until, Some(NOON + 16 * HOUR));
     assert!(device.rules(after_three)[0].in_force);
 
     advance_to(&clock, NOON + 17 * HOUR);
-    assert!(device.decide(VIDEO.into(), NOON + 17 * HOUR).is_empty());
+    assert!(device
+        .decide(Some(VIDEO.into()), None, NOON + 17 * HOUR)
+        .is_empty());
 }
 
 /// A video left playing in a floating mini viewer is use of the video app:
@@ -376,9 +417,11 @@ fn time_in_a_mini_viewer_counts_and_uses_up_a_limit() {
     // A minute over the home screen, then two with notes in front.
     device.floating(Some(VIDEO.into()), NOON);
     wait_until(&device, &clock, NOON + MINUTE);
-    assert!(device.decide(VIDEO.into(), NOON + MINUTE).is_empty());
+    assert!(device
+        .decide(Some(VIDEO.into()), None, NOON + MINUTE)
+        .is_empty());
     let end = use_app(&device, &clock, NOTES, NOON + MINUTE, 2);
-    assert_eq!(device.decide(VIDEO.into(), end).len(), 1);
+    assert_eq!(device.decide(Some(VIDEO.into()), None, end).len(), 1);
     assert_eq!(device.rules(end)[0].progress.unwrap().value, 180.0);
     device.floating(None, end);
 
@@ -405,18 +448,26 @@ fn removing_a_block_takes_its_delay_and_can_be_taken_back() {
     assert_eq!(ends, NOON + MINUTE + 2 * HOUR);
     advance_to(&clock, NOON + HOUR);
     assert_eq!(device.rules(NOON + HOUR)[0].retiring_at, Some(ends));
-    assert_eq!(device.decide(VIDEO.into(), NOON + HOUR).len(), 1);
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, NOON + HOUR).len(),
+        1
+    );
 
     device.keep_rule(id.clone(), NOON + HOUR).unwrap();
     advance_to(&clock, NOON + 3 * HOUR);
     assert_eq!(device.rules(NOON + 3 * HOUR)[0].retiring_at, None);
-    assert_eq!(device.decide(VIDEO.into(), NOON + 3 * HOUR).len(), 1);
+    assert_eq!(
+        device
+            .decide(Some(VIDEO.into()), None, NOON + 3 * HOUR)
+            .len(),
+        1
+    );
 
     let ends = device.retire_rule(id, NOON + 3 * HOUR).unwrap();
     advance_to(&clock, ends - 1);
-    assert_eq!(device.decide(VIDEO.into(), ends - 1).len(), 1);
+    assert_eq!(device.decide(Some(VIDEO.into()), None, ends - 1).len(), 1);
     advance_to(&clock, ends);
-    assert!(device.decide(VIDEO.into(), ends).is_empty());
+    assert!(device.decide(Some(VIDEO.into()), None, ends).is_empty());
     assert!(device.rules(ends).is_empty());
 }
 
@@ -446,17 +497,27 @@ fn a_timed_lock_covers_everything_and_ends_by_itself() {
     let lock = device.lock_out(NOON + MINUTE).unwrap();
     assert_eq!(lock.until, Some(NOON + HOUR));
     assert!(matches!(lock.actions[0], DraftAction::LockOut { .. }));
-    assert_eq!(device.decide(NOTES.into(), NOON + MINUTE).len(), 1);
+    assert_eq!(
+        device.decide(Some(NOTES.into()), None, NOON + MINUTE).len(),
+        1
+    );
 
     // Asking to remove it doesn't end it early.
     assert_eq!(device.retire_rule(id, NOON + MINUTE).unwrap(), NOON + HOUR);
     advance_to(&clock, NOON + 59 * MINUTE);
-    assert_eq!(device.decide(NOTES.into(), NOON + 59 * MINUTE).len(), 1);
+    assert_eq!(
+        device
+            .decide(Some(NOTES.into()), None, NOON + 59 * MINUTE)
+            .len(),
+        1
+    );
 
     advance_to(&clock, NOON + HOUR);
     device.tick(NOON + HOUR);
     assert!(device.lock_out(NOON + HOUR).is_none());
-    assert!(device.decide(NOTES.into(), NOON + HOUR).is_empty());
+    assert!(device
+        .decide(Some(NOTES.into()), None, NOON + HOUR)
+        .is_empty());
     assert!(device.rules(NOON + HOUR).is_empty());
 
     let lifted = platform.take_directives();
@@ -476,15 +537,51 @@ fn a_timed_block_starts_at_once_when_the_nodes_clock_is_behind() {
     let mut draft = block(&[NOTES]);
     draft.until = Some(wall + 15 * MINUTE);
     device.add_rule(draft, wall).unwrap();
-    assert_eq!(device.decide(NOTES.into(), wall).len(), 1);
+    let holding = device.decide(Some(NOTES.into()), None, wall);
+    assert_eq!(holding.len(), 1);
+
+    // What comes back says its times by the phone's clock too, so "15
+    // minutes left" is what the person reads and what is left.
+    assert_eq!(holding[0].until, Some(wall + 15 * MINUTE));
+    let rule = &device.rules(wall)[0];
+    assert_eq!(rule.draft.until, Some(wall + 15 * MINUTE));
+    assert_eq!(rule.in_force_until, Some(wall + 15 * MINUTE));
+    assert_eq!(rule.added_at, wall);
+
+    // What the phone records is in the node's time, like everything else
+    // the node holds: a receipt made now is not two minutes after the rule.
+    device.receipt(
+        ReceiptOutcome::Attempt,
+        Some(rule.id.clone()),
+        None,
+        Some(NOTES.into()),
+        None,
+        wall,
+    );
+    let recorded = device
+        .query_events(EventsFilter {
+            kind: Some("core/receipt".into()),
+            ..EventsFilter::default()
+        })
+        .unwrap();
+    assert!(recorded
+        .iter()
+        .any(|e| e.time == NOON && e.data_json.contains("\"kind\":\"attempt\"")));
 
     // It lasts the fifteen minutes it was given.
     clock.advance(14 * MINUTE);
     device.tick(wall + 14 * MINUTE);
-    assert_eq!(device.decide(NOTES.into(), wall + 14 * MINUTE).len(), 1);
+    assert_eq!(
+        device
+            .decide(Some(NOTES.into()), None, wall + 14 * MINUTE)
+            .len(),
+        1
+    );
     clock.advance(MINUTE);
     device.tick(wall + 15 * MINUTE);
-    assert!(device.decide(NOTES.into(), wall + 15 * MINUTE).is_empty());
+    assert!(device
+        .decide(Some(NOTES.into()), None, wall + 15 * MINUTE)
+        .is_empty());
 }
 
 #[test]
@@ -525,12 +622,12 @@ fn a_rule_with_two_sets_of_hours_holds_in_either() {
         },
     ];
     device.add_rule(draft, NOON).unwrap();
-    assert!(device.decide(VIDEO.into(), NOON).is_empty());
+    assert!(device.decide(Some(VIDEO.into()), None, NOON).is_empty());
     for (hour, held) in [(1, true), (3, false), (4, true), (5, false)] {
         let at = NOON + hour * HOUR + MINUTE;
         advance_to(&clock, at);
         assert_eq!(
-            device.decide(VIDEO.into(), at).len(),
+            device.decide(Some(VIDEO.into()), None, at).len(),
             usize::from(held),
             "at {hour} pm"
         );
@@ -548,14 +645,14 @@ fn a_sitting_limit_starts_again_at_each_unlock() {
     device.add_rule(draft, NOON).unwrap();
     device.unlocked(NOON);
     let end = use_app(&device, &clock, VIDEO, NOON, 3);
-    assert_eq!(device.decide(VIDEO.into(), end).len(), 1);
+    assert_eq!(device.decide(Some(VIDEO.into()), None, end).len(), 1);
 
     device.locked(end + MINUTE);
     advance_to(&clock, end + 2 * MINUTE);
     device.unlocked(end + 2 * MINUTE);
     advance_to(&clock, end + 2 * MINUTE + 1_000);
     assert!(device
-        .decide(VIDEO.into(), end + 2 * MINUTE + 1_000)
+        .decide(Some(VIDEO.into()), None, end + 2 * MINUTE + 1_000)
         .is_empty());
 }
 
@@ -577,7 +674,7 @@ fn an_unlock_limit_counts_this_devices_unlocks() {
         advance_to(&clock, at);
         device.unlocked(at);
         advance_to(&clock, at + 1_000);
-        let held = device.decide(VIDEO.into(), at + 1_000).len();
+        let held = device.decide(Some(VIDEO.into()), None, at + 1_000).len();
         assert_eq!(held, usize::from(unlock > 2), "after unlock {unlock}");
     }
     let progress = device.rules(at + 1_000)[0].progress.unwrap();
@@ -591,7 +688,7 @@ fn a_rule_that_only_tells_sends_a_notice_and_stops_nothing() {
     draft.action = DraftAction::Inform;
     device.add_rule(draft, NOON).unwrap();
     advance_to(&clock, NOON + 1_000);
-    device.foreground(Some(VIDEO.into()), NOON + 1_000);
+    device.foreground(Some(VIDEO.into()), None, NOON + 1_000);
     let directives = platform.take_directives();
     assert!(directives.iter().any(|d| matches!(
         &d.kind,
@@ -619,14 +716,17 @@ fn a_pass_opens_a_block_for_a_while_and_runs_out() {
     let draft = through(ExitHow::Ask { wait_minutes: 0 }, 15, Some(cap));
     let id = device.add_rule(draft, NOON).unwrap();
     wait_until(&device, &clock, NOON + MINUTE);
-    assert_eq!(device.decide(VIDEO.into(), NOON + MINUTE).len(), 1);
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, NOON + MINUTE).len(),
+        1
+    );
     assert_eq!(device.rules(NOON + MINUTE)[0].exit.unwrap().used, Some(0));
 
     device.ask_exit(id.clone(), NOON + MINUTE).unwrap();
     let at = NOON + MINUTE + 1_000;
     wait_until(&device, &clock, at);
     assert!(
-        device.decide(VIDEO.into(), at).is_empty(),
+        device.decide(Some(VIDEO.into()), None, at).is_empty(),
         "the pass opens it"
     );
     let rule = &device.rules(at)[0];
@@ -637,18 +737,27 @@ fn a_pass_opens_a_block_for_a_while_and_runs_out() {
 
     wait_until(&device, &clock, until + MINUTE);
     assert_eq!(
-        device.decide(VIDEO.into(), until + MINUTE).len(),
+        device
+            .decide(Some(VIDEO.into()), None, until + MINUTE)
+            .len(),
         1,
         "and closes again"
     );
 
     device.ask_exit(id.clone(), until + MINUTE).unwrap();
     wait_until(&device, &clock, until + 2 * MINUTE);
-    assert!(device.decide(VIDEO.into(), until + 2 * MINUTE).is_empty());
+    assert!(device
+        .decide(Some(VIDEO.into()), None, until + 2 * MINUTE)
+        .is_empty());
 
     // Both of the day's passes are spent.
     wait_until(&device, &clock, until + 30 * MINUTE);
-    assert_eq!(device.decide(VIDEO.into(), until + 30 * MINUTE).len(), 1);
+    assert_eq!(
+        device
+            .decide(Some(VIDEO.into()), None, until + 30 * MINUTE)
+            .len(),
+        1
+    );
     assert!(matches!(
         device.ask_exit(id.clone(), until + 30 * MINUTE),
         Err(DeviceError::Conflict(_))
@@ -660,7 +769,9 @@ fn a_pass_opens_a_block_for_a_while_and_runs_out() {
     assert_eq!(device.rules(tomorrow)[0].exit.unwrap().used, Some(0));
     device.ask_exit(id, tomorrow).unwrap();
     wait_until(&device, &clock, tomorrow + MINUTE);
-    assert!(device.decide(VIDEO.into(), tomorrow + MINUTE).is_empty());
+    assert!(device
+        .decide(Some(VIDEO.into()), None, tomorrow + MINUTE)
+        .is_empty());
 }
 
 #[test]
@@ -673,7 +784,11 @@ fn an_ask_with_a_wait_opens_only_after_the_wait() {
 
     let soon = NOON + 10 * MINUTE;
     wait_until(&device, &clock, soon);
-    assert_eq!(device.decide(VIDEO.into(), soon).len(), 1, "still waiting");
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, soon).len(),
+        1,
+        "still waiting"
+    );
     let opens = device.rules(soon)[0].exit.unwrap().opens_at.unwrap();
     // The ask is stamped when the node next sends, within a tick of asking.
     assert!((NOON + 21 * MINUTE..=NOON + 21 * MINUTE + 30_000).contains(&opens));
@@ -684,7 +799,9 @@ fn an_ask_with_a_wait_opens_only_after_the_wait() {
 
     wait_until(&device, &clock, opens + MINUTE);
     assert!(
-        device.decide(VIDEO.into(), opens + MINUTE).is_empty(),
+        device
+            .decide(Some(VIDEO.into()), None, opens + MINUTE)
+            .is_empty(),
         "the wait is over"
     );
     let rule = &device.rules(opens + MINUTE)[0];
@@ -692,10 +809,20 @@ fn an_ask_with_a_wait_opens_only_after_the_wait() {
     assert_eq!(rule.exit.unwrap().opens_at, None);
 
     wait_until(&device, &clock, opens + 12 * MINUTE);
-    assert_eq!(device.decide(VIDEO.into(), opens + 12 * MINUTE).len(), 1);
+    assert_eq!(
+        device
+            .decide(Some(VIDEO.into()), None, opens + 12 * MINUTE)
+            .len(),
+        1
+    );
     // It doesn't open a second time from the same ask.
     wait_until(&device, &clock, opens + 50 * MINUTE);
-    assert_eq!(device.decide(VIDEO.into(), opens + 50 * MINUTE).len(), 1);
+    assert_eq!(
+        device
+            .decide(Some(VIDEO.into()), None, opens + 50 * MINUTE)
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -718,15 +845,25 @@ fn only_the_right_tag_opens_a_tag_rule() {
         device.ask_exit(id.clone(), NOON + MINUTE),
         Err(DeviceError::Invalid(_))
     ));
-    assert_eq!(device.decide(VIDEO.into(), NOON + MINUTE).len(), 1);
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, NOON + MINUTE).len(),
+        1
+    );
 
     device
         .scan_tag(id, "04a1b2c3".into(), NOON + MINUTE)
         .unwrap();
     wait_until(&device, &clock, NOON + 2 * MINUTE);
-    assert!(device.decide(VIDEO.into(), NOON + 2 * MINUTE).is_empty());
+    assert!(device
+        .decide(Some(VIDEO.into()), None, NOON + 2 * MINUTE)
+        .is_empty());
     wait_until(&device, &clock, NOON + 33 * MINUTE);
-    assert_eq!(device.decide(VIDEO.into(), NOON + 33 * MINUTE).len(), 1);
+    assert_eq!(
+        device
+            .decide(Some(VIDEO.into()), None, NOON + 33 * MINUTE)
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -740,7 +877,7 @@ fn time_in_another_app_earns_a_way_through_to_ask_for() {
     let id = device.add_rule(through(how, 20, None), NOON).unwrap();
     device.unlocked(NOON);
     let end = use_app(&device, &clock, NOTES, NOON, 3);
-    assert_eq!(device.decide(VIDEO.into(), end).len(), 1);
+    assert_eq!(device.decide(Some(VIDEO.into()), None, end).len(), 1);
     assert_eq!(device.rules(end)[0].exit.unwrap().earned_seconds, Some(180));
     assert!(
         matches!(
@@ -754,19 +891,31 @@ fn time_in_another_app_earns_a_way_through_to_ask_for() {
     let end = use_app(&device, &clock, NOTES, end, 3);
     wait_until(&device, &clock, end + 10 * MINUTE);
     let at = end + 10 * MINUTE;
-    assert_eq!(device.decide(VIDEO.into(), at).len(), 1, "not asked for");
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, at).len(),
+        1,
+        "not asked for"
+    );
     assert_eq!(device.rules(at)[0].exit.unwrap().used, Some(0));
 
     device.ask_exit(id.clone(), at).unwrap();
     wait_until(&device, &clock, at + MINUTE);
-    assert!(device.decide(VIDEO.into(), at + MINUTE).is_empty(), "open");
+    assert!(
+        device
+            .decide(Some(VIDEO.into()), None, at + MINUTE)
+            .is_empty(),
+        "open"
+    );
     let until = device.rules(at + MINUTE)[0].lifted_until.unwrap();
     assert!((at + 20 * MINUTE..at + 21 * MINUTE).contains(&until));
 
     // Once a day: it can't be asked for again, however much more is earned.
     let end = use_app(&device, &clock, NOTES, until + MINUTE, 6);
     wait_until(&device, &clock, end + MINUTE);
-    assert_eq!(device.decide(VIDEO.into(), end + MINUTE).len(), 1);
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, end + MINUTE).len(),
+        1
+    );
     assert_eq!(device.rules(end + MINUTE)[0].exit.unwrap().used, Some(1));
     assert!(matches!(
         device.ask_exit(id, end + MINUTE),
@@ -814,10 +963,19 @@ fn earned_time_from_an_earlier_build_can_still_be_earned() {
 
     device.unlocked(NOON);
     let end = use_app(&device, &clock, NOTES, NOON, 6);
-    assert_eq!(device.decide(VIDEO.into(), end).len(), 1, "not asked for");
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, end).len(),
+        1,
+        "not asked for"
+    );
     device.ask_exit(id.into(), end).unwrap();
     wait_until(&device, &clock, end + MINUTE);
-    assert!(device.decide(VIDEO.into(), end + MINUTE).is_empty(), "open");
+    assert!(
+        device
+            .decide(Some(VIDEO.into()), None, end + MINUTE)
+            .is_empty(),
+        "open"
+    );
 }
 
 #[test]
@@ -835,10 +993,19 @@ fn time_in_a_category_earns_with_the_categories_beneath_it() {
     wait_until(&device, &clock, end + MINUTE);
     let at = end + MINUTE;
     assert!(device.rules(at)[0].exit.unwrap().earned_seconds >= Some(300));
-    assert_eq!(device.decide(VIDEO.into(), at).len(), 1, "not asked for");
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, at).len(),
+        1,
+        "not asked for"
+    );
     device.ask_exit(id, at).unwrap();
     wait_until(&device, &clock, at + MINUTE);
-    assert!(device.decide(VIDEO.into(), at + MINUTE).is_empty(), "open");
+    assert!(
+        device
+            .decide(Some(VIDEO.into()), None, at + MINUTE)
+            .is_empty(),
+        "open"
+    );
 }
 
 /// Whether the platform was told to block `app` since the last look.
@@ -873,19 +1040,19 @@ fn an_app_left_in_front_is_taken_back_when_its_way_through_runs_out() {
         let end = use_app(&device, &clock, NOTES, NOON, 6);
 
         // The blocked app comes to the front and is sent away.
-        device.foreground(Some(VIDEO.into()), end);
+        device.foreground(Some(VIDEO.into()), None, end);
         wait_until(&device, &clock, end + 30_000);
         assert!(told_to_block(&platform, VIDEO), "{name}: blocked at first");
         // The platform says the app has gone. The node acts on an app when it
         // comes to the front, so one it believes never left is not stopped
         // again; Android reports this itself when it sends an app home.
-        device.foreground(None, end + 30_000);
+        device.foreground(None, None, end + 30_000);
 
         // The way through is used, and the app is opened and left open.
         let asked = end + 30_000;
         device.ask_exit(id, asked).unwrap();
         wait_until(&device, &clock, asked + 50_000);
-        device.foreground(Some(VIDEO.into()), asked + 50_000);
+        device.foreground(Some(VIDEO.into()), None, asked + 50_000);
         wait_until(&device, &clock, asked + 4 * MINUTE);
         assert!(!told_to_block(&platform, VIDEO), "{name}: open meanwhile");
 
@@ -907,8 +1074,15 @@ fn an_older_allow_wins_against_a_later_lock() {
     device.add_rule(lock, NOON + MINUTE).unwrap();
 
     advance_to(&clock, NOON + 2 * MINUTE);
-    assert!(device.decide(NOTES.into(), NOON + 2 * MINUTE).is_empty());
-    assert_eq!(device.decide(VIDEO.into(), NOON + 2 * MINUTE).len(), 1);
+    assert!(device
+        .decide(Some(NOTES.into()), None, NOON + 2 * MINUTE)
+        .is_empty());
+    assert_eq!(
+        device
+            .decide(Some(VIDEO.into()), None, NOON + 2 * MINUTE)
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -919,7 +1093,7 @@ fn the_day_adds_up_use_opens_unlocks_and_notifications() {
     let end = use_app(&device, &clock, NOTES, end, 1);
     device.notification(NOTES.into(), end);
     // Still in front: the interval is open, and counts up to the last tick.
-    device.foreground(Some(VIDEO.into()), end);
+    device.foreground(Some(VIDEO.into()), None, end);
     for at in [end + 15_000, end + 30_000] {
         advance_to(&clock, at);
         device.tick(at);
@@ -962,7 +1136,7 @@ fn opens_count_moves_into_an_app_from_something_else() {
     let mut at = NOON;
     for app in [VIDEO, MUSIC, VIDEO, NOTES, VIDEO] {
         advance_to(&clock, at);
-        device.foreground(Some(app.into()), at);
+        device.foreground(Some(app.into()), None, at);
         at += MINUTE;
         advance_to(&clock, at);
         device.tick(at);
@@ -982,7 +1156,7 @@ fn opens_count_moves_into_an_app_from_something_else() {
 fn locked_time_is_not_use() {
     let (device, clock, _) = open("locked");
     let end = use_app(&device, &clock, VIDEO, NOON, 2);
-    device.foreground(Some(VIDEO.into()), end);
+    device.foreground(Some(VIDEO.into()), None, end);
     advance_to(&clock, end + 15_000);
     device.tick(end + 15_000);
     device.locked(end + 15_000);
@@ -1035,7 +1209,7 @@ fn rules_and_history_survive_a_restart() {
         Arc::new(clock),
     )
     .unwrap();
-    assert_eq!(device.decide(VIDEO.into(), end).len(), 1);
+    assert_eq!(device.decide(Some(VIDEO.into()), None, end).len(), 1);
     assert_eq!(device.day(end).total_seconds, 120);
 }
 
@@ -1076,14 +1250,17 @@ fn a_rule_on_messaging_from_an_older_phone_still_covers_messaging_apps() {
         "action": [{ "do": "block" }]
     }"#;
     device.add_rule_json(json.into(), NOON).unwrap();
-    assert_eq!(device.decide("com.whatsapp".into(), NOON).len(), 1);
+    assert_eq!(
+        device.decide(Some("com.whatsapp".into()), None, NOON).len(),
+        1
+    );
     assert_eq!(
         device
-            .decide("org.thoughtcrime.securesms".into(), NOON)
+            .decide(Some("org.thoughtcrime.securesms".into()), None, NOON)
             .len(),
         1
     );
-    assert!(device.decide(VIDEO.into(), NOON).is_empty());
+    assert!(device.decide(Some(VIDEO.into()), None, NOON).is_empty());
     let rule = &device.rules(NOON)[0];
     assert!(!rule.custom);
     assert_eq!(rule.draft.categories, vec!["social/messaging".to_string()]);
@@ -1095,13 +1272,13 @@ fn a_raw_rule_is_adopted_by_this_device() {
     let json = r#"{
         "id": "r_zzzzzzzzzzzzzzzzzzzzzzzzzz", "kind": "block",
         "owner": "p_zzzzzzzzzzzzzzzzzzzzzzzzzz", "subject": "p_zzzzzzzzzzzzzzzzzzzzzzzzzz",
-        "target": { "any": [{ "domain": "example.com" }, { "app": "com.example.notes" }] },
+        "target": { "any": [{ "service": "youtube" }, { "app": "com.example.notes" }] },
         "action": [{ "do": "grayscale" }, { "do": "block" }]
     }"#;
     device.add_rule_json(json.into(), NOON).unwrap();
     let rule = &device.rules(NOON)[0];
     assert!(rule.custom);
-    let restrictions = device.decide(NOTES.into(), NOON);
+    let restrictions = device.decide(Some(NOTES.into()), None, NOON);
     assert_eq!(restrictions[0].actions.len(), 2);
     assert!(device.add_rule_json("[]".into(), NOON).is_err());
 }
@@ -1135,7 +1312,7 @@ fn node_status_devices_events_and_run_lifecycle_work() {
     assert_eq!(platform.started.load(Ordering::SeqCst), 1);
 
     device.add_rule(block(&[VIDEO]), NOON).unwrap();
-    device.foreground(Some(VIDEO.into()), NOON + 1_000);
+    device.foreground(Some(VIDEO.into()), None, NOON + 1_000);
     // Give the background run loop a moment to process the queued observation.
     for _ in 0..20 {
         if !platform.directives.lock().unwrap().is_empty() {
@@ -1333,7 +1510,7 @@ fn existing_standalone_install_migrates_rules_retirements_and_history() {
     assert_eq!(rules[0].id, rule_id);
     assert!(rules[0].in_force);
     assert_eq!(rules[0].retiring_at, Some(NOON + HOUR));
-    assert_eq!(device.decide(VIDEO.into(), NOON).len(), 1);
+    assert_eq!(device.decide(Some(VIDEO.into()), None, NOON).len(), 1);
 
     // History survived intact.
     let day = device.day(NOON);
@@ -1347,7 +1524,12 @@ fn existing_standalone_install_migrates_rules_retirements_and_history() {
     advance_to(&clock, NOON + 2 * HOUR);
     assert_eq!(device.rules(NOON + 2 * HOUR).len(), 1);
     assert_eq!(device.rules(NOON + 2 * HOUR)[0].retiring_at, None);
-    assert_eq!(device.decide(VIDEO.into(), NOON + 2 * HOUR).len(), 1);
+    assert_eq!(
+        device
+            .decide(Some(VIDEO.into()), None, NOON + 2 * HOUR)
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -1442,7 +1624,7 @@ fn secret_store_callback_migrates_existing_sqlite_secrets() {
     )
     .unwrap();
     assert_eq!(upgraded.status().unwrap().device_id, old_id);
-    assert_eq!(upgraded.decide(VIDEO.into(), NOON).len(), 1);
+    assert_eq!(upgraded.decide(Some(VIDEO.into()), None, NOON).len(), 1);
     drop(upgraded);
 
     // All secrets moved into the callback store and out of SQLite.
@@ -1466,7 +1648,7 @@ fn secret_store_callback_migrates_existing_sqlite_secrets() {
     )
     .unwrap();
     assert_eq!(reopened.status().unwrap().device_id, old_id);
-    assert_eq!(reopened.decide(VIDEO.into(), NOON).len(), 1);
+    assert_eq!(reopened.decide(Some(VIDEO.into()), None, NOON).len(), 1);
 }
 
 #[test]
@@ -1489,4 +1671,215 @@ fn keeping_time_with_a_relay_can_be_turned_on_and_off() {
     // The device's clock set an hour ahead shows as Mast being behind.
     clock.set_wall(TimeMs(NOON + HOUR));
     assert_eq!(device.clock_status().unwrap().ahead_ms, HOUR);
+}
+
+/// Whether a directive to block `app` is among `directives`.
+fn blocks(directives: &[PlatformDirective], app: &str) -> bool {
+    directives.iter().any(|d| {
+        matches!(
+            &d.kind,
+            PlatformDirectiveKind::App { app: on, action: DraftAction::Block { .. } } if on == app
+        )
+    })
+}
+
+#[test]
+fn a_site_is_blocked_in_a_browser_and_the_browser_is_not() {
+    let (device, clock, platform) = open("site-block");
+    let mut draft = block(&[]);
+    draft.sites = vec!["reddit.com".into()];
+    device.add_rule(draft, NOON).unwrap();
+    advance_to(&clock, NOON + 1_000);
+
+    let on = |address: &str| {
+        device
+            .decide(Some(BROWSER.into()), Some(address.into()), NOON + 1_000)
+            .len()
+    };
+    assert_eq!(on("old.reddit.com/r/all"), 1);
+    assert_eq!(on("https://www.reddit.com"), 1);
+    assert_eq!(on("en.wikipedia.org/wiki/Reddit"), 0);
+    assert_eq!(on("notreddit.com"), 0);
+    // The browser's own pages, and a browser whose address can't be read.
+    assert_eq!(on("chrome://newtab"), 0);
+    assert!(device
+        .decide(Some(BROWSER.into()), None, NOON + 1_000)
+        .is_empty());
+
+    // The core is told the site with the app, and acts when it is the blocked one.
+    device.foreground(
+        Some(BROWSER.into()),
+        Some("en.wikipedia.org/wiki/Reddit".into()),
+        NOON + 2_000,
+    );
+    assert!(!blocks(&platform.take_directives(), BROWSER));
+    advance_to(&clock, NOON + 3_000);
+    device.foreground(
+        Some(BROWSER.into()),
+        Some("www.reddit.com/r/all".into()),
+        NOON + 3_000,
+    );
+    assert!(blocks(&platform.take_directives(), BROWSER));
+}
+
+#[test]
+fn time_on_a_site_uses_up_its_limit_and_other_sites_do_not() {
+    let (device, clock, _) = open("site-limit");
+    let mut draft = block(&[]);
+    draft.sites = vec!["reddit.com".into()];
+    draft.limit = Some(Limit::Time {
+        minutes: 5,
+        per: Per::Day,
+    });
+    device.add_rule(draft, NOON).unwrap();
+    let held = |at: i64| {
+        device
+            .decide(Some(BROWSER.into()), Some("reddit.com".into()), at)
+            .len()
+    };
+
+    let end = use_site(&device, &clock, BROWSER, Some("en.wikipedia.org"), NOON, 10);
+    assert_eq!(held(end), 0);
+    assert_eq!(device.rules(end)[0].progress.unwrap().value, 0.0);
+
+    let end = use_site(
+        &device,
+        &clock,
+        BROWSER,
+        Some("old.reddit.com/r/all"),
+        end,
+        6,
+    );
+    assert_eq!(device.rules(end)[0].progress.unwrap().value, 360.0);
+    assert_eq!(held(end), 1);
+    assert!(device.decide(Some(BROWSER.into()), None, end).is_empty());
+
+    // The day's figures count it all as time in the browser.
+    let day = device.day(end);
+    assert_eq!(day.total_seconds, 16 * 60);
+    let browser = day.apps.iter().find(|a| a.app == BROWSER).unwrap();
+    assert_eq!(browser.seconds, 16 * 60);
+}
+
+#[test]
+fn a_day_says_how_long_each_site_was_open() {
+    let (device, clock, _) = open("site-usage");
+    let wiki = "en.wikipedia.org/wiki/Sail";
+    let end = use_site(&device, &clock, BROWSER, Some(wiki), NOON, 10);
+    let end = use_site(&device, &clock, BROWSER, Some("old.reddit.com"), end, 4);
+    // A page that isn't a site, such as a new tab, is the browser's alone.
+    let end = use_site(&device, &clock, BROWSER, None, end, 2);
+    let end = use_site(&device, &clock, BROWSER, Some("wikipedia.org"), end, 1);
+    let end = use_app(&device, &clock, VIDEO, end, 3);
+
+    let sites = |sites: &[SiteUsage]| -> Vec<(String, u32)> {
+        sites
+            .iter()
+            .map(|s| (s.domain.clone(), s.seconds))
+            .collect()
+    };
+    let by_time = vec![
+        ("wikipedia.org".to_owned(), 11 * 60),
+        ("reddit.com".to_owned(), 4 * 60),
+    ];
+
+    let day = device.day(end);
+    let browser = day.apps.iter().find(|a| a.app == BROWSER).unwrap();
+    assert_eq!(browser.seconds, 17 * 60);
+    assert_eq!(sites(&browser.sites), by_time);
+    let video = day.apps.iter().find(|a| a.app == VIDEO).unwrap();
+    assert!(video.sites.is_empty());
+
+    // The browser's own page has the same list.
+    let page = device.app_usage(BROWSER.into(), 7, end);
+    assert_eq!(page.today_seconds, 17 * 60);
+    assert_eq!(sites(&page.sites), by_time);
+
+    // A site's page is about that site alone, however its address is put.
+    let site = device.site_usage("https://www.wikipedia.org/".into(), 7, end);
+    assert_eq!(site.app, "wikipedia.org");
+    assert_eq!(site.today_seconds, 11 * 60);
+    assert_eq!(site.this_device_today_seconds, 11 * 60);
+    assert_eq!(site.week.last().unwrap().seconds, 11 * 60);
+    // It was gone to twice: from the home screen, and from a blank page.
+    assert_eq!(site.opens, 2);
+    assert!(site.sites.is_empty());
+    assert_eq!(
+        device
+            .site_usage("example.com".into(), 7, end)
+            .today_seconds,
+        0
+    );
+}
+
+#[test]
+fn a_browser_can_be_blocked_apart_from_some_sites() {
+    let (device, clock, _) = open("site-allow");
+    device.add_rule(block(&[BROWSER]), NOON).unwrap();
+    let mut allow = block(&[]);
+    allow.allow = true;
+    allow.sites = vec!["wikipedia.org".into()];
+    device.add_rule(allow, NOON).unwrap();
+    // An allow counts from when the relay has it; alone, this device's word does.
+    wait_until(&device, &clock, NOON + MINUTE);
+
+    let at = NOON + MINUTE;
+    let held = |site: Option<&str>| {
+        device
+            .decide(Some(BROWSER.into()), site.map(str::to_owned), at)
+            .len()
+    };
+    assert_eq!(held(Some("en.wikipedia.org/wiki/Mast")), 0);
+    assert_eq!(held(Some("reddit.com")), 1);
+    assert_eq!(held(None), 1);
+
+    // Everything except one site: the same, as one rule.
+    let (device, clock, _) = open("site-except");
+    let mut except = block(&[]);
+    except.everything_except = true;
+    except.sites = vec!["wikipedia.org".into()];
+    device.add_rule(except, NOON).unwrap();
+    advance_to(&clock, at);
+    let held = |app: &str, site: Option<&str>| {
+        device
+            .decide(Some(app.into()), site.map(str::to_owned), at)
+            .len()
+    };
+    assert_eq!(held(BROWSER, Some("en.wikipedia.org/wiki/Mast")), 0);
+    assert_eq!(held(BROWSER, Some("reddit.com")), 1);
+    assert_eq!(held(BROWSER, None), 1);
+    assert_eq!(held(NOTES, None), 1);
+}
+
+/// A phone opened the way the app opens it keeps time with the network time
+/// its host reports: with no account and no block, the node takes it whole
+/// soon after it starts, and says its clock is corrected.
+#[test]
+fn a_phone_keeps_time_with_the_network_time_its_host_reports() {
+    let platform = FakePlatform {
+        network_ahead: Some(3 * HOUR),
+        ..FakePlatform::default()
+    };
+    let device = Device::open(
+        dir("network-time"),
+        "test-phone".into(),
+        "Etc/UTC".into(),
+        Box::new(platform),
+        None,
+    )
+    .unwrap();
+    device.start().unwrap();
+    let mut clock = device.clock_status().unwrap();
+    for _ in 0..100 {
+        if clock.measured_at.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        clock = device.clock_status().unwrap();
+    }
+    device.stop();
+    assert!(clock.corrected, "{clock:?}");
+    assert_eq!(clock.time_relay, None);
+    // Mast's clock is now three hours ahead of this machine's.
+    assert!((clock.ahead_ms + 3 * HOUR).abs() < 10_000, "{clock:?}");
 }

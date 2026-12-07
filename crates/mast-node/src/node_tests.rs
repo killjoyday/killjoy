@@ -1668,6 +1668,40 @@ async fn browser_silence_enforces_fallback_and_counts_as_usage() {
 }
 
 #[tokio::test]
+async fn a_platform_that_names_the_site_is_not_a_silent_browser() {
+    let f = fixture();
+    f.node
+        .add_rule(rule(serde_json::json!({
+            "kind": "block",
+            "name": "Strict Reddit",
+            "target": { "any": [{ "domain": "reddit.com" }] },
+            "action": [{ "do": "block", "close": true }],
+            "on_silence": { "policy": "enforce", "after_ms": 120_000 },
+        })))
+        .await
+        .unwrap();
+    // A phone reads the address bar, so it says which site the browser
+    // shows and no extension reports.
+    let showing = |at: TimeMs, site: &str| {
+        Observation::new(
+            at,
+            ObservationKind::Foreground(Some(mast_platform::Foreground {
+                app: "com.android.chrome".into(),
+                domain: Some(site.into()),
+                ..Default::default()
+            })),
+        )
+    };
+    let now = f.node.status().await.unwrap().now;
+    f.node.observe(showing(now, "example.com")).await.unwrap();
+    assert!(f.blocked_apps().is_empty());
+
+    // The rule still holds on its own site.
+    f.node.observe(showing(now, "reddit.com")).await.unwrap();
+    assert_eq!(f.blocked_apps(), vec!["com.android.chrome".to_string()]);
+}
+
+#[tokio::test]
 async fn browser_silence_count_as_usage_drains_daily_limit() {
     let f = fixture();
     // Daily limit of 2 minutes on youtube.com with on_silence = count_as_usage.
@@ -4329,6 +4363,158 @@ async fn the_run_loop_keeps_time_with_the_relay() {
     assert!(measured);
     assert!(!requests.lock().unwrap().is_empty());
     assert!(f.node.status().await.unwrap().now >= START.plus(TimeMs::HOUR));
+}
+
+// ---- keeping time with the system's network time, with no account ---------
+
+/// A device with no account and no time relay measures the time the system
+/// has itself fetched from the network, where it has one: the time it was
+/// off is made up without asking any server, and the status says the clock
+/// is corrected.
+#[tokio::test]
+async fn a_standalone_device_makes_up_time_off_from_the_systems_network_time() {
+    let f = fixture();
+    f.youtube_limit(60 * 60).await;
+    f.pass(MINUTE).await;
+    let before = f.node.status().await.unwrap();
+    drop(f.node);
+
+    // Off for eight hours. Started again, the system has no time from the
+    // network yet, so nothing changes.
+    f.clock.set_wall(f.clock.now().plus(8 * TimeMs::HOUR));
+    f.clock.reboot();
+    let node = open_in(f.dir.path(), &f.clock, &f.platform);
+    assert!(!node.measure_time().await.unwrap());
+    let status = node.status().await.unwrap();
+    assert_eq!(status.now, before.now);
+    assert_eq!(status.clock.ahead_ms, 8 * TimeMs::HOUR);
+    assert!(!status.clock.corrected);
+
+    // Once it has one, a measurement makes the eight hours up.
+    f.clock.set_network_time(Some(f.clock.now()));
+    assert!(node.measure_time().await.unwrap());
+    let status = node.status().await.unwrap();
+    assert!(status.clock.ahead_ms.abs() < 1000, "{status:?}");
+    assert!(status.clock.corrected);
+    assert!(status.clock.measured_at.is_some());
+    assert_eq!(status.clock.time_relay, None);
+}
+
+/// Setting the device's clock ahead, running or across a restart, gains
+/// nothing while the system's network time tells the truth: it is the
+/// network time that is followed, and the wall clock only bounds it.
+#[tokio::test]
+async fn setting_the_clock_ahead_gains_nothing_with_network_time() {
+    let f = fixture();
+    f.clock.set_network_time(Some(START));
+    let retiring = f.youtube_limit(60 * 60).await.rule.id;
+    f.node.retire_rule(retiring.clone()).await.unwrap();
+    f.pass(MINUTE).await;
+
+    // Running: the clock set two days ahead. The network time doesn't move.
+    f.clock.set_wall(START.plus(2 * TimeMs::DAY));
+    f.pass(MINUTE).await;
+    assert!(f.node.measure_time().await.unwrap());
+    let truth = START.plus(2 * MINUTE);
+    assert!(f.node.status().await.unwrap().now.since(truth).abs() < 1000);
+    assert!(Fixture::rule_state(&f.node, &retiring)
+        .await
+        .retired
+        .is_none());
+    drop(f.node);
+
+    // Off an hour, with the clock set a week ahead, then a restart.
+    let truth = truth.plus(TimeMs::HOUR);
+    f.clock.set_wall(START.plus(7 * TimeMs::DAY));
+    f.clock.set_network_time(Some(truth));
+    f.clock.reboot();
+    let node = open_in(f.dir.path(), &f.clock, &f.platform);
+    assert!(node.measure_time().await.unwrap());
+    node.tick().await.unwrap();
+    let now = node.status().await.unwrap().now;
+    assert!(now.since(truth).abs() < 1000, "{now:?}");
+    assert!(Fixture::rule_state(&node, &retiring)
+        .await
+        .retired
+        .is_none());
+}
+
+/// A network time that runs ahead of what this device counted while it was
+/// running is not followed, as a relay's isn't, and that is recorded. It is
+/// followed back, which is stricter.
+#[tokio::test]
+async fn a_network_time_ahead_of_the_running_clock_is_not_followed() {
+    let f = fixture();
+    f.clock.set_network_time(Some(START));
+    let retiring = f.youtube_limit(60 * 60).await.rule.id;
+    f.node.retire_rule(retiring.clone()).await.unwrap();
+    assert!(f.node.measure_time().await.unwrap());
+    f.pass(MINUTE).await;
+
+    f.clock.set_network_time(Some(START.plus(2 * TimeMs::DAY)));
+    assert!(f.node.measure_time().await.unwrap());
+    let now = f.node.status().await.unwrap().now;
+    assert!(now.since(START.plus(MINUTE)).abs() < 5000, "{now:?}");
+    assert!(Fixture::rule_state(&f.node, &retiring)
+        .await
+        .retired
+        .is_none());
+    let receipts = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/receipt".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .events;
+    assert!(receipts.iter().any(|r| r.body.data["kind"] == "tamper"
+        && r.body.data["detail"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("this device's network time is"))));
+
+    f.clock.set_network_time(Some(START.minus(TimeMs::HOUR)));
+    assert!(f.node.measure_time().await.unwrap());
+    let now = f.node.status().await.unwrap().now;
+    assert!(now.since(START.minus(TimeMs::HOUR)).abs() < 1000, "{now:?}");
+}
+
+/// A time relay the person turned on is what the device keeps time with:
+/// the system's network time is not asked.
+#[tokio::test]
+async fn a_time_relay_is_measured_instead_of_the_systems_network_time() {
+    let f = fixture();
+    f.clock.set_network_time(Some(START.plus(3 * TimeMs::DAY)));
+    let (url, requests) = start_time_relay(|| START.plus(TimeMs::HOUR)).await;
+    f.node.set_time_relay(Some(url)).await.unwrap();
+    assert!(f.node.measure_time().await.unwrap());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let now = f.node.status().await.unwrap().now;
+    assert!(now.since(START.plus(TimeMs::HOUR)).abs() < 1000, "{now:?}");
+}
+
+/// The run loop measures the system's network time as soon as it starts. A
+/// device with no block takes it whole.
+#[tokio::test]
+async fn the_run_loop_keeps_time_with_the_systems_network_time() {
+    let f = fixture();
+    f.clock.set_network_time(Some(START.plus(TimeMs::HOUR)));
+    let node = f.node.clone();
+    let handle = tokio::spawn(async move { node.run().await });
+    let mut measured = false;
+    for _ in 0..100 {
+        if f.node.status().await.unwrap().clock.measured_at.is_some() {
+            measured = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    f.node.shutdown();
+    handle.await.unwrap().unwrap();
+    assert!(measured);
+    let status = f.node.status().await.unwrap();
+    assert!(status.now >= START.plus(TimeMs::HOUR));
+    assert!(status.clock.corrected);
 }
 
 /// An agent or app admitted on this device with `rules` rights, which can

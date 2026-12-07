@@ -14,15 +14,24 @@ import dev.mast.app.MastApp
 import dev.mast.app.core.Mast
 import dev.mast.app.ui.BlockActivity
 import uniffi.mast_ffi.ReceiptOutcome
+import uniffi.mast_ffi.siteShown
 
 /**
  * Tracks the foreground app from window state changes and hands each change
  * to the core and the enforcer, and closes the mini viewer of an app a rule
- * blocks. The one thing it reads of any window is which app a mini viewer
- * belongs to.
+ * blocks. It reads two things of what is on the screen: which app a mini
+ * viewer belongs to, and the address in a browser's address bar, so that
+ * rules can be about sites ([Browsers]).
  */
 class MastAccessibilityService : AccessibilityService() {
     private var current: String? = null
+
+    /** The site [current] shows, when it is a browser whose address bar Mast can read. */
+    private var site: String? = null
+
+    /** What that address bar last said, so the core is asked only when it changes. */
+    private var address: String? = null
+    private var siteCheckPending = false
     private var keyboards: Set<String> = emptySet()
     private val main = Handler(Looper.getMainLooper())
 
@@ -61,6 +70,11 @@ class MastAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) return checkMiniViewer()
+        // Asked for only while a browser is in front ([watchAddress]).
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            if (event.packageName?.toString() == current) siteMayHaveChanged()
+            return
+        }
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val app = event.packageName?.toString() ?: return
         val className = event.className?.toString() ?: return
@@ -68,8 +82,68 @@ class MastAccessibilityService : AccessibilityService() {
         if (isIgnored(app, className, activity) || isMiniViewer(app, event.windowId, activity)) return
         val now = System.currentTimeMillis()
         ScreenReceiver.appInFront(this, now)
-        if (app == current) return
+        if (app == current) return siteMayHaveChanged()
         cameToFront(app, now)
+    }
+
+    /**
+     * Looks at the browser's address bar shortly, once for however many
+     * changes arrive in the meantime: a page that is loading or scrolling
+     * reports changes many times a second.
+     */
+    private fun siteMayHaveChanged() {
+        if (siteCheckPending || current?.let(Browsers::isKnown) != true) return
+        siteCheckPending = true
+        main.postDelayed({
+            siteCheckPending = false
+            checkSite()
+        }, SITE_CHECK_MS)
+    }
+
+    /**
+     * Tells the core and the enforcer when the browser in front shows a
+     * different site. While someone types in the address bar, or the bar is
+     * out of sight, the browser is still where it was. [MastService] also
+     * calls this every so often, in case a change went unreported.
+     */
+    fun checkSite() {
+        val app = current?.takeIf(Browsers::isKnown) ?: return
+        val root = windowOf(app) ?: return
+        val text = when (val read = Browsers.address(app, root)) {
+            is Address.Showing -> read.text
+            Address.Editing, Address.Hidden -> return
+        }
+        ServiceState.addressRead = true
+        if (text == address) return
+        address = text
+        val shown = siteShown(text)
+        if (shown == site) return
+        val now = System.currentTimeMillis()
+        site = shown
+        ServiceState.site = shown
+        MastApp.enforcer.foregroundChanged(app, shown, now)
+        Mast.device.foreground(app, shown, now)
+    }
+
+    /** The window [app] has in front, to look for its address bar in. */
+    private fun windowOf(app: String): AccessibilityNodeInfo? =
+        rootInActiveWindow?.takeIf { it.packageName?.toString() == app }
+            ?: windows.firstNotNullOfOrNull { window ->
+                window.takeIf { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && !it.isInPictureInPictureMode }
+                    ?.root?.takeIf { it.packageName?.toString() == app }
+            }
+
+    /**
+     * Asks Android for every change inside the window in front, but only
+     * while that window is a browser's: there are a great many of them, and
+     * the address changing is the only one Mast wants.
+     */
+    private fun watchAddress(watch: Boolean) {
+        val info = serviceInfo ?: return
+        val types = if (watch) WINDOW_EVENTS or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED else WINDOW_EVENTS
+        if (info.eventTypes == types) return
+        info.eventTypes = types
+        serviceInfo = info
     }
 
     /**
@@ -132,13 +206,22 @@ class MastAccessibilityService : AccessibilityService() {
 
     private fun cameToFront(app: String, now: Long) {
         current = app
+        val browser = Browsers.isKnown(app)
+        watchAddress(browser)
+        // A browser's window may not be there to read yet; if not, the look that follows finds the site.
+        val read = if (browser) windowOf(app)?.let { Browsers.address(app, it) } as? Address.Showing else null
+        address = read?.text
+        site = read?.let { siteShown(it.text) }
         ServiceState.foreground = app
         ServiceState.foregroundSince = now
+        ServiceState.site = site
+        ServiceState.addressRead = read != null
         // Notify the enforcer first (so home runs any pending block screen and held locks enforce),
         // then feed the node, which evaluates and sends app directives through AndroidPlatform.
-        MastApp.enforcer.foregroundChanged(app, now)
+        MastApp.enforcer.foregroundChanged(app, site, now)
         // The home screen isn't use of anything.
-        Mast.device.foreground(app.takeUnless { it in Apps.homePackages(this) }, now)
+        Mast.device.foreground(app.takeUnless { it in Apps.homePackages(this) }, site, now)
+        if (browser) siteMayHaveChanged()
     }
 
     /**
@@ -150,9 +233,13 @@ class MastAccessibilityService : AccessibilityService() {
      */
     fun sentHome(now: Long) {
         current = null
+        site = null
+        address = null
+        watchAddress(false)
         ServiceState.foreground = null
         ServiceState.foregroundSince = now
-        Mast.device.foreground(null, now)
+        ServiceState.site = null
+        Mast.device.foreground(null, null, now)
     }
 
     override fun onInterrupt() {}
@@ -213,6 +300,13 @@ class MastAccessibilityService : AccessibilityService() {
         private const val CLOSING_MS = 3_000L
 
         private const val SYSTEM_UI = "com.android.systemui"
+
+        /** The events Mast always asks for; the service's XML says the same. */
+        private const val WINDOW_EVENTS =
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOWS_CHANGED
+
+        /** How soon after a change in a browser's window its address bar is read. */
+        private const val SITE_CHECK_MS = 150L
 
         /** How far back to look for the app that was in front when Mast started. */
         private const val LOOK_BACK_MS = 6 * 3_600_000L

@@ -28,6 +28,7 @@ object ClockWords {
         val kept = when {
             hasAccount && clock.corrected -> "the account's relay keeps it right"
             !hasAccount && relay != null -> "kept right by asking ${AccountWords.relayHost(relay)} the time"
+            !hasAccount && clock.corrected -> "kept right by the time this phone gets from the network"
             hasAccount -> "it catches up once this phone reaches the account's relay"
             else -> "nothing corrects it"
         }
@@ -37,11 +38,43 @@ object ClockWords {
     /** Whether to say why Mast's clock is behind and what puts it right. */
     fun needsAdvice(clock: ClockStatusView): Boolean = !clock.corrected && clock.aheadMs >= ADVISE_MS
 
-    /** Why the clock falls behind, and what to do about it. */
-    fun advice(hasAccount: Boolean): String = if (hasAccount) {
-        "Mast counts only the time this phone is on, so after it has been off its clock runs behind until it reaches the relay. Until then, schedules and the daily reset come late."
-    } else {
-        "Mast counts only the time this phone is on, so after it has been off its clock runs behind, and schedules and the daily reset come late. To keep it right, keep time with a relay below, or link an account."
+    /**
+     * Behind by this much with nothing correcting it, Today says so as well
+     * as Settings: by now a bedtime starts noticeably late, and the person
+     * may not know why.
+     */
+    private const val WARN_MS = 5 * 60_000L
+
+    /** Whether Today should say that Mast's clock is behind. */
+    fun needsWarning(clock: ClockStatusView): Boolean = !clock.corrected && clock.aheadMs >= WARN_MS
+
+    /** "Schedules and the daily reset come 12 minutes late." Whole minutes, since it grows no faster. */
+    fun warning(clock: ClockStatusView): String =
+        "Schedules and the daily reset come ${spoken(clock.aheadMs / 60_000 * 60_000)} late, because Mast counts only the time this phone is on."
+
+    /**
+     * Whether the phone's own network time is what keeps Mast's clock right:
+     * no account, no time relay, and the core has a reading of it.
+     */
+    fun keptByNetworkTime(clock: ClockStatusView, hasAccount: Boolean): Boolean =
+        !hasAccount && clock.timeRelay == null && clock.corrected
+
+    /** What reading the phone's network time involves, for someone wondering what is sent. */
+    const val NETWORK_TIME =
+        "Android fetches the time for itself and Mast reads it from this phone, so nothing is sent. Setting this phone's clock doesn't change it."
+
+    /**
+     * Why the clock falls behind, and what to do about it. [networkTime] is
+     * whether this phone has a network time Mast can read, which catches it
+     * up by itself once the phone has been online.
+     */
+    fun advice(hasAccount: Boolean, networkTime: Boolean): String = when {
+        hasAccount ->
+            "Mast counts only the time this phone is on, so after it has been off its clock runs behind until it reaches the relay. Until then, schedules and the daily reset come late."
+        networkTime ->
+            "Mast counts only the time this phone is on, so after it has been off its clock runs behind until this phone has been online and Android has fetched the time. Until then, schedules and the daily reset come late."
+        else ->
+            "Mast counts only the time this phone is on, so after it has been off its clock runs behind, and schedules and the daily reset come late. To keep it right, keep time with a relay below, or link an account."
     }
 
     /** What keeping time with a relay sends, said before it is turned on. */
