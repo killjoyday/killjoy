@@ -7,5 +7,8 @@ object ServiceState {
     @Volatile var nodeRunning = false
     @Volatile var foreground: String? = null
     @Volatile var foregroundSince = 0L
+
+    /** The app showing in a floating mini viewer, if one is. */
+    @Volatile var miniViewer: String? = null
     @Volatile var lastTamper: String? = null
 }

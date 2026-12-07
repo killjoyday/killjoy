@@ -54,6 +54,7 @@ class MastService : Service() {
                 importEarlierUsage()
                 fillGaps(now)
             }
+            MastAccessibilityService.instance?.checkMiniViewer(again = true)
             handler.postDelayed(this, POLL_MS)
         }
     }
@@ -120,6 +121,7 @@ class MastService : Service() {
                 " running=${Mast.device.isRunning()} enforce=${MastApp.enforcer.enforceable}",
         )
         out.println("in front: ${ServiceState.foreground} since ${at(ServiceState.foregroundSince)}")
+        ServiceState.miniViewer?.let { out.println("mini viewer: $it") }
         ServiceState.lastTamper?.let { out.println("tamper: $it") }
         try {
             val status = Mast.device.status()

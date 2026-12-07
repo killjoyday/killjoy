@@ -113,6 +113,9 @@ on the day line.
 
 The application id is set once, in `app/build.gradle.kts`.
 
+`miniviewer/` is a separate test app, not part of Mast: one screen that
+shrinks into a floating mini viewer when it is left. See "Mini viewers".
+
 ## How rules behave in the app
 
 - A rule starts when it is added. One with a removal delay, or one that runs
@@ -121,6 +124,11 @@ The application id is set once, in `app/build.gradle.kts`.
 - Removing a rule with a delay asks for removal; it keeps holding until the
   delay has passed, and "Keep this rule" takes the request back.
 - A rule "for a while" ends by itself and can't be removed early.
+- A rule "for a while", or until a time, is started and ended by the phone's
+  clock. The core keeps its own time, which falls behind the phone's each
+  time the app or the phone has been off, so `mast-ffi` restates a draft's
+  times in the core's time when the rule is added. Hours of the day and the
+  start of a rule's day are not restated: they still run on the core's time.
 - The phone app is never blocked. Apps chosen as "always open" in the
   walk-through become an allow rule; since it is older than any block added
   later, it wins against those blocks at once.
@@ -176,6 +184,35 @@ comes to the front, and Android's home screen doesn't always announce itself,
 so without this an app left open when its way through ran out could stay
 open.
 
+## Mini viewers
+
+A video app that is left while playing can shrink into a floating mini
+viewer (picture-in-picture) and carry on over whatever is in front. Sending
+a blocked app home does exactly that to it, so a block alone left the video
+playing in the corner.
+
+The accessibility service now lists the windows on screen, and when one is a
+mini viewer whose app a rule blocks, it asks Android to dismiss it. It looks
+when a viewer appears, when the rules change, and every 15 seconds, since a
+limit can be reached while the viewer is up. Android refuses while the viewer
+is still shrinking into place, so it asks again for a few seconds. If the
+block screen hasn't just said why, a notice does. Each closing is recorded as
+a `core/receipt`; one that Android won't close is recorded as unenforced.
+
+Listing windows needs the service to declare that it can read window
+content; Android offers no narrower permission. The only thing Mast reads is
+which app the mini viewer belongs to.
+
+Not done: time in a mini viewer is not counted. The core counts one app in
+front at a time, and an app in a mini viewer is not it. A limit is therefore
+never used up by watching in the viewer; once the limit is reached some other
+way, the viewer is closed.
+
+To try it, the emulator's own video apps are no use (YouTube showed no mini
+viewer signed out, and Chrome can't play video there). Install the test app with
+`scripts/android-build-app.sh :miniviewer:installDebug`, open "Mini viewer
+test", make a rule that blocks it, and go home.
+
 ## Finding out why a rule did or didn't act
 
 The service describes itself to `dumpsys`, which only the shell and the
@@ -186,7 +223,7 @@ adb shell dumpsys activity service net.callumalpass.mast/dev.mast.app.platform.M
 ```
 
 It prints whether the accessibility service and the core are running, the
-app Mast believes is in front, the core's time and how far it is from the
+app Mast believes is in front and any app in a mini viewer, the core's time and how far it is from the
 phone's, every rule with whether it is in force and how far along its limit
 is, what would stop each package named, today's use by app, and the events
 of the last so many hours (6 unless a number is given). A day with opens
