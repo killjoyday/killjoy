@@ -1,6 +1,9 @@
 package dev.mast.app.ui
 
+import android.Manifest
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +29,8 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -53,16 +58,24 @@ import androidx.compose.ui.window.DialogProperties
 import dev.mast.app.MastApp
 import dev.mast.app.core.Mast
 import dev.mast.app.platform.Apps
+import dev.mast.app.platform.ContextObserver
 import dev.mast.app.platform.InstalledApp
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
 import uniffi.mast_ffi.DeviceException
+import uniffi.mast_ffi.DeviceInfoView
 import uniffi.mast_ffi.DraftAction
+import uniffi.mast_ffi.DraftDevice
+import uniffi.mast_ffi.DraftFocus
+import uniffi.mast_ffi.DraftNetwork
+import uniffi.mast_ffi.DraftPlace
 import uniffi.mast_ffi.DraftSchedule
 import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.Per
+import uniffi.mast_ffi.PlaceView
+import uniffi.mast_ffi.PlaceZoneInput
 import uniffi.mast_ffi.RuleDraft
 import uniffi.mast_ffi.siteOf
 
@@ -83,7 +96,27 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
     var picking by remember { mutableStateOf<Picking?>(null) }
     var showJson by rememberSaveable { mutableStateOf(false) }
     val now = rememberNow(10_000)
-    val words = remember { RuleWords { Apps.label(context, it) } }
+    val revision by Mast.revision.collectAsState()
+    val editorMeta = rememberPolled(4_000, revision) {
+        val devices = runCatching { Mast.device.devices().filter { it.valid && it.kind == "device" } }.getOrDefault(emptyList())
+        val places = runCatching { Mast.device.places() }.getOrDefault(emptyList())
+        val meId = devices.firstOrNull { it.thisDevice }?.id ?: runCatching { Mast.device.status().deviceId }.getOrNull()
+        EditorMeta(devices = devices, places = places, thisDeviceId = meId)
+    }
+    val linkedDevices = editorMeta?.devices.orEmpty()
+    val savedPlaces = editorMeta?.places.orEmpty()
+    val thisDeviceId = editorMeta?.thisDeviceId
+    val words = remember(linkedDevices, thisDeviceId) {
+        val byId = linkedDevices.associate { it.id to it.name.ifBlank { it.id.take(10) } }
+        RuleWords(deviceName = { byId[it] }, thisDeviceId = thisDeviceId) { Apps.label(context, it) }
+    }
+    // If the user jumped out to Places to create their first place and came back, select it automatically.
+    LaunchedEffect(savedPlaces) {
+        val place = draft.onlyPlace
+        if (place != null && place.name.isBlank() && savedPlaces.isNotEmpty()) {
+            draft = draft.copy(onlyPlace = place.copy(name = savedPlaces.first().name))
+        }
+    }
 
     val allow = draft.allow
     val lock = draft.action as? DraftAction.LockOut
@@ -132,13 +165,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
         )
         return
     }
-    val severalDevices = remember {
-        try {
-            Mast.device.devices().count { it.valid && it.kind == "device" } > 1
-        } catch (_: DeviceException) {
-            false
-        }
-    }
+    val severalDevices = linkedDevices.size > 1
 
     fun commit() {
         try {
@@ -233,7 +260,27 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
             }
             forMinutes?.let { minutes -> LengthControls(minutes, now) { forMinutes = it } }
         }
-        if (draft.limit == null && draft.schedules.isEmpty() && forMinutes == null) {
+
+        // Context, place, and device scope conditions (Model v4).
+        ScopeControls(
+            draft = draft,
+            places = savedPlaces,
+            devices = linkedDevices,
+            thisDeviceId = thisDeviceId,
+            severalDevices = severalDevices,
+            onManagePlaces = { nav.go(Route.Places) },
+            onChange = { draft = it },
+        )
+
+        if (
+            draft.limit == null &&
+            draft.schedules.isEmpty() &&
+            forMinutes == null &&
+            draft.onlyPlace == null &&
+            draft.onlyNetwork == null &&
+            draft.onlyFocus == null &&
+            draft.onlyDevice == null
+        ) {
             Quiet("With no conditions, this rule applies all the time.", Modifier.padding(top = 6.dp))
         }
         if (countsByDay(draft)) {
@@ -319,6 +366,225 @@ private val removalChoices = listOf(
     0uL to "Immediate", 900_000uL to "15 min", 3_600_000uL to "1 hour", 86_400_000uL to "1 day",
     259_200_000uL to "3 days", 604_800_000uL to "7 days",
 )
+
+private class EditorMeta(
+    val devices: List<DeviceInfoView>,
+    val places: List<PlaceView>,
+    val thisDeviceId: String?,
+)
+
+private val knownPlatforms = listOf("android", "linux", "windows", "macos", "ios")
+
+/**
+ * Place, Wi-Fi network, Focus mode (Do Not Disturb), and device/platform scope
+ * controls inside the rule editor.
+ */
+@Composable
+private fun ScopeControls(
+    draft: RuleDraft,
+    places: List<PlaceView>,
+    devices: List<DeviceInfoView>,
+    thisDeviceId: String?,
+    severalDevices: Boolean,
+    onManagePlaces: () -> Unit,
+    onChange: (RuleDraft) -> Unit,
+) {
+    val context = LocalContext.current
+    var wifiNote by remember { mutableStateOf<String?>(null) }
+    var pendingWifiFill by remember { mutableStateOf(false) }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        ContextObserver.onPermissionsChanged(context)
+        if (pendingWifiFill) {
+            pendingWifiFill = false
+            val current = ContextObserver.currentWifiSsid(context)
+            if (current != null) {
+                draft.onlyNetwork?.let { onChange(draft.copy(onlyNetwork = it.copy(ssid = current))) }
+                wifiNote = null
+            } else {
+                wifiNote = "Connect to Wi-Fi or type the network name above."
+            }
+        }
+    }
+
+    fun requestLocationPerm() {
+        permLauncher.launch(
+            arrayOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            ),
+        )
+    }
+
+    // 1. Place condition
+    Toggle("Place", "Only while at or away from a saved place.", draft.onlyPlace != null) { on ->
+        onChange(
+            draft.copy(
+                onlyPlace = if (on) {
+                    DraftPlace(
+                        name = places.firstOrNull()?.name.orEmpty(),
+                        away = false,
+                        shared = false,
+                    )
+                } else {
+                    null
+                },
+            ),
+        )
+    }
+    draft.onlyPlace?.let { place ->
+        Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ChipRow {
+                Chip("At place", !place.away) { onChange(draft.copy(onlyPlace = place.copy(away = false))) }
+                Chip("Away from place", place.away) { onChange(draft.copy(onlyPlace = place.copy(away = true))) }
+            }
+            if (places.isEmpty()) {
+                Quiet("You haven't saved any places yet. Add a place (like Home or Office) to attach it here.")
+                TextAction("Add a place", onClick = onManagePlaces)
+            } else {
+                ChipRow {
+                    for (saved in places) {
+                        val label = if (saved.inside) "${saved.name} · here" else saved.name
+                        Chip(label, place.name.equals(saved.name, ignoreCase = true)) {
+                            onChange(draft.copy(onlyPlace = place.copy(name = saved.name)))
+                        }
+                    }
+                }
+                val selectedPlace = places.firstOrNull { it.name.equals(place.name, ignoreCase = true) }
+                if (selectedPlace != null) {
+                    val zoneDesc = selectedPlace.zones.joinToString(" · ") { z ->
+                        when (val input = z.zone) {
+                            is PlaceZoneInput.Circle -> "${formatRadius(input.radiusM)} GPS"
+                            is PlaceZoneInput.Wifi -> "Wi-Fi ${input.ssid}"
+                        }
+                    }
+                    if (zoneDesc.isNotEmpty()) Quiet(zoneDesc)
+                    val needsGps = selectedPlace.zones.any { it.zone is PlaceZoneInput.Circle }
+                    if (needsGps && !ContextObserver.hasLocationPermission(context)) {
+                        Text(
+                            "Location access is off — this rule will fail closed (stay strict) until allowed.",
+                            style = MastType.small,
+                            color = colors.brass,
+                        )
+                        TextAction("Allow location access") { requestLocationPerm() }
+                    }
+                }
+                if (severalDevices) {
+                    ChipRow {
+                        Chip("This phone's location", !place.shared) {
+                            onChange(draft.copy(onlyPlace = place.copy(shared = false)))
+                        }
+                        Chip("Any of my devices", place.shared) {
+                            onChange(draft.copy(onlyPlace = place.copy(shared = true)))
+                        }
+                    }
+                }
+                TextAction("Manage places", onClick = onManagePlaces)
+            }
+        }
+    }
+
+    // 2. Wi-Fi network condition
+    Toggle("Wi-Fi network", "Only while on or away from a specific Wi-Fi.", draft.onlyNetwork != null) { on ->
+        wifiNote = null
+        onChange(
+            draft.copy(
+                onlyNetwork = if (on) {
+                    DraftNetwork(ssid = ContextObserver.currentWifiSsid(context).orEmpty(), away = false)
+                } else {
+                    null
+                },
+            ),
+        )
+    }
+    draft.onlyNetwork?.let { net ->
+        Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ChipRow {
+                Chip("On Wi-Fi", !net.away) { onChange(draft.copy(onlyNetwork = net.copy(away = false))) }
+                Chip("Away from Wi-Fi", net.away) { onChange(draft.copy(onlyNetwork = net.copy(away = true))) }
+            }
+            OutlinedTextField(
+                value = net.ssid,
+                onValueChange = {
+                    wifiNote = null
+                    onChange(draft.copy(onlyNetwork = net.copy(ssid = it.take(64))))
+                },
+                label = { Text("Wi-Fi network name (SSID)") },
+                placeholder = { Text("OfficeWiFi", color = colors.fog) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Done,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            TextAction("Use current Wi-Fi") {
+                if (ContextObserver.hasFineLocationPermission(context)) {
+                    val current = ContextObserver.currentWifiSsid(context)
+                    if (current != null) {
+                        onChange(draft.copy(onlyNetwork = net.copy(ssid = current)))
+                        wifiNote = null
+                    } else {
+                        wifiNote = "Not connected to Wi-Fi right now."
+                    }
+                } else {
+                    pendingWifiFill = true
+                    requestLocationPerm()
+                }
+            }
+            wifiNote?.let { Quiet(it) }
+        }
+    }
+
+    // 3. Focus mode (Do Not Disturb)
+    Toggle("Do Not Disturb", "Only when Do Not Disturb is on or off.", draft.onlyFocus != null) { on ->
+        onChange(draft.copy(onlyFocus = if (on) DraftFocus.DND else null))
+    }
+    draft.onlyFocus?.let { focus ->
+        Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChipRow {
+                Chip("While DND is on", focus == DraftFocus.DND) { onChange(draft.copy(onlyFocus = DraftFocus.DND)) }
+                Chip("While DND is off", focus == DraftFocus.OFF) { onChange(draft.copy(onlyFocus = DraftFocus.OFF)) }
+            }
+        }
+    }
+
+    // 4. Device / platform scope
+    Toggle("Specific devices", "Limit this rule to one device or platform.", draft.onlyDevice != null) { on ->
+        val defaultDevice = thisDeviceId?.let { DraftDevice.Client(it) } ?: DraftDevice.Platform("android")
+        onChange(draft.copy(onlyDevice = if (on) defaultDevice else null))
+    }
+    draft.onlyDevice?.let { current ->
+        Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Quiet("Devices")
+            ChipRow {
+                if (thisDeviceId != null) {
+                    Chip("This phone", current == DraftDevice.Client(thisDeviceId)) {
+                        onChange(draft.copy(onlyDevice = DraftDevice.Client(thisDeviceId)))
+                    }
+                }
+                for (dev in devices) {
+                    if (dev.thisDevice) continue
+                    val label = dev.name.ifBlank { dev.id.take(10) }
+                    Chip(label, current == DraftDevice.Client(dev.id)) {
+                        onChange(draft.copy(onlyDevice = DraftDevice.Client(dev.id)))
+                    }
+                }
+            }
+            Quiet("Or by platform")
+            ChipRow {
+                for (p in knownPlatforms) {
+                    Chip(platformLabel(p), current == DraftDevice.Platform(p)) {
+                        onChange(draft.copy(onlyDevice = DraftDevice.Platform(p)))
+                    }
+                }
+            }
+        }
+    }
+}
 
 private fun spokenShort(seconds: Int) = if (seconds < 60) "$seconds s" else "${seconds / 60} min"
 

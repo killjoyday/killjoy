@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.mast_ffi.ProposalView
+import uniffi.mast_ffi.ProposedPlace
 import uniffi.mast_ffi.ProposedRule
 import uniffi.mast_ffi.RuleView
 import uniffi.mast_ffi.UnlockDecisionView
@@ -47,7 +48,10 @@ fun proposalKind(item: ProposalView): String {
         else -> "Add block rule"
     }
     val mapping = item.mapping
+    val place = item.place
     return when {
+        place != null && (adds != null || item.retireId != null || mapping != null) -> "Update rules and places"
+        place != null -> if (place.add) "Add place zone" else "Remove place zone"
         mapping != null && (adds != null || item.retireId != null) -> "Update rules and categories"
         mapping != null -> MappingWords { it }.kind(mapping)
         adds != null && item.retireId != null -> "$adds and remove rule"
@@ -56,6 +60,10 @@ fun proposalKind(item: ProposalView): String {
         else -> "No changes"
     }
 }
+
+private fun placeProposalSentence(place: ProposedPlace): String =
+    if (place.add) "Add ${placeZoneSummary(place.zone)} to “${place.name}”."
+    else "Remove ${placeZoneSummary(place.zone)} from “${place.name}”."
 
 /** Who sent it: "Coach (agent)". */
 fun proposalSender(item: ProposalView): String {
@@ -242,6 +250,7 @@ private fun ProposalRow(item: ProposalView, now: Long, onClick: () -> Unit) {
         val rule = item.add ?: item.retireRule
         if (rule != null) Quiet(words.title(rule.draft, now))
         item.mapping?.let { Quiet(MappingWords { app -> Apps.label(context, app) }.sentence(it)) }
+        item.place?.let { Quiet(placeProposalSentence(it)) }
     }
 }
 
@@ -304,7 +313,7 @@ fun ProposalScreen(nav: Nav, eventId: String) {
                     PrimaryButton(if (busy) "Accepting…" else "Confirm accept", enabled = !busy) {
                         act {
                             val done = Mast.device.acceptProposal(item.eventId)
-                            acceptedWords(item, done.retiringAt, done.retiringNeedsApproval, done.mapped, words, mappingWords)
+                            acceptedWords(item, done.retiringAt, done.retiringNeedsApproval, done.mapped, done.placed, words, mappingWords)
                         }
                     }
                     TextAction("Cancel", color = colors.fog) { step = Step.Read }
@@ -357,6 +366,15 @@ fun ProposalScreen(nav: Nav, eventId: String) {
                     Gap(4.dp)
                     Quiet(line)
                 }
+            }
+        }
+
+        item.place?.let { place ->
+            Heading("Place change", Modifier.semantics { heading() })
+            Text(placeProposalSentence(place), style = MastType.body, color = colors.ink)
+            if (!place.add) {
+                Gap(4.dp)
+                Quiet("Removing a zone waits out each dependent block's removal delay before loosening it.")
             }
         }
 
@@ -445,6 +463,7 @@ fun acceptWords(item: ProposalView, words: RuleWords, now: Long, mappingWords: M
         }
     }
     item.mapping?.let { parts += mappingWords.beforeAccepting(it) }
+    item.place?.let { parts += placeProposalSentence(it) }
     return parts.joinToString(" ")
 }
 
@@ -453,6 +472,7 @@ private fun acceptedWords(
     retiringAt: Long?,
     needsApproval: Boolean,
     mapped: Boolean,
+    placed: Boolean,
     words: RuleWords,
     mappingWords: MappingWords,
 ): String {
@@ -468,5 +488,6 @@ private fun acceptedWords(
         }
     }
     item.mapping?.takeIf { mapped }?.let { parts += mappingWords.accepted(it) }
+    item.place?.takeIf { placed }?.let { parts += "Updated “${it.name}”." }
     return parts.joinToString(" ")
 }

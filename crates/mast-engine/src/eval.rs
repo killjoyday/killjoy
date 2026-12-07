@@ -17,13 +17,13 @@ use std::collections::BTreeMap;
 
 use chrono_tz::Tz;
 use mast_model::{
-    category_covers, Aggregate, ClientId, ClientKind, Cmp, Condition, EventId, MappingOp, Matcher,
-    PersonId, Rule, RuleId, RuleKind, Schedule, Scope, SilencePolicy, Source, Target, TimeMs,
-    Window,
+    category_covers, Aggregate, ClientId, ClientKind, Cmp, Condition, ContextIs, DeviceMatch,
+    EventId, MappingOp, Matcher, PersonId, PlaceCondition, PlaceZone, PlaceZoneKey, Rule, RuleId,
+    RuleKind, Schedule, Scope, SilencePolicy, Source, Target, TimeMs, Window,
 };
 
 use crate::facts::{Counted, ExplainedAggregate, Facts};
-use crate::index::{first_id, Delta, Index, MappingRec};
+use crate::index::{first_id, Delta, Index, MappingRec, PlaceRec};
 use crate::store::{ActOwned, Stored};
 use crate::time;
 
@@ -76,7 +76,9 @@ pub(crate) struct Deps {
     /// It has an aggregate over its target: usage, opens and unlocks matter.
     pub target: bool,
     pub context: bool,
-    /// Its silence policy isn't `ignore`: heartbeats matter.
+    /// It has a `Condition::Place` anywhere in `when` or `unless`.
+    pub place: bool,
+    /// Its silence policy isn't `ignore` (or it matches on device platform): heartbeats matter.
     pub heartbeats: bool,
     /// The event types its `events` sources name.
     pub kinds: Vec<String>,
@@ -99,6 +101,11 @@ impl Deps {
                 Condition::All(parts) | Condition::Any(parts) => conditions.extend(parts),
                 Condition::Not(inner) => conditions.push(inner),
                 Condition::Context(_) => deps.context = true,
+                Condition::Device(DeviceMatch::Platform(_)) => deps.heartbeats = true,
+                Condition::Place(_) => {
+                    deps.place = true;
+                    deps.context = true;
+                }
                 Condition::Aggregate(aggregate) => match &aggregate.source {
                     Source::Events { kind, .. } => {
                         if !deps.kinds.contains(kind) {
@@ -598,22 +605,35 @@ impl<'a> Env<'a> {
             })
     }
 
-    /// Reports when mappings the relay stamped later than now start to count.
+    /// Reports when mappings and places the relay stamped later than now start to count.
     pub fn note_future_mappings(&self, w: &Waker) {
         for received in self.ix.mappings.list.iter().filter_map(|m| m.received) {
             w.note(received);
             w.note(received.plus(1));
         }
+        for received in self.ix.places.list.iter().filter_map(|p| p.received) {
+            w.note(received);
+            w.note(received.plus(1));
+        }
     }
 
-    /// Reports when the next stamped mapping would start to count against
-    /// `b` as a loosening.
+    /// Reports when the next stamped mapping or place change would start to
+    /// count against `b` as a loosening.
     pub fn note_mapping_maturity(&self, b: &RuleEntry, cache: &mut RuleCache, w: &Waker) {
         let times = |env: &Self| -> Vec<TimeMs> {
-            let mappings = env.ix.mappings.list.iter();
-            mappings
-                .filter_map(|m| env.loosening_from(m.received?, b, m.event.as_str()))
-                .collect()
+            let mappings = env
+                .ix
+                .mappings
+                .list
+                .iter()
+                .filter_map(|m| env.loosening_from(m.received?, b, m.event.as_str()));
+            let places = env
+                .ix
+                .places
+                .list
+                .iter()
+                .filter_map(|p| env.loosening_from(p.received?, b, p.event.as_str()));
+            mappings.chain(places).collect()
         };
         if b.received.is_none() {
             // Unsent: "no newer than the block" moves with the clock.
@@ -694,7 +714,7 @@ impl<'a> Env<'a> {
                 continue;
             }
             if self.allow_wins(a, b, &w) {
-                if !a_frame.when {
+                if !a_frame.when || a.deps.place {
                     bound = bound.min(a_frame.when_bound);
                 }
             } else if b.retirable {
@@ -738,6 +758,39 @@ impl<'a> Env<'a> {
             }
         }
         if has_unsent_mapping && has_now_mapping {
+            bound = Bound::AnyMoment;
+        }
+
+        // Place bound: mirror of mapping bound for `core/place` events.
+        let mut has_unsent_place = false;
+        let mut has_now_place = false;
+        for p in &self.ix.places.list {
+            let Some(p_recv) = p.received else {
+                has_unsent_place = true;
+                continue;
+            };
+            if p_recv > self.now {
+                bound = bound.min(Bound::Until(p_recv));
+                continue;
+            }
+            if p_recv == self.now {
+                has_now_place = true;
+            }
+            if p.add_allow && b.retirable && b.received.is_some_and(|b_recv| p_recv > b_recv) {
+                let matured = self
+                    .loosening_from(p_recv, b, p.event.as_str())
+                    .is_some_and(|from| from <= self.now);
+                if !matured {
+                    let min_from = without_approver(p_recv);
+                    if min_from > self.now {
+                        bound = bound.min(Bound::Until(min_from));
+                    } else {
+                        bound = Bound::AnyMoment;
+                    }
+                }
+            }
+        }
+        if has_unsent_place && has_now_place {
             bound = Bound::AnyMoment;
         }
 
@@ -927,11 +980,198 @@ impl<'a> Env<'a> {
         (at <= self.now).then_some((at, &m.event))
     }
 
+    /// Evaluates an allow rule's `when` condition against a specific block `b`,
+    /// so `core/place` edits that loosen `a` wait out `b`'s retirement terms.
+    pub fn allow_when_against(&self, a: &RuleEntry, b: &RuleEntry) -> bool {
+        if !a.deps.place {
+            return true;
+        }
+        let mut scratch = RuleCache::default();
+        let mut eval = RuleEval::new(self, a, &mut scratch, b);
+        eval.cond(&a.rule.when, &mut 0, false, false).0
+    }
+
+    /// Evaluates one rule's `Place` condition under `view` (`strict_true` sets
+    /// the fail-closed result when sensors are unavailable or stale).
+    pub(crate) fn place_holds(
+        &self,
+        rule: &RuleEntry,
+        pc: &PlaceCondition,
+        view: View,
+        strict_true: bool,
+        w: &Waker,
+    ) -> bool {
+        let active_zones = self.active_place_zones(&pc.name, view, w);
+        let mut has_circles = false;
+        let mut has_wifis = false;
+        for z in &active_zones {
+            match z {
+                PlaceZone::Circle { .. } => has_circles = true,
+                PlaceZone::Wifi { .. } => has_wifis = true,
+            }
+        }
+        if !has_circles && !has_wifis {
+            return false;
+        }
+
+        let mut wifi_known = false;
+        if has_wifis {
+            if let Some((_, ssid)) = self.latest_context_at_or_before("network", w) {
+                wifi_known = true;
+                if active_zones
+                    .iter()
+                    .any(|z| matches!(z, PlaceZone::Wifi { ssid: s } if s == ssid))
+                {
+                    return true;
+                }
+            }
+        }
+
+        let mut circle_known = false;
+        if has_circles {
+            let max_age = ms(pc.effective_max_age_ms());
+            let candidates: Vec<&ClientId> = match pc.scope {
+                Scope::Local => vec![&self.facts.this_device],
+                Scope::Shared => self
+                    .facts
+                    .clients
+                    .iter()
+                    .filter(|(_, c)| {
+                        if let Some(rev) = c.revoked {
+                            w.note(rev);
+                            if rev <= self.now {
+                                return false;
+                            }
+                        }
+                        c.kind == ClientKind::Device && !c.keeper && c.person == rule.rule.subject
+                    })
+                    .map(|(id, _)| id)
+                    .collect(),
+            };
+            for device in candidates {
+                let Some(fixes) = self.ix.locations.get(device) else {
+                    continue;
+                };
+                if let Some(((next_t, _), _)) = fixes.range((self.now.plus(1), first_id())..).next()
+                {
+                    w.note(*next_t);
+                }
+                let Some(((fix_time, _), loc)) = fixes
+                    .range(..=(self.now, EventId::new_unchecked("\u{10ffff}")))
+                    .next_back()
+                else {
+                    continue;
+                };
+                let expires_at = fix_time.plus(max_age).plus(1);
+                if self.now.since(*fix_time) <= max_age {
+                    if let Some((lat, lon)) = loc.coords() {
+                        w.note(expires_at);
+                        circle_known = true;
+                        if active_zones.iter().any(|z| z.contains_point(lat, lon)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!has_circles || circle_known) && (!has_wifis || wifi_known) {
+            false
+        } else {
+            strict_true
+        }
+    }
+
+    fn active_place_zones<'p>(&'p self, name: &str, view: View, w: &Waker) -> Vec<&'p PlaceZone> {
+        let Some(indices) = self.ix.places.by_name.get(name) else {
+            return Vec::new();
+        };
+        let mut latest: BTreeMap<PlaceZoneKey, ((TimeMs, &'p EventId), MappingOp, &'p PlaceZone)> =
+            BTreeMap::new();
+        for &i in indices {
+            let p = &self.ix.places.list[i];
+            let Some(order) = self.place_counts(p, view, w) else {
+                continue;
+            };
+            let key = p.zone.key();
+            match latest.get_mut(&key) {
+                Some(slot) if slot.0 >= order => {}
+                Some(slot) => *slot = (order, p.op, &p.zone),
+                None => {
+                    latest.insert(key, (order, p.op, &p.zone));
+                }
+            }
+        }
+        latest
+            .into_values()
+            .filter(|(_, op, _)| *op == MappingOp::Add)
+            .map(|(_, _, z)| z)
+            .collect()
+    }
+
+    fn place_counts<'p>(
+        &self,
+        p: &'p PlaceRec,
+        view: View,
+        w: &Waker,
+    ) -> Option<(TimeMs, &'p EventId)> {
+        if let Some(received) = p.received {
+            w.note(received);
+            w.note(received.plus(1));
+        }
+        let at = if p.op == view.stricter {
+            if !p
+                .add_block
+                .as_ref()
+                .is_some_and(|cap| view.against.within(cap))
+            {
+                return None;
+            }
+            if p.received.is_none() {
+                w.volatile.set(true);
+            }
+            p.received.unwrap_or(self.now)
+        } else {
+            if !p.add_allow {
+                return None;
+            }
+            let received = p.received?;
+            let from = self.loosening_from(received, view.against, p.event.as_str())?;
+            w.note(from);
+            if from > self.now {
+                return None;
+            }
+            received
+        };
+        (at <= self.now).then_some((at, &p.event))
+    }
+
+    fn latest_context_at_or_before(&self, key: &str, w: &Waker) -> Option<(TimeMs, &str)> {
+        let values = self.ix.context.get(key)?;
+        if let Some(((next_t, _), _)) = values.range((self.now.plus(1), first_id())..).next() {
+            w.note(*next_t);
+        }
+        values
+            .range(..=(self.now, EventId::new_unchecked("\u{10ffff}")))
+            .next_back()
+            .map(|((t, _), v)| (*t, v.as_str()))
+    }
+
+    fn this_platform(&self) -> Option<&str> {
+        self.facts.this_platform.as_deref().or_else(|| {
+            self.ix
+                .device_platforms
+                .get(&self.facts.this_device)
+                .and_then(|m| m.values().next_back())
+                .map(String::as_str)
+        })
+    }
+
     /// What the rule's target aggregates count now. Works on a scratch cache,
     /// so it changes nothing kept.
     pub fn explain(&self, r: &RuleEntry) -> Vec<ExplainedAggregate> {
         let mut cache = RuleCache::default();
-        RuleEval::new(self, r, &mut cache).explain()
+        RuleEval::new(self, r, &mut cache, r).explain()
     }
 
     // ---- frames ----
@@ -940,7 +1180,7 @@ impl<'a> Env<'a> {
     pub fn frame<'c>(&self, r: &RuleEntry, cache: &'c mut RuleCache) -> &'c Frame {
         let good = cache.frame.as_ref().is_some_and(|frame| frame.good(self));
         let kept = if good { cache.frame.take() } else { None };
-        let frame = kept.unwrap_or_else(|| RuleEval::new(self, r, cache).frame());
+        let frame = kept.unwrap_or_else(|| RuleEval::new(self, r, cache, r).frame());
         cache.frame.insert(frame)
     }
 }
@@ -949,6 +1189,8 @@ impl<'a> Env<'a> {
 struct RuleEval<'e, 'a, 'c> {
     env: &'e Env<'a>,
     r: &'e RuleEntry,
+    /// The block against which `core/place` loosening delays are judged.
+    view_against: &'e RuleEntry,
     cache: &'c mut RuleCache,
     w: Waker,
     /// Wakes from matching this device's activities, which outlive the frame.
@@ -958,7 +1200,12 @@ struct RuleEval<'e, 'a, 'c> {
 }
 
 impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
-    fn new(env: &'e Env<'a>, r: &'e RuleEntry, cache: &'c mut RuleCache) -> Self {
+    fn new(
+        env: &'e Env<'a>,
+        r: &'e RuleEntry,
+        cache: &'c mut RuleCache,
+        view_against: &'e RuleEntry,
+    ) -> Self {
         let now = env.now;
         let memo = &mut cache.memo;
         let stale = memo.at > now
@@ -974,6 +1221,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         Self {
             env,
             r,
+            view_against,
             cache,
             w: Waker::new(now),
             memo_w: Waker::new(now),
@@ -1016,7 +1264,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 frame.when = true;
                 frame.when_bound = Bound::Never;
             } else {
-                let (holds, mut when_bound) = self.cond(&r.rule.when, &mut 0, false);
+                let (holds, mut when_bound) = self.cond(&r.rule.when, &mut 0, false, block);
                 let enforced = block
                     && r.rule.on_silence.policy == SilencePolicy::Enforce
                     && !self.silent_since().is_empty();
@@ -1030,7 +1278,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 if let Some(exit) = &r.rule.unless {
                     let mut first = 0;
                     walk_aggregates(&r.rule.when, &mut |_| first += 1);
-                    let (open, _) = self.cond(&exit.when, &mut first, true);
+                    let (open, _) = self.cond(&exit.when, &mut first, true, false);
                     frame.exit_open = Some(open);
                     match exit.grants_ms {
                         None => {
@@ -1085,7 +1333,15 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
     /// Evaluates every branch, without short-circuiting, so aggregates are
     /// numbered consistently and every boundary is reported. Returns whether
     /// the condition holds and how long that truth value is certain to last.
-    fn cond(&mut self, c: &Condition, next: &mut u32, in_exit: bool) -> (bool, Bound) {
+    /// `strict_true` is `true` when returning `true` is the stricter side
+    /// (block `when`, flipped across `Not`), and `false` otherwise.
+    fn cond(
+        &mut self,
+        c: &Condition,
+        next: &mut u32,
+        in_exit: bool,
+        strict_true: bool,
+    ) -> (bool, Bound) {
         match c {
             Condition::Always => (true, Bound::Never),
             Condition::All(parts) => {
@@ -1093,7 +1349,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 let mut min_all = Bound::Never;
                 let mut max_false = Bound::AnyMoment;
                 for p in parts {
-                    let (holds, bound) = self.cond(p, next, in_exit);
+                    let (holds, bound) = self.cond(p, next, in_exit, strict_true);
                     min_all = min_all.min(bound);
                     if !holds {
                         all = false;
@@ -1107,7 +1363,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 let mut min_all = Bound::Never;
                 let mut max_true = Bound::AnyMoment;
                 for p in parts {
-                    let (holds, bound) = self.cond(p, next, in_exit);
+                    let (holds, bound) = self.cond(p, next, in_exit, strict_true);
                     min_all = min_all.min(bound);
                     if holds {
                         any = true;
@@ -1117,7 +1373,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 (any, if any { max_true } else { min_all })
             }
             Condition::Not(inner) => {
-                let (holds, bound) = self.cond(inner, next, in_exit);
+                let (holds, bound) = self.cond(inner, next, in_exit, !strict_true);
                 (!holds, bound)
             }
             Condition::Aggregate(aggregate) => {
@@ -1138,15 +1394,69 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                     (false, Bound::Never)
                 }
             }
-            Condition::Context(context) => (
-                self.env
-                    .ix
-                    .context
-                    .get(context.key.as_str())
-                    .and_then(|values| values.values().next_back())
-                    .is_some_and(|value| *value == context.is),
-                Bound::AnyMoment,
-            ),
+            Condition::Context(context) => {
+                (self.context_holds(context, strict_true), Bound::AnyMoment)
+            }
+            Condition::Device(dev) => match dev {
+                DeviceMatch::Client(id) => (*id == self.env.facts.this_device, Bound::Never),
+                DeviceMatch::Platform(platform) => match self.env.this_platform() {
+                    Some(mine) => {
+                        let bound = if self.env.facts.this_platform.is_some() {
+                            Bound::Never
+                        } else {
+                            Bound::AnyMoment
+                        };
+                        (mine == platform.as_str(), bound)
+                    }
+                    None => (strict_true, Bound::AnyMoment),
+                },
+            },
+            Condition::Place(pc) => {
+                let view = View {
+                    against: self.view_against,
+                    stricter: if strict_true {
+                        MappingOp::Add
+                    } else {
+                        MappingOp::Remove
+                    },
+                };
+                let holds = self.env.place_holds(self.r, pc, view, strict_true, &self.w);
+                (holds, Bound::AnyMoment)
+            }
+        }
+    }
+
+    fn context_holds(&self, context: &ContextIs, strict_true: bool) -> bool {
+        let unknown = || {
+            if context.fail_closed {
+                strict_true
+            } else {
+                false
+            }
+        };
+        if let Some(max_age_ms) = context.max_age_ms {
+            let max_age = ms(max_age_ms);
+            let Some((time, value)) = self.env.latest_context_at_or_before(&context.key, &self.w)
+            else {
+                return unknown();
+            };
+            if self.env.now.since(time) <= max_age {
+                self.w.note(time.plus(max_age).plus(1));
+                value == context.is
+            } else {
+                unknown()
+            }
+        } else {
+            match self
+                .env
+                .ix
+                .context
+                .get(context.key.as_str())
+                .and_then(|values| values.values().next_back())
+            {
+                Some(value) => *value == context.is,
+                None => unknown(),
+            }
         }
     }
 

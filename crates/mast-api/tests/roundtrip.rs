@@ -986,3 +986,36 @@ async fn unlock_grants_roundtrip() {
 
     server.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn places_and_context_roundtrip() {
+    let backend = FakeBackend::new();
+    let server = Server::start(backend).await;
+    let client = Client::new(&server.socket);
+
+    assert!(client.places().await.unwrap().places.is_empty());
+
+    let added = client
+        .change_place(&mast_model::Place {
+            op: mast_model::MappingOp::Add,
+            name: "Office".into(),
+            zone: mast_model::PlaceZone::Circle {
+                lat: -33.8688,
+                lon: 151.2093,
+                radius_m: 150.0,
+            },
+        })
+        .await
+        .unwrap();
+    assert!(!added.event.as_str().is_empty());
+
+    let list = client.places().await.unwrap();
+    assert_eq!(list.places.len(), 1);
+    assert_eq!(list.places[0].name, "Office");
+    assert_eq!(list.places[0].zones.len(), 1);
+
+    let ctx = client.context().await.unwrap();
+    assert!(!ctx.needs_location);
+
+    server.stop().await.unwrap();
+}

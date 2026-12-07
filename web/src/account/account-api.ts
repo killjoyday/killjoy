@@ -11,11 +11,14 @@
 import { type MastEvent, MastError, NotAllowedError, type Published } from '@mast/client';
 import { Api, ApiError, type DetailQuery } from '../api/client';
 import type {
+  ContextResponse,
   Decision,
   Devices,
   Events,
   Mapping,
   NewRule,
+  Place,
+  Places,
   Proposals,
   Recorded,
   Releases,
@@ -162,6 +165,8 @@ export class AccountApi extends Api {
   override proposals = async (): Promise<Proposals> => core(() => this.session.core.proposals(this.#now()));
   override unlockRequests = async (q: UnlockRequestsQuery = {}): Promise<UnlockRequests> =>
     core(() => this.session.core.unlock_requests(JSON.stringify(q), this.#now()));
+  override places = async (): Promise<Places> => core(() => this.session.core.places(this.#now()));
+  override context = async (): Promise<ContextResponse> => core(() => this.session.core.context(this.#now()));
   override events = async (q: {
     type?: string;
     stream_class?: StreamClass;
@@ -221,6 +226,17 @@ export class AccountApi extends Api {
     try {
       const published = await this.session.client.changeMapping(mapping, { time });
       this.#written(published, 'core/mapping', mapping, time);
+      return { event: published.id };
+    } catch (error) {
+      throw refused(error);
+    }
+  };
+
+  override changePlace = async (place: Place): Promise<Recorded> => {
+    const time = this.#now();
+    try {
+      const published = await this.session.client.changePlace(place, { time });
+      this.#written(published, 'core/place', place, time);
       return { event: published.id };
     } catch (error) {
       throw refused(error);

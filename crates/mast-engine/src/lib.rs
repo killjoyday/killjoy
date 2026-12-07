@@ -156,6 +156,7 @@ impl Derived {
         let device_zone = time::parse_zone(zone);
         self.zone = zone.to_owned();
         self.ix.mappings.refresh();
+        self.ix.places.refresh();
         self.slots.clear();
         self.by_rule.clear();
         self.awaiting.clear();
@@ -528,6 +529,7 @@ impl Engine {
                 !allows.iter().any(|a| {
                     env.matches(&a.rule.target, &act, View::allow(b), &w)
                         && env.allow_wins(a, b, &w)
+                        && env.allow_when_against(a, b)
                 })
             })
             .map(|b| Restriction {

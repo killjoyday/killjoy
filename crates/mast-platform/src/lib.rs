@@ -21,6 +21,8 @@ pub mod observe_signal {
     pub const NOTIFICATION: &str = "notification";
     pub const IDLE: &str = "idle";
     pub const ITEMS: &str = "items";
+    pub const CONTEXT: &str = "context";
+    pub const LOCATION: &str = "location";
 }
 
 /// Boxed `Send` future returned by object-safe platform traits.
@@ -46,7 +48,7 @@ pub fn now_ms() -> TimeMs {
 }
 
 /// A timestamped event reported by an [`Observer`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Observation {
     pub at: TimeMs,
     pub kind: ObservationKind,
@@ -58,8 +60,17 @@ impl Observation {
     }
 }
 
+/// A geographic fix reported by a platform's location observer.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct GeoFix {
+    pub lat: f64,
+    pub lon: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy_m: Option<f64>,
+}
+
 /// Activity and session transitions reported by a platform.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObservationKind {
     /// Foreground window or app changed. `None` means no window is focused.
@@ -79,6 +90,10 @@ pub enum ObservationKind {
     Unlocked,
     /// A notification arrived from `app`.
     Notification { app: String },
+    /// A context key (`network`, `focus_mode`, ...) changed on this device.
+    Context { key: String, value: String },
+    /// Geographic fix, or `None` when location is unavailable or denied.
+    Location(Option<GeoFix>),
 }
 
 /// The foreground app or window.

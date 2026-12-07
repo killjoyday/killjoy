@@ -12,6 +12,7 @@ macro_rules! core_events {
     ($( $(#[$meta:meta])* $variant:ident($ty:ty) => $name:literal, )*) => {
         /// A core event, parsed from a [`Body`].
         #[derive(Debug, Clone, PartialEq)]
+        #[allow(clippy::large_enum_variant)]
         pub enum CoreEvent {
             $( $(#[$meta])* $variant($ty), )*
         }
@@ -70,6 +71,8 @@ core_events! {
     Retire(Retire) => "core/retire",
     Cancel(Cancel) => "core/cancel",
     Mapping(Mapping) => "core/mapping",
+    Place(Place) => "core/place",
+    Location(Location) => "core/location",
     Release(Release) => "core/release",
     Contribution(Contribution) => "core/contribution",
     Heartbeat(Heartbeat) => "core/heartbeat",
@@ -84,13 +87,14 @@ core_events! {
 
 /// The core types a device publishes through a slot, where a newer event
 /// replaces the older one. Every other core type is appended and must stand.
-const REPLACED_CORE_TYPES: [&str; 6] = [
+const REPLACED_CORE_TYPES: [&str; 7] = [
     "core/total",
     "core/contribution",
     "core/heartbeat",
     "core/capabilities",
     "core/snapshot",
     "core/directory",
+    "core/location",
 ];
 
 /// Whether an event of this type may carry a slot. Rules, retirements,
@@ -545,6 +549,177 @@ pub enum Label {
     Service(String),
 }
 
+/// Wire type name of [`Place`].
+pub const PLACE_EVENT: &str = "core/place";
+/// Wire type name of [`Location`].
+pub const LOCATION_EVENT: &str = "core/location";
+/// Default maximum age (15 minutes) for a location fix before place
+/// conditions treat it as unknown and fail closed.
+pub const DEFAULT_LOCATION_MAX_AGE_MS: u64 = 15 * 60 * 1000;
+/// Maximum allowed radius for a circular place zone (100 km).
+pub const MAX_PLACE_RADIUS_M: f64 = 100_000.0;
+
+/// Adds or removes a zone from a named place (`docs/protocol.md`, "Places").
+/// Goes in the account's `rules` stream and is counted in [`RULES_LOG_TYPES`].
+/// Like [`Mapping`], a change that makes a block stricter counts at once, while
+/// a change that makes a block looser waits out that block's retirement terms.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Place {
+    pub op: MappingOp,
+    /// Name of the place, such as `"Home"` or `"Office"`.
+    pub name: String,
+    pub zone: PlaceZone,
+}
+
+impl Place {
+    /// Checks that the place name and zone parameters are valid.
+    pub fn validate(&self) -> Result<(), crate::ModelError> {
+        let bad = |why: &str| Err(crate::ModelError::InvalidPlace(why.to_owned()));
+        if self.name.trim().is_empty() || self.name != self.name.trim() {
+            return bad("place name must be non-empty with no leading or trailing whitespace");
+        }
+        self.zone.validate()
+    }
+}
+
+/// One geographic circle or Wi-Fi network belonging to a named [`Place`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlaceZone {
+    /// A geographic circle centred at (`lat`, `lon`) with radius `radius_m` metres.
+    Circle { lat: f64, lon: f64, radius_m: f64 },
+    /// A Wi-Fi network name (SSID).
+    Wifi { ssid: String },
+}
+
+/// Canonical, hashable/orderable identity for a [`PlaceZone`], used to match
+/// `Add` and `Remove` events for the same zone.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PlaceZoneKey {
+    Circle {
+        lat_bits: u64,
+        lon_bits: u64,
+        radius_bits: u64,
+    },
+    Wifi(String),
+}
+
+fn norm_f64_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+impl PlaceZone {
+    pub fn validate(&self) -> Result<(), crate::ModelError> {
+        let bad = |why: &str| Err(crate::ModelError::InvalidPlace(why.to_owned()));
+        match self {
+            Self::Circle { lat, lon, radius_m } => {
+                if !lat.is_finite() || !(-90.0..=90.0).contains(lat) {
+                    return bad("latitude must be between -90 and 90");
+                }
+                if !lon.is_finite() || !(-180.0..=180.0).contains(lon) {
+                    return bad("longitude must be between -180 and 180");
+                }
+                if !radius_m.is_finite() || *radius_m <= 0.0 || *radius_m > MAX_PLACE_RADIUS_M {
+                    return bad("radius_m must be greater than 0 and at most 100000 metres");
+                }
+                Ok(())
+            }
+            Self::Wifi { ssid } => {
+                if ssid.trim().is_empty() {
+                    return bad("Wi-Fi SSID must not be empty");
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn key(&self) -> PlaceZoneKey {
+        match self {
+            Self::Circle { lat, lon, radius_m } => PlaceZoneKey::Circle {
+                lat_bits: norm_f64_bits(*lat),
+                lon_bits: norm_f64_bits(*lon),
+                radius_bits: norm_f64_bits(*radius_m),
+            },
+            Self::Wifi { ssid } => PlaceZoneKey::Wifi(ssid.clone()),
+        }
+    }
+
+    /// Whether a geographic point (`lat`, `lon`) falls within this circle.
+    /// Returns `false` for non-circle zones.
+    pub fn contains_point(&self, lat: f64, lon: f64) -> bool {
+        match self {
+            Self::Circle {
+                lat: clat,
+                lon: clon,
+                radius_m,
+            } => haversine_m(lat, lon, *clat, *clon) <= *radius_m,
+            Self::Wifi { .. } => false,
+        }
+    }
+}
+
+/// Great-circle distance in metres between two WGS-84 latitude/longitude pairs
+/// (mean Earth radius 6,371,000 m).
+pub fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    const EARTH_RADIUS_M: f64 = 6_371_000.0;
+    let dlat = (lat2 - lat1).to_radians();
+    let dlon = (lon2 - lon1).to_radians();
+    let a = (dlat / 2.0).sin().powi(2)
+        + lat1.to_radians().cos() * lat2.to_radians().cos() * (dlon / 2.0).sin().powi(2);
+    let c = 2.0 * a.clamp(0.0, 1.0).sqrt().asin();
+    EARTH_RADIUS_M * c
+}
+
+/// The sending device's latest geographic fix. Replaced through its slot in the
+/// `state` stream so at most one encrypted fix per device is ever kept (no
+/// location history). Absent `lat`/`lon` signals that location is unavailable
+/// (permission revoked or GPS off), so place rules fail closed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Location {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lon: Option<f64>,
+    /// Horizontal accuracy radius in metres, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy_m: Option<f64>,
+}
+
+impl Location {
+    pub fn fix(lat: f64, lon: f64, accuracy_m: Option<f64>) -> Self {
+        Self {
+            lat: Some(lat),
+            lon: Some(lon),
+            accuracy_m,
+        }
+    }
+
+    pub fn unavailable() -> Self {
+        Self::default()
+    }
+
+    /// Validated coordinates if both `lat` and `lon` are present and in range.
+    pub fn coords(&self) -> Option<(f64, f64)> {
+        let (lat, lon) = (self.lat?, self.lon?);
+        if lat.is_finite()
+            && (-90.0..=90.0).contains(&lat)
+            && lon.is_finite()
+            && (-180.0..=180.0).contains(&lon)
+        {
+            Some((lat, lon))
+        } else {
+            None
+        }
+    }
+}
+
 /// One device's contribution to one shared aggregate for the current window.
 /// Replaced through its slot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -603,12 +778,14 @@ pub struct RulesLog {
 /// The event types a [`RulesLog`] counts. Attestations are among them
 /// because an acceptance ([`Attestation::accept`]) is one: a relay that held
 /// it back would keep a rule from counting, which is the looser side. So are
-/// releases, which loosen once they take effect.
-pub const RULES_LOG_TYPES: [&str; 6] = [
+/// releases, which loosen once they take effect, and places, whose zones
+/// govern `place` conditions.
+pub const RULES_LOG_TYPES: [&str; 7] = [
     "core/rule",
     "core/retire",
     "core/cancel",
     "core/mapping",
+    "core/place",
     "core/attestation",
     "core/release",
 ];
@@ -749,6 +926,8 @@ pub struct Proposal {
     pub retire: Option<RuleId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mapping: Option<Mapping>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
 }
@@ -756,7 +935,10 @@ pub struct Proposal {
 impl Proposal {
     /// Whether it asks for anything.
     pub fn is_empty(&self) -> bool {
-        self.add.is_none() && self.retire.is_none() && self.mapping.is_none()
+        self.add.is_none()
+            && self.retire.is_none()
+            && self.mapping.is_none()
+            && self.place.is_none()
     }
 }
 
@@ -871,7 +1053,12 @@ mod tests {
 
     #[test]
     fn only_replaced_types_may_have_a_slot() {
-        for kind in ["core/heartbeat", "core/contribution", "core/total"] {
+        for kind in [
+            "core/heartbeat",
+            "core/contribution",
+            "core/total",
+            "core/location",
+        ] {
             assert!(may_have_slot(kind), "{kind}");
         }
         for kind in [
@@ -879,6 +1066,7 @@ mod tests {
             "core/retire",
             "core/cancel",
             "core/mapping",
+            "core/place",
             "core/release",
             "core/receipt",
             "core/foreground",
@@ -891,9 +1079,40 @@ mod tests {
         ] {
             assert!(!may_have_slot(kind), "{kind}");
         }
+        assert!(RULES_LOG_TYPES.contains(&PLACE_EVENT));
+        assert!(!RULES_LOG_TYPES.contains(&LOCATION_EVENT));
         assert!(!RULES_LOG_TYPES.contains(&UNLOCK_REQUEST));
         assert!(!RULES_LOG_TYPES.contains(&UNLOCK_ANSWER));
         assert!(may_have_slot("app.strava/run"));
+    }
+
+    #[test]
+    fn place_and_location_round_trip_and_haversine() {
+        let place = CoreEvent::Place(Place {
+            op: MappingOp::Add,
+            name: "Office".into(),
+            zone: PlaceZone::Circle {
+                lat: -33.8688,
+                lon: 151.2093,
+                radius_m: 150.0,
+            },
+        });
+        let body = place.to_body(TimeMs(1_796_500_000_000));
+        assert_eq!(body.kind, PLACE_EVENT);
+        assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(place));
+
+        let loc = CoreEvent::Location(Location::fix(-33.8688, 151.2093, Some(12.5)));
+        let body = loc.to_body(TimeMs(1_796_500_000_000));
+        assert_eq!(body.kind, LOCATION_EVENT);
+        assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(loc));
+
+        let unavail = CoreEvent::Location(Location::unavailable());
+        let body = unavail.to_body(TimeMs(1_796_500_000_000));
+        assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(unavail));
+
+        // 0.001 deg latitude is ~111.2 m.
+        let d = haversine_m(-33.8688, 151.2093, -33.8698, 151.2093);
+        assert!((110.0..=112.5).contains(&d), "distance was {d}");
     }
 
     #[test]

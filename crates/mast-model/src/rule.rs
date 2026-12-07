@@ -229,6 +229,11 @@ pub enum Condition {
         to: TimeMs,
     },
     Context(ContextIs),
+    /// Holds on a matching device or platform. Requires `min_version >= 4`.
+    Device(DeviceMatch),
+    /// Holds while inside an active zone of a named place (`core/place`).
+    /// Requires `min_version >= 4`.
+    Place(PlaceCondition),
 }
 
 impl Condition {
@@ -245,6 +250,8 @@ impl Condition {
                 _ if aggregate.target.is_some() => 2,
                 _ => 1,
             },
+            Self::Device(_) | Self::Place(_) => 4,
+            Self::Context(ctx) if ctx.fail_closed || ctx.max_age_ms.is_some() => 4,
             _ => 1,
         }
     }
@@ -280,6 +287,9 @@ impl Condition {
             Self::Between { from, to } if to <= from => Err(ModelError::InvalidRule(
                 "a between window must end after it starts".into(),
             )),
+            Self::Context(ctx) => ctx.validate(),
+            Self::Device(dev) => dev.validate(),
+            Self::Place(place) => place.validate(),
             _ => Ok(()),
         }
     }
@@ -402,13 +412,148 @@ impl Schedule {
     }
 }
 
+fn is_false_bool(v: &bool) -> bool {
+    !*v
+}
+
 /// Holds while the latest `core/context` value for `key` on this device equals `is`.
-/// Well-known keys: `location`, `network`, `calendar`, `focus_mode`, `session_cause`.
+/// Well-known keys: `location`, `network`, `calendar`, `focus_mode`, `session_cause`, `audible`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ContextIs {
     pub key: String,
     pub is: String,
+    /// When `true`, an absent or stale reading fails closed according to rule
+    /// polarity (holds in a block's `when`, does not hold in `unless` or an
+    /// allow's `when`, flipping across `not`). Requires `min_version >= 4`.
+    #[serde(default, skip_serializing_if = "is_false_bool")]
+    pub fail_closed: bool,
+    /// Optional freshness window in milliseconds. Readings older than this are
+    /// treated as unknown. Requires `min_version >= 4`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_ms: Option<u64>,
+}
+
+impl ContextIs {
+    pub fn new(key: impl Into<String>, is: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            is: is.into(),
+            fail_closed: false,
+            max_age_ms: None,
+        }
+    }
+
+    pub fn strict(key: impl Into<String>, is: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            is: is.into(),
+            fail_closed: true,
+            max_age_ms: None,
+        }
+    }
+
+    fn validate(&self) -> Result<(), ModelError> {
+        if self.key.trim().is_empty() {
+            return Err(ModelError::InvalidRule(
+                "context key must not be empty".into(),
+            ));
+        }
+        if self.max_age_ms == Some(0) {
+            return Err(ModelError::InvalidRule(
+                "context max_age_ms must be greater than zero".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Matches the device evaluating the rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceMatch {
+    /// A specific device (`ClientId`).
+    Client(ClientId),
+    /// Any device reporting this platform (e.g. `"android"`, `"linux"`, `"windows"`, `"macos"`, `"ios"`).
+    Platform(String),
+}
+
+impl DeviceMatch {
+    fn validate(&self) -> Result<(), ModelError> {
+        match self {
+            Self::Client(_) => Ok(()),
+            Self::Platform(p) if !p.trim().is_empty() && p == p.trim() => Ok(()),
+            Self::Platform(_) => Err(ModelError::InvalidRule(
+                "device platform must be non-empty with no surrounding whitespace".into(),
+            )),
+        }
+    }
+}
+
+fn default_local_scope() -> Scope {
+    Scope::Local
+}
+
+fn is_local_scope(scope: &Scope) -> bool {
+    *scope == Scope::Local
+}
+
+/// Holds while inside at least one active zone of a named [`crate::Place`].
+/// Always fails closed when location or network state is unavailable or stale.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PlaceCondition {
+    /// Place name matching [`crate::Place::name`].
+    pub name: String,
+    /// `local` (default) uses only this device's sensors; `shared` also uses
+    /// fresh `core/location` fixes from any valid device of `rule.subject`.
+    #[serde(
+        default = "default_local_scope",
+        skip_serializing_if = "is_local_scope"
+    )]
+    pub scope: Scope,
+    /// Maximum age of a location fix in milliseconds before it is treated as
+    /// unknown. Defaults to [`crate::DEFAULT_LOCATION_MAX_AGE_MS`] (15 min).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_ms: Option<u64>,
+}
+
+impl PlaceCondition {
+    pub fn local(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            scope: Scope::Local,
+            max_age_ms: None,
+        }
+    }
+
+    pub fn shared(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            scope: Scope::Shared,
+            max_age_ms: None,
+        }
+    }
+
+    pub fn effective_max_age_ms(&self) -> u64 {
+        self.max_age_ms
+            .unwrap_or(crate::DEFAULT_LOCATION_MAX_AGE_MS)
+    }
+
+    fn validate(&self) -> Result<(), ModelError> {
+        if self.name.trim().is_empty() || self.name != self.name.trim() {
+            return Err(ModelError::InvalidRule(
+                "place name must be non-empty with no surrounding whitespace".into(),
+            ));
+        }
+        if self.max_age_ms == Some(0) {
+            return Err(ModelError::InvalidRule(
+                "place max_age_ms must be greater than zero".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Who may approve an unlock request for an approval exit.
@@ -970,5 +1115,34 @@ mod tests {
             }
         }
         assert!(both_from.validate().is_err());
+
+        // Model v4 conditions: Device, Place, and strict/fresh ContextIs.
+        let mut dev_rule = rule.clone();
+        dev_rule.when = Condition::Device(DeviceMatch::Platform("android".into()));
+        assert_eq!(dev_rule.required_version(), 4);
+        assert!(dev_rule.validate().is_err());
+        dev_rule.min_version = 4;
+        dev_rule.validate().unwrap();
+
+        let mut place_rule = rule.clone();
+        place_rule.when = Condition::Place(PlaceCondition::shared("Office"));
+        assert_eq!(place_rule.required_version(), 4);
+        assert!(place_rule.validate().is_err());
+        place_rule.min_version = 4;
+        place_rule.validate().unwrap();
+
+        let mut strict_ctx = rule.clone();
+        strict_ctx.when = Condition::Context(ContextIs::strict("network", "HomeWiFi"));
+        assert_eq!(strict_ctx.required_version(), 4);
+        assert!(strict_ctx.validate().is_err());
+        strict_ctx.min_version = 4;
+        strict_ctx.validate().unwrap();
+
+        // Plain ContextIs stays v1 and omits default fields on the wire.
+        let v1_ctx = serde_json::to_value(ContextIs::new("location", "home")).unwrap();
+        assert_eq!(
+            v1_ctx,
+            serde_json::json!({ "key": "location", "is": "home" })
+        );
     }
 }

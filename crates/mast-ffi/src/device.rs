@@ -9,8 +9,8 @@ use std::time::Duration;
 use chrono_tz::Tz;
 use mast_crypto::new_rule_id;
 use mast_model::{
-    Action, ClientId, Condition, CoreEvent, EventId, Receipt, ReceiptKind, Report, RuleId,
-    RuleKind, RuleTime, SessionKind, StreamClass, TimeMs,
+    Action, ClientId, Condition, CoreEvent, EventId, MappingOp, Place, Receipt, ReceiptKind,
+    Report, RuleId, RuleKind, RuleTime, SessionKind, StreamClass, TimeMs,
 };
 use mast_node::api::{
     AcceptPairing, AccountLinkState, AdmitPerson, AnswerUnlock, CreateAccount, DecideQuery,
@@ -21,7 +21,7 @@ use mast_node::api::{
 use mast_node::clock::Clock;
 use mast_node::{Node, NodeConfig};
 use mast_platform::{
-    Foreground as PlatformForeground, Observation as PlatformObservation,
+    Foreground as PlatformForeground, GeoFix as PlatformGeoFix, Observation as PlatformObservation,
     ObservationKind as PlatformObservationKind,
 };
 use mast_store::SecretStore;
@@ -45,10 +45,11 @@ pub(crate) mod time;
 use crate::types::{
     AccountCreatedView, AccountDetachedView, AccountLinkCancelledView, AccountLinkPurposeView,
     AccountLinkStartedView, AccountLinkStateView, AccountSignInStatusView, AccountStatusView,
-    AppStats, AppUsageSummary, DayStats, DayTotal, DeviceCapabilitiesView, DeviceError,
-    DeviceInfoView, DeviceRevokedView, DeviceStatus, DeviceUsage, EventView, EventsFilter,
-    ExitState, MissingRulesView, Observation, ObservationKind, PairingAcceptedView,
-    PairingCancelledView, PairingStartedView, PairingStateView, Progress, ReceiptOutcome,
+    AppStats, AppUsageSummary, ContextEntryView, ContextStatusView, DayStats, DayTotal,
+    DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
+    DeviceUsage, EventView, EventsFilter, ExitState, LocationFixView, MissingRulesView,
+    Observation, ObservationKind, PairingAcceptedView, PairingCancelledView, PairingStartedView,
+    PairingStateView, PlaceView, PlaceZoneInput, PlaceZoneView, Progress, ReceiptOutcome,
     ReleaseStartedView, ReleaseView, ReleasesView, Restriction, RuleView, SiteUsage,
     UnlockAnsweredView, UnlockDecisionView, UnlockRequestCreatedView, UnlockRequestStatusView,
     UnlockRequestView,
@@ -137,6 +138,9 @@ impl Device {
                                 | "core/capabilities"
                                 | "core/proposal"
                                 | "core/attestation"
+                                | "core/place"
+                                | "core/context"
+                                | "core/location"
                         ) {
                             platform.notify_rules_changed();
                         }
@@ -242,6 +246,37 @@ impl Device {
         self.send_observation(PlatformObservation::new(
             TimeMs(at),
             PlatformObservationKind::Notification { app },
+        ));
+    }
+
+    /// Records a platform context signal (e.g. `key = "network"` with Wi-Fi SSID,
+    /// or `key = "focus_mode"` with `"dnd"` / `"off"`).
+    pub fn observe_context(&self, key: String, value: String, at: i64) {
+        self.send_observation(PlatformObservation::new(
+            TimeMs(at),
+            PlatformObservationKind::Context { key, value },
+        ));
+    }
+
+    /// Records a fresh geographic fix for this device (slotted in `state`, never
+    /// leaving a location history trail).
+    pub fn observe_location(&self, lat: f64, lon: f64, accuracy_m: Option<f64>, at: i64) {
+        self.send_observation(PlatformObservation::new(
+            TimeMs(at),
+            PlatformObservationKind::Location(Some(PlatformGeoFix {
+                lat,
+                lon,
+                accuracy_m,
+            })),
+        ));
+    }
+
+    /// Records that location is currently unavailable on this device (permission
+    /// denied, providers off, or no fix) so `Place` conditions fail closed.
+    pub fn observe_location_unavailable(&self, at: i64) {
+        self.send_observation(PlatformObservation::new(
+            TimeMs(at),
+            PlatformObservationKind::Location(None),
         ));
     }
 
@@ -1023,6 +1058,102 @@ impl Device {
             retiring_at: accepted.retired.as_ref().and_then(|r| r.at.map(|t| t.0)),
             retiring_needs_approval: accepted.retired.as_ref().is_some_and(|r| r.needs_approval),
             mapped: accepted.mapped.is_some(),
+            placed: accepted.placed.is_some(),
+        })
+    }
+
+    // ---- Places and live context ------------------------------------------
+
+    /// Named places on this account with their zones and live match status.
+    pub fn places(&self) -> Result<Vec<PlaceView>, DeviceError> {
+        let node = self.node();
+        let clocks = self.clocks();
+        let listed = self.runtime.block_on(node.places())?;
+        Ok(listed
+            .places
+            .into_iter()
+            .map(|p| PlaceView {
+                name: p.name,
+                inside: p.inside,
+                rule_count: u32::try_from(p.rule_count).unwrap_or(u32::MAX),
+                zones: p
+                    .zones
+                    .into_iter()
+                    .map(|z| PlaceZoneView {
+                        zone: PlaceZoneInput::from(&z.zone),
+                        matched: z.matched,
+                        added_at: z.added_at.map(|t| clocks.phone(t.0)),
+                        removing_at: z.removing_at.map(|t| clocks.phone(t.0)),
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
+    /// Adds a geographic circle or Wi-Fi network zone to a named place.
+    pub fn add_place_zone(
+        &self,
+        name: String,
+        zone: PlaceZoneInput,
+    ) -> Result<String, DeviceError> {
+        let place = Place {
+            op: MappingOp::Add,
+            name: name.trim().to_owned(),
+            zone: zone.into(),
+        };
+        let node = self.node();
+        let recorded = self.runtime.block_on(node.change_place(place))?;
+        Ok(recorded.event.to_string())
+    }
+
+    /// Removes a zone from a named place. Loosening changes wait out each
+    /// dependent block's retirement delay automatically.
+    pub fn remove_place_zone(
+        &self,
+        name: String,
+        zone: PlaceZoneInput,
+    ) -> Result<String, DeviceError> {
+        let place = Place {
+            op: MappingOp::Remove,
+            name: name.trim().to_owned(),
+            zone: zone.into(),
+        };
+        let node = self.node();
+        let recorded = self.runtime.block_on(node.change_place(place))?;
+        Ok(recorded.event.to_string())
+    }
+
+    /// Current context signals, latest device location fixes, and whether any
+    /// active rule needs GPS location monitoring.
+    pub fn context_status(&self) -> Result<ContextStatusView, DeviceError> {
+        let node = self.node();
+        let clocks = self.clocks();
+        let ctx = self.runtime.block_on(node.context())?;
+        Ok(ContextStatusView {
+            entries: ctx
+                .entries
+                .into_iter()
+                .map(|e| ContextEntryView {
+                    key: e.key,
+                    value: e.value,
+                    observed_at: clocks.phone(e.observed_at.0),
+                })
+                .collect(),
+            locations: ctx
+                .locations
+                .into_iter()
+                .map(|l| LocationFixView {
+                    device_id: l.device.to_string(),
+                    device_name: l.device_name,
+                    this_device: l.this_device,
+                    lat: l.lat,
+                    lon: l.lon,
+                    accuracy_m: l.accuracy_m,
+                    observed_at: clocks.phone(l.observed_at.0),
+                })
+                .collect(),
+            inside_places: ctx.inside_places,
+            needs_location: ctx.needs_location,
         })
     }
 

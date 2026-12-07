@@ -548,25 +548,40 @@ fn condition() -> impl Strategy<Value = Condition> {
         from: TimeMs(from * HOUR),
         to: TimeMs((from + hours) * HOUR),
     });
-    let context = (0..3u8, 0..2u8).prop_map(|(key, value)| {
-        Condition::Context(match key {
+    let context = (0..3u8, 0..2u8, any::<bool>()).prop_map(|(key, value, strict)| {
+        let mut ctx = match key {
             // The key the engine keeps from foreground intervals.
-            2 => ContextIs {
-                key: "audible".into(),
-                is: ["true", "false"][value as usize].into(),
-            },
-            _ => ContextIs {
-                key: format!("key{key}"),
-                is: format!("value{value}"),
-            },
-        })
+            2 => ContextIs::new("audible", ["true", "false"][value as usize]),
+            _ => ContextIs::new(format!("key{key}"), format!("value{value}")),
+        };
+        if strict {
+            ctx.fail_closed = true;
+        }
+        Condition::Context(ctx)
+    });
+    let device = prop_oneof![
+        Just(Condition::Device(DeviceMatch::Client(phone()))),
+        Just(Condition::Device(DeviceMatch::Client(laptop()))),
+        Just(Condition::Device(DeviceMatch::Platform("android".into()))),
+        Just(Condition::Device(DeviceMatch::Platform("linux".into()))),
+    ];
+    let place = (0..2u8, any::<bool>()).prop_map(|(idx, shared)| {
+        let name = if idx == 0 { "Office" } else { "Home" };
+        let pc = if shared {
+            PlaceCondition::shared(name)
+        } else {
+            PlaceCondition::local(name)
+        };
+        Condition::Place(pc)
     });
     let leaf = prop_oneof![
         2 => Just(Condition::Always),
         6 => aggregate().prop_map(Condition::Aggregate),
         3 => schedule,
         2 => between,
-        2 => context,
+        1 => context,
+        1 => device,
+        1 => place,
     ];
     leaf.prop_recursive(2, 6, 3, |inner| {
         prop_oneof![
@@ -795,7 +810,7 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(retire, sender, recv)| Op::Cancel { retire, sender, recv }),
         // Mostly this device releasing the laptop just now, so that it
         // counts; sometimes anything.
-        2 => (
+        3 => (
             prop_oneof![3 => Just(0u8), 1 => 0..4u8],
             s(),
             prop::bool::weighted(0.8),

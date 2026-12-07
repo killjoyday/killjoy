@@ -44,6 +44,7 @@ class MastService : Service() {
     }
     private val screenReceiver = ScreenReceiver()
     private lateinit var usageStats: UsageStatsSource
+    private lateinit var contextObserver: ContextObserver
     private var polledUntil = 0L
 
     private val housekeeping = object : Runnable {
@@ -53,6 +54,7 @@ class MastService : Service() {
                 TamperMonitor.check(this@MastService)
                 importEarlierUsage()
                 fillGaps(now)
+                contextObserver.poll(now)
             }
             MastAccessibilityService.instance?.run {
                 checkMiniViewer(again = true)
@@ -73,6 +75,7 @@ class MastService : Service() {
         super.onCreate()
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(), foregroundType())
         usageStats = UsageStatsSource(this)
+        contextObserver = ContextObserver(this, worker)
         polledUntil = System.currentTimeMillis()
         ContextCompat.registerReceiver(this, screenReceiver, ScreenReceiver.filter, ContextCompat.RECEIVER_EXPORTED)
         contentResolver.registerContentObserver(
@@ -85,17 +88,29 @@ class MastService : Service() {
         } catch (error: DeviceException) {
             Log.e(MastApp.TAG, "starting Mast node failed", error)
         }
+        contextObserver.start()
         ScreenReceiver.begin(this, System.currentTimeMillis())
         ServiceState.foregroundServiceRunning = true
         handler.post(housekeeping)
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_REFRESH_FOREGROUND_TYPE) {
+            runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(), foregroundType())
+            }.onFailure { e ->
+                Log.w(MastApp.TAG, "refreshing foreground service type failed", e)
+            }
+            if (::contextObserver.isInitialized) contextObserver.refreshNow()
+        }
+        return START_STICKY
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         handler.removeCallbacks(housekeeping)
+        if (::contextObserver.isInitialized) contextObserver.stop()
         unregisterReceiver(screenReceiver)
         contentResolver.unregisterContentObserver(settingsObserver)
         Mast.device.stop()
@@ -129,6 +144,11 @@ class MastService : Service() {
         }
         ServiceState.miniViewer?.let { out.println("mini viewer: $it") }
         ServiceState.lastTamper?.let { out.println("tamper: $it") }
+        out.println(
+            "context: wifi=${ServiceState.currentWifi} focus=${ServiceState.currentFocus}" +
+                " locationNeeded=${ServiceState.locationNeeded} locationActive=${ServiceState.locationActive}" +
+                " lastFix=${ServiceState.lastFixLat},${ServiceState.lastFixLon} (±${ServiceState.lastFixAccuracyM}m)",
+        )
         try {
             val status = Mast.device.status()
             val ahead = Mast.device.clockStatus().aheadMs
@@ -220,7 +240,11 @@ class MastService : Service() {
 
     private fun foregroundType(): Int =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            if (ContextObserver.hasLocationPermission(this)) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            }
+            type
         } else {
             0
         }
@@ -230,9 +254,17 @@ class MastService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val POLL_MS = 15_000L
         private const val IMPORT_DAYS = 8
+        private const val ACTION_REFRESH_FOREGROUND_TYPE = "dev.mast.app.REFRESH_FGS_TYPE"
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, MastService::class.java))
+        }
+
+        /** Safely upgrades the foreground service type after location permission is granted in-app. */
+        fun refreshForegroundType(context: Context) {
+            if (!ServiceState.foregroundServiceRunning) return
+            val intent = Intent(context, MastService::class.java).setAction(ACTION_REFRESH_FOREGROUND_TYPE)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
         }
     }
 }

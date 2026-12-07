@@ -9,7 +9,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
-use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
+use mast_model::{Attestation, ClientId, EventId, Mapping, Place, RuleId};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use thiserror::Error;
@@ -17,15 +17,15 @@ use thiserror::Error;
 use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
     AccountLinkState, AccountSignInStatus, AdmitPerson, AnswerUnlock, ApiError, BrowserDecision,
-    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount,
-    DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery,
-    InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled,
-    PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded,
-    ReleaseStarted, Releases, RequestUnlock, RetireStarted, RuleAccepted, RuleAdded,
-    RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing, Status, Template,
-    UnlockAnswered, UnlockRequestCreated, UnlockRequests, UnlockRequestsQuery, UsageDetail,
-    UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay, WatchMessage, WatchQuery, WayUse,
-    WayUsed, PREFIX,
+    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, ContextResponse,
+    CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody,
+    Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted,
+    PairingCancelled, PairingPreview, PairingStarted, PairingState, Places, ProposalAccepted,
+    Proposals, Recorded, ReleaseStarted, Releases, RequestUnlock, RetireStarted, RuleAccepted,
+    RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing, Status,
+    Template, UnlockAnswered, UnlockRequestCreated, UnlockRequests, UnlockRequestsQuery,
+    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay, WatchMessage,
+    WatchQuery, WayUse, WayUsed, PREFIX,
 };
 
 /// Environment variable that overrides the default socket path.
@@ -396,6 +396,18 @@ impl Client {
 
     pub async fn change_mapping(&self, mapping: &Mapping) -> Result<Recorded, ClientError> {
         self.post("/mappings", mapping).await
+    }
+
+    pub async fn places(&self) -> Result<Places, ClientError> {
+        self.get("/places").await
+    }
+
+    pub async fn change_place(&self, place: &Place) -> Result<Recorded, ClientError> {
+        self.post("/places", place).await
+    }
+
+    pub async fn context(&self) -> Result<ContextResponse, ClientError> {
+        self.get("/context").await
     }
 
     pub async fn decide(&self, query: &DecideQuery) -> Result<Decision, ClientError> {

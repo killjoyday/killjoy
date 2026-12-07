@@ -12,6 +12,7 @@
 pub mod history;
 pub mod ingest;
 pub mod labels;
+pub mod places;
 pub mod releases;
 pub mod roster;
 pub mod unlock;

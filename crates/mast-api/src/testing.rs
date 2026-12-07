@@ -11,10 +11,10 @@ use futures_util::stream::{self, StreamExt};
 use mast_model::observe::{usage_pieces, Basis, Interval as ObservedInterval, LONGEST_INTERVAL_MS};
 use mast_model::{
     AccountId, AddBlockCap, Aggregate, Approver, Attestation, Body, Capabilities, ClientId,
-    ClientKind, Condition, CoreEvent, Decoded, EventId, LinkPurpose, Mapping, Matcher, PersonId,
-    PresenceState, Retire, Rule, RuleCaps, RuleId, RuleKind, Scope, SessionKind, Source,
-    StreamClass, StreamId, Target, TimeMs, UnlockAnswer, UnlockDecision, UnlockRequest, Usage,
-    Window, MAX_UNLOCK_NOTE_CHARS,
+    ClientKind, Condition, CoreEvent, Decoded, EventId, LinkPurpose, Mapping, MappingOp, Matcher,
+    PersonId, Place, PlaceZone, PlaceZoneKey, PresenceState, Retire, Rule, RuleCaps, RuleId,
+    RuleKind, Scope, SessionKind, Source, StreamClass, StreamId, Target, TimeMs, UnlockAnswer,
+    UnlockDecision, UnlockRequest, Usage, Window, MAX_UNLOCK_NOTE_CHARS,
 };
 use tokio::sync::broadcast;
 
@@ -22,10 +22,11 @@ use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
     AccountLinkState, AccountSignInStatus, AccountStatus, AggregateExplanation, AnswerUnlock,
     ApiError, Backend, BrowserDecision, BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation,
-    BrowserRestriction, ClockStatus, CountedPiece, CreateAccount, DecideQuery, Decision,
-    DeclineProposal, DeviceContribution, DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery,
-    GrantSummary, GroupBy, InspectPairing, Interval, MissingRules, NewEvent, NewRule, Order,
-    PairingAccepted, PairingCancelled, PairingPreview, PairingStarted, PairingState,
+    BrowserRestriction, ClockStatus, ContextEntryView, ContextResponse, CountedPiece,
+    CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceContribution, DeviceInfo,
+    DeviceRevoked, Devices, Events, EventsQuery, GrantSummary, GroupBy, InspectPairing, Interval,
+    LocationFixView, MissingRules, NewEvent, NewRule, Order, PairingAccepted, PairingCancelled,
+    PairingPreview, PairingStarted, PairingState, PlaceView, PlaceZoneView, Places,
     ProposalAccepted, ProposalItem, Proposals, Recorded, ReleaseInfo, ReleaseStarted, Releases,
     RequestUnlock, RetireStarted, Retirement, RuleAccepted, RuleAdded, RuleExplanation, RuleState,
     Rules, SetTimeRelay, StartAccountLink, StartPairing, Status, StoredEvent, Template,
@@ -1551,6 +1552,105 @@ impl Backend for FakeBackend {
         Ok(Recorded { event: event.id })
     }
 
+    async fn places(&self) -> Result<Places, ApiError> {
+        let inner = self.called("places");
+        let mut by_place: BTreeMap<String, BTreeMap<PlaceZoneKey, (MappingOp, PlaceZone, TimeMs)>> =
+            BTreeMap::new();
+        for ev in &inner.events {
+            if let Ok(Some(CoreEvent::Place(p))) = CoreEvent::from_body(&ev.body) {
+                let at = ev.received.unwrap_or(ev.body.time);
+                by_place
+                    .entry(p.name)
+                    .or_default()
+                    .insert(p.zone.key(), (p.op, p.zone, at));
+            }
+        }
+        let places = by_place
+            .into_iter()
+            .filter_map(|(name, zones)| {
+                let active: Vec<PlaceZoneView> = zones
+                    .into_values()
+                    .filter(|(op, _, _)| *op == MappingOp::Add)
+                    .map(|(_, zone, at)| PlaceZoneView {
+                        zone,
+                        matched: false,
+                        added_at: Some(at),
+                        removing_at: None,
+                    })
+                    .collect();
+                if active.is_empty() {
+                    return None;
+                }
+                Some(PlaceView {
+                    name,
+                    zones: active,
+                    inside: false,
+                    rule_count: 0,
+                })
+            })
+            .collect();
+        Ok(Places { places })
+    }
+
+    async fn change_place(&self, place: Place) -> Result<Recorded, ApiError> {
+        drop(self.called("change_place"));
+        place
+            .validate()
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        let event = self.record(
+            StreamClass::Rules,
+            CoreEvent::Place(place).to_body(self.now()),
+        );
+        self.notify(WatchMessage::Rules);
+        Ok(Recorded { event: event.id })
+    }
+
+    async fn context(&self) -> Result<ContextResponse, ApiError> {
+        let inner = self.called("context");
+        let mut entries: BTreeMap<String, ContextEntryView> = BTreeMap::new();
+        let mut locations: BTreeMap<ClientId, LocationFixView> = BTreeMap::new();
+        let me = ClientId::new_unchecked(DEVICE);
+        for ev in &inner.events {
+            match CoreEvent::from_body(&ev.body) {
+                Ok(Some(CoreEvent::Context(c))) if ev.sender == me => {
+                    entries.insert(
+                        c.key.clone(),
+                        ContextEntryView {
+                            key: c.key,
+                            value: c.value,
+                            observed_at: ev.body.time,
+                        },
+                    );
+                }
+                Ok(Some(CoreEvent::Location(loc))) => {
+                    locations.insert(
+                        ev.sender.clone(),
+                        LocationFixView {
+                            device: ev.sender.clone(),
+                            device_name: if ev.sender == me {
+                                "this device".into()
+                            } else {
+                                String::new()
+                            },
+                            this_device: ev.sender == me,
+                            lat: loc.lat,
+                            lon: loc.lon,
+                            accuracy_m: loc.accuracy_m,
+                            observed_at: ev.received.unwrap_or(ev.body.time),
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(ContextResponse {
+            entries: entries.into_values().collect(),
+            locations: locations.into_values().collect(),
+            inside_places: Vec::new(),
+            needs_location: false,
+        })
+    }
+
     async fn decide(&self, query: DecideQuery) -> Result<Decision, ApiError> {
         let inner = self.called("decide");
         let restrictions = inner
@@ -1787,6 +1887,7 @@ impl Backend for FakeBackend {
             added,
             retired,
             mapped,
+            placed: None,
         })
     }
 
@@ -2192,6 +2293,8 @@ fn describe_condition(condition: &mast_model::Condition) -> String {
         mast_model::Condition::Schedule(_) => "Scheduled restriction".into(),
         mast_model::Condition::Between { .. } => "Active time block".into(),
         mast_model::Condition::Context(_) => "Context restriction".into(),
+        mast_model::Condition::Device(_) => "Device restriction".into(),
+        mast_model::Condition::Place(p) => format!("Blocked at {}", p.name),
         _ => "Blocked by rule".into(),
     }
 }

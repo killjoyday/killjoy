@@ -176,6 +176,9 @@ pub fn condition(c: &Condition) -> String {
             };
             format!("{cmp} {amount} {window}")
         }
+        Condition::Device(mast_model::DeviceMatch::Client(id)) => format!("on device {id}"),
+        Condition::Device(mast_model::DeviceMatch::Platform(p)) => format!("on {p}"),
+        Condition::Place(pc) => format!("at {}", pc.name),
     }
 }
 

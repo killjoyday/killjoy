@@ -6,7 +6,8 @@
 
 use mast_model::{
     Approver, Body, Capabilities, ClientId, ClientKind, Decoded, EventId, LinkPurpose, PersonId,
-    Proposal, Rule, RuleCaps, RuleId, StreamClass, StreamId, TimeMs, UnlockDecision, Usage,
+    PlaceZone, Proposal, Rule, RuleCaps, RuleId, StreamClass, StreamId, TimeMs, UnlockDecision,
+    Usage,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1709,6 +1710,9 @@ pub struct ProposalAccepted {
     /// `mapping`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mapped: Option<Recorded>,
+    /// The `core/place` event this device made, if the proposal included `place`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<Recorded>,
 }
 
 /// Optional body for `POST /proposals/{event}/decline`.
@@ -1716,6 +1720,83 @@ pub struct ProposalAccepted {
 pub struct DeclineProposal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Places and live device context
+
+/// One zone belonging to a named [`PlaceView`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PlaceZoneView {
+    pub zone: PlaceZone,
+    /// Whether this device currently matches this zone.
+    pub matched: bool,
+    /// Relay timestamp (or local time while unsent) when this zone was added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<TimeMs>,
+    /// If a removal is waiting out a block's retirement delay, the latest relay
+    /// time it finishes taking effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removing_at: Option<TimeMs>,
+}
+
+/// One named place with its active zones and live match status.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PlaceView {
+    pub name: String,
+    pub zones: Vec<PlaceZoneView>,
+    /// Whether this device (or, if none local, any fresh fix) matches any active zone.
+    pub inside: bool,
+    /// How many live rules reference this place.
+    pub rule_count: usize,
+}
+
+/// `GET /places`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Places {
+    pub places: Vec<PlaceView>,
+}
+
+/// One current context entry on this device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ContextEntryView {
+    pub key: String,
+    pub value: String,
+    pub observed_at: TimeMs,
+}
+
+/// One device's latest known geographic fix.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LocationFixView {
+    pub device: ClientId,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_name: String,
+    pub this_device: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lon: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy_m: Option<f64>,
+    pub observed_at: TimeMs,
+}
+
+/// `GET /context`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ContextResponse {
+    pub entries: Vec<ContextEntryView>,
+    pub locations: Vec<LocationFixView>,
+    pub inside_places: Vec<String>,
+    /// True when at least one live rule for this device uses a `Place`
+    /// condition with geographic circles (platforms use this to decide whether
+    /// to keep location sensors active).
+    pub needs_location: bool,
 }
 
 #[cfg(test)]

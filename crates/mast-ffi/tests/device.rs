@@ -127,6 +127,10 @@ fn block(apps: &[&str]) -> RuleDraft {
         keep_until: None,
         day_starts: 240,
         exit: None,
+        only_device: None,
+        only_place: None,
+        only_network: None,
+        only_focus: None,
     }
 }
 
@@ -1980,4 +1984,98 @@ fn standalone_device_reports_sign_in_status_and_refuses_detach_or_cancel() {
         device.detach_account(),
         Err(DeviceError::Unavailable(_))
     ));
+}
+
+#[test]
+fn places_and_context_observations_enforce_and_update_views() {
+    let (device, clock, _) = open("places-and-context");
+    device
+        .add_place_zone(
+            "Office".into(),
+            mast_ffi::PlaceZoneInput::Circle {
+                lat: -33.8688,
+                lon: 151.2093,
+                radius_m: 200.0,
+            },
+        )
+        .unwrap();
+    device
+        .add_place_zone(
+            "Office".into(),
+            mast_ffi::PlaceZoneInput::Wifi {
+                ssid: "OfficeWiFi".into(),
+            },
+        )
+        .unwrap();
+
+    let mut rule = block(&[VIDEO]);
+    rule.name = "Work focus".into();
+    rule.only_place = Some(mast_ffi::DraftPlace {
+        name: "Office".into(),
+        away: false,
+        shared: false,
+    });
+    rule.only_device = Some(mast_ffi::DraftDevice::Platform {
+        platform: "android".into(),
+    });
+    device.add_rule(rule, NOON).unwrap();
+
+    // Active rule with a circle place signals that the phone needs GPS.
+    let ctx = device.context_status().unwrap();
+    assert!(ctx.needs_location);
+
+    // Without a location fix or matching Wi-Fi, fail closed: blocked!
+    advance_to(&clock, NOON + 1_000);
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, NOON + 1_000).len(),
+        1
+    );
+
+    // A fresh fix far away without Wi-Fi state still fails closed because the
+    // Office place also has a Wi-Fi zone whose state is unknown.
+    advance_to(&clock, NOON + 2_000);
+    device.observe_location(-33.9000, 151.2093, Some(15.0), NOON + 2_000);
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, NOON + 2_000).len(),
+        1
+    );
+
+    // Once Wi-Fi state is observed (disconnected / other network), both zones
+    // are known to be false and the block lifts.
+    advance_to(&clock, NOON + 2_500);
+    device.observe_context("network".into(), "".into(), NOON + 2_500);
+    assert!(device
+        .decide(Some(VIDEO.into()), None, NOON + 2_500)
+        .is_empty());
+
+    // Connecting to OfficeWiFi matches the place and blocks again.
+    advance_to(&clock, NOON + 3_000);
+    device.observe_context("network".into(), "OfficeWiFi".into(), NOON + 3_000);
+    assert_eq!(
+        device.decide(Some(VIDEO.into()), None, NOON + 3_000).len(),
+        1
+    );
+    let places = device.places().unwrap();
+    assert_eq!(places.len(), 1);
+    assert_eq!(places[0].name, "Office");
+    assert!(places[0].inside);
+    assert_eq!(places[0].rule_count, 1);
+    assert_eq!(places[0].zones.len(), 2);
+
+    // Focus mode condition also works cleanly.
+    advance_to(&clock, NOON + 4_000);
+    let mut dnd_rule = block(&[NOTES]);
+    dnd_rule.only_focus = Some(mast_ffi::DraftFocus::Dnd);
+    device.add_rule(dnd_rule, NOON + 4_000).unwrap();
+    advance_to(&clock, NOON + 5_000);
+    device.observe_context("focus_mode".into(), "off".into(), NOON + 5_000);
+    assert!(device
+        .decide(Some(NOTES.into()), None, NOON + 5_000)
+        .is_empty());
+    advance_to(&clock, NOON + 6_000);
+    device.observe_context("focus_mode".into(), "dnd".into(), NOON + 6_000);
+    assert_eq!(
+        device.decide(Some(NOTES.into()), None, NOON + 6_000).len(),
+        1
+    );
 }

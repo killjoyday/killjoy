@@ -227,6 +227,15 @@ COMMON ENFORCE OPTIONS:
                 ObservationKind::Notification { app } => {
                     writeln!(out, "[{at}] notification app={app:?}")?
                 }
+                ObservationKind::Context { key, value } => {
+                    writeln!(out, "[{at}] context {key}={value:?}")?
+                }
+                ObservationKind::Location(Some(fix)) => writeln!(
+                    out,
+                    "[{at}] location lat={:.6} lon={:.6} accuracy_m={:?}",
+                    fix.lat, fix.lon, fix.accuracy_m
+                )?,
+                ObservationKind::Location(None) => writeln!(out, "[{at}] location <unavailable>")?,
             }
         }
         // Output is usually redirected to a file that someone is following.

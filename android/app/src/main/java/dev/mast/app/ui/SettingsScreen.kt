@@ -21,6 +21,7 @@ import dev.mast.app.MastApp
 import dev.mast.app.core.Mast
 import dev.mast.app.platform.AndroidPlatform
 import dev.mast.app.platform.Apps
+import dev.mast.app.platform.ContextObserver
 import dev.mast.app.platform.Requirement
 import dev.mast.app.platform.ServiceState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -36,15 +37,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.mast_ffi.AccountSignInStatusView
 import uniffi.mast_ffi.ClockStatusView
+import uniffi.mast_ffi.ContextStatusView
 import uniffi.mast_ffi.DeviceException
 import uniffi.mast_ffi.DeviceInfoView
 import uniffi.mast_ffi.DeviceStatus
+import uniffi.mast_ffi.PlaceView
 
 private class SettingsAccountData(
     val status: DeviceStatus,
     val signIn: AccountSignInStatusView?,
     val clock: ClockStatusView,
     val devices: List<DeviceInfoView>,
+    val places: List<PlaceView>,
+    val contextStatus: ContextStatusView?,
     val hasBlocks: Boolean,
     val canInvite: Boolean,
 )
@@ -61,6 +66,8 @@ fun SettingsScreen(nav: Nav) {
             signIn = runCatching { Mast.device.accountSignInStatus() }.getOrNull(),
             clock = Mast.device.clockStatus(),
             devices = Mast.device.devices(),
+            places = runCatching { Mast.device.places() }.getOrDefault(emptyList()),
+            contextStatus = runCatching { Mast.device.contextStatus() }.getOrNull(),
             hasBlocks = Mast.device.rules(at).any { !it.draft.allow },
             canInvite = Mast.device.canInvitePerson(),
         )
@@ -130,6 +137,37 @@ fun SettingsScreen(nav: Nav) {
                 if (accountData.canInvite) TextAction("Add a person") { nav.go(Route.InvitePerson) }
             }
         }
+
+        Heading("Places and sensors")
+        val placesList = accountData?.places.orEmpty()
+        val ctx = accountData?.contextStatus
+        val insideNow = ctx?.insidePlaces.orEmpty()
+        Fact(
+            "Saved places",
+            when {
+                insideNow.isNotEmpty() -> "${placesList.size} (at ${joined(insideNow, limit = 2)})"
+                placesList.isEmpty() -> "None yet"
+                placesList.size == 1 -> "1 place"
+                else -> "${placesList.size} places"
+            },
+            if (insideNow.isNotEmpty()) colors.tide else colors.fog,
+        )
+        val wifiNow = ctx?.entries?.firstOrNull { it.key == "network" }?.value ?: ServiceState.currentWifi
+        Fact(
+            "Wi-Fi",
+            when {
+                wifiNow == null && !ContextObserver.hasFineLocationPermission(context) -> "Location needed"
+                wifiNow.isNullOrBlank() -> "Not connected"
+                else -> wifiNow
+            },
+        )
+        val focusNow = ctx?.entries?.firstOrNull { it.key == "focus_mode" }?.value ?: ServiceState.currentFocus
+        Fact(
+            "Focus mode",
+            if (focusNow == "dnd") "Do Not Disturb on" else "Off",
+            if (focusNow == "dnd") colors.brass else colors.fog,
+        )
+        TextAction("Manage places and sensors") { nav.go(Route.Places) }
 
         Heading("Permissions")
         for (requirement in Requirement.entries) {

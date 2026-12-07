@@ -23,6 +23,7 @@ export const TEMPLATE_RULE_NAMES: Record<TemplateName, string> = {
   earn_it: 'Earn it',
   lock_now: 'Lock now',
   ask_someone: 'Ask someone first',
+  block_when: 'Block when',
 };
 
 const MODEL_VERSION = 1;
@@ -145,6 +146,10 @@ export function previewRule(template: Template, id: string, person: string, now:
           ...(condition ? { label: condition } : {}),
         },
       };
+    }
+    case 'block_when': {
+      const t = template.params;
+      return base(name, t.target, 'always', t.action ?? [{ do: 'block', close: true }]);
     }
   }
 }

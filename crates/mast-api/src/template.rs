@@ -3,8 +3,9 @@
 
 use mast_engine::templates::{self, Basics};
 use mast_model::{
-    approval_exit, Action, Approver, Condition, Matcher, PersonId, RetireTerms, Rule, RuleId,
-    RuleKind, RuleTime, Source, Target, TimeMs, Window, MAX_UNLOCK_NOTE_CHARS,
+    approval_exit, Action, Approver, Condition, ContextIs, DeviceMatch, Matcher, PersonId,
+    PlaceCondition, RetireTerms, Rule, RuleId, RuleKind, RuleTime, Scope, Source, Target, TimeMs,
+    Window, MAX_UNLOCK_NOTE_CHARS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,111 @@ pub enum Template {
     EarnIt(EarnIt),
     LockNow(LockNow),
     AskSomeone(AskSomeone),
+    BlockWhen(BlockWhen),
+}
+
+fn is_local_scope(scope: &Scope) -> bool {
+    *scope == Scope::Local
+}
+
+fn default_local_scope() -> Scope {
+    Scope::Local
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Place restriction added via [`WhenScope`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PlaceScope {
+    pub name: String,
+    /// When true, applies *away from* this place (`Not(Place)`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub negate: bool,
+    #[serde(
+        default = "default_local_scope",
+        skip_serializing_if = "is_local_scope"
+    )]
+    pub scope: Scope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_ms: Option<u64>,
+}
+
+/// Context restriction (`network`, `focus_mode`) added via [`WhenScope`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ContextScope {
+    pub is: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub negate: bool,
+    #[serde(default = "default_true")]
+    pub fail_closed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_ms: Option<u64>,
+}
+
+/// Optional condition scoping combined (`All`) with any template's `when`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WhenScope {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceMatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<PlaceScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<ContextScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_mode: Option<ContextScope>,
+}
+
+impl WhenScope {
+    pub fn into_conditions(self) -> Vec<Condition> {
+        let mut out = Vec::new();
+        if let Some(dev) = self.device {
+            out.push(Condition::Device(dev));
+        }
+        if let Some(p) = self.place {
+            let cond = Condition::Place(PlaceCondition {
+                name: p.name,
+                scope: p.scope,
+                max_age_ms: p.max_age_ms,
+            });
+            out.push(if p.negate {
+                Condition::Not(Box::new(cond))
+            } else {
+                cond
+            });
+        }
+        if let Some(n) = self.network {
+            let cond = Condition::Context(ContextIs {
+                key: "network".into(),
+                is: n.is,
+                fail_closed: n.fail_closed,
+                max_age_ms: n.max_age_ms,
+            });
+            out.push(if n.negate {
+                Condition::Not(Box::new(cond))
+            } else {
+                cond
+            });
+        }
+        if let Some(f) = self.focus_mode {
+            let cond = Condition::Context(ContextIs {
+                key: "focus_mode".into(),
+                is: f.is,
+                fail_closed: f.fail_closed,
+                max_age_ms: f.max_age_ms,
+            });
+            out.push(if f.negate {
+                Condition::Not(Box::new(cond))
+            } else {
+                cond
+            });
+        }
+        out
+    }
 }
 
 /// Params every template takes. All are optional.
@@ -40,6 +146,9 @@ pub struct Terms {
     /// A name for the rule, shown in notices and listings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Optional device, place, Wi-Fi network, or focus-mode conditions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<WhenScope>,
 }
 
 /// The default retirement delay of daily limit, bedtime, break the loop and
@@ -154,6 +263,19 @@ pub struct AskSomeone {
     pub terms: Terms,
 }
 
+/// Blocks the target whenever its `only` conditions hold (place, device,
+/// Wi-Fi network, or focus mode).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BlockWhen {
+    pub target: Target,
+    /// Defaults to `[{ "do": "block", "close": true }]`.
+    #[serde(default = "default_action")]
+    pub action: Vec<Action>,
+    #[serde(flatten)]
+    pub terms: Terms,
+}
+
 impl Template {
     pub fn name(&self) -> &'static str {
         match self {
@@ -164,6 +286,7 @@ impl Template {
             Self::EarnIt(_) => "earn_it",
             Self::LockNow(_) => "lock_now",
             Self::AskSomeone(_) => "ask_someone",
+            Self::BlockWhen(_) => "block_when",
         }
     }
 
@@ -171,6 +294,7 @@ impl Template {
     /// `now` is the relay-clock time that "now" means.
     pub fn into_rule(self, id: RuleId, person: PersonId, now: TimeMs) -> Result<Rule, ApiError> {
         let name = self.terms().name.clone();
+        let only = self.terms().only.clone();
         let committed = RetireTerms {
             delay_ms: DEFAULT_RETIRE_DELAY_MS,
             ..RetireTerms::default()
@@ -299,8 +423,50 @@ impl Template {
                 rule.min_version = rule.required_version();
                 rule
             }
+            Self::BlockWhen(p) => {
+                let b = basics(p.terms, committed);
+                Rule {
+                    id: b.id,
+                    owner: b.person.clone(),
+                    subject: b.person,
+                    kind: RuleKind::Block,
+                    name: "Block when".into(),
+                    target: p.target,
+                    when: Condition::Always,
+                    action: p.action,
+                    unless: None,
+                    time: b.time,
+                    retire: b.retire,
+                    on_silence: Default::default(),
+                    min_version: 1,
+                }
+            }
         };
         let mut rule = rule;
+        if let Some(scope) = only {
+            let extra = scope.into_conditions();
+            if !extra.is_empty() {
+                rule.when = match rule.when {
+                    Condition::Always => {
+                        if extra.len() == 1 {
+                            extra.into_iter().next().expect("checked len == 1")
+                        } else {
+                            Condition::All(extra)
+                        }
+                    }
+                    Condition::All(mut parts) => {
+                        parts.extend(extra);
+                        Condition::All(parts)
+                    }
+                    other => {
+                        let mut parts = vec![other];
+                        parts.extend(extra);
+                        Condition::All(parts)
+                    }
+                };
+            }
+        }
+        rule.min_version = rule.min_version.max(rule.required_version());
         if let Some(name) = name {
             rule.name = name;
         }
@@ -319,6 +485,7 @@ impl Template {
             Self::EarnIt(p) => &p.terms,
             Self::LockNow(p) => &p.terms,
             Self::AskSomeone(p) => &p.terms,
+            Self::BlockWhen(p) => &p.terms,
         }
     }
 }

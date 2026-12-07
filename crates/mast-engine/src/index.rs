@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mast_model::observe::{usage_pieces, Interval, Playing};
 use mast_model::{
-    ClientId, ClientKind, Contribution, EventId, Label, MappingOp, Matcher, PersonId,
-    PresenceState, RuleId, RuleKind, StreamClass, TimeMs, UNLOCK_ANSWER,
+    ClientId, ClientKind, Contribution, EventId, Label, Location, MappingOp, Matcher, PersonId,
+    PlaceZone, PresenceState, RuleId, RuleKind, StreamClass, TimeMs, UNLOCK_ANSWER,
 };
 
 use crate::facts::Facts;
@@ -112,6 +112,20 @@ pub(crate) struct MappingRec {
     pub member: Matcher,
     pub label: Label,
     /// `None` for a mapping this device hasn't sent yet.
+    pub received: Option<TimeMs>,
+    /// The sender's `add_block` right, if it has one: a stricter change
+    /// counts only against rules whose retirement terms are within its cap.
+    pub add_block: Option<mast_model::AddBlockCap>,
+    pub add_allow: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PlaceRec {
+    pub event: EventId,
+    pub op: MappingOp,
+    pub name: String,
+    pub zone: PlaceZone,
+    /// `None` for a place change this device hasn't sent yet.
     pub received: Option<TimeMs>,
     /// The sender's `add_block` right, if it has one: a stricter change
     /// counts only against rules whose retirement terms are within its cap.
@@ -221,11 +235,13 @@ enum Entry {
     Cancel(EventId, CancelRec),
     Release(RuleId, ReleaseRec),
     Mapping(MappingRec),
+    Place(PlaceRec),
+    Location(ClientId, TimeMs, Location),
     Approval(String, ApprovalRec),
     Accept(String, AcceptRec),
     UnlockRequest(UnlockRequestRec),
     Exit(RuleId, ExitRec),
-    Heartbeat(ClientId, TimeMs),
+    Heartbeat(ClientId, TimeMs, String),
     Contribution(ClientId, TimeMs, Contribution),
     Usage {
         start: TimeMs,
@@ -326,6 +342,28 @@ impl Mappings {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct Places {
+    all: BTreeMap<EventId, PlaceRec>,
+    pub list: Vec<PlaceRec>,
+    pub by_name: BTreeMap<String, Vec<usize>>,
+    stale: bool,
+}
+
+impl Places {
+    pub fn refresh(&mut self) {
+        if !self.stale {
+            return;
+        }
+        self.stale = false;
+        self.list = self.all.values().cloned().collect();
+        self.by_name.clear();
+        for (i, p) in self.list.iter().enumerate() {
+            self.by_name.entry(p.name.clone()).or_default().push(i);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Index {
     pub facts: Facts,
@@ -342,9 +380,14 @@ pub(crate) struct Index {
     /// Stamped `core/unlock_request` events by their event id.
     pub unlock_requests: BTreeMap<EventId, UnlockRequestRec>,
     pub mappings: Mappings,
+    pub places: Places,
     pub exits: BTreeMap<RuleId, Vec<ExitRec>>,
     /// Heartbeats per device by `received`; the last is the latest.
     pub heartbeats: BTreeMap<ClientId, BTreeSet<(TimeMs, EventId)>>,
+    /// Platform reported in each device's heartbeats, by `received`.
+    pub device_platforms: BTreeMap<ClientId, BTreeMap<(TimeMs, EventId), String>>,
+    /// Geographic fixes per device in `state`, by `received.unwrap_or(body.time)`.
+    pub locations: BTreeMap<ClientId, BTreeMap<(TimeMs, EventId), Location>>,
     /// Contributions per rule, aggregate and other device by `received`; the
     /// last is the latest.
     #[allow(clippy::type_complexity)]
@@ -404,8 +447,11 @@ impl Index {
             accepts: BTreeMap::new(),
             unlock_requests: BTreeMap::new(),
             mappings: Mappings::default(),
+            places: Places::default(),
             exits: BTreeMap::new(),
             heartbeats: BTreeMap::new(),
+            device_platforms: BTreeMap::new(),
+            locations: BTreeMap::new(),
             contributions: BTreeMap::new(),
             usage: BTreeMap::new(),
             longest_usage_ms: 0,
@@ -626,6 +672,20 @@ impl Index {
                 add_block: caps.and_then(|c| c.add_block.clone()),
                 add_allow: caps.is_some_and(|c| c.add_allow),
             }),
+            Parsed::Place(place) if in_rules => Entry::Place(PlaceRec {
+                event: event(),
+                op: place.op,
+                name: place.name.clone(),
+                zone: place.zone.clone(),
+                received: e.received,
+                add_block: caps.and_then(|c| c.add_block.clone()),
+                add_allow: caps.is_some_and(|c| c.add_allow),
+            }),
+            Parsed::Location(location) if in_state => Entry::Location(
+                e.sender.clone(),
+                e.received.unwrap_or(e.body.time),
+                location.clone(),
+            ),
             // An approval is the approver's own act: only a device of theirs,
             // in the shared `state` stream, can give it.
             Parsed::Approval { subject } if in_state => Entry::Approval(
@@ -666,7 +726,9 @@ impl Index {
                     received: e.received,
                 },
             ),
-            Parsed::Heartbeat if in_state => Entry::Heartbeat(e.sender.clone(), e.received?),
+            Parsed::Heartbeat { platform } if in_state => {
+                Entry::Heartbeat(e.sender.clone(), e.received?, platform.clone())
+            }
             Parsed::Contribution(contribution) if in_state && !mine => {
                 Entry::Contribution(e.sender.clone(), e.received?, contribution.clone())
             }
@@ -761,6 +823,18 @@ impl Index {
                 self.mappings.stale = true;
                 self.dirty.all = true;
             }
+            Entry::Place(rec) => {
+                self.places.all.insert(id.clone(), rec);
+                self.places.stale = true;
+                self.dirty.all = true;
+            }
+            Entry::Location(sender, time, location) => {
+                self.locations
+                    .entry(sender)
+                    .or_default()
+                    .insert((time, id.clone()), location);
+                self.dirty.context = true;
+            }
             Entry::Approval(subject, rec) => {
                 self.approvals.entry(subject).or_default().push(rec);
                 self.dirty.all = true;
@@ -777,11 +851,17 @@ impl Index {
                 self.exits.entry(rule.clone()).or_default().push(rec);
                 self.dirty.rules.insert(rule);
             }
-            Entry::Heartbeat(sender, received) => {
+            Entry::Heartbeat(sender, received, platform) => {
                 self.heartbeats
-                    .entry(sender)
+                    .entry(sender.clone())
                     .or_default()
                     .insert((received, id.clone()));
+                if !platform.is_empty() {
+                    self.device_platforms
+                        .entry(sender)
+                        .or_default()
+                        .insert((received, id.clone()), platform);
+                }
                 self.dirty.heartbeats = true;
             }
             Entry::Contribution(sender, received, contribution) => {
@@ -927,6 +1007,20 @@ impl Index {
                 self.mappings.stale = true;
                 self.dirty.all = true;
             }
+            Entry::Place(_) => {
+                self.places.all.remove(id);
+                self.places.stale = true;
+                self.dirty.all = true;
+            }
+            Entry::Location(sender, time, _) => {
+                if let Some(map) = self.locations.get_mut(&sender) {
+                    map.remove(&(time, id.clone()));
+                    if map.is_empty() {
+                        self.locations.remove(&sender);
+                    }
+                }
+                self.dirty.context = true;
+            }
             Entry::Approval(subject, _) => {
                 drop_from(&mut self.approvals, &subject, |a| &a.event == id);
                 self.dirty.all = true;
@@ -943,11 +1037,17 @@ impl Index {
                 drop_from(&mut self.exits, &rule, |x| &x.event == id);
                 self.dirty.rules.insert(rule);
             }
-            Entry::Heartbeat(sender, received) => {
+            Entry::Heartbeat(sender, received, _) => {
                 if let Some(set) = self.heartbeats.get_mut(&sender) {
                     set.remove(&(received, id.clone()));
                     if set.is_empty() {
                         self.heartbeats.remove(&sender);
+                    }
+                }
+                if let Some(map) = self.device_platforms.get_mut(&sender) {
+                    map.remove(&(received, id.clone()));
+                    if map.is_empty() {
+                        self.device_platforms.remove(&sender);
                     }
                 }
                 self.dirty.heartbeats = true;

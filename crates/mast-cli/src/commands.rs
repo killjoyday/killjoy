@@ -10,13 +10,14 @@ use mast_api::client::{Client, ClientError};
 use mast_api::*;
 use mast_model::{
     Action, AddBlockCap, Attestation, ClientId, ClientKind, EventId, Label, LinkPurpose, Mapping,
-    MappingOp, PersonId, RetireTerms, RuleCaps, RuleId, RuleKind, RuleTime, Source, StreamClass,
-    Target, TimeMs, Zone,
+    MappingOp, PersonId, Place, PlaceZone, RetireTerms, RuleCaps, RuleId, RuleKind, RuleTime,
+    Source, StreamClass, Target, TimeMs, Zone,
 };
 use serde::Serialize;
 
 use crate::{
     format, parse, AccountCommand, AgentCommand, Cli, Command, DeviceCommand, EventCommand,
+    PlaceCommand,
 };
 use crate::{EventsArgs, PairAcceptArgs, ProposalCommand, UnlockCommand, UsageCommand};
 use crate::{MapArgs, MapCommand};
@@ -543,6 +544,8 @@ pub async fn run(cli: Cli) -> Result<()> {
             crate::mcp::serve(client, max_retire_ms).await
         }
         Command::Unlock { command } => run_unlock_command(&client, out, command).await,
+        Command::Place { command } => run_place_command(&client, out, command).await,
+        Command::Context => show_context(&client, out).await,
         Command::NativeHost { browser, .. } => crate::native_host::serve(client, browser).await,
         Command::Proposals => proposals(&client, out).await,
         Command::Proposal {
@@ -557,6 +560,163 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Service { .. } => unreachable!("handled above"),
         Command::Guard { .. } => unreachable!("handled above"),
     }
+}
+
+async fn run_place_command(client: &Client, out: Out, command: PlaceCommand) -> Result<()> {
+    match command {
+        PlaceCommand::List => {
+            let res = client.places().await?;
+            out.emit(&res, |p| {
+                if p.places.is_empty() {
+                    println!("No places defined.");
+                    return;
+                }
+                for place in &p.places {
+                    let here = if place.inside { " [here]" } else { "" };
+                    println!(
+                        "{}{} ({} zone{}, {} rule{})",
+                        place.name,
+                        here,
+                        place.zones.len(),
+                        if place.zones.len() == 1 { "" } else { "s" },
+                        place.rule_count,
+                        if place.rule_count == 1 { "" } else { "s" },
+                    );
+                    for z in &place.zones {
+                        let matched = if z.matched { " *matched*" } else { "" };
+                        let removing = z
+                            .removing_at
+                            .map(|t| format!(" (removing at {})", format::time(t)))
+                            .unwrap_or_default();
+                        match &z.zone {
+                            PlaceZone::Circle { lat, lon, radius_m } => {
+                                println!(
+                                    "  - circle {:.5}, {:.5} (r={:.0}m){}{}",
+                                    lat, lon, radius_m, matched, removing
+                                );
+                            }
+                            PlaceZone::Wifi { ssid } => {
+                                println!("  - wifi {:?}{}{}", ssid, matched, removing);
+                            }
+                        }
+                    }
+                }
+            })
+        }
+        PlaceCommand::AddCircle {
+            name,
+            lat,
+            lon,
+            radius_m,
+        } => {
+            let rec = client
+                .change_place(&Place {
+                    op: MappingOp::Add,
+                    name: name.clone(),
+                    zone: PlaceZone::Circle { lat, lon, radius_m },
+                })
+                .await?;
+            out.emit(&rec, |r| {
+                println!(
+                    "Added circle ({:.5}, {:.5}, r={:.0}m) to {} ({}).",
+                    lat, lon, radius_m, name, r.event
+                );
+            })
+        }
+        PlaceCommand::RemoveCircle {
+            name,
+            lat,
+            lon,
+            radius_m,
+        } => {
+            let rec = client
+                .change_place(&Place {
+                    op: MappingOp::Remove,
+                    name: name.clone(),
+                    zone: PlaceZone::Circle { lat, lon, radius_m },
+                })
+                .await?;
+            out.emit(&rec, |r| {
+                println!("Recorded removal from {} ({}).", name, r.event);
+            })
+        }
+        PlaceCommand::AddWifi { name, ssid } => {
+            let rec = client
+                .change_place(&Place {
+                    op: MappingOp::Add,
+                    name: name.clone(),
+                    zone: PlaceZone::Wifi { ssid: ssid.clone() },
+                })
+                .await?;
+            out.emit(&rec, |r| {
+                println!("Added Wi-Fi {:?} to {} ({}).", ssid, name, r.event);
+            })
+        }
+        PlaceCommand::RemoveWifi { name, ssid } => {
+            let rec = client
+                .change_place(&Place {
+                    op: MappingOp::Remove,
+                    name: name.clone(),
+                    zone: PlaceZone::Wifi { ssid: ssid.clone() },
+                })
+                .await?;
+            out.emit(&rec, |r| {
+                println!("Recorded Wi-Fi removal from {} ({}).", name, r.event);
+            })
+        }
+    }
+}
+
+async fn show_context(client: &Client, out: Out) -> Result<()> {
+    let res = client.context().await?;
+    out.emit(&res, |c| {
+        if c.entries.is_empty() && c.locations.is_empty() {
+            println!("No context or location reported yet.");
+            return;
+        }
+        for e in &c.entries {
+            println!(
+                "context {} = {:?} (at {})",
+                e.key,
+                e.value,
+                format::time(e.observed_at)
+            );
+        }
+        for loc in &c.locations {
+            let label = if loc.device_name.is_empty() {
+                loc.device.to_string()
+            } else {
+                loc.device_name.clone()
+            };
+            match (loc.lat, loc.lon) {
+                (Some(lat), Some(lon)) => {
+                    let acc = loc
+                        .accuracy_m
+                        .map(|a| format!(" ±{:.0}m", a))
+                        .unwrap_or_default();
+                    println!(
+                        "location {}: {:.5}, {:.5}{} (at {})",
+                        label,
+                        lat,
+                        lon,
+                        acc,
+                        format::time(loc.observed_at)
+                    );
+                }
+                _ => {
+                    println!(
+                        "location {}: unavailable (at {})",
+                        label,
+                        format::time(loc.observed_at)
+                    );
+                }
+            }
+        }
+        if !c.inside_places.is_empty() {
+            println!("inside places: {}", c.inside_places.join(", "));
+        }
+        println!("needs location: {}", c.needs_location);
+    })
 }
 
 async fn run_agent_command(command: AgentCommand, out: Out) -> Result<()> {
@@ -800,6 +960,7 @@ fn terms(args: &TermsArgs) -> Result<Terms> {
         time,
         retire,
         name: args.name.clone(),
+        only: None,
     })
 }
 

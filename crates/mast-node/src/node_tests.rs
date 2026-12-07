@@ -4802,6 +4802,7 @@ async fn a_proposed_mapping_shows_its_effect_and_counts_once_accepted() {
                 member: Matcher::Domain(domain.into()),
                 label: mast_model::Label::Category("games".into()),
             }),
+            place: None,
             reason: "It's a game".into(),
         };
         agent.send(&f, false, CoreEvent::Proposal(proposal).to_body(now), now)
@@ -5571,4 +5572,93 @@ async fn approval_unlock_request_decline_cooldown_grant_and_cap_flow() {
             .await,
         Err(NodeError::Conflict(_))
     ));
+}
+
+#[tokio::test]
+async fn places_and_context_observations_drive_enforcement_and_views() {
+    let f = fixture();
+    f.node
+        .change_place(mast_model::Place {
+            op: MappingOp::Add,
+            name: "Office".into(),
+            zone: mast_model::PlaceZone::Circle {
+                lat: -33.8688,
+                lon: 151.2093,
+                radius_m: 150.0,
+            },
+        })
+        .await
+        .unwrap();
+    f.node
+        .change_place(mast_model::Place {
+            op: MappingOp::Add,
+            name: "Office".into(),
+            zone: mast_model::PlaceZone::Wifi {
+                ssid: "CorpWiFi".into(),
+            },
+        })
+        .await
+        .unwrap();
+
+    // Create a block scoped to Office via BlockWhen template.
+    let added = f
+        .node
+        .add_rule_from_template(Template::BlockWhen(BlockWhen {
+            target: Target::Any(vec![Matcher::Service("youtube".into())]),
+            action: vec![Action::Block { close: true }],
+            terms: Terms {
+                only: Some(WhenScope {
+                    place: Some(PlaceScope {
+                        name: "Office".into(),
+                        negate: false,
+                        scope: mast_model::Scope::Local,
+                        max_age_ms: None,
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        }))
+        .await
+        .unwrap();
+    assert_eq!(added.rule.min_version, 4);
+
+    // No location or network observed yet -> fails closed (YouTube blocked).
+    assert!(!f.youtube_allowed().await);
+    let ctx = f.node.context().await.unwrap();
+    assert!(ctx.needs_location);
+
+    // Observe Home Wi-Fi + Home GPS -> unblocked.
+    f.signal(ObservationKind::Context {
+        key: "network".into(),
+        value: "HomeWiFi".into(),
+    })
+    .await;
+    f.signal(ObservationKind::Location(Some(mast_platform::GeoFix {
+        lat: -33.9000,
+        lon: 151.1800,
+        accuracy_m: Some(12.0),
+    })))
+    .await;
+    assert!(f.youtube_allowed().await);
+    let places = f.node.places().await.unwrap();
+    assert_eq!(places.places.len(), 1);
+    assert_eq!(places.places[0].name, "Office");
+    assert_eq!(places.places[0].zones.len(), 2);
+    assert_eq!(places.places[0].rule_count, 1);
+    assert!(!places.places[0].inside);
+
+    // Arrive at Office GPS -> blocked and `inside == true`.
+    f.clock.advance(MINUTE);
+    f.signal(ObservationKind::Location(Some(mast_platform::GeoFix {
+        lat: -33.8688,
+        lon: 151.2093,
+        accuracy_m: Some(8.0),
+    })))
+    .await;
+    assert!(!f.youtube_allowed().await);
+    let places = f.node.places().await.unwrap();
+    assert!(places.places[0].inside);
+    let ctx = f.node.context().await.unwrap();
+    assert_eq!(ctx.inside_places, vec!["Office".to_owned()]);
 }

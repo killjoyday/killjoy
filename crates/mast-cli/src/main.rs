@@ -189,6 +189,13 @@ pub enum Command {
         #[command(subcommand)]
         command: UnlockCommand,
     },
+    /// Manage reusable places (geographic circles and Wi-Fi networks).
+    Place {
+        #[command(subcommand)]
+        command: PlaceCommand,
+    },
+    /// Show this device's live context, location fixes, and matched places.
+    Context,
     /// Run the browser native messaging host on stdin and stdout.
     NativeHost {
         /// Override the browser app identity instead of reading the parent process.
@@ -783,6 +790,34 @@ pub enum UnlockCommand {
         #[arg(long)]
         note: Option<String>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PlaceCommand {
+    /// List named places and their zones.
+    List,
+    /// Add a circular geographic zone (`lat`, `lon`, `radius_m`) to a place.
+    AddCircle {
+        name: String,
+        #[arg(allow_hyphen_values = true)]
+        lat: f64,
+        #[arg(allow_hyphen_values = true)]
+        lon: f64,
+        radius_m: f64,
+    },
+    /// Remove a circular geographic zone from a place.
+    RemoveCircle {
+        name: String,
+        #[arg(allow_hyphen_values = true)]
+        lat: f64,
+        #[arg(allow_hyphen_values = true)]
+        lon: f64,
+        radius_m: f64,
+    },
+    /// Add a Wi-Fi network (SSID) to a place.
+    AddWifi { name: String, ssid: String },
+    /// Remove a Wi-Fi network (SSID) from a place.
+    RemoveWifi { name: String, ssid: String },
 }
 
 #[derive(Debug, Subcommand)]

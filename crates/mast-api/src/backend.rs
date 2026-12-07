@@ -1,17 +1,17 @@
 use futures_util::stream::BoxStream;
-use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
+use mast_model::{Attestation, ClientId, EventId, Mapping, Place, RuleId};
 
 use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
     AccountLinkState, AccountSignInStatus, AdmitPerson, AnswerUnlock, ApiError, BrowserDecision,
-    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount,
-    DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, Events, EventsQuery,
-    InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled,
-    PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded,
-    ReleaseStarted, Releases, RequestUnlock, RetireStarted, RuleAccepted, RuleAdded,
-    RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing, Status, Template,
-    UnlockAnswered, UnlockRequestCreated, UnlockRequests, UnlockRequestsQuery, UsageDetail,
-    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WayUse, WayUsed,
+    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, ContextResponse,
+    CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, Events,
+    EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted,
+    PairingCancelled, PairingPreview, PairingStarted, PairingState, Places, ProposalAccepted,
+    Proposals, Recorded, ReleaseStarted, Releases, RequestUnlock, RetireStarted, RuleAccepted,
+    RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing, Status,
+    Template, UnlockAnswered, UnlockRequestCreated, UnlockRequests, UnlockRequestsQuery,
+    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WayUse, WayUsed,
 };
 
 /// Every message the node produces, from the moment of subscribing. Ends
@@ -136,6 +136,18 @@ pub trait Backend: Send + Sync + 'static {
     async fn cancel_retirement(&self, event: EventId) -> Result<Recorded, ApiError>;
     /// `POST /mappings`.
     async fn change_mapping(&self, mapping: Mapping) -> Result<Recorded, ApiError>;
+    /// `GET /places`.
+    async fn places(&self) -> Result<Places, ApiError> {
+        Err(ApiError::unavailable("places not implemented"))
+    }
+    /// `POST /places`.
+    async fn change_place(&self, _place: Place) -> Result<Recorded, ApiError> {
+        Err(ApiError::unavailable("places not implemented"))
+    }
+    /// `GET /context`.
+    async fn context(&self) -> Result<ContextResponse, ApiError> {
+        Err(ApiError::unavailable("context not implemented"))
+    }
     /// `GET /decide`.
     async fn decide(&self, query: DecideQuery) -> Result<Decision, ApiError>;
     /// `POST /attestations`. Recorded in this device's `state` stream. The

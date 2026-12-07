@@ -25,20 +25,21 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{Stream, StreamExt};
-use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
+use mast_model::{Attestation, ClientId, EventId, Mapping, Place, RuleId};
 use tokio::sync::watch;
 
 use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
     AccountLinkState, AccountSignInStatus, AdmitPerson, AnswerUnlock, ApiError, Backend,
     BrowserDecision, BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus,
-    CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody,
-    Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted,
-    PairingCancelled, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
-    Recorded, ReleaseStarted, Releases, RequestUnlock, RetireStarted, RuleAccepted, RuleAdded,
-    RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing, Status, Template,
-    UnlockAnswered, UnlockRequestCreated, UnlockRequests, UnlockRequestsQuery, UsageDetail,
-    UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay, WatchQuery, WayUsed, PREFIX,
+    ContextResponse, CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices,
+    ErrorBody, Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule,
+    PairingAccepted, PairingCancelled, PairingPreview, PairingStarted, PairingState, Places,
+    ProposalAccepted, Proposals, Recorded, ReleaseStarted, Releases, RequestUnlock, RetireStarted,
+    RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing,
+    Status, Template, UnlockAnswered, UnlockRequestCreated, UnlockRequests, UnlockRequestsQuery,
+    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay, WatchQuery, WayUsed,
+    PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -109,6 +110,8 @@ pub(crate) fn router_with_shutdown(
         )
         .route("/retirements/{event}/cancel", post(cancel_retirement))
         .route("/mappings", post(change_mapping))
+        .route("/places", get(places).post(change_place))
+        .route("/context", get(context))
         .route("/decide", get(decide))
         .route("/attestations", post(attest))
         .route("/browser/observation", post(browser_observation))
@@ -484,6 +487,21 @@ async fn change_mapping(
     input: Result<Json<Mapping>, JsonRejection>,
 ) -> ApiResult<Recorded> {
     s.backend.change_mapping(body(input)?).await.map(Json)
+}
+
+async fn places(State(s): State<AppState>) -> ApiResult<Places> {
+    s.backend.places().await.map(Json)
+}
+
+async fn change_place(
+    State(s): State<AppState>,
+    input: Result<Json<Place>, JsonRejection>,
+) -> ApiResult<Recorded> {
+    s.backend.change_place(body(input)?).await.map(Json)
+}
+
+async fn context(State(s): State<AppState>) -> ApiResult<ContextResponse> {
+    s.backend.context().await.map(Json)
 }
 
 async fn decide(

@@ -11,10 +11,7 @@ fn t() -> TimeMs {
 }
 
 fn at_library() -> Condition {
-    Condition::Context(ContextIs {
-        key: "location".into(),
-        is: "library".into(),
-    })
+    Condition::Context(ContextIs::new("location", "library"))
 }
 
 fn set_location(w: &mut World, device: &ClientId, time: TimeMs, value: &str) {

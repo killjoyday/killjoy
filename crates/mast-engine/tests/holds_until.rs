@@ -135,10 +135,7 @@ fn rolling_session_context_under_and_exit_return_none() {
         "ctx",
         me(),
         video(),
-        Condition::Context(ContextIs {
-            key: "mode".into(),
-            is: "work".into(),
-        }),
+        Condition::Context(ContextIs::new("mode", "work")),
         24 * HOUR,
     );
     w.rule(&phone(), Some(now.minus(HOUR)), &ctx);
@@ -161,10 +158,7 @@ fn rolling_session_context_under_and_exit_return_none() {
 
     let mut with_exit = block("exit", me(), video(), Condition::Always, 24 * HOUR);
     with_exit.unless = Some(Exit {
-        when: Condition::Context(ContextIs {
-            key: "paid".into(),
-            is: "yes".into(),
-        }),
+        when: Condition::Context(ContextIs::new("paid", "yes")),
         grants_ms: Some((30 * MIN) as u64),
         label: None,
         url: None,

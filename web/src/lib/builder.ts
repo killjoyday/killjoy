@@ -53,7 +53,9 @@ export type CondNode =
     }
   | { id: string; kind: 'schedule'; days: number[]; start: number; end: number }
   | { id: string; kind: 'between'; from: TimeMs; to: TimeMs }
-  | { id: string; kind: 'context'; key: string; is: string };
+  | { id: string; kind: 'context'; key: string; is: string; failClosed?: boolean }
+  | { id: string; kind: 'device'; mode: 'client' | 'platform'; value: string }
+  | { id: string; kind: 'place'; name: string; scope: Scope };
 
 export type CondKind = CondNode['kind'];
 
@@ -109,6 +111,10 @@ export function newCondition(kind: CondKind, now: TimeMs = Date.now()): CondNode
       return { id, kind, from: now, to: now + 2 * 3600_000 };
     case 'context':
       return { id, kind, key: 'location', is: 'work' };
+    case 'device':
+      return { id, kind, mode: 'platform', value: 'android' };
+    case 'place':
+      return { id, kind, name: 'Office', scope: 'local' };
   }
 }
 
@@ -179,19 +185,56 @@ export function conditionOf(node: CondNode): Condition {
     case 'between':
       return { between: { from: node.from, to: node.to } };
     case 'context':
-      return { context: { key: node.key.trim(), is: node.is.trim() } };
+      return {
+        context: {
+          key: node.key.trim(),
+          is: node.is.trim(),
+          ...(node.failClosed ? { fail_closed: true } : {}),
+        },
+      };
+    case 'device':
+      return {
+        device: node.mode === 'client' ? { client: node.value.trim() } : { platform: node.value.trim() },
+      };
+    case 'place':
+      return {
+        place: {
+          name: node.name.trim(),
+          ...(node.scope === 'shared' ? { scope: 'shared' } : {}),
+        },
+      };
+  }
+}
+
+function condRequiredVersion(node: CondNode): number {
+  switch (node.kind) {
+    case 'all':
+    case 'any':
+      return node.children.reduce((m, c) => Math.max(m, condRequiredVersion(c)), 1);
+    case 'not':
+      return condRequiredVersion(node.child);
+    case 'aggregate':
+      return node.target !== undefined ? 2 : 1;
+    case 'device':
+    case 'place':
+      return 4;
+    case 'context':
+      return node.failClosed ? 4 : 1;
+    default:
+      return 1;
   }
 }
 
 /** The rule to send to `POST /rules`. Id, owner and subject are left to the service. */
 export function draftToRule(d: Draft): NewRule {
+  const required = Math.max(condRequiredVersion(d.when), d.hasExit ? condRequiredVersion(d.exit) : 1);
   const rule: NewRule = {
     kind: d.kind,
     target: d.targetMode === 'any' ? { any: d.matchers.map((m) => m.value) } : { all_except: d.matchers.map((m) => m.value) },
     when: conditionOf(d.when),
     time: { zone: d.zone, day_resets: d.dayResets },
     on_silence: { policy: d.silence, after_ms: d.silenceAfterMs },
-    min_version: d.minVersion,
+    min_version: Math.max(d.minVersion, required),
   };
   if (d.name.trim()) rule.name = d.name.trim();
   if (d.kind === 'block') {
@@ -251,7 +294,21 @@ export function conditionDraft(c: Condition): CondNode {
   }
   if ('schedule' in c) return { id, kind: 'schedule', days: c.schedule.days ?? [], start: c.schedule.start, end: c.schedule.end };
   if ('between' in c) return { id, kind: 'between', from: c.between.from, to: c.between.to };
-  return { id, kind: 'context', key: c.context.key, is: c.context.is };
+  if ('device' in c) {
+    return 'client' in c.device
+      ? { id, kind: 'device', mode: 'client', value: c.device.client }
+      : { id, kind: 'device', mode: 'platform', value: c.device.platform };
+  }
+  if ('place' in c) {
+    return { id, kind: 'place', name: c.place.name, scope: c.place.scope ?? 'local' };
+  }
+  return {
+    id,
+    kind: 'context',
+    key: c.context.key,
+    is: c.context.is,
+    ...(c.context.fail_closed ? { failClosed: true } : {}),
+  };
 }
 
 export function ruleToDraft(rule: Rule): Draft {
@@ -396,6 +453,12 @@ function conditionIssues(node: CondNode, section: Section, out: Issue[]): void {
       return;
     case 'context':
       if (!node.key.trim() || !node.is.trim()) out.push({ section, node: node.id, message: 'Give both what to check and the value it must have.' });
+      return;
+    case 'device':
+      if (!node.value.trim()) out.push({ section, node: node.id, message: 'Choose a device or platform.' });
+      return;
+    case 'place':
+      if (!node.name.trim()) out.push({ section, node: node.id, message: 'Name a place (defined under Places).' });
       return;
     case 'always':
       return;

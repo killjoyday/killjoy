@@ -35,7 +35,7 @@ import {
 } from "./schema.ts";
 
 /** Version of the rule model this SDK writes and understands. */
-export const MODEL_VERSION = 3;
+export const MODEL_VERSION = 4;
 
 const clientId = () => pattern(CLIENT_ID, "a client id");
 const personId = () => pattern(PERSON_ID, "a person id");
@@ -130,8 +130,26 @@ export const Schedule = object("Schedule", {
 export type Schedule = Infer<typeof Schedule>;
 
 /** Holds while the latest `core/context` value for `key` on the device equals `is`. */
-export const ContextIs = object("ContextIs", { key: string(), is: string() });
+export const ContextIs = object("ContextIs", {
+  key: string(),
+  is: string(),
+  fail_closed: optional(boolean()),
+  max_age_ms: optional(u64()),
+});
 export type ContextIs = Infer<typeof ContextIs>;
+
+export const DeviceMatch = variants("DeviceMatch", [], {
+  client: clientId(),
+  platform: string(),
+});
+export type DeviceMatch = Infer<typeof DeviceMatch>;
+
+export const PlaceCondition = object("PlaceCondition", {
+  name: string(),
+  scope: optional(Scope),
+  max_age_ms: optional(u64()),
+});
+export type PlaceCondition = Infer<typeof PlaceCondition>;
 
 export type Condition =
   | "always"
@@ -142,7 +160,9 @@ export type Condition =
   | { schedule: Schedule }
   /** A one-off window. `from` is inclusive and `to` exclusive, on the relay's clock. */
   | { between: { from: number; to: number } }
-  | { context: ContextIs };
+  | { context: ContextIs }
+  | { device: DeviceMatch }
+  | { place: PlaceCondition };
 
 /** `Condition` as a caller may write it, with defaulted fields left out. */
 export type ConditionInput =
@@ -153,7 +173,9 @@ export type ConditionInput =
   | { aggregate: InferInput<typeof Aggregate> }
   | { schedule: InferInput<typeof Schedule> }
   | { between: { from: number; to: number } }
-  | { context: ContextIs };
+  | { context: InferInput<typeof ContextIs> }
+  | { device: DeviceMatch }
+  | { place: InferInput<typeof PlaceCondition> };
 
 export const Condition: Schema<Condition, ConditionInput> = lazy(() =>
   variants("Condition", ["always"], {
@@ -164,6 +186,8 @@ export const Condition: Schema<Condition, ConditionInput> = lazy(() =>
     schedule: Schedule,
     between: object("Condition.between", { from: timeMs(), to: timeMs() }),
     context: ContextIs,
+    device: DeviceMatch,
+    place: PlaceCondition,
   }),
 );
 
@@ -280,6 +304,10 @@ function conditionRequiredVersion(condition: Condition): number {
       return 3;
     }
     if (target !== undefined) return 2;
+  }
+  if ("device" in condition || "place" in condition) return 4;
+  if ("context" in condition && (condition.context.fail_closed || condition.context.max_age_ms !== undefined)) {
+    return 4;
   }
   return 1;
 }
@@ -519,6 +547,26 @@ export const Mapping = object("Mapping", {
 });
 export type Mapping = Infer<typeof Mapping>;
 
+export const PlaceZone = tagged("PlaceZone", "kind", {
+  circle: { lat: number(), lon: number(), radius_m: number() },
+  wifi: { ssid: string() },
+});
+export type PlaceZone = Infer<typeof PlaceZone>;
+
+export const Place = object("Place", {
+  op: enumOf("MappingOp", ["add", "remove"]),
+  name: string(),
+  zone: PlaceZone,
+});
+export type Place = Infer<typeof Place>;
+
+export const Location = object("Location", {
+  lat: optional(number()),
+  lon: optional(number()),
+  accuracy_m: optional(number()),
+});
+export type Location = Infer<typeof Location>;
+
 /** One device's contribution to one shared aggregate for the current window. */
 export const Contribution = object("Contribution", {
   rule: ruleId(),
@@ -625,6 +673,7 @@ export const Proposal = object("Proposal", {
   add: optional(Rule),
   retire: optional(ruleId()),
   mapping: optional(Mapping),
+  place: optional(Place),
   reason: optional(string()),
 });
 export type Proposal = Infer<typeof Proposal>;
@@ -667,6 +716,8 @@ export const CORE_EVENTS = {
   "core/cancel": Cancel,
   "core/release": Release,
   "core/mapping": Mapping,
+  "core/place": Place,
+  "core/location": Location,
   "core/contribution": Contribution,
   "core/heartbeat": Heartbeat,
   "core/capabilities": Capabilities,
@@ -694,6 +745,7 @@ export const REPLACED_CORE_TYPES: readonly CoreEventType[] = [
   "core/capabilities",
   "core/snapshot",
   "core/directory",
+  "core/location",
 ];
 
 /**

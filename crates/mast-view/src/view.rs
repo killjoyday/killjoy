@@ -68,6 +68,21 @@ impl Reader<'_> {
         Some(StoredEvent::new(event.clone(), class))
     }
 
+    /// `GET /places`: named places, their zones, and live match state.
+    pub fn places(&self, engine: &Engine, now: &Now) -> Result<mast_api::Places, ViewError> {
+        crate::places::places(self.history, self.roster, self.facts, engine, now)
+    }
+
+    /// `GET /context`: current device context entries, known locations, and
+    /// matched places.
+    pub fn context(
+        &self,
+        engine: &Engine,
+        now: &Now,
+    ) -> Result<mast_api::ContextResponse, ViewError> {
+        crate::places::context(self.history, self.roster, self.facts, engine, now)
+    }
+
     /// `GET /devices`: every client of the account.
     pub fn devices(&self, now: TimeMs) -> Result<Devices, ViewError> {
         let state_stream = self.roster.stream(StreamClass::State, None);

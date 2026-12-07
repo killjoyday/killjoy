@@ -17,8 +17,8 @@ use mast_api::{
 };
 use mast_catalog::Catalog;
 use mast_model::{
-    Action, ClientId, Condition, EventId, Exit, Mapping, PersonId, Proposal, RetireTerms, RuleId,
-    RuleKind, RuleTime, Silence, Target, TimeMs, UnlockDecision, MODEL_VERSION,
+    Action, ClientId, Condition, EventId, Exit, Mapping, PersonId, Place, Proposal, RetireTerms,
+    RuleId, RuleKind, RuleTime, Silence, Target, TimeMs, UnlockDecision, MODEL_VERSION,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -200,8 +200,19 @@ pub struct ProposeParams {
     /// or `section` (`{"service": "youtube", "section": "shorts"}`).
     #[serde(default)]
     pub mapping: Option<SchemaValue<Mapping>>,
+    /// A place zone to add or remove, such as
+    /// `{"op": "add", "name": "Office", "zone": {"kind": "circle", "lat": -33.8688, "lon": 151.2093, "radius_m": 150}}`.
+    #[serde(default)]
+    pub place: Option<SchemaValue<Place>>,
     /// Why, in a sentence the person will read before confirming.
     pub reason: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+pub struct ChangePlaceParams {
+    /// A place zone change (`op`: `add` or `remove`, `name`, `zone`: `circle` or `wifi`).
+    #[serde(flatten)]
+    pub place: SchemaValue<Place>,
 }
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
@@ -769,10 +780,22 @@ impl MastMcp {
         if let Some(Err(e)) = mapping.as_ref().map(Mapping::validate) {
             return Ok(refuse(e.to_string()));
         }
+        let place = match p
+            .place
+            .map(|pl| serde_json::from_value::<Place>(pl.value))
+            .transpose()
+        {
+            Ok(place) => place,
+            Err(e) => return Ok(refuse(format!("malformed place: {e}"))),
+        };
+        if let Some(Err(e)) = place.as_ref().map(Place::validate) {
+            return Ok(refuse(e.to_string()));
+        }
         let proposal = Proposal {
             add,
             retire,
             mapping,
+            place,
             reason: p.reason,
         };
         let data = match serde_json::to_value(&proposal) {
@@ -787,6 +810,37 @@ impl MastMcp {
                 data,
             })
             .await))
+    }
+
+    #[tool(
+        description = "List all reusable places (`core/place`), their circular and Wi-Fi zones, live match state, and how many live rules reference each place."
+    )]
+    async fn list_places(&self) -> Result<CallToolResult, ErrorData> {
+        Ok(api(self.client.places().await))
+    }
+
+    #[tool(
+        description = "Add or remove a zone (geographic circle or Wi-Fi SSID) from a named place. Removals that loosen an active block wait out that block's retirement delay."
+    )]
+    async fn change_place(
+        &self,
+        Parameters(p): Parameters<ChangePlaceParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let place: Place = match serde_json::from_value(p.place.value) {
+            Ok(place) => place,
+            Err(e) => return Ok(refuse(format!("malformed place: {e}"))),
+        };
+        if let Err(e) = place.validate() {
+            return Ok(refuse(e.to_string()));
+        }
+        Ok(api(self.client.change_place(&place).await))
+    }
+
+    #[tool(
+        description = "Inspect this device's live context (`network`, `focus_mode`, `audible`), latest device location fixes, matched places, and whether any live rule needs location."
+    )]
+    async fn get_context(&self) -> Result<CallToolResult, ErrorData> {
+        Ok(api(self.client.context().await))
     }
 }
 
@@ -953,10 +1007,22 @@ impl AgentMcp {
         if let Some(Err(e)) = mapping.as_ref().map(Mapping::validate) {
             return Ok(refuse(e.to_string()));
         }
+        let place = match p
+            .place
+            .map(|pl| serde_json::from_value::<Place>(pl.value))
+            .transpose()
+        {
+            Ok(place) => place,
+            Err(e) => return Ok(refuse(format!("malformed place: {e}"))),
+        };
+        if let Some(Err(e)) = place.as_ref().map(Place::validate) {
+            return Ok(refuse(e.to_string()));
+        }
         let proposal = Proposal {
             add,
             retire,
             mapping,
+            place,
             reason: p.reason,
         };
         Ok(ok_json(self.agent.propose(proposal).await))

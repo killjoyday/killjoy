@@ -9,8 +9,9 @@
 use std::collections::BTreeMap;
 
 use mast_model::{
-    Action, Aggregate, Approver, ClientId, Cmp, Condition, Matcher, PersonId, RetireTerms, Rule,
-    RuleId, RuleKind, RuleTime, Schedule, Scope, Silence, Source, Target, TimeMs, Window, Zone,
+    Action, Aggregate, Approver, ClientId, Cmp, Condition, ContextIs, DeviceMatch, Matcher,
+    PersonId, PlaceCondition, RetireTerms, Rule, RuleId, RuleKind, RuleTime, Schedule, Scope,
+    Silence, Source, Target, TimeMs, Window, Zone,
 };
 use mast_node::api::{WayCap, WayHow, WayPer, WayThrough};
 use mast_view::ways::{exit_of, way_of};
@@ -51,6 +52,50 @@ pub struct RuleDraft {
     pub day_starts: u16,
     /// A way through a block that the rule itself allows.
     pub exit: Option<DraftExit>,
+    /// Limit the rule to one specific device or platform.
+    #[uniffi(default = None)]
+    pub only_device: Option<DraftDevice>,
+    /// Limit the rule to when at (or away from) a named place.
+    #[uniffi(default = None)]
+    pub only_place: Option<DraftPlace>,
+    /// Limit the rule to when on (or away from) a specific Wi-Fi network.
+    #[uniffi(default = None)]
+    pub only_network: Option<DraftNetwork>,
+    /// Limit the rule to a Do Not Disturb / focus mode state.
+    #[uniffi(default = None)]
+    pub only_focus: Option<DraftFocus>,
+}
+
+/// Restricts a rule to one device or one platform (`Condition::Device`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum DraftDevice {
+    Client { client_id: String },
+    Platform { platform: String },
+}
+
+/// Restricts a rule to when at or away from a named place (`Condition::Place`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DraftPlace {
+    pub name: String,
+    /// When true, applies when away from the place (`Not(Place)`).
+    pub away: bool,
+    /// When true, uses any of this person's devices' location (`Scope::Shared`).
+    pub shared: bool,
+}
+
+/// Restricts a rule to when on or away from a Wi-Fi network (`network` context).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DraftNetwork {
+    pub ssid: String,
+    /// When true, applies when not on this Wi-Fi network.
+    pub away: bool,
+}
+
+/// Restricts a rule by Do Not Disturb / focus mode (`focus_mode` context).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DraftFocus {
+    Dnd,
+    Off,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -257,6 +302,60 @@ pub fn rule_from_draft(
         });
         // A timed rule can't be ended early; that is its point.
         not_before = not_before.max(Some(TimeMs(until)));
+    }
+    if let Some(only_device) = &draft.only_device {
+        let matched = match only_device {
+            DraftDevice::Client { client_id } => DeviceMatch::Client(
+                ClientId::parse(client_id).map_err(|e| format!("Invalid device id: {e}"))?,
+            ),
+            DraftDevice::Platform { platform } => {
+                let p = platform.trim().to_ascii_lowercase();
+                if p.is_empty() {
+                    return Err("Choose a platform name.".into());
+                }
+                DeviceMatch::Platform(p)
+            }
+        };
+        parts.push(Condition::Device(matched));
+    }
+    if let Some(only_place) = &draft.only_place {
+        let name = only_place.name.trim().to_owned();
+        if name.is_empty() {
+            return Err("Choose a place name.".into());
+        }
+        let cond = Condition::Place(PlaceCondition {
+            name,
+            scope: if only_place.shared {
+                Scope::Shared
+            } else {
+                Scope::Local
+            },
+            max_age_ms: None,
+        });
+        parts.push(if only_place.away {
+            Condition::Not(Box::new(cond))
+        } else {
+            cond
+        });
+    }
+    if let Some(only_network) = &draft.only_network {
+        let ssid = only_network.ssid.trim().to_owned();
+        if ssid.is_empty() {
+            return Err("Enter a Wi-Fi network name.".into());
+        }
+        let cond = Condition::Context(ContextIs::strict("network", ssid));
+        parts.push(if only_network.away {
+            Condition::Not(Box::new(cond))
+        } else {
+            cond
+        });
+    }
+    if let Some(only_focus) = draft.only_focus {
+        let val = match only_focus {
+            DraftFocus::Dnd => "dnd",
+            DraftFocus::Off => "off",
+        };
+        parts.push(Condition::Context(ContextIs::strict("focus_mode", val)));
     }
     let when = match parts.len() {
         0 => Condition::Always,
@@ -517,6 +616,10 @@ pub fn draft_from_rule(rule: &Rule) -> (RuleDraft, bool) {
     let mut limit_here_only = false;
     let mut schedules = Vec::new();
     let mut until = None;
+    let mut only_device = None;
+    let mut only_place = None;
+    let mut only_network = None;
+    let mut only_focus = None;
     let parts: Vec<&Condition> = match &rule.when {
         Condition::Always => Vec::new(),
         Condition::All(parts) => parts.iter().collect(),
@@ -546,6 +649,68 @@ pub fn draft_from_rule(rule: &Rule) -> (RuleDraft, bool) {
                 None => custom = true,
             },
             Condition::Between { to, .. } if until.is_none() => until = Some(to.0),
+            Condition::Device(m) if only_device.is_none() => {
+                only_device = Some(match m {
+                    DeviceMatch::Client(client) => DraftDevice::Client {
+                        client_id: client.to_string(),
+                    },
+                    DeviceMatch::Platform(platform) => DraftDevice::Platform {
+                        platform: platform.clone(),
+                    },
+                });
+            }
+            Condition::Place(p) if only_place.is_none() && p.max_age_ms.is_none() => {
+                only_place = Some(DraftPlace {
+                    name: p.name.clone(),
+                    away: false,
+                    shared: p.scope == Scope::Shared,
+                });
+            }
+            Condition::Not(inner) => match inner.as_ref() {
+                Condition::Place(p) if only_place.is_none() && p.max_age_ms.is_none() => {
+                    only_place = Some(DraftPlace {
+                        name: p.name.clone(),
+                        away: true,
+                        shared: p.scope == Scope::Shared,
+                    });
+                }
+                Condition::Context(c)
+                    if only_network.is_none()
+                        && c.key == "network"
+                        && c.fail_closed
+                        && c.max_age_ms.is_none() =>
+                {
+                    only_network = Some(DraftNetwork {
+                        ssid: c.is.clone(),
+                        away: true,
+                    });
+                }
+                _ => custom = true,
+            },
+            Condition::Context(c)
+                if only_network.is_none()
+                    && c.key == "network"
+                    && c.fail_closed
+                    && c.max_age_ms.is_none() =>
+            {
+                only_network = Some(DraftNetwork {
+                    ssid: c.is.clone(),
+                    away: false,
+                });
+            }
+            Condition::Context(c)
+                if only_focus.is_none()
+                    && c.key == "focus_mode"
+                    && c.fail_closed
+                    && c.max_age_ms.is_none()
+                    && matches!(c.is.as_str(), "dnd" | "off") =>
+            {
+                only_focus = Some(if c.is == "dnd" {
+                    DraftFocus::Dnd
+                } else {
+                    DraftFocus::Off
+                });
+            }
             _ => custom = true,
         }
     }
@@ -611,6 +776,10 @@ pub fn draft_from_rule(rule: &Rule) -> (RuleDraft, bool) {
         keep_until,
         day_starts: rule.time.day_resets,
         exit,
+        only_device,
+        only_place,
+        only_network,
+        only_focus,
     };
     (draft, custom)
 }
@@ -707,6 +876,10 @@ mod tests {
             keep_until: None,
             day_starts: 240,
             exit: None,
+            only_device: None,
+            only_place: None,
+            only_network: None,
+            only_focus: None,
         }
     }
 
@@ -992,5 +1165,45 @@ mod tests {
             cap: None,
         });
         assert!(build(&self_person).is_err());
+    }
+
+    #[test]
+    fn device_place_network_and_focus_conditions_round_trip_as_v4() {
+        let mut scoped = blocked();
+        scoped.only_device = Some(DraftDevice::Platform {
+            platform: "android".into(),
+        });
+        scoped.only_place = Some(DraftPlace {
+            name: "Office".into(),
+            away: false,
+            shared: true,
+        });
+        scoped.only_network = Some(DraftNetwork {
+            ssid: "HomeWiFi".into(),
+            away: true,
+        });
+        scoped.only_focus = Some(DraftFocus::Dnd);
+        let rule = build(&scoped).unwrap();
+        assert_eq!(rule.min_version, 4);
+        assert_eq!(draft_from_rule(&rule), (scoped, false));
+
+        // Client device + away place + on-wifi + focus off also round-trip.
+        let mut alt = blocked();
+        alt.only_device = Some(DraftDevice::Client {
+            client_id: device().to_string(),
+        });
+        alt.only_place = Some(DraftPlace {
+            name: "Home".into(),
+            away: true,
+            shared: false,
+        });
+        alt.only_network = Some(DraftNetwork {
+            ssid: "OfficeWiFi".into(),
+            away: false,
+        });
+        alt.only_focus = Some(DraftFocus::Off);
+        let rule = build(&alt).unwrap();
+        assert_eq!(rule.min_version, 4);
+        assert_eq!(draft_from_rule(&rule), (alt, false));
     }
 }
