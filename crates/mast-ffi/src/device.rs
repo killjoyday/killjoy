@@ -1,7 +1,7 @@
 //! The [`Device`] UniFFI object: wraps [`mast_node::Node`], an owned Tokio
 //! runtime and the [`CallbackPlatform`] bridge.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -14,8 +14,8 @@ use mast_model::{
 };
 use mast_node::api::{
     AcceptPairing, AdmitPerson, CreateAccount, DecideQuery, DeclineProposal, DeviceInfo,
-    EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule, Order, PairingState, RuleState,
-    StartPairing, UsageDetailQuery, WatchMessage, WayUse,
+    EventsQuery, InspectPairing, Interval, JoinAsPerson, NewEvent, NewRule, Order, PairingState,
+    RuleState, StartPairing, UsageDetailQuery, WatchMessage, WayUse,
 };
 use mast_node::clock::{Clock, SystemClock};
 use mast_node::{Node, NodeConfig};
@@ -874,6 +874,7 @@ impl Device {
             .devices
             .into_iter()
             .map(|d| DeviceInfoView {
+                can_remove: node.may_revoke(&d.id).unwrap_or(false),
                 id: d.id.to_string(),
                 kind: kind_name(d.kind).to_owned(),
                 access: d.grant.as_ref().map(|g| g.describe_capabilities(d.kind)),
@@ -908,11 +909,13 @@ impl Device {
     pub fn releases(&self) -> Result<ReleasesView, DeviceError> {
         let node = self.node();
         let listed = self.runtime.block_on(node.releases())?;
+        let me = node.device()?;
         Ok(ReleasesView {
             missing: listed
                 .missing
                 .into_iter()
                 .map(|m| MissingRulesView {
+                    can_give_up: m.revoked || node.may_revoke(&m.device).unwrap_or(false),
                     rule_id: mast_engine::missing_rule_id(&m.device).to_string(),
                     device_id: m.device.to_string(),
                     name: m.name,
@@ -926,6 +929,7 @@ impl Device {
                 .releases
                 .into_iter()
                 .map(|r| ReleaseView {
+                    by_this_device: r.by == me,
                     event_id: r.event.to_string(),
                     device_id: r.device.to_string(),
                     device_name: r.device_name,
@@ -1082,6 +1086,10 @@ impl Device {
         if let Some(store) = &secrets {
             config = config.with_secrets(Arc::clone(store));
         }
+        #[cfg(debug_assertions)]
+        {
+            config = debug_release_delay(&dir, config);
+        }
 
         let (node, meta) = if needs_legacy_migration(&dir) {
             let init_node = Node::open(config.clone())?;
@@ -1152,6 +1160,15 @@ impl Device {
         let devices: Vec<DeviceInfo> = node.devices().await.map(|d| d.devices).unwrap_or_default();
         let device_names: HashMap<ClientId, String> =
             devices.into_iter().map(|d| (d.id, d.name)).collect();
+        // The rules that stand for what this phone is missing, by their ids.
+        let missing_from: HashMap<RuleId, String> = node
+            .releases()
+            .await
+            .map(|r| r.missing)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| (mast_engine::missing_rule_id(&m.device), m.name))
+            .collect();
 
         let mut views = Vec::new();
         for state in rules.rules {
@@ -1235,10 +1252,48 @@ impl Device {
                     && my_person.as_ref() == Some(&state.rule.subject),
                 owner_id: other_than_me(&state.rule.owner),
                 subject_id: other_than_me(&state.rule.subject),
+                missing_from: missing_from.get(&state.rule.id).cloned(),
             });
         }
         views.sort_by_key(|view| std::cmp::Reverse(view.added_at));
         views
+    }
+
+    /// This person's use between `from` and `to`, on `device` or on any of
+    /// their devices. The account's other people share its relay and its
+    /// rules, not their day: the phone's usage screens are its person's own,
+    /// as joining as a new person promises.
+    async fn own_usage(
+        &self,
+        node: &Node,
+        from: i64,
+        to: i64,
+        device: Option<ClientId>,
+    ) -> Vec<Interval> {
+        let me = node.device().ok();
+        let person = node.status().await.ok().map(|s| s.person);
+        let mine: HashSet<ClientId> = node
+            .devices()
+            .await
+            .map(|d| d.devices)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| Some(&d.person) == person.as_ref())
+            .map(|d| d.id)
+            .collect();
+        node.usage_detail(UsageDetailQuery {
+            from: TimeMs(from),
+            to: TimeMs(to),
+            device,
+            limit: Some(100_000),
+            ..UsageDetailQuery::default()
+        })
+        .await
+        .map(|d| d.intervals)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|iv| Some(&iv.device) == me.as_ref() || mine.contains(&iv.device))
+        .collect()
     }
 
     async fn build_day(&self, node: &Node, filter_device: Option<&str>, at: i64) -> DayStats {
@@ -1252,17 +1307,9 @@ impl Device {
             .collect();
 
         let filter_client = filter_device.and_then(|id| ClientId::parse(id).ok());
-        let intervals = node
-            .usage_detail(UsageDetailQuery {
-                from: TimeMs(start),
-                to: TimeMs(end),
-                device: filter_client.clone(),
-                limit: Some(100_000),
-                ..UsageDetailQuery::default()
-            })
-            .await
-            .map(|d| d.intervals)
-            .unwrap_or_default();
+        let intervals = self
+            .own_usage(node, start, end, filter_client.clone())
+            .await;
 
         let mut hours = vec![0u32; 24];
         let mut ms_by_app: BTreeMap<String, i64> = BTreeMap::new();
@@ -1482,17 +1529,9 @@ impl Device {
         let filter_client = device_id.and_then(|id| ClientId::parse(id).ok());
         let app_service = app.and_then(|a| node.labels(Some(a), None).ok()?.service);
 
-        let intervals = node
-            .usage_detail(UsageDetailQuery {
-                from: TimeMs(first_start),
-                to: TimeMs(last_end),
-                device: filter_client.clone(),
-                limit: Some(100_000),
-                ..UsageDetailQuery::default()
-            })
-            .await
-            .map(|d| d.intervals)
-            .unwrap_or_default();
+        let intervals = self
+            .own_usage(node, first_start, last_end, filter_client.clone())
+            .await;
 
         windows
             .into_iter()
@@ -1527,16 +1566,7 @@ impl Device {
             .map(|d| (d.id.clone(), (d.name.clone(), d.this_device)))
             .collect();
 
-        let intervals = node
-            .usage_detail(UsageDetailQuery {
-                from: TimeMs(start),
-                to: TimeMs(end),
-                limit: Some(100_000),
-                ..UsageDetailQuery::default()
-            })
-            .await
-            .map(|d| d.intervals)
-            .unwrap_or_default();
+        let intervals = self.own_usage(node, start, end, None).await;
 
         let mut ms_by_device: HashMap<ClientId, i64> = HashMap::new();
         for iv in &intervals {
@@ -1708,5 +1738,68 @@ fn one_off_end(when: &Condition) -> Option<i64> {
         Condition::Between { to, .. } => Some(to.0),
         Condition::All(parts) => parts.iter().filter_map(one_off_end).min(),
         _ => None,
+    }
+}
+
+/// The file in a device's data directory that shortens the wait before a
+/// release of a revoked device's missing rules takes effect, in
+/// milliseconds. Only a core built with `debug_assertions` reads it (the
+/// debug Android build, whose core uses the `android-debug` profile), so
+/// someone can see a release take effect on an emulator without waiting a
+/// week. A release build has no code that reads it.
+#[cfg(debug_assertions)]
+pub(crate) const RELEASE_DELAY_FILE: &str = "release-delay-ms";
+
+#[cfg(debug_assertions)]
+fn debug_release_delay(dir: &std::path::Path, config: NodeConfig) -> NodeConfig {
+    match std::fs::read_to_string(dir.join(RELEASE_DELAY_FILE)) {
+        Ok(text) => match text.trim().parse::<i64>() {
+            Ok(ms) if ms >= 0 => config.with_release_delay(ms),
+            _ => config,
+        },
+        Err(_) => config,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts_delay(name: &str, file: Option<&str>) -> i64 {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ffi-unit")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(text) = file {
+            std::fs::write(dir.join(RELEASE_DELAY_FILE), text).unwrap();
+        }
+        let platform = mast_node::testing::FakePlatform::new(&[]);
+        let config = debug_release_delay(&dir, NodeConfig::new(&dir, "phone", "Etc/UTC", platform));
+        let delay = Node::open(config)
+            .unwrap()
+            .facts()
+            .unwrap()
+            .release_delay_ms;
+        let _ = std::fs::remove_dir_all(&dir);
+        delay
+    }
+
+    #[test]
+    fn a_debug_core_reads_a_shorter_release_wait_from_its_data_directory() {
+        assert_eq!(
+            facts_delay("delay-none", None),
+            mast_model::RELEASE_DELAY_MS
+        );
+        assert_eq!(facts_delay("delay-set", Some("60000\n")), 60_000);
+        // Anything unreadable leaves the week alone.
+        assert_eq!(
+            facts_delay("delay-bad", Some("soon")),
+            mast_model::RELEASE_DELAY_MS
+        );
+        assert_eq!(
+            facts_delay("delay-negative", Some("-5")),
+            mast_model::RELEASE_DELAY_MS
+        );
     }
 }

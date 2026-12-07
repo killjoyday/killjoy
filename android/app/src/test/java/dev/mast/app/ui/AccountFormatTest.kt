@@ -115,6 +115,15 @@ class AccountFormatTest {
     fun friendlyErrorsMapRelayAndNodeMessages() {
         assertTrue(AccountWords.friendlyError("signup token does not match").contains("signup token"))
         assertTrue(AccountWords.friendlyError("standalone blocks that haven't retired").contains("standalone"))
+        // As the node words it when the relay's listing moves the root grant.
+        val cutOff = "the relay's grant listing contradicts the cut-off 1796600811978 the admitting device handed over, " +
+            "so this device didn't join: the earliest version 2 grant it lists was registered at 1796600811979"
+        assertTrue(AccountWords.friendlyError(cutOff).startsWith("This phone didn't join, and nothing on it changed."))
+        assertTrue(AccountWords.friendlyError(cutOff).contains("new code"))
+        assertEquals(
+            "That code has already been used. Ask for a new one.",
+            AccountWords.friendlyError("relay: relay error (Conflict, HTTP 409): the response has already been written"),
+        )
         assertTrue(AccountWords.friendlyError("no device is waiting with that code").contains("waiting"))
         assertTrue(AccountWords.friendlyError("transport error: connection refused").contains("relay"))
         assertTrue(AccountWords.friendlyError("nobody has answered that invitation yet").contains("hasn't answered"))

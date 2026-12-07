@@ -3,9 +3,9 @@
 # bindings. The Android Gradle build runs this before compiling; run it by hand
 # to rebuild the core without Gradle.
 #
-# Outputs (neither is committed):
-#   android/app/src/main/jniLibs/<abi>/libmast_ffi.so
-#   android/app/build/generated/uniffi/kotlin/uniffi/mast_ffi/mast_ffi.kt
+# Outputs (neither is committed), for each Cargo profile:
+#   android/app/build/rust/<profile>/jniLibs/<abi>/libmast_ffi.so
+#   android/app/build/rust/<profile>/kotlin/uniffi/mast_ffi/mast_ffi.kt
 #
 # Needs: the Rust Android targets (rustup target add aarch64-linux-android
 # x86_64-linux-android), cargo-ndk, and an NDK under $ANDROID_HOME/ndk.
@@ -15,6 +15,11 @@
 #   ANDROID_HOME       SDK location (default ~/Android/Sdk)
 #   ANDROID_NDK_HOME   NDK location (default: the newest NDK in the SDK)
 #   MAST_ANDROID_ABIS  ABIs to build (default "arm64-v8a x86_64")
+#   MAST_ANDROID_PROFILE
+#                      Cargo profile (default "release"). Gradle's debug
+#                      variant uses "android-debug": release speed with
+#                      debug assertions, so the core's debug-only hooks exist
+#                      in a debug app and in no release app (Cargo.toml).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,15 +38,18 @@ if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
 fi
 
 abis="${MAST_ANDROID_ABIS:-arm64-v8a x86_64}"
-jni_libs="$root/android/app/src/main/jniLibs"
-bindings="$root/android/app/build/generated/uniffi/kotlin"
+profile="${MAST_ANDROID_PROFILE:-release}"
+out="$root/android/app/build/rust/$profile"
+jni_libs="$out/jniLibs"
+bindings="$out/kotlin"
 # Matches minSdk in android/app/build.gradle.kts.
 min_sdk=28
 
 target_args=()
 for abi in $abis; do target_args+=(-t "$abi"); done
 
-cargo ndk "${target_args[@]}" --platform "$min_sdk" -o "$jni_libs" build -p mast-ffi --release
+rm -rf "$jni_libs"
+cargo ndk "${target_args[@]}" --platform "$min_sdk" -o "$jni_libs" build -p mast-ffi --profile "$profile"
 
 # Generate the bindings from the unstripped library in target/: UniFFI reads
 # the interface from metadata symbols that stripping removes.
@@ -55,7 +63,7 @@ case "$first_abi" in
 esac
 rm -rf "$bindings"
 cargo run --quiet -p mast-ffi --features bindgen --bin uniffi-bindgen -- \
-  generate --library "target/$triple/release/libmast_ffi.so" \
+  generate --library "target/$triple/$profile/libmast_ffi.so" \
   --language kotlin --out-dir "$bindings" --no-format
 
 # Strip the copies the app packages, to keep the APK small.
@@ -64,5 +72,5 @@ for abi in $abis; do
   "$strip" --strip-unneeded "$jni_libs/$abi/libmast_ffi.so"
 done
 
-echo "Built libmast_ffi.so for: $abis"
+echo "Built libmast_ffi.so ($profile) for: $abis"
 echo "Kotlin bindings in ${bindings#"$root"/}"
