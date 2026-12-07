@@ -350,8 +350,7 @@ impl Node {
             Signed::<GrantPayload>::parse(&bundle.keeper.grant, &bundle.account)?;
         let keeper_id = bundle.keeper.client.clone();
 
-        let keeper_client =
-            self.relay_client(&bundle.relay, Arc::new(keeper_identity.clone()))?;
+        let keeper_client = self.relay_client(&bundle.relay, Arc::new(keeper_identity.clone()))?;
         let listed = keeper_client.get_grants(&bundle.account).await?;
         let now = keeper_client.get_time().await?.now;
 

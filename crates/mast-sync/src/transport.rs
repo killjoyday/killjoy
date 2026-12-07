@@ -456,8 +456,9 @@ mod browser {
             .unwrap_or_else(|_| req.url.clone());
         let label = format!("{} {path}", req.method);
 
-        let controller = AbortController::new()
-            .map_err(|e| SyncError::Transport(format!("{label}: AbortController: {}", js_err(e))))?;
+        let controller = AbortController::new().map_err(|e| {
+            SyncError::Transport(format!("{label}: AbortController: {}", js_err(e)))
+        })?;
         let init = RequestInit::new();
         init.set_method(req.method.as_str());
         init.set_mode(RequestMode::Cors);
@@ -466,9 +467,9 @@ mod browser {
         let headers = Headers::new()
             .map_err(|e| SyncError::Transport(format!("{label}: Headers: {}", js_err(e))))?;
         for (name, value) in &req.headers {
-            headers
-                .set(name, value)
-                .map_err(|e| SyncError::Transport(format!("{label}: header {name}: {}", js_err(e))))?;
+            headers.set(name, value).map_err(|e| {
+                SyncError::Transport(format!("{label}: header {name}: {}", js_err(e)))
+            })?;
         }
         init.set_headers(&headers);
 
@@ -483,18 +484,21 @@ mod browser {
         let global = js_sys::global();
         let fetch_val = Reflect::get(&global, &JsValue::from_str("fetch"))
             .map_err(|e| SyncError::Transport(format!("{label}: global fetch: {}", js_err(e))))?;
-        let fetch_fn = fetch_val
-            .dyn_into::<Function>()
-            .map_err(|_| SyncError::Transport(format!("{label}: global fetch is not a function")))?;
+        let fetch_fn = fetch_val.dyn_into::<Function>().map_err(|_| {
+            SyncError::Transport(format!("{label}: global fetch is not a function"))
+        })?;
 
         let promise_val = fetch_fn
             .call1(&global, &request)
             .map_err(|e| SyncError::Transport(format!("{label}: fetch call: {}", js_err(e))))?;
-        let promise = promise_val
-            .dyn_into::<Promise>()
-            .map_err(|_| SyncError::Transport(format!("{label}: fetch did not return a Promise")))?;
+        let promise = promise_val.dyn_into::<Promise>().map_err(|_| {
+            SyncError::Transport(format!("{label}: fetch did not return a Promise"))
+        })?;
 
-        let deadline = req.read_timeout.max(req.connect_timeout).max(Duration::from_secs(1));
+        let deadline = req
+            .read_timeout
+            .max(req.connect_timeout)
+            .max(Duration::from_secs(1));
 
         let resp_val = tokio::select! {
             biased;

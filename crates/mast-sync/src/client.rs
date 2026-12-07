@@ -6,6 +6,8 @@ use mast_model::{AccountId, ClientId, Envelope, Signer, StreamId, TimeMs};
 use serde::{de::DeserializeOwned, Serialize};
 use url::Url;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::transport::NativeTransport;
 use crate::{
     auth::{join_api_url, local_now_ms, path_and_query},
     error::{error_from_http, parse_retry_after},
@@ -19,8 +21,6 @@ use crate::{
     },
     SyncError,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use crate::transport::NativeTransport;
 
 /// Default timeout for establishing an HTTP connection (DNS, TCP, TLS).
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -64,7 +64,13 @@ impl RelayClient {
         read_timeout: Duration,
     ) -> Result<Self, SyncError> {
         let transport = default_transport(connect_timeout, read_timeout)?;
-        Self::with_transport_and_timeouts(base_url, transport, signer, connect_timeout, read_timeout)
+        Self::with_transport_and_timeouts(
+            base_url,
+            transport,
+            signer,
+            connect_timeout,
+            read_timeout,
+        )
     }
 
     /// Creates a new relay client using a custom `reqwest::Client`.

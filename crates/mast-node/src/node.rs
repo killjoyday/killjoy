@@ -299,10 +299,7 @@ async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
 /// A client for asking a relay the time and nothing else. It holds a key
 /// made for it and thrown away, not this device's, so even a mistake can't
 /// sign a request as this device; `GET /v1/time` isn't signed anyway.
-fn time_relay_client(
-    url: String,
-    transport: Arc<dyn Transport>,
-) -> Result<(String, RelayClient)> {
+fn time_relay_client(url: String, transport: Arc<dyn Transport>) -> Result<(String, RelayClient)> {
     let url = url.trim().to_owned();
     let client = RelayClient::with_transport(&url, transport, Arc::new(Identity::generate()))
         .map_err(|e| NodeError::BadRequest(format!("not a relay address: {e}")))?;

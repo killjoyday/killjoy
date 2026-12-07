@@ -1490,6 +1490,7 @@ dependencies = [
  "serde_urlencoded",
  "thiserror 2.0.21",
  "tokio",
+ "tower-service",
 ]
 
 [[package]]
@@ -1556,6 +1557,25 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mast-extension"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "mast-api",
+ "mast-model",
+ "mast-node",
+ "mast-platform",
+ "mast-store",
+ "mast-sync",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -1677,6 +1697,7 @@ dependencies = [
 name = "mast-platform"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "mast-model",
  "serde",
  "serde_json",
@@ -1692,6 +1713,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sqlite-wasm-rs",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -1702,9 +1724,10 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures-util",
+ "getrandom 0.4.3",
+ "js-sys",
  "mast-crypto",
  "mast-model",
- "rand 0.9.5",
  "reqwest",
  "serde",
  "serde_json",
@@ -1712,6 +1735,9 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.26.2",
  "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -2737,7 +2763,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
 dependencies = [
  "cc",
+ "js-sys",
  "rsqlite-vfs",
+ "wasm-bindgen",
 ]
 
 [[package]]
