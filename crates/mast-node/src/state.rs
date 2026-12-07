@@ -330,10 +330,7 @@ impl State {
                     self.key_requests = true;
                 }
                 CoreEvent::Directory(directory) if class == Some(StreamClass::State) => {
-                    if self
-                        .account
-                        .note_directory(&event.sender, &directory.streams)
-                    {
+                    if self.account.note_directory(&event.sender, &directory) {
                         self.refresh_facts();
                     }
                 }
@@ -854,7 +851,7 @@ impl State {
                 let class = self.facts.streams.get(&event.stream).map(|s| s.class);
                 match core {
                     CoreEvent::Directory(d) if class == Some(StreamClass::State) => {
-                        self.account.note_directory(&event.sender, &d.streams);
+                        self.account.note_directory(&event.sender, &d);
                     }
                     CoreEvent::Mapping(m)
                         if class == Some(StreamClass::Rules)
@@ -1541,14 +1538,17 @@ impl State {
         Some((at, self.activity(front)))
     }
 
-    /// How many devices of `person` hold a grant now: the devices that may
-    /// be counting toward a shared limit about them.
+    /// How many real (non-keeper) devices of `person` hold a grant now: the
+    /// devices that may be counting toward a shared limit about them.
     fn devices_of(&self, person: &PersonId) -> usize {
         self.facts
             .clients
             .values()
             .filter(|c| {
-                c.kind == ClientKind::Device && &c.person == person && c.rules_at(None).is_some()
+                c.kind == ClientKind::Device
+                    && !c.keeper
+                    && &c.person == person
+                    && c.rules_at(None).is_some()
             })
             .count()
             .max(1)

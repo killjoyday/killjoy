@@ -89,6 +89,7 @@ impl Reader<'_> {
             .roster
             .clients(now)
             .into_iter()
+            .filter(|(client, _)| !self.roster.is_keeper(client))
             .map(|(client, (grant, valid))| {
                 let summary = self.roster.grant_summary(&grant, now);
                 DeviceInfo {
@@ -537,7 +538,7 @@ impl Reader<'_> {
             self.facts
                 .clients
                 .iter()
-                .filter(|(_, c)| c.kind == ClientKind::Device)
+                .filter(|(_, c)| c.kind == ClientKind::Device && !c.keeper)
                 .map(|(id, _)| id)
         };
         let Some(device) = devices()

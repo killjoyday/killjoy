@@ -1938,12 +1938,15 @@ async fn remote_agent_caps_are_enforced_and_violations_dropped_and_counted() {
         let me = st.me().clone();
         st.account.note_directory(
             &me,
-            &[mast_model::DirectoryEntry {
-                stream: agent_ext.clone(),
-                class: StreamClass::Ext,
-                owner: Some(agent.client_id().clone()),
-                name: "coach".into(),
-            }],
+            &mast_model::Directory {
+                streams: vec![mast_model::DirectoryEntry {
+                    stream: agent_ext.clone(),
+                    class: StreamClass::Ext,
+                    owner: Some(agent.client_id().clone()),
+                    name: "coach".into(),
+                }],
+                keepers: Vec::new(),
+            },
         );
         let ext_key = st.account.new_key(agent_ext.clone(), 1, now);
         Account::save_key(&st.store, &ext_key).unwrap();
@@ -4567,12 +4570,15 @@ impl TestClient {
         let me = st.me().clone();
         st.account.note_directory(
             &me,
-            &[mast_model::DirectoryEntry {
-                stream: ext.clone(),
-                class: StreamClass::Ext,
-                owner: Some(identity.client_id().clone()),
-                name: "coach".into(),
-            }],
+            &mast_model::Directory {
+                streams: vec![mast_model::DirectoryEntry {
+                    stream: ext.clone(),
+                    class: StreamClass::Ext,
+                    owner: Some(identity.client_id().clone()),
+                    name: "coach".into(),
+                }],
+                keepers: Vec::new(),
+            },
         );
         let ext_key = st.account.new_key(ext.clone(), 1, now);
         Account::save_key(&st.store, &ext_key).unwrap();

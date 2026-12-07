@@ -583,7 +583,7 @@ impl Account {
                 }
                 StreamClass::Detail => {
                     for (client, (grant, _)) in &clients {
-                        if grant.kind == ClientKind::Device {
+                        if grant.kind == ClientKind::Device && !self.roster.is_keeper(client) {
                             add_op(
                                 self.stream(StreamClass::Detail, Some(client)),
                                 StreamOp::Read,
@@ -616,12 +616,13 @@ impl Account {
         self.roster.facts(now)
     }
 
-    pub fn note_directory(&mut self, sender: &ClientId, entries: &[DirectoryEntry]) -> bool {
-        self.roster.note_directory(sender, entries)
+    pub fn note_directory(&mut self, sender: &ClientId, directory: &mast_model::Directory) -> bool {
+        self.roster.note_directory(sender, directory)
     }
 
-    /// The directory this device publishes: its own `ext` stream plus any
-    /// non-device `ext` streams known from grants.
+    /// The directory this device publishes: its own `ext` stream, any
+    /// non-device `ext` streams known from grants, and all keepers known for
+    /// this device's person (active and revoked).
     pub fn directory(&self, now: TimeMs) -> mast_model::Directory {
         let mut entries = vec![DirectoryEntry {
             stream: self.settings.ext_stream.clone(),
@@ -655,7 +656,10 @@ impl Account {
                 }
             }
         }
-        mast_model::Directory { streams: entries }
+        mast_model::Directory {
+            streams: entries,
+            keepers: self.roster.keepers_of(&self.person),
+        }
     }
 
     /// The valid devices that may read `stream`, with their encryption keys.

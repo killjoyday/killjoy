@@ -880,7 +880,10 @@ impl<'a> Ctx<'a> {
             .clients
             .iter()
             .filter(|(id, c)| {
-                c.kind == ClientKind::Device && c.person == r.rule.subject && *id != self.me()
+                c.kind == ClientKind::Device
+                    && !c.keeper
+                    && c.person == r.rule.subject
+                    && *id != self.me()
             })
             .filter_map(|(id, _)| match self.ix.heartbeats.get(id) {
                 Some(&last) if self.now.since(last) <= after => {

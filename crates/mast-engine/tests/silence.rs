@@ -164,3 +164,39 @@ fn other_peoples_devices_never_count_as_silent() {
     // The partner's phone has never sent a heartbeat.
     assert!(!w.blocked(t(), &youtube()));
 }
+
+#[test]
+fn a_keeper_never_counts_as_silent() {
+    let mut w = World::new();
+    let keeper = client("keeper");
+    let mut keeper_facts = mast_engine::ClientFacts::new(ClientKind::Device, me(), device_caps());
+    keeper_facts.keeper = true;
+    w.facts.clients.insert(keeper.clone(), keeper_facts);
+
+    // CountAsUsage: laptop sends a fresh heartbeat, keeper sends none.
+    limit(&mut w, SilencePolicy::CountAsUsage);
+    w.heartbeat(&laptop(), at("2026-12-07T09:59:00Z"));
+    assert!(!w.blocked(t(), &youtube()));
+
+    // Enforce: keeper still never trips silence lock-out.
+    let mut enforce_rule = block(
+        "whilesilent",
+        me(),
+        video(),
+        Condition::Not(Box::new(Condition::Always)),
+        DAY,
+    );
+    enforce_rule.on_silence = Silence {
+        policy: SilencePolicy::Enforce,
+        after_ms: 15 * MIN as u64,
+    };
+    w.rule(&phone(), Some(at("2026-12-07T05:00:00Z")), &enforce_rule);
+    assert!(!w.blocked(t(), &youtube()));
+
+    // A revoked keeper stays invisible to silence too.
+    w.facts.clients.get_mut(&keeper).unwrap().revoked = Some(at("2026-12-07T06:00:00Z"));
+    assert!(!w.blocked(t(), &youtube()));
+
+    // A real silent device still blocks once it goes past the threshold.
+    assert!(w.blocked(at("2026-12-07T10:20:00Z"), &youtube()));
+}

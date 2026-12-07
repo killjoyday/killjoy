@@ -52,6 +52,10 @@ struct Setup {
     /// version 1").
     #[serde(default)]
     first_v2: Option<TimeMs>,
+    /// Keepers already known to this browser (for example the keeper whose
+    /// bundle admitted it), before `state` directories are read.
+    #[serde(default)]
+    keepers: Vec<ClientId>,
 }
 
 /// The relay's list of grants and revocations, as `GET /accounts/{a}/grants`
@@ -227,6 +231,9 @@ impl Core {
         .map_err(js)?;
         if let Some(first_v2) = setup.first_v2 {
             roster.grants.pin_first_v2(first_v2);
+        }
+        for keeper in setup.keepers {
+            roster.pin_keeper(keeper);
         }
         Ok(Core {
             person: setup.person,
@@ -411,6 +418,7 @@ impl Core {
             .filter(|(id, (grant, valid))| {
                 *valid
                     && grant.kind == ClientKind::Device
+                    && !self.roster.is_keeper(id)
                     && &grant.person == person
                     && me.allows(
                         &self.roster.stream(StreamClass::Detail, Some(id)),
@@ -740,10 +748,7 @@ impl Core {
                 rules_changed = true;
             }
             Ok(Some(CoreEvent::Directory(directory))) if class == StreamClass::State => {
-                if self
-                    .roster
-                    .note_directory(&decoded.sender, &directory.streams)
-                {
+                if self.roster.note_directory(&decoded.sender, &directory) {
                     let now = decoded.received.unwrap_or(decoded.body.time);
                     self.facts = self.roster.facts(self.roster.check_time(now));
                     self.refresh_rules_missing(None);

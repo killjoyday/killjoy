@@ -79,6 +79,12 @@ pub struct ClientFacts {
     /// Whether the client is one of the account's roots.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub root: bool,
+    /// Whether the client is a keeper: a `device` client whose keys live only
+    /// in an account sign-in bundle and that never runs or reports. Keepers
+    /// are invisible to silence checks and device counts (`docs/protocol.md`,
+    /// "Keepers").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeper: bool,
 }
 
 /// The rule rights a client held from one moment until the next entry.
@@ -103,6 +109,7 @@ impl ClientFacts {
             }],
             revoked: None,
             root: false,
+            keeper: false,
         }
     }
 
