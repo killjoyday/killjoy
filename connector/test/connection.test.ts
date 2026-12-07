@@ -150,7 +150,12 @@ describe("connector OAuth, pairing flow, sealed storage, and revocation", () => 
     expect(init.body.result.instructions).toContain("status");
 
     const tools = await app.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(["list_rules", "status"]);
+    const names = tools.map((t) => t.name);
+    expect(names).toContain("status");
+    expect(names).toContain("list_rules");
+    expect(names).toContain("add_block");
+    expect(names).not.toContain("add_allow");
+    expect(names).not.toContain("retire_rule");
 
     const status = await app.callTool("status");
     expect(status.isError).toBe(false);

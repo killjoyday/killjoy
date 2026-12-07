@@ -1333,3 +1333,23 @@ fn the_web_app_follows_a_release_of_a_lost_devices_missing_rules() {
     assert!(!everything(&mut w, 6_000 + WEEK));
     assert_eq!(releases(&w, 6_000 + WEEK)["missing"][0]["blocking"], false);
 }
+
+#[test]
+fn lookup_catalog_finds_services_and_categories() {
+    let raw = crate::lookup_catalog(r#"{"query":"youtube"}"#).expect("lookup");
+    let parsed: Value = serde_json::from_str(&raw).expect("json");
+    assert!(parsed["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["id"] == "youtube"));
+
+    let video_raw = crate::lookup_catalog(r#"{"category":"video","limit":5}"#).expect("video");
+    let video: Value = serde_json::from_str(&video_raw).expect("json");
+    assert!(video["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["path"] == "video"));
+    assert!(video["services"].as_array().unwrap().len() <= 5);
+}

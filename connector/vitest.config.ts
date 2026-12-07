@@ -6,6 +6,7 @@ const TEST_STORE_KEY = "VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU";
 
 export default defineConfig({
   test: {
+    exclude: ["test/e2e/**", "node_modules/**"],
     globalSetup: ["./test/support/global-setup.ts"],
     testTimeout: 30_000,
   },

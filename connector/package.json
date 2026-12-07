@@ -8,6 +8,7 @@
     "dev": "pnpm sync:core && wrangler dev",
     "deploy": "pnpm sync:core && wrangler deploy",
     "test": "pnpm sync:core && vitest run",
+    "test:e2e": "pnpm sync:core && vitest run --config vitest.e2e.config.ts",
     "typecheck": "pnpm sync:core && wrangler types --check && tsc -p . && tsc -p test",
     "types": "wrangler types"
   },

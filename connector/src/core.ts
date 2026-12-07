@@ -2,7 +2,7 @@
 // Cloudflare Workers cannot compile fetched Wasm bytes at runtime, so we bind
 // the precompiled WebAssembly.Module synchronously via wasm-bindgen's initSync.
 
-import { Account, initSync } from "./core/generated/mast_web.js";
+import { Account, initSync, lookup_catalog } from "./core/generated/mast_web.js";
 import wasmModule from "./core/generated/mast_web_bg.wasm";
 
 let initialized = false;
@@ -15,4 +15,4 @@ export function loadCore(): void {
 
 export const MODEL_VERSION = 4;
 
-export { Account };
+export { Account, lookup_catalog };

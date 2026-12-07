@@ -1,0 +1,4240 @@
+[
+  {
+    "description": "Add a block rule. It applies at once. Its retirement delay (retire.delay_ms) must be within this server's cap, and it may not set retire.not_before or retire.approver. Allows and retirements go through propose.",
+    "inputSchema": {
+      "$defs": {
+        "Action": {
+          "oneOf": [
+            {
+              "description": "Show a notice or running timer.",
+              "properties": {
+                "do": {
+                  "const": "inform",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Make the person wait before the target opens.",
+              "properties": {
+                "do": {
+                  "const": "wait",
+                  "type": "string"
+                },
+                "seconds": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "do",
+                "seconds"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Ask the person why they are opening the target.",
+              "properties": {
+                "do": {
+                  "const": "intent",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Make the person do a task first. `kind` names it: `math`, `typing`.",
+              "properties": {
+                "do": {
+                  "const": "task",
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "do": {
+                  "const": "grayscale",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "do": {
+                  "const": "slow_network",
+                  "type": "string"
+                },
+                "kbps": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "do",
+                "kbps"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Hide the targeted section and leave the rest of the app usable.",
+              "properties": {
+                "do": {
+                  "const": "hide_section",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "do": {
+                  "const": "hold_notifications",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Keep the target from being used.",
+              "properties": {
+                "close": {
+                  "default": false,
+                  "description": "Also close the app, so its state is lost.",
+                  "type": "boolean"
+                },
+                "do": {
+                  "const": "block",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Lock the whole device apart from an allowlist.",
+              "properties": {
+                "allow": {
+                  "items": {
+                    "$ref": "#/$defs/Matcher"
+                  },
+                  "type": "array"
+                },
+                "do": {
+                  "const": "lock_out",
+                  "type": "string"
+                },
+                "screen_off": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "Aggregate": {
+          "description": "A sum or count of matching events over a window, compared with a threshold.",
+          "properties": {
+            "cmp": {
+              "$ref": "#/$defs/Cmp"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope",
+              "default": "shared"
+            },
+            "source": {
+              "$ref": "#/$defs/Source"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Target"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional target to measure instead of the rule's own `target`. Valid\nonly for `target_seconds`, `target_opens` and `target_items`; requires\n`min_version >= 2`."
+            },
+            "value": {
+              "format": "double",
+              "type": "number"
+            },
+            "window": {
+              "$ref": "#/$defs/Window"
+            }
+          },
+          "required": [
+            "source",
+            "window",
+            "cmp",
+            "value"
+          ],
+          "type": "object"
+        },
+        "ClientId": {
+          "description": "`c_` + base32(SHA-256(signing public key)[0..16]).",
+          "type": "string"
+        },
+        "Cmp": {
+          "enum": [
+            "over",
+            "at_least",
+            "under"
+          ],
+          "type": "string"
+        },
+        "Condition": {
+          "oneOf": [
+            {
+              "enum": [
+                "always"
+              ],
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "all": {
+                  "items": {
+                    "$ref": "#/$defs/Condition"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "all"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "any": {
+                  "items": {
+                    "$ref": "#/$defs/Condition"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "any"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "not": {
+                  "$ref": "#/$defs/Condition"
+                }
+              },
+              "required": [
+                "not"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "aggregate": {
+                  "$ref": "#/$defs/Aggregate"
+                }
+              },
+              "required": [
+                "aggregate"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "schedule": {
+                  "$ref": "#/$defs/Schedule"
+                }
+              },
+              "required": [
+                "schedule"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A one-off window, such as \"lock me for two hours now\". `from` is\ninclusive and `to` exclusive, on the relay's clock.",
+              "properties": {
+                "between": {
+                  "properties": {
+                    "from": {
+                      "$ref": "#/$defs/TimeMs"
+                    },
+                    "to": {
+                      "$ref": "#/$defs/TimeMs"
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "between"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "context": {
+                  "$ref": "#/$defs/ContextIs"
+                }
+              },
+              "required": [
+                "context"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Holds on a matching device or platform. Requires `min_version >= 4`.",
+              "properties": {
+                "device": {
+                  "$ref": "#/$defs/DeviceMatch"
+                }
+              },
+              "required": [
+                "device"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Holds while inside an active zone of a named place (`core/place`).\nRequires `min_version >= 4`.",
+              "properties": {
+                "place": {
+                  "$ref": "#/$defs/PlaceCondition"
+                }
+              },
+              "required": [
+                "place"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "ContextIs": {
+          "description": "Holds while the latest `core/context` value for `key` on this device equals `is`.\nWell-known keys: `location`, `network`, `calendar`, `focus_mode`, `session_cause`, `audible`.",
+          "properties": {
+            "fail_closed": {
+              "description": "When `true`, an absent or stale reading fails closed according to rule\npolarity (holds in a block's `when`, does not hold in `unless` or an\nallow's `when`, flipping across `not`). Requires `min_version >= 4`.",
+              "type": "boolean"
+            },
+            "is": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "max_age_ms": {
+              "description": "Optional freshness window in milliseconds. Readings older than this are\ntreated as unknown. Requires `min_version >= 4`.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "key",
+            "is"
+          ],
+          "type": "object"
+        },
+        "DeviceMatch": {
+          "description": "Matches the device evaluating the rule.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "A specific device (`ClientId`).",
+              "properties": {
+                "client": {
+                  "$ref": "#/$defs/ClientId"
+                }
+              },
+              "required": [
+                "client"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Any device reporting this platform (e.g. `\"android\"`, `\"linux\"`, `\"windows\"`, `\"macos\"`, `\"ios\"`).",
+              "properties": {
+                "platform": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "platform"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "Exit": {
+          "properties": {
+            "grants_ms": {
+              "description": "How long the rule stays lifted once the condition first holds. When\nabsent, the rule is lifted for exactly as long as the condition holds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "label": {
+              "description": "Optional short label a block screen can show for a custom exit, such\nas `\"Pay $5 to unlock for 15m\"`. Display only.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "url": {
+              "description": "Optional `https://` URL a block screen can offer to initiate a custom\nexit (such as a payment checkout or habit tracker). Display only.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "when": {
+              "$ref": "#/$defs/Condition"
+            }
+          },
+          "required": [
+            "when"
+          ],
+          "type": "object"
+        },
+        "Matcher": {
+          "description": "One level of an activity's identity.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "A category and every category under it: `video` covers\n`video/short-form` (see [`category_covers`]). A name the catalogue\nhas since moved is read as its new path ([`current_category`]).",
+              "properties": {
+                "category": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "category"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "service": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "service"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A platform app id: an Android package name, a desktop app id.",
+              "properties": {
+                "app": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "app"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A registrable domain. Matches its subdomains.",
+              "properties": {
+                "domain": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "domain"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A section inside a service, such as YouTube Shorts.",
+              "properties": {
+                "section": {
+                  "properties": {
+                    "section": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "service",
+                    "section"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "section"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Activity on one device.",
+              "properties": {
+                "device": {
+                  "$ref": "#/$defs/ClientId"
+                }
+              },
+              "required": [
+                "device"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A selection made on one device that nothing else can read. Needed for\niOS, where picked apps are opaque tokens.",
+              "properties": {
+                "local": {
+                  "properties": {
+                    "device": {
+                      "$ref": "#/$defs/ClientId"
+                    },
+                    "token": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "device",
+                    "token"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "local"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "PersonId": {
+          "description": "`p_` + base32(16 random bytes).",
+          "type": "string"
+        },
+        "PlaceCondition": {
+          "description": "Holds while inside at least one active zone of a named [`crate::Place`].\nAlways fails closed when location or network state is unavailable or stale.",
+          "properties": {
+            "max_age_ms": {
+              "description": "Maximum age of a location fix in milliseconds before it is treated as\nunknown. Defaults to [`crate::DEFAULT_LOCATION_MAX_AGE_MS`] (15 min).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "Place name matching [`crate::Place::name`].",
+              "type": "string"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope",
+              "description": "`local` (default) uses only this device's sensors; `shared` also uses\nfresh `core/location` fixes from any valid device of `rule.subject`."
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "RetireEvent": {
+          "description": "A signed `app.*` event that retires a block immediately as an alternative\nto waiting out `delay_ms`, `not_before`, or `approver` — for example, a\nbuyout receipt from a payment app.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ClientId",
+              "description": "Only events signed by this client count."
+            },
+            "matching": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Only events whose `data` has these string values count (for example\n`{\"rule\": \"r_…\"}`).",
+              "type": "object"
+            },
+            "type": {
+              "description": "An `app.<name>/<event>` type, such as `app.pay/buyout`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "from"
+          ],
+          "type": "object"
+        },
+        "RetireTerms": {
+          "description": "The terms on which a block can be retired. All primary fields that are set\n(`delay_ms`, `not_before`, `approver`) must be met; when `or_event` is set,\na matching event received at or after the rule retires the block at its\n`received` time as an alternative.",
+          "properties": {
+            "approver": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PersonId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A `core/attestation` of kind `approval` naming the retirement, signed\nby a client of this person, is also required."
+            },
+            "delay_ms": {
+              "default": 0,
+              "description": "How long after a retirement request the rule stops applying.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "not_before": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TimeMs"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The rule can't stop applying before this time."
+            },
+            "or_event": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireEvent"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An alternative event buyout that retires the block immediately when\nreceived by the relay (at or after the rule's own `received` time)."
+            }
+          },
+          "type": "object"
+        },
+        "RuleId": {
+          "description": "`r_` + base32(16 random bytes).",
+          "type": "string"
+        },
+        "RuleInputSchema": {
+          "description": "The JSON schema advertised to MCP callers for a rule input (`id`, `owner`\nand `subject` are optional and filled in by the service).",
+          "properties": {
+            "action": {
+              "default": null,
+              "items": {
+                "$ref": "#/$defs/Action"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RuleId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "kind": {
+              "$ref": "#/$defs/RuleKind"
+            },
+            "min_version": {
+              "default": null,
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "name": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "on_silence": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Silence"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PersonId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "retire": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireTerms"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "subject": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PersonId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "target": {
+              "$ref": "#/$defs/Target"
+            },
+            "time": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RuleTime"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "unless": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Exit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "when": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Condition"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "kind",
+            "target"
+          ],
+          "type": "object"
+        },
+        "RuleKind": {
+          "enum": [
+            "block",
+            "allow"
+          ],
+          "type": "string"
+        },
+        "RuleTime": {
+          "properties": {
+            "day_resets": {
+              "default": 240,
+              "description": "Minute of the day at which the rule's day starts. Defaults to 04:00.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "zone": {
+              "$ref": "#/$defs/Zone",
+              "default": "device"
+            }
+          },
+          "type": "object"
+        },
+        "Schedule": {
+          "description": "Times of day on some days, in the rule's time zone.",
+          "properties": {
+            "days": {
+              "description": "ISO weekdays, 1 for Monday to 7 for Sunday. Empty means every day. A\nwindow that crosses midnight belongs to the day it starts on.",
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "end": {
+              "description": "Minute of the day the window ends, exclusive. If it isn't after\n`start`, the window crosses midnight.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "start": {
+              "description": "Minute of the day the window starts, inclusive.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "type": "object"
+        },
+        "Scope": {
+          "oneOf": [
+            {
+              "const": "shared",
+              "description": "Summed across the subject's devices through `core/contribution` events.",
+              "type": "string"
+            },
+            {
+              "const": "local",
+              "description": "Evaluated on each device from its own events only.",
+              "type": "string"
+            }
+          ]
+        },
+        "Silence": {
+          "description": "What a silent device costs.",
+          "properties": {
+            "after_ms": {
+              "default": 900000,
+              "description": "How long without a heartbeat before a device counts as silent.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "policy": {
+              "$ref": "#/$defs/SilencePolicy",
+              "default": "ignore"
+            }
+          },
+          "type": "object"
+        },
+        "SilencePolicy": {
+          "oneOf": [
+            {
+              "enum": [
+                "ignore"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "count_as_usage",
+              "description": "A silent device's silent time counts as use of the target.",
+              "type": "string"
+            },
+            {
+              "const": "enforce",
+              "description": "The rule is in force on every other device while a device is silent.",
+              "type": "string"
+            }
+          ]
+        },
+        "Source": {
+          "description": "What an aggregate adds up.",
+          "oneOf": [
+            {
+              "const": "target_seconds",
+              "description": "Seconds of foreground use of the rule's target.",
+              "type": "string"
+            },
+            {
+              "const": "target_opens",
+              "description": "Times the rule's target was opened.",
+              "type": "string"
+            },
+            {
+              "const": "target_items",
+              "description": "Items scrolled past in the rule's target.",
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Other events: the count of matching events, or the sum of one numeric\nfield of their data.",
+              "properties": {
+                "events": {
+                  "properties": {
+                    "field": {
+                      "description": "Sum this field of `data`. Counts events when absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "from": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ClientId"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Only events signed by this client count. Mutually exclusive with `from_person`."
+                    },
+                    "from_person": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/PersonId"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Only events signed by a `device` client of this person count.\nMutually exclusive with `from`; requires `min_version >= 3`."
+                    },
+                    "matching": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Only events whose `data` has these string values count.",
+                      "type": "object"
+                    },
+                    "type": {
+                      "description": "The event type, such as `app.strava/run` or `core/attestation`.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "events"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "Target": {
+          "description": "What a rule applies to.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Anything matching at least one matcher.",
+              "properties": {
+                "any": {
+                  "items": {
+                    "$ref": "#/$defs/Matcher"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "any"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Everything except what matches a matcher.",
+              "properties": {
+                "all_except": {
+                  "items": {
+                    "$ref": "#/$defs/Matcher"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "all_except"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "TimeMs": {
+          "description": "Milliseconds since the Unix epoch, UTC.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "Window": {
+          "oneOf": [
+            {
+              "const": "day",
+              "description": "Since the rule's last day reset.",
+              "type": "string"
+            },
+            {
+              "const": "week",
+              "description": "Since the rule's last Monday day reset.",
+              "type": "string"
+            },
+            {
+              "const": "hour",
+              "description": "Since the top of the hour.",
+              "type": "string"
+            },
+            {
+              "const": "session",
+              "description": "The current unbroken session on this device. Always local.",
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The last N milliseconds.",
+              "properties": {
+                "rolling_ms": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "rolling_ms"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "Zone": {
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "rule": {
+          "$ref": "#/$defs/RuleInputSchema",
+          "description": "A Mast rule of kind `block`. `id`, `owner` and `subject` may be left out."
+        }
+      },
+      "required": [
+        "rule"
+      ],
+      "type": "object"
+    },
+    "name": "add_block"
+  },
+  {
+    "description": "Add a block from one of the seven templates (`daily_limit`, `bedtime`, `focus_session`, `break_the_loop`, `earn_it`, `lock_now`, `ask_someone`). Enforces the same retirement cap as `add_block` (timed `focus_session` and `lock_now` blocks must end within the cap).",
+    "inputSchema": {
+      "$defs": {
+        "Action": {
+          "oneOf": [
+            {
+              "description": "Show a notice or running timer.",
+              "properties": {
+                "do": {
+                  "const": "inform",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Make the person wait before the target opens.",
+              "properties": {
+                "do": {
+                  "const": "wait",
+                  "type": "string"
+                },
+                "seconds": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "do",
+                "seconds"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Ask the person why they are opening the target.",
+              "properties": {
+                "do": {
+                  "const": "intent",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Make the person do a task first. `kind` names it: `math`, `typing`.",
+              "properties": {
+                "do": {
+                  "const": "task",
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "do": {
+                  "const": "grayscale",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "do": {
+                  "const": "slow_network",
+                  "type": "string"
+                },
+                "kbps": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "do",
+                "kbps"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Hide the targeted section and leave the rest of the app usable.",
+              "properties": {
+                "do": {
+                  "const": "hide_section",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "do": {
+                  "const": "hold_notifications",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Keep the target from being used.",
+              "properties": {
+                "close": {
+                  "default": false,
+                  "description": "Also close the app, so its state is lost.",
+                  "type": "boolean"
+                },
+                "do": {
+                  "const": "block",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Lock the whole device apart from an allowlist.",
+              "properties": {
+                "allow": {
+                  "items": {
+                    "$ref": "#/$defs/Matcher"
+                  },
+                  "type": "array"
+                },
+                "do": {
+                  "const": "lock_out",
+                  "type": "string"
+                },
+                "screen_off": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "Approver": {
+          "description": "Who may approve an unlock request for an approval exit.",
+          "oneOf": [
+            {
+              "description": "A specific client (AI agent, app, or payment service).",
+              "properties": {
+                "client": {
+                  "$ref": "#/$defs/ClientId"
+                },
+                "kind": {
+                  "const": "client",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "client"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Any valid `device` client of this person (such as a partner).",
+              "properties": {
+                "kind": {
+                  "const": "person",
+                  "type": "string"
+                },
+                "person": {
+                  "$ref": "#/$defs/PersonId"
+                }
+              },
+              "required": [
+                "kind",
+                "person"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "AskSomeone": {
+          "description": "Blocks the target until `approver` grants a temporary unlock after checking\n`condition`.",
+          "properties": {
+            "action": {
+              "default": [
+                {
+                  "close": true,
+                  "do": "block"
+                }
+              ],
+              "description": "Defaults to `[{ \"do\": \"block\", \"close\": true }]`.",
+              "items": {
+                "$ref": "#/$defs/Action"
+              },
+              "type": "array"
+            },
+            "approver": {
+              "$ref": "#/$defs/Approver"
+            },
+            "cap": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WayCap"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional cap on how many unlocks are allowed per day or week."
+            },
+            "condition": {
+              "description": "Plain-text condition for the approver to check (stored in `unless.label`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "A name for the rule, shown in notices and listings.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WhenScope"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional device, place, Wi-Fi network, or focus-mode conditions."
+            },
+            "opens_minutes": {
+              "description": "How long each approved unlock lasts, in minutes.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "retire": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireTerms"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the rule can be retired. Daily limit, bedtime, break the loop and\nearn it default to a 24-hour delay: a commitment that can be dropped\nat once is no commitment. Focus sessions and locks default to no\ndelay, and can't be retired before they end whatever this says."
+            },
+            "target": {
+              "$ref": "#/$defs/Target"
+            },
+            "time": {
+              "$ref": "#/$defs/RuleTime",
+              "default": {
+                "day_resets": 240,
+                "zone": "device"
+              },
+              "description": "The rule's zone and day reset. Defaults to the device's zone and 04:00."
+            }
+          },
+          "required": [
+            "target",
+            "approver",
+            "opens_minutes"
+          ],
+          "type": "object"
+        },
+        "Bedtime": {
+          "description": "Locks the device apart from `allow` between `start` and `end`, minutes of\nthe day (an end before the start runs past midnight), on `days` (ISO\nweekdays 1 to 7; empty for every day).",
+          "properties": {
+            "allow": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/Matcher"
+              },
+              "type": "array"
+            },
+            "days": {
+              "default": [],
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "end": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {
+              "description": "A name for the rule, shown in notices and listings.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WhenScope"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional device, place, Wi-Fi network, or focus-mode conditions."
+            },
+            "retire": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireTerms"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the rule can be retired. Daily limit, bedtime, break the loop and\nearn it default to a 24-hour delay: a commitment that can be dropped\nat once is no commitment. Focus sessions and locks default to no\ndelay, and can't be retired before they end whatever this says."
+            },
+            "start": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "time": {
+              "$ref": "#/$defs/RuleTime",
+              "default": {
+                "day_resets": 240,
+                "zone": "device"
+              },
+              "description": "The rule's zone and day reset. Defaults to the device's zone and 04:00."
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "type": "object"
+        },
+        "BlockWhen": {
+          "description": "Blocks the target whenever its `only` conditions hold (place, device,\nWi-Fi network, or focus mode).",
+          "properties": {
+            "action": {
+              "default": [
+                {
+                  "close": true,
+                  "do": "block"
+                }
+              ],
+              "description": "Defaults to `[{ \"do\": \"block\", \"close\": true }]`.",
+              "items": {
+                "$ref": "#/$defs/Action"
+              },
+              "type": "array"
+            },
+            "name": {
+              "description": "A name for the rule, shown in notices and listings.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WhenScope"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional device, place, Wi-Fi network, or focus-mode conditions."
+            },
+            "retire": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireTerms"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the rule can be retired. Daily limit, bedtime, break the loop and\nearn it default to a 24-hour delay: a commitment that can be dropped\nat once is no commitment. Focus sessions and locks default to no\ndelay, and can't be retired before they end whatever this says."
+            },
+            "target": {
+              "$ref": "#/$defs/Target"
+            },
+            "time": {
+              "$ref": "#/$defs/RuleTime",
+              "default": {
+                "day_resets": 240,
+                "zone": "device"
+              },
+              "description": "The rule's zone and day reset. Defaults to the device's zone and 04:00."
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "type": "object"
+        },
+        "BreakTheLoop": {
+          "description": "Restricts the target once it has been opened `opens` times within\n`within_ms` on one device.",
+          "properties": {
+            "action": {
+              "default": [
+                {
+                  "close": true,
+                  "do": "block"
+                }
+              ],
+              "description": "Defaults to `[{ \"do\": \"block\", \"close\": true }]`.",
+              "items": {
+                "$ref": "#/$defs/Action"
+              },
+              "type": "array"
+            },
+            "name": {
+              "description": "A name for the rule, shown in notices and listings.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WhenScope"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional device, place, Wi-Fi network, or focus-mode conditions."
+            },
+            "opens": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "retire": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireTerms"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the rule can be retired. Daily limit, bedtime, break the loop and\nearn it default to a 24-hour delay: a commitment that can be dropped\nat once is no commitment. Focus sessions and locks default to no\ndelay, and can't be retired before they end whatever this says."
+            },
+            "target": {
+              "$ref": "#/$defs/Target"
+            },
+            "time": {
+              "$ref": "#/$defs/RuleTime",
+              "default": {
+                "day_resets": 240,
+                "zone": "device"
+              },
+              "description": "The rule's zone and day reset. Defaults to the device's zone and 04:00."
+            },
+            "within_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "target",
+            "opens",
+            "within_ms"
+          ],
+          "type": "object"
+        },
+        "ClientId": {
+          "description": "`c_` + base32(SHA-256(signing public key)[0..16]).",
+          "type": "string"
+        },
+        "ContextScope": {
+          "description": "Context restriction (`network`, `focus_mode`) added via [`WhenScope`].",
+          "properties": {
+            "fail_closed": {
+              "default": true,
+              "type": "boolean"
+            },
+            "is": {
+              "type": "string"
+            },
+            "max_age_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "negate": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "is"
+          ],
+          "type": "object"
+        },
+        "DailyLimit": {
+          "description": "No more than `limit_seconds` of the target per day, across devices.",
+          "properties": {
+            "action": {
+              "default": [
+                {
+                  "close": true,
+                  "do": "block"
+                }
+              ],
+              "description": "Defaults to `[{ \"do\": \"block\", \"close\": true }]`.",
+              "items": {
+                "$ref": "#/$defs/Action"
+              },
+              "type": "array"
+            },
+            "limit_seconds": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {
+              "description": "A name for the rule, shown in notices and listings.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WhenScope"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional device, place, Wi-Fi network, or focus-mode conditions."
+            },
+            "retire": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireTerms"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the rule can be retired. Daily limit, bedtime, break the loop and\nearn it default to a 24-hour delay: a commitment that can be dropped\nat once is no commitment. Focus sessions and locks default to no\ndelay, and can't be retired before they end whatever this says."
+            },
+            "target": {
+              "$ref": "#/$defs/Target"
+            },
+            "time": {
+              "$ref": "#/$defs/RuleTime",
+              "default": {
+                "day_resets": 240,
+                "zone": "device"
+              },
+              "description": "The rule's zone and day reset. Defaults to the device's zone and 04:00."
+            }
+          },
+          "required": [
+            "target",
+            "limit_seconds"
+          ],
+          "type": "object"
+        },
+        "DeviceMatch": {
+          "description": "Matches the device evaluating the rule.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "A specific device (`ClientId`).",
+              "properties": {
+                "client": {
+                  "$ref": "#/$defs/ClientId"
+                }
+              },
+              "required": [
+                "client"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Any device reporting this platform (e.g. `\"android\"`, `\"linux\"`, `\"windows\"`, `\"macos\"`, `\"ios\"`).",
+              "properties": {
+                "platform": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "platform"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "EarnIt": {
+          "description": "A daily limit that lifts for `grants_ms` once `earned` reaches `at_least`\ntoday.",
+          "properties": {
+            "at_least": {
+              "format": "double",
+              "type": "number"
+            },
+            "earned": {
+              "$ref": "#/$defs/Source",
+              "description": "What earns the exit, usually `{ \"events\": { \"type\": \"app.focus/session\", \"field\": \"minutes\" } }`."
+            },
+            "grants_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "limit_seconds": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {
+              "description": "A name for the rule, shown in notices and listings.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WhenScope"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional device, place, Wi-Fi network, or focus-mode conditions."
+            },
+            "retire": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireTerms"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the rule can be retired. Daily limit, bedtime, break the loop and\nearn it default to a 24-hour delay: a commitment that can be dropped\nat once is no commitment. Focus sessions and locks default to no\ndelay, and can't be retired before they end whatever this says."
+            },
+            "target": {
+              "$ref": "#/$defs/Target"
+            },
+            "time": {
+              "$ref": "#/$defs/RuleTime",
+              "default": {
+                "day_resets": 240,
+                "zone": "device"
+              },
+              "description": "The rule's zone and day reset. Defaults to the device's zone and 04:00."
+            }
+          },
+          "required": [
+            "target",
+            "limit_seconds",
+            "earned",
+            "at_least",
+            "grants_ms"
+          ],
+          "type": "object"
+        },
+        "FocusSession": {
+          "description": "Blocks the target for `duration_ms` from `from` (default now).",
+          "properties": {
+            "duration_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "from": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TimeMs"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "description": "A name for the rule, shown in notices and listings.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WhenScope"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional device, place, Wi-Fi network, or focus-mode conditions."
+            },
+            "retire": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireTerms"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the rule can be retired. Daily limit, bedtime, break the loop and\nearn it default to a 24-hour delay: a commitment that can be dropped\nat once is no commitment. Focus sessions and locks default to no\ndelay, and can't be retired before they end whatever this says."
+            },
+            "target": {
+              "$ref": "#/$defs/Target"
+            },
+            "time": {
+              "$ref": "#/$defs/RuleTime",
+              "default": {
+                "day_resets": 240,
+                "zone": "device"
+              },
+              "description": "The rule's zone and day reset. Defaults to the device's zone and 04:00."
+            }
+          },
+          "required": [
+            "target",
+            "duration_ms"
+          ],
+          "type": "object"
+        },
+        "LockNow": {
+          "description": "Locks the device apart from `allow` for `duration_ms` from now.",
+          "properties": {
+            "allow": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/Matcher"
+              },
+              "type": "array"
+            },
+            "duration_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {
+              "description": "A name for the rule, shown in notices and listings.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "only": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WhenScope"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional device, place, Wi-Fi network, or focus-mode conditions."
+            },
+            "retire": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireTerms"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How the rule can be retired. Daily limit, bedtime, break the loop and\nearn it default to a 24-hour delay: a commitment that can be dropped\nat once is no commitment. Focus sessions and locks default to no\ndelay, and can't be retired before they end whatever this says."
+            },
+            "time": {
+              "$ref": "#/$defs/RuleTime",
+              "default": {
+                "day_resets": 240,
+                "zone": "device"
+              },
+              "description": "The rule's zone and day reset. Defaults to the device's zone and 04:00."
+            }
+          },
+          "required": [
+            "duration_ms"
+          ],
+          "type": "object"
+        },
+        "Matcher": {
+          "description": "One level of an activity's identity.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "A category and every category under it: `video` covers\n`video/short-form` (see [`category_covers`]). A name the catalogue\nhas since moved is read as its new path ([`current_category`]).",
+              "properties": {
+                "category": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "category"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "service": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "service"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A platform app id: an Android package name, a desktop app id.",
+              "properties": {
+                "app": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "app"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A registrable domain. Matches its subdomains.",
+              "properties": {
+                "domain": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "domain"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A section inside a service, such as YouTube Shorts.",
+              "properties": {
+                "section": {
+                  "properties": {
+                    "section": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "service",
+                    "section"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "section"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Activity on one device.",
+              "properties": {
+                "device": {
+                  "$ref": "#/$defs/ClientId"
+                }
+              },
+              "required": [
+                "device"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A selection made on one device that nothing else can read. Needed for\niOS, where picked apps are opaque tokens.",
+              "properties": {
+                "local": {
+                  "properties": {
+                    "device": {
+                      "$ref": "#/$defs/ClientId"
+                    },
+                    "token": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "device",
+                    "token"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "local"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "PersonId": {
+          "description": "`p_` + base32(16 random bytes).",
+          "type": "string"
+        },
+        "PlaceScope": {
+          "description": "Place restriction added via [`WhenScope`].",
+          "properties": {
+            "max_age_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "negate": {
+              "description": "When true, applies *away from* this place (`Not(Place)`).",
+              "type": "boolean"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "RetireEvent": {
+          "description": "A signed `app.*` event that retires a block immediately as an alternative\nto waiting out `delay_ms`, `not_before`, or `approver` — for example, a\nbuyout receipt from a payment app.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ClientId",
+              "description": "Only events signed by this client count."
+            },
+            "matching": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Only events whose `data` has these string values count (for example\n`{\"rule\": \"r_…\"}`).",
+              "type": "object"
+            },
+            "type": {
+              "description": "An `app.<name>/<event>` type, such as `app.pay/buyout`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "from"
+          ],
+          "type": "object"
+        },
+        "RetireTerms": {
+          "description": "The terms on which a block can be retired. All primary fields that are set\n(`delay_ms`, `not_before`, `approver`) must be met; when `or_event` is set,\na matching event received at or after the rule retires the block at its\n`received` time as an alternative.",
+          "properties": {
+            "approver": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PersonId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A `core/attestation` of kind `approval` naming the retirement, signed\nby a client of this person, is also required."
+            },
+            "delay_ms": {
+              "default": 0,
+              "description": "How long after a retirement request the rule stops applying.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "not_before": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TimeMs"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The rule can't stop applying before this time."
+            },
+            "or_event": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireEvent"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An alternative event buyout that retires the block immediately when\nreceived by the relay (at or after the rule's own `received` time)."
+            }
+          },
+          "type": "object"
+        },
+        "RuleTime": {
+          "properties": {
+            "day_resets": {
+              "default": 240,
+              "description": "Minute of the day at which the rule's day starts. Defaults to 04:00.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "zone": {
+              "$ref": "#/$defs/Zone",
+              "default": "device"
+            }
+          },
+          "type": "object"
+        },
+        "Scope": {
+          "oneOf": [
+            {
+              "const": "shared",
+              "description": "Summed across the subject's devices through `core/contribution` events.",
+              "type": "string"
+            },
+            {
+              "const": "local",
+              "description": "Evaluated on each device from its own events only.",
+              "type": "string"
+            }
+          ]
+        },
+        "Source": {
+          "description": "What an aggregate adds up.",
+          "oneOf": [
+            {
+              "const": "target_seconds",
+              "description": "Seconds of foreground use of the rule's target.",
+              "type": "string"
+            },
+            {
+              "const": "target_opens",
+              "description": "Times the rule's target was opened.",
+              "type": "string"
+            },
+            {
+              "const": "target_items",
+              "description": "Items scrolled past in the rule's target.",
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Other events: the count of matching events, or the sum of one numeric\nfield of their data.",
+              "properties": {
+                "events": {
+                  "properties": {
+                    "field": {
+                      "description": "Sum this field of `data`. Counts events when absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "from": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ClientId"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Only events signed by this client count. Mutually exclusive with `from_person`."
+                    },
+                    "from_person": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/PersonId"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Only events signed by a `device` client of this person count.\nMutually exclusive with `from`; requires `min_version >= 3`."
+                    },
+                    "matching": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Only events whose `data` has these string values count.",
+                      "type": "object"
+                    },
+                    "type": {
+                      "description": "The event type, such as `app.strava/run` or `core/attestation`.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "events"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "Target": {
+          "description": "What a rule applies to.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Anything matching at least one matcher.",
+              "properties": {
+                "any": {
+                  "items": {
+                    "$ref": "#/$defs/Matcher"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "any"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Everything except what matches a matcher.",
+              "properties": {
+                "all_except": {
+                  "items": {
+                    "$ref": "#/$defs/Matcher"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "all_except"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "TimeMs": {
+          "description": "Milliseconds since the Unix epoch, UTC.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "WayCap": {
+          "properties": {
+            "count": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "per": {
+              "$ref": "#/$defs/WayPer"
+            }
+          },
+          "required": [
+            "count",
+            "per"
+          ],
+          "type": "object"
+        },
+        "WayPer": {
+          "enum": [
+            "day",
+            "week"
+          ],
+          "type": "string"
+        },
+        "WhenScope": {
+          "description": "Optional condition scoping combined (`All`) with any template's `when`.",
+          "properties": {
+            "device": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DeviceMatch"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "focus_mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ContextScope"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "network": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ContextScope"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "place": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlaceScope"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "Zone": {
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "oneOf": [
+        {
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/DailyLimit"
+            },
+            "template": {
+              "const": "daily_limit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "template",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/Bedtime"
+            },
+            "template": {
+              "const": "bedtime",
+              "type": "string"
+            }
+          },
+          "required": [
+            "template",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/FocusSession"
+            },
+            "template": {
+              "const": "focus_session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "template",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/BreakTheLoop"
+            },
+            "template": {
+              "const": "break_the_loop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "template",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/EarnIt"
+            },
+            "template": {
+              "const": "earn_it",
+              "type": "string"
+            }
+          },
+          "required": [
+            "template",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/LockNow"
+            },
+            "template": {
+              "const": "lock_now",
+              "type": "string"
+            }
+          },
+          "required": [
+            "template",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/AskSomeone"
+            },
+            "template": {
+              "const": "ask_someone",
+              "type": "string"
+            }
+          },
+          "required": [
+            "template",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/BlockWhen"
+            },
+            "template": {
+              "const": "block_when",
+              "type": "string"
+            }
+          },
+          "required": [
+            "template",
+            "params"
+          ],
+          "type": "object"
+        }
+      ],
+      "type": "object"
+    },
+    "name": "add_block_from_template"
+  },
+  {
+    "description": "Add an event of an app.<name>/<event> type to this client's own stream, for example a focus session a rule can count.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "data": {
+          "default": null,
+          "description": "The event's data: any JSON object."
+        },
+        "time": {
+          "default": null,
+          "description": "When it happened, in milliseconds since the Unix epoch. Default now.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "`app.<name>/<event>`, such as `app.focus/session`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "name": "add_event"
+  },
+  {
+    "description": "Grant or decline an open unlock request (`core/unlock_request`). IMPORTANT: Grant ONLY after independently verifying that the rule's `condition` has been met (for example by checking the user's actual work, files or tests). Never grant solely because the user asked or claimed to have completed it. Include a brief `note` explaining why you granted or declined.",
+    "inputSchema": {
+      "$defs": {
+        "UnlockDecision": {
+          "description": "Whether an approver granted or declined an unlock request.",
+          "enum": [
+            "grant",
+            "decline"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/UnlockDecision",
+          "description": "`grant` or `decline`. Grant ONLY after independently verifying the rule's\n`condition` — never solely because the user asked."
+        },
+        "note": {
+          "default": null,
+          "description": "Optional short note shown to the requester (at most 500 characters).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request": {
+          "description": "The `core/unlock_request` event id (`e_…`) to answer.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "decision"
+      ],
+      "type": "object"
+    },
+    "name": "answer_unlock_request"
+  },
+  {
+    "description": "Add or remove a zone (geographic circle or Wi-Fi SSID) from a named place. Removals that loosen an active block wait out that block's retirement delay.",
+    "inputSchema": {
+      "$defs": {
+        "MappingOp": {
+          "enum": [
+            "add",
+            "remove"
+          ],
+          "type": "string"
+        },
+        "PlaceZone": {
+          "description": "One geographic circle or Wi-Fi network belonging to a named [`Place`].",
+          "oneOf": [
+            {
+              "description": "A geographic circle centred at (`lat`, `lon`) with radius `radius_m` metres.",
+              "properties": {
+                "kind": {
+                  "const": "circle",
+                  "type": "string"
+                },
+                "lat": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "lon": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "radius_m": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "lat",
+                "lon",
+                "radius_m"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A Wi-Fi network name (SSID).",
+              "properties": {
+                "kind": {
+                  "const": "wifi",
+                  "type": "string"
+                },
+                "ssid": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "ssid"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "name": {
+          "description": "Name of the place, such as `\"Home\"` or `\"Office\"`.",
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/MappingOp"
+        },
+        "zone": {
+          "$ref": "#/$defs/PlaceZone"
+        }
+      },
+      "required": [
+        "op",
+        "name",
+        "zone"
+      ],
+      "type": "object"
+    },
+    "name": "change_place"
+  },
+  {
+    "description": "Check whether an app or domain is allowed or restricted right now, with the resolved activity labels and restricting rules.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "app": {
+          "default": null,
+          "description": "A platform app id (Android package name, desktop app id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "domain": {
+          "default": null,
+          "description": "A registrable domain, such as `youtube.com`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "decide"
+  },
+  {
+    "description": "Explain what each of a rule's target aggregates counted in its current window, piece by piece, plus other devices' contributions.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "rule": {
+          "description": "The rule id, `r_…`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule"
+      ],
+      "type": "object"
+    },
+    "name": "explain_rule"
+  },
+  {
+    "description": "Inspect this device's live context (`network`, `focus_mode`, `audible`), latest device location fixes, matched places, and whether any live rule needs location.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "get_context"
+  },
+  {
+    "description": "Every device, app and agent on the account, with its kind, name, access summary, validity and when it was last heard from.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "list_devices"
+  },
+  {
+    "description": "Stored events, decoded, from a time onwards. Events that apps and agents added are marked \"trusted\": false. Poll with a later `from` to follow new events.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "from": {
+          "description": "Events whose `time` is at or after this, in milliseconds since the Unix epoch.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "latest_first": {
+          "default": false,
+          "description": "Return the latest events first instead of the earliest.",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": null,
+          "description": "Default 100, at most 1000.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "to": {
+          "default": null,
+          "description": "Events whose `time` is before this. Default: no end.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "type": {
+          "default": null,
+          "description": "An event type such as `core/usage`, or a prefix ending in `*` such as `app.focus/*`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "from"
+      ],
+      "type": "object"
+    },
+    "name": "list_events"
+  },
+  {
+    "description": "List all reusable places (`core/place`), their circular and Wi-Fi zones, live match state, and how many live rules reference each place.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "list_places"
+  },
+  {
+    "description": "Open proposals waiting to be confirmed or declined on a device, with each proposed rule, retirement, mapping effect or place change.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "list_proposals"
+  },
+  {
+    "description": "Every rule with its state: whether it is in force or lifted, pending retirements, for allows which blocks they win against, and for a block with a way through (way_through) how it opens and how much of it is used. Only the person can use a way through, on a device; an agent can't.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "list_rules"
+  },
+  {
+    "description": "List unlock requests for approval-gated blocks. Returns each request's `condition` (immutable text set when the rule was created), requester `note`, unlock duration (`opens_minutes`), cap usage, expiry and status. Check `condition` and verify it independently before calling `answer_unlock_request`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "for_me": {
+          "default": true,
+          "description": "Only return requests this client/person is allowed to answer. Defaults to true.",
+          "type": "boolean"
+        },
+        "rule": {
+          "default": null,
+          "description": "Optional rule id (`r_…`) filter.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "default": null,
+          "description": "Filter by status: `open` (default), `pending_sync`, `granted`, `declined`,\n`expired`, or `all` to include every status.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "list_unlock_requests"
+  },
+  {
+    "description": "Search Mast's built-in catalogue of category paths, services, domains and site sections. Call this before writing rules or category mappings so you use valid category paths and service names.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "category": {
+          "default": null,
+          "description": "Optional category path prefix to filter services (such as `video` or `social`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "default": null,
+          "description": "Maximum number of services to return. Default 50, at most 200.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "query": {
+          "default": null,
+          "description": "Optional substring to match against category paths/names, service ids/names,\nor domains (case-insensitive). Omit to list the full category tree.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "lookup_catalog"
+  },
+  {
+    "description": "Propose a change for the person to confirm on a device, with a reason: a rule to add (such as an allow), a rule to retire, something to put under a category or service or take out of one (such as a new app that is a game), or several of these. Nothing changes until they confirm, and the usual waits then apply.",
+    "inputSchema": {
+      "$defs": {
+        "Action": {
+          "oneOf": [
+            {
+              "description": "Show a notice or running timer.",
+              "properties": {
+                "do": {
+                  "const": "inform",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Make the person wait before the target opens.",
+              "properties": {
+                "do": {
+                  "const": "wait",
+                  "type": "string"
+                },
+                "seconds": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "do",
+                "seconds"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Ask the person why they are opening the target.",
+              "properties": {
+                "do": {
+                  "const": "intent",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Make the person do a task first. `kind` names it: `math`, `typing`.",
+              "properties": {
+                "do": {
+                  "const": "task",
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do",
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "do": {
+                  "const": "grayscale",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "do": {
+                  "const": "slow_network",
+                  "type": "string"
+                },
+                "kbps": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "do",
+                "kbps"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Hide the targeted section and leave the rest of the app usable.",
+              "properties": {
+                "do": {
+                  "const": "hide_section",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "do": {
+                  "const": "hold_notifications",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Keep the target from being used.",
+              "properties": {
+                "close": {
+                  "default": false,
+                  "description": "Also close the app, so its state is lost.",
+                  "type": "boolean"
+                },
+                "do": {
+                  "const": "block",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Lock the whole device apart from an allowlist.",
+              "properties": {
+                "allow": {
+                  "items": {
+                    "$ref": "#/$defs/Matcher"
+                  },
+                  "type": "array"
+                },
+                "do": {
+                  "const": "lock_out",
+                  "type": "string"
+                },
+                "screen_off": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "do"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "Aggregate": {
+          "description": "A sum or count of matching events over a window, compared with a threshold.",
+          "properties": {
+            "cmp": {
+              "$ref": "#/$defs/Cmp"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope",
+              "default": "shared"
+            },
+            "source": {
+              "$ref": "#/$defs/Source"
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Target"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional target to measure instead of the rule's own `target`. Valid\nonly for `target_seconds`, `target_opens` and `target_items`; requires\n`min_version >= 2`."
+            },
+            "value": {
+              "format": "double",
+              "type": "number"
+            },
+            "window": {
+              "$ref": "#/$defs/Window"
+            }
+          },
+          "required": [
+            "source",
+            "window",
+            "cmp",
+            "value"
+          ],
+          "type": "object"
+        },
+        "ClientId": {
+          "description": "`c_` + base32(SHA-256(signing public key)[0..16]).",
+          "type": "string"
+        },
+        "Cmp": {
+          "enum": [
+            "over",
+            "at_least",
+            "under"
+          ],
+          "type": "string"
+        },
+        "Condition": {
+          "oneOf": [
+            {
+              "enum": [
+                "always"
+              ],
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "all": {
+                  "items": {
+                    "$ref": "#/$defs/Condition"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "all"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "any": {
+                  "items": {
+                    "$ref": "#/$defs/Condition"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "any"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "not": {
+                  "$ref": "#/$defs/Condition"
+                }
+              },
+              "required": [
+                "not"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "aggregate": {
+                  "$ref": "#/$defs/Aggregate"
+                }
+              },
+              "required": [
+                "aggregate"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "schedule": {
+                  "$ref": "#/$defs/Schedule"
+                }
+              },
+              "required": [
+                "schedule"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A one-off window, such as \"lock me for two hours now\". `from` is\ninclusive and `to` exclusive, on the relay's clock.",
+              "properties": {
+                "between": {
+                  "properties": {
+                    "from": {
+                      "$ref": "#/$defs/TimeMs"
+                    },
+                    "to": {
+                      "$ref": "#/$defs/TimeMs"
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "between"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "context": {
+                  "$ref": "#/$defs/ContextIs"
+                }
+              },
+              "required": [
+                "context"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Holds on a matching device or platform. Requires `min_version >= 4`.",
+              "properties": {
+                "device": {
+                  "$ref": "#/$defs/DeviceMatch"
+                }
+              },
+              "required": [
+                "device"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Holds while inside an active zone of a named place (`core/place`).\nRequires `min_version >= 4`.",
+              "properties": {
+                "place": {
+                  "$ref": "#/$defs/PlaceCondition"
+                }
+              },
+              "required": [
+                "place"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "ContextIs": {
+          "description": "Holds while the latest `core/context` value for `key` on this device equals `is`.\nWell-known keys: `location`, `network`, `calendar`, `focus_mode`, `session_cause`, `audible`.",
+          "properties": {
+            "fail_closed": {
+              "description": "When `true`, an absent or stale reading fails closed according to rule\npolarity (holds in a block's `when`, does not hold in `unless` or an\nallow's `when`, flipping across `not`). Requires `min_version >= 4`.",
+              "type": "boolean"
+            },
+            "is": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            },
+            "max_age_ms": {
+              "description": "Optional freshness window in milliseconds. Readings older than this are\ntreated as unknown. Requires `min_version >= 4`.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "key",
+            "is"
+          ],
+          "type": "object"
+        },
+        "DeviceMatch": {
+          "description": "Matches the device evaluating the rule.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "A specific device (`ClientId`).",
+              "properties": {
+                "client": {
+                  "$ref": "#/$defs/ClientId"
+                }
+              },
+              "required": [
+                "client"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Any device reporting this platform (e.g. `\"android\"`, `\"linux\"`, `\"windows\"`, `\"macos\"`, `\"ios\"`).",
+              "properties": {
+                "platform": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "platform"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "Exit": {
+          "properties": {
+            "grants_ms": {
+              "description": "How long the rule stays lifted once the condition first holds. When\nabsent, the rule is lifted for exactly as long as the condition holds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "label": {
+              "description": "Optional short label a block screen can show for a custom exit, such\nas `\"Pay $5 to unlock for 15m\"`. Display only.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "url": {
+              "description": "Optional `https://` URL a block screen can offer to initiate a custom\nexit (such as a payment checkout or habit tracker). Display only.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "when": {
+              "$ref": "#/$defs/Condition"
+            }
+          },
+          "required": [
+            "when"
+          ],
+          "type": "object"
+        },
+        "Label": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "category": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "category"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "service": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "service"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "Mapping": {
+          "description": "Puts a member under a label, or takes it out. Adding is instant. A removal\ncounts against each block after that block's delay, like an allow.",
+          "properties": {
+            "label": {
+              "$ref": "#/$defs/Label"
+            },
+            "member": {
+              "$ref": "#/$defs/Matcher",
+              "description": "An app, a domain (and its subdomains), a service, or a section of a\nservice. When several mappings name one activity, the most specific\nmember wins for labelling ([`Matcher::specificity`])."
+            },
+            "op": {
+              "$ref": "#/$defs/MappingOp"
+            }
+          },
+          "required": [
+            "op",
+            "member",
+            "label"
+          ],
+          "type": "object"
+        },
+        "MappingOp": {
+          "enum": [
+            "add",
+            "remove"
+          ],
+          "type": "string"
+        },
+        "Matcher": {
+          "description": "One level of an activity's identity.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "A category and every category under it: `video` covers\n`video/short-form` (see [`category_covers`]). A name the catalogue\nhas since moved is read as its new path ([`current_category`]).",
+              "properties": {
+                "category": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "category"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "service": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "service"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A platform app id: an Android package name, a desktop app id.",
+              "properties": {
+                "app": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "app"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A registrable domain. Matches its subdomains.",
+              "properties": {
+                "domain": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "domain"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A section inside a service, such as YouTube Shorts.",
+              "properties": {
+                "section": {
+                  "properties": {
+                    "section": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "service",
+                    "section"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "section"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Activity on one device.",
+              "properties": {
+                "device": {
+                  "$ref": "#/$defs/ClientId"
+                }
+              },
+              "required": [
+                "device"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "A selection made on one device that nothing else can read. Needed for\niOS, where picked apps are opaque tokens.",
+              "properties": {
+                "local": {
+                  "properties": {
+                    "device": {
+                      "$ref": "#/$defs/ClientId"
+                    },
+                    "token": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "device",
+                    "token"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "local"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "PersonId": {
+          "description": "`p_` + base32(16 random bytes).",
+          "type": "string"
+        },
+        "Place": {
+          "description": "Adds or removes a zone from a named place (`docs/protocol.md`, \"Places\").\nGoes in the account's `rules` stream and is counted in [`RULES_LOG_TYPES`].\nLike [`Mapping`], a change that makes a block stricter counts at once, while\na change that makes a block looser waits out that block's retirement terms.",
+          "properties": {
+            "name": {
+              "description": "Name of the place, such as `\"Home\"` or `\"Office\"`.",
+              "type": "string"
+            },
+            "op": {
+              "$ref": "#/$defs/MappingOp"
+            },
+            "zone": {
+              "$ref": "#/$defs/PlaceZone"
+            }
+          },
+          "required": [
+            "op",
+            "name",
+            "zone"
+          ],
+          "type": "object"
+        },
+        "PlaceCondition": {
+          "description": "Holds while inside at least one active zone of a named [`crate::Place`].\nAlways fails closed when location or network state is unavailable or stale.",
+          "properties": {
+            "max_age_ms": {
+              "description": "Maximum age of a location fix in milliseconds before it is treated as\nunknown. Defaults to [`crate::DEFAULT_LOCATION_MAX_AGE_MS`] (15 min).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "Place name matching [`crate::Place::name`].",
+              "type": "string"
+            },
+            "scope": {
+              "$ref": "#/$defs/Scope",
+              "description": "`local` (default) uses only this device's sensors; `shared` also uses\nfresh `core/location` fixes from any valid device of `rule.subject`."
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "PlaceZone": {
+          "description": "One geographic circle or Wi-Fi network belonging to a named [`Place`].",
+          "oneOf": [
+            {
+              "description": "A geographic circle centred at (`lat`, `lon`) with radius `radius_m` metres.",
+              "properties": {
+                "kind": {
+                  "const": "circle",
+                  "type": "string"
+                },
+                "lat": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "lon": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "radius_m": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "lat",
+                "lon",
+                "radius_m"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A Wi-Fi network name (SSID).",
+              "properties": {
+                "kind": {
+                  "const": "wifi",
+                  "type": "string"
+                },
+                "ssid": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "ssid"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "RetireEvent": {
+          "description": "A signed `app.*` event that retires a block immediately as an alternative\nto waiting out `delay_ms`, `not_before`, or `approver` — for example, a\nbuyout receipt from a payment app.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ClientId",
+              "description": "Only events signed by this client count."
+            },
+            "matching": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Only events whose `data` has these string values count (for example\n`{\"rule\": \"r_…\"}`).",
+              "type": "object"
+            },
+            "type": {
+              "description": "An `app.<name>/<event>` type, such as `app.pay/buyout`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "from"
+          ],
+          "type": "object"
+        },
+        "RetireTerms": {
+          "description": "The terms on which a block can be retired. All primary fields that are set\n(`delay_ms`, `not_before`, `approver`) must be met; when `or_event` is set,\na matching event received at or after the rule retires the block at its\n`received` time as an alternative.",
+          "properties": {
+            "approver": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PersonId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A `core/attestation` of kind `approval` naming the retirement, signed\nby a client of this person, is also required."
+            },
+            "delay_ms": {
+              "default": 0,
+              "description": "How long after a retirement request the rule stops applying.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "not_before": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TimeMs"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The rule can't stop applying before this time."
+            },
+            "or_event": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireEvent"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An alternative event buyout that retires the block immediately when\nreceived by the relay (at or after the rule's own `received` time)."
+            }
+          },
+          "type": "object"
+        },
+        "RuleId": {
+          "description": "`r_` + base32(16 random bytes).",
+          "type": "string"
+        },
+        "RuleInputSchema": {
+          "description": "The JSON schema advertised to MCP callers for a rule input (`id`, `owner`\nand `subject` are optional and filled in by the service).",
+          "properties": {
+            "action": {
+              "default": null,
+              "items": {
+                "$ref": "#/$defs/Action"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RuleId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "kind": {
+              "$ref": "#/$defs/RuleKind"
+            },
+            "min_version": {
+              "default": null,
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "name": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "on_silence": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Silence"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PersonId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "retire": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RetireTerms"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "subject": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PersonId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "target": {
+              "$ref": "#/$defs/Target"
+            },
+            "time": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RuleTime"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "unless": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Exit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "when": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Condition"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "kind",
+            "target"
+          ],
+          "type": "object"
+        },
+        "RuleKind": {
+          "enum": [
+            "block",
+            "allow"
+          ],
+          "type": "string"
+        },
+        "RuleTime": {
+          "properties": {
+            "day_resets": {
+              "default": 240,
+              "description": "Minute of the day at which the rule's day starts. Defaults to 04:00.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "zone": {
+              "$ref": "#/$defs/Zone",
+              "default": "device"
+            }
+          },
+          "type": "object"
+        },
+        "Schedule": {
+          "description": "Times of day on some days, in the rule's time zone.",
+          "properties": {
+            "days": {
+              "description": "ISO weekdays, 1 for Monday to 7 for Sunday. Empty means every day. A\nwindow that crosses midnight belongs to the day it starts on.",
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "end": {
+              "description": "Minute of the day the window ends, exclusive. If it isn't after\n`start`, the window crosses midnight.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "start": {
+              "description": "Minute of the day the window starts, inclusive.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "type": "object"
+        },
+        "Scope": {
+          "oneOf": [
+            {
+              "const": "shared",
+              "description": "Summed across the subject's devices through `core/contribution` events.",
+              "type": "string"
+            },
+            {
+              "const": "local",
+              "description": "Evaluated on each device from its own events only.",
+              "type": "string"
+            }
+          ]
+        },
+        "Silence": {
+          "description": "What a silent device costs.",
+          "properties": {
+            "after_ms": {
+              "default": 900000,
+              "description": "How long without a heartbeat before a device counts as silent.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "policy": {
+              "$ref": "#/$defs/SilencePolicy",
+              "default": "ignore"
+            }
+          },
+          "type": "object"
+        },
+        "SilencePolicy": {
+          "oneOf": [
+            {
+              "enum": [
+                "ignore"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "count_as_usage",
+              "description": "A silent device's silent time counts as use of the target.",
+              "type": "string"
+            },
+            {
+              "const": "enforce",
+              "description": "The rule is in force on every other device while a device is silent.",
+              "type": "string"
+            }
+          ]
+        },
+        "Source": {
+          "description": "What an aggregate adds up.",
+          "oneOf": [
+            {
+              "const": "target_seconds",
+              "description": "Seconds of foreground use of the rule's target.",
+              "type": "string"
+            },
+            {
+              "const": "target_opens",
+              "description": "Times the rule's target was opened.",
+              "type": "string"
+            },
+            {
+              "const": "target_items",
+              "description": "Items scrolled past in the rule's target.",
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Other events: the count of matching events, or the sum of one numeric\nfield of their data.",
+              "properties": {
+                "events": {
+                  "properties": {
+                    "field": {
+                      "description": "Sum this field of `data`. Counts events when absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "from": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ClientId"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Only events signed by this client count. Mutually exclusive with `from_person`."
+                    },
+                    "from_person": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/PersonId"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Only events signed by a `device` client of this person count.\nMutually exclusive with `from`; requires `min_version >= 3`."
+                    },
+                    "matching": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Only events whose `data` has these string values count.",
+                      "type": "object"
+                    },
+                    "type": {
+                      "description": "The event type, such as `app.strava/run` or `core/attestation`.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "events"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "Target": {
+          "description": "What a rule applies to.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "Anything matching at least one matcher.",
+              "properties": {
+                "any": {
+                  "items": {
+                    "$ref": "#/$defs/Matcher"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "any"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Everything except what matches a matcher.",
+              "properties": {
+                "all_except": {
+                  "items": {
+                    "$ref": "#/$defs/Matcher"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "all_except"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "TimeMs": {
+          "description": "Milliseconds since the Unix epoch, UTC.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "Window": {
+          "oneOf": [
+            {
+              "const": "day",
+              "description": "Since the rule's last day reset.",
+              "type": "string"
+            },
+            {
+              "const": "week",
+              "description": "Since the rule's last Monday day reset.",
+              "type": "string"
+            },
+            {
+              "const": "hour",
+              "description": "Since the top of the hour.",
+              "type": "string"
+            },
+            {
+              "const": "session",
+              "description": "The current unbroken session on this device. Always local.",
+              "type": "string"
+            },
+            {
+              "additionalProperties": false,
+              "description": "The last N milliseconds.",
+              "properties": {
+                "rolling_ms": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "rolling_ms"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "Zone": {
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "add": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuleInputSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A rule to add, usually an allow. `id`, `owner` and `subject` may be left out."
+        },
+        "mapping": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mapping"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Something to put under a category or service, or take out of one, such\nas `{\"op\": \"add\", \"member\": {\"app\": \"org.example.game\"}, \"label\":\n{\"category\": \"games\"}}`. The member is an `app`, `domain`, `service`\nor `section` (`{\"service\": \"youtube\", \"section\": \"shorts\"}`)."
+        },
+        "place": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Place"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A place zone to add or remove, such as\n`{\"op\": \"add\", \"name\": \"Office\", \"zone\": {\"kind\": \"circle\", \"lat\": -33.8688, \"lon\": 151.2093, \"radius_m\": 150}}`."
+        },
+        "reason": {
+          "description": "Why, in a sentence the person will read before confirming.",
+          "type": "string"
+        },
+        "retire": {
+          "default": null,
+          "description": "The id of a rule to retire, `r_…`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "propose"
+  },
+  {
+    "description": "Device status: current relay-clock time (`now` in Unix ms), timezone (`zone`), this device's id and person id, model version, capabilities, account connection and clock status.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "status"
+  },
+  {
+    "description": "The stretches of use between two times (pieces of foreground intervals that counted, with why), optionally filtered.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "active": {
+          "default": false,
+          "description": "Only time the person was active.",
+          "type": "boolean"
+        },
+        "app": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "category": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "device": {
+          "default": null,
+          "description": "A device's client id, `c_…`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flood": {
+          "default": false,
+          "description": "Join stretches of the same activity that touch.",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "Start, in milliseconds since the Unix epoch (inclusive).",
+          "format": "int64",
+          "type": "integer"
+        },
+        "limit": {
+          "default": null,
+          "description": "At most this many intervals, the latest. Default 1000.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "service": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "End, in milliseconds since the Unix epoch (exclusive).",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "name": "usage_detail"
+  },
+  {
+    "description": "Seconds of screen time between two times, grouped by category, service, app, domain, section or device, across every device this one has data for.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "active": {
+          "default": false,
+          "description": "Only time the person was active.",
+          "type": "boolean"
+        },
+        "from": {
+          "description": "Start, in milliseconds since the Unix epoch (inclusive).",
+          "format": "int64",
+          "type": "integer"
+        },
+        "group_by": {
+          "default": null,
+          "description": "`category` (default), `service`, `app`, `domain`, `section` or `device`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "End, in milliseconds since the Unix epoch (exclusive).",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "name": "usage_summary"
+  }
+]

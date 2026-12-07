@@ -174,8 +174,10 @@ fn lists_tools_and_calls_each() {
             "decide",
             "explain_rule",
             "get_context",
+            "list_devices",
             "list_events",
             "list_places",
+            "list_proposals",
             "list_rules",
             "list_unlock_requests",
             "lookup_catalog",
@@ -212,6 +214,13 @@ fn lists_tools_and_calls_each() {
     let status = mcp.ok("status", json!({}));
     assert_eq!(status["person"], testing::PERSON);
     assert_eq!(status["device"], testing::DEVICE);
+
+    let devices = mcp.ok("list_devices", json!({}));
+    assert!(devices["devices"].is_array());
+    assert_eq!(devices["devices"][0]["id"], testing::DEVICE);
+
+    let open_proposals = mcp.ok("list_proposals", json!({}));
+    assert!(open_proposals["proposals"].is_array());
 
     let ctx = mcp.ok("get_context", json!({}));
     assert!(ctx["entries"].is_array());

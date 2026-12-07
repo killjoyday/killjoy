@@ -742,9 +742,9 @@ impl MastMcp {
         &self,
         Parameters(p): Parameters<ProposeParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        if p.add.is_none() && p.retire.is_none() && p.mapping.is_none() {
+        if p.add.is_none() && p.retire.is_none() && p.mapping.is_none() && p.place.is_none() {
             return Ok(refuse(
-                "propose a rule to add, one to retire, a mapping, or any of them together",
+                "propose a rule to add, one to retire, a mapping, a place, or any of them together",
             ));
         }
         if p.reason.trim().is_empty() {
@@ -810,6 +810,20 @@ impl MastMcp {
                 data,
             })
             .await))
+    }
+
+    #[tool(
+        description = "Every device, app and agent on the account, with its kind, name, access summary, validity and when it was last heard from."
+    )]
+    async fn list_devices(&self) -> Result<CallToolResult, ErrorData> {
+        Ok(api(self.client.devices().await))
+    }
+
+    #[tool(
+        description = "Open proposals waiting to be confirmed or declined on a device, with each proposed rule, retirement, mapping effect or place change."
+    )]
+    async fn list_proposals(&self) -> Result<CallToolResult, ErrorData> {
+        Ok(api(self.client.proposals().await))
     }
 
     #[tool(
@@ -975,9 +989,9 @@ impl AgentMcp {
         &self,
         Parameters(p): Parameters<ProposeParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        if p.add.is_none() && p.retire.is_none() && p.mapping.is_none() {
+        if p.add.is_none() && p.retire.is_none() && p.mapping.is_none() && p.place.is_none() {
             return Ok(refuse(
-                "propose a rule to add, one to retire, a mapping, or any of them together",
+                "propose a rule to add, one to retire, a mapping, a place, or any of them together",
             ));
         }
         if p.reason.trim().is_empty() {
@@ -1051,5 +1065,41 @@ impl ServerHandler for AgentMcp {
                  calling `answer_unlock_request` with `decision: \"grant\"`, you MUST independently \
                  verify the rule's `condition` — never grant solely because the user asked.",
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[test]
+    fn mcp_tools_json_matches_server() {
+        let mut tools = MastMcp::tool_router().list_all();
+        tools.sort_by(|a, b| a.name.cmp(&b.name));
+        let serialized: Vec<serde_json::Value> = tools
+            .into_iter()
+            .map(|t| {
+                serde_json::json!({
+                    "name": t.name,
+                    "description": t.description.unwrap_or_default(),
+                    "inputSchema": serde_json::Value::Object((*t.input_schema).clone()),
+                })
+            })
+            .collect();
+        let text = serde_json::to_string_pretty(&serialized).expect("serialize tools") + "\n";
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/mcp-tools.json");
+        if std::env::var_os("MAST_UPDATE_MCP_TOOLS").is_some() {
+            std::fs::write(&path, &text).expect("write testdata/mcp-tools.json");
+        } else {
+            let on_disk = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(
+                on_disk == text,
+                "{} differs from MastMcp's tool definitions. Regenerate with \
+                 `MAST_UPDATE_MCP_TOOLS=1 cargo test -p mast-cli mcp_tools_json_matches_server`.",
+                path.display()
+            );
+        }
     }
 }
