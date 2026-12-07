@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -110,7 +111,12 @@ fun Page(
             .padding(horizontal = Gutter)
         Column(body) {
             if (title != null) {
-                Text(title, style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = if (onBack != null) 4.dp else 20.dp, bottom = 20.dp))
+                Text(
+                    title,
+                    style = MastType.headline,
+                    color = colors.ink,
+                    modifier = Modifier.semantics { heading() }.padding(top = if (onBack != null) 4.dp else 20.dp, bottom = 20.dp),
+                )
             }
             content()
             if (scroll) Spacer(Modifier.height(32.dp))
@@ -124,7 +130,7 @@ fun Page(
 /** The heading over a group of rows. */
 @Composable
 fun Heading(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MastType.title, color = colors.ink, modifier = modifier.padding(top = 28.dp, bottom = 10.dp))
+    Text(text, style = MastType.title, color = colors.ink, modifier = modifier.semantics { heading() }.padding(top = 28.dp, bottom = 10.dp))
 }
 
 @Composable

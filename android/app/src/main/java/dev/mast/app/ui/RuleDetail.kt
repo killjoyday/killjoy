@@ -12,6 +12,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -263,7 +265,7 @@ fun RuleDetail(nav: Nav, id: String) {
  */
 @Composable
 private fun MissingRulesBlock(nav: Nav, device: String) {
-    Text(ReleaseWords.title(device), style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+    Text(ReleaseWords.title(device), style = MastType.headline, color = colors.ink, modifier = Modifier.semantics { heading() }.padding(top = 4.dp, bottom = 12.dp))
     Text(ReleaseWords.SENTENCE, style = MastType.sentence, color = colors.ink)
     Gap(20.dp)
     Text("Holding", style = MastType.strong, color = colors.brass)
