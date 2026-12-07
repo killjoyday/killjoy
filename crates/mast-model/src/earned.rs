@@ -50,6 +50,7 @@ fn attested(kind: &str, rule: &RuleId, detail: Option<String>) -> Source {
     Source::Events {
         kind: ATTESTATION.into(),
         from: None,
+        from_person: None,
         field: None,
         matching,
     }
@@ -136,6 +137,7 @@ pub fn earlier_earned_exit(exit: &Exit, rule: &RuleId) -> Option<Exit> {
                 Source::Events {
                     kind,
                     from: None,
+                    from_person: None,
                     field: Some(field),
                     matching,
                 },

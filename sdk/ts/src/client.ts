@@ -24,14 +24,21 @@ import {
   APP_EVENT_TYPE,
   CORE_EVENTS,
   Cancel,
+  type Condition,
   type CoreEventData,
   type CoreEventType,
+  type Exit,
+  MAX_UNLOCK_NOTE_CHARS,
+  Mapping,
   Proposal,
   Retire,
   Rule,
   type RuleInput,
+  UNLOCK_ANSWER,
+  UNLOCK_REQUEST,
+  UnlockAnswer,
+  type UnlockDecision,
   isCoreEventType,
-  Mapping,
   mayHaveSlot,
   requiredRuleVersion,
   validateRule,
@@ -321,6 +328,51 @@ export interface Published {
   stream: string;
   seq: number;
   received: number;
+}
+
+export type UnlockRequestStatus = "open" | "granted" | "declined" | "expired";
+
+export type UnlockApprover = { client: string } | { person: string };
+
+export interface UnlockAnswerSummary {
+  event: string;
+  by: string;
+  decision: UnlockDecision;
+  note?: string;
+  received: number;
+}
+
+export interface UnlockRequestItem {
+  event: string;
+  rule: string;
+  ruleName: string;
+  requester: string;
+  requesterDevice: string;
+  approver: UnlockApprover;
+  condition?: string;
+  opensMinutes: number;
+  cap?: { count: number; per: "day" | "week" };
+  note?: string;
+  requestedAt: number;
+  received: number;
+  expiresAt: number;
+  status: UnlockRequestStatus;
+  answer?: UnlockAnswerSummary;
+  canAnswer: boolean;
+}
+
+export interface ListUnlockRequestsOptions {
+  /** Filter by status (`open`, `granted`, `declined`, `expired`). Omit for all. */
+  status?: UnlockRequestStatus;
+  /** Only return requests this client is allowed to answer. Defaults to true. */
+  forMe?: boolean;
+  /** Filter to one rule id (`r_…`). */
+  rule?: string;
+}
+
+export interface AnswerUnlockRequestInput {
+  decision: UnlockDecision;
+  note?: string;
 }
 
 /** A rule to add. `id` is generated, and `owner` and `subject` default to the client's person. */
@@ -1579,12 +1631,239 @@ export class MastClient {
     return this.#append(joined, stream, "core/mapping", parsed, options);
   }
 
+  /**
+   * Lists `core/unlock_request` events on live approval-gated blocks using only
+   * the `rules` stream and readable `ext` streams (such as this client's own
+   * `ext` stream). Requires `read` on `rules`.
+   */
+  async listUnlockRequests(options: ListUnlockRequestsOptions = {}): Promise<UnlockRequestItem[]> {
+    const joined = await this.#fresh();
+    const forMe = options.forMe ?? true;
+    const now = joined.relay.now();
+    const rulesStream = joined.secret.streamId("rules");
+    if (!grantAllows(joined.grant, rulesStream, "read")) {
+      throw new NotAllowedError(`read on rules stream ${rulesStream}`, this.#has(joined));
+    }
+
+    const readableStreams: string[] = [rulesStream];
+    for (const stream of this.access().streams) {
+      if (stream.class === "ext" && stream.read && stream.readableEpochs.length > 0 && !readableStreams.includes(stream.stream)) {
+        readableStreams.push(stream.stream);
+      }
+    }
+
+    const rulesById = new Map<string, { rule: Rule; received: number }>();
+    const retires: Array<{ rule: string; sender: string; senderPerson: string; received: number; id: string }> = [];
+    const cancelled = new Set<string>();
+    const rawRequests: Array<CoreEvent<"core/unlock_request">> = [];
+    const rawAnswers: Array<CoreEvent<"core/unlock_answer">> = [];
+
+    for await (const ev of this.events({
+      streams: readableStreams,
+      types: ["core/rule", "core/retire", "core/cancel", UNLOCK_REQUEST, UNLOCK_ANSWER],
+    })) {
+      if (ev.stream === rulesStream) {
+        if (ev.type === "core/rule") {
+          const rule = ev.data as Rule;
+          if (!rulesById.has(rule.id)) rulesById.set(rule.id, { rule, received: ev.received });
+        } else if (ev.type === "core/retire") {
+          const r = ev.data as Retire;
+          retires.push({ rule: r.rule, sender: ev.sender, senderPerson: ev.senderPerson, received: ev.received, id: ev.id });
+        } else if (ev.type === "core/cancel") {
+          const c = ev.data as Cancel;
+          cancelled.add(c.retire);
+        } else if (ev.type === UNLOCK_REQUEST) {
+          rawRequests.push(ev as CoreEvent<"core/unlock_request">);
+        }
+      } else if (ev.streamClass === "ext" && ev.type === UNLOCK_ANSWER) {
+        rawAnswers.push(ev as CoreEvent<"core/unlock_answer">);
+      }
+    }
+
+    const retiredRules = new Set<string>();
+    for (const r of retires) {
+      if (cancelled.has(r.id)) continue;
+      const entry = rulesById.get(r.rule);
+      if (!entry || entry.rule.owner !== r.senderPerson) continue;
+      if (entry.rule.retire.approver !== undefined) continue;
+      const at = Math.max(r.received + entry.rule.retire.delay_ms, entry.rule.retire.not_before ?? 0);
+      if (at <= now) retiredRules.add(r.rule);
+    }
+
+    const me = this.identity.client;
+    const myKind = joined.grant.kind;
+    const myPerson = joined.grant.person;
+    const matchesApprover = (approver: UnlockApprover, sender: string, senderKind: ClientKind, senderPerson: string): boolean =>
+      "client" in approver ? sender === approver.client : senderKind === "device" && senderPerson === approver.person;
+
+    const results: UnlockRequestItem[] = [];
+    for (const { rule } of rulesById.values()) {
+      if (retiredRules.has(rule.id)) continue;
+      if (options.rule !== undefined && options.rule !== rule.id) continue;
+      if (rule.kind !== "block" || !rule.unless) continue;
+      const parsed = parseApprovalExit(rule.unless, rule.id);
+      if (!parsed) continue;
+      const canAnswerRule = matchesApprover(parsed.approver, me, myKind, myPerson);
+      if (forMe && !canAnswerRule) continue;
+
+      const reqs = new Map<string, CoreEvent<"core/unlock_request">>();
+      for (const req of rawRequests) {
+        if (req.senderKind === "device" && req.senderPerson === rule.subject && req.data.rule === rule.id) {
+          reqs.set(req.id, req);
+        }
+      }
+
+      const earliest = new Map<string, CoreEvent<"core/unlock_answer">>();
+      for (const ans of rawAnswers) {
+        if (ans.data.rule !== rule.id || !ans.data.request) continue;
+        if (!matchesApprover(parsed.approver, ans.sender, ans.senderKind, ans.senderPerson)) continue;
+        const req = reqs.get(ans.data.request);
+        if (!req) continue;
+        if (ans.received < req.received || ans.received > req.data.expires_at) continue;
+        const cur = earliest.get(req.id);
+        if (!cur || ans.received < cur.received || (ans.received === cur.received && ans.id < cur.id)) {
+          earliest.set(req.id, ans);
+        }
+      }
+
+      for (const req of reqs.values()) {
+        const ans = earliest.get(req.id);
+        const status: UnlockRequestStatus = ans
+          ? ans.data.decision === "grant"
+            ? "granted"
+            : "declined"
+          : now > req.data.expires_at
+            ? "expired"
+            : "open";
+        if (options.status !== undefined && options.status !== status) continue;
+        results.push({
+          event: req.id,
+          rule: rule.id,
+          ruleName: rule.name ?? "",
+          requester: rule.subject,
+          requesterDevice: req.sender,
+          approver: parsed.approver,
+          ...(parsed.condition === undefined ? {} : { condition: parsed.condition }),
+          opensMinutes: parsed.opensMinutes,
+          ...(parsed.cap === undefined ? {} : { cap: parsed.cap }),
+          ...(req.data.note === undefined ? {} : { note: req.data.note }),
+          requestedAt: req.time,
+          received: req.received,
+          expiresAt: req.data.expires_at,
+          status,
+          ...(ans === undefined
+            ? {}
+            : {
+                answer: {
+                  event: ans.id,
+                  by: ans.sender,
+                  decision: ans.data.decision,
+                  ...(ans.data.note === undefined ? {} : { note: ans.data.note }),
+                  received: ans.received,
+                },
+              }),
+          canAnswer: canAnswerRule && status === "open",
+        });
+      }
+    }
+
+    results.sort((a, b) => b.requestedAt - a.requestedAt || b.event.localeCompare(a.event));
+    return results;
+  }
+
+  /**
+   * Answers an open `core/unlock_request` by appending a `core/unlock_answer`
+   * to this client's own `ext` stream.
+   */
+  async answerUnlockRequest(
+    requestEventId: string,
+    answer: AnswerUnlockRequestInput,
+    options: Omit<PublishOptions, "stream" | "slot"> = {},
+  ): Promise<Published> {
+    if (!EVENT_ID.test(requestEventId)) {
+      throw new MastError("invalid_argument", `not an event id: ${requestEventId}`);
+    }
+    const note = answer.note?.trim() || undefined;
+    if (note !== undefined && [...note].length > MAX_UNLOCK_NOTE_CHARS) {
+      throw new MastError("invalid_argument", `note must be at most ${MAX_UNLOCK_NOTE_CHARS} characters`);
+    }
+    const requests = await this.listUnlockRequests({ forMe: false });
+    const req = requests.find((r) => r.event === requestEventId);
+    if (!req) {
+      throw new MastError("invalid_argument", `no unlock request ${requestEventId}`);
+    }
+    if (!req.canAnswer) {
+      if (req.status !== "open") {
+        throw new MastError("invalid_argument", `unlock request ${requestEventId} is ${req.status}`);
+      }
+      throw new NotAllowedError(`answer unlock request for rule ${req.rule}`, this.#has(this.#need()));
+    }
+    const joined = await this.#fresh();
+    const data = UnlockAnswer.parse(
+      {
+        rule: req.rule,
+        request: requestEventId,
+        decision: answer.decision,
+        ...(note === undefined ? {} : { note }),
+      },
+      "unlock_answer",
+    );
+    return this.#append(joined, this.#target(joined, options), UNLOCK_ANSWER, data, options);
+  }
+
   /** The rules stream, which adding or retiring a rule needs append on. */
   #rulesStream(joined: Joined, has: string): string {
     const stream = joined.secret.streamId("rules");
     if (!grantAllows(joined.grant, stream, "append")) throw new NotAllowedError(`append on rules stream ${stream}`, has);
     return stream;
   }
+}
+
+function parseApprovalExit(
+  exit: Exit,
+  ruleId: string,
+): { approver: UnlockApprover; opensMinutes: number; cap?: { count: number; per: "day" | "week" }; condition?: string } | null {
+  if (exit.grants_ms !== undefined || exit.url !== undefined) return null;
+  const parts: Condition[] = typeof exit.when === "object" && "all" in exit.when ? exit.when.all : [exit.when];
+  let approver: UnlockApprover | undefined;
+  let opensMinutes: number | undefined;
+  let cap: { count: number; per: "day" | "week" } | undefined;
+  for (const part of parts) {
+    if (typeof part !== "object" || !("aggregate" in part)) return null;
+    const agg = part.aggregate;
+    if (agg.target !== undefined || agg.scope !== "local" || typeof agg.source !== "object") return null;
+    const ev = agg.source.events;
+    if (ev.type !== UNLOCK_ANSWER || ev.field !== undefined) return null;
+    if (!ev.matching || ev.matching.rule !== ruleId || ev.matching.decision !== "grant" || Object.keys(ev.matching).length !== 2) {
+      return null;
+    }
+    let partApprover: UnlockApprover;
+    if (ev.from !== undefined && ev.from_person === undefined) partApprover = { client: ev.from };
+    else if (ev.from === undefined && ev.from_person !== undefined) partApprover = { person: ev.from_person };
+    else return null;
+    if (approver) {
+      if ("client" in approver !== "client" in partApprover) return null;
+      if ("client" in approver && "client" in partApprover && approver.client !== partApprover.client) return null;
+      if ("person" in approver && "person" in partApprover && approver.person !== partApprover.person) return null;
+    } else {
+      approver = partApprover;
+    }
+    if (typeof agg.window === "object" && "rolling_ms" in agg.window && agg.cmp === "at_least" && agg.value === 1) {
+      if (agg.window.rolling_ms <= 0 || agg.window.rolling_ms % 60_000 !== 0) return null;
+      opensMinutes = agg.window.rolling_ms / 60_000;
+    } else if ((agg.window === "day" || agg.window === "week") && agg.cmp === "under") {
+      cap = { count: Math.round(agg.value - 1), per: agg.window };
+    } else {
+      return null;
+    }
+  }
+  if (!approver || opensMinutes === undefined) return null;
+  return {
+    approver,
+    opensMinutes,
+    ...(cap === undefined ? {} : { cap }),
+    ...(exit.label === undefined ? {} : { condition: exit.label }),
+  };
 }
 
 /**

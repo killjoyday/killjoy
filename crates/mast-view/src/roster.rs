@@ -273,11 +273,18 @@ impl Roster {
                 }
             };
             for (stream_str, ops) in &grant.streams {
-                let class = StreamId::parse(stream_str)
+                let stream_fact = StreamId::parse(stream_str)
                     .ok()
-                    .and_then(|id| facts.streams.get(&id).map(|s| s.class))
-                    .unwrap_or(StreamClass::Ext);
-                if ops.contains(&StreamOp::Read) {
+                    .and_then(|id| facts.streams.get(&id));
+                let class = stream_fact.map(|s| s.class).unwrap_or(StreamClass::Ext);
+                // An app or agent can read its own `ext` stream so it stays
+                // stateless across restarts; don't report that as reading
+                // other clients' `ext` streams.
+                let is_own_ext = class == StreamClass::Ext
+                    && grant.kind != ClientKind::Device
+                    && (stream_fact.is_some_and(|s| s.owner.as_ref() == Some(&grant.client))
+                        || (stream_fact.is_none() && ops.contains(&StreamOp::Append)));
+                if ops.contains(&StreamOp::Read) && !is_own_ext {
                     push_unique(&mut read, class);
                 }
                 if ops.contains(&StreamOp::Append) {

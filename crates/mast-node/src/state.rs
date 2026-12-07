@@ -342,8 +342,12 @@ impl State {
                 | CoreEvent::Cancel(_)
                 | CoreEvent::Release(_)
                 | CoreEvent::Attestation(_)
+                | CoreEvent::UnlockRequest(_)
                     if class == Some(StreamClass::Rules) =>
                 {
+                    rules_changed = true;
+                }
+                CoreEvent::UnlockAnswer(_) if class == Some(StreamClass::Ext) => {
                     rules_changed = true;
                 }
                 _ => {}

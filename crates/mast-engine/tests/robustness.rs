@@ -114,6 +114,7 @@ fn busy_world() -> World {
             source: Source::Events {
                 kind: "app.tag/scan".into(),
                 from: None,
+                from_person: None,
                 field: None,
                 matching: Default::default(),
             },

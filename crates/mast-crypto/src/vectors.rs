@@ -1430,6 +1430,8 @@ fn every_variant_has_a_sample(
         | CoreEvent::Heartbeat(_)
         | CoreEvent::Capabilities(_)
         | CoreEvent::Attestation(_)
+        | CoreEvent::UnlockRequest(_)
+        | CoreEvent::UnlockAnswer(_)
         | CoreEvent::Proposal(_)
         | CoreEvent::Snapshot(_)
         | CoreEvent::Directory(_) => {}
@@ -1636,6 +1638,7 @@ fn model() -> Value {
                 Source::Events {
                     kind: "app.workout/finished".into(),
                     from: Some(app.client_id().clone()),
+                    from_person: None,
                     field: Some("minutes".into()),
                     matching: [("kind".to_owned(), "run".to_owned())].into(),
                 },
@@ -1738,7 +1741,58 @@ fn model() -> Value {
             or_event: None,
         },
     };
-    for rule in [&block, &allow, &capped] {
+    // A v3 approval-exit rule naming a person (`from_person`).
+    let approval_rule = Rule {
+        id: rule_id("rule: partner approval"),
+        kind: RuleKind::Block,
+        owner: person.clone(),
+        subject: person.clone(),
+        name: "Ask Alex first".into(),
+        target: Target::Any(vec![Matcher::Category("video".into())]),
+        when: Condition::Always,
+        unless: Some(Exit {
+            when: aggregate(
+                Source::Events {
+                    kind: mast_model::UNLOCK_ANSWER.into(),
+                    from: None,
+                    from_person: Some(partner.clone()),
+                    field: None,
+                    matching: [
+                        (
+                            "rule".to_owned(),
+                            rule_id("rule: partner approval").to_string(),
+                        ),
+                        ("decision".to_owned(), "grant".to_owned()),
+                    ]
+                    .into(),
+                },
+                Window::RollingMs(1_800_000),
+                Scope::Local,
+                Cmp::AtLeast,
+                1.0,
+            ),
+            grants_ms: None,
+            label: Some("500 new words in the thesis doc".into()),
+            url: None,
+        }),
+        action: vec![Action::Block { close: false }],
+        time: RuleTime {
+            zone: Zone::Device,
+            day_resets: 240,
+        },
+        on_silence: Silence {
+            policy: SilencePolicy::Ignore,
+            after_ms: 900_000,
+        },
+        min_version: 3,
+        retire: RetireTerms {
+            delay_ms: 86_400_000,
+            not_before: None,
+            approver: None,
+            or_event: None,
+        },
+    };
+    for rule in [&block, &allow, &capped, &approval_rule] {
         rule.validate().expect("sample rules are valid");
     }
 
@@ -1881,6 +1935,7 @@ fn model() -> Value {
         CoreEvent::Rule(block.clone()),
         CoreEvent::Rule(allow),
         CoreEvent::Rule(capped.clone()),
+        CoreEvent::Rule(approval_rule.clone()),
         CoreEvent::Retire(Retire {
             rule: block.id.clone(),
         }),
@@ -1962,6 +2017,23 @@ fn model() -> Value {
             )),
             day: Some(TimeMs(1_796_536_800_000)),
         }),
+        CoreEvent::UnlockRequest(mast_model::UnlockRequest {
+            rule: approval_rule.id.clone(),
+            note: Some("Finished 500 words in Notion".into()),
+            expires_at: TimeMs(T0 + TimeMs::HOUR),
+        }),
+        CoreEvent::UnlockAnswer(mast_model::UnlockAnswer {
+            rule: approval_rule.id.clone(),
+            request: Some(event_id("unlock request")),
+            decision: mast_model::UnlockDecision::Grant,
+            note: Some("Looks good!".into()),
+        }),
+        CoreEvent::UnlockAnswer(mast_model::UnlockAnswer {
+            rule: approval_rule.id.clone(),
+            request: Some(event_id("unlock request 2")),
+            decision: mast_model::UnlockDecision::Decline,
+            note: Some("Only 200 words so far.".into()),
+        }),
         CoreEvent::Proposal(Proposal {
             add: Some(capped),
             retire: Some(block.id.clone()),
@@ -1969,6 +2041,23 @@ fn model() -> Value {
             reason: "Video is over three hours today.".into(),
         }),
         // An agent asking for a new app to be put under a category.
+        CoreEvent::UnlockRequest(mast_model::UnlockRequest {
+            rule: approval_rule.id.clone(),
+            note: Some("Finished 500 words in Notion".into()),
+            expires_at: TimeMs(T0 + TimeMs::HOUR),
+        }),
+        CoreEvent::UnlockAnswer(mast_model::UnlockAnswer {
+            rule: approval_rule.id.clone(),
+            request: Some(event_id("unlock request")),
+            decision: mast_model::UnlockDecision::Grant,
+            note: Some("Looks good!".into()),
+        }),
+        CoreEvent::UnlockAnswer(mast_model::UnlockAnswer {
+            rule: approval_rule.id.clone(),
+            request: Some(event_id("unlock request 2")),
+            decision: mast_model::UnlockDecision::Decline,
+            note: Some("Only 200 words so far.".into()),
+        }),
         CoreEvent::Proposal(Proposal {
             add: None,
             retire: None,

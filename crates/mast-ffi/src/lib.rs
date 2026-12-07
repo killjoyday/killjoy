@@ -24,7 +24,8 @@ pub use clients::{
 pub use device::time::ClockStatusView;
 pub use device::Device;
 pub use draft::{
-    CapPer, DraftAction, DraftExit, DraftSchedule, ExitCap, ExitHow, Limit, Per, RuleDraft,
+    ApproverView, CapPer, DraftAction, DraftExit, DraftSchedule, ExitCap, ExitHow, Limit, Per,
+    RuleDraft,
 };
 pub use platform::{
     ApplyOutcome, PlatformCallback, PlatformCapabilities, PlatformDirective, PlatformDirectiveKind,
@@ -38,7 +39,8 @@ pub use types::{
     DeviceInfoView, DeviceRevokedView, DeviceStatus, DeviceUsage, EventView, EventsFilter,
     ExitState, Observation, ObservationKind, PairingAcceptedView, PairingCancelledView,
     PairingStartedView, PairingStateView, Progress, ReceiptOutcome, RelayWait, Restriction,
-    RetireEventView, RuleView, SiteUsage,
+    RetireEventView, RuleView, SiteUsage, UnlockAnswerSummaryView, UnlockAnsweredView,
+    UnlockDecisionView, UnlockRequestCreatedView, UnlockRequestStatusView, UnlockRequestView,
 };
 
 use mast_model::{PersonId, Rule, RuleId};

@@ -12,6 +12,7 @@ export const TEMPLATES: { name: TemplateName; title: string; blurb: string }[] =
   { name: 'break_the_loop', title: 'Break the loop', blurb: 'Step in after too many opens in a short time.' },
   { name: 'earn_it', title: 'Earn it', blurb: 'A daily limit that lifts for a while once you’ve earned it.' },
   { name: 'lock_now', title: 'Lock now', blurb: 'Lock the device apart from essentials, starting now.' },
+  { name: 'ask_someone', title: 'Ask someone first', blurb: 'Block until an agent or another person approves a temporary unlock.' },
 ];
 
 export const TEMPLATE_RULE_NAMES: Record<TemplateName, string> = {
@@ -21,6 +22,7 @@ export const TEMPLATE_RULE_NAMES: Record<TemplateName, string> = {
   break_the_loop: 'Break the loop',
   earn_it: 'Earn it',
   lock_now: 'Lock now',
+  ask_someone: 'Ask someone first',
 };
 
 const MODEL_VERSION = 1;
@@ -99,6 +101,50 @@ export function previewRule(template: Template, id: string, person: string, now:
       const t = template.params;
       const to = now + t.duration_ms;
       return notBefore(base(name, { all_except: t.allow ?? [] }, { between: { from: now, to } }, lockOut(t.allow ?? [])), to);
+    }
+    case 'ask_someone': {
+      const t = template.params;
+      const source = {
+        events: {
+          type: 'core/unlock_answer',
+          ...(t.approver.kind === 'client' ? { from: t.approver.client } : { from_person: t.approver.person }),
+          matching: { rule: id, decision: 'grant' },
+        },
+      };
+      const trigger: Condition = {
+        aggregate: {
+          source,
+          window: { rolling_ms: t.opens_minutes * 60_000 },
+          scope: 'local',
+          cmp: 'at_least',
+          value: 1,
+        },
+      };
+      const when: Condition = t.cap
+        ? {
+            all: [
+              trigger,
+              {
+                aggregate: {
+                  source,
+                  window: t.cap.per,
+                  scope: 'local',
+                  cmp: 'under',
+                  value: t.cap.count + 1,
+                },
+              },
+            ],
+          }
+        : trigger;
+      const condition = t.condition?.trim();
+      return {
+        ...base(name, t.target, 'always', t.action ?? [{ do: 'block', close: true }]),
+        min_version: 3,
+        unless: {
+          when,
+          ...(condition ? { label: condition } : {}),
+        },
+      };
     }
   }
 }

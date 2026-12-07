@@ -10,25 +10,29 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use futures_util::stream::{self, StreamExt};
 use mast_model::observe::{usage_pieces, Basis, Interval as ObservedInterval, LONGEST_INTERVAL_MS};
 use mast_model::{
-    AccountId, AddBlockCap, Aggregate, Attestation, Body, Capabilities, ClientId, ClientKind,
-    Condition, CoreEvent, Decoded, EventId, LinkPurpose, Mapping, Matcher, PersonId, PresenceState,
-    Retire, Rule, RuleCaps, RuleId, RuleKind, Scope, SessionKind, Source, StreamClass, StreamId,
-    Target, TimeMs, Usage, Window,
+    AccountId, AddBlockCap, Aggregate, Approver, Attestation, Body, Capabilities, ClientId,
+    ClientKind, Condition, CoreEvent, Decoded, EventId, LinkPurpose, Mapping, Matcher, PersonId,
+    PresenceState, Retire, Rule, RuleCaps, RuleId, RuleKind, Scope, SessionKind, Source,
+    StreamClass, StreamId, Target, TimeMs, UnlockAnswer, UnlockDecision, UnlockRequest, Usage,
+    Window, MAX_UNLOCK_NOTE_CHARS,
 };
 use tokio::sync::broadcast;
 
 use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
-    AccountLinkState, AccountSignInStatus, AccountStatus, AggregateExplanation, ApiError, Backend,
-    BrowserDecision, BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, BrowserRestriction,
-    ClockStatus, CountedPiece, CreateAccount, DecideQuery, Decision, DeclineProposal,
-    DeviceContribution, DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery, GrantSummary,
-    GroupBy, InspectPairing, Interval, MissingRules, NewEvent, NewRule, Order, PairingAccepted,
-    PairingCancelled, PairingPreview, PairingStarted, PairingState, ProposalAccepted, ProposalItem,
-    Proposals, Recorded, ReleaseInfo, ReleaseStarted, Releases, RetireStarted, Retirement,
-    RuleAccepted, RuleAdded, RuleExplanation, RuleState, Rules, SetTimeRelay, StartAccountLink,
-    StartPairing, Status, StoredEvent, Template, UsageDetail, UsageDetailQuery, UsageGroup,
-    UsageSummary, UsageSummaryQuery, WatchMessage, WatchStream, WayHow, WayUse, WayUsed,
+    AccountLinkState, AccountSignInStatus, AccountStatus, AggregateExplanation, AnswerUnlock,
+    ApiError, Backend, BrowserDecision, BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation,
+    BrowserRestriction, ClockStatus, CountedPiece, CreateAccount, DecideQuery, Decision,
+    DeclineProposal, DeviceContribution, DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery,
+    GrantSummary, GroupBy, InspectPairing, Interval, MissingRules, NewEvent, NewRule, Order,
+    PairingAccepted, PairingCancelled, PairingPreview, PairingStarted, PairingState,
+    ProposalAccepted, ProposalItem, Proposals, Recorded, ReleaseInfo, ReleaseStarted, Releases,
+    RequestUnlock, RetireStarted, Retirement, RuleAccepted, RuleAdded, RuleExplanation, RuleState,
+    Rules, SetTimeRelay, StartAccountLink, StartPairing, Status, StoredEvent, Template,
+    UnlockAnswerSummary, UnlockAnswered, UnlockRequestCreated, UnlockRequestStatus,
+    UnlockRequestView, UnlockRequests, UnlockRequestsQuery, UsageDetail, UsageDetailQuery,
+    UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage, WatchStream, WayHow, WayUse,
+    WayUsed, DEFAULT_UNLOCK_REQUEST_TTL_MS, MAX_UNLOCK_REQUEST_TTL_MS, MIN_UNLOCK_REQUEST_TTL_MS,
 };
 
 pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -1827,6 +1831,337 @@ impl Backend for FakeBackend {
             .to_body(self.now()),
         );
         Ok(Recorded { event: att.id })
+    }
+
+    async fn request_unlock(
+        &self,
+        id: RuleId,
+        request: RequestUnlock,
+    ) -> Result<UnlockRequestCreated, ApiError> {
+        let ttl = request
+            .expires_in_ms
+            .unwrap_or(DEFAULT_UNLOCK_REQUEST_TTL_MS);
+        if !(MIN_UNLOCK_REQUEST_TTL_MS..=MAX_UNLOCK_REQUEST_TTL_MS).contains(&ttl) {
+            return Err(ApiError::bad_request(
+                "expires_in_ms must be between 1 minute and 24 hours",
+            ));
+        }
+        let note = request.note.and_then(|s| {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        });
+        if note
+            .as_deref()
+            .is_some_and(|n| n.chars().count() > MAX_UNLOCK_NOTE_CHARS)
+        {
+            return Err(ApiError::bad_request(format!(
+                "note must be at most {MAX_UNLOCK_NOTE_CHARS} characters"
+            )));
+        }
+        let inner = self.called("request_unlock");
+        let state = inner
+            .rules
+            .iter()
+            .find(|r| r.rule.id == id && r.retired.is_none())
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("That rule no longer applies."))?;
+        let way = state
+            .way_through
+            .clone()
+            .ok_or_else(|| ApiError::bad_request("This rule does not use approval unlocks."))?;
+        let WayHow::Approval {
+            ref approver,
+            ref condition,
+        } = way.way.how
+        else {
+            return Err(ApiError::bad_request(
+                "This rule does not use approval unlocks.",
+            ));
+        };
+        if way.open_request.is_some() {
+            return Err(ApiError::conflict(
+                "An unlock request is already open for this rule.",
+            ));
+        }
+        let approver = approver.clone();
+        let condition = condition.clone();
+        let at = inner.now();
+        let expires_at = at.plus(i64::try_from(ttl).unwrap_or(i64::MAX));
+        drop(inner);
+
+        let ev = self.record(
+            StreamClass::Rules,
+            CoreEvent::UnlockRequest(UnlockRequest {
+                rule: id.clone(),
+                note: note.clone(),
+                expires_at,
+            })
+            .to_body(at),
+        );
+        let mut inner = self.lock();
+        let view = UnlockRequestView {
+            event: ev.id.clone(),
+            rule: id.clone(),
+            rule_name: state.rule.name.clone(),
+            target_summary: format!("{:?}", state.rule.target),
+            requester: state.rule.subject.clone(),
+            requester_device: ClientId::new_unchecked(DEVICE),
+            requester_device_name: Some("laptop".into()),
+            approver: approver.clone(),
+            approver_name: match &approver {
+                Approver::Client { client } => inner
+                    .devices
+                    .iter()
+                    .find(|d| d.id == *client)
+                    .map(|d| d.name.clone()),
+                Approver::Person { .. } => None,
+            },
+            approver_valid: true,
+            condition,
+            opens_minutes: way.way.opens_minutes,
+            cap: way.way.cap,
+            used: way.used,
+            note,
+            requested_at: at,
+            received: ev.received,
+            expires_at,
+            status: UnlockRequestStatus::Open,
+            answer: None,
+            can_answer: false,
+        };
+        let mut next_way = way;
+        next_way.open_request = Some(view);
+        if let Some(r) = inner.rules.iter_mut().find(|r| r.rule.id == id) {
+            r.way_through = Some(next_way.clone());
+        }
+        drop(inner);
+        self.notify(WatchMessage::Rules);
+        Ok(UnlockRequestCreated {
+            event: ev.id,
+            expires_at,
+            way: next_way,
+        })
+    }
+
+    async fn unlock_requests(
+        &self,
+        query: UnlockRequestsQuery,
+    ) -> Result<UnlockRequests, ApiError> {
+        let inner = self.called("unlock_requests");
+        let now = inner.now();
+        let me = ClientId::new_unchecked(DEVICE);
+        let my_person = PersonId::new_unchecked(PERSON);
+
+        let mut answers: BTreeMap<EventId, (EventId, ClientId, UnlockAnswer, Option<TimeMs>)> =
+            BTreeMap::new();
+        for ev in &inner.events {
+            if let Ok(Some(CoreEvent::UnlockAnswer(ans))) = CoreEvent::from_body(&ev.body) {
+                if let Some(req_id) = ans.request.clone() {
+                    answers
+                        .entry(req_id)
+                        .or_insert_with(|| (ev.id.clone(), ev.sender.clone(), ans, ev.received));
+                }
+            }
+        }
+
+        let mut requests = Vec::new();
+        for ev in &inner.events {
+            let Ok(Some(CoreEvent::UnlockRequest(req))) = CoreEvent::from_body(&ev.body) else {
+                continue;
+            };
+            if query.rule.as_ref().is_some_and(|r| *r != req.rule) {
+                continue;
+            }
+            let Some(rule_state) = inner
+                .rules
+                .iter()
+                .find(|r| r.rule.id == req.rule && r.retired.is_none())
+            else {
+                continue;
+            };
+            let Some(way) = &rule_state.way_through else {
+                continue;
+            };
+            let WayHow::Approval {
+                approver,
+                condition,
+            } = &way.way.how
+            else {
+                continue;
+            };
+            let answer = answers.get(&ev.id).map(|(id, by, ans, rec)| {
+                let by_name = inner
+                    .devices
+                    .iter()
+                    .find(|d| d.id == *by)
+                    .map(|d| d.name.clone());
+                UnlockAnswerSummary {
+                    event: id.clone(),
+                    by: by.clone(),
+                    by_name,
+                    decision: ans.decision,
+                    note: ans.note.clone(),
+                    received: *rec,
+                }
+            });
+            let status = if let Some(ans) = &answer {
+                match ans.decision {
+                    UnlockDecision::Grant => UnlockRequestStatus::Granted,
+                    UnlockDecision::Decline => UnlockRequestStatus::Declined,
+                }
+            } else if ev.received.is_none() {
+                UnlockRequestStatus::PendingSync
+            } else if now > req.expires_at {
+                UnlockRequestStatus::Expired
+            } else {
+                UnlockRequestStatus::Open
+            };
+            let can_answer_rule = match approver {
+                Approver::Client { client } => *client == me,
+                Approver::Person { person } => *person == my_person,
+            };
+            let can_answer = can_answer_rule && status == UnlockRequestStatus::Open;
+            if query.for_me && !can_answer_rule {
+                continue;
+            }
+            if query.status.is_some_and(|s| s != status) {
+                continue;
+            }
+            let requester_device_name = inner
+                .devices
+                .iter()
+                .find(|d| d.id == ev.sender)
+                .map(|d| d.name.clone());
+            let approver_name = match approver {
+                Approver::Client { client } => inner
+                    .devices
+                    .iter()
+                    .find(|d| d.id == *client)
+                    .map(|d| d.name.clone()),
+                Approver::Person { .. } => None,
+            };
+            requests.push(UnlockRequestView {
+                event: ev.id.clone(),
+                rule: req.rule,
+                rule_name: rule_state.rule.name.clone(),
+                target_summary: format!("{:?}", rule_state.rule.target),
+                requester: rule_state.rule.subject.clone(),
+                requester_device: ev.sender.clone(),
+                requester_device_name,
+                approver: approver.clone(),
+                approver_name,
+                approver_valid: way.approver_valid.unwrap_or(true),
+                condition: condition.clone(),
+                opens_minutes: way.way.opens_minutes,
+                cap: way.way.cap,
+                used: way.used,
+                note: req.note,
+                requested_at: ev.body.time,
+                received: ev.received,
+                expires_at: req.expires_at,
+                status,
+                answer,
+                can_answer,
+            });
+        }
+        Ok(UnlockRequests { requests })
+    }
+
+    async fn answer_unlock_request(
+        &self,
+        event_id: EventId,
+        answer: AnswerUnlock,
+    ) -> Result<UnlockAnswered, ApiError> {
+        let note = answer.note.and_then(|s| {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        });
+        if note
+            .as_deref()
+            .is_some_and(|n| n.chars().count() > MAX_UNLOCK_NOTE_CHARS)
+        {
+            return Err(ApiError::bad_request(format!(
+                "note must be at most {MAX_UNLOCK_NOTE_CHARS} characters"
+            )));
+        }
+        let (rule_id, opens_minutes) = {
+            let inner = self.called("answer_unlock_request");
+            let req_ev = inner
+                .events
+                .iter()
+                .find(|e| e.id == event_id)
+                .cloned()
+                .ok_or_else(|| ApiError::not_found(format!("no unlock request {event_id}")))?;
+            let Ok(Some(CoreEvent::UnlockRequest(req))) = CoreEvent::from_body(&req_ev.body) else {
+                return Err(ApiError::not_found(format!("no unlock request {event_id}")));
+            };
+            if inner.now() > req.expires_at {
+                return Err(ApiError::conflict("unlock request has expired"));
+            }
+            let already = inner.events.iter().any(|e| {
+                matches!(
+                    CoreEvent::from_body(&e.body),
+                    Ok(Some(CoreEvent::UnlockAnswer(a)))
+                        if a.request.as_ref() == Some(&event_id)
+                )
+            });
+            if already {
+                return Err(ApiError::conflict(
+                    "unlock request has already been answered",
+                ));
+            }
+            let opens_minutes = inner
+                .rules
+                .iter()
+                .find(|r| r.rule.id == req.rule)
+                .and_then(|r| r.way_through.as_ref())
+                .map(|w| w.way.opens_minutes)
+                .unwrap_or(15);
+            (req.rule, opens_minutes)
+        };
+        let at = self.now();
+        let ev = self.record(
+            StreamClass::Ext,
+            CoreEvent::UnlockAnswer(UnlockAnswer {
+                rule: rule_id.clone(),
+                request: Some(event_id.clone()),
+                decision: answer.decision,
+                note: note.clone(),
+            })
+            .to_body(at),
+        );
+        let lifted_until = (answer.decision == UnlockDecision::Grant)
+            .then(|| at.plus(i64::from(opens_minutes) * TimeMs::MINUTE));
+        let mut inner = self.lock();
+        if let Some(state) = inner.rules.iter_mut().find(|r| r.rule.id == rule_id) {
+            if let Some(lifted) = lifted_until {
+                state.in_force = false;
+                state.lifted = true;
+                state.lifted_until = Some(lifted);
+            }
+            if let Some(way) = &mut state.way_through {
+                way.open_request = None;
+                way.last_answer = Some(UnlockAnswerSummary {
+                    event: ev.id.clone(),
+                    by: ev.sender.clone(),
+                    by_name: Some("laptop".into()),
+                    decision: answer.decision,
+                    note,
+                    received: ev.received,
+                });
+                if answer.decision == UnlockDecision::Grant && way.way.cap.is_some() {
+                    way.used = Some(way.used.unwrap_or(0) + 1);
+                }
+            }
+        }
+        drop(inner);
+        self.notify(WatchMessage::Rules);
+        Ok(UnlockAnswered {
+            event: ev.id,
+            request: event_id,
+            decision: answer.decision,
+            lifted_until,
+        })
     }
 }
 

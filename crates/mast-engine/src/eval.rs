@@ -18,7 +18,8 @@ use std::collections::BTreeMap;
 use chrono_tz::Tz;
 use mast_model::{
     category_covers, Aggregate, ClientId, ClientKind, Cmp, Condition, EventId, MappingOp, Matcher,
-    PersonId, Rule, RuleKind, Schedule, Scope, SilencePolicy, Source, Target, TimeMs, Window,
+    PersonId, Rule, RuleId, RuleKind, Schedule, Scope, SilencePolicy, Source, Target, TimeMs,
+    Window,
 };
 
 use crate::facts::{Counted, ExplainedAggregate, Facts};
@@ -28,6 +29,7 @@ use crate::time;
 
 /// The event type whose `events` sources count only a person's own acts.
 const ATTESTATION: &str = "core/attestation";
+const UNLOCK_ANSWER: &str = mast_model::UNLOCK_ANSWER;
 
 /// A rule that counts, as evaluation reads it.
 #[derive(Debug)]
@@ -1031,7 +1033,12 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                     let (open, _) = self.cond(&exit.when, &mut first, true);
                     frame.exit_open = Some(open);
                     match exit.grants_ms {
-                        None => frame.lifted = open,
+                        None => {
+                            frame.lifted = open;
+                            if open {
+                                frame.lifted_until = self.rolling_exit_lifted_until(&exit.when);
+                            }
+                        }
                         Some(grants) => {
                             for start in env.exit_receipts(r).flatten() {
                                 let end = start.plus(ms(grants));
@@ -1673,6 +1680,156 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         out
     }
 
+    fn sender_matches(
+        &self,
+        from: Option<&ClientId>,
+        from_person: Option<&PersonId>,
+        sender: &ClientId,
+    ) -> bool {
+        if let Some(from) = from {
+            from == sender
+        } else if let Some(person) = from_person {
+            self.env
+                .facts
+                .clients
+                .get(sender)
+                .is_some_and(|c| c.kind == ClientKind::Device && &c.person == person)
+        } else {
+            // Unnamed: any client of the rule's owner or subject, so a
+            // third person's app can't satisfy or count towards it.
+            self.env
+                .facts
+                .person(sender)
+                .is_some_and(|p| *p == self.r.rule.owner || *p == self.r.rule.subject)
+        }
+    }
+
+    /// For `core/unlock_answer`, maps each `(rule, request)` to the globally
+    /// earliest stamped valid answer from a sender permitted by `(from, from_person)`.
+    fn earliest_unlock_answers(
+        &self,
+        from: Option<&ClientId>,
+        from_person: Option<&PersonId>,
+    ) -> BTreeMap<(&'a RuleId, &'a EventId), (TimeMs, &'a EventId)> {
+        let mut earliest: BTreeMap<(&'a RuleId, &'a EventId), (TimeMs, &'a EventId)> =
+            BTreeMap::new();
+        let Some(index) = self.env.ix.kinds.get(UNLOCK_ANSWER) else {
+            return earliest;
+        };
+        for (time, id) in &index.stamped {
+            let Some(e) = self.env.events.get(id) else {
+                continue;
+            };
+            if !self.sender_matches(from, from_person, &e.sender) {
+                continue;
+            }
+            let crate::store::Parsed::UnlockAnswer(ans) = &e.parsed else {
+                continue;
+            };
+            let Some(req_id) = &ans.request else {
+                continue;
+            };
+            let Some(req) = self.env.ix.unlock_requests.get(req_id) else {
+                continue;
+            };
+            if req.person != self.r.rule.subject
+                || req.rule != ans.rule
+                || *time < req.received
+                || *time > req.expires_at
+            {
+                continue;
+            }
+            let key = (&ans.rule, req_id);
+            let order = (*time, &e.id);
+            match earliest.get(&key) {
+                Some(&prev) if prev <= order => {}
+                _ => {
+                    earliest.insert(key, order);
+                }
+            }
+        }
+        earliest
+    }
+
+    /// Whether `e` (received at `time`) is a valid `core/unlock_answer` for
+    /// this rule under `(from, from_person)` and `earliest`.
+    fn unlock_answer_counts(
+        &self,
+        e: &'a crate::store::Stored,
+        time: TimeMs,
+        earliest: &BTreeMap<(&'a RuleId, &'a EventId), (TimeMs, &'a EventId)>,
+    ) -> bool {
+        if e.received.is_none() {
+            return false;
+        }
+        let crate::store::Parsed::UnlockAnswer(ans) = &e.parsed else {
+            return false;
+        };
+        match &ans.request {
+            None => true,
+            Some(req_id) => earliest
+                .get(&(&ans.rule, req_id))
+                .is_some_and(|&(t, id)| t == time && id == &e.id),
+        }
+    }
+
+    /// For a non-`grants_ms` rolling `core/unlock_answer` exit that is
+    /// currently lifted, returns when the rolling lift ends (`latest + length + 1`).
+    fn rolling_exit_lifted_until(&self, cond: &Condition) -> Option<TimeMs> {
+        let parts: Vec<&Condition> = match cond {
+            Condition::All(parts) => parts.iter().collect(),
+            other => vec![other],
+        };
+        let mut until: Option<TimeMs> = None;
+        for part in parts {
+            let Condition::Aggregate(Aggregate {
+                source:
+                    Source::Events {
+                        kind,
+                        from,
+                        from_person,
+                        field: None,
+                        matching,
+                    },
+                window: Window::RollingMs(length),
+                cmp: Cmp::AtLeast,
+                value,
+                ..
+            }) = part
+            else {
+                continue;
+            };
+            if kind != UNLOCK_ANSWER || (*value - 1.0).abs() > f64::EPSILON {
+                continue;
+            }
+            let length_ms = ms(*length);
+            let start = self.env.now.minus(length_ms);
+            let Some(index) = self.env.ix.kinds.get(UNLOCK_ANSWER) else {
+                continue;
+            };
+            let earliest = self.earliest_unlock_answers(from.as_ref(), from_person.as_ref());
+            let max_end = index
+                .stamped
+                .range((start, first_id())..(self.env.now.plus(1), first_id()))
+                .filter_map(|(time, id)| Some((self.env.events.get(id)?, *time)))
+                .filter(|(e, _)| {
+                    self.sender_matches(from.as_ref(), from_person.as_ref(), &e.sender)
+                })
+                .filter(|(e, time)| self.unlock_answer_counts(e, *time, &earliest))
+                .filter(|(e, _)| {
+                    matching.iter().all(|(key, val)| {
+                        e.body.data.get(key).and_then(|v| v.as_str()) == Some(val)
+                    })
+                })
+                .map(|(_, time)| time.plus(length_ms).plus(1))
+                .max();
+            if let Some(end) = max_end {
+                until = Some(until.map_or(end, |prev| prev.min(end)));
+            }
+        }
+        until
+    }
+
     fn events_value(
         &self,
         source: &Source,
@@ -1683,6 +1840,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         let Source::Events {
             kind,
             from,
+            from_person,
             field,
             matching,
         } = source
@@ -1706,22 +1864,20 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             .filter(|_| unsent_counts)
             .map(|id| (id, now));
         let (zone, resets) = (self.r.zone, self.r.rule.time.day_resets);
+        let earliest_answers = (kind.as_str() == UNLOCK_ANSWER)
+            .then(|| self.earliest_unlock_answers(from.as_ref(), from_person.as_ref()));
         // Summed in event id order, so the total doesn't depend on how the
         // events are indexed.
         let mut values: Vec<(&EventId, f64)> = stamped
             .chain(unsent)
             .filter_map(|(id, time)| Some((env.events.get(id)?, time)))
-            .filter(|(e, _)| match from {
-                Some(from) => from == &e.sender,
-                // Unnamed: any client of the rule's owner or subject, so a
-                // third person's app can't satisfy or count towards it.
-                None => env
-                    .facts
-                    .person(&e.sender)
-                    .is_some_and(|p| *p == self.r.rule.owner || *p == self.r.rule.subject),
-            })
+            .filter(|(e, _)| self.sender_matches(from.as_ref(), from_person.as_ref(), &e.sender))
             .filter(|(e, _)| {
                 kind.as_str() != ATTESTATION || env.facts.is_own_act(e, &self.r.rule.subject)
+            })
+            .filter(|(e, time)| match &earliest_answers {
+                Some(earliest) => self.unlock_answer_counts(e, *time, earliest),
+                None => true,
             })
             .filter(|(e, _)| {
                 matching.iter().all(|(key, value)| {

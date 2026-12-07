@@ -221,6 +221,7 @@ mod tests {
                 Source::Events {
                     kind: "app.focus/session".into(),
                     from: None,
+                    from_person: None,
                     field: Some("minutes".into()),
                     matching: Default::default(),
                 },

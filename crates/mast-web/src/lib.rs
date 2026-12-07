@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use mast_api::{
     DecideQuery, Decision, DeviceContribution, EventsQuery, NewRule, RuleProgress, Rules, Template,
-    UsageDetailQuery, UsageSummaryQuery,
+    UnlockRequestsQuery, UsageDetailQuery, UsageSummaryQuery,
 };
 use mast_crypto::{new_rule_id, AccountSecret, CutOffDispute};
 use mast_engine::{Activity, Engine, Facts, Now};
@@ -547,6 +547,22 @@ impl Core {
         json(&self.reader().proposals(&self.engine, &now).map_err(bad)?)
     }
 
+    /// `GET /unlock-requests`.
+    pub fn unlock_requests(&self, query: &str, now: f64) -> Result<String, Fail> {
+        let query: UnlockRequestsQuery = parse(query)?;
+        let now = Now {
+            time: TimeMs(now as i64),
+            zone: self.zone.clone(),
+            last_heard: None,
+        };
+        json(
+            &self
+                .reader()
+                .unlock_requests(&self.engine, query, now)
+                .map_err(bad)?,
+        )
+    }
+
     /// `GET /devices`.
     pub fn devices(&self, now: f64) -> Result<String, Fail> {
         json(&self.reader().devices(TimeMs(now as i64)).map_err(bad)?)
@@ -754,9 +770,15 @@ impl Core {
                     self.refresh_rules_missing(None);
                 }
             }
-            Ok(Some(CoreEvent::Rule(_) | CoreEvent::Retire(_) | CoreEvent::Cancel(_)))
-                if class == StreamClass::Rules =>
-            {
+            Ok(Some(
+                CoreEvent::Rule(_)
+                | CoreEvent::Retire(_)
+                | CoreEvent::Cancel(_)
+                | CoreEvent::UnlockRequest(_),
+            )) if class == StreamClass::Rules => {
+                rules_changed = true;
+            }
+            Ok(Some(CoreEvent::UnlockAnswer(_))) if class == StreamClass::Ext => {
                 rules_changed = true;
             }
             // An acceptance (in `rules`) lets a rule about someone else count;

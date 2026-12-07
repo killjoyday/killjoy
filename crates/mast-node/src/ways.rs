@@ -49,7 +49,11 @@ impl Node {
             let (found, state) = way_state(&mut st, &rule)?;
             check_use(&st, &found, &state, &using)?;
             let now = st.engine_now();
-            let mut attestation = use_of(&state.way, &rule);
+            let Some(mut attestation) = use_of(&state.way, &rule) else {
+                return Err(NodeError::BadRequest(
+                    "This rule opens by approval: send an unlock request instead.".into(),
+                ));
+            };
             if let WayHow::Earn { .. } = state.way.how {
                 // Earned time is earned for this rule-day, and the claim
                 // counts only if the relay takes it within the day.
@@ -113,25 +117,26 @@ fn check_use(st: &State, rule: &Rule, state: &WayState, using: &Using<'_>) -> Re
                 "This rule doesn't open with a tag.".into(),
             ))
         }
-        (Using::Ask(wanted), how) => {
-            match WayUse::of(how) {
-                Some(actual) if actual == *wanted => {}
-                Some(actual) => {
-                    return Err(NodeError::BadRequest(format!(
-                        "This rule doesn't open that way: {}.",
-                        match actual {
-                            WayUse::Pass => "it takes a pass",
-                            WayUse::Ask => "you ask, then wait",
-                            WayUse::Claim => "it opens with earned time",
-                        }
-                    )))
-                }
-                None => return Err(NodeError::BadRequest(
-                    "This rule opens with an NFC tag, which only the phone that made it can scan."
-                        .into(),
-                )),
+        (Using::Ask(wanted), how) => match WayUse::of(how) {
+            Some(actual) if actual == *wanted => {}
+            Some(actual) => {
+                return Err(NodeError::BadRequest(format!(
+                    "This rule doesn't open that way: {}.",
+                    match actual {
+                        WayUse::Pass => "it takes a pass",
+                        WayUse::Ask => "you ask, then wait",
+                        WayUse::Claim => "it opens with earned time",
+                    }
+                )))
             }
-        }
+            None => return Err(NodeError::BadRequest(match how {
+                WayHow::Approval { .. } => {
+                    "This rule opens by approval: send an unlock request instead.".into()
+                }
+                _ => "This rule opens with an NFC tag, which only the phone that made it can scan."
+                    .into(),
+            })),
+        },
     }
     if state.opens_at.is_some() {
         return Err(NodeError::Conflict("You've already asked.".into()));

@@ -1135,6 +1135,10 @@ fn rules(
                 earned_seconds: None,
                 arrived_late: false,
                 waiting_for_relay: None,
+                open_request: None,
+                last_answer: None,
+                approver_valid: None,
+                retry_after: None,
             });
         },
     );

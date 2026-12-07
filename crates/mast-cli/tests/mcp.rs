@@ -169,10 +169,12 @@ fn lists_tools_and_calls_each() {
             "add_block",
             "add_block_from_template",
             "add_event",
+            "answer_unlock_request",
             "decide",
             "explain_rule",
             "list_events",
             "list_rules",
+            "list_unlock_requests",
             "lookup_catalog",
             "propose",
             "status",
@@ -443,4 +445,99 @@ fn reports_a_missing_service_as_a_tool_error() {
         .contains("isn't running"));
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[test]
+fn lists_and_answers_unlock_requests_through_mcp() {
+    use mast_api::{
+        AskSomeone, Backend, RequestUnlock, Template, Terms, WayCap, WayHow, WayPer, WayState,
+        WayThrough,
+    };
+    use mast_model::{Action, Approver, ClientId, Matcher, Target};
+
+    let server = Server::start();
+    let now = server.backend.now();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (rule_id, req_event) = rt.block_on(async {
+        let added = server
+            .backend
+            .add_from_template(Template::AskSomeone(AskSomeone {
+                target: Target::Any(vec![Matcher::Service("youtube".into())]),
+                approver: Approver::Client {
+                    client: ClientId::new_unchecked(testing::DEVICE),
+                },
+                condition: Some("Show finished essay".into()),
+                opens_minutes: 20,
+                cap: Some(WayCap {
+                    count: 2,
+                    per: WayPer::Day,
+                }),
+                action: vec![Action::Block { close: true }],
+                terms: Terms {
+                    name: Some("Essay gate".into()),
+                    ..Default::default()
+                },
+            }))
+            .await
+            .unwrap();
+        server.backend.insert_rule(added.rule.clone(), now, |s| {
+            s.way_through = Some(WayState {
+                way: WayThrough {
+                    how: WayHow::Approval {
+                        approver: Approver::Client {
+                            client: ClientId::new_unchecked(testing::DEVICE),
+                        },
+                        condition: Some("Show finished essay".into()),
+                    },
+                    opens_minutes: 20,
+                    cap: Some(WayCap {
+                        count: 2,
+                        per: WayPer::Day,
+                    }),
+                },
+                used: Some(0),
+                opens_at: None,
+                earned_seconds: None,
+                waiting_for_relay: None,
+                arrived_late: false,
+                open_request: None,
+                last_answer: None,
+                approver_valid: Some(true),
+                retry_after: None,
+            });
+        });
+        let req = server
+            .backend
+            .request_unlock(
+                added.rule.id.clone(),
+                RequestUnlock {
+                    note: Some("Finished 3 pages".into()),
+                    expires_in_ms: None,
+                },
+            )
+            .await
+            .unwrap();
+        (added.rule.id, req.event)
+    });
+
+    let mut mcp = Session::start(&server, &[]);
+    let listed = mcp.ok("list_unlock_requests", json!({}));
+    assert_eq!(listed["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["requests"][0]["rule"], rule_id.as_str());
+    assert_eq!(listed["requests"][0]["condition"], "Show finished essay");
+    assert_eq!(listed["requests"][0]["note"], "Finished 3 pages");
+
+    let answered = mcp.ok(
+        "answer_unlock_request",
+        json!({
+            "request": req_event.as_str(),
+            "decision": "grant",
+            "note": "Checked essay draft"
+        }),
+    );
+    assert_eq!(answered["decision"], "grant");
+    assert!(answered["lifted_until"].is_number());
+
+    let listed_after = mcp.ok("list_unlock_requests", json!({}));
+    assert!(listed_after["requests"].as_array().unwrap().is_empty());
 }

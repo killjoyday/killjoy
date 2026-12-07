@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use mast_model::observe::{usage_pieces, Interval, Playing};
 use mast_model::{
     ClientId, ClientKind, Contribution, EventId, Label, MappingOp, Matcher, PersonId,
-    PresenceState, RuleId, RuleKind, StreamClass, TimeMs,
+    PresenceState, RuleId, RuleKind, StreamClass, TimeMs, UNLOCK_ANSWER,
 };
 
 use crate::facts::Facts;
@@ -127,6 +127,15 @@ pub(crate) struct ExitRec {
     pub received: Option<TimeMs>,
 }
 
+/// A stamped `core/unlock_request` from a device in the `rules` stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnlockRequestRec {
+    pub rule: RuleId,
+    pub person: PersonId,
+    pub received: TimeMs,
+    pub expires_at: TimeMs,
+}
+
 /// One of this device's usage intervals. Its start and event id are the key.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct UsageRec {
@@ -214,6 +223,7 @@ enum Entry {
     Mapping(MappingRec),
     Approval(String, ApprovalRec),
     Accept(String, AcceptRec),
+    UnlockRequest(UnlockRequestRec),
     Exit(RuleId, ExitRec),
     Heartbeat(ClientId, TimeMs),
     Contribution(ClientId, TimeMs, Contribution),
@@ -329,6 +339,8 @@ pub(crate) struct Index {
     pub approvals: BTreeMap<String, Vec<ApprovalRec>>,
     /// Acceptances by the `core/rule` event they name.
     pub accepts: BTreeMap<String, Vec<AcceptRec>>,
+    /// Stamped `core/unlock_request` events by their event id.
+    pub unlock_requests: BTreeMap<EventId, UnlockRequestRec>,
     pub mappings: Mappings,
     pub exits: BTreeMap<RuleId, Vec<ExitRec>>,
     /// Heartbeats per device by `received`; the last is the latest.
@@ -390,6 +402,7 @@ impl Index {
             releases: BTreeMap::new(),
             approvals: BTreeMap::new(),
             accepts: BTreeMap::new(),
+            unlock_requests: BTreeMap::new(),
             mappings: Mappings::default(),
             exits: BTreeMap::new(),
             heartbeats: BTreeMap::new(),
@@ -637,6 +650,14 @@ impl Index {
                     },
                 )
             }
+            Parsed::UnlockRequest(req) if in_rules && client.kind == ClientKind::Device => {
+                Entry::UnlockRequest(UnlockRequestRec {
+                    rule: req.rule.clone(),
+                    person: person(),
+                    received: e.received?,
+                    expires_at: req.expires_at,
+                })
+            }
             Parsed::ExitReceipt { rule } if own_detail => Entry::Exit(
                 rule.clone()?,
                 ExitRec {
@@ -747,6 +768,10 @@ impl Index {
             Entry::Accept(rule_event, rec) => {
                 self.accepts.entry(rule_event).or_default().push(rec);
                 self.dirty.all = true;
+            }
+            Entry::UnlockRequest(rec) => {
+                self.unlock_requests.insert(id.clone(), rec);
+                self.dirty.kinds.insert(UNLOCK_ANSWER.to_owned());
             }
             Entry::Exit(rule, rec) => {
                 self.exits.entry(rule.clone()).or_default().push(rec);
@@ -909,6 +934,10 @@ impl Index {
             Entry::Accept(rule_event, _) => {
                 drop_from(&mut self.accepts, &rule_event, |a| &a.event == id);
                 self.dirty.all = true;
+            }
+            Entry::UnlockRequest(_) => {
+                self.unlock_requests.remove(id);
+                self.dirty.kinds.insert(UNLOCK_ANSWER.to_owned());
             }
             Entry::Exit(rule, _) => {
                 drop_from(&mut self.exits, &rule, |x| &x.event == id);

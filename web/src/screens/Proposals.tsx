@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
-import type { ProposalItem, RuleState } from '../api/types';
+import type { ProposalItem, RuleState, UnlockDecision, UnlockRequestView } from '../api/types';
 import { acceptText, awaitsMe, personName, retireConsequence, retireText, ruleName, ruleParagraph, ruleSentence } from '../lib/describe';
 import { clock, date, relative } from '../lib/format';
 import { describeAcceptedProposal, mappingEffectLines, mappingSentence, proposalKindLabel } from '../lib/proposals';
@@ -16,7 +16,9 @@ import {
   proposalsError,
   refreshProposals,
   refreshRules,
+  refreshUnlockRequests,
   rules,
+  unlockRequests,
   webApp,
   zone,
 } from '../state/store';
@@ -47,7 +49,43 @@ export function Proposals() {
 
   const findRule = (id: string): RuleState | undefined => allRules.find((r) => r.rule.id === id);
   const waiting = allRules.filter((r) => awaitsMe(r, c));
+  const incomingUnlocks = (unlockRequests.value ?? []).filter((r) => r.status === 'open' && r.can_answer);
   const [acceptingRule, setAcceptingRule] = useState<RuleState | null>(null);
+  const [answeringUnlock, setAnsweringUnlock] = useState<{ req: UnlockRequestView; decision: UnlockDecision } | null>(null);
+  const [unlockNote, setUnlockNote] = useState('');
+
+  const confirmAnswerUnlock = async () => {
+    if (!answeringUnlock) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const note = unlockNote.trim();
+      const res = await api.answerUnlockRequest(answeringUnlock.req.event, {
+        decision: answeringUnlock.decision,
+        ...(note ? { note } : {}),
+      });
+      setOutcome({
+        heading:
+          answeringUnlock.decision === 'grant'
+            ? `Granted unlock for ${answeringUnlock.req.rule_name || answeringUnlock.req.rule}`
+            : `Declined unlock for ${answeringUnlock.req.rule_name || answeringUnlock.req.rule}`,
+        lines: [
+          answeringUnlock.decision === 'grant' && res.lifted_until
+            ? `Opens for ${answeringUnlock.req.opens_minutes} minutes (until ${clock(res.lifted_until, zone.value)}).`
+            : note
+              ? `Recorded with note: “${note}”.`
+              : 'Recorded.',
+        ],
+      });
+      setAnsweringUnlock(null);
+      setUnlockNote('');
+      await Promise.all([refreshUnlockRequests(), refreshRules()]);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const confirmAcceptRule = async () => {
     if (!acceptingRule) return;
@@ -156,6 +194,66 @@ export function Proposals() {
         </div>
       )}
 
+      {incomingUnlocks.length > 0 && (
+        <section class="section">
+          <div class="section-head">
+            <h2>Unlock requests</h2>
+            <p>Someone is asking you to temporarily open a block. Check their condition before granting.</p>
+          </div>
+          <ul class="list">
+            {incomingUnlocks.map((req) => (
+              <li key={req.event} class="row-item">
+                <div class="row-main">
+                  <div class="spread">
+                    <strong>{req.rule_name || req.rule}</strong>
+                    <span class="muted small">
+                      {req.opens_minutes} min · expires {clock(req.expires_at, zone.value)}
+                    </span>
+                  </div>
+                  <p class="small">
+                    Covers: {req.target_summary} · from {req.requester_device_name ?? personName(req.requester, c)}
+                  </p>
+                  {req.condition && (
+                    <p class="small">
+                      <strong>Condition:</strong> {req.condition}
+                    </p>
+                  )}
+                  {req.note && <p class="muted small">Note: “{req.note}”</p>}
+                  {!webApp.value && (
+                    <div class="controls" style={{ marginTop: '8px' }}>
+                      <button
+                        type="button"
+                        class="button primary small"
+                        disabled={connection.value === 'offline'}
+                        onClick={() => {
+                          setError(null);
+                          setUnlockNote('');
+                          setAnsweringUnlock({ req, decision: 'grant' });
+                        }}
+                      >
+                        Approve ({req.opens_minutes} min)
+                      </button>
+                      <button
+                        type="button"
+                        class="button small"
+                        disabled={connection.value === 'offline'}
+                        onClick={() => {
+                          setError(null);
+                          setUnlockNote('');
+                          setAnsweringUnlock({ req, decision: 'decline' });
+                        }}
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {waiting.length > 0 && (
         <section class="section">
           <div class="section-head">
@@ -172,6 +270,66 @@ export function Proposals() {
                   setAcceptingRule(state);
                 }}
               />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {incomingUnlocks.length > 0 && (
+        <section class="section">
+          <div class="section-head">
+            <h2>Unlock requests</h2>
+            <p>Someone is asking you to temporarily open a block. Check their condition before granting.</p>
+          </div>
+          <ul class="list">
+            {incomingUnlocks.map((req) => (
+              <li key={req.event} class="row-item">
+                <div class="row-main">
+                  <div class="spread">
+                    <strong>{req.rule_name || req.rule}</strong>
+                    <span class="muted small">
+                      {req.opens_minutes} min · expires {clock(req.expires_at, zone.value)}
+                    </span>
+                  </div>
+                  <p class="small">
+                    Covers: {req.target_summary} · from {req.requester_device_name ?? personName(req.requester, c)}
+                  </p>
+                  {req.condition && (
+                    <p class="small">
+                      <strong>Condition:</strong> {req.condition}
+                    </p>
+                  )}
+                  {req.note && <p class="muted small">Note: “{req.note}”</p>}
+                  {!webApp.value && (
+                    <div class="controls" style={{ marginTop: '8px' }}>
+                      <button
+                        type="button"
+                        class="button primary small"
+                        disabled={connection.value === 'offline'}
+                        onClick={() => {
+                          setError(null);
+                          setUnlockNote('');
+                          setAnsweringUnlock({ req, decision: 'grant' });
+                        }}
+                      >
+                        Approve ({req.opens_minutes} min)
+                      </button>
+                      <button
+                        type="button"
+                        class="button small"
+                        disabled={connection.value === 'offline'}
+                        onClick={() => {
+                          setError(null);
+                          setUnlockNote('');
+                          setAnsweringUnlock({ req, decision: 'decline' });
+                        }}
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </li>
             ))}
           </ul>
         </section>
@@ -223,6 +381,35 @@ export function Proposals() {
           ))}
         </ul>
       )}
+
+      <Confirm
+        open={answeringUnlock !== null}
+        title={
+          answeringUnlock?.decision === 'grant'
+            ? `Approve ${answeringUnlock.req.opens_minutes}-minute unlock?`
+            : 'Decline this unlock request?'
+        }
+        confirm={answeringUnlock?.decision === 'grant' ? 'Approve unlock' : 'Decline'}
+        busy={busy}
+        error={error}
+        onConfirm={confirmAnswerUnlock}
+        onClose={() => setAnsweringUnlock(null)}
+      >
+        {answeringUnlock?.req.condition && (
+          <p>
+            <strong>Condition:</strong> {answeringUnlock.req.condition}
+          </p>
+        )}
+        {answeringUnlock?.req.note && <p class="muted">Requester wrote: “{answeringUnlock.req.note}”</p>}
+        <Field label="Note (optional)">
+          <input
+            type="text"
+            maxLength={500}
+            value={unlockNote}
+            onInput={(e) => setUnlockNote(e.currentTarget.value)}
+          />
+        </Field>
+      </Confirm>
 
       <Confirm
         open={accepting !== null}

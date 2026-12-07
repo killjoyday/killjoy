@@ -3,7 +3,7 @@
 use mast_node::api::ErrorCode;
 use mast_node::NodeError;
 
-use crate::draft::{DraftAction, RuleDraft};
+use crate::draft::{ApproverView, CapPer, DraftAction, ExitCap, RuleDraft};
 
 /// Errors returned by [`crate::Device`]. Flat, so Kotlin sees the message
 /// directly on each subclass of `DeviceException`.
@@ -167,8 +167,164 @@ pub struct RetireEventView {
     pub from_name: Option<String>,
 }
 
+/// Decision on an unlock request (`core/unlock_answer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UnlockDecisionView {
+    Grant,
+    Decline,
+}
+
+impl From<mast_model::UnlockDecision> for UnlockDecisionView {
+    fn from(d: mast_model::UnlockDecision) -> Self {
+        match d {
+            mast_model::UnlockDecision::Grant => Self::Grant,
+            mast_model::UnlockDecision::Decline => Self::Decline,
+        }
+    }
+}
+
+impl From<UnlockDecisionView> for mast_model::UnlockDecision {
+    fn from(d: UnlockDecisionView) -> Self {
+        match d {
+            UnlockDecisionView::Grant => Self::Grant,
+            UnlockDecisionView::Decline => Self::Decline,
+        }
+    }
+}
+
+/// Lifecycle state of an unlock request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UnlockRequestStatusView {
+    PendingSync,
+    Open,
+    Granted,
+    Declined,
+    Expired,
+}
+
+impl From<mast_node::api::UnlockRequestStatus> for UnlockRequestStatusView {
+    fn from(s: mast_node::api::UnlockRequestStatus) -> Self {
+        match s {
+            mast_node::api::UnlockRequestStatus::PendingSync => Self::PendingSync,
+            mast_node::api::UnlockRequestStatus::Open => Self::Open,
+            mast_node::api::UnlockRequestStatus::Granted => Self::Granted,
+            mast_node::api::UnlockRequestStatus::Declined => Self::Declined,
+            mast_node::api::UnlockRequestStatus::Expired => Self::Expired,
+        }
+    }
+}
+
+impl From<UnlockRequestStatusView> for mast_node::api::UnlockRequestStatus {
+    fn from(s: UnlockRequestStatusView) -> Self {
+        match s {
+            UnlockRequestStatusView::PendingSync => Self::PendingSync,
+            UnlockRequestStatusView::Open => Self::Open,
+            UnlockRequestStatusView::Granted => Self::Granted,
+            UnlockRequestStatusView::Declined => Self::Declined,
+            UnlockRequestStatusView::Expired => Self::Expired,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UnlockAnswerSummaryView {
+    pub event_id: String,
+    pub by_id: String,
+    pub by_name: Option<String>,
+    pub decision: UnlockDecisionView,
+    pub note: Option<String>,
+    pub received: Option<i64>,
+}
+
+impl From<&mast_node::api::UnlockAnswerSummary> for UnlockAnswerSummaryView {
+    fn from(a: &mast_node::api::UnlockAnswerSummary) -> Self {
+        Self {
+            event_id: a.event.to_string(),
+            by_id: a.by.to_string(),
+            by_name: a.by_name.clone(),
+            decision: a.decision.into(),
+            note: a.note.clone(),
+            received: a.received.map(|t| t.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UnlockRequestView {
+    pub event_id: String,
+    pub rule_id: String,
+    pub rule_name: String,
+    pub target_summary: String,
+    pub requester_id: String,
+    pub requester_device_id: String,
+    pub requester_device_name: Option<String>,
+    pub approver: ApproverView,
+    pub approver_name: Option<String>,
+    pub approver_valid: bool,
+    pub condition: Option<String>,
+    pub opens_minutes: u32,
+    pub cap: Option<ExitCap>,
+    pub used: Option<u32>,
+    pub note: Option<String>,
+    pub requested_at: i64,
+    pub received: Option<i64>,
+    pub expires_at: i64,
+    pub status: UnlockRequestStatusView,
+    pub answer: Option<UnlockAnswerSummaryView>,
+    pub can_answer: bool,
+}
+
+impl From<&mast_node::api::UnlockRequestView> for UnlockRequestView {
+    fn from(r: &mast_node::api::UnlockRequestView) -> Self {
+        Self {
+            event_id: r.event.to_string(),
+            rule_id: r.rule.to_string(),
+            rule_name: r.rule_name.clone(),
+            target_summary: r.target_summary.clone(),
+            requester_id: r.requester.to_string(),
+            requester_device_id: r.requester_device.to_string(),
+            requester_device_name: r.requester_device_name.clone(),
+            approver: r.approver.clone().into(),
+            approver_name: r.approver_name.clone(),
+            approver_valid: r.approver_valid,
+            condition: r.condition.clone(),
+            opens_minutes: r.opens_minutes,
+            cap: r.cap.map(|c| ExitCap {
+                count: c.count,
+                per: match c.per {
+                    mast_node::api::WayPer::Day => CapPer::Day,
+                    mast_node::api::WayPer::Week => CapPer::Week,
+                },
+            }),
+            used: r.used,
+            note: r.note.clone(),
+            requested_at: r.requested_at.0,
+            received: r.received.map(|t| t.0),
+            expires_at: r.expires_at.0,
+            status: r.status.into(),
+            answer: r.answer.as_ref().map(UnlockAnswerSummaryView::from),
+            can_answer: r.can_answer,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UnlockRequestCreatedView {
+    pub event_id: String,
+    pub expires_at: i64,
+    pub exit_state: ExitState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UnlockAnsweredView {
+    pub event_id: String,
+    pub request_event_id: String,
+    pub decision: UnlockDecisionView,
+    pub lifted_until: Option<i64>,
+}
+
 /// The numbers behind a rule's way through, for a person to read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ExitState {
     /// Uses so far in the cap's day or week. Absent without a cap. Earned
     /// time always has one: once a day.
@@ -189,6 +345,19 @@ pub struct ExitState {
     /// claimed.
     #[uniffi(default = false)]
     pub arrived_late: bool,
+    /// Approval way through: currently open or pending-sync request, if any.
+    #[uniffi(default = None)]
+    pub open_request: Option<UnlockRequestView>,
+    /// Approval way through: most recent answer on this rule, if any.
+    #[uniffi(default = None)]
+    pub last_answer: Option<UnlockAnswerSummaryView>,
+    /// Approval way through: whether the named approver still holds a valid grant.
+    #[uniffi(default = None)]
+    pub approver_valid: Option<bool>,
+    /// Approval way through: earliest time another request can be sent after a
+    /// decline or expiry.
+    #[uniffi(default = None)]
+    pub retry_after: Option<i64>,
 }
 
 impl From<&mast_node::api::WayState> for ExitState {
@@ -202,6 +371,13 @@ impl From<&mast_node::api::WayState> for ExitState {
                 mast_node::api::RelayWait::Use => RelayWait::Use,
             }),
             arrived_late: state.arrived_late,
+            open_request: state.open_request.as_ref().map(UnlockRequestView::from),
+            last_answer: state
+                .last_answer
+                .as_ref()
+                .map(UnlockAnswerSummaryView::from),
+            approver_valid: state.approver_valid,
+            retry_after: state.retry_after.map(|t| t.0),
         }
     }
 }

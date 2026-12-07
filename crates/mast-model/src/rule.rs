@@ -3,6 +3,8 @@
 //! Rules are immutable. Nothing in Mast compares two rules: whether a change
 //! takes effect now or later depends only on the operation and on timestamps.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{ClientId, ModelError, PersonId, RuleId, TimeMs};
@@ -57,19 +59,16 @@ fn default_min_version() -> u32 {
 
 impl Rule {
     /// The lowest [`crate::MODEL_VERSION`] needed to evaluate this rule.
-    /// Rules with per-aggregate targets require version 2 so older builds
-    /// fail closed instead of measuring the rule's own target.
+    /// Rules with per-aggregate targets require version 2, and rules using
+    /// `from_person` or `core/unlock_answer` require version 3 so older builds
+    /// fail closed.
     pub fn required_version(&self) -> u32 {
-        let needs_v2 = self.when.uses_aggregate_target()
-            || self
-                .unless
-                .as_ref()
-                .is_some_and(|e| e.when.uses_aggregate_target());
-        if needs_v2 {
-            2
-        } else {
-            1
-        }
+        let from_when = self.when.required_version();
+        let from_unless = self
+            .unless
+            .as_ref()
+            .map_or(1, |e| e.when.required_version());
+        from_when.max(from_unless)
     }
 
     /// Checks the constraints that the type system doesn't.
@@ -233,12 +232,20 @@ pub enum Condition {
 }
 
 impl Condition {
-    pub(crate) fn uses_aggregate_target(&self) -> bool {
+    pub(crate) fn required_version(&self) -> u32 {
         match self {
-            Self::All(parts) | Self::Any(parts) => parts.iter().any(Self::uses_aggregate_target),
-            Self::Not(inner) => inner.uses_aggregate_target(),
-            Self::Aggregate(aggregate) => aggregate.target.is_some(),
-            _ => false,
+            Self::All(parts) | Self::Any(parts) => {
+                parts.iter().map(Self::required_version).max().unwrap_or(1)
+            }
+            Self::Not(inner) => inner.required_version(),
+            Self::Aggregate(aggregate) => match &aggregate.source {
+                Source::Events {
+                    kind, from_person, ..
+                } if from_person.is_some() || kind == crate::UNLOCK_ANSWER => 3,
+                _ if aggregate.target.is_some() => 2,
+                _ => 1,
+            },
+            _ => 1,
         }
     }
 
@@ -255,6 +262,16 @@ impl Condition {
                 if aggregate.target.is_some() && matches!(aggregate.source, Source::Events { .. }) {
                     return Err(ModelError::InvalidRule(
                         "an events aggregate cannot set target".into(),
+                    ));
+                }
+                if let Source::Events {
+                    from: Some(_),
+                    from_person: Some(_),
+                    ..
+                } = &aggregate.source
+                {
+                    return Err(ModelError::InvalidRule(
+                        "an events source cannot set both from and from_person".into(),
                     ));
                 }
                 Ok(())
@@ -302,9 +319,13 @@ pub enum Source {
         /// The event type, such as `app.strava/run` or `core/attestation`.
         #[serde(rename = "type")]
         kind: String,
-        /// Only events signed by this client count.
+        /// Only events signed by this client count. Mutually exclusive with `from_person`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<ClientId>,
+        /// Only events signed by a `device` client of this person count.
+        /// Mutually exclusive with `from`; requires `min_version >= 3`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_person: Option<PersonId>,
         /// Sum this field of `data`. Counts events when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         field: Option<String>,
@@ -388,6 +409,77 @@ impl Schedule {
 pub struct ContextIs {
     pub key: String,
     pub is: String,
+}
+
+/// Who may approve an unlock request for an approval exit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Approver {
+    /// A specific client (AI agent, app, or payment service).
+    Client { client: ClientId },
+    /// Any valid `device` client of this person (such as a partner).
+    Person { person: PersonId },
+}
+
+/// Builds the [`Exit`] for an approval way through (`docs/protocol.md`,
+/// "Unlock grants"): lifted for `opens_ms` from a valid `core/unlock_answer`
+/// (`decision: "grant"`) from `approver`, with an optional day/week cap.
+pub fn approval_exit(
+    rule: &RuleId,
+    approver: &Approver,
+    opens_ms: u64,
+    cap: Option<(u32, Window)>,
+    condition: Option<String>,
+) -> Exit {
+    let (from, from_person) = match approver {
+        Approver::Client { client } => (Some(client.clone()), None),
+        Approver::Person { person } => (None, Some(person.clone())),
+    };
+    let source = Source::Events {
+        kind: crate::UNLOCK_ANSWER.to_owned(),
+        from,
+        from_person,
+        field: None,
+        matching: BTreeMap::from([
+            ("rule".to_owned(), rule.to_string()),
+            (
+                "decision".to_owned(),
+                crate::UnlockDecision::GRANT.to_owned(),
+            ),
+        ]),
+    };
+    let trigger = Condition::Aggregate(Aggregate {
+        source: source.clone(),
+        target: None,
+        window: Window::RollingMs(opens_ms),
+        scope: Scope::Local,
+        cmp: Cmp::AtLeast,
+        value: 1.0,
+    });
+    let when = match cap {
+        None => trigger,
+        Some((count, window)) => Condition::All(vec![
+            trigger,
+            Condition::Aggregate(Aggregate {
+                source,
+                target: None,
+                window,
+                scope: Scope::Local,
+                cmp: Cmp::Under,
+                value: f64::from(count) + 1.0,
+            }),
+        ]),
+    };
+    let label = condition
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    Exit {
+        when,
+        grants_ms: None,
+        label,
+        url: None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -828,6 +920,7 @@ mod tests {
             source: Source::Events {
                 kind: "app.focus/session".into(),
                 from: None,
+                from_person: None,
                 field: None,
                 matching: Default::default(),
             },
@@ -838,5 +931,44 @@ mod tests {
             value: 1.0,
         });
         assert!(bad_events_target.validate().is_err());
+
+        // `from_person` and `core/unlock_answer` require min_version >= 3, and
+        // `from` + `from_person` together are rejected.
+        let mut person_exit = rule.clone();
+        person_exit.unless = Some(Exit {
+            when: Condition::Aggregate(Aggregate {
+                source: Source::Events {
+                    kind: crate::UNLOCK_ANSWER.into(),
+                    from: None,
+                    from_person: Some(PersonId::new_unchecked("p_bbbbbbbbbbbbbbbbbbbbbbbbbb")),
+                    field: None,
+                    matching: [
+                        ("rule".into(), person_exit.id.to_string()),
+                        ("decision".into(), "grant".into()),
+                    ]
+                    .into(),
+                },
+                target: None,
+                window: Window::RollingMs(1_800_000),
+                scope: Scope::Local,
+                cmp: Cmp::AtLeast,
+                value: 1.0,
+            }),
+            grants_ms: None,
+            label: Some("500 new words".into()),
+            url: None,
+        });
+        assert_eq!(person_exit.required_version(), 3);
+        assert!(person_exit.validate().is_err());
+        person_exit.min_version = 3;
+        person_exit.validate().unwrap();
+
+        let mut both_from = person_exit.clone();
+        if let Condition::Aggregate(agg) = &mut both_from.unless.as_mut().unwrap().when {
+            if let Source::Events { from, .. } = &mut agg.source {
+                *from = Some(ClientId::new_unchecked("c_cccccccccccccccccccccccccc"));
+            }
+        }
+        assert!(both_from.validate().is_err());
     }
 }

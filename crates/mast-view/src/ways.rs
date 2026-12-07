@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 
 use mast_api::{RelayWait, WayCap, WayHow, WayPer, WayState, WayThrough};
 use mast_model::{
-    Aggregate, Attestation, ClientId, ClientKind, Cmp, Condition, CoreEvent, Exit, ReceiptKind,
-    Rule, RuleId, Scope, Source, TimeMs, Window,
+    Aggregate, Approver, Attestation, ClientId, ClientKind, Cmp, Condition, CoreEvent, Exit,
+    ReceiptKind, Rule, RuleId, Scope, Source, TimeMs, Window, MAX_UNLOCK_NOTE_CHARS, UNLOCK_ANSWER,
 };
 
 use crate::history::Query;
@@ -55,9 +55,10 @@ struct EarnSpec {
 }
 
 /// The attestation that records a use of `way` on `rule`: its kind, subject
-/// and detail. The node adds the day to a claim of earned time
-/// ([`Attestation::day`]) when it records one.
-pub fn use_of(way: &WayThrough, rule: &RuleId) -> Attestation {
+/// and detail. `None` for [`WayHow::Approval`], which uses `core/unlock_request`
+/// and `core/unlock_answer` rather than an attestation. The node adds the day
+/// to a claim of earned time ([`Attestation::day`]) when it records one.
+pub fn use_of(way: &WayThrough, rule: &RuleId) -> Option<Attestation> {
     let (kind, subject, detail) = match &way.how {
         WayHow::Ask { .. } => (Attestation::PASS, rule.to_string(), None),
         WayHow::Tag { id } => (Attestation::SCAN, id.clone(), None),
@@ -70,20 +71,22 @@ pub fn use_of(way: &WayThrough, rule: &RuleId) -> Attestation {
             rule.to_string(),
             Some(earn_detail(apps, categories, *minutes)),
         ),
+        WayHow::Approval { .. } => return None,
     };
-    Attestation {
+    Some(Attestation {
         kind: kind.to_owned(),
         subject: Some(subject),
         value: None,
         detail,
         day: None,
-    }
+    })
 }
 
 fn attested(kind: &str, subject: &str, from: Option<&ClientId>) -> Source {
     Source::Events {
         kind: ATTESTATION.into(),
         from: from.cloned(),
+        from_person: None,
         field: None,
         matching: BTreeMap::from([
             ("kind".into(), kind.to_owned()),
@@ -170,6 +173,39 @@ pub fn exit_of(
                 u64::from(way.opens_minutes) * 60_000,
             ));
         }
+        WayHow::Approval {
+            approver,
+            condition,
+        } => {
+            let condition = condition.as_deref().and_then(|s| {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            });
+            if condition
+                .as_deref()
+                .is_some_and(|c| c.chars().count() > MAX_UNLOCK_NOTE_CHARS)
+            {
+                return Err(format!(
+                    "Condition must be at most {MAX_UNLOCK_NOTE_CHARS} characters."
+                ));
+            }
+            let cap = way.cap.map(|c| {
+                (
+                    c.count,
+                    match c.per {
+                        WayPer::Day => Window::Day,
+                        WayPer::Week => Window::Week,
+                    },
+                )
+            });
+            return Ok(mast_model::approval_exit(
+                rule,
+                approver,
+                u64::from(way.opens_minutes) * 60_000,
+                cap,
+                condition,
+            ));
+        }
     };
     if let Some(cap) = cap_of(way) {
         parts.push(Condition::Aggregate(Aggregate {
@@ -205,6 +241,9 @@ pub fn way_of(rule: &Rule) -> Option<WayThrough> {
 }
 
 fn read_exit(exit: &Exit, rule: &RuleId) -> Option<WayThrough> {
+    if exit.grants_ms.is_none() {
+        return read_approval_exit(exit, rule);
+    }
     let opens_minutes = u32::try_from(exit.grants_ms? / 60_000).ok()?;
     let parts: Vec<&Condition> = match &exit.when {
         Condition::All(parts) => parts.iter().collect(),
@@ -290,6 +329,91 @@ fn read_exit(exit: &Exit, rule: &RuleId) -> Option<WayThrough> {
     (exit_of(&way, rule, scanner.as_ref()).ok().as_ref() == Some(exit)).then_some(way)
 }
 
+fn read_approval_exit(exit: &Exit, rule: &RuleId) -> Option<WayThrough> {
+    if exit.grants_ms.is_some() || exit.url.is_some() {
+        return None;
+    }
+    let parts: Vec<&Condition> = match &exit.when {
+        Condition::All(parts) => parts.iter().collect(),
+        other => vec![other],
+    };
+    let mut approver = None;
+    let mut opens_minutes = None;
+    let mut cap = None;
+    for part in parts {
+        let Condition::Aggregate(Aggregate {
+            source:
+                Source::Events {
+                    kind,
+                    from,
+                    from_person,
+                    field: None,
+                    matching,
+                },
+            target: None,
+            window,
+            scope: Scope::Local,
+            cmp,
+            value,
+        }) = part
+        else {
+            return None;
+        };
+        if kind != UNLOCK_ANSWER {
+            return None;
+        }
+        if matching.get("rule").map(String::as_str) != Some(rule.as_str())
+            || matching.get("decision").map(String::as_str) != Some("grant")
+            || matching.len() != 2
+        {
+            return None;
+        }
+        let part_approver = match (from, from_person) {
+            (Some(client), None) => Approver::Client {
+                client: client.clone(),
+            },
+            (None, Some(person)) => Approver::Person {
+                person: person.clone(),
+            },
+            _ => return None,
+        };
+        if let Some(existing) = &approver {
+            if existing != &part_approver {
+                return None;
+            }
+        } else {
+            approver = Some(part_approver);
+        }
+        match (window, cmp) {
+            (Window::RollingMs(ms), Cmp::AtLeast) if *ms > 0 && *ms % 60_000 == 0 => {
+                opens_minutes = Some(u32::try_from(*ms / 60_000).ok()?);
+            }
+            (Window::Day, Cmp::Under) => {
+                cap = Some(WayCap {
+                    count: (value - 1.0).round() as u32,
+                    per: WayPer::Day,
+                });
+            }
+            (Window::Week, Cmp::Under) => {
+                cap = Some(WayCap {
+                    count: (value - 1.0).round() as u32,
+                    per: WayPer::Week,
+                });
+            }
+            _ => return None,
+        }
+    }
+    let way = WayThrough {
+        how: WayHow::Approval {
+            approver: approver?,
+            condition: exit.label.clone(),
+        },
+        opens_minutes: opens_minutes?,
+        cap,
+    };
+    (exit_of(&way, rule, None).ok().as_ref() == Some(exit)).then_some(way)
+}
+
 /// The device whose scans open a rule with a tag: the one named in its exit.
 pub fn scanner_of(rule: &Rule) -> Option<ClientId> {
     let parts = match &rule.unless.as_ref()?.when {
@@ -355,6 +479,9 @@ impl Reader<'_> {
         way: WayThrough,
         now: TimeMs,
     ) -> Result<WayState, ViewError> {
+        if matches!(way.how, WayHow::Approval { .. }) {
+            return self.approval_way_state(rule, way, now);
+        }
         let mut state = WayState {
             way,
             used: None,
@@ -362,6 +489,10 @@ impl Reader<'_> {
             earned_seconds: None,
             waiting_for_relay: None,
             arrived_late: false,
+            open_request: None,
+            last_answer: None,
+            approver_valid: None,
+            retry_after: None,
         };
         let wait_ms = match state.way.how {
             WayHow::Ask { wait_minutes } => i64::from(wait_minutes) * TimeMs::MINUTE,
@@ -388,7 +519,9 @@ impl Reader<'_> {
             .unwrap_or(now)
             .min(now.minus(wait_ms).minus(good_for))
             .minus(TimeMs::DAY);
-        let wanted = use_of(&state.way, &rule.id);
+        let Some(wanted) = use_of(&state.way, &rule.id) else {
+            return Ok(state);
+        };
         let scanner = scanner_of(rule);
         // Each use's stamp, and whether it counts: a claim that names its
         // day counts only if it reached the relay within that day.
@@ -609,6 +742,37 @@ mod tests {
             exit_of(&tag, &rule_id(), None).is_err(),
             "a tag needs its scanner"
         );
+    }
+
+    #[test]
+    fn approval_way_through_reads_back_for_client_and_person() {
+        let client_way = WayThrough {
+            how: WayHow::Approval {
+                approver: Approver::Client { client: device() },
+                condition: Some("Show two finished paragraphs".into()),
+            },
+            opens_minutes: 30,
+            cap: Some(WayCap {
+                count: 2,
+                per: WayPer::Day,
+            }),
+        };
+        let exit = exit_of(&client_way, &rule_id(), None).unwrap();
+        assert_eq!(exit.grants_ms, None);
+        assert_eq!(read_exit(&exit, &rule_id()), Some(client_way));
+
+        let person_way = WayThrough {
+            how: WayHow::Approval {
+                approver: Approver::Person {
+                    person: mast_model::PersonId::new_unchecked("p_bbbbbbbbbbbbbbbbbbbbbbbbbb"),
+                },
+                condition: None,
+            },
+            opens_minutes: 15,
+            cap: None,
+        };
+        let exit = exit_of(&person_way, &rule_id(), None).unwrap();
+        assert_eq!(read_exit(&exit, &rule_id()), Some(person_way));
     }
 
     #[test]

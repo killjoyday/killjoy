@@ -5021,7 +5021,7 @@ async fn a_claim_that_reaches_the_relay_after_its_day_opens_nothing() {
     {
         let mut st = f.node.state().unwrap();
         let now = st.now();
-        let mut claim = mast_view::ways::use_of(&earn_notes(), &id);
+        let mut claim = mast_view::ways::use_of(&earn_notes(), &id).unwrap();
         claim.day = Some(today(now).minus(TimeMs::DAY));
         st.record_core(To::Rules, CoreEvent::Attestation(claim), now, None)
             .unwrap();
@@ -5266,4 +5266,309 @@ async fn uses_are_kept_past_history() {
     }
     let st = f.node.state().unwrap();
     assert!(st.store.get_event(&used.event).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn limited_agent_gets_self_read_on_own_ext_without_reporting_read_ext() {
+    let f = fixture();
+    let agent = mast_crypto::Identity::generate();
+    let st = f.node.state().unwrap();
+    let now = st.now();
+    let ext_stream = mast_crypto::ext_stream_for(&st.account.id, agent.client_id());
+    let spec = GrantSpec {
+        read: vec![StreamClass::Rules],
+        write: vec![],
+        rules: None,
+        expires_at: None,
+    };
+    let streams = st
+        .account
+        .build_limited_streams(&spec, &ext_stream, now)
+        .unwrap();
+    let own_ops = streams.get(ext_stream.as_str()).unwrap();
+    assert!(own_ops.contains(&StreamOp::Append));
+    assert!(own_ops.contains(&StreamOp::Read));
+
+    let payload = GrantPayload {
+        v: mast_model::GRANT_VERSION,
+        account: st.account.id.clone(),
+        client: agent.client_id().clone(),
+        sign_key: agent.sign_key().to_b64(),
+        enc_key: agent.enc_key().to_b64(),
+        kind: ClientKind::Agent,
+        person: st.account.person.clone(),
+        person_key: st.account.person_key().unwrap(),
+        streams,
+        rules: None,
+        issue: false,
+        issued_at: now,
+        expires_at: None,
+        issuer: st.me().clone(),
+    };
+    let summary = st.account.grant_summary(&payload, now);
+    assert_eq!(summary.read, vec![StreamClass::Rules]);
+    assert_eq!(summary.write, vec![StreamClass::Ext]);
+}
+
+#[tokio::test]
+async fn approval_unlock_request_decline_cooldown_grant_and_cap_flow() {
+    use mast_crypto::{ext_stream_for, new_event_id, sign_payload, Identity};
+    use mast_model::{Approver, UnlockAnswer, UnlockDecision};
+
+    let f = fixture();
+    let agent = Identity::generate();
+
+    // Admit an agent with read: [rules] and own ext stream.
+    let agent_ext = {
+        let mut st = f.node.state().unwrap();
+        let now = st.now();
+        let ext_stream = ext_stream_for(&st.account.id, agent.client_id());
+        let streams = st
+            .account
+            .build_limited_streams(
+                &GrantSpec {
+                    read: vec![StreamClass::Rules],
+                    write: vec![],
+                    rules: None,
+                    expires_at: None,
+                },
+                &ext_stream,
+                now,
+            )
+            .unwrap();
+        let payload = GrantPayload {
+            v: mast_model::GRANT_VERSION,
+            account: st.account.id.clone(),
+            client: agent.client_id().clone(),
+            sign_key: agent.sign_key().to_b64(),
+            enc_key: agent.enc_key().to_b64(),
+            kind: ClientKind::Agent,
+            person: st.account.person.clone(),
+            person_key: st.account.person_key().unwrap(),
+            streams,
+            rules: None,
+            issue: false,
+            issued_at: now,
+            expires_at: None,
+            issuer: st.me().clone(),
+        };
+        let grant = sign_payload(&st.account.identity, &payload);
+        let stored = mast_store::StoredGrant {
+            grant,
+            registered_at: now,
+        };
+        st.store
+            .put_grants_and_revocations(std::slice::from_ref(&stored), &[])
+            .unwrap();
+        st.account
+            .roster
+            .add_grants([(stored.grant.as_str(), stored.registered_at)]);
+        st.account
+            .roster
+            .names
+            .insert(agent.client_id().clone(), "Coach".into());
+        st.refresh_facts();
+        ext_stream
+    };
+
+    // Add an "Ask someone first" rule via template.
+    let added = f
+        .node
+        .add_rule_from_template(Template::AskSomeone(mast_api::AskSomeone {
+            target: Target::Any(vec![Matcher::Service("youtube".into())]),
+            approver: Approver::Client {
+                client: agent.client_id().clone(),
+            },
+            condition: Some("Show 500 words written".into()),
+            opens_minutes: 15,
+            cap: Some(mast_api::WayCap {
+                count: 1,
+                per: mast_api::WayPer::Day,
+            }),
+            action: vec![Action::Block { close: true }],
+            terms: mast_api::Terms {
+                name: Some("Thesis gate".into()),
+                ..Default::default()
+            },
+        }))
+        .await
+        .unwrap();
+    let rule_id = added.rule.id.clone();
+    assert_eq!(added.rule.min_version, 3);
+    assert!(!f.youtube_allowed().await);
+
+    let way = f.way_state(&rule_id).await;
+    assert_eq!(way.approver_valid, Some(true));
+    assert_eq!(way.used, Some(0));
+    assert!(matches!(
+        &way.way.how,
+        mast_api::WayHow::Approval {
+            condition: Some(c),
+            ..
+        } if c == "Show 500 words written"
+    ));
+
+    // Request an unlock; stamp it via the fake relay helper.
+    let req1 = f
+        .node
+        .request_unlock(
+            rule_id.clone(),
+            RequestUnlock {
+                note: Some("Wrote 200 words".into()),
+                expires_in_ms: None,
+            },
+        )
+        .await
+        .unwrap();
+    // Duplicate while open is refused.
+    assert!(matches!(
+        f.node
+            .request_unlock(rule_id.clone(), RequestUnlock::default())
+            .await,
+        Err(NodeError::Conflict(_))
+    ));
+    // Stamp the request event so it becomes Open.
+    let req1_rec = {
+        let mut st = f.node.state().unwrap();
+        let now = st.now();
+        let mut ev = st.store.get_event(&req1.event).unwrap().unwrap();
+        ev.seq = Some(1);
+        ev.received = Some(now);
+        st.store.put_event(&ev, None).unwrap();
+        st.after_store(&ev, false);
+        now
+    };
+
+    // Requester cannot answer its own rule.
+    assert!(matches!(
+        f.node
+            .answer_unlock_request(
+                req1.event.clone(),
+                AnswerUnlock {
+                    decision: UnlockDecision::Grant,
+                    note: None,
+                },
+            )
+            .await,
+        Err(NodeError::Forbidden(_))
+    ));
+
+    let list = f
+        .node
+        .unlock_requests(UnlockRequestsQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(list.requests.len(), 1);
+    assert_eq!(list.requests[0].status, UnlockRequestStatus::Open);
+    assert_eq!(list.requests[0].approver_name.as_deref(), Some("Coach"));
+
+    // Agent declines req1 in its ext stream.
+    {
+        let mut st = f.node.state().unwrap();
+        let ans_at = req1_rec.plus(MINUTE);
+        let ans = Decoded {
+            id: new_event_id(ans_at),
+            stream: agent_ext.clone(),
+            sender: agent.client_id().clone(),
+            seq: Some(1),
+            received: Some(ans_at),
+            body: CoreEvent::UnlockAnswer(UnlockAnswer {
+                rule: rule_id.clone(),
+                request: Some(req1.event.clone()),
+                decision: UnlockDecision::Decline,
+                note: Some("Need 300 more words".into()),
+            })
+            .to_body(ans_at),
+        };
+        st.store.put_event(&ans, None).unwrap();
+        st.after_store(&ans, false);
+    }
+    f.clock.advance(MINUTE);
+    f.node.evaluate().await.unwrap();
+    assert!(!f.youtube_allowed().await);
+    let way = f.way_state(&rule_id).await;
+    assert!(way.open_request.is_none());
+    assert_eq!(
+        way.last_answer.as_ref().and_then(|a| a.note.as_deref()),
+        Some("Need 300 more words")
+    );
+    assert!(way.retry_after.is_some());
+
+    // Cooldown refuses an immediate second request.
+    assert!(matches!(
+        f.node
+            .request_unlock(rule_id.clone(), RequestUnlock::default())
+            .await,
+        Err(NodeError::Conflict(_))
+    ));
+
+    // Advance past the 5-minute cooldown, request again, and have the agent grant.
+    f.clock.advance(6 * MINUTE);
+    let req2 = f
+        .node
+        .request_unlock(
+            rule_id.clone(),
+            RequestUnlock {
+                note: Some("Hit 520 words!".into()),
+                expires_in_ms: None,
+            },
+        )
+        .await
+        .unwrap();
+    let req2_rec = {
+        let mut st = f.node.state().unwrap();
+        let now = st.now();
+        let mut ev = st.store.get_event(&req2.event).unwrap().unwrap();
+        ev.seq = Some(2);
+        ev.received = Some(now);
+        st.store.put_event(&ev, None).unwrap();
+        st.after_store(&ev, false);
+        now
+    };
+    let grant_at = req2_rec.plus(MINUTE);
+    {
+        let mut st = f.node.state().unwrap();
+        let ans = Decoded {
+            id: new_event_id(grant_at),
+            stream: agent_ext.clone(),
+            sender: agent.client_id().clone(),
+            seq: Some(2),
+            received: Some(grant_at),
+            body: CoreEvent::UnlockAnswer(UnlockAnswer {
+                rule: rule_id.clone(),
+                request: Some(req2.event.clone()),
+                decision: UnlockDecision::Grant,
+                note: Some("Nice work".into()),
+            })
+            .to_body(grant_at),
+        };
+        st.store.put_event(&ans, None).unwrap();
+        st.after_store(&ans, false);
+    }
+    f.clock.advance(MINUTE);
+    f.node.evaluate().await.unwrap();
+    assert!(f.youtube_allowed().await);
+    let state = f
+        .node
+        .rules()
+        .await
+        .unwrap()
+        .rules
+        .into_iter()
+        .find(|r| r.rule.id == rule_id)
+        .unwrap();
+    assert!(state.lifted);
+    assert_eq!(state.lifted_until, Some(grant_at.plus(15 * MINUTE + 1)));
+    assert_eq!(state.way_through.as_ref().unwrap().used, Some(1));
+
+    // After the 15-minute window ends, YouTube is blocked again and daily cap (1) blocks another request.
+    f.clock.advance(16 * MINUTE);
+    f.node.evaluate().await.unwrap();
+    assert!(!f.youtube_allowed().await);
+    assert!(matches!(
+        f.node
+            .request_unlock(rule_id.clone(), RequestUnlock::default())
+            .await,
+        Err(NodeError::Conflict(_))
+    ));
 }

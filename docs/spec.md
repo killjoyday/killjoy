@@ -91,6 +91,8 @@ Mast never logs content: no keystrokes, screenshots, message text or contacts. U
 | `core/heartbeat` | "This device's service is running", with client version, clock reading and a count and hash of its `rules` events | Replaced |
 | `core/capabilities` | What this device can observe and enforce | Replaced |
 | `core/attestation` | A signed statement that something happened: a tag was scanned, a task was done, a person approved something | Appended |
+| `core/unlock_request` | A bound person's request for a temporary unlock of a block whose exit names an approver | Appended |
+| `core/unlock_answer` | A named approver's signed grant or decline of a temporary unlock | Appended |
 | `core/proposal` | A change an agent suggests, waiting for you to confirm | Appended |
 | `core/snapshot` | The current rule set and windows, so a new device needn't replay history | Replaced |
 
@@ -98,9 +100,9 @@ Mast never logs content: no keystrokes, screenshots, message text or contacts. U
 
 - `summary`: daily totals. This is all most clients need.
 - `detail.<device>`: usage, sessions, notifications, context, receipts and reports, one stream per device.
-- `rules`: rules, retirements, cancellations and mappings.
+- `rules`: rules, retirements, cancellations, mappings, and unlock requests.
 - `state`: contributions, heartbeats, capabilities, device attestations and snapshots.
-- `ext.<client>`: one per connected app or agent, for the events it adds.
+- `ext.<client>`: one per connected device, app or agent, for its own events, proposals and unlock answers.
 
 Stream names live in an encrypted directory, so the relay sees only ids.
 
@@ -144,7 +146,9 @@ A rule has a target, a condition, an exit condition, an action and retirement te
 - **Schedule:** times and days. "Lock me for two hours now" is a schedule that starts now.
 - **Context:** location label, calendar state, focus mode, device, or how the session started.
 
-**`unless`.** The exit. It uses the same condition language over signed events from named senders: a scanned tag, a payment receipt, a partner's approval, focus time earned. An exit lifts only its own rule, for the time it grants. Exits are events, so they sync across devices and can themselves be counted ("three emergency unlocks a month").
+**`unless`.** The exit. It uses the same condition language over signed events from named senders: a scanned tag, a payment receipt, a partner's or agent's unlock grant, focus time earned. An exit lifts only its own rule, for the time the rule fixed when it was made. Exits are events, so they sync across devices and can themselves be counted ("three emergency unlocks a week").
+
+**Unlock grants.** One standard mechanism handles exits where someone other than the bound person decides — an AI agent the person connects over MCP/SDK (Mast itself contains no AI) or a partner on the account. When making a block, the person names an approver (a specific `app`/`agent` client or a `person`), writes the plain-text condition the approver should check (stored in `unless.label`, never interpreted by Mast), and fixes the unlock duration and optional daily/weekly cap. Asking from a block screen writes a `core/unlock_request` to `rules`; the approver reads only the rule and the request (no usage data unless separately granted) and replies with a signed `core/unlock_answer` (`grant` or `decline`) in its own `ext` stream. An unanswered or declined request leaves the block in place. Future paid exits fit the same shape: a payment service client emits `core/unlock_answer` (`grant`) once paid. See `docs/protocol.md`, "Unlock grants".
 
 **Action.** A list in order of preference. Each device uses the first one it can enforce and records a receipt if it can enforce none.
 
@@ -248,6 +252,8 @@ This table comes from general knowledge of the platforms, not from testing.
 | `list_rules()` | Rules, what is in force, pending retirements | `read` on `rules` |
 | `add_block(rule)` | Adds a block, within the grant's cap | `add-block` |
 | `propose(change, reason)` | Files an allow or a retirement for you to confirm | `append` |
+| `list_unlock_requests(status?, for_me?, rule?)` | Open unlock requests the caller is named to approve, with each rule's written condition | `read` on `rules` |
+| `answer_unlock_request(request, decision, note?)` | Grants or declines an open unlock request on a rule naming the caller | `append` on own `ext` |
 
 Live events go through the MCP Events extension (SEP-3415, in protocol revision 2026-07-28), which lets clients subscribe and has a webhook mode: https://modelcontextprotocol.io/seps/3415-events-extension
 

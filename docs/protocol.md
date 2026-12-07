@@ -52,10 +52,10 @@ stream id = "s_" + base32(HMAC-SHA256(account_secret, "mast/stream/v1\n" + class
 | Class | `owner` | Carries |
 |---|---|---|
 | `summary` | empty | `core/total` |
-| `rules` | empty | `core/rule`, `core/retire`, `core/cancel`, `core/release` (see "Giving up a revoked device's missing rules"), `core/mapping`, and `core/attestation` of kinds `accept` (see "Accepting a rule about you") and `pass`, `scan` and `earned` (see "Using a way through") |
+| `rules` | empty | `core/rule`, `core/retire`, `core/cancel`, `core/release` (see "Giving up a revoked device's missing rules"), `core/mapping`, `core/unlock_request` (not in the rules log), and `core/attestation` of kinds `accept` (see "Accepting a rule about you") and `pass`, `scan` and `earned` (see "Using a way through") |
 | `state` | empty | `core/contribution`, `core/heartbeat`, `core/capabilities`, `core/attestation`, `core/snapshot`, `core/directory` |
 | `detail` | client id of the device | `core/foreground`, `core/floating`, `core/presence`, `core/usage`, `core/session`, `core/notification`, `core/context`, `core/receipt`, `core/report` |
-| `ext` | none: see below | Whatever the connected app or agent adds, including `core/proposal` and `core/attestation` |
+| `ext` | none: see below | Whatever the connected device, app or agent adds, including `core/proposal`, `core/attestation` and `core/unlock_answer` |
 
 `ext` streams are listed in a `core/directory` event in `state`. A device's own `ext` stream has a random id. An app's or agent's is derived from its client id, so that once the client is revoked the relay can tell the one stream a device may clear (see "Clearing a revoked client's stream"):
 
@@ -126,6 +126,11 @@ Body types are listed in `docs/spec.md` and defined in `crates/mast-model/src/ev
 - **`retire.or_event`** (`{ "type": "app.<name>/<event>", "from": "c_…", "matching"?: { "key": "value" } }`): an alternative to waiting out `delay_ms`, `not_before` and `approver`. The earliest stamped matching event received at or after the block's `received` retires the block at that event's `received` time. Older builds ignore the field and keep enforcing the primary terms (stricter, never looser).
 - **`unless.label` and `unless.url`**: optional display hints on a custom `Exit` (such as a payment checkout or habit tracker link). `url` must be an `https://` URL with no whitespace or control characters. Older builds ignore them.
 - **`aggregate.target`**: an optional `Target` on a `target_seconds`, `target_opens` or `target_items` aggregate, measuring a target other than the rule's own `target` (such as reading time inside a video block's `unless` exit). Requires `min_version >= 2` so version 1 builds fail closed as a plain block instead of measuring the rule's own target.
+
+**Rule model version 3.** `MODEL_VERSION` is 3 to support unlock grants (`from_person` and `core/unlock_answer`):
+
+- **`source.events.from_person`**: an optional `PersonId` (`p_…`) on an `events` source, mutually exclusive with `from` (`ClientId`). Matches events sent by any valid `device` client of that person (not apps or agents of that person). Requires `min_version >= 3` so older builds fail closed as a plain block rather than ignoring `from_person` and falling back to `from: null`.
+- **`core/unlock_answer` sources**: any `events` source with `type: "core/unlock_answer"` also requires `min_version >= 3`, so every device enforces request expiry, sender checks, and single-answer deduplication uniformly (and older builds fail closed).
 
 **Proposals.** A `core/proposal` names a rule to `add`, one to `retire`, a `mapping` to make (a `core/mapping` body), or any of these, with an optional `reason`. A proposal naming none of them is malformed. It changes nothing by itself: a device that accepts it makes the change as its own events. A proposal nobody has answered is offered only while its sender holds a valid grant: once a device removes the app or agent, or its grant runs out, every device stops offering it and none accepts it. A device that joins after the client's stream was cleared never sees it, so without this the devices would disagree about the inbox. An accepted proposal's change is the accepting device's own, in `rules`, and stays.
 
@@ -249,6 +254,101 @@ A block can have a way through: an `unless` with `grants_ms` over `core/attestat
 **Only from the person's own device.** Engines count `core/attestation` events in an `events` source (these kinds, or any other a rule names) only from a `device` client of the rule's subject, in the `rules` stream or the `state` stream, where uses were recorded before December 2026. An app, an agent or a browser can't open a way through, whatever stream it writes to. Nodes check a use before recording it (the cap, the wait, the tag, what was earned) and the local API's generic attestation path refuses these kinds.
 
 **In the rules log.** A use goes in `rules` so the log counts it, and a relay can't hide one device's uses from another to stretch a cap across them. Devices never prune attestations from `rules`.
+
+### Unlock grants
+
+An unlock grant is a way through a block where someone other than the bound person decides whether to open that one rule for its fixed duration: an AI agent or app connected as its own client (`c_…`), or another person on the account (`p_…`, such as a partner). Both use the same wire format and engine rules. Only self-set rules (`owner == subject`) are covered here; rules set for someone else remain under decision G.
+
+Why not `core/attestation`: both engines restrict `core/attestation` in `events` sources to a `device` of `rule.subject` in `rules` or `state` ("Using a way through" above), which prevents apps and agents from forging passes or scans. Unlock requests and answers therefore use two dedicated appended `core/` types, neither of which may carry a `slot` (so neither side can delete or replace one):
+
+```jsonc
+// core/unlock_request — in the account's `rules` stream (NOT in RULES_LOG_TYPES)
+{
+  "rule": "r_…",                   // the block rule id
+  "note": "Finished 500 words",    // optional, plain text, max 500 chars
+  "expires_at": 1796503600000      // ms (Unix epoch), when the request expires
+}
+
+// core/unlock_answer — in the approver's own `ext` stream
+{
+  "rule": "r_…",                   // the block rule id
+  "request": "01JEF3K8Q2…",        // optional: EventId of the core/unlock_request being answered
+  "decision": "grant",             // "grant" | "decline"
+  "note": "Checked Notion — done"  // optional, plain text, max 500 chars
+}
+```
+
+**Why these streams.**
+
+- **`core/unlock_request` in `rules`, outside `RULES_LOG_TYPES`.** Putting requests in `rules` lets a minimal-privilege approver agent hold only `read` on `rules` (plus its own `ext` stream) with no access to `summary`, `detail.*`, `state` or other clients' `ext` streams. Leaving `core/unlock_request` out of `RULES_LOG_TYPES` means older builds ignore it without tripping missing-rules blocks; withholding a request is always the stricter side (the block stays up). Only a `device` client of `rule.subject` may send a counting `core/unlock_request`; ingest checks reject requests from apps, agents or other people.
+- **`core/unlock_answer` in the approver's own `ext` stream.** Every client — device, app or agent — already has an `ext` stream it may append to, and every device reads `"*"`. When an `app` or `agent` is admitted, its grant gives it both `append` and `read` on its own derived `ext` stream only (not other clients' `ext` streams; `GrantSummary` continues to report `read: ext` only when a client can read other `ext` streams). That lets a stateless agent read back which requests it has already answered and how much of a rule's cap it has used, while staying cryptographically isolated from usage and other apps.
+
+**How the exit compiles.** An approval way through (`WayHow::Approval { approver, condition }`) compiles to an ordinary `Exit` with `grants_ms: null` and `label: condition` (the plain-text instruction the bound person wrote when making the rule, such as `"500 new words in the thesis doc"`; immutable on the rule, shown to the approver with every request and to the bound person on the block screen, and never interpreted by Mast):
+
+```jsonc
+"unless": {
+  "when": {
+    "all": [
+      {
+        "aggregate": {
+          "source": {
+            "events": {
+              "type": "core/unlock_answer",
+              "from": "c_agent…",               // for Approver::Client; OR "from_person": "p_partner…" (min_version: 3)
+              "matching": { "rule": "r_…", "decision": "grant" }
+            }
+          },
+          "window": { "rolling_ms": 1800000 },  // the rule's fixed opens_minutes * 60_000
+          "scope": "local",
+          "cmp": "at_least",
+          "value": 1
+        }
+      }
+      // Optional cap (same shape as passes/tags):
+      // { "aggregate": { "source": <same>, "window": "day" | "week", "scope": "local", "cmp": "under", "value": cap + 1 } }
+    ]
+  },
+  "label": "500 new words in the thesis doc"
+}
+```
+
+Using a rolling window of `opens_minutes` without `grants_ms` (instead of a 60-second trigger + `exit_used` receipt) means an unlock starts cleanly at the answer's relay `received` time across every device simultaneously, even if the bound person's phone was asleep or offline when the approver answered, and avoids re-arm races on consecutive unlocks. The engine computes `lifted_until` for a lifted rolling-window exit from the latest counting grant's `received + rolling_ms`, so screens still show `"Open until HH:MM"`.
+
+**Verification rules (engine and node).** An event of type `core/unlock_answer` counts in an `events` source only when all of these hold:
+
+1. **Valid grant at `received`.** Checked at ingest and on revocation as for every event: an answer stamped at or after the approver's revocation or grant expiry is dropped and never counts.
+2. **Stamped by the relay.** Only events with `received` set count (unsent local answers never lift a block).
+3. **Named sender.**
+   - `from: "c_…"` matches only `sender == from`. Another app, another agent or a device of the same person cannot answer for the named client.
+   - `from_person: "p_…"` matches only a `device` client (`kind == device`) whose grant's `person == from_person`. Neither an app/agent of that person nor any client of the bound person can answer. `exit_of` refuses naming the rule's own `subject` as `from_person`.
+4. **Decision and rule.** `matching` requires `decision == "grant"` and `rule == r_…`. A `"decline"` answer never lifts the rule and never consumes the cap; it only closes the request and surfaces its `note`.
+5. **Request binding, expiry and single-answer deduplication.** When `request` is present on `core/unlock_answer`, the engine checks that:
+   - `request` names a stored `core/unlock_request` in `rules` from a valid `device` of `rule.subject` for the same `rule`, with `request.received <= answer.received <= request.expires_at`; an answer received after `expires_at` (for example after a network delay) counts for nothing and does not burn the cap.
+   - Among all `core/unlock_answer` events naming that `request` from senders matching the source's sender filter (`from` or `from_person`), only the earliest by `(received, id)` counts. A retry cannot double-count the cap or extend the window, and a later `grant` cannot flip an earlier `decline` on the same request.
+   - When `request` is omitted (reserved for future unsolicited grants such as a payment service emitting a grant on checkout without a prior request event), the answer counts directly at `answer.received` subject to sender, grant validity, rolling window and cap.
+6. **Cap and duration.** `core/unlock_answer` carries no duration; the rule fixes `opens_minutes` and any daily/weekly `cap` immutably. Even a misbehaving approver cannot grant longer than `opens_minutes` or exceed the cap (a grant past the cap makes `cmp: under` false and fails closed).
+7. **Replays.** Every `core/unlock_answer` has a unique event `id` and relay-assigned `received` time. Re-submitting an envelope returns its original `seq` and `received`, so an answer can never re-enter the rolling window after `received + opens_ms`.
+
+**What the approver can see today.**
+
+- **Agent or app approver:** With a grant of `read: [rules]` (and automatic read+append on its own `ext` stream), it cryptographically reads only the `rules` stream (rules and unlock requests) and its own `ext` stream (its own past answers). It holds no stream keys for `summary`, `detail.*`, `state` or other clients' `ext` streams, so it cannot read usage, opens, notifications, contributions or other apps' events unless separately granted.
+- **Partner's device (today):** A `device` grant on a multi-person account currently carries `streams: { "*": ["append", "read"] }` and receives keys for every stream. While the UI filters usage screens to each person's own devices, a partner's device is not cryptographically prevented from reading the bound person's usage streams today. Narrowing cross-person device grants (or splitting `summary` per person) is a separate change and requires no change to `core/unlock_request` or `core/unlock_answer`.
+
+**Adversarial properties and limits.**
+
+- An agent cannot make itself an approver of an existing rule (rules are immutable) or widen an existing exit. Adding a new block naming itself only tightens.
+- A revoked or expired approver can no longer satisfy the exit; the block fails closed until retired on its normal terms (or `retire.or_event`). UIs show when the named approver is no longer valid.
+- An unanswered request leaves the block in force and expires at `expires_at`.
+- Request flooding is bounded: the asking device allows at most one open request per rule at a time and enforces a cooldown (5 minutes) after a decline or expiry before another request on the same rule; the approver's inbox also collapses to at most one open request per rule.
+- If the bound person hosts an AI agent on their own machine, they hold its key file on disk and can prompt-inject their own agent; like an NFC tag, a self-hosted agent adds deliberate friction rather than cryptographic isolation from yourself, whereas a partner's device or a third-party service holds keys outside the bound person's control.
+
+**Left for later (and what they will need).**
+
+- **Delivery (push notifications, MCP Events SEP-3415, webhooks):** `core/unlock_request` is an ordinary event in `rules`, so `GET /watch` and relay `subscribe` already deliver it live; push/webhook wake-ups only need to watch for `core/unlock_request` without changing the wire format.
+- **Paid exits:** A payment service pairs as an `app` client (`c_pay`) named in `Approver::Client`, with `unless.url` pointing to checkout and `unless.label` stating the price and duration; once paid it publishes `core/unlock_answer` (`decision: "grant"`, `request` optional) to its own `ext` stream.
+- **Hosted connector / partner without a Mast install:** Either pairs as a minimal-grant `app`/`agent` client via `sdk/ts` holding `read: [rules]` + its own `ext` stream key, using the exact same events.
+
+**Older builds.** A `from_person` rule carries `min_version: 3`, so v1/v2 devices fail closed as a plain block until updated. A `from: "c_…"` rule needs no new rule syntax; setting `min_version: 3` on it ensures every device enforces `request` expiry and single-answer deduplication uniformly (failing closed on older devices), whereas `min_version: 1` lets v1/v2 devices accept the client's `core/unlock_answer` immediately while relying on the approver client to check expiry and deduplication. *(Decision for review: pick `min_version: 3` for all approval exits, or only for `from_person`.)*
 
 ## Grants
 

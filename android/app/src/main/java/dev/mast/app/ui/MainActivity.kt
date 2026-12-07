@@ -154,8 +154,12 @@ private fun Screens(nav: Nav) {
             val status = Mast.device.status()
             // A removed phone can no longer act for the account, so it has no inbox.
             val member = status.account != null && !status.removed
-            // The inbox counts proposals and rules about this person waiting for them to accept.
-            Frame(member, status.removed, if (member) Mast.device.proposals().size + rulesAwaitingYou(System.currentTimeMillis()).size else 0)
+            // The inbox counts proposals, rules about this person waiting to accept, and incoming unlock requests.
+            Frame(
+                member,
+                status.removed,
+                if (member) Mast.device.proposals().size + rulesAwaitingYou(System.currentTimeMillis()).size + unlockRequestsForYou().size else 0,
+            )
         }.getOrNull()
     }
     Column(

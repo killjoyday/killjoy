@@ -14,6 +14,7 @@ pub mod ingest;
 pub mod labels;
 pub mod releases;
 pub mod roster;
+pub mod unlock;
 pub mod usage;
 pub mod view;
 pub mod ways;

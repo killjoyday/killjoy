@@ -34,6 +34,10 @@ export function wayText(way: WayThrough): string {
       const earn = durationWords(how.minutes * MINUTE);
       return `${earn.charAt(0).toUpperCase()}${earn.slice(1)} of ${what} earns ${opens} of it, once a day.`;
     }
+    case 'approval': {
+      const cond = how.condition ? ` (${how.condition})` : '';
+      return `Approval opens it for ${opens}${capped}${cond}.`;
+    }
   }
 }
 
@@ -122,6 +126,41 @@ export function wayNow(state: WayState, zone: string, now: number, device = true
       const result = earnNow(state, how.minutes, opens, device);
       if (state.arrived_late) result.lines.push(ARRIVED_LATE);
       return result;
+    }
+    case 'approval': {
+      const lines: string[] = [];
+      if (how.condition) lines.push(`Condition: ${how.condition}`);
+      if (state.approver_valid === false) {
+        lines.push('The approver on this rule no longer has access.');
+        return { lines, action: null, spent: true };
+      }
+      if (state.open_request) {
+        const who = state.open_request.approver_name ?? 'your approver';
+        const waitLine =
+          state.open_request.status === 'pending_sync'
+            ? `Unlock request recorded. Waiting to reach the relay.`
+            : `Waiting for ${who} (expires ${at(state.open_request.expires_at)}).`;
+        lines.push(waitLine);
+        return { lines, action: null, spent: true };
+      }
+      if (state.last_answer?.decision === 'decline') {
+        lines.push(
+          state.last_answer.note
+            ? `Last request was declined: “${state.last_answer.note}”.`
+            : 'Last request was declined.',
+        );
+      }
+      if (state.retry_after !== undefined && state.retry_after > now) {
+        lines.push(`You can ask again ${at(state.retry_after)}.`);
+        return { lines, action: null, spent: true };
+      }
+      if (left === 0) {
+        lines.push(`No unlocks left ${window}.`);
+        return { lines, action: null, spent: true };
+      }
+      const leftText = left !== undefined && cap ? ` ${left} of ${cap.count} left ${window}.` : '';
+      lines.push(`Approval opens it for ${opens}.${leftText}`);
+      return { lines, action: device ? 'Ask for unlock' : null, spent: false };
     }
   }
 }

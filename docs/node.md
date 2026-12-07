@@ -119,7 +119,7 @@ The node runs `Engine::prune(&facts, &now, &Retention::default())` (9-day defaul
 
 Where the line sits between what the engine keeps and what SQLite keeps for local history views:
 
-- **Replayed into the engine on start-up (`engine_pruned = 0`):** everything `Engine::prune` keeps (rules, retirements, cancellations, mappings, approval attestations, unsent events, latest per-sender coordination state, the last 9 days of history, and any longer window an active rule reads), plus `core/directory` (which `rebuild_engine` reads to restore `ext` stream ownership).
+- **Replayed into the engine on start-up (`engine_pruned = 0`):** everything `Engine::prune` keeps (rules, retirements, cancellations, mappings, approval attestations, unsent events, latest per-sender coordination state, the last 9 days of history, and any longer window an active rule reads — including unexpired `core/unlock_request` events and any `core/unlock_request` referenced by a kept `core/unlock_answer`), plus `core/directory` (which `rebuild_engine` reads to restore `ext` stream ownership).
 - **Kept in SQLite for local history views, skipped on engine replay (`engine_pruned = 1`):** detailed history (`core/foreground`, `core/presence`, `core/usage`, `core/session`, `core/notification`, `core/receipt`, `core/report`, answered `core/proposal`, `app.*`, etc.) for **90 days** (`HISTORY_RETENTION_MS`), matching the dashboard's 90-day History screen and `GET /usage/*` / `GET /events` queries.
 - **Never pruned:** attestations in the account's `rules` stream (acceptances and the uses of a way through). The rules log counts every event there, so deleting one would make this device look as if it were missing rules.
 - **Kept permanently in SQLite (skipped on engine replay):** `core/capabilities` (slotted, one per device, for `GET /devices`), `core/total` (slotted daily category/service totals for long-term summaries), open (unanswered) `core/proposal` events, and the `proposal_accepted`/`proposal_declined` attestations for any proposal still in the store.
@@ -150,6 +150,16 @@ A claim that reached the relay after its day had ended opens nothing. `way_state
 The dashboard's "Use a pass…" is tested against a real standalone `mastd` (`web/e2e/device.spec.ts`): the pass opens the block on the device, the count on the page goes down, and `mast rules` agrees. "Ask to open it" and "Use it now" are tested against the demo's fake backend only.
 
 The engine counts such an attestation only from a device of the subject in `rules` (or `state`, where Android recorded them before), so nothing else can open a way through. What the node can't stop is a person forging their own device's events with its key or by editing `node.db` (`docs/security.md`, "What Mast does not try to stop"). A tag is a speed bump, not a lock: its id is in the rule, and a writable tag can copy it.
+
+### Approval ways through (unlock grants)
+
+A fifth way through, `WayHow::Approval { approver, condition }`, lets a block open for `opens_minutes` (with an optional daily or weekly cap) when a named `Approver::Client` (an admitted agent or app) or `Approver::Person` (any valid device of another person on the account) sends a `core/unlock_answer` with `decision: "grant"` (`docs/protocol.md`, "Unlock grants").
+
+- **Asking (`POST /rules/{id}/unlock-requests`, `Node::request_unlock`).** Under the node state lock, the node checks that the rule is a live block about this device's person with an approval way through, that the named approver is still valid (not revoked/expired, and for a person has at least one valid device), that the rule is not already lifted, that the cap has room, that no unanswered unexpired request is already open for the rule, and that the per-rule cooldown (5 minutes after a decline or expiry) has passed. It records a `core/unlock_request` (default expiry 1 hour, bounded to 1 minute–24 hours) in `rules` and sends it at once. `WayState` carries the active request, the latest answer (including a decline note), and whether the approver is still valid.
+- **Listing (`GET /unlock-requests`, `Node::unlock_requests`, and `MastClient.listUnlockRequests` in `sdk/ts`).** Returns requests for live rules whose approval exit names the caller (matching `from == me` or, on a device, `from_person == my_person`), or the person's own outgoing requests when queried from their device. Each entry carries only the rule's id, name, target summary, written `condition` (`unless.label`), `opens_minutes`, cap and uses so far, the requester's optional `note`, expiry, status and answer — never usage figures.
+- **Answering (`POST /unlock-requests/{event}/answer`, `Node::answer_unlock_request`, and `MastClient.answerUnlockRequest` in `sdk/ts`).** Checks that the request exists, belongs to a live rule naming this caller, has not expired and has not already been answered, and (for `"grant"`) that the cap has room; then records `core/unlock_answer` in this client's own `ext` stream and sends it at once.
+- **MCP (`list_unlock_requests`, `answer_unlock_request`).** `mast mcp` against a local `mastd` signs with that device's identity, so it can answer partner-approver rules (`from_person`) on a partner's machine and refuses rules that name a separate agent client (`from: c_…`). An AI agent that serves as its own approver (`from: c_agent`) runs with its own paired `agent` identity and minimal grant (`read: [rules]`, plus automatic read+append on its own `ext` stream) — via `sdk/ts` or a dedicated agent-identity MCP mode (`mast mcp --agent <dir>`). Its tool descriptions state plainly that it may only answer rules naming it and must verify the rule's written condition before granting.
+- **Templates and UI.** An "Ask someone first" template (and an "Approval" option in the rule editor's Temporary access picker) creates a rule with `WayHow::Approval`. The block screen shows the rule's written condition and `"Ask <Name>"` (or waiting/declined/removed state). On a partner's device, open incoming requests appear in the Inbox alongside proposals and rules awaiting acceptance.
 
 ## Standalone mode
 
@@ -255,6 +265,11 @@ Node::decide(&self, DecideQuery) -> Result<Decision>                      // GET
 Node::add_attestation(&self, Attestation) -> Result<Recorded>             // POST /attestations
 Node::use_way(&self, RuleId, WayUse) -> Result<WayUsed>                   // POST /rules/{id}/way
 Node::scan_tag(&self, RuleId, &str) -> Result<WayUsed>                    // Android's tag reader only
+
+// Unlock grants
+Node::request_unlock(&self, RuleId, RequestUnlock) -> Result<UnlockRequestCreated>  // POST /rules/{id}/unlock-requests
+Node::unlock_requests(&self, UnlockRequestsQuery) -> Result<UnlockRequests>         // GET /unlock-requests
+Node::answer_unlock_request(&self, EventId, AnswerUnlock) -> Result<UnlockAnswered> // POST /unlock-requests/{event}/answer
 
 // Proposals
 Node::proposals(&self) -> Result<Proposals>                               // GET /proposals

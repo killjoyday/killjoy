@@ -274,6 +274,7 @@ fn an_unlock_resets_a_session_count_of_other_events() {
         source: Source::Events {
             kind: "app.focus/session".into(),
             from: None,
+            from_person: None,
             field: None,
             matching: Default::default(),
         },

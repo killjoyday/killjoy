@@ -277,6 +277,7 @@ fn focus_minutes() -> Source {
     Source::Events {
         kind: "app.focus/session".into(),
         from: Some(focus_app()),
+        from_person: None,
         field: Some("minutes".into()),
         matching: Default::default(),
     }

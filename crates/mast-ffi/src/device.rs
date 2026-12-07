@@ -13,10 +13,10 @@ use mast_model::{
     RuleKind, RuleTime, SessionKind, StreamClass, TimeMs,
 };
 use mast_node::api::{
-    AcceptPairing, AccountLinkState, AdmitPerson, CreateAccount, DecideQuery, DeclineProposal,
-    DeviceInfo, EventsQuery, InspectPairing, Interval, JoinAsPerson, NewEvent, NewRule, Order,
-    PairingState, RuleState, StartAccountLink, StartPairing, UsageDetailQuery, WatchMessage,
-    WayUse,
+    AcceptPairing, AccountLinkState, AdmitPerson, AnswerUnlock, CreateAccount, DecideQuery,
+    DeclineProposal, DeviceInfo, EventsQuery, InspectPairing, Interval, JoinAsPerson, NewEvent,
+    NewRule, Order, PairingState, RequestUnlock, RuleState, StartAccountLink, StartPairing,
+    UnlockRequestsQuery, UsageDetailQuery, WatchMessage, WayUse,
 };
 use mast_node::clock::Clock;
 use mast_node::{Node, NodeConfig};
@@ -50,6 +50,8 @@ use crate::types::{
     ExitState, MissingRulesView, Observation, ObservationKind, PairingAcceptedView,
     PairingCancelledView, PairingStartedView, PairingStateView, Progress, ReceiptOutcome,
     ReleaseStartedView, ReleaseView, ReleasesView, Restriction, RuleView, SiteUsage,
+    UnlockAnsweredView, UnlockDecisionView, UnlockRequestCreatedView, UnlockRequestStatusView,
+    UnlockRequestView,
 };
 
 #[derive(Default)]
@@ -1035,6 +1037,80 @@ impl Device {
         self.runtime
             .block_on(node.decline_proposal(event, DeclineProposal { reason }))?;
         Ok(())
+    }
+
+    /// Sends a `core/unlock_request` asking the approver on `rule_id` for a
+    /// temporary unlock.
+    pub fn request_unlock(
+        &self,
+        rule_id: String,
+        note: Option<String>,
+        expires_in_ms: Option<u64>,
+    ) -> Result<UnlockRequestCreatedView, DeviceError> {
+        let id = RuleId::parse(&rule_id).map_err(|e| DeviceError::Invalid(e.to_string()))?;
+        let node = self.node();
+        let created = self.runtime.block_on(node.request_unlock(
+            id,
+            RequestUnlock {
+                note,
+                expires_in_ms,
+            },
+        ))?;
+        Ok(UnlockRequestCreatedView {
+            event_id: created.event.to_string(),
+            expires_at: created.expires_at.0,
+            exit_state: ExitState::from(&created.way),
+        })
+    }
+
+    /// Lists unlock requests visible to this device.
+    pub fn unlock_requests(
+        &self,
+        status: Option<UnlockRequestStatusView>,
+        for_me: bool,
+        rule_id: Option<String>,
+    ) -> Result<Vec<UnlockRequestView>, DeviceError> {
+        let rule = rule_id
+            .map(|r| RuleId::parse(&r).map_err(|e| DeviceError::Invalid(e.to_string())))
+            .transpose()?;
+        let node = self.node();
+        let listed = self
+            .runtime
+            .block_on(node.unlock_requests(UnlockRequestsQuery {
+                status: status.map(Into::into),
+                for_me,
+                rule,
+            }))?;
+        Ok(listed
+            .requests
+            .iter()
+            .map(UnlockRequestView::from)
+            .collect())
+    }
+
+    /// Grants or declines an open unlock request (`core/unlock_answer`).
+    pub fn answer_unlock_request(
+        &self,
+        request_event_id: String,
+        decision: UnlockDecisionView,
+        note: Option<String>,
+    ) -> Result<UnlockAnsweredView, DeviceError> {
+        let event =
+            EventId::parse(&request_event_id).map_err(|e| DeviceError::Invalid(e.to_string()))?;
+        let node = self.node();
+        let answered = self.runtime.block_on(node.answer_unlock_request(
+            event,
+            AnswerUnlock {
+                decision: decision.into(),
+                note,
+            },
+        ))?;
+        Ok(UnlockAnsweredView {
+            event_id: answered.event.to_string(),
+            request_event_id: answered.request.to_string(),
+            decision: answered.decision.into(),
+            lifted_until: answered.lifted_until.map(|t| t.0),
+        })
     }
 
     pub fn devices(&self) -> Result<Vec<DeviceInfoView>, DeviceError> {

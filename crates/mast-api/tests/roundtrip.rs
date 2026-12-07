@@ -875,3 +875,114 @@ async fn agent_admission_and_proposals_roundtrip() {
 
     server.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn unlock_grants_roundtrip() {
+    let backend = FakeBackend::new();
+    let now = TimeMs(1_700_000_000_000);
+    backend.set_now(Some(now));
+    let added = backend
+        .add_from_template(Template::AskSomeone(AskSomeone {
+            target: Target::Any(vec![Matcher::Service("youtube".into())]),
+            approver: mast_model::Approver::Client {
+                client: mast_model::ClientId::new_unchecked(testing::DEVICE),
+            },
+            condition: Some("Show finished draft".into()),
+            opens_minutes: 20,
+            cap: Some(WayCap {
+                count: 2,
+                per: WayPer::Day,
+            }),
+            action: vec![Action::Block { close: true }],
+            terms: Terms {
+                name: Some("Draft gate".into()),
+                ..Default::default()
+            },
+        }))
+        .await
+        .unwrap();
+    // Wire the approval way_through onto FakeBackend's rule state.
+    backend.insert_rule(added.rule.clone(), now, |s| {
+        s.way_through = Some(WayState {
+            way: WayThrough {
+                how: WayHow::Approval {
+                    approver: mast_model::Approver::Client {
+                        client: mast_model::ClientId::new_unchecked(testing::DEVICE),
+                    },
+                    condition: Some("Show finished draft".into()),
+                },
+                opens_minutes: 20,
+                cap: Some(WayCap {
+                    count: 2,
+                    per: WayPer::Day,
+                }),
+            },
+            used: Some(0),
+            opens_at: None,
+            earned_seconds: None,
+            waiting_for_relay: None,
+            arrived_late: false,
+            open_request: None,
+            last_answer: None,
+            approver_valid: Some(true),
+            retry_after: None,
+        });
+    });
+
+    let server = Server::start(backend).await;
+    let client = Client::new(&server.socket);
+
+    let req = client
+        .request_unlock(
+            &added.rule.id,
+            &RequestUnlock {
+                note: Some("Draft is ready".into()),
+                expires_in_ms: Some(1_800_000),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(req.expires_at, now.plus(1_800_000));
+    assert!(req.way.open_request.is_some());
+
+    let list = client
+        .unlock_requests(&UnlockRequestsQuery {
+            status: Some(UnlockRequestStatus::Open),
+            for_me: true,
+            rule: Some(added.rule.id.clone()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list.requests.len(), 1);
+    assert_eq!(list.requests[0].event, req.event);
+    assert!(list.requests[0].can_answer);
+    assert_eq!(
+        list.requests[0].condition.as_deref(),
+        Some("Show finished draft")
+    );
+
+    let ans = client
+        .answer_unlock_request(
+            &req.event,
+            &AnswerUnlock {
+                decision: mast_model::UnlockDecision::Grant,
+                note: Some("Looks good".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(ans.request, req.event);
+    assert_eq!(ans.decision, mast_model::UnlockDecision::Grant);
+    assert_eq!(ans.lifted_until, Some(now.plus(20 * TimeMs::MINUTE)));
+
+    let open = client
+        .unlock_requests(&UnlockRequestsQuery {
+            status: Some(UnlockRequestStatus::Open),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(open.requests.is_empty());
+
+    server.stop().await.unwrap();
+}

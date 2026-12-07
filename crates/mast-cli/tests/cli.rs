@@ -1166,6 +1166,10 @@ fn a_blocks_way_through_is_shown_and_used() {
             earned_seconds: None,
             arrived_late: false,
             waiting_for_relay: None,
+            open_request: None,
+            last_answer: None,
+            approver_valid: None,
+            retry_after: None,
         });
     });
 

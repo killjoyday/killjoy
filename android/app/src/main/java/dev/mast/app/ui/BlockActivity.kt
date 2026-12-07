@@ -51,6 +51,8 @@ import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.ReceiptOutcome
 import uniffi.mast_ffi.RuleView
+import uniffi.mast_ffi.UnlockDecisionView
+import uniffi.mast_ffi.UnlockRequestStatusView
 
 /**
  * What someone sees in place of an app a rule is holding, or of a site in a
@@ -287,11 +289,12 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
     val exit = rule.draft.exit
     val state = rule.exit
     val hasBuiltIn = exit != null && state != null
-    val customLabel = rule.exitLabel?.takeIf { it.isNotBlank() }
+    val customLabel = if (exit?.how is ExitHow.Approval) null else rule.exitLabel?.takeIf { it.isNotBlank() }
     val customUrl = rule.exitUrl?.takeIf { it.startsWith("https://") }
     if (!hasBuiltIn && customLabel == null && customUrl == null) return
     val context = LocalContext.current
     var error by remember(rule.id) { mutableStateOf<String?>(null) }
+    var unlockNote by remember(rule.id) { mutableStateOf("") }
 
     Heading("Temporary access")
     if (hasBuiltIn) {
@@ -380,6 +383,64 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
                 }
                 if (state.arrivedLate) {
                     Quiet("This claim reached the relay too late to count for the day it was earned.", Modifier.padding(top = 6.dp))
+                }
+            }
+
+            is ExitHow.Approval -> {
+                how.condition?.takeIf { it.isNotBlank() }?.let { cond ->
+                    Text("Condition: $cond", style = MastType.body, color = colors.ink)
+                    Gap(8.dp)
+                }
+                val openReq = state.openRequest
+                val lastAns = state.lastAnswer
+                val retryAt = state.retryAfter
+                when {
+                    state.approverValid == false -> {
+                        Text("The approver on this rule no longer has access.", style = MastType.body, color = colors.fog)
+                    }
+                    openReq != null -> {
+                        val who = openReq.approverName?.takeIf { it.isNotBlank() } ?: "your approver"
+                        if (openReq.status == UnlockRequestStatusView.PENDING_SYNC) {
+                            Text("Unlock request recorded. Waiting to sync with the relay.", style = MastType.body, color = colors.ink)
+                        } else {
+                            Text("Waiting for $who to respond.", style = MastType.body, color = colors.ink)
+                            Quiet("Expires ${atTime(openReq.expiresAt, now)}.", Modifier.padding(top = 4.dp))
+                        }
+                    }
+                    retryAt != null && retryAt > now -> {
+                        if (lastAns?.decision == UnlockDecisionView.DECLINE) {
+                            val noteText = lastAns.note?.takeIf { it.isNotBlank() }?.let { ": “$it”" }.orEmpty()
+                            Text("Last request was declined$noteText.", style = MastType.body, color = colors.fog)
+                        }
+                        Quiet("You can ask again ${atTime(retryAt, now)}.", Modifier.padding(top = 4.dp))
+                    }
+                    left == 0 -> {
+                        Text("No unlocks left $window.", style = MastType.body, color = colors.fog)
+                    }
+                    else -> {
+                        if (lastAns?.decision == UnlockDecisionView.DECLINE) {
+                            val noteText = lastAns.note?.takeIf { it.isNotBlank() }?.let { ": “$it”" }.orEmpty()
+                            Quiet("Last request was declined$noteText.", Modifier.padding(bottom = 8.dp))
+                        }
+                        val leftNote = left?.let { " ($it left $window)" }.orEmpty()
+                        Text("Ask for $opens of access.$leftNote", style = MastType.body, color = colors.ink)
+                        Gap(8.dp)
+                        OutlinedTextField(
+                            value = unlockNote,
+                            onValueChange = { unlockNote = it.take(500) },
+                            placeholder = { Text("Optional note for your approver", style = MastType.small, color = colors.fog) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        Gap(8.dp)
+                        TextAction("Request unlock") {
+                            attempt {
+                                val note = unlockNote.trim().ifEmpty { null }
+                                Mast.device.requestUnlock(rule.id, note, null)
+                                unlockNote = ""
+                            }
+                        }
+                    }
                 }
             }
         }

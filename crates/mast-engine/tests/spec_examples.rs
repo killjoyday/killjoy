@@ -11,6 +11,7 @@ fn focus_minutes_at_least(minutes: f64) -> Condition {
         source: Source::Events {
             kind: "app.focus/session".into(),
             from: Some(focus_app()),
+            from_person: None,
             field: Some("minutes".into()),
             matching: Default::default(),
         },

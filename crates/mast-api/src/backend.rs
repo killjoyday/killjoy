@@ -3,14 +3,15 @@ use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
 
 use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
-    AccountLinkState, AccountSignInStatus, AdmitPerson, ApiError, BrowserDecision,
+    AccountLinkState, AccountSignInStatus, AdmitPerson, AnswerUnlock, ApiError, BrowserDecision,
     BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount,
     DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, Events, EventsQuery,
     InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled,
     PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded,
-    ReleaseStarted, Releases, RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules,
-    SetTimeRelay, StartAccountLink, StartPairing, Status, Template, UsageDetail, UsageDetailQuery,
-    UsageSummary, UsageSummaryQuery, WatchMessage, WayUse, WayUsed,
+    ReleaseStarted, Releases, RequestUnlock, RetireStarted, RuleAccepted, RuleAdded,
+    RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing, Status, Template,
+    UnlockAnswered, UnlockRequestCreated, UnlockRequests, UnlockRequestsQuery, UsageDetail,
+    UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WayUse, WayUsed,
 };
 
 /// Every message the node produces, from the moment of subscribing. Ends
@@ -103,6 +104,31 @@ pub trait Backend: Send + Sync + 'static {
     /// it as the rule would count it.
     async fn use_way(&self, _rule: RuleId, _use: WayUse) -> Result<WayUsed, ApiError> {
         Err(ApiError::unavailable("ways through not implemented"))
+    }
+    /// `POST /rules/{id}/unlock-requests`: asks the rule's approver for a
+    /// temporary unlock.
+    async fn request_unlock(
+        &self,
+        _rule: RuleId,
+        _request: RequestUnlock,
+    ) -> Result<UnlockRequestCreated, ApiError> {
+        Err(ApiError::unavailable("unlock grants not implemented"))
+    }
+    /// `GET /unlock-requests`: lists unlock requests visible to this device.
+    async fn unlock_requests(
+        &self,
+        _query: UnlockRequestsQuery,
+    ) -> Result<UnlockRequests, ApiError> {
+        Err(ApiError::unavailable("unlock grants not implemented"))
+    }
+    /// `POST /unlock-requests/{event}/answer`: grants or declines an open
+    /// unlock request.
+    async fn answer_unlock_request(
+        &self,
+        _event: EventId,
+        _answer: AnswerUnlock,
+    ) -> Result<UnlockAnswered, ApiError> {
+        Err(ApiError::unavailable("unlock grants not implemented"))
     }
     /// `POST /rules/{id}/retire`.
     async fn retire_rule(&self, rule: RuleId) -> Result<RetireStarted, ApiError>;

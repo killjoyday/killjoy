@@ -186,6 +186,7 @@ fn events_sources_filter_by_sender_and_data() {
             source: Source::Events {
                 kind: "app.school/due".into(),
                 from: Some(focus_app()),
+                from_person: None,
                 field: None,
                 matching,
             },

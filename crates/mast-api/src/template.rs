@@ -3,11 +3,12 @@
 
 use mast_engine::templates::{self, Basics};
 use mast_model::{
-    Action, Matcher, PersonId, RetireTerms, Rule, RuleId, RuleTime, Source, Target, TimeMs,
+    approval_exit, Action, Approver, Condition, Matcher, PersonId, RetireTerms, Rule, RuleId,
+    RuleKind, RuleTime, Source, Target, TimeMs, Window, MAX_UNLOCK_NOTE_CHARS,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::ApiError;
+use crate::{ApiError, WayCap, WayPer};
 
 /// The request body: `{ "template": "daily_limit", "params": { … } }`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -20,6 +21,7 @@ pub enum Template {
     BreakTheLoop(BreakTheLoop),
     EarnIt(EarnIt),
     LockNow(LockNow),
+    AskSomeone(AskSomeone),
 }
 
 /// Params every template takes. All are optional.
@@ -130,6 +132,28 @@ pub struct LockNow {
     pub terms: Terms,
 }
 
+/// Blocks the target until `approver` grants a temporary unlock after checking
+/// `condition`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct AskSomeone {
+    pub target: Target,
+    pub approver: Approver,
+    /// Plain-text condition for the approver to check (stored in `unless.label`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    /// How long each approved unlock lasts, in minutes.
+    pub opens_minutes: u32,
+    /// Optional cap on how many unlocks are allowed per day or week.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<WayCap>,
+    /// Defaults to `[{ "do": "block", "close": true }]`.
+    #[serde(default = "default_action")]
+    pub action: Vec<Action>,
+    #[serde(flatten)]
+    pub terms: Terms,
+}
+
 impl Template {
     pub fn name(&self) -> &'static str {
         match self {
@@ -139,6 +163,7 @@ impl Template {
             Self::BreakTheLoop(_) => "break_the_loop",
             Self::EarnIt(_) => "earn_it",
             Self::LockNow(_) => "lock_now",
+            Self::AskSomeone(_) => "ask_someone",
         }
     }
 
@@ -213,6 +238,67 @@ impl Template {
                     p.allow,
                 )
             }
+            Self::AskSomeone(p) => {
+                if p.opens_minutes == 0 {
+                    return Err(ApiError::bad_request("opens_minutes must be positive"));
+                }
+                if let Some(cap) = p.cap {
+                    if cap.count == 0 {
+                        return Err(ApiError::bad_request("cap.count must be positive"));
+                    }
+                }
+                let condition = p.condition.and_then(|s| {
+                    let t = s.trim();
+                    (!t.is_empty()).then(|| t.to_owned())
+                });
+                if condition
+                    .as_deref()
+                    .is_some_and(|c| c.chars().count() > MAX_UNLOCK_NOTE_CHARS)
+                {
+                    return Err(ApiError::bad_request(format!(
+                        "condition must be at most {MAX_UNLOCK_NOTE_CHARS} characters"
+                    )));
+                }
+                let b = basics(p.terms, committed);
+                if matches!(&p.approver, Approver::Person { person: who } if who == &b.person) {
+                    return Err(ApiError::bad_request(
+                        "you cannot be the approver on your own unlock rule",
+                    ));
+                }
+                let cap = p.cap.map(|c| {
+                    (
+                        c.count,
+                        match c.per {
+                            WayPer::Day => Window::Day,
+                            WayPer::Week => Window::Week,
+                        },
+                    )
+                });
+                let exit = approval_exit(
+                    &b.id,
+                    &p.approver,
+                    u64::from(p.opens_minutes) * 60_000,
+                    cap,
+                    condition,
+                );
+                let mut rule = Rule {
+                    id: b.id,
+                    owner: b.person.clone(),
+                    subject: b.person,
+                    kind: RuleKind::Block,
+                    name: "Ask someone first".into(),
+                    target: p.target,
+                    when: Condition::Always,
+                    action: p.action,
+                    unless: Some(exit),
+                    time: b.time,
+                    retire: b.retire,
+                    on_silence: Default::default(),
+                    min_version: 3,
+                };
+                rule.min_version = rule.required_version();
+                rule
+            }
         };
         let mut rule = rule;
         if let Some(name) = name {
@@ -232,6 +318,7 @@ impl Template {
             Self::BreakTheLoop(p) => &p.terms,
             Self::EarnIt(p) => &p.terms,
             Self::LockNow(p) => &p.terms,
+            Self::AskSomeone(p) => &p.terms,
         }
     }
 }
