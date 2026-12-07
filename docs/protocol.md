@@ -404,7 +404,7 @@ All paths are under `/v1`. Errors are `{ "error": { "code": "â€¦", "message": "â
 | Method and path | Purpose |
 |---|---|
 | `GET /time` | `{ "now": ms }` |
-| `POST /accounts` | Create an account. Body `{ "account", "root_grant", "signup_token" }`. Signed by the root key. The root grant must be a version 2 root grant with its person signature. `signup_token` must match the relay's `SIGNUP_TOKEN` secret when one is set. |
+| `POST /accounts` | Create an account. Body `{ "account", "root_grant", "signup_token"?, "signup_ticket"? }`. Signed by the root key. The root grant must be a version 2 root grant with its person signature. When `SIGNUP_TOKEN` or `SIGNUP_TICKET_KEYS` is set, either `signup_token` must match `SIGNUP_TOKEN`, or `signup_ticket` must verify under one of `SIGNUP_TICKET_KEYS` (comma-separated base64url Ed25519 public keys) with `relay` equal to the relay's origin, `exp` in the future and an unused `jti` (`docs/accounts.md`, "A new account"). |
 | `GET /accounts/{a}` | `{ "account", "roots": ["b64"], "created_at" }` |
 | `POST /accounts/{a}/grants` | Register a grant. Body `{ "grant" }`. Only version 2 grants; a version 1 grant is `bad_request`. |
 | `GET /accounts/{a}/grants` | `{ "grants": [{ "grant", "registered_at" }], "revocations": [{ "revocation", "registered_at" }], "prunes": [{ "prune", "registered_at" }] }`. A relay from before pruning leaves out `prunes`. |

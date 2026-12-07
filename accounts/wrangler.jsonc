@@ -1,0 +1,130 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mast-accounts",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "accounts.mast.day", "custom_domain": true }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "mast-accounts",
+      "database_id": "REPLACE_WITH_D1_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
+  // Per-address edge rate limits (Cloudflare Workers Rate Limiting binding).
+  // Keep RL_*_PERIOD_S in vars in step with each binding's simple.period so
+  // Retry-After matches the configured window.
+  // Namespace ids are distinct from mast-relay (473101-473203).
+  "ratelimits": [
+    {
+      "name": "RL_SIGNIN_START",
+      "namespace_id": "473301",
+      "simple": { "limit": 20, "period": 60 }
+    },
+    {
+      "name": "RL_CODE_CHECK",
+      "namespace_id": "473302",
+      "simple": { "limit": 20, "period": 60 }
+    },
+    {
+      "name": "RL_LINK_WRITE",
+      "namespace_id": "473303",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RL_TICKET",
+      "namespace_id": "473304",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ],
+  "vars": {
+    "RELAY_URL": "https://relay.mast.day",
+    "WEBAUTHN_RP_ID": "mast.day",
+    "EMAIL_FROM_ADDRESS": "sign-in@mast.day",
+    "EMAIL_FROM_NAME": "Mast",
+    // Providers without a client id are not offered.
+    "GOOGLE_CLIENT_ID": "",
+    "GITHUB_CLIENT_ID": "",
+    // Never set to "1" in production.
+    "DEV_EMAIL_OUTBOX": "0",
+    "RL_SIGNIN_START_PERIOD_S": "60",
+    "RL_CODE_CHECK_PERIOD_S": "60",
+    "RL_LINK_WRITE_PERIOD_S": "60",
+    "RL_TICKET_PERIOD_S": "60"
+  },
+  // Required Worker secrets:
+  //   BUNDLE_KEY            - 32-byte key (base64url, no padding) for encrypting sign-in mode bundles at rest
+  //   TICKET_SIGNING_KEY    - 32-byte Ed25519 seed (base64url, no padding) for signing signup tickets
+  // Optional Worker secrets (required when the corresponding *_CLIENT_ID is set):
+  //   GOOGLE_CLIENT_SECRET
+  //   GITHUB_CLIENT_SECRET
+  "secrets": { "required": ["BUNDLE_KEY", "TICKET_SIGNING_KEY"] },
+  // Never log query strings (OAuth callbacks and email links carry tokens in query params).
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    },
+    "traces": { "enabled": true }
+  },
+  "env": {
+    "test": {
+      "routes": [],
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "mast-accounts",
+          "database_id": "REPLACE_WITH_D1_ID",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "ratelimits": [
+        {
+          "name": "RL_SIGNIN_START",
+          "namespace_id": "473401",
+          "simple": { "limit": 100000, "period": 60 }
+        },
+        {
+          "name": "RL_CODE_CHECK",
+          "namespace_id": "473402",
+          "simple": { "limit": 100000, "period": 60 }
+        },
+        {
+          "name": "RL_LINK_WRITE",
+          "namespace_id": "473403",
+          "simple": { "limit": 100000, "period": 60 }
+        },
+        {
+          "name": "RL_TICKET",
+          "namespace_id": "473404",
+          "simple": { "limit": 100000, "period": 60 }
+        }
+      ],
+      "vars": {
+        "RELAY_URL": "https://relay.mast.day",
+        // Empty RP ID falls back to the request hostname for local dev and tests.
+        "WEBAUTHN_RP_ID": "",
+        "EMAIL_FROM_ADDRESS": "sign-in@mast.day",
+        "EMAIL_FROM_NAME": "Mast",
+        "GOOGLE_CLIENT_ID": "",
+        "GITHUB_CLIENT_ID": "",
+        "DEV_EMAIL_OUTBOX": "1",
+        "RL_SIGNIN_START_PERIOD_S": "60",
+        "RL_CODE_CHECK_PERIOD_S": "60",
+        "RL_LINK_WRITE_PERIOD_S": "60",
+        "RL_TICKET_PERIOD_S": "60"
+      },
+      "secrets": { "required": ["BUNDLE_KEY", "TICKET_SIGNING_KEY"] }
+    }
+  }
+}

@@ -38,6 +38,24 @@ export class Pairing extends DurableObject<Env> {
     return "stored";
   }
 
+  /**
+   * Marks a signup ticket `jti` as spent until `exp` (keyed as `"ticket:" + jti`,
+   * which cannot collide with a 16-char base32 pairing id). Returns `true` on the
+   * first call and `false` if already spent.
+   */
+  async consumeTicket(exp: number): Promise<boolean> {
+    const now = Date.now();
+    const existingExp = this.kv.get<number>("ticket_exp");
+    if (existingExp !== undefined && now < existingExp) {
+      return false;
+    }
+    this.kv.put("ticket_exp", exp);
+    const maxRetention = now + 7 * 24 * 60 * 60 * 1000;
+    const alarmAt = Math.max(now + 60_000, Math.min(exp + 60_000, maxRetention));
+    await this.ctx.storage.setAlarm(alarmAt);
+    return true;
+  }
+
   override async alarm(): Promise<void> {
     await this.clear();
   }

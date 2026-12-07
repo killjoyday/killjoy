@@ -1,0 +1,569 @@
+// Browser client entry point for mast-accounts (/assets/app.js).
+// Dispatches by <main data-page="..."> with zero inline scripts.
+
+import {
+  type BundleShape,
+  EncKeyPair,
+  b64,
+  buildSignedKeeperRevocation,
+  fromB64,
+  openAttachedBundle,
+  openPasskeyBox,
+  randomBytes,
+  sealLinkAnswer,
+  sealPasskeyBox,
+} from "./crypto.ts";
+import { evalPasskeyPrf, registerPasskey, signInWithPasskey, webauthnAvailable } from "./webauthn.ts";
+
+function showText(id: string, text: string | null): void {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (text === null) {
+    el.textContent = "";
+    el.classList.add("hidden");
+  } else {
+    el.textContent = text;
+    el.classList.remove("hidden");
+  }
+}
+
+async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      accept: "application/json",
+      ...(init?.body ? { "content-type": "application/json" } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: { message?: string } };
+  if (!res.ok) {
+    throw new Error(data.error?.message ?? `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+// --- Sign-in page -----------------------------------------------------------
+
+function initSignInPage(main: HTMLElement): void {
+  const nextUrl = main.dataset.next || "/account";
+  const passkeyBtn = document.getElementById("passkey-signin-btn") as HTMLButtonElement | null;
+  if (passkeyBtn) {
+    if (!webauthnAvailable()) {
+      passkeyBtn.disabled = true;
+      passkeyBtn.textContent = "Passkeys unavailable in this browser";
+    } else {
+      passkeyBtn.addEventListener("click", async () => {
+        showText("signin-error", null);
+        passkeyBtn.disabled = true;
+        try {
+          const redirect = await signInWithPasskey(nextUrl);
+          window.location.assign(redirect);
+        } catch (err) {
+          showText("signin-error", err instanceof Error ? err.message : "Passkey sign-in failed.");
+          passkeyBtn.disabled = false;
+        }
+      });
+    }
+  }
+
+  const startForm = document.getElementById("email-start-form") as HTMLFormElement | null;
+  const verifyForm = document.getElementById("email-verify-form") as HTMLFormElement | null;
+  const emailInput = document.getElementById("signin-email") as HTMLInputElement | null;
+  const verifyEmail = document.getElementById("verify-email") as HTMLInputElement | null;
+  const codeInput = document.getElementById("verify-code") as HTMLInputElement | null;
+
+  startForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showText("signin-error", null);
+    const email = emailInput?.value.trim() ?? "";
+    try {
+      const data = await apiJson<{ sent: boolean; message: string }>("/auth/email/start", {
+        method: "POST",
+        body: JSON.stringify({ email, next: nextUrl }),
+      });
+      showText("email-status", data.message);
+      if (verifyEmail) verifyEmail.value = email;
+      verifyForm?.classList.remove("hidden");
+      codeInput?.focus();
+    } catch (err) {
+      showText("signin-error", err instanceof Error ? err.message : "Could not send sign-in code.");
+    }
+  });
+
+  verifyForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    showText("signin-error", null);
+    try {
+      const data = await apiJson<{ ok: boolean; redirect: string }>("/auth/email/verify", {
+        method: "POST",
+        body: JSON.stringify({
+          email: verifyEmail?.value ?? emailInput?.value ?? "",
+          code: codeInput?.value ?? "",
+        }),
+      });
+      window.location.assign(data.redirect || "/account");
+    } catch (err) {
+      showText("signin-error", err instanceof Error ? err.message : "Invalid or expired code.");
+    }
+  });
+}
+
+// --- Account page -----------------------------------------------------------
+
+type BundleApiResponse =
+  | { mode: "service"; bundle: BundleShape; updated_at: number }
+  | {
+      mode: "passkey";
+      box: string;
+      passkey_credential_id: string;
+      prf_salt: string;
+      user_id: string;
+      updated_at: number;
+    };
+
+function initAccountPage(main: HTMLElement): void {
+  const userId = main.dataset.userId ?? "";
+
+  const clearMessages = () => {
+    showText("account-status", null);
+    showText("account-error", null);
+  };
+
+  // Add passkey
+  const addPasskeyBtn = document.getElementById("add-passkey-btn") as HTMLButtonElement | null;
+  if (addPasskeyBtn) {
+    if (!webauthnAvailable()) {
+      addPasskeyBtn.disabled = true;
+    } else {
+      addPasskeyBtn.addEventListener("click", async () => {
+        clearMessages();
+        showText("passkey-note", null);
+        addPasskeyBtn.disabled = true;
+        try {
+          const saved = await registerPasskey("Passkey");
+          if (!saved.prf_supported) {
+            showText(
+              "passkey-note",
+              "Passkey added. Your browser or authenticator did not report WebAuthn PRF support, so it works for sign-in mode only and cannot be used for passkey lock.",
+            );
+            // Reload after a short beat so the list updates, or keep notice visible via reload button
+            setTimeout(() => window.location.reload(), 1500);
+          } else {
+            window.location.reload();
+          }
+        } catch (err) {
+          showText("account-error", err instanceof Error ? err.message : "Could not add passkey.");
+          addPasskeyBtn.disabled = false;
+        }
+      });
+    }
+  }
+
+  // Connect Google / GitHub
+  document.querySelectorAll<HTMLButtonElement>("[data-connect-oauth]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      clearMessages();
+      const provider = btn.dataset.connectOauth;
+      if (!provider) return;
+      btn.disabled = true;
+      try {
+        const data = await apiJson<{ url: string }>(`/auth/${provider}/connect`, {
+          method: "POST",
+          body: "{}",
+        });
+        window.location.assign(data.url);
+      } catch (err) {
+        showText("account-error", err instanceof Error ? err.message : "Could not connect provider.");
+        btn.disabled = false;
+      }
+    });
+  });
+
+  // Remove identity
+  document.querySelectorAll<HTMLButtonElement>("[data-remove-identity]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      clearMessages();
+      const id = btn.dataset.removeIdentity;
+      if (!id) return;
+      btn.disabled = true;
+      try {
+        await apiJson(`/api/identities/${encodeURIComponent(id)}`, { method: "DELETE" });
+        window.location.reload();
+      } catch (err) {
+        showText("account-error", err instanceof Error ? err.message : "Could not remove sign-in method.");
+        btn.disabled = false;
+      }
+    });
+  });
+
+  // Remove passkey
+  document.querySelectorAll<HTMLButtonElement>("[data-remove-passkey]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      clearMessages();
+      const id = btn.dataset.removePasskey;
+      if (!id) return;
+      btn.disabled = true;
+      try {
+        await apiJson(`/api/passkeys/${encodeURIComponent(id)}`, { method: "DELETE" });
+        window.location.reload();
+      } catch (err) {
+        showText("account-error", err instanceof Error ? err.message : "Could not remove passkey.");
+        btn.disabled = false;
+      }
+    });
+  });
+
+  // Email change (prove new address before old one is dropped)
+  const emailStartForm = document.getElementById("change-email-start-form") as HTMLFormElement | null;
+  const emailVerifyForm = document.getElementById("change-email-verify-form") as HTMLFormElement | null;
+  const newEmailInput = document.getElementById("new-email-input") as HTMLInputElement | null;
+  const pendingEmail = document.getElementById("change-email-pending") as HTMLInputElement | null;
+  const changeCodeInput = document.getElementById("change-email-code") as HTMLInputElement | null;
+
+  emailStartForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearMessages();
+    const email = newEmailInput?.value.trim() ?? "";
+    try {
+      const data = await apiJson<{ sent: boolean; message: string }>("/api/account/email/start", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      });
+      showText("account-status", data.message);
+      if (pendingEmail) pendingEmail.value = email;
+      emailVerifyForm?.classList.remove("hidden");
+      changeCodeInput?.focus();
+    } catch (err) {
+      showText("account-error", err instanceof Error ? err.message : "Could not send verification code.");
+    }
+  });
+
+  emailVerifyForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearMessages();
+    try {
+      await apiJson("/api/account/email/verify", {
+        method: "POST",
+        body: JSON.stringify({
+          email: pendingEmail?.value ?? newEmailInput?.value ?? "",
+          code: changeCodeInput?.value ?? "",
+        }),
+      });
+      window.location.reload();
+    } catch (err) {
+      showText("account-error", err instanceof Error ? err.message : "Invalid or expired code.");
+    }
+  });
+
+  // Sessions
+  document.querySelectorAll<HTMLButtonElement>("[data-end-session]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      clearMessages();
+      const id = btn.dataset.endSession;
+      if (!id) return;
+      btn.disabled = true;
+      try {
+        await apiJson(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+        window.location.reload();
+      } catch (err) {
+        showText("account-error", err instanceof Error ? err.message : "Could not end session.");
+        btn.disabled = false;
+      }
+    });
+  });
+
+  const endOthersBtn = document.getElementById("end-other-sessions-btn") as HTMLButtonElement | null;
+  endOthersBtn?.addEventListener("click", async () => {
+    clearMessages();
+    endOthersBtn.disabled = true;
+    try {
+      await apiJson("/api/sessions/others", { method: "DELETE" });
+      window.location.reload();
+    } catch (err) {
+      showText("account-error", err instanceof Error ? err.message : "Could not end other sessions.");
+      endOthersBtn.disabled = false;
+    }
+  });
+
+  // Switch bundle mode: sign-in -> passkey lock
+  const toPasskeyBtn = document.getElementById("switch-to-passkey-btn") as HTMLButtonElement | null;
+  const lockSelect = document.getElementById("lock-passkey-select") as HTMLSelectElement | null;
+  toPasskeyBtn?.addEventListener("click", async () => {
+    clearMessages();
+    const credId = lockSelect?.value ?? "";
+    if (!credId) {
+      showText("account-error", "Choose a passkey first.");
+      return;
+    }
+    toPasskeyBtn.disabled = true;
+    try {
+      const current = await apiJson<BundleApiResponse>("/api/bundle");
+      if (current.mode !== "service") throw new Error("Bundle is already in passkey mode.");
+      const salt = randomBytes(32);
+      const prfOutput = await evalPasskeyPrf(credId, salt);
+      const box = sealPasskeyBox(prfOutput, userId, JSON.stringify(current.bundle));
+      await apiJson("/api/bundle", {
+        method: "PUT",
+        body: JSON.stringify({
+          mode: "passkey",
+          box,
+          passkey_credential_id: credId,
+          prf_salt: b64(salt),
+        }),
+      });
+      window.location.reload();
+    } catch (err) {
+      showText("account-error", err instanceof Error ? err.message : "Could not switch to passkey lock.");
+      toPasskeyBtn.disabled = false;
+    }
+  });
+
+  // Switch bundle mode: passkey lock -> sign-in
+  const toServiceBtn = document.getElementById("switch-to-service-btn") as HTMLButtonElement | null;
+  toServiceBtn?.addEventListener("click", async () => {
+    clearMessages();
+    toServiceBtn.disabled = true;
+    try {
+      const current = await apiJson<BundleApiResponse>("/api/bundle");
+      if (current.mode !== "passkey") throw new Error("Bundle is already in sign-in mode.");
+      const prfOutput = await evalPasskeyPrf(current.passkey_credential_id, fromB64(current.prf_salt));
+      const bundleJson = openPasskeyBox(prfOutput, current.user_id, current.box);
+      const bundle = JSON.parse(bundleJson) as BundleShape;
+      await apiJson("/api/bundle", {
+        method: "PUT",
+        body: JSON.stringify({ mode: "service", bundle }),
+      });
+      window.location.reload();
+    } catch (err) {
+      showText("account-error", err instanceof Error ? err.message : "Could not switch to sign-in mode.");
+      toServiceBtn.disabled = false;
+    }
+  });
+
+  // Delete sign-in (service mode or no bundle)
+  const deleteBtn = document.getElementById("delete-signin-btn") as HTMLButtonElement | null;
+  deleteBtn?.addEventListener("click", async () => {
+    clearMessages();
+    if (!window.confirm("Delete this Mast sign-in and revoke its keeper?")) return;
+    deleteBtn.disabled = true;
+    try {
+      await apiJson("/api/account/delete", { method: "POST", body: "{}" });
+      window.location.assign("/");
+    } catch (err) {
+      showText("account-error", err instanceof Error ? err.message : "Could not delete sign-in.");
+      deleteBtn.disabled = false;
+    }
+  });
+
+  // Delete sign-in (passkey mode: unlock and sign keeper revocation in browser)
+  const deletePasskeyBtn = document.getElementById("delete-signin-passkey-btn") as HTMLButtonElement | null;
+  deletePasskeyBtn?.addEventListener("click", async () => {
+    clearMessages();
+    if (!window.confirm("Unlock your passkey to revoke the keeper and delete this Mast sign-in?")) return;
+    deletePasskeyBtn.disabled = true;
+    try {
+      const current = await apiJson<BundleApiResponse>("/api/bundle");
+      if (current.mode !== "passkey") throw new Error("Bundle is not in passkey mode.");
+      const prfOutput = await evalPasskeyPrf(current.passkey_credential_id, fromB64(current.prf_salt));
+      const bundle = JSON.parse(openPasskeyBox(prfOutput, current.user_id, current.box)) as BundleShape;
+      const signedRevocation = buildSignedKeeperRevocation(bundle);
+      await apiJson("/api/account/delete", {
+        method: "POST",
+        body: JSON.stringify({ signed_revocation: signedRevocation }),
+      });
+      window.location.assign("/");
+    } catch (err) {
+      showText("account-error", err instanceof Error ? err.message : "Could not delete sign-in.");
+      deletePasskeyBtn.disabled = false;
+    }
+  });
+
+  const deleteForceBtn = document.getElementById("delete-signin-force-btn") as HTMLButtonElement | null;
+  deleteForceBtn?.addEventListener("click", async () => {
+    clearMessages();
+    if (
+      !window.confirm(
+        "Delete this sign-in without unlocking your passkey? Remember to revoke the keeper from one of your devices.",
+      )
+    ) {
+      return;
+    }
+    deleteForceBtn.disabled = true;
+    try {
+      await apiJson("/api/account/delete", { method: "POST", body: JSON.stringify({ skip_revoke: true }) });
+      window.location.assign("/");
+    } catch (err) {
+      showText("account-error", err instanceof Error ? err.message : "Could not delete sign-in.");
+      deleteForceBtn.disabled = false;
+    }
+  });
+}
+
+// --- Link page (/link/{id}) -------------------------------------------------
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function initLinkPage(main: HTMLElement): void {
+  const linkId = main.dataset.linkId ?? "";
+  const deviceKey = main.dataset.deviceKey ?? "";
+  const purpose = main.dataset.linkPurpose ?? "";
+  const hasBundle = main.dataset.hasBundle === "1";
+  const userId = main.dataset.userId ?? "";
+
+  // Toggle passkey selector on attach mode radio buttons
+  const passkeyRow = document.getElementById("attach-passkey-row");
+  document.querySelectorAll<HTMLInputElement>('input[name="bundle_mode"]').forEach((radio) => {
+    radio.addEventListener("change", () => {
+      if (!passkeyRow) return;
+      if (radio.value === "passkey" && radio.checked) {
+        passkeyRow.classList.remove("hidden");
+      } else if (radio.checked) {
+        passkeyRow.classList.add("hidden");
+      }
+    });
+  });
+
+  const approveBtn = document.getElementById("link-approve-btn") as HTMLButtonElement | null;
+  if (!approveBtn || !linkId || !deviceKey) return;
+
+  approveBtn.addEventListener("click", async () => {
+    showText("link-error", null);
+    approveBtn.disabled = true;
+
+    try {
+      if (purpose === "join") {
+        showText("link-status", "Preparing bundle…");
+        const stored = await apiJson<BundleApiResponse>("/api/bundle");
+        let bundleJson: string;
+        if (stored.mode === "service") {
+          bundleJson = JSON.stringify(stored.bundle);
+        } else {
+          showText("link-status", "Waiting for your passkey…");
+          const prfOutput = await evalPasskeyPrf(
+            stored.passkey_credential_id,
+            fromB64(stored.prf_salt),
+          );
+          bundleJson = openPasskeyBox(prfOutput, stored.user_id, stored.box);
+        }
+
+        const box = sealLinkAnswer(deviceKey, linkId, bundleJson);
+        await apiJson(`/v1/links/${encodeURIComponent(linkId)}/answer`, {
+          method: "PUT",
+          body: JSON.stringify({ box }),
+        });
+        showText("link-status", "Approved. You can return to your device now.");
+        const actions = document.getElementById("link-actions");
+        if (actions) actions.classList.add("hidden");
+        return;
+      }
+
+      if (purpose === "attach") {
+        const chosenMode =
+          (document.querySelector<HTMLInputElement>('input[name="bundle_mode"]:checked')?.value as
+            | "service"
+            | "passkey"
+            | undefined) ?? "service";
+        const passkeySelect = document.getElementById("attach-passkey-select") as HTMLSelectElement | null;
+        const chosenCredId = passkeySelect?.value ?? "";
+        if (chosenMode === "passkey" && !chosenCredId) {
+          throw new Error("Choose a PRF-capable passkey, or select sign-in mode.");
+        }
+
+        const pageKeys = EncKeyPair.generate();
+        let signupTicket: string | undefined;
+        if (!hasBundle) {
+          showText("link-status", "Issuing signup ticket…");
+          const issued = await apiJson<{ ticket: string }>("/api/tickets", {
+            method: "POST",
+            body: "{}",
+          });
+          signupTicket = issued.ticket;
+        }
+
+        const attachPayload: { attach: { key: string; signup_ticket?: string } } = {
+          attach: {
+            key: pageKeys.publicKeyB64,
+            ...(signupTicket ? { signup_ticket: signupTicket } : {}),
+          },
+        };
+        const answerBox = sealLinkAnswer(deviceKey, linkId, JSON.stringify(attachPayload));
+        await apiJson(`/v1/links/${encodeURIComponent(linkId)}/answer`, {
+          method: "PUT",
+          body: JSON.stringify({ box: answerBox }),
+        });
+
+        showText("link-status", "Waiting for your device to send the recovery bundle…");
+
+        const deadline = Date.now() + 10 * 60 * 1000;
+        let bundleBox: string | null = null;
+        while (Date.now() < deadline) {
+          const res = await fetch(`/v1/links/${encodeURIComponent(linkId)}/bundle`, {
+            headers: { accept: "application/json" },
+          });
+          if (res.status === 200) {
+            const data = (await res.json()) as { box: string };
+            bundleBox = data.box;
+            break;
+          }
+          if (res.status !== 404) {
+            const err = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+            throw new Error(err.error?.message ?? "Failed while waiting for device bundle.");
+          }
+          await sleep(1000);
+        }
+
+        if (!bundleBox) {
+          throw new Error("Timed out waiting for your device. Start again from your device.");
+        }
+
+        const bundleJson = openAttachedBundle(pageKeys, linkId, bundleBox);
+        const parsedBundle = JSON.parse(bundleJson) as BundleShape;
+
+        if (chosenMode === "passkey") {
+          showText("link-status", "Locking bundle with your passkey…");
+          const salt = randomBytes(32);
+          const prfOutput = await evalPasskeyPrf(chosenCredId, salt);
+          const passkeyBox = sealPasskeyBox(prfOutput, userId, bundleJson);
+          await apiJson("/api/bundle", {
+            method: "PUT",
+            body: JSON.stringify({
+              mode: "passkey",
+              box: passkeyBox,
+              passkey_credential_id: chosenCredId,
+              prf_salt: b64(salt),
+            }),
+          });
+        } else {
+          showText("link-status", "Saving recovery bundle…");
+          await apiJson("/api/bundle", {
+            method: "PUT",
+            body: JSON.stringify({ mode: "service", bundle: parsedBundle }),
+          });
+        }
+
+        showText("link-status", "Done. Your Mast sign-in is ready.");
+        const actions = document.getElementById("link-actions");
+        if (actions) {
+          actions.innerHTML = '<p><a class="button" href="/account">Go to account</a></p>';
+        }
+      }
+    } catch (err) {
+      showText("link-status", null);
+      showText("link-error", err instanceof Error ? err.message : "Could not complete device link.");
+      approveBtn.disabled = false;
+    }
+  });
+}
+
+// --- Boot -------------------------------------------------------------------
+
+const main = document.getElementById("main");
+if (main) {
+  const page = main.dataset.page;
+  if (page === "signin") initSignInPage(main);
+  else if (page === "account") initAccountPage(main);
+  else if (page === "link") initLinkPage(main);
+}

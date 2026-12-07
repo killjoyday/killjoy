@@ -21,6 +21,7 @@ import {
   parseGrant,
   parseRevocation,
   parsePrune,
+  parseSignupTicket,
   parseStreamKey,
   requestSigningInput,
   stripAuthQuery,
@@ -451,6 +452,19 @@ describe("shared test vectors", () => {
     expect(vector.malformed_envelopes.length).toBeGreaterThan(0);
     for (const { label, envelope } of vector.malformed_envelopes) {
       expect(() => parseEnvelope(envelope), label).toThrow();
+    }
+  });
+
+  it("verifies signup tickets in every account_link*.json vector", async () => {
+    const files = import.meta.glob<{
+      ticket: { public_key: string; payload: string; ticket: string };
+    }>("../../testdata/vectors/account_link*.json", { eager: true, import: "default" });
+    const entries = Object.entries(files);
+    expect(entries.length).toBeGreaterThanOrEqual(1);
+    for (const [path, vec] of entries) {
+      const parsed = parseSignupTicket(vec.ticket.ticket);
+      expect(parsed.payload, path).toEqual(JSON.parse(vec.ticket.payload));
+      expect(await parsed.verify(vec.ticket.public_key), path).toBe(true);
     }
   });
 });

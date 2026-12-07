@@ -57,7 +57,10 @@
     "MAX_LIMITED_BYTES": "33554432",
     // A prune deletes only events the relay stamped at least this long ago: 90 days, as long
     // as devices keep their own history. Raising it is safe; lowering it is for local tests.
-    "PRUNE_MIN_AGE_MS": "7776000000"
+    "PRUNE_MIN_AGE_MS": "7776000000",
+    // Comma-separated base64url Ed25519 public keys of the accounts service that may sign
+    // signup_ticket values accepted by POST /v1/accounts in place of SIGNUP_TOKEN.
+    "SIGNUP_TICKET_KEYS": ""
   },
   // SIGNUP_TOKEN gates POST /v1/accounts. When it is unset, anyone may sign up.
   "secrets": { "required": ["SIGNUP_TOKEN"] },
@@ -112,7 +115,8 @@
         "MAX_ACCOUNT_BYTES": "268435456",
         "MAX_LIMITED_CLIENT_BYTES": "8388608",
         "MAX_LIMITED_BYTES": "33554432",
-        "PRUNE_MIN_AGE_MS": "7776000000"
+        "PRUNE_MIN_AGE_MS": "7776000000",
+        "SIGNUP_TICKET_KEYS": ""
       },
       "secrets": { "required": ["SIGNUP_TOKEN"] }
     }

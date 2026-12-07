@@ -11,6 +11,8 @@ export const PERSON_ID = /^p_[a-z2-7]{26}$/;
 export const STREAM_ID = /^s_[a-z2-7]{26}$/;
 export const EVENT_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 export const PAIRING_ID = /^[a-z2-7]{16}$/;
+export const SIGNUP_TICKET_SUB = /^u_[a-z2-7]{26}$/;
+export const SIGNUP_TICKET_JTI = /^[A-Za-z0-9_-]{1,64}$/;
 
 export const MAX_ENVELOPE_BYTES = 64 * 1024;
 export const MAX_EVENTS_PER_APPEND = 256;
@@ -81,6 +83,14 @@ export interface StreamKeyPayload {
   enc_key: string;
   issued_at: number;
   issuer: string;
+}
+
+export interface SignupTicketPayload {
+  v: 1;
+  sub: string;
+  relay: string;
+  exp: number;
+  jti: string;
 }
 
 export interface Envelope {
@@ -311,7 +321,8 @@ export type SignedContext =
   | "mast/grant/v2"
   | "mast/revoke/v1"
   | "mast/streamkey/v1"
-  | "mast/prune/v1";
+  | "mast/prune/v1"
+  | "mast/signup/v1";
 
 /**
  * The youngest event, by the relay's own `received` stamp, a prune may
@@ -550,6 +561,42 @@ export function parseStreamKey(value: unknown): Signed<StreamKeyPayload> {
     issuer: str(o, "issuer", what, CLIENT_ID),
   };
   return signed(value as string, "mast/streamkey/v1", payloadB64, sig, payload);
+}
+
+/**
+ * Parses a signup ticket issued by the accounts service (`docs/accounts.md`,
+ * "A new account"): `payload_b64.sig_b64` signed over `"mast/signup/v1\n" + payload_b64`.
+ */
+export function parseSignupTicket(value: unknown): Signed<SignupTicketPayload> {
+  const what = "signup_ticket";
+  const { payloadB64, sig, json } = splitSigned(value, what);
+  const o = json as Obj;
+  const relay = str(o, "relay", what);
+  if (relay.length === 0) bad(what, "relay");
+  const payload: SignupTicketPayload = {
+    v: version(o, what),
+    sub: str(o, "sub", what, SIGNUP_TICKET_SUB),
+    relay,
+    exp: uint(o, "exp", what),
+    jti: str(o, "jti", what, SIGNUP_TICKET_JTI),
+  };
+  return signed(value as string, "mast/signup/v1", payloadB64, sig, payload);
+}
+
+/**
+ * Splits comma-separated base64url Ed25519 public keys from `SIGNUP_TICKET_KEYS`,
+ * ignoring empty entries and any malformed value.
+ */
+export function parseSignupTicketKeys(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const keys: string[] = [];
+  for (const part of raw.split(",")) {
+    const key = part.trim();
+    if (key.length > 0 && b64decode(key)?.length === 32) {
+      keys.push(key);
+    }
+  }
+  return keys;
 }
 
 /**

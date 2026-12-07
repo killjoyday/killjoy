@@ -149,6 +149,145 @@ describe("accounts", () => {
     const t = await newAccount();
     expect((await t.client.getAccount(randomId("a_"))).status).toBe(404);
   });
+
+  describe("signup tickets", () => {
+    const PKCS8_ED25519_PREFIX = new Uint8Array([
+      0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+    ]);
+    const KEY1_SEED = new Uint8Array(32).fill(0x11);
+    const KEY2_SEED = new Uint8Array(32).fill(0x22);
+    const UNKNOWN_SEED = new Uint8Array(32).fill(0x33);
+    const enc = new TextEncoder();
+
+    async function signTicket(
+      seed: Uint8Array,
+      payload: Record<string, unknown>,
+    ): Promise<string> {
+      const pkcs8 = new Uint8Array(PKCS8_ED25519_PREFIX.length + 32);
+      pkcs8.set(PKCS8_ED25519_PREFIX, 0);
+      pkcs8.set(seed, PKCS8_ED25519_PREFIX.length);
+      const priv = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, false, ["sign"]);
+      const payloadB64 = b64(enc.encode(JSON.stringify(payload)));
+      const sig = new Uint8Array(await crypto.subtle.sign("Ed25519", priv, enc.encode(`mast/signup/v1\n${payloadB64}`)));
+      return `${payloadB64}.${b64(sig)}`;
+    }
+
+    async function makeRootGrant(account: string) {
+      const me = await newPerson();
+      const root = await Identity.generate();
+      const grant = await signGrant(root, root, {
+        account,
+        person: me.person,
+        person_key: me.person_key,
+        personSigner: me.signer,
+        kind: "device",
+        streams: { "*": ["append", "read"] },
+        issue: true,
+      });
+      return { root, grant, client: new RelayClient(BASE, root, fetchRelay) };
+    }
+
+    const baseSub = () => `u_${"a".repeat(26)}`;
+    const randomJti = () => b64(randomBytes(16));
+
+    it("admits a valid signup ticket signed by any key in SIGNUP_TICKET_KEYS", async () => {
+      for (const seed of [KEY1_SEED, KEY2_SEED]) {
+        const account = randomId("a_");
+        const { grant, client } = await makeRootGrant(account);
+        const ticket = await signTicket(seed, {
+          v: 1,
+          sub: baseSub(),
+          relay: BASE,
+          exp: Date.now() + 60_000,
+          jti: randomJti(),
+        });
+        const reply = await client.createAccountWithTicket(account, grant, ticket);
+        expect(reply.status).toBe(201);
+        expect((await client.getAccount(account)).status).toBe(200);
+      }
+    });
+
+    it("rejects a ticket signed by an unknown key", async () => {
+      const account = randomId("a_");
+      const { grant, client } = await makeRootGrant(account);
+      const ticket = await signTicket(UNKNOWN_SEED, {
+        v: 1,
+        sub: baseSub(),
+        relay: BASE,
+        exp: Date.now() + 60_000,
+        jti: randomJti(),
+      });
+      const reply = await client.createAccountWithTicket(account, grant, ticket);
+      expect(reply.status).toBe(403);
+      expect(reply.body.error.code).toBe("forbidden");
+    });
+
+    it("rejects an expired ticket or one for another relay", async () => {
+      const a1 = randomId("a_");
+      const r1 = await makeRootGrant(a1);
+      const expired = await signTicket(KEY1_SEED, {
+        v: 1,
+        sub: baseSub(),
+        relay: BASE,
+        exp: Date.now() - 1,
+        jti: randomJti(),
+      });
+      expect((await r1.client.createAccountWithTicket(a1, r1.grant, expired)).status).toBe(403);
+
+      const a2 = randomId("a_");
+      const r2 = await makeRootGrant(a2);
+      const wrongRelay = await signTicket(KEY1_SEED, {
+        v: 1,
+        sub: baseSub(),
+        relay: "https://other.relay.test",
+        exp: Date.now() + 60_000,
+        jti: randomJti(),
+      });
+      expect((await r2.client.createAccountWithTicket(a2, r2.grant, wrongRelay)).status).toBe(403);
+    });
+
+    it("rejects reusing a ticket jti across accounts, without burning it on bad requests", async () => {
+      const jti = randomJti();
+      const ticket = await signTicket(KEY1_SEED, {
+        v: 1,
+        sub: baseSub(),
+        relay: BASE,
+        exp: Date.now() + 60_000,
+        jti,
+      });
+
+      // A bad root grant fails before consuming jti.
+      const a0 = randomId("a_");
+      const r0 = await makeRootGrant(a0);
+      expect((await r0.client.createAccountWithTicket(a0, "bad.grant", ticket)).status).toBe(400);
+
+      // First valid use succeeds.
+      const a1 = randomId("a_");
+      const r1 = await makeRootGrant(a1);
+      expect((await r1.client.createAccountWithTicket(a1, r1.grant, ticket)).status).toBe(201);
+
+      // Replay for a second account is rejected.
+      const a2 = randomId("a_");
+      const r2 = await makeRootGrant(a2);
+      const replay = await r2.client.createAccountWithTicket(a2, r2.grant, ticket);
+      expect(replay.status).toBe(403);
+      expect(replay.body.error.message).toContain("used");
+    });
+
+    it("rejects malformed signup tickets with bad_request", async () => {
+      const account = randomId("a_");
+      const { grant, client } = await makeRootGrant(account);
+      expect((await client.createAccountWithTicket(account, grant, "not-a-ticket")).status).toBe(400);
+      const badVersion = await signTicket(KEY1_SEED, {
+        v: 2,
+        sub: baseSub(),
+        relay: BASE,
+        exp: Date.now() + 60_000,
+        jti: randomJti(),
+      });
+      expect((await client.createAccountWithTicket(account, grant, badVersion)).status).toBe(400);
+    });
+  });
 });
 
 describe("request authentication", () => {
