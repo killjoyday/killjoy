@@ -30,7 +30,7 @@ private val asks = listOf(
     Ask(
         Requirement.Accessibility,
         "Let Mast see which app is open",
-        "This is how Mast counts your time and steps in when a rule says to. It sees which app is in front, or playing in a floating mini viewer, and nothing that is on the screen.",
+        "This is how Mast counts your time and steps in when a rule says to. It sees which app is in front, or playing in a floating mini viewer, and which site a browser is showing. Nothing else that is on the screen.",
         "On the next screen, open Mast and turn it on.",
         "Without it, rules can't be enforced.",
     ),
@@ -171,7 +171,7 @@ fun Onboarding(nav: Nav) {
             categories = null,
             done = "Finish",
             onBack = { step -= 1 },
-            onDone = { apps, _ -> finish(apps) },
+            onDone = { apps, _, _ -> finish(apps) },
         )
     }
 }

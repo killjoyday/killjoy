@@ -64,6 +64,8 @@ import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.Per
 import uniffi.mast_ffi.RuleDraft
+import uniffi.mast_ffi.catalogSites
+import uniffi.mast_ffi.siteOf
 
 /** Which list of apps the picker is filling in. */
 private enum class Picking { Covered, StillOpen, Earners }
@@ -118,9 +120,11 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
                 Picking.StillOpen -> null
                 Picking.Earners -> earn?.categories.orEmpty()
             },
-            onDone = { apps, categories ->
+            // Sites are for what a rule covers. A lock's list and what earns a way through are apps.
+            sites = draft.sites.takeIf { which == Picking.Covered },
+            onDone = { apps, categories, sites ->
                 draft = when (which) {
-                    Picking.Covered -> draft.copy(apps = apps, categories = categories)
+                    Picking.Covered -> draft.copy(apps = apps, categories = categories, sites = sites)
                     Picking.StillOpen -> draft.copy(action = (lock ?: DraftAction.LockOut(emptyList(), true)).copy(allow = apps))
                     Picking.Earners -> draft.copy(exit = draft.exit?.copy(how = (earn ?: ExitHow.Earn(emptyList(), emptyList(), 30u)).copy(apps = apps, categories = categories)))
                 }
@@ -180,15 +184,15 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
                 draft = draft.copy(action = lock.copy(screenOff = on))
             }
         } else {
-            Text(if (allow) "Which apps" else "What it covers", style = MastType.title, color = colors.ink, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
+            Text(if (allow) "What stays open" else "What it covers", style = MastType.title, color = colors.ink, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
             if (!allow) {
                 ChipRow {
-                    Chip("These apps", !draft.everythingExcept) { draft = draft.copy(everythingExcept = false) }
+                    Chip("These", !draft.everythingExcept) { draft = draft.copy(everythingExcept = false) }
                     Chip("Everything except", draft.everythingExcept) { draft = draft.copy(everythingExcept = true) }
                 }
                 Gap(8.dp)
             }
-            Chosen(draft.apps, draft.categories, if (draft.everythingExcept) "Nothing left out." else "Nothing chosen yet.") {
+            Chosen(draft.apps, draft.categories, if (draft.everythingExcept) "Nothing left out." else "Nothing chosen yet.", draft.sites) {
                 picking = Picking.Covered
             }
         }
@@ -260,7 +264,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
                 draft = draft.copy(action = DraftAction.Inform, exit = null)
             })
             Option("Lock the phone", "Everything is off, apart from calls and the apps you leave open.", action is DraftAction.LockOut, {
-                draft = draft.copy(action = DraftAction.LockOut(emptyList(), true), everythingExcept = true, apps = emptyList(), categories = emptyList())
+                draft = draft.copy(action = DraftAction.LockOut(emptyList(), true), everythingExcept = true, apps = emptyList(), categories = emptyList(), sites = emptyList())
             })
             if (action is DraftAction.Other) Quiet("This rule uses \"${action.name}\", which this phone can't do.")
 
@@ -339,9 +343,9 @@ fun Toggle(title: String, detail: String, on: Boolean, onChange: (Boolean) -> Un
     }
 }
 
-/** The apps and kinds of app chosen so far, and the way to change them. */
+/** The apps, kinds of app and sites chosen so far, and the way to change them. */
 @Composable
-private fun Chosen(apps: List<String>, categories: List<String>, empty: String, onChange: () -> Unit) {
+private fun Chosen(apps: List<String>, categories: List<String>, empty: String, sites: List<String>? = null, onChange: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         for (category in categories) {
             Text(
@@ -351,11 +355,31 @@ private fun Chosen(apps: List<String>, categories: List<String>, empty: String, 
                 modifier = Modifier.padding(vertical = 8.dp),
             )
         }
+        for (site in sites.orEmpty()) {
+            Column(Modifier.padding(vertical = 8.dp)) {
+                Text(site, style = MastType.body, color = colors.ink)
+                Quiet(siteNote(site))
+            }
+        }
         for (app in apps) AppRow(app)
-        if (apps.isEmpty() && categories.isEmpty()) Quiet(empty, Modifier.padding(vertical = 6.dp))
-        TextAction(if (apps.isEmpty() && categories.isEmpty()) "Choose apps" else "Change", onClick = onChange)
+        val nothing = apps.isEmpty() && categories.isEmpty() && sites.isNullOrEmpty()
+        if (nothing) Quiet(empty, Modifier.padding(vertical = 6.dp))
+        TextAction(
+            when {
+                !nothing -> "Change"
+                sites != null -> "Choose apps and sites"
+                else -> "Choose apps"
+            },
+            onClick = onChange,
+        )
     }
 }
+
+/** The sites the catalogue knows, for naming a site and offering it as someone types. */
+private val knownSites: Map<String, String> by lazy { catalogSites().associate { it.domain to it.name } }
+
+/** What a site is, under its address: "YouTube, in a browser". */
+private fun siteNote(site: String): String = knownSites[site]?.let { "$it, in a browser" } ?: "Website, in a browser"
 
 /** Whether anything in the rule is counted over a day or a week, so that when the day starts matters. */
 private fun countsByDay(draft: RuleDraft): Boolean {
@@ -644,22 +668,27 @@ private fun TimeDialog(minute: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit
 }
 
 /**
- * Chooses apps, and kinds of app when [categories] isn't null. The apps
- * used most today come first, since those are the ones rules are about.
+ * Chooses apps, kinds of app when [categories] isn't null, and sites when
+ * [sites] isn't. The apps used most today come first, since those are the
+ * ones rules are about. A site is added by typing its address where apps
+ * are searched for.
  */
 @Composable
 fun AppPicker(
     title: String,
     apps: List<String>,
     categories: List<String>?,
+    sites: List<String>? = null,
     done: String = "Done",
     note: String? = null,
     onBack: (() -> Unit)? = null,
-    onDone: (apps: List<String>, categories: List<String>) -> Unit,
+    onDone: (apps: List<String>, categories: List<String>, sites: List<String>) -> Unit,
 ) {
     val context = LocalContext.current
     var chosen by remember { mutableStateOf(apps.toSet()) }
     var kinds by remember { mutableStateOf(categories.orEmpty().toSet()) }
+    // In the order they were added.
+    var places by remember { mutableStateOf(sites.orEmpty()) }
     var search by rememberSaveable { mutableStateOf("") }
     // The kinds are a tree of 35, so they stay folded away until wanted, and
     // each kind with kinds under it opens onto them.
@@ -675,13 +704,13 @@ fun AppPicker(
             .map { Triple(it, device.categoryOf(it.app), used[it.app] ?: 0L) }
     }
     // Going back keeps what was chosen, unless the caller has somewhere else for back to go.
-    BackHandler { if (onBack != null) onBack() else onDone(chosen.toList(), kinds.toList()) }
+    BackHandler { if (onBack != null) onBack() else onDone(chosen.toList(), kinds.toList(), places) }
     Page(
         onBack = onBack,
         scroll = false,
         footer = {
-            val count = chosen.size + kinds.size
-            PrimaryButton(if (count == 0) done else "$done, $count chosen") { onDone(chosen.toList(), kinds.toList()) }
+            val count = chosen.size + kinds.size + places.size
+            PrimaryButton(if (count == 0) done else "$done, $count chosen") { onDone(chosen.toList(), kinds.toList(), places) }
         },
     ) {
         Text(title, style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = if (onBack != null) 4.dp else 20.dp, bottom = 12.dp))
@@ -689,9 +718,22 @@ fun AppPicker(
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
-            label = { Text(if (categories != null) "Search apps and kinds" else "Search apps") },
+            label = {
+                Text(
+                    when {
+                        sites != null -> "Search, or type a site's address"
+                        categories != null -> "Search apps and kinds"
+                        else -> "Search apps"
+                    },
+                )
+            },
             singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            // No capital letter or correction: an address is typed here as often as a name.
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Search,
+            ),
             modifier = Modifier.fillMaxWidth(),
         )
         val shown = installed.orEmpty().filter { search.isBlank() || it.first.label.contains(search.trim(), ignoreCase = true) }
@@ -703,6 +745,25 @@ fun AppPicker(
         val ownKinds = (accountKinds + kinds.filter { catalogue.about(it) == null }).distinct().sorted()
         fun toggle(path: String) {
             kinds = if (path in kinds) kinds - path else kinds + path
+        }
+        fun toggleSite(site: String) {
+            places = if (site in places) places - site else places + site
+        }
+        // What was typed, if it is a site's address, then the sites the
+        // catalogue knows that it could be the start of.
+        val wantedSites = remember(search, sites != null) {
+            val wanted = search.trim().lowercase()
+            if (sites == null || wanted.length < 2) {
+                emptyList()
+            } else {
+                val typed = siteOf(wanted)
+                val known = knownSites.entries
+                    .filter { (domain, name) -> domain.startsWith(wanted) || name.lowercase().startsWith(wanted) }
+                    .map { it.key }
+                    .sortedBy { it.length }
+                    .take(4)
+                (listOfNotNull(typed) + known).distinct()
+            }
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             if (categories != null && search.isBlank()) {
@@ -749,8 +810,25 @@ fun AppPicker(
                         }
                     }
                 }
+                if (sites != null) {
+                    item {
+                        Column {
+                            Heading("Sites")
+                            Quiet(
+                                "A site is covered in the browsers Mast can read the address of. Type an address above to add one.",
+                                Modifier.padding(bottom = 4.dp),
+                            )
+                        }
+                    }
+                    items(places, key = { "site:$it" }) { site ->
+                        KindRow(site, siteNote(site), chosen = true) { toggleSite(site) }
+                    }
+                }
                 item { Heading("Apps") }
             } else {
+                items(wantedSites, key = { "site:$it" }) { site ->
+                    KindRow(site, siteNote(site), chosen = site in places) { toggleSite(site) }
+                }
                 if (categories != null) {
                     val wanted = search.trim()
                     val matching = (catalogue.categories.map { it.path } + ownKinds).filter { catalogue.name(it).contains(wanted, ignoreCase = true) }
@@ -798,8 +876,13 @@ fun AppPicker(
                     }
                 }
             }
-            if (installed != null && shown.isEmpty()) {
-                item { Quiet("No app called \"${search.trim()}\".", Modifier.padding(vertical = 16.dp)) }
+            if (installed != null && shown.isEmpty() && wantedSites.isEmpty()) {
+                item {
+                    Quiet(
+                        if (sites != null) "No app called \"${search.trim()}\". For a site, type its address, like example.com." else "No app called \"${search.trim()}\".",
+                        Modifier.padding(vertical = 16.dp),
+                    )
+                }
             }
         }
     }

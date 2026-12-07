@@ -155,7 +155,9 @@ All code is in `app/src/main/java/dev/mast/app/`:
   boot receiver and tamper monitor. `MastService` owns the node's run loop;
   `Enforcer` carries out directives from the node (sending blocked apps home,
   showing the block screen, holding lock-out across app switches) and keeps
-  the passes for rules that only ask for a pause or a reason.
+  the passes for rules that only ask for a pause or a reason. `Browsers`
+  knows where each browser keeps its address bar, which is how the
+  accessibility service tells which site is showing.
 - `ui/` is Compose, with no navigation or DI library:
   - `Theme.kt` has the colours and the type scale (one typeface, Bricolage
     Grotesque, under the OFL: see `licenses/`).
@@ -275,9 +277,11 @@ as a sentence at the top while they change. `crates/mast-ffi/src/draft.rs`
 turns the choices into a rule of the shared model and reads one back; a rule
 it can't read back exactly is shown as its JSON instead.
 
-- **What it covers:** apps, kinds of app, or everything except some. The
-  kinds are the catalogue's tree, folded away in the picker until wanted;
-  each kind opens onto those under it, and a chosen kind covers them.
+- **What it covers:** apps, kinds of app, sites, or everything except some.
+  The kinds are the catalogue's tree, folded away in the picker until wanted;
+  each kind opens onto those under it, and a chosen kind covers them. A site
+  is added by typing its address where apps are searched for; see
+  [Sites](#sites).
 - **When:** after a limit, during set hours, for a while, or any mix. A limit
   is time, opens of the app, or pickups of this phone, counted in a day, a
   week, an hour, a rolling stretch, or one sitting (since the last unlock).
@@ -345,6 +349,55 @@ comes to the front, and Android's home screen doesn't always announce itself,
 so without this an app left open when its way through ran out could stay
 open.
 
+## Sites
+
+A rule can be about a site: block `reddit.com`, give it 20 minutes a day,
+keep `wikipedia.org` open through everything else. A phone has no browser
+extension to say which site is open, so the accessibility service reads the
+browser's address bar.
+
+- **What is read.** Only the address bar, found by the name each browser
+  gives that view (`platform/Browsers.kt`), and only while that browser is
+  in front. The text goes to the core, which keeps the site's name and
+  drops the rest of the address (`crates/mast-ffi/src/site.rs`): the
+  registrable domain, `bbc.co.uk` for `www.bbc.co.uk/news`, or a host the
+  catalogue lists as a service of its own, such as `news.ycombinator.com`.
+  This is what the desktop extension reports, so one rule covers a site on
+  every device. Private tabs are read like any other, or they would be a
+  way round every rule.
+- **Which browsers.** Chrome and browsers built on it (Brave, Edge, Vivaldi,
+  Kiwi), Firefox and Focus, Samsung Internet, Opera and DuckDuckGo. Only
+  Chrome has been tried; the others' view names come from what is publicly
+  known of them and may be out of date. In a browser that isn't listed, or
+  whose address bar Mast can't find, a rule on a site does nothing and the
+  browser still counts and blocks as an app. `dumpsys` (below) says whether
+  the bar was found.
+- **Counting.** Time on a site counts toward rules on that site, on its
+  service and on its kind, so "anything in Social" now covers social sites
+  in a browser as well as apps. The day's figures still show it as time in
+  the browser.
+- **Blocking.** Sending the browser home would leave the page there to be
+  blocked again every time the browser was opened. So when a rule blocks
+  the site and not the browser, Mast first has the browser open an empty
+  page (`about:blank`, in one tab Chrome keeps for the pages Mast opens),
+  then shows the block screen, which names the site. A browser that won't
+  take an empty page from another app is sent back a page instead. A pause
+  or a question leaves the page where it is, so that it opens once the
+  pause is done; turning it down sends the browser to the empty page.
+- **While typing.** An address being typed isn't where the browser is, so
+  the bar is ignored while it has the keyboard. While the bar is out of
+  sight (scrolled away, a video filling the screen) the browser is taken to
+  be where it last was.
+- **Blocking a browser apart from some sites.** Block the browser, and make
+  the sites always open; or block everything except them. The browser's own
+  pages (a new tab, the page for typing an address) are not one of the
+  sites, so they are blocked too: the way to a site that is left open is a
+  link or a shortcut to it.
+
+Not covered: a site installed as an app with no address bar, a blocked
+site's video left playing in a mini viewer, and the parts of a site
+(`youtube.com/shorts`) that a desktop rule can name.
+
 ## Mini viewers
 
 A video app that is left while playing can shrink into a floating mini
@@ -394,7 +447,8 @@ adb shell dumpsys activity service net.callumalpass.mast/dev.mast.app.platform.M
 ```
 
 It prints whether the accessibility service and the core are running, the
-app Mast believes is in front and any app in a mini viewer, the core's time and how far it is from the
+app Mast believes is in front (for a browser, the site, and whether its
+address bar was found) and any app in a mini viewer, the core's time and how far it is from the
 phone's, every rule with whether it is in force and how far along its limit
 is, what would stop each package named, today's use by app, and the events
 of the last so many hours (6 unless a number is given). A day with opens

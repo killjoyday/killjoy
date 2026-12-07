@@ -1,16 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Mast needs to know which app is in front and whether an app is showing
-     in a floating mini viewer (picture-in-picture), not what is on screen.
-     Android only lists windows, which is how the mini viewer is found, for a
-     service that may also read their content, so it has to ask for that; the
-     only thing Mast reads is which app the mini viewer belongs to. No
-     notification timeout: with one, Android delivers only the last event of
-     a burst, and an app that opens with a dialog straight away would hide
-     the event for the app itself. -->
+<!-- Mast needs to know which app is in front, whether an app is showing in
+     a floating mini viewer (picture-in-picture), and which site a browser is
+     showing. Android only lists windows, which is how the mini viewer is
+     found, for a service that may also read their content, so it has to ask
+     for that. Of that content Mast reads two things: which app the mini
+     viewer belongs to, and the address in a browser's address bar, which it
+     finds by the view's name (flagReportViewIds). No notification timeout:
+     with one, Android delivers only the last event of a burst, and an app
+     that opens with a dialog straight away would hide the event for the app
+     itself. Changes inside a window are asked for in code, and only while a
+     browser is in front. -->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
+    android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagReportViewIds"
     android:canRetrieveWindowContent="true"
     android:description="@string/accessibility_description"
     android:notificationTimeout="0" />

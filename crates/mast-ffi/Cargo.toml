@@ -32,11 +32,13 @@ mast-store.workspace = true
 mast-view.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
+psl.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 uniffi.workspace = true
+url.workspace = true
 
 # Not `[lints] workspace = true`: the workspace forbids `unsafe_code`, and the
 # scaffolding that `uniffi::setup_scaffolding!` generates is `unsafe` FFI glue.

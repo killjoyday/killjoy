@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import dev.mast.app.MastApp
 import dev.mast.app.core.Mast
 import dev.mast.app.platform.Apps
+import dev.mast.app.platform.Browsers
 import dev.mast.app.platform.Stop
 import dev.mast.app.platform.Tags
 import kotlinx.coroutines.delay
@@ -51,13 +52,16 @@ import uniffi.mast_ffi.ReceiptOutcome
 import uniffi.mast_ffi.RuleView
 
 /**
- * What someone sees in place of an app a rule is holding. A block or a lock
- * offers the way home (and the apps a lock leaves open), and the way through
- * if the rule was made with one. A pause or a question lets the app open
- * once it is done.
+ * What someone sees in place of an app a rule is holding, or of a site in a
+ * browser. A block or a lock offers the way home (and the apps a lock leaves
+ * open), and the way through if the rule was made with one. A pause or a
+ * question lets the app or the site open once it is done.
  */
 class BlockActivity : ComponentActivity() {
     private var app by mutableStateOf("")
+
+    /** The site the rule holds, when [app] is a browser that was showing it. */
+    private var site by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,10 +70,13 @@ class BlockActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = goHome()
         })
-        app = intent.getStringExtra(EXTRA_APP).orEmpty()
+        read(intent)
         setContent {
             MastTheme(dark = true) {
-                BlockScreen(app, onHome = ::goHome, onOpen = ::openApp, onRule = ::showRule)
+                BlockScreen(
+                    app, site,
+                    onHome = ::goHome, onOpen = ::openApp, onOpenSite = ::openSite, onLeaveSite = ::leaveSite, onRule = ::showRule,
+                )
             }
         }
     }
@@ -77,7 +84,12 @@ class BlockActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        read(intent)
+    }
+
+    private fun read(intent: Intent) {
         app = intent.getStringExtra(EXTRA_APP).orEmpty()
+        site = intent.getStringExtra(EXTRA_SITE)
     }
 
     private fun goHome() {
@@ -90,6 +102,22 @@ class BlockActivity : ComponentActivity() {
         finish()
     }
 
+    /** Opens the site again, once nothing holds it. */
+    private fun openSite(site: String) {
+        if (!Browsers.openSite(this, app, site)) return openApp(app)
+        finish()
+    }
+
+    /**
+     * Turning down a pause or a question on a site: the browser goes to an
+     * empty page, so that it can be used for something else. Otherwise it
+     * would open on the same page and ask again.
+     */
+    private fun leaveSite() {
+        if (!Browsers.leaveSite(this, app)) return goHome()
+        finish()
+    }
+
     private fun showRule(ruleId: String) {
         startActivity(MainActivity.showRule(this, ruleId))
         finish()
@@ -97,30 +125,43 @@ class BlockActivity : ComponentActivity() {
 
     companion object {
         private const val EXTRA_APP = "app"
+        private const val EXTRA_SITE = "site"
 
-        /** The screen works out for itself what is stopping [app], so it is never out of date. */
-        fun intent(context: Context, app: String): Intent =
-            Intent(context, BlockActivity::class.java).putExtra(EXTRA_APP, app)
+        /**
+         * The screen works out for itself what is stopping [app], or [site]
+         * in it, so it is never out of date.
+         */
+        fun intent(context: Context, app: String, site: String? = null): Intent =
+            Intent(context, BlockActivity::class.java).putExtra(EXTRA_APP, app).putExtra(EXTRA_SITE, site)
     }
 }
 
 private class Held(val stop: Stop?, val rule: RuleView?, val multiDevice: Boolean)
 
 @Composable
-private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Unit, onRule: (String) -> Unit) {
+private fun BlockScreen(
+    app: String,
+    site: String?,
+    onHome: () -> Unit,
+    onOpen: (String) -> Unit,
+    onOpenSite: (String) -> Unit,
+    onLeaveSite: () -> Unit,
+    onRule: (String) -> Unit,
+) {
     val context = LocalContext.current
-    val name = remember(app) { Apps.label(context, app) }
+    // A site goes by its own name, under the icon of the browser it was in.
+    val name = remember(app, site) { site ?: Apps.label(context, app) }
     val words = remember { RuleWords { Apps.label(context, it) } }
     val now = rememberNow(1_000)
     // Counts the ways through used here, so the screen looks again at once after one.
-    var used by remember(app) { mutableIntStateOf(0) }
+    var used by remember(app, site) { mutableIntStateOf(0) }
     // Looked up again every few seconds: a limit resets, a lock ends.
-    val held by produceState<Held?>(null, app, used) {
+    val held by produceState<Held?>(null, app, site, used) {
         // The rule that was holding the app, so that once it opens the screen can say for how long.
         var holder = value?.rule?.id
         while (true) {
             val at = System.currentTimeMillis()
-            val stop = MastApp.enforcer.stopFor(app, at)
+            val stop = MastApp.enforcer.stopFor(app, at, site)
             val rules = Mast.device.rules(at)
             if (stop != null) holder = stop.restriction.ruleId
             val rule = rules.firstOrNull { it.id == holder }?.takeIf { stop != null || it.lifted }
@@ -211,16 +252,20 @@ private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Uni
                     if (rule != null) WayThrough(rule, words, now) { used++ }
                 }
 
-                is Stop.Friction -> Friction(app, name, stop, sentence, onOpen)
+                // The page is still where it was, so opening the browser opens it.
+                is Stop.Friction -> Friction(app, site, name, stop, sentence, onOpen)
             }
         }
         Column(Modifier.padding(top = 12.dp, bottom = 16.dp)) {
             when (stop) {
                 null -> {
-                    PrimaryButton("Open $name") { onOpen(app) }
+                    PrimaryButton("Open $name") { if (site != null) onOpenSite(site) else onOpen(app) }
                     TextAction("Go home", color = colors.fog, onClick = onHome)
                 }
-                is Stop.Friction -> TextAction("Not now, go home", color = colors.fog, onClick = onHome)
+                is Stop.Friction -> when (site) {
+                    null -> TextAction("Not now, go home", color = colors.fog, onClick = onHome)
+                    else -> TextAction("Not now, leave $name", color = colors.fog, onClick = onLeaveSite)
+                }
                 else -> {
                     PrimaryButton("Go home", onClick = onHome)
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -369,14 +414,14 @@ private fun Countdown(ms: Long) {
     }
 }
 
-/** A pause, a question, or both, before [app] opens. */
+/** A pause, a question, or both, before [app] opens, or the [site] it was showing. */
 @Composable
-private fun Friction(app: String, name: String, stop: Stop.Friction, sentence: String?, onOpen: (String) -> Unit) {
+private fun Friction(app: String, site: String?, name: String, stop: Stop.Friction, sentence: String?, onOpen: (String) -> Unit) {
     // Counted from when this screen came up; leaving it starts the wait again.
-    val started = remember(app) { System.currentTimeMillis() }
+    val started = remember(app, site) { System.currentTimeMillis() }
     val now = rememberNow(250)
     val left = ((started + stop.seconds * 1000L - now + 999) / 1000).coerceAtLeast(0)
-    var reason by remember(app) { mutableStateOf("") }
+    var reason by remember(app, site) { mutableStateOf("") }
     val answered = !stop.askWhy || reason.trim().length >= 3
 
     AppIcon(app, 56.dp)
@@ -415,8 +460,9 @@ private fun Friction(app: String, name: String, stop: Stop.Friction, sentence: S
     PrimaryButton("Open $name", enabled = left == 0L && answered) {
         val at = System.currentTimeMillis()
         if (stop.askWhy) Mast.device.statedIntent(app, reason.trim(), at)
-        Mast.device.receipt(ReceiptOutcome.ENFORCED, stop.restriction.ruleId, if (stop.askWhy) "intent" else "wait", app, null, at)
-        MastApp.enforcer.passFriction(app, stop.rules)
+        // For a site, the receipt says which: its app is only the browser.
+        Mast.device.receipt(ReceiptOutcome.ENFORCED, stop.restriction.ruleId, if (stop.askWhy) "intent" else "wait", app, site, at)
+        MastApp.enforcer.passFriction(site ?: app, stop.rules)
         onOpen(app)
     }
 }

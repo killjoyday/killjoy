@@ -38,6 +38,7 @@ use crate::migrate::{
 };
 use crate::platform::{view_action, CallbackPlatform, PlatformCallback};
 use crate::secrets::{CallbackSecretStore, SecretStoreCallback};
+use crate::site;
 pub(crate) mod time;
 
 use crate::types::{
@@ -202,11 +203,13 @@ impl Device {
         ));
     }
 
-    /// A different app is in front, or nothing trackable is (`None`).
-    pub fn foreground(&self, app: Option<String>, at: i64) {
+    /// A different app is in front, or nothing trackable is (`None`). For a
+    /// browser, `site` is the address it shows, if the app could read one:
+    /// the core counts and judges the time as that site's.
+    pub fn foreground(&self, app: Option<String>, site: Option<String>, at: i64) {
         let fg = app.map(|app| PlatformForeground {
             app,
-            title: None,
+            domain: site.as_deref().and_then(site::site),
             ..Default::default()
         });
         self.send_observation(PlatformObservation::new(
@@ -296,14 +299,15 @@ impl Device {
 
     // ---- Decisions --------------------------------------------------------
 
-    /// The blocks that restrict `app` now. Empty means it may be used.
-    pub fn decide(&self, app: String, _at: i64) -> Vec<Restriction> {
+    /// The blocks that restrict `app` now, showing `site` if it is a browser
+    /// showing one. Empty means it may be used.
+    pub fn decide(&self, app: String, site: Option<String>, _at: i64) -> Vec<Restriction> {
         let node = self.node();
         self.runtime.block_on(async {
             let Ok(decision) = node
                 .decide(DecideQuery {
                     app: Some(app),
-                    domain: None,
+                    domain: site.as_deref().and_then(site::site),
                 })
                 .await
             else {

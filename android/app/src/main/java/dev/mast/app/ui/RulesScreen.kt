@@ -91,7 +91,7 @@ private const val HOUR_MS = 3_600_000uL
 
 /** A rule with nothing chosen yet. */
 fun blankDraft() = RuleDraft(
-    name = "", allow = false, apps = emptyList(), categories = emptyList(), everythingExcept = false,
+    name = "", allow = false, apps = emptyList(), categories = emptyList(), sites = emptyList(), everythingExcept = false,
     limit = null, limitHereOnly = false, schedules = emptyList(), until = null, action = DraftAction.Block(close = false),
     retireDelayMs = 0uL, keepUntil = null, dayStarts = DAY_STARTS.toUShort(), exit = null,
 )

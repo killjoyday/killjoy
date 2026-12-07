@@ -28,7 +28,7 @@ import uniffi.mast_ffi.PlatformDirective
 import uniffi.mast_ffi.PlatformDirectiveKind
 import uniffi.mast_ffi.Restriction
 
-/** What the block screen is asked to do about one app. */
+/** What the block screen is asked to do about one app, or one site in a browser. */
 sealed interface Stop {
     val restriction: Restriction
 
@@ -64,14 +64,22 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
     /** A whole-device lock currently held by the node. */
     private data class ActiveLock(val ruleId: String, val allow: Set<String>, val screenOff: Boolean)
 
+    /**
+     * Passes, and what was last stopped, go by the thing a rule holds: the
+     * site a browser shows, or else the app. A pass for a site is for that
+     * site, not for the browser.
+     */
     private val passes = mutableMapOf<String, Pass>()
     private var front: String? = null
+
+    /** The site [front] shows, when it is a browser Mast can read the address of. */
+    private var frontSite: String? = null
     private var activeLock: ActiveLock? = null
 
     /** A block screen waiting for the home screen to come up, so going home doesn't cover it. */
     private var pendingBlockScreen: Runnable? = null
-    private var pendingBlockApp: String? = null
-    private var lastEnforcedApp: String? = null
+    private var pendingBlock: String? = null
+    private var lastEnforced: String? = null
     private var lastEnforcedAt: Long = 0L
 
     /** When each rule last told someone about each app, so it doesn't say so again at every open. */
@@ -111,40 +119,65 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
     private fun applyAppDirective(ruleId: String, app: String, action: DraftAction): ApplyOutcome {
         if (isExempt(app)) return ApplyOutcome.Enforced("exempt")
         val now = System.currentTimeMillis()
-        if (action is DraftAction.Inform) return inform(ruleId, app, now)
+        // The core acts on what is in front, which for a browser is the site it shows.
+        val site = synchronized(lock) { frontSite.takeIf { front == app } }
+        val held = site ?: app
+        if (action is DraftAction.Inform) return inform(ruleId, app, site, now)
         val service = MastAccessibilityService.instance
             ?: return ApplyOutcome.Unsupported("accessibility off")
         synchronized(lock) {
             if (action is DraftAction.Wait || action is DraftAction.Intent) {
-                if (passes[app]?.rules?.contains(ruleId) == true) {
+                if (passes[held]?.rules?.contains(ruleId) == true) {
                     return ApplyOutcome.Enforced("friction pass")
                 }
             }
-            if (pendingBlockApp == app || (lastEnforcedApp == app && now - lastEnforcedAt < DEDUP_MS)) {
+            if (pendingBlock == held || (lastEnforced == held && now - lastEnforcedAt < DEDUP_MS)) {
                 return ApplyOutcome.Enforced(null)
             }
-            lastEnforcedApp = app
+            lastEnforced = held
             lastEnforcedAt = now
         }
-        Log.i(MastApp.TAG, "enforcing $action on $app by $ruleId")
+        Log.i(MastApp.TAG, "enforcing $action on $held by $ruleId")
         main.post {
-            goHomeThenShowBlockScreen(service, app)
-            if (action is DraftAction.Block && action.close && canCloseApps) {
-                main.postDelayed({ closeApp(app) }, CLOSE_DELAY_MS)
+            if (site == null) {
+                goHomeThenShowBlockScreen(service, app, null)
+                if (action is DraftAction.Block && action.close && canCloseApps) {
+                    main.postDelayed({ closeApp(app) }, CLOSE_DELAY_MS)
+                }
+                return@post
             }
+            // A page can change in the moment since the core looked at it.
+            val showing = synchronized(lock) { frontSite.takeIf { front == app } }
+            val stop = stopFor(app, now, showing) ?: return@post
+            takeAway(service, app, showing, stop, now)
         }
         return ApplyOutcome.Enforced(null)
     }
 
-    /** Says that [ruleId] is in force for [app], and stops nothing. */
-    private fun inform(ruleId: String, app: String, now: Long): ApplyOutcome {
+    /**
+     * Sends [app] home and shows what holds it. When what holds it is a
+     * block on the [site] it shows and not on the browser, the browser
+     * first leaves the site, or the same page would be there, and be
+     * stopped, every time the browser was opened. A pause or a question
+     * leaves the page where it is, to be opened once it is done.
+     */
+    private fun takeAway(service: MastAccessibilityService, app: String, site: String?, stop: Stop, now: Long) {
+        val siteOnly = site != null && stop is Stop.Block && stopFor(app, now, null) == null
+        if (!siteOnly) return goHomeThenShowBlockScreen(service, app, site)
+        // A browser that won't take an empty page from Mast goes back a page instead.
+        if (!Browsers.leaveSite(context, app)) service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        main.postDelayed({ goHomeThenShowBlockScreen(service, app, site) }, LEAVE_SITE_MS)
+    }
+
+    /** Says that [ruleId] is in force for [app], or the [site] it shows, and stops nothing. */
+    private fun inform(ruleId: String, app: String, site: String?, now: Long): ApplyOutcome {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
             return ApplyOutcome.Unsupported("notifications off")
         }
         synchronized(lock) {
-            val last = told[ruleId to app]
+            val last = told[ruleId to (site ?: app)]
             if (last != null && now - last < TELL_AGAIN_MS) return ApplyOutcome.Enforced("already told")
-            told[ruleId to app] = now
+            told[ruleId to (site ?: app)] = now
         }
         val rule = device.rules(now).firstOrNull { it.id == ruleId }
         val progress = rule?.progress
@@ -154,7 +187,7 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
             is Limit.Unlocks -> progress?.let { "This phone picked up ${it.value.toInt()} times. You set ${limit.count}." }
             null -> null
         } ?: "A rule you set says to tell you about this."
-        notice(ruleId, app, text)
+        notice(ruleId, site ?: Apps.label(context, app), text)
         return ApplyOutcome.Enforced(null)
     }
 
@@ -164,13 +197,13 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
      * nothing to say why.
      */
     fun miniViewerClosed(ruleId: String, app: String, now: Long) {
-        val shown = synchronized(lock) { lastEnforcedApp == app && now - lastEnforcedAt < JUST_BLOCKED_MS }
+        val shown = synchronized(lock) { lastEnforced == app && now - lastEnforcedAt < JUST_BLOCKED_MS }
         if (shown || !NotificationManagerCompat.from(context).areNotificationsEnabled()) return
-        notice(ruleId, app, "Closed. A rule you set blocks it now.")
+        notice(ruleId, Apps.label(context, app), "Closed. A rule you set blocks it now.")
     }
 
-    /** Posts a notice about [app] that opens the rule behind it. */
-    private fun notice(ruleId: String, app: String, text: String) {
+    /** Posts a notice titled [about], an app's name or a site, that opens the rule behind it. */
+    private fun notice(ruleId: String, about: String, text: String) {
         val manager = context.getSystemService(NotificationManager::class.java)
         // High importance, so it shows over the app it is about.
         manager.createNotificationChannel(NotificationChannel(NOTICE_CHANNEL, "Rule notices", NotificationManager.IMPORTANCE_HIGH))
@@ -179,7 +212,7 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notice = Notification.Builder(context, NOTICE_CHANNEL)
-            .setContentTitle(Apps.label(context, app))
+            .setContentTitle(about)
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_stat_mast)
             .setContentIntent(open)
@@ -195,9 +228,11 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
             return ApplyOutcome.Enforced(null)
         }
         val currentFront: String?
+        val currentSite: String?
         synchronized(lock) {
             activeLock = ActiveLock(ruleId, kind.allow.toSet(), kind.screenOff)
             currentFront = front
+            currentSite = frontSite
         }
         val service = MastAccessibilityService.instance
         if (service == null) {
@@ -211,8 +246,11 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
             return ApplyOutcome.Unsupported("accessibility off")
         }
         main.post {
-            if (currentFront != null && !isExempt(currentFront) && currentFront !in kind.allow) {
-                goHomeThenShowBlockScreen(service, currentFront)
+            // The directive lists the apps the lock leaves open; a site it leaves open is the core's to say.
+            if (currentFront != null && !isExempt(currentFront) && currentFront !in kind.allow &&
+                stopFor(currentFront, System.currentTimeMillis(), currentSite) != null
+            ) {
+                goHomeThenShowBlockScreen(service, currentFront, currentSite)
             }
             if (kind.screenOff) {
                 main.postDelayed({ lockScreen() }, SCREEN_OFF_DELAY_MS)
@@ -221,15 +259,17 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
         return ApplyOutcome.Enforced(null)
     }
 
-    /** [app] has come to the front. */
-    fun foregroundChanged(app: String, now: Long) {
+    /** [app] has come to the front, or the [site] it shows has changed. */
+    fun foregroundChanged(app: String, site: String?, now: Long) {
         val heldLock: ActiveLock?
+        val held = site ?: app
         synchronized(lock) {
-            front?.takeIf { it != app }?.let { passes[it]?.leftAt = now }
+            (frontSite ?: front)?.takeIf { it != held }?.let { passes[it]?.leftAt = now }
             front = app
-            passes[app]?.let { pass ->
+            frontSite = site
+            passes[held]?.let { pass ->
                 val leftAt = pass.leftAt
-                if (leftAt != null && now - leftAt > PASS_GRACE_MS) passes.remove(app) else pass.leftAt = null
+                if (leftAt != null && now - leftAt > PASS_GRACE_MS) passes.remove(held) else pass.leftAt = null
             }
             heldLock = activeLock
         }
@@ -238,7 +278,7 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
                 val pending = synchronized(lock) {
                     val run = pendingBlockScreen
                     pendingBlockScreen = null
-                    pendingBlockApp = null
+                    pendingBlock = null
                     run
                 }
                 pending?.let {
@@ -251,10 +291,10 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
         // The node emits LockOut only when the lock begins or lifts, not on
         // each app launch during the lock, so enforce a held lock here.
         if (heldLock != null && !isExempt(app) && app !in heldLock.allow) {
-            val stop = stopFor(app, now)
+            val stop = stopFor(app, now, site)
             if (stop is Stop.Lock) {
                 val service = MastAccessibilityService.instance ?: return
-                goHomeThenShowBlockScreen(service, app)
+                goHomeThenShowBlockScreen(service, app, site)
             }
         }
     }
@@ -262,22 +302,22 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
     /** Looks again at the lock state and app in front after a local rule change. */
     fun recheck(now: Long = System.currentTimeMillis()) {
         main.post { MastAccessibilityService.instance?.checkMiniViewer(again = true) }
-        val app = synchronized(lock) { front } ?: return
-        if (isExempt(app)) return
-        val stop = stopFor(app, now) ?: return
+        val (app, site) = synchronized(lock) { front to frontSite }
+        if (app == null || isExempt(app)) return
+        val stop = stopFor(app, now, site) ?: return
         val service = MastAccessibilityService.instance ?: return
-        main.post { goHomeThenShowBlockScreen(service, app) }
+        main.post { takeAway(service, app, site, stop, now) }
     }
 
-    /** The person completed the wait or the question for [rules] on [app]. */
-    fun passFriction(app: String, rules: Set<String>) {
+    /** The person completed the wait or the question for [rules] on [held], an app or a site. */
+    fun passFriction(held: String, rules: Set<String>) {
         synchronized(lock) {
-            passes[app] = Pass(rules)
+            passes[held] = Pass(rules)
         }
     }
 
-    /** What stops [app] now, or null if it may be used. */
-    fun stopFor(app: String, now: Long): Stop? {
+    /** What stops [app] now, showing [site] if it is a browser showing one, or null if it may be used. */
+    fun stopFor(app: String, now: Long, site: String? = null): Stop? {
         if (isExempt(app)) return null
         var lockStop: Stop.Lock? = null
         var block: Stop.Block? = null
@@ -285,7 +325,7 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
         var askWhy = false
         var frictionBy: Restriction? = null
         val frictionRules = mutableSetOf<String>()
-        for (restriction in device.decide(app, now)) {
+        for (restriction in device.decide(app, site, now)) {
             when (val action = restriction.actions.firstOrNull { it !is DraftAction.Other }) {
                 null -> Unit
                 is DraftAction.LockOut -> if (app !in action.allow) lockStop = lockStop ?: Stop.Lock(restriction, action)
@@ -306,7 +346,7 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
         lockStop?.let { return it }
         block?.let { return it }
         val friction = frictionBy ?: return null
-        val passed = synchronized(lock) { passes[app]?.rules?.containsAll(frictionRules) == true }
+        val passed = synchronized(lock) { passes[site ?: app]?.rules?.containsAll(frictionRules) == true }
         if (passed) return null
         return Stop.Friction(friction, seconds, askWhy, frictionRules)
     }
@@ -315,19 +355,20 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
      * Going home is asynchronous, so the block screen waits until the home
      * screen is in front (or a short timeout passes); otherwise home covers it.
      */
-    private fun goHomeThenShowBlockScreen(service: MastAccessibilityService, app: String) {
+    private fun goHomeThenShowBlockScreen(service: MastAccessibilityService, app: String, site: String?) {
         val show = Runnable {
             synchronized(lock) {
                 pendingBlockScreen = null
-                pendingBlockApp = null
+                pendingBlock = null
             }
-            service.startActivity(BlockActivity.intent(service, app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            service.startActivity(BlockActivity.intent(service, app, site).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
         synchronized(lock) {
             pendingBlockScreen?.let(main::removeCallbacks)
             pendingBlockScreen = show
-            pendingBlockApp = app
+            pendingBlock = site ?: app
             front = null
+            frontSite = null
         }
         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
         // Posted, so it comes after whatever is still handling the app's arrival.
@@ -362,6 +403,9 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
         const val HOME_TIMEOUT_MS = 1_000L
         const val SCREEN_OFF_DELAY_MS = 2_500L
         const val DEDUP_MS = 600L
+
+        /** How long a browser is given to leave a blocked site before it is sent home. */
+        const val LEAVE_SITE_MS = 350L
 
         /** A block screen shown this recently has already said why a mini viewer closed. */
         const val JUST_BLOCKED_MS = 5_000L

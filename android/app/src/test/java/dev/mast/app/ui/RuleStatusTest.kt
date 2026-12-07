@@ -21,6 +21,7 @@ class RuleStatusTest {
         allow = allow,
         apps = listOf("com.google.android.youtube"),
         categories = emptyList(),
+        sites = emptyList(),
         everythingExcept = false,
         limit = limit,
         limitHereOnly = false,
@@ -164,5 +165,23 @@ class RuleStatusTest {
             words.sentence(draft(Limit.Time(30u, Per.Day)), now),
         )
         assertFalse(ruleStatus(view(draft(allow = true)), now).second)
+    }
+
+    @Test
+    fun ruleWordsNameSitesByTheirAddress() {
+        val words = RuleWords { if (it == "com.google.android.youtube") "YouTube" else it }
+        val site = draft().copy(apps = emptyList(), sites = listOf("reddit.com"))
+        // An address keeps its lower case, even where a sentence or a title starts with it.
+        assertEquals("reddit.com is always blocked.", words.sentence(site, now))
+        assertEquals("reddit.com blocked", words.title(site.copy(name = ""), now))
+        assertEquals(
+            "YouTube and reddit.com are always blocked.",
+            words.sentence(draft().copy(sites = listOf("reddit.com")), now),
+        )
+        assertEquals(
+            "reddit.com stays open whatever else is blocked.",
+            words.sentence(site.copy(allow = true), now),
+        )
+        assertEquals("everything except reddit.com", words.target(site.copy(everythingExcept = true)))
     }
 }

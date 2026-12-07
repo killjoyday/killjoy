@@ -89,6 +89,7 @@ class GrantsTest {
             allow = allow,
             apps = listOf("com.google.android.youtube"),
             categories = emptyList(),
+            sites = emptyList(),
             everythingExcept = false,
             limit = null,
             limitHereOnly = false,

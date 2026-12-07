@@ -16,6 +16,8 @@ use mast_model::{
 use mast_node::api::{WayCap, WayHow, WayPer, WayThrough};
 use mast_view::ways::{exit_of, way_of};
 
+use crate::site::site;
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RuleDraft {
     pub name: String,
@@ -25,7 +27,11 @@ pub struct RuleDraft {
     pub apps: Vec<String>,
     /// Category names from the catalogue, such as `social`.
     pub categories: Vec<String>,
-    /// The rule covers everything except `apps` and `categories`.
+    /// Sites, as [`crate::site_of`] names them: `reddit.com`. A site covers
+    /// the hosts under it. A rule is built only from sites in that form; an
+    /// address in any other form is put into it first.
+    pub sites: Vec<String>,
+    /// The rule covers everything except `apps`, `categories` and `sites`.
     pub everything_except: bool,
     pub limit: Option<Limit>,
     /// A limit per day, week or hour counts this device alone, where it
@@ -163,10 +169,17 @@ pub fn rule_from_draft(
 ) -> Result<Rule, String> {
     let mut matchers: Vec<Matcher> = draft.apps.iter().cloned().map(Matcher::App).collect();
     matchers.extend(draft.categories.iter().cloned().map(Matcher::Category));
+    for address in &draft.sites {
+        let site = site(address).ok_or_else(|| format!("{address:?} isn't a site's address."))?;
+        let matcher = Matcher::Domain(site);
+        if !matchers.contains(&matcher) {
+            matchers.push(matcher);
+        }
+    }
     let target = if draft.everything_except {
         Target::AllExcept(matchers)
     } else if matchers.is_empty() {
-        return Err("Choose at least one app or category.".into());
+        return Err("Choose at least one app, site or category.".into());
     } else {
         Target::Any(matchers)
     };
@@ -405,10 +418,12 @@ pub fn draft_from_rule(rule: &Rule) -> (RuleDraft, bool) {
     };
     let mut apps = Vec::new();
     let mut categories = Vec::new();
+    let mut sites = Vec::new();
     for matcher in matchers {
         match matcher {
             Matcher::App(app) => apps.push(app.clone()),
             Matcher::Category(category) => categories.push(category.clone()),
+            Matcher::Domain(domain) => sites.push(domain.clone()),
             _ => custom = true,
         }
     }
@@ -491,6 +506,7 @@ pub fn draft_from_rule(rule: &Rule) -> (RuleDraft, bool) {
         allow: rule.kind == RuleKind::Allow,
         apps,
         categories,
+        sites,
         everything_except,
         limit,
         limit_here_only,
@@ -578,6 +594,7 @@ mod tests {
             allow: false,
             apps: vec!["com.example.video".into()],
             categories: vec!["social".into()],
+            sites: vec!["reddit.com".into()],
             everything_except: false,
             limit: Some(Limit::Time {
                 minutes: 30,
@@ -614,6 +631,7 @@ mod tests {
         let mut lock = draft();
         lock.apps.clear();
         lock.categories.clear();
+        lock.sites.clear();
         lock.everything_except = true;
         lock.limit = None;
         lock.schedules.clear();
@@ -625,6 +643,35 @@ mod tests {
         let rule = build(&lock).unwrap();
         assert_eq!(rule.retire.not_before, Some(TimeMs(9_000_000)));
         assert_eq!(draft_from_rule(&rule), (lock, false));
+    }
+
+    #[test]
+    fn a_site_is_put_in_the_form_the_core_records() {
+        let mut sites = blocked();
+        sites.apps.clear();
+        sites.categories.clear();
+        sites.sites = vec![
+            "https://www.Reddit.com/r/all".into(),
+            "old.reddit.com".into(),
+            "news.ycombinator.com".into(),
+        ];
+        let rule = build(&sites).unwrap();
+        assert_eq!(
+            rule.target,
+            Target::Any(vec![
+                Matcher::Domain("reddit.com".into()),
+                Matcher::Domain("news.ycombinator.com".into()),
+            ])
+        );
+        let (read, custom) = draft_from_rule(&rule);
+        assert!(!custom, "a rule on sites is one the editor can show");
+        assert_eq!(read.sites, ["reddit.com", "news.ycombinator.com"]);
+
+        sites.sites = vec!["not a site".into()];
+        assert_eq!(
+            build(&sites).unwrap_err(),
+            "\"not a site\" isn't a site's address."
+        );
     }
 
     #[test]
@@ -758,13 +805,14 @@ mod tests {
         let mut empty = draft();
         empty.apps.clear();
         empty.categories.clear();
+        empty.sites.clear();
         assert!(build(&empty).is_err());
     }
 
     #[test]
     fn rules_beyond_a_draft_are_marked_custom() {
         let mut rule = build(&draft()).unwrap();
-        rule.target = Target::Any(vec![Matcher::Domain("example.com".into())]);
+        rule.target = Target::Any(vec![Matcher::Service("youtube".into())]);
         assert!(draft_from_rule(&rule).1);
 
         // An exit this editor didn't write.
