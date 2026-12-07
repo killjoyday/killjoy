@@ -153,6 +153,10 @@ object AccountWords {
                 "That code has already been used. Ask for a new one."
             raw.contains("this device is joining", ignoreCase = true) ->
                 "Too late to cancel: the other device has already answered, and this phone is joining."
+            // The pairing answer's cut-off for version 1 grants and the
+            // relay's grant listing disagree (docs/security.md, question F).
+            raw.contains("contradicts the cut-off", ignoreCase = true) ->
+                "This phone didn't join, and nothing on it changed. The relay's list of the account's devices didn't match what your other device sent, which a relay could use to loosen your rules. Try again, and if it keeps happening, don't use this relay."
             raw.contains("only a root may revoke a root", ignoreCase = true) ->
                 "That device made this account, so it can only be removed from another device that did."
             raw.contains("transport error", ignoreCase = true) || raw.contains("dns", ignoreCase = true) ->
