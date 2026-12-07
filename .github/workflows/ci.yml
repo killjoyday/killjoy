@@ -15,6 +15,12 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The Rust release the project is built and published with (build.txt of the
+  # web app names it). rust-toolchain.toml says `stable`, which on a runner is
+  # whatever is newest: a newer rustfmt formats differently and a newer
+  # compiler warns about more. Each Rust job installs this one and overrides
+  # the file with it. Raise it when the machines that build Mast move.
+  MAST_RUST: "1.94.0"
 
 jobs:
   changes:
@@ -122,7 +128,8 @@ jobs:
       - name: Set up Rust toolchain
         shell: bash
         run: |
-          # rust-toolchain.toml selects stable with clippy and rustfmt.
+          rustup toolchain install "$MAST_RUST" --profile minimal --component clippy --component rustfmt
+          rustup override set "$MAST_RUST"
           rustup show active-toolchain
           rustup target add wasm32-unknown-unknown
 
@@ -178,15 +185,20 @@ jobs:
 
       - name: Set up Rust toolchain
         shell: pwsh
-        run: rustup show active-toolchain
+        run: |
+          rustup toolchain install $env:MAST_RUST --profile minimal --component clippy --component rustfmt
+          rustup override set $env:MAST_RUST
+          rustup show active-toolchain
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: windows
 
-      - name: Check workspace (excluding mast-linux)
+      # The crates scripts/windows-build.sh checks. `mastd` is left out: it
+      # depends on mast-linux, and so on Wayland, which doesn't build here.
+      - name: Check the crates that build for Windows
         shell: pwsh
-        run: cargo check --workspace --exclude mast-linux
+        run: cargo check -p mast-windows -p mast-api -p mast-cli -p mast-node --all-features --all-targets
 
   deny:
     name: cargo-deny
@@ -299,6 +311,8 @@ jobs:
       - name: Set up Rust toolchain and wasm32 target
         shell: bash
         run: |
+          rustup toolchain install "$MAST_RUST" --profile minimal --component clippy --component rustfmt
+          rustup override set "$MAST_RUST"
           rustup show active-toolchain
           rustup target add wasm32-unknown-unknown
 
@@ -477,6 +491,8 @@ jobs:
       - name: Set up Rust Android targets
         shell: bash
         run: |
+          rustup toolchain install "$MAST_RUST" --profile minimal --component clippy --component rustfmt
+          rustup override set "$MAST_RUST"
           rustup show active-toolchain
           rustup target add aarch64-linux-android x86_64-linux-android
 
