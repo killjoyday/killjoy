@@ -134,10 +134,28 @@ pub(crate) struct UsageRec {
     pub items: u32,
     /// Index into [`Index::acts`].
     pub act: u32,
+    /// For time in a floating mini viewer, what was in front meanwhile, if
+    /// anything was. The time doesn't count toward a target that matches
+    /// this too: what was in front already counts it.
+    pub over: Option<u32>,
 }
 
-/// One of this device's foreground intervals, and where the usage it stands
-/// for sits in [`Index::usage`]: under the same event id, at these starts.
+impl UsageRec {
+    /// The change this usage is to aggregates.
+    pub fn delta(self, added: bool, start: TimeMs) -> Delta {
+        Delta {
+            added,
+            start,
+            usage: Some((self.end, self.items)),
+            act: self.act,
+            from: self.over,
+        }
+    }
+}
+
+/// One of this device's foreground intervals, or one of what was in a
+/// floating mini viewer, and where the usage it stands for sits in
+/// [`Index::usage`]: under the same event id, at these starts.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ForegroundRec {
     pub end: TimeMs,
@@ -145,6 +163,8 @@ pub(crate) struct ForegroundRec {
     pub items: u32,
     /// Index into [`Index::acts`].
     pub act: u32,
+    /// For a floating interval, what was in front meanwhile.
+    pub over: Option<u32>,
     pub pieces: Vec<TimeMs>,
 }
 
@@ -157,7 +177,9 @@ pub(crate) struct Delta {
     /// `None` for an open, which has no length.
     pub usage: Option<(TimeMs, u32)>,
     pub act: u32,
-    /// For an open, what was in front before it, if that is known.
+    /// What makes it count for nothing toward a target that matches this
+    /// too: for an open, what was in front before it, if that is known; for
+    /// usage in a floating mini viewer, what was in front meanwhile.
     pub from: Option<u32>,
 }
 
@@ -207,6 +229,12 @@ enum Entry {
         playing: Playing,
         items: u32,
         act: ActOwned,
+    },
+    Floating {
+        start: TimeMs,
+        end: TimeMs,
+        act: ActOwned,
+        over: Option<ActOwned>,
     },
     Presence {
         start: TimeMs,
@@ -644,6 +672,16 @@ impl Index {
                 items: *items,
                 act: act.clone(),
             },
+            Parsed::Floating {
+                duration_ms,
+                act,
+                over,
+            } if own_detail && mine => Entry::Floating {
+                start: e.body.time,
+                end: end_of(e.body.time, *duration_ms),
+                act: act.clone(),
+                over: over.as_deref().cloned(),
+            },
             Parsed::Presence { duration_ms, state } if own_detail && mine => Entry::Presence {
                 start: e.body.time,
                 end: end_of(e.body.time, *duration_ms),
@@ -740,15 +778,14 @@ impl Index {
             } => {
                 let act = self.act_id(act);
                 self.longest_usage_ms = self.longest_usage_ms.max(end.since(start));
-                self.usage
-                    .insert((start, id.clone()), UsageRec { end, items, act });
-                self.log(Delta {
-                    added: true,
-                    start,
-                    usage: Some((end, items)),
+                let usage = UsageRec {
+                    end,
+                    items,
                     act,
-                    from: None,
-                });
+                    over: None,
+                };
+                self.usage.insert((start, id.clone()), usage);
+                self.log(usage.delta(true, start));
             }
             Entry::Foreground {
                 start,
@@ -767,6 +804,7 @@ impl Index {
                         playing,
                         items,
                         act,
+                        over: None,
                         pieces: Vec::new(),
                     },
                 );
@@ -775,6 +813,33 @@ impl Index {
                     .or_default()
                     .insert(key.clone(), (playing == Playing::Sound).to_string());
                 self.dirty.context = true;
+                self.derive(&key);
+            }
+            // Kept with the foreground intervals, since its usage is derived
+            // from presence the same way. It says nothing about what is in
+            // front, so it leaves the `audible` context alone, and it plays
+            // nothing: idle time in front of a mini viewer doesn't count.
+            Entry::Floating {
+                start,
+                end,
+                act,
+                over,
+            } => {
+                let act = self.act_id(act);
+                let over = over.map(|over| self.act_id(over));
+                self.longest_foreground_ms = self.longest_foreground_ms.max(end.since(start));
+                let key = (start, id.clone());
+                self.foreground.insert(
+                    key.clone(),
+                    ForegroundRec {
+                        end,
+                        playing: Playing::Nothing,
+                        items: 0,
+                        act,
+                        over,
+                        pieces: Vec::new(),
+                    },
+                );
                 self.derive(&key);
             }
             Entry::Presence { start, end, state } => {
@@ -877,13 +942,20 @@ impl Index {
             } => {
                 let act = self.act_id(act);
                 self.usage.remove(&(start, id.clone()));
-                self.log(Delta {
-                    added: false,
-                    start,
-                    usage: Some((end, items)),
+                let usage = UsageRec {
+                    end,
+                    items,
                     act,
-                    from: None,
-                });
+                    over: None,
+                };
+                self.log(usage.delta(false, start));
+            }
+            Entry::Floating { start, .. } => {
+                if let Some(rec) = self.foreground.remove(&(start, id.clone())) {
+                    for piece in rec.pieces {
+                        self.drop_piece(piece, id);
+                    }
+                }
             }
             Entry::Foreground { start, .. } => {
                 let key = (start, id.clone());
@@ -962,7 +1034,7 @@ impl Index {
         let (start, id) = key;
         let presence = self.presence_over(*start, rec.end);
         let pieces = usage_pieces(*start, rec.end, rec.playing, rec.items, &presence);
-        let act = rec.act;
+        let (act, over) = (rec.act, rec.over);
         let old: Vec<(TimeMs, TimeMs, u32)> = rec
             .pieces
             .iter()
@@ -982,21 +1054,14 @@ impl Index {
         }
         for (from, to, items) in &new {
             self.longest_usage_ms = self.longest_usage_ms.max(to.since(*from));
-            self.usage.insert(
-                (*from, id.clone()),
-                UsageRec {
-                    end: *to,
-                    items: *items,
-                    act,
-                },
-            );
-            self.log(Delta {
-                added: true,
-                start: *from,
-                usage: Some((*to, *items)),
+            let usage = UsageRec {
+                end: *to,
+                items: *items,
                 act,
-                from: None,
-            });
+                over,
+            };
+            self.usage.insert((*from, id.clone()), usage);
+            self.log(usage.delta(true, *from));
         }
         if let Some(rec) = self.foreground.get_mut(key) {
             rec.pieces = new.iter().map(|(from, _, _)| *from).collect();
@@ -1005,13 +1070,7 @@ impl Index {
 
     fn drop_piece(&mut self, start: TimeMs, id: &EventId) {
         if let Some(u) = self.usage.remove(&(start, id.clone())) {
-            self.log(Delta {
-                added: false,
-                start,
-                usage: Some((u.end, u.items)),
-                act: u.act,
-                from: None,
-            });
+            self.log(u.delta(false, start));
         }
     }
 }

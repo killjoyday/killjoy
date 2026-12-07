@@ -54,6 +54,9 @@ core_events! {
     Usage(Usage) => "core/usage",
     /// What was in front. The body's `time` is when it started.
     Foreground(Foreground) => "core/foreground",
+    /// What was on screen in a floating mini viewer, beside what was in
+    /// front. The body's `time` is when it started.
+    Floating(Floating) => "core/floating",
     /// Whether the person was active, idle or locked out. The body's `time`
     /// is when it started.
     Presence(Presence) => "core/presence",
@@ -179,6 +182,52 @@ impl Foreground {
     }
 }
 
+/// What was on screen in a floating mini viewer (picture-in-picture, such
+/// as a video that keeps playing in a corner), from the body's `time` for
+/// `duration_ms`. It is beside what was in front, not in front itself, so
+/// these intervals overlap the device's [`Foreground`] intervals.
+///
+/// Its time counts as use the way a foreground interval's does, with one
+/// difference: it doesn't count toward a target that also matches `over`,
+/// since what was in front already counts that time
+/// (`docs/engine.md`, "Mini viewers"). So an interval names one `over`
+/// throughout: a device finishes it and starts another when what is in
+/// front changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Floating {
+    pub duration_ms: u64,
+    /// Platform app id of the app in the viewer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// Registrable domain, when the viewer shows a site's video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// The service and category the catalogue gave it when it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// What was in front throughout, if anything was: nothing is in front
+    /// on a home screen or a desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<Front>,
+}
+
+impl Floating {
+    /// What was in the viewer.
+    pub fn front(&self) -> Front {
+        Front {
+            app: self.app.clone(),
+            domain: self.domain.clone(),
+            service: self.service.clone(),
+            category: self.category.clone(),
+            section: self.section.clone(),
+        }
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -258,6 +307,21 @@ pub struct Front {
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
+}
+
+impl Front {
+    /// The same labels as a [`Usage`] of no length, for code that reads
+    /// labels from one.
+    pub fn as_usage(&self) -> Usage {
+        Usage {
+            app: self.app.clone(),
+            domain: self.domain.clone(),
+            service: self.service.clone(),
+            category: self.category.clone(),
+            section: self.section.clone(),
+            ..Usage::default()
+        }
+    }
 }
 
 impl Session {
@@ -701,6 +765,28 @@ mod tests {
     }
 
     #[test]
+    fn a_floating_interval_round_trips_with_what_it_was_over() {
+        let event = CoreEvent::Floating(Floating {
+            duration_ms: 600_000,
+            app: Some("com.google.android.youtube".into()),
+            service: Some("youtube".into()),
+            category: Some("video".into()),
+            over: Some(Front {
+                app: Some("com.android.chrome".into()),
+                ..Front::default()
+            }),
+            ..Floating::default()
+        });
+        let body = event.to_body(TimeMs(1_796_500_000_000));
+        assert_eq!(body.kind, "core/floating");
+        assert_eq!(body.data["over"]["app"], "com.android.chrome");
+        assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(event));
+        // Over a home screen there is nothing to name.
+        let alone = CoreEvent::Floating(Floating::default()).to_body(TimeMs(0));
+        assert!(alone.data.get("over").is_none());
+    }
+
+    #[test]
     fn only_replaced_types_may_have_a_slot() {
         for kind in ["core/heartbeat", "core/contribution", "core/total"] {
             assert!(may_have_slot(kind), "{kind}");
@@ -713,6 +799,7 @@ mod tests {
             "core/release",
             "core/receipt",
             "core/foreground",
+            "core/floating",
             "core/presence",
             "core/attestation",
             "core/something-newer",

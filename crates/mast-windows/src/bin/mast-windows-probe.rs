@@ -215,6 +215,11 @@ COMMON ENFORCE OPTIONS:
                     fg.app, fg.title, fg.pid, fg.audible
                 )?,
                 ObservationKind::Foreground(None) => writeln!(out, "[{at}] foreground <none>")?,
+                // Windows reports no mini viewer; printed for completeness.
+                ObservationKind::Floating(viewer) => {
+                    let app = viewer.as_ref().map(|fg| fg.app.as_str());
+                    writeln!(out, "[{at}] mini viewer app={app:?}")?
+                }
                 ObservationKind::Idle => writeln!(out, "[{at}] idle")?,
                 ObservationKind::Active => writeln!(out, "[{at}] active")?,
                 ObservationKind::Locked => writeln!(out, "[{at}] locked")?,

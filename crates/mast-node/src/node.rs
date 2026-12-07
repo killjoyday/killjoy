@@ -585,6 +585,7 @@ impl Node {
                         video: false,
                     }))
                 }
+                ObservationKind::Floating(viewer) => Signal::Floating(viewer.map(in_viewer)),
                 ObservationKind::Idle => Signal::Idle,
                 ObservationKind::Active => Signal::Active,
                 ObservationKind::Locked => Signal::Locked,
@@ -676,6 +677,7 @@ impl Node {
                     st.set_effective_foreground(effective.clone());
                     Signal::Foreground(effective)
                 }
+                ObservationKind::Floating(viewer) => Signal::Floating(viewer.map(in_viewer)),
                 ObservationKind::Idle => {
                     st.desktop_active = false;
                     Signal::Idle
@@ -3828,6 +3830,16 @@ impl Node {
     /// The facts the engine evaluates with, for diagnostics.
     pub fn facts(&self) -> Result<Facts> {
         Ok(self.state()?.facts.clone())
+    }
+}
+
+/// What a platform says is in the floating mini viewer, for the tracker.
+/// Sound and titles aren't recorded for a viewer.
+fn in_viewer(viewer: mast_platform::Foreground) -> tracker::Foreground {
+    tracker::Foreground {
+        app: (!viewer.app.is_empty()).then_some(viewer.app),
+        domain: viewer.domain,
+        ..tracker::Foreground::default()
     }
 }
 

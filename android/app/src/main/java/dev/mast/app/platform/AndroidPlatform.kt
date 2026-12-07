@@ -45,5 +45,10 @@ class AndroidPlatform(private val context: Context) : PlatformCallback {
     override fun onRulesChanged() {
         Mast.rulesChanged()
         ProposalNotifier.check(context)
+        // A limit reached while its app plays in a mini viewer: the core
+        // sends directives only for the app in front.
+        MastAccessibilityService.instance?.let { service ->
+            service.mainExecutor.execute { service.checkMiniViewer(again = true) }
+        }
     }
 }

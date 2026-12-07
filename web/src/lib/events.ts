@@ -47,6 +47,10 @@ export function eventText(e: StoredEvent, ctx: Context): string {
       return `${what(d)} for ${duration(Number(d.seconds) || 0)}${d.section ? `, ${String(d.section)}` : ''}`;
     case 'core/foreground':
       return `${what(d)} in front for ${duration((Number(d.duration_ms) || 0) / 1000)}${d.section ? `, ${String(d.section)}` : ''}${d.audible ? ', playing sound' : d.video ? ', playing a video in view' : ''}`;
+    case 'core/floating': {
+      const over = d.over && typeof d.over === 'object' ? ` over ${what(d.over as Data)}` : '';
+      return `${what(d)} in a mini viewer${over} for ${duration((Number(d.duration_ms) || 0) / 1000)}`;
+    }
     case 'core/presence': {
       const state = PRESENCE[str(d.state) ?? ''] ?? 'Presence';
       return `${state} for ${duration((Number(d.duration_ms) || 0) / 1000)}`;
@@ -109,6 +113,7 @@ export function eventText(e: StoredEvent, ctx: Context): string {
 /** Event types worth offering as filters, grouped as the spec groups them. */
 export const EVENT_TYPES: [string, string][] = [
   ['core/foreground', 'What was in front'],
+  ['core/floating', 'Mini viewers'],
   ['core/presence', 'Active and idle'],
   ['core/usage', 'Usage (before intervals)'],
   ['core/session', 'Opens and unlocks'],

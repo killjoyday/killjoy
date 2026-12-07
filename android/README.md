@@ -364,15 +364,25 @@ Listing windows needs the service to declare that it can read window
 content; Android offers no narrower permission. The only thing Mast reads is
 which app the mini viewer belongs to.
 
-Not done: time in a mini viewer is not counted. The core counts one app in
-front at a time, and an app in a mini viewer is not it. A limit is therefore
-never used up by watching in the viewer; once the limit is reached some other
-way, the viewer is closed.
+Time in a mini viewer counts as use of its app. The service tells the core
+which app is in the viewer when one appears, changes hands or goes
+(`Device.floating`), and the core records it beside the app in front and
+counts it toward limits (`docs/engine.md`, "Mini viewers"). So a limit can be
+used up by watching in the viewer, and when it is, the core says the rules
+changed and the service closes the viewer: within about 15 seconds of the
+limit, which is how often the core adds up time that is still running. The
+Today screen counts the viewer's time under its app; the day's total and the
+hourly bars count each minute once, so with something else in front they can
+be less than the apps add up to.
+
+While the viewer's menu (expand, close) is showing, Android lists a window of
+its own as the mini viewer. The service takes the app to be the one it was.
 
 To try it, the emulator's own video apps are no use (YouTube showed no mini
 viewer signed out, and Chrome can't play video there). Install the test app with
 `scripts/android-build-app.sh :miniviewer:installDebug`, open "Mini viewer
-test", make a rule that blocks it, and go home.
+test" and go home. For counting, give it a daily limit of a few minutes and
+leave it floating; for closing, make a rule that blocks it.
 
 ## Finding out why a rule did or didn't act
 

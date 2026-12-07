@@ -1802,6 +1802,7 @@ fn derived_usage_in(
                             typing: None,
                             media: f.audible.then_some(true),
                         },
+                        over: None,
                     });
                 }
             }
@@ -1818,6 +1819,7 @@ fn derived_usage_in(
                     end,
                     basis: None,
                     usage,
+                    over: None,
                 });
             }
             _ => {}
