@@ -55,8 +55,8 @@
       <p>The relay uses your internet address to limit how fast any one address can make requests, and does not keep it.</p>
 
       <h2>Signing in</h2>
-      <p class="note">Signing in is being built and is not open yet. Today a device joins an account only by pairing with a device already in it, and we hold nothing that identifies you. This section describes how sign-in will work when it opens, and this page will change if what is built differs.</p>
-      <p>You will be able to sign in with Google, GitHub, an email address or a passkey, so that a new device can join your account without another device to hand. To do that, a copy of the keys to your account is kept at accounts.mast.day. There are two ways to keep it, and you choose:</p>
+      <p>Signing in is optional. Without it, a device joins an account only by pairing with a device already in it, and we hold nothing that identifies you.</p>
+      <p>You can sign in at accounts.mast.day with Google, an email address or a passkey, so that a new device can join your account without another device to hand. Signing in with GitHub is being added. To do that, a copy of the keys to your account is kept at accounts.mast.day. There are two ways to keep it, and you choose:</p>
       <div class="scroll">
         <table>
           <thead>
@@ -75,10 +75,11 @@
         <li>your email address, if you sign in by email or if Google or GitHub gives us a verified one;</li>
         <li>for Google or GitHub, the id they give your account with them. We ask for nothing else and keep no access to your Google or GitHub account;</li>
         <li>for a passkey, its public key;</li>
-        <li>your sessions, so you stay signed in, in a cookie that only accounts.mast.day reads;</li>
+        <li>your sessions, so you stay signed in, in a cookie that only accounts.mast.day reads, each with the browser and system it was made on (such as "Firefox on Linux") so you can tell them apart;</li>
         <li>the encrypted copy of your keys.</li>
       </ul>
-      <p>We send email only to let you sign in or to confirm a change of address. Google or GitHub learn that you signed in to Mast and when, as with any site you sign in to through them.</p>
+      <p>We send email only to let you sign in or to confirm a change of address. If you ask for a sign-in code, we keep a record that one was sent to that address for a day, whether or not you finish signing in, to limit how many can be sent. Google or GitHub learn that you signed in to Mast and when, as with any site you sign in to through them.</p>
+      <p>The accounts service keeps this in a database in Cloudflare's Oceania region.</p>
 
       <h2>The web app</h2>
       <p>The web app at app.mast.day runs in your browser. It joins your account as an app, keeps its keys in that browser's storage, fetches your encrypted records from the relay and decrypts them there. It sets no cookies.</p>
@@ -98,7 +99,7 @@
         <li>Records stay on your devices and, encrypted, on the relay, until your devices clear old ones or the account is deleted.</li>
         <li>Removing a device from your account stops it reading anything new.</li>
         <li>There is no button to delete an account from the relay yet. Write to us and we will delete it, after you show from one of its devices that it is yours.</li>
-        <li>Deleting your sign-in, when sign-in opens, removes everything the accounts service holds about you at once.</li>
+        <li>Deleting your sign-in, on its page at accounts.mast.day, removes what the accounts service holds about you at once, and the copy of your keys with it. Your account and your devices carry on without it. Sessions end after 30 days without use.</li>
       </ul>
 
       <h2>Children</h2>

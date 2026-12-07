@@ -33,6 +33,7 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       deny: ${{ steps.filter.outputs.deny }}
       relay: ${{ steps.filter.outputs.relay }}
+      accounts: ${{ steps.filter.outputs.accounts }}
       web: ${{ steps.filter.outputs.web }}
       web_app: ${{ steps.filter.outputs.web_app }}
       extension: ${{ steps.filter.outputs.extension }}
@@ -85,6 +86,11 @@ jobs:
               - '.github/workflows/ci.yml'
             relay:
               - 'relay/**'
+              - 'testdata/vectors/**'
+              - '.github/workflows/ci.yml'
+            accounts:
+              - 'accounts/**'
+              - 'sdk/ts/src/**'
               - 'testdata/vectors/**'
               - '.github/workflows/ci.yml'
             web:
@@ -264,6 +270,51 @@ jobs:
 
       - name: Tests
         run: pnpm run test
+
+  accounts:
+    name: Accounts service
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.accounts == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: accounts
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            accounts/pnpm-lock.yaml
+            sdk/ts/pnpm-lock.yaml
+
+      # The pages' script bundles sdk/ts/src, which resolves its own dependencies.
+      - name: Install dependencies
+        run: |
+          pnpm --dir ../sdk/ts install --frozen-lockfile
+          pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Tests
+        run: pnpm run test
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Browser tests (passkeys and the link page)
+        run: pnpm run test:browser
 
   icons:
     name: Icons
