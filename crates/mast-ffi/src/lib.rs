@@ -19,13 +19,13 @@ pub use catalog::{catalog_categories, service_name, CategoryView};
 pub use clients::{
     data_words, describe_grant, GrantChoice, LabelView, MappingEffectView, MemberView,
     NamedRuleView, PairingPreviewView, ProposalAcceptedView, ProposalView, ProposedMapping,
-    ProposedRule, RetireTermsView,
+    ProposedPlace, ProposedRule, RetireTermsView,
 };
 pub use device::time::ClockStatusView;
 pub use device::Device;
 pub use draft::{
-    ApproverView, CapPer, DraftAction, DraftExit, DraftSchedule, ExitCap, ExitHow, Limit, Per,
-    RuleDraft,
+    ApproverView, CapPer, DraftAction, DraftDevice, DraftExit, DraftFocus, DraftNetwork,
+    DraftPlace, DraftSchedule, ExitCap, ExitHow, Limit, Per, RuleDraft,
 };
 pub use platform::{
     ApplyOutcome, PlatformCallback, PlatformCapabilities, PlatformDirective, PlatformDirectiveKind,
@@ -35,10 +35,11 @@ pub use site::{catalog_sites, site_of, site_shown, SiteView};
 pub use types::{
     AccountCreatedView, AccountDetachedView, AccountLinkCancelledView, AccountLinkPurposeView,
     AccountLinkStartedView, AccountLinkStateView, AccountSignInStatusView, AccountStatusView,
-    AppStats, AppUsageSummary, DayStats, DayTotal, DeviceCapabilitiesView, DeviceError,
-    DeviceInfoView, DeviceRevokedView, DeviceStatus, DeviceUsage, EventView, EventsFilter,
-    ExitState, Observation, ObservationKind, PairingAcceptedView, PairingCancelledView,
-    PairingStartedView, PairingStateView, Progress, ReceiptOutcome, RelayWait, Restriction,
+    AppStats, AppUsageSummary, ContextEntryView, ContextStatusView, DayStats, DayTotal,
+    DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
+    DeviceUsage, EventView, EventsFilter, ExitState, LocationFixView, Observation, ObservationKind,
+    PairingAcceptedView, PairingCancelledView, PairingStartedView, PairingStateView, PlaceView,
+    PlaceZoneInput, PlaceZoneView, Progress, ReceiptOutcome, RelayWait, Restriction,
     RetireEventView, RuleView, SiteUsage, UnlockAnswerSummaryView, UnlockAnsweredView,
     UnlockDecisionView, UnlockRequestCreatedView, UnlockRequestStatusView, UnlockRequestView,
 };

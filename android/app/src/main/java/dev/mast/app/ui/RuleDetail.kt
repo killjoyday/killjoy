@@ -33,11 +33,23 @@ fun RuleDetail(nav: Nav, id: String) {
     val context = LocalContext.current
     val revision by Mast.revision.collectAsState()
     // An empty list means the rule has gone; null means not read yet.
-    val read = rememberPolled(2_000, revision, id) { now -> Mast.device.rules(now).filter { it.id == id } to Names.read() }
-    val found = read?.first
-    val names = read?.second ?: Names.nobody
+    val read = rememberPolled(2_000, revision, id) { now ->
+        val rules = Mast.device.rules(now).filter { it.id == id }
+        val names = Names.read()
+        val devices = runCatching { Mast.device.devices() }.getOrDefault(emptyList())
+        val places = runCatching { Mast.device.places() }.getOrDefault(emptyList())
+        RuleDetailData(rules, names, devices, places)
+    }
+    val found = read?.rules
+    val names = read?.names ?: Names.nobody
+    val devices = read?.devices.orEmpty()
+    val places = read?.places.orEmpty()
     val now = rememberNow(1_000)
-    val words = remember { RuleWords { Apps.label(context, it) } }
+    val words = remember(devices) {
+        val byId = devices.associate { it.id to it.name.ifBlank { it.id.take(10) } }
+        val meId = devices.firstOrNull { it.thisDevice }?.id
+        RuleWords(deviceName = { byId[it] }, thisDeviceId = meId) { Apps.label(context, it) }
+    }
     var removing by rememberSaveable { mutableStateOf(false) }
     var accepting by rememberSaveable { mutableStateOf(false) }
     var showJson by rememberSaveable { mutableStateOf(false) }
@@ -100,6 +112,30 @@ fun RuleDetail(nav: Nav, id: String) {
         }
         if (rule.shared && rule.contributions.size > 1) {
             Fact("Shared across", AccountWords.deviceBreakdown(rule.contributions))
+        }
+        draft.onlyDevice?.let { dev ->
+            Fact("Applies to", words.deviceWords(dev).replaceFirstChar(Char::uppercase))
+        }
+        draft.onlyPlace?.let { place ->
+            val matched = places.firstOrNull { it.name.equals(place.name, ignoreCase = true) }
+            val stateNote = when {
+                matched == null -> " (not defined yet)"
+                matched.inside -> " (here now)"
+                else -> " (away)"
+            }
+            val scopeNote = if (place.shared) " · any device" else ""
+            Fact(
+                "Place",
+                "${if (place.away) "Away from" else "At"} ${place.name}$scopeNote$stateNote",
+                if (matched?.inside == true) colors.tide else colors.fog,
+            )
+            TextAction("Manage places") { nav.go(Route.Places) }
+        }
+        draft.onlyNetwork?.let { net ->
+            Fact("Wi-Fi", if (net.away) "Away from ${net.ssid}" else net.ssid)
+        }
+        draft.onlyFocus?.let { focus ->
+            Fact("Focus mode", words.focusWords(focus).replaceFirstChar(Char::uppercase))
         }
         if (!draft.allow) {
             Fact(
@@ -310,3 +346,10 @@ private fun MissingRulesBlock(nav: Nav, device: String) {
     Gap(8.dp)
     TextAction("View details") { nav.go(Route.MissingRules) }
 }
+
+private class RuleDetailData(
+    val rules: List<RuleView>,
+    val names: Names,
+    val devices: List<uniffi.mast_ffi.DeviceInfoView>,
+    val places: List<uniffi.mast_ffi.PlaceView>,
+)

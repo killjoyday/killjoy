@@ -795,3 +795,88 @@ pub struct EventsFilter {
     pub limit: Option<u32>,
     pub newest_first: bool,
 }
+
+// --- Places and live device context (Model v4) -----------------------------
+
+/// One geographic circle or Wi-Fi network zone belonging to a named place.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum PlaceZoneInput {
+    Circle { lat: f64, lon: f64, radius_m: f64 },
+    Wifi { ssid: String },
+}
+
+impl From<&mast_model::PlaceZone> for PlaceZoneInput {
+    fn from(z: &mast_model::PlaceZone) -> Self {
+        match z {
+            mast_model::PlaceZone::Circle { lat, lon, radius_m } => Self::Circle {
+                lat: *lat,
+                lon: *lon,
+                radius_m: *radius_m,
+            },
+            mast_model::PlaceZone::Wifi { ssid } => Self::Wifi { ssid: ssid.clone() },
+        }
+    }
+}
+
+impl From<PlaceZoneInput> for mast_model::PlaceZone {
+    fn from(z: PlaceZoneInput) -> Self {
+        match z {
+            PlaceZoneInput::Circle { lat, lon, radius_m } => Self::Circle { lat, lon, radius_m },
+            PlaceZoneInput::Wifi { ssid } => Self::Wifi { ssid },
+        }
+    }
+}
+
+/// One zone belonging to a named place, with live matching and pending-removal status.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PlaceZoneView {
+    pub zone: PlaceZoneInput,
+    /// Whether this device currently matches this zone.
+    pub matched: bool,
+    /// When this zone was added (phone clock ms).
+    pub added_at: Option<i64>,
+    /// If a removal is waiting out a block's retirement delay, when it finishes (phone clock ms).
+    pub removing_at: Option<i64>,
+}
+
+/// One named place with its active zones and live match status.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PlaceView {
+    pub name: String,
+    pub zones: Vec<PlaceZoneView>,
+    /// Whether this device (or, if none local, any fresh fix) matches any active zone.
+    pub inside: bool,
+    /// How many live rules reference this place.
+    pub rule_count: u32,
+}
+
+/// One current context entry on this device (`network`, `focus_mode`, etc.).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ContextEntryView {
+    pub key: String,
+    pub value: String,
+    pub observed_at: i64,
+}
+
+/// One device's latest known geographic fix.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct LocationFixView {
+    pub device_id: String,
+    pub device_name: String,
+    pub this_device: bool,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub accuracy_m: Option<f64>,
+    pub observed_at: i64,
+}
+
+/// Live context and location snapshot (`GET /context`).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ContextStatusView {
+    pub entries: Vec<ContextEntryView>,
+    pub locations: Vec<LocationFixView>,
+    pub inside_places: Vec<String>,
+    /// True when at least one live rule for this device uses a `Place`
+    /// condition with geographic circles.
+    pub needs_location: bool,
+}

@@ -12,7 +12,7 @@ use mast_model::{
 use mast_node::api::{GrantSpec, GrantSummary, MappingEffect, NamedRule, ProposalItem, RuleState};
 
 use crate::draft::{draft_from_rule, RuleDraft};
-use crate::types::{DeviceError, RetireEventView};
+use crate::types::{DeviceError, PlaceZoneInput, RetireEventView};
 
 /// The access chosen for an app or agent before admitting it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -77,7 +77,7 @@ pub struct ProposedRule {
 }
 
 /// One open proposal from an app or agent.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ProposalView {
     /// The `core/proposal` event, for accepting or declining it.
     pub event_id: String,
@@ -104,6 +104,17 @@ pub struct ProposalView {
     /// was read. Present with `mapping`.
     #[uniffi(default = None)]
     pub mapping_effect: Option<MappingEffectView>,
+    /// A proposed change to a named place's zones.
+    #[uniffi(default = None)]
+    pub place: Option<ProposedPlace>,
+}
+
+/// A proposed addition or removal of one zone on a named place.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ProposedPlace {
+    pub add: bool,
+    pub name: String,
+    pub zone: PlaceZoneInput,
 }
 
 /// A proposed change to what something counts as.
@@ -172,6 +183,9 @@ pub struct ProposalAcceptedView {
     /// A mapping was made.
     #[uniffi(default = false)]
     pub mapped: bool,
+    /// A place zone change was made.
+    #[uniffi(default = false)]
+    pub placed: bool,
 }
 
 /// The plain-language statement of what `grant` lets a client of `kind` do,
@@ -313,6 +327,11 @@ pub(crate) fn proposal_view(
         retire_rule,
         mapping: item.proposal.mapping.as_ref().and_then(proposed_mapping),
         mapping_effect: item.mapping_effect.map(mapping_effect_view),
+        place: item.proposal.place.as_ref().map(|p| ProposedPlace {
+            add: p.op == MappingOp::Add,
+            name: p.name.clone(),
+            zone: PlaceZoneInput::from(&p.zone),
+        }),
     }
 }
 

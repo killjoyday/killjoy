@@ -59,6 +59,7 @@ sealed interface Route {
     data class Site(val site: String) : Route
     data object Devices : Route
     data class DeviceDetail(val id: String) : Route
+    data object Places : Route
     data object Account : Route
     data class AccountLink(val mode: AccountLinkMode, val attempt: Long = System.nanoTime()) : Route
     data object CreateAccount : Route
@@ -195,6 +196,7 @@ private fun Screens(nav: Nav) {
                         is Route.Site -> SiteDetail(nav, route.site)
                         Route.Devices -> DevicesScreen(nav)
                         is Route.DeviceDetail -> DeviceDetailScreen(nav, route.id)
+                        Route.Places -> PlacesScreen(nav)
                         Route.Account -> AccountScreen(nav)
                         is Route.AccountLink -> AccountLinkScreen(nav, route.mode)
                         Route.CreateAccount -> CreateAccountScreen(nav)

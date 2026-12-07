@@ -17,4 +17,14 @@ object ServiceState {
     /** The app showing in a floating mini viewer, if one is. */
     @Volatile var miniViewer: String? = null
     @Volatile var lastTamper: String? = null
+
+    /** Live context sensor state (Model v4). */
+    @Volatile var currentWifi: String? = null
+    @Volatile var currentFocus: String? = null
+    @Volatile var locationNeeded = false
+    @Volatile var locationActive = false
+    @Volatile var lastFixLat: Double? = null
+    @Volatile var lastFixLon: Double? = null
+    @Volatile var lastFixAccuracyM: Double? = null
+    @Volatile var lastFixAt: Long = 0L
 }

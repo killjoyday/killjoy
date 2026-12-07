@@ -28,10 +28,12 @@ import androidx.compose.ui.unit.sp
 import dev.mast.app.MastApp
 import dev.mast.app.core.Mast
 import dev.mast.app.platform.Apps
+import uniffi.mast_ffi.CapPer
 import uniffi.mast_ffi.DeviceException
 import uniffi.mast_ffi.DraftAction
-import uniffi.mast_ffi.CapPer
 import uniffi.mast_ffi.DraftExit
+import uniffi.mast_ffi.DraftFocus
+import uniffi.mast_ffi.DraftPlace
 import uniffi.mast_ffi.DraftSchedule
 import uniffi.mast_ffi.ExitCap
 import uniffi.mast_ffi.ExitHow
@@ -43,11 +45,21 @@ import uniffi.mast_ffi.RuleDraft
 fun RulesScreen(nav: Nav) {
     val context = LocalContext.current
     val revision by Mast.revision.collectAsState()
-    val read = rememberPolled(5_000, revision) { now -> Mast.device.rules(now) to Names.read() }
+    val read = rememberPolled(5_000, revision) { now ->
+        val rules = Mast.device.rules(now)
+        val names = Names.read()
+        val devices = runCatching { Mast.device.devices() }.getOrDefault(emptyList())
+        Triple(rules, names, devices)
+    }
     val list = read?.first
     val names = read?.second ?: Names.nobody
+    val devices = read?.third.orEmpty()
     val now = rememberNow(30_000)
-    val words = remember { RuleWords { Apps.label(context, it) } }
+    val words = remember(devices) {
+        val byId = devices.associate { it.id to it.name.ifBlank { it.id.take(10) } }
+        val meId = devices.firstOrNull { it.thisDevice }?.id
+        RuleWords(deviceName = { byId[it] }, thisDeviceId = meId) { Apps.label(context, it) }
+    }
     Page(
         title = "Rules",
         footer = { PrimaryButton("New rule") { nav.go(Route.NewRule) } },
@@ -137,6 +149,28 @@ private val templates = listOf(
             blankDraft().copy(
                 name = "Work hours", categories = distractions,
                 schedules = listOf(DraftSchedule(weekdays, (9 * 60).toUShort(), (17 * 60).toUShort())), retireDelayMs = DAY_MS,
+            ),
+        )
+    },
+    Template("Block at a place", "Block selected apps while at or away from a saved place.") {
+        val firstPlace = runCatching { Mast.device.places().firstOrNull()?.name }.getOrNull().orEmpty()
+        Route.Editor(
+            "Block at a place",
+            blankDraft().copy(
+                categories = distractions,
+                onlyPlace = DraftPlace(name = firstPlace, away = false, shared = false),
+                retireDelayMs = DAY_MS,
+            ),
+        )
+    },
+    Template("Block during Do Not Disturb", "Block distractions automatically whenever Do Not Disturb is on.") {
+        Route.Editor(
+            "Do Not Disturb block",
+            blankDraft().copy(
+                name = "Do Not Disturb focus",
+                categories = distractions,
+                onlyFocus = DraftFocus.DND,
+                retireDelayMs = HOUR_MS,
             ),
         )
     },

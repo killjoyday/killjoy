@@ -7,8 +7,13 @@ import org.junit.Test
 import uniffi.mast_ffi.DeviceInfoView
 import uniffi.mast_ffi.DeviceUsage
 import uniffi.mast_ffi.DraftAction
+import uniffi.mast_ffi.DraftDevice
+import uniffi.mast_ffi.DraftFocus
+import uniffi.mast_ffi.DraftNetwork
+import uniffi.mast_ffi.DraftPlace
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.Per
+import uniffi.mast_ffi.PlaceZoneInput
 import uniffi.mast_ffi.Progress
 import uniffi.mast_ffi.RuleDraft
 import uniffi.mast_ffi.RuleView
@@ -190,5 +195,47 @@ class RuleStatusTest {
     fun unreadableRuleReportsNewerVersionInStatus() {
         val rule = view(draft = draft(), inForce = true, unreadable = true)
         assertEquals("Active (newer rule version)" to true, ruleStatus(rule, now))
+    }
+
+    @Test
+    fun ruleWordsReadsPlaceDeviceWifiAndFocusConditions() {
+        val words = RuleWords(
+            deviceName = { if (it == "c_laptop") "Work laptop" else null },
+            thisDeviceId = "c_phone",
+        ) { if (it == "com.google.android.youtube") "YouTube" else it }
+
+        val atOffice = draft().copy(
+            name = "",
+            onlyPlace = DraftPlace(name = "Office", away = false, shared = false),
+            onlyDevice = DraftDevice.Client("c_phone"),
+        )
+        assertEquals("YouTube at Office", words.title(atOffice, now))
+        assertEquals("While at Office, on this phone, YouTube is blocked.", words.sentence(atOffice, now))
+
+        val awayDnd = draft().copy(
+            name = "",
+            onlyPlace = DraftPlace(name = "Home", away = true, shared = true),
+            onlyNetwork = DraftNetwork(ssid = "GuestWiFi", away = false),
+            onlyFocus = DraftFocus.DND,
+            onlyDevice = DraftDevice.Platform("android"),
+        )
+        assertEquals(
+            "While away from Home, on GuestWiFi Wi-Fi, while Do Not Disturb is on, on Android devices, YouTube is blocked.",
+            words.sentence(awayDnd, now),
+        )
+
+        val allowAtOffice = draft(allow = true).copy(
+            onlyPlace = DraftPlace(name = "Office", away = false, shared = false),
+        )
+        assertEquals("YouTube is always allowed, while at Office.", words.sentence(allowAtOffice, now))
+
+        assertEquals("150 m", formatRadius(150.0))
+        assertEquals("1 km", formatRadius(1000.0))
+        assertEquals("1.5 km", formatRadius(1500.0))
+        assertEquals("macOS", platformLabel("macos"))
+        assertEquals(
+            "Wi-Fi network “OfficeWiFi”",
+            placeZoneSummary(PlaceZoneInput.Wifi("OfficeWiFi")),
+        )
     }
 }

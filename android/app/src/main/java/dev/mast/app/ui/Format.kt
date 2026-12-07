@@ -11,10 +11,15 @@ import java.util.Locale
 import uniffi.mast_ffi.CapPer
 import uniffi.mast_ffi.CategoryView
 import uniffi.mast_ffi.DraftAction
+import uniffi.mast_ffi.DraftDevice
 import uniffi.mast_ffi.DraftExit
+import uniffi.mast_ffi.DraftFocus
+import uniffi.mast_ffi.DraftNetwork
+import uniffi.mast_ffi.DraftPlace
 import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.Per
+import uniffi.mast_ffi.PlaceZoneInput
 import uniffi.mast_ffi.RelayWait
 import uniffi.mast_ffi.RuleDraft
 import uniffi.mast_ffi.RuleView
@@ -169,8 +174,36 @@ class Catalogue(val categories: List<CategoryView>, private val serviceNames: (S
 
 fun categoryName(category: String): String = Catalogue.builtin.name(category)
 
+/** Formats a geofence radius cleanly: "150 m", "1 km", "1.5 km". */
+fun formatRadius(meters: Double): String = when {
+    meters < 1000.0 -> "${meters.toInt()} m"
+    meters % 1000.0 < 50.0 -> "${(meters / 1000.0).toInt()} km"
+    else -> String.format(Locale.US, "%.1f km", meters / 1000.0)
+}
+
+/** Plain-language platform label for `Condition::Device(Platform)`. */
+fun platformLabel(platform: String): String = when (platform.lowercase(Locale.US)) {
+    "android" -> "Android"
+    "linux" -> "Linux"
+    "windows" -> "Windows"
+    "macos" -> "macOS"
+    "ios" -> "iOS"
+    else -> platform.replaceFirstChar(Char::uppercase)
+}
+
+/** One-line description of a place zone for confirmations and proposals. */
+fun placeZoneSummary(zone: PlaceZoneInput): String = when (zone) {
+    is PlaceZoneInput.Circle -> "${formatRadius(zone.radiusM)} radius around ${String.format(Locale.US, "%.4f, %.4f", zone.lat, zone.lon)}"
+    is PlaceZoneInput.Wifi -> "Wi-Fi network “${zone.ssid}”"
+}
+
 /** Reads rules out in words. [label] gives an app's name from its package. */
-class RuleWords(private val category: (String) -> String = ::categoryName, private val label: (String) -> String) {
+class RuleWords(
+    private val category: (String) -> String = ::categoryName,
+    private val deviceName: (String) -> String? = { null },
+    private val thisDeviceId: String? = null,
+    private val label: (String) -> String,
+) {
     private fun covered(draft: RuleDraft): List<String> =
         draft.apps.map(label) + draft.sites + draft.categories.map(category)
 
@@ -236,6 +269,15 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
             draft.limit is Limit.Opens -> "$what opens"
             draft.limit != null -> "$what limit"
             draft.schedules.isNotEmpty() -> "$what hours"
+            draft.onlyPlace != null -> {
+                val place = draft.onlyPlace!!
+                if (place.away) "$what away from ${place.name}" else "$what at ${place.name}"
+            }
+            draft.onlyNetwork != null -> {
+                val net = draft.onlyNetwork!!
+                if (net.away) "$what off ${net.ssid}" else "$what on ${net.ssid}"
+            }
+            draft.onlyFocus == DraftFocus.DND -> "$what during Do Not Disturb"
             draft.action is DraftAction.Wait -> "$what pause"
             draft.action is DraftAction.Intent -> "$what check"
             draft.action is DraftAction.Inform -> "$what notice"
@@ -263,6 +305,26 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
         return "after $amount ${per(per)}${if (here) " on this phone" else ""}"
     }
 
+    fun deviceWords(device: DraftDevice): String = when (device) {
+        is DraftDevice.Client -> if (thisDeviceId != null && device.clientId == thisDeviceId) {
+            "on this phone"
+        } else {
+            "on ${deviceName(device.clientId) ?: "a specific device"}"
+        }
+        is DraftDevice.Platform -> "on ${platformLabel(device.platform)} devices"
+    }
+
+    fun placeWords(place: DraftPlace): String =
+        if (place.away) "while away from ${place.name}" else "while at ${place.name}"
+
+    fun networkWords(net: DraftNetwork): String =
+        if (net.away) "when not on ${net.ssid} Wi-Fi" else "on ${net.ssid} Wi-Fi"
+
+    fun focusWords(focus: DraftFocus): String = when (focus) {
+        DraftFocus.DND -> "while Do Not Disturb is on"
+        DraftFocus.OFF -> "while Do Not Disturb is off"
+    }
+
     /** When the rule is in force, as the start of a sentence, or null for always. */
     private fun condition(draft: RuleDraft, now: Long): String? {
         val hours = draft.schedules.map {
@@ -273,6 +335,10 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
             hours.takeIf { it.isNotEmpty() }?.joinToString(" and "),
             draft.limit?.let { limit(it, draft.limitHereOnly) },
             draft.until?.let { "until ${dayAndClock(it, now)}" },
+            draft.onlyPlace?.let(::placeWords),
+            draft.onlyNetwork?.let(::networkWords),
+            draft.onlyFocus?.let(::focusWords),
+            draft.onlyDevice?.let(::deviceWords),
         )
         return parts.takeIf { it.isNotEmpty() }?.joinToString(", ")
     }
@@ -339,8 +405,9 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
         val many = plural(draft)
         if (!draft.everythingExcept && items(draft).isEmpty()) return "Nothing selected yet."
         if (draft.allow) {
-            val hours = if (draft.schedules.isEmpty()) "" else ", ${condition(draft.copy(limit = null, until = null), now)}"
-            return "${what.opening(draft)} ${if (many) "are" else "is"} always allowed$hours."
+            val cond = condition(draft.copy(limit = null, until = null), now)
+            val suffix = cond?.let { ", $it" }.orEmpty()
+            return "${what.opening(draft)} ${if (many) "are" else "is"} always allowed$suffix."
         }
         val condition = condition(draft, now)
         val action = draft.action

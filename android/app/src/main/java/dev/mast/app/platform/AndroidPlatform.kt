@@ -20,13 +20,16 @@ import java.time.DateTimeException
 class AndroidPlatform(private val context: Context) : PlatformCallback {
     override fun capabilities(): PlatformCapabilities {
         val accessibility = ServiceState.accessibilityConnected
+        val observe = buildList {
+            if (accessibility) add("foreground")
+            add("session")
+            add("notification")
+            add("context")
+            if (ContextObserver.hasLocationPermission(context)) add("location")
+        }
         return PlatformCapabilities(
             platform = "android",
-            observe = if (accessibility) {
-                listOf("foreground", "session", "notification")
-            } else {
-                listOf("session", "notification")
-            },
+            observe = observe,
             enforce = if (accessibility && MastApp.hasEnforcer) MastApp.enforcer.enforceable else emptyList(),
         )
     }
@@ -48,6 +51,7 @@ class AndroidPlatform(private val context: Context) : PlatformCallback {
 
     override fun onRulesChanged() {
         Mast.rulesChanged()
+        ContextObserver.onRulesChanged()
         ProposalNotifier.check(context)
         // A limit reached while its app plays in a mini viewer: the core
         // sends directives only for the app in front.
