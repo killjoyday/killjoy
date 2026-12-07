@@ -660,12 +660,14 @@ async function route(request: Request, env: Env): Promise<Response> {
   throw new HttpError("not_found", "no such route");
 }
 
+export async function handleRequest(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const parts = url.pathname.split("/").filter(Boolean);
+  const publicLink = isPublicLinkEndpoint(request.method, parts);
+  const response = await handleErrors(() => route(request, env));
+  return publicLink ? withCors(response) : response;
+}
+
 export default {
-  async fetch(request, env): Promise<Response> {
-    const url = new URL(request.url);
-    const parts = url.pathname.split("/").filter(Boolean);
-    const publicLink = isPublicLinkEndpoint(request.method, parts);
-    const response = await handleErrors(() => route(request, env));
-    return publicLink ? withCors(response) : response;
-  },
+  fetch: handleRequest,
 } satisfies ExportedHandler<Env>;

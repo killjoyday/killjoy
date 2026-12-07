@@ -7,15 +7,17 @@ import { sha256 as nobleSha256 } from "@noble/hashes/sha2.js";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 
-export function utf8(text: string): Uint8Array {
-  return encoder.encode(text);
+export type Bytes = Uint8Array<ArrayBuffer>;
+
+export function utf8(text: string): Bytes {
+  return encoder.encode(text) as Bytes;
 }
 
 export function fromUtf8(bytes: Uint8Array): string {
   return decoder.decode(bytes);
 }
 
-export function concat(...parts: Uint8Array[]): Uint8Array {
+export function concat(...parts: Uint8Array[]): Bytes {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let offset = 0;
   for (const part of parts) {
@@ -49,7 +51,7 @@ export function b64(bytes: Uint8Array): string {
   return out;
 }
 
-export function fromB64(value: string): Uint8Array {
+export function fromB64(value: string): Bytes {
   if (typeof value !== "string") throw new Error("base64url: not a string");
   if (value.length % 4 === 1) throw new Error("base64url: impossible length");
   const out = new Uint8Array(Math.floor((value.length * 3) / 4));
@@ -89,7 +91,7 @@ export function base32(bytes: Uint8Array): string {
   return out;
 }
 
-export function fromBase32(value: string): Uint8Array {
+export function fromBase32(value: string): Bytes {
   if (typeof value !== "string") throw new Error("base32: not a string");
   if (![0, 2, 4, 5, 7].includes(value.length % 8)) throw new Error("base32: impossible length");
   const out = new Uint8Array(Math.floor((value.length * 5) / 8));
@@ -110,11 +112,11 @@ export function fromBase32(value: string): Uint8Array {
   return out;
 }
 
-export function sha256(bytes: Uint8Array): Uint8Array {
-  return nobleSha256(bytes);
+export function sha256(bytes: Uint8Array): Bytes {
+  return new Uint8Array(nobleSha256(bytes));
 }
 
-export function randomBytes(length: number): Uint8Array {
+export function randomBytes(length: number): Bytes {
   const bytes = new Uint8Array(length);
   crypto.getRandomValues(bytes);
   return bytes;

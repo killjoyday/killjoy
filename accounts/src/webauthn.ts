@@ -182,7 +182,7 @@ export async function importCosePublicKey(
     if (crv !== 6 || !(x instanceof Uint8Array) || x.length !== 32) {
       throw new HttpError("bad_request", "malformed EdDSA COSE key");
     }
-    const key = await crypto.subtle.importKey("raw", x, { name: "Ed25519" }, false, ["verify"]);
+    const key = await crypto.subtle.importKey("raw", new Uint8Array(x), { name: "Ed25519" }, false, ["verify"]);
     return { alg: -8, key };
   }
 
@@ -207,7 +207,7 @@ export async function importCosePublicKey(
 }
 
 /** Converts an ASN.1 DER ECDSA signature to raw 64-byte IEEE P1363 (r || s). */
-export function derToP1363(der: Uint8Array, coordSize = 32): Uint8Array | null {
+export function derToP1363(der: Uint8Array, coordSize = 32): Uint8Array<ArrayBuffer> | null {
   if (der.length < 8 || der[0] !== 0x30) return null;
   let offset = 1;
   let seqLen = der[offset++]!;

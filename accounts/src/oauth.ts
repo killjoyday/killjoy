@@ -228,8 +228,11 @@ export async function handleOAuthCallback(
   const state = url.searchParams.get("state") ?? "";
   const cookieNonce = parseCookies(request).get(OAUTH_COOKIE) ?? "";
 
-  if (!code || !state || !cookieNonce) {
+  if (!code || !state) {
     throw new HttpError("bad_request", "missing OAuth callback parameters");
+  }
+  if (!cookieNonce) {
+    throw new HttpError("forbidden", "missing OAuth state cookie");
   }
 
   const stateHash = sha256B64(state);
@@ -238,17 +241,17 @@ export async function handleOAuthCallback(
     .bind(stateHash)
     .first<OAuthStateRow>();
 
-  // Always consume the state row on first sight so it cannot be replayed.
-  if (row) {
-    await db.prepare("DELETE FROM oauth_states WHERE state_hash = ?").bind(stateHash).run();
-  }
-
   if (
     !row ||
     row.provider !== provider ||
-    row.expires_at <= now ||
     !timingSafeEqualString(sha256B64(cookieNonce), row.cookie_hash)
   ) {
+    throw new HttpError("forbidden", "invalid or expired OAuth state");
+  }
+
+  // Consume the verified state row so it cannot be replayed.
+  await db.prepare("DELETE FROM oauth_states WHERE state_hash = ?").bind(stateHash).run();
+  if (row.expires_at <= now) {
     throw new HttpError("forbidden", "invalid or expired OAuth state");
   }
 

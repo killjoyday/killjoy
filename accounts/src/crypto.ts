@@ -6,8 +6,8 @@
 // - AES-256-GCM at-rest encryption for sign-in mode bundles (BUNDLE_KEY)
 // - Ed25519 signup ticket signing & verification (TICKET_SIGNING_KEY)
 
-import { b64, base32, concat, equalBytes, fromB64, fromBase32, fromUtf8, randomBytes, sha256, utf8 } from "./encoding";
-import { HttpError } from "./http";
+import { type Bytes, b64, base32, concat, equalBytes, fromB64, fromBase32, fromUtf8, randomBytes, sha256, utf8 } from "./encoding.ts";
+import { HttpError } from "./http.ts";
 
 export { b64, base32, concat, equalBytes, fromB64, fromBase32, fromUtf8, randomBytes, sha256, utf8 };
 
@@ -23,7 +23,7 @@ export const SIGNUP_TICKET_CONTEXT = "mast/signup/v1";
 export const AT_REST_BUNDLE_CONTEXT = "mast/account/at-rest/v1";
 
 /** Decodes canonical base64url without padding, returning null on invalid input. */
-export function tryFromB64(value: string): Uint8Array | null {
+export function tryFromB64(value: string): Bytes | null {
   try {
     return fromB64(value);
   } catch {
@@ -32,7 +32,7 @@ export function tryFromB64(value: string): Uint8Array | null {
 }
 
 /** Decodes canonical lower-case base32 without padding, returning null on invalid input. */
-export function tryFromBase32(value: string): Uint8Array | null {
+export function tryFromBase32(value: string): Bytes | null {
   try {
     return fromBase32(value);
   } catch {
@@ -122,8 +122,8 @@ export async function decryptBundleAtRest(
   if (!bytes || bytes.byteLength < 28) {
     throw new HttpError("server_error", "stored bundle is corrupted");
   }
-  const iv = bytes.subarray(0, 12);
-  const ct = bytes.subarray(12);
+  const iv = bytes.slice(0, 12);
+  const ct = bytes.slice(12);
   const aad = utf8(`${AT_REST_BUNDLE_CONTEXT}\n${userId}`);
   try {
     const plain = new Uint8Array(
@@ -165,7 +165,7 @@ export async function ed25519PublicKeyFromSeed(seedB64: string): Promise<string>
   return jwk.x;
 }
 
-export async function signEd25519Raw(seedBytes: Uint8Array, message: Uint8Array): Promise<Uint8Array> {
+export async function signEd25519Raw(seedBytes: Uint8Array, message: Bytes): Promise<Bytes> {
   const pkcs8 = concat(PKCS8_ED25519_PREFIX, seedBytes);
   const priv = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, false, ["sign"]);
   return new Uint8Array(await crypto.subtle.sign("Ed25519", priv, message));
