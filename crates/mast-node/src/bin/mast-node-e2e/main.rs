@@ -223,6 +223,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<bool>>,
 {
+    let timeout = timeout * wait_scale();
     let start = Instant::now();
     loop {
         // A check that never returns fails the wait too, saying what it was.
@@ -242,6 +243,16 @@ where
 }
 
 const SYNC: Duration = Duration::from_secs(20);
+
+/// Stretches every wait, for a relay that is far away, where each request takes
+/// longer and an account with many devices joins slowly: `MAST_E2E_WAIT_SCALE=3`.
+fn wait_scale() -> u32 {
+    std::env::var("MAST_E2E_WAIT_SCALE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| *n >= 1)
+        .unwrap_or(1)
+}
 
 /// Awaits one call a scenario makes, failing with `what` if it takes longer
 /// than `limit`, so a call that hangs fails the run instead of stalling it.
