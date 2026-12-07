@@ -162,7 +162,7 @@ impl Fixture {
     fn block(&mut self, app: &str, n: u8, received: TimeMs) -> Decoded {
         let person = self.node.state().unwrap().account.person.clone();
         let rule: Rule = serde_json::from_value(serde_json::json!({
-            "id": format!("r_aaaaaaaaaaaaaaaaaaaaaaaaa{n}"),
+            "id": format!("r_aaaaaaaaaaaaaaaaaaaaaaaaa{}", char::from(b'a' + n)),
             "kind": "block",
             "owner": person,
             "subject": person,

@@ -202,7 +202,7 @@ fn missing_rules_from_a_device_block_everything_until_caught_up() {
         w.blocked(t().plus(HOUR), &dialer()),
         "not even an older allow wins"
     );
-    let missing = RuleId::new_unchecked(format!("r_{}", &laptop().as_str()[2..]));
+    let missing = mast_engine::missing_rule_id(&laptop());
     assert_eq!(w.active(t().plus(HOUR)), vec![missing.clone()]);
     let rules = w.engine.rules(&w.facts, &w.now(t().plus(HOUR)));
     let listed = rules.iter().find(|r| r.rule.id == missing).unwrap();

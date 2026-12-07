@@ -189,7 +189,7 @@ fn silence_and_missing_rules_return_none_when_they_drive_the_block() {
 
     // Enforced only because laptop is silent.
     let mut silent_enf = block(
-        "sil_enf",
+        "silenf",
         me(),
         video(),
         seconds_today_over(3600.0),
@@ -202,13 +202,7 @@ fn silence_and_missing_rules_return_none_when_they_drive_the_block() {
     w.rule(&phone(), Some(now.minus(HOUR)), &silent_enf);
 
     // Over threshold only because laptop's silence counted as usage.
-    let mut silent_cnt = block(
-        "sil_cnt",
-        me(),
-        video(),
-        seconds_today_over(60.0),
-        24 * HOUR,
-    );
+    let mut silent_cnt = block("silcnt", me(), video(), seconds_today_over(60.0), 24 * HOUR);
     silent_cnt.on_silence = Silence {
         policy: SilencePolicy::CountAsUsage,
         after_ms: (5 * MIN) as u64,
@@ -216,17 +210,17 @@ fn silence_and_missing_rules_return_none_when_they_drive_the_block() {
     w.rule(&phone(), Some(now.minus(HOUR)), &silent_cnt);
     w.heartbeat(&laptop(), now.minus(10 * MIN));
 
-    assert_eq!(eval_holds(&mut w, now, "sil_enf"), None);
-    assert_eq!(eval_holds(&mut w, now, "sil_cnt"), None);
+    assert_eq!(eval_holds(&mut w, now, "silenf"), None);
+    assert_eq!(eval_holds(&mut w, now, "silcnt"), None);
 
     // Once real usage crosses the threshold, both hold until day reset.
     w.usage(&phone(), now.minus(70 * MIN), 62, &youtube());
     assert_eq!(
-        eval_holds(&mut w, now, "sil_enf"),
+        eval_holds(&mut w, now, "silenf"),
         Some(at("2026-12-07T04:00:00Z"))
     );
     assert_eq!(
-        eval_holds(&mut w, now, "sil_cnt"),
+        eval_holds(&mut w, now, "silcnt"),
         Some(at("2026-12-07T04:00:00Z"))
     );
 

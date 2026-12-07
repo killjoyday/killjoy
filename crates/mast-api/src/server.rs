@@ -212,6 +212,21 @@ fn path_param(input: Result<UrlPath<String>, PathRejection>) -> Result<String, A
         .map_err(|e| ApiError::bad_request(e.body_text()))
 }
 
+/// A rule id from the path. The block standing for another device's
+/// missing rules has an id of its own form (`m_`), which names no rule
+/// anyone can retire, accept, use or explain: say what lifts it instead.
+fn rule_param(input: Result<UrlPath<String>, PathRejection>) -> Result<RuleId, ApiError> {
+    let id = path_param(input)?;
+    if id.starts_with("m_") {
+        return Err(ApiError::bad_request(
+            "this block stands for rules this device is missing from another device: \
+             it lifts when they arrive, or when a release of that device takes effect \
+             (GET /releases)",
+        ));
+    }
+    RuleId::parse(id).map_err(|e| ApiError::bad_request(e.to_string()))
+}
+
 async fn status(State(s): State<AppState>) -> ApiResult<Status> {
     s.backend.status().await.map(Json)
 }
@@ -355,7 +370,7 @@ async fn accept_rule(
     State(s): State<AppState>,
     id: Result<UrlPath<String>, PathRejection>,
 ) -> ApiResult<RuleAccepted> {
-    let id = RuleId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let id = rule_param(id)?;
     s.backend.accept_rule(id).await.map(Json)
 }
 
@@ -364,7 +379,7 @@ async fn use_way(
     id: Result<UrlPath<String>, PathRejection>,
     input: Result<Json<UseWay>, JsonRejection>,
 ) -> ApiResult<WayUsed> {
-    let id = RuleId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let id = rule_param(id)?;
     s.backend.use_way(id, body(input)?.use_).await.map(Json)
 }
 
@@ -372,7 +387,7 @@ async fn retire_rule(
     State(s): State<AppState>,
     id: Result<UrlPath<String>, PathRejection>,
 ) -> ApiResult<RetireStarted> {
-    let id = RuleId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let id = rule_param(id)?;
     s.backend.retire_rule(id).await.map(Json)
 }
 
@@ -380,7 +395,7 @@ async fn explain_rule(
     State(s): State<AppState>,
     id: Result<UrlPath<String>, PathRejection>,
 ) -> ApiResult<RuleExplanation> {
-    let id = RuleId::parse(path_param(id)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let id = rule_param(id)?;
     s.backend.explain_rule(id).await.map(Json)
 }
 

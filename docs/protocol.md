@@ -22,6 +22,8 @@ This is the contract between devices, clients and the relay. `docs/spec.md` says
 | Rule | `r_` + base32(16 random bytes) |
 | Event | ULID (26 characters, Crockford base32, upper case) |
 
+A rule event must carry a rule id of the form above; a rule with any other id isn't valid and counts nowhere. Ids of other forms name blocks a device makes for itself, never sent in a rule: `m_` and a device's base32 is the block standing for the rules this device is missing from that device ("Giving up a revoked device's missing rules"). Such an id may appear where a device reports what it enforced, in a `core/receipt`'s `rule`.
+
 A client id is derived from its key, so an id can't be claimed by another key. The same holds for a person id made since grant version 2 (see "Persons").
 
 Where an id's form matters, readers check it. Every id joined into a signing input with line feeds (an envelope's `id`, `stream` and `sender`, and its `slot`) must have its exact form, or the envelope doesn't parse. In a signed grant, `client` must be derived from `sign_key`, `person` from `person_key` when there is one, `issuer` from the key that verifies the signature, and `account` must be the expected account. Every other id (a grant's `person` and the keys of its `streams`, the ids inside event bodies) is only compared with others and never joined into anything signed, so one in the wrong form matches nothing; the Rust model doesn't check those when it reads them. The relay checks the form of every id it stores, and the local API checks ids in its paths.

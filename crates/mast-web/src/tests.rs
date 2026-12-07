@@ -467,7 +467,7 @@ fn a_revocation_ends_what_the_client_sent_after_it() {
 fn explain_rule_lists_other_devices_detail_pieces() {
     let mut w = World::new();
     let device = w.device.clone();
-    let rule_id = "r_videolimit00000000000000";
+    let rule_id = "r_videolimitaaaaaaaaaaaaaaaa";
     let rule = json!({
         "id": rule_id,
         "owner": w.person,
@@ -554,7 +554,7 @@ fn explain_rule_lists_other_devices_detail_pieces() {
 fn a_rule_counted_per_device_shows_each_devices_count() {
     let mut w = World::new();
     let device = w.device.clone();
-    let rule_id = "r_videoeachdevice000000000";
+    let rule_id = "r_videoeachdeviceaaaaaaaaaaa";
     let rule = json!({
         "id": rule_id,
         "owner": w.person,
@@ -635,7 +635,7 @@ fn a_rule_counted_per_device_has_no_progress_without_readable_usage() {
         let mut w = World::reading_detail(detail);
         let device = w.device.clone();
         let rule = json!({
-            "id": "r_videoeachdevice000000001",
+            "id": "r_videoeachdevicebbbbbbbbbbb",
             "owner": w.person,
             "subject": w.person,
             "kind": "block",

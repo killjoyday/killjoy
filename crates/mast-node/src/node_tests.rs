@@ -2734,7 +2734,7 @@ async fn hold_sends_standing_filters_allows_and_records_outcomes_and_tamper_once
     // Add a standing allow for youtu.be BEFORE the block so it wins immediately.
     let person = f.node.state().unwrap().account.person.clone();
     let allow_rule = Rule {
-        id: RuleId::new_unchecked("r_allowyoutubedotbe000000000"),
+        id: RuleId::new_unchecked("r_allowyoutubedotbeaaaaaaaaa"),
         kind: RuleKind::Allow,
         owner: person.clone(),
         subject: person,
@@ -3855,7 +3855,7 @@ async fn a_rule_about_this_person_counts_once_accepted_here() {
         st.refresh_facts();
         // The partner blocks YouTube for this device's person.
         let rule = Rule {
-            id: RuleId::new_unchecked("r_partnerruleaaaaaaaaaaaaaa"),
+            id: RuleId::new_unchecked("r_partnerruleaaaaaaaaaaaaaaa"),
             kind: RuleKind::Block,
             owner: partner_key.person_id(),
             subject: st.account.person.clone(),

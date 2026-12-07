@@ -343,18 +343,48 @@ fn an_event_type_this_build_does_not_define_lifts_nothing() {
     assert_eq!(missing_state(&w, t()).retiring_at, None);
 }
 
-/// Third review, finding 6: the rule standing for a device's missing rules takes an id
-/// (`missing_rule_id`) that a real rule may also carry, since both are
-/// `r_` and base32. A block this device holds under that id must still
-/// apply once a release retires the missing rules.
+/// Third review, finding 6: the rule standing for a device's missing rules
+/// used to take the id `r_` and the device's base32, which a real rule could
+/// also carry, and a release retired both. It now takes an id outside the
+/// form of a rule id, so a held rule with the old id keeps applying once the
+/// release retires the missing rules, and keeps applying before it too.
 #[test]
-#[ignore = "third review, finding 6: a real rule can carry the missing rules' id, and the release retires it too"]
 fn a_release_never_takes_away_a_held_rule_that_shares_the_missing_rules_id() {
     let mut w = lost_laptop();
+    let mut held = block("held", me(), video(), Condition::Always, 30 * DAY);
+    held.id = RuleId::parse(format!("r_{}", &laptop().as_str()[2..])).unwrap();
+    w.rule(&phone(), Some(t().plus(-HOUR)), &held);
+    w.release(&phone(), Some(t()), &laptop(), true);
+    let mut active = w.active(t());
+    active.sort();
+    let mut both = vec![held.id.clone(), missing_rule_id(&laptop())];
+    both.sort();
+    assert_eq!(active, both, "both count before the release");
+    assert!(!w.blocked(t().plus(WEEK), &dialer()));
+    assert!(w.blocked(t().plus(WEEK), &youtube()));
+    assert_eq!(w.active(t().plus(WEEK)), vec![held.id.clone()]);
+}
+
+/// No rule event can carry the id of the rule standing for missing rules:
+/// one that tries is not a valid rule, and is ignored like any other.
+#[test]
+fn a_rule_event_cannot_take_the_missing_rules_id() {
+    let mut w = lost_laptop();
+    let mut taken = allow("taken", me(), everything());
+    taken.id = missing_rule_id(&laptop());
+    w.rule(&phone(), Some(t().plus(-HOUR)), &taken);
     let mut held = block("held", me(), video(), Condition::Always, 30 * DAY);
     held.id = missing_rule_id(&laptop());
     w.rule(&phone(), Some(t().plus(-HOUR)), &held);
     w.release(&phone(), Some(t()), &laptop(), true);
-    assert!(!w.blocked(t().plus(WEEK), &dialer()));
-    assert!(w.blocked(t().plus(WEEK), &youtube()));
+
+    assert!(w.blocked(t(), &dialer()), "the allow is not a rule");
+    assert_eq!(w.active(t()), vec![missing_rule_id(&laptop())]);
+    let states = w.engine.rules(&w.facts, &w.now(t()));
+    assert_eq!(states.len(), 1);
+    assert!(states[0].unreadable);
+    assert!(
+        !w.blocked(t().plus(WEEK), &youtube()),
+        "the block is not a rule either"
+    );
 }

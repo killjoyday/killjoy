@@ -377,6 +377,8 @@ Every rule the node knows that counts (see "Which events count" in `docs/engine.
 
 A rule about someone else counts only once a device of that person accepts it (`docs/protocol.md`, "Accepting a rule about you"). While it waits, `in_force` is false and nothing else is reported for it. Compare `rule.subject` with `person` in `GET /status`: if they are the same, it is waiting for you; otherwise for the subject.
 
+While this device is missing `rules` events from another device (`GET /releases`), the list also holds the block on everything that stands for them. Its `rule.id` is `m_` and that device's id without its `c_`, a form no rule event may carry, so it never shares an id with a real rule; it is `unreadable`, has no retirement terms, and its `event` is all zeros. The `/rules/{id}/…` endpoints below refuse it with `bad_request`: it lifts only when the events arrive or a release of that device takes effect.
+
 ### `POST /rules/{id}/accept`
 
 Accept a rule about this device's person that is waiting for acceptance. Takes no body. Sends a `core/attestation` of kind `accept` naming the rule's `core/rule` event to the `rules` stream. A block applies here at once; an allow once the relay has stamped the acceptance. Response `{ "event": "01J…", "rule_event": "01J…" }`: the acceptance, and the rule event it names. `not_found` if no rule with this id is waiting for this device's person. Acceptance can't be withdrawn; only the owner retires the rule, on its terms.
