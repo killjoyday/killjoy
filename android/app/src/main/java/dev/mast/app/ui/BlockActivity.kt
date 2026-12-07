@@ -141,7 +141,10 @@ private fun BlockScreen(app: String, onHome: () -> Unit, onOpen: (String) -> Uni
         val stop = current.stop
         val rule = current.rule
         // The way through has its own section below, so the sentence leaves it out.
-        val sentence = rule?.takeIf { !it.custom }?.let { words.sentence(it.draft.copy(exit = null), now) }
+        val sentence = when {
+            rule?.missingFrom != null -> ReleaseWords.SENTENCE
+            else -> rule?.takeIf { !it.custom }?.let { words.sentence(it.draft.copy(exit = null), now) }
+        }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Gap(72.dp)
             when (stop) {
@@ -333,6 +336,7 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
 
 /** Why a block is holding, with its numbers: the limit used, and when it lifts. */
 private fun blockReason(stop: Stop.Block, rule: RuleView?, multiDevice: Boolean, now: Long): String {
+    rule?.missingFrom?.let { return "This phone is missing rules from ${ReleaseWords.name(it)}." }
     val until = stop.restriction.until
     val lifts = until?.let { "Opens again ${atTime(it, now)}." }
     val progress = rule?.progress

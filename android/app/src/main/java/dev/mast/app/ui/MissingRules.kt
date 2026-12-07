@@ -29,6 +29,16 @@ import uniffi.mast_ffi.ReleasesView
 object ReleaseWords {
     fun name(name: String): String = name.ifBlank { "an unnamed device" }
 
+    /** The name of the block that stands for a device's missing rules. */
+    fun title(device: String): String = "Missing rules from ${name(device)}"
+
+    /** What that block is, on its own page. */
+    fun standsFor(device: String): String =
+        "Nobody made this rule. It stands for rules ${name(device)} set that haven't reached this phone, so it can't be removed like a rule."
+
+    /** What that block does, in place of a rule's sentence. */
+    const val SENTENCE = "Everything is blocked until they reach this phone or are given up."
+
     fun why(m: MissingRulesView): String =
         if (m.pruned) {
             "${name(m.name).replaceFirstChar(Char::uppercase)} asked the relay to delete rules it may not, so they can't be read back."
@@ -36,9 +46,13 @@ object ReleaseWords {
             "${name(m.name).replaceFirstChar(Char::uppercase)} says it set rules that haven't reached this phone."
         }
 
-    fun state(m: MissingRulesView, now: Long): String = when (val at = m.releasedAt) {
-        null -> "Everything stays blocked until they arrive. If ${name(m.name)} is lost for good, its missing rules can be given up instead, which takes seven days."
-        else -> "Its missing rules are given up ${atTime(at, now)}. Until then everything stays blocked."
+    fun state(m: MissingRulesView, now: Long): String {
+        val at = m.releasedAt
+        return when {
+            at != null -> "Its missing rules are given up ${atTime(at, now)}. Until then everything stays blocked."
+            !m.canGiveUp -> "Everything stays blocked until they arrive. ${name(m.name).replaceFirstChar(Char::uppercase)} made this account, so this phone can't remove it or give up its missing rules."
+            else -> "Everything stays blocked until they arrive. If ${name(m.name)} is lost for good, its missing rules can be given up instead, which takes seven days."
+        }
     }
 
     /** What the confirmation says before giving them up. */
@@ -49,9 +63,12 @@ object ReleaseWords {
     )
 
     fun pending(r: ReleaseView, now: Long): String {
-        val who = r.byName.ifBlank { "A device" }
+        val who = if (r.byThisDevice) "This phone" else r.byName.ifBlank { "A device" }
         val whenText = r.at?.let { "It takes effect ${atTime(it, now)}." } ?: "It takes effect seven days after it reaches the relay."
-        val here = if (r.countsHere) "" else " It doesn't lift anything on this phone."
+        // Another device's release counts here only if this phone holds as
+        // much of the lost device's rules as it does, and the release covers
+        // this phone; this phone's own always can.
+        val here = if (r.countsHere) "" else " It doesn't lift the block on this phone, so this phone has to give them up itself."
         return "$who asked to give up the missing rules of ${name(r.deviceName)}. $whenText$here"
     }
 
@@ -65,7 +82,9 @@ fun MissingRulesScreen(nav: Nav) {
     val revision by Mast.revision.collectAsState()
     val scope = rememberCoroutineScope()
     val data = rememberPolled(5_000, revision) { Mast.device.releases() to Mast.device.status() }
-    val now = rememberNow(30_000)
+    // As often as the data, so a release that has taken effect leaves
+    // "Waiting" when the block lifts.
+    val now = rememberNow(5_000)
     // The device whose missing rules the person is about to give up.
     var confirming by remember { mutableStateOf<MissingRulesView?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -125,7 +144,7 @@ fun MissingRulesScreen(nav: Nav) {
             Text(ReleaseWords.why(m), style = MastType.body, color = colors.ink)
             Gap(8.dp)
             Text(ReleaseWords.state(m, now), style = MastType.body, color = colors.fog)
-            if (canAct && m.releasedAt == null) {
+            if (canAct && m.releasedAt == null && m.canGiveUp) {
                 Gap(12.dp)
                 PrimaryButton("Give up its missing rules") {
                     error = null

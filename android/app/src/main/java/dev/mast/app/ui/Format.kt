@@ -17,6 +17,7 @@ import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.Per
 import uniffi.mast_ffi.RelayWait
 import uniffi.mast_ffi.RuleDraft
+import uniffi.mast_ffi.RuleView
 import uniffi.mast_ffi.catalogCategories
 import uniffi.mast_ffi.serviceName
 
@@ -191,6 +192,17 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
             else -> "everything except ${joined(items)}"
         }
     }
+
+    /**
+     * A rule's name as lists and its page show it. The block that stands for
+     * another device's missing rules is named for that device.
+     */
+    fun title(rule: RuleView, now: Long = System.currentTimeMillis()): String =
+        rule.missingFrom?.let(ReleaseWords::title) ?: title(rule.draft, now)
+
+    /** The whole of a rule as one or two sentences; see [title]. */
+    fun sentence(rule: RuleView, now: Long = System.currentTimeMillis()): String =
+        if (rule.missingFrom != null) ReleaseWords.SENTENCE else sentence(rule.draft, now)
 
     /** A short name for the rule, used when it wasn't given one. */
     fun title(draft: RuleDraft, now: Long = System.currentTimeMillis()): String {

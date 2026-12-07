@@ -260,7 +260,10 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
         Divider()
 
         val canRemove = !client.thisDevice && client.valid && status.account != null && !status.removed
-        if (canRemove) {
+        if (canRemove && !client.canRemove) {
+            Gap(20.dp)
+            Quiet("${client.name.ifBlank { "This device" }} made this account, so this phone can't remove it.")
+        } else if (canRemove) {
             Heading(if (client.kind == "device") "Remove this device" else "Remove this $kind")
             Text(
                 if (client.kind == "device") {

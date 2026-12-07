@@ -46,6 +46,7 @@ class RuleStatusTest {
         awaitingYou: Boolean = false,
         ownerId: String? = null,
         subjectId: String? = null,
+        missingFrom: String? = null,
     ) = RuleView(
         id = "r_aaaaaaaaaaaaaaaaaaaaaaaaaa",
         draft = draft,
@@ -73,6 +74,7 @@ class RuleStatusTest {
         awaitingYou = awaitingYou,
         ownerId = ownerId,
         subjectId = subjectId,
+        missingFrom = missingFrom,
     )
 
     private fun device(id: String, person: String) = DeviceInfoView(
@@ -81,6 +83,15 @@ class RuleStatusTest {
     )
 
     private val names = Names("p_me", listOf(device("phone", "p_me"), device("partner-phone", "p_partner")))
+
+    @Test
+    fun theBlockForMissingRulesIsNamedForTheDeviceNotItsId() {
+        val words = RuleWords(label = { it })
+        val rule = view(draft = draft(), missingFrom = "Work laptop")
+        assertEquals("Missing rules from Work laptop", words.title(rule, now))
+        assertEquals("Everything is blocked until they reach this phone or are given up.", words.sentence(rule, now))
+        assertEquals("Missing rules from an unnamed device", words.title(view(draft = draft(), missingFrom = ""), now))
+    }
 
     @Test
     fun aRuleWaitingForYouSaysSoWhateverElseIsTrue() {

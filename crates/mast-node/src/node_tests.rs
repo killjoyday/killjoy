@@ -3609,6 +3609,58 @@ async fn cancelling_a_wait_to_be_admitted_as_a_person_closes_the_grant_mailbox()
     assert!(f.node.status().await.unwrap().account.is_none());
 }
 
+/// Each admission makes a new person, and no device takes a second grant
+/// that gives a client another person. So a phone whose join failed after
+/// it was admitted (say, refused on the cut-off) would, on its next try
+/// with the same key, believe it is the new person while the account holds
+/// it as the first. Every answer is made with a key of its own.
+#[tokio::test]
+async fn each_answer_to_an_invitation_is_made_with_a_new_key() {
+    let (mailbox, relay) = Mailbox::start().await;
+    let root = mast_crypto::Identity::generate();
+    let f = fixture();
+    let standalone = f.node.state().unwrap().me().clone();
+    let mut answered = Vec::new();
+    for _ in 0..2 {
+        let secret = mast_crypto::PairingSecret::generate();
+        let invite = mast_model::PersonInvite {
+            relay: relay.clone(),
+            account: mast_model::AccountId::new_unchecked("a_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            roots: vec![root.sign_key().to_b64()],
+            account_secret: "A".repeat(43),
+            issuer: root.client_id().clone(),
+        };
+        mailbox.put(&secret.invite_id(), "request", secret.seal_invite(&invite));
+        f.node
+            .join_as_person(JoinAsPerson {
+                relay: relay.clone(),
+                code: secret.code().to_string(),
+                device_name: "new phone".into(),
+            })
+            .await
+            .unwrap();
+        let sealed = mailbox
+            .get(&secret.invite_id(), "response")
+            .expect("answered");
+        let answer = secret.open_answer(&sealed).unwrap();
+        // Read as a grant with a placeholder for the root's signature,
+        // which parsing doesn't check.
+        let grant = format!(
+            "{}.{}.{}",
+            answer.payload,
+            "A".repeat(86),
+            answer.person_sig
+        );
+        let account = mast_model::AccountId::new_unchecked("a_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let signed =
+            mast_crypto::Signed::<mast_model::GrantPayload>::parse(&grant, &account).unwrap();
+        answered.push(signed.payload.client);
+        f.node.cancel_pairing().await.unwrap();
+    }
+    assert_ne!(answered[0], answered[1]);
+    assert!(!answered.contains(&standalone));
+}
+
 #[tokio::test]
 async fn a_root_withdraws_an_invitation_and_nobody_can_join_on_it() {
     let (mailbox, relay) = Mailbox::start().await;

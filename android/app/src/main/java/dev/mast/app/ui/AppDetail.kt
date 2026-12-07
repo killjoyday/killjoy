@@ -44,7 +44,8 @@ fun AppDetail(nav: Nav, app: String) {
     val data = rememberPolled(5_000, revision, app) { now ->
         val device = Mast.device
         val usage = device.appUsage(app, 7u, now)
-        val devices = device.devices().filter { it.valid && it.kind == "device" }
+        // This person's devices: another person's use isn't counted here.
+        val devices = People.groups(device.status().personId, device.devices()).firstOrNull { it.you }?.devices.orEmpty()
         AppData(
             usage = usage,
             multiDevice = devices.size > 1 || usage.byDevice.size > 1,
@@ -70,7 +71,7 @@ fun AppDetail(nav: Nav, app: String) {
         val exempt = dev.mast.app.MastApp.enforcer.isExempt(app)
         // The rules holding it now, by the names the rows below use.
         val holding = data.stopping.map { stop ->
-            data.rules.firstOrNull { it.id == stop.ruleId }?.let { words.title(it.draft, now) } ?: stop.ruleName.ifBlank { "a rule" }
+            data.rules.firstOrNull { it.id == stop.ruleId }?.let { words.title(it, now) } ?: stop.ruleName.ifBlank { "a rule" }
         }
         Gap(20.dp)
         Text(

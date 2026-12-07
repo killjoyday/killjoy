@@ -78,7 +78,8 @@ fun TodayScreen(nav: Nav) {
     Page {
         if (data == null) return@Page
         val day = data.day
-        val activeDevices = data.devices.filter { it.valid && it.kind == "device" }
+        // This person's devices: another person's time isn't part of this day.
+        val activeDevices = People.groups(data.status.personId, data.devices).firstOrNull { it.you }?.devices.orEmpty()
         val multiDevice = activeDevices.size > 1 || day.devices.size > 1
         val activeFilter = selectedDevice?.takeIf { id -> activeDevices.any { it.id == id } }
         val filteredInfo = activeFilter?.let { id -> activeDevices.firstOrNull { it.id == id } }
@@ -368,8 +369,8 @@ fun RuleRow(rule: RuleView, words: RuleWords, now: Long, showSentence: Boolean =
             .padding(vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Text(words.title(rule.draft, now), style = MastType.strong, color = colors.ink)
-        if (showSentence) Quiet(words.sentence(rule.draft, now))
+        Text(words.title(rule, now), style = MastType.strong, color = colors.ink)
+        if (showSentence) Quiet(words.sentence(rule, now))
         val line = listOfNotNull(status.takeIf { it.isNotEmpty() }, origin).joinToString(" · ")
         if (line.isNotEmpty()) {
             Text(line, style = MastType.small, color = if (holding) colors.brass else colors.fog)

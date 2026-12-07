@@ -134,6 +134,13 @@ pub struct RuleView {
     /// The person the rule is about, when that isn't this device's person.
     #[uniffi(default = None)]
     pub subject_id: Option<String>,
+    /// This isn't a rule anyone made: it is the block on everything that
+    /// stands for the rules this phone is missing from another device. The
+    /// device's name (empty if nobody named it). Only giving up that
+    /// device's missing rules, or their arrival, ends it; it can't be
+    /// removed or copied like a rule.
+    #[uniffi(default = None)]
+    pub missing_from: Option<String>,
 }
 
 /// The numbers behind a rule's way through, for a person to read.
@@ -363,6 +370,9 @@ pub struct DeviceInfoView {
     pub access: Option<String>,
     /// When its access ends, if it was given an end.
     pub expires_at: Option<i64>,
+    /// This phone may remove it: only a root may remove a root.
+    #[uniffi(default = true)]
+    pub can_remove: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -387,6 +397,10 @@ pub struct MissingRulesView {
     pub blocking: bool,
     /// When a release lifts the block here.
     pub released_at: Option<i64>,
+    /// This phone may give up its missing rules: it is revoked already, or
+    /// this phone may revoke it (only a root may revoke a root).
+    #[uniffi(default = true)]
+    pub can_give_up: bool,
 }
 
 /// One `core/release` of a revoked device's missing rules.
@@ -401,6 +415,9 @@ pub struct ReleaseView {
     pub counts_here: bool,
     pub cancelled: bool,
     pub can_cancel: bool,
+    /// This phone made it.
+    #[uniffi(default = false)]
+    pub by_this_device: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
