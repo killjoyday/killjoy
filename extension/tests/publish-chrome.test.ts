@@ -2,10 +2,11 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { extRoot } from "../scripts/build.mjs";
+import { formatStatusOutput, parseArgs } from "../scripts/publish-chrome.mjs";
 
 const scriptPath = path.join(extRoot, "scripts", "publish-chrome.mjs");
 
-describe("publish-chrome.mjs CLI safety", () => {
+describe("publish-chrome.mjs CLI safety and --status", () => {
   it("fails clearly naming every missing required env var and never prints secrets", () => {
     let stderr = "";
     let status = 0;
@@ -31,5 +32,37 @@ describe("publish-chrome.mjs CLI safety", () => {
     expect(stderr).toContain("CWS_CLIENT_ID");
     expect(stderr).not.toContain("super-secret-value-never-print");
     expect(stderr).not.toContain("another-secret-never-print");
+  });
+
+  it("parses --status and rejects combining it with --publish or --zip", () => {
+    expect(parseArgs(["--status"]).status).toBe(true);
+    expect(parseArgs(["--status"]).publish).toBe(false);
+    expect(() => parseArgs(["--status", "--publish"])).toThrow(/--status cannot be combined with --publish/);
+    expect(() => parseArgs(["--status", "--zip", "foo.zip"])).toThrow(/--status cannot be combined with --zip/);
+  });
+
+  it("formats fetchStatus state, version, and publicKey cleanly", () => {
+    const out = formatStatusOutput(
+      {
+        itemId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        publishedItemRevisionStatus: {
+          state: "PUBLISHED",
+          distributionChannels: [{ crxVersion: "0.1.0", deployPercentage: 100 }],
+        },
+        submittedItemRevisionStatus: {
+          state: "PENDING_REVIEW",
+          distributionChannels: [{ crxVersion: "0.1.1" }],
+        },
+        lastAsyncUploadState: "SUCCEEDED",
+        publicKey: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtestkey",
+      },
+      "fallback"
+    );
+
+    expect(out).toContain("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    expect(out).toContain("PUBLISHED (version 0.1.0 (100%))");
+    expect(out).toContain("PENDING_REVIEW (version 0.1.1)");
+    expect(out).toContain("SUCCEEDED");
+    expect(out).toContain("MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtestkey");
   });
 });

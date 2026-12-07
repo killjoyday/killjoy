@@ -5,7 +5,7 @@
 # it for review.
 #
 # Required secrets in the `chrome-web-store` environment:
-#   - CWS_PUBLISHER_ID   Chrome Web Store publisher ID (Developer Dashboard -> Account)
+#   - CWS_PUBLISHER_ID   Chrome Web Store publisher ID (Publisher -> Settings)
 #   - CWS_EXTENSION_ID   32-character Chrome Web Store item ID
 #   - CWS_CLIENT_ID      Google OAuth2 client ID
 #   - CWS_CLIENT_SECRET  Google OAuth2 client secret

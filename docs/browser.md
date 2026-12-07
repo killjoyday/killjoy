@@ -244,9 +244,9 @@ The browser device holds full device keys (Ed25519 signing key, X25519 encryptio
 
 Because the Chrome Web Store assigns its own extension ID and public key when the item is first created, the first store release follows this order:
 
-1. Build and package the store zip (`pnpm --dir extension run build:core && pnpm --dir extension run package`) and upload the initial draft to the Chrome Web Store Developer Dashboard (do not publish yet, or note that `mast browser install` will not recognise the store ID until step 2 ships).
+1. Build and package the store zip (`pnpm --dir extension run build:core && pnpm --dir extension run package`) and upload the initial draft to the Chrome Web Store Developer Dashboard (or with `node extension/scripts/publish-chrome.mjs`, using the publisher ID from **Publisher → Settings**). Do not publish yet, or note that `mast browser install` will not recognise the store ID until step 2 ships.
 2. Read the assigned 32-character store extension ID from the dashboard, and put it into `STORE_CHROMIUM_EXTENSION_ID` in `crates/mast-cli/src/browser.rs` so `mast browser install` writes both the store ID and dev ID into `allowed_origins`.
-3. Optionally copy the store's generated public key (**Developer Dashboard → Package → "View public key"**) into `CHROMIUM_PUBLIC_KEY` in `extension/scripts/build.mjs` and update `DEV_CHROMIUM_EXTENSION_ID` in `crates/mast-cli/src/browser.rs` to match. Once both match, unpacked development builds share the store ID and the native messaging host manifest needs only one Chromium origin.
+3. Optionally copy the store's generated public key (run `node extension/scripts/publish-chrome.mjs --status`, or check **Package → "View public key"** in the Developer Dashboard) into `CHROMIUM_PUBLIC_KEY` in `extension/scripts/build.mjs` and update `DEV_CHROMIUM_EXTENSION_ID` in `crates/mast-cli/src/browser.rs` to match. Once both match, unpacked development builds share the store ID and the native messaging host manifest needs only one Chromium origin.
 4. Ship the desktop `mast` release carrying the updated `STORE_CHROMIUM_EXTENSION_ID` and submit the Chrome Web Store item for review.
 
 ### Extension messaging API for screens

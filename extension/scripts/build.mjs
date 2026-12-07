@@ -17,8 +17,9 @@ export const pkg = JSON.parse(fs.readFileSync(path.join(extRoot, "package.json")
 //
 // Store packages MUST omit `key` (Chrome Web Store rejects uploads containing a
 // manifest `key`). After the first Chrome Web Store upload, replace this value
-// with the store's public key (Developer Dashboard -> Package -> "View public
-// key") so unpacked development builds share the store ID.
+// with the store's public key (printed by `node extension/scripts/publish-chrome.mjs --status`,
+// or under Developer Dashboard -> Package -> "View public key") so unpacked
+// development builds share the store ID.
 const CHROMIUM_PUBLIC_KEY =
   "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu24PFM5qWQcVw8wi0DoJZbzTuA+7N7eBfY6IdGqn1TkM+yuWHIR53Vw3/4wB/u7eiL383y+sJqzsNX58OxD3qIR8/2RnbmeElXroLtNxKnXHU/vMd82wMPtVT3SjVIaZXKFrniwCbySRA0aKi7Tl8zuBgQ5UB1McBB2V8V4T7+kNHKyAbT8ay+eldRVEhRA+zSZodYKoRHMTNpK3rlgYljVP/OXAZz6eSXUBWiPwUqBouRmyk/5WVR5yOUrnpsF4tnxzdUND42C8rxJNtiOPnZIC+iISRdKiiV9uUVcC+PoTZF0Frvwvpx8GmRH2mqXJE10pOj/dcOiVk7A5OF/aCwIDAQAB";
 
