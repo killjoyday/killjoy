@@ -20,6 +20,18 @@ import { createSession } from "./session";
 export const EMAIL_CODE_TTL_MS = 10 * 60 * 1000;
 export const EMAIL_CODE_MAX_ATTEMPTS = 5;
 
+// Limits per address, whoever asks and from wherever. Without them the
+// five tries a code allows could be renewed by asking for another code,
+// and anyone could fill a stranger's inbox.
+export const EMAIL_CODES_PER_WINDOW = 5;
+export const EMAIL_CODE_WINDOW_MS = 15 * 60 * 1000;
+export const EMAIL_CODES_PER_DAY = 20;
+/** Wrong codes for one address in a day before typed codes stop working. The emailed link still does. */
+export const EMAIL_WRONG_CODES_PER_DAY = 10;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Rows are kept this long so the limits above can count them (`purge.ts`). */
+export const EMAIL_CODE_KEEP_MS = DAY_MS;
+
 interface EmailCodeRow {
   id: string;
   email: string;
@@ -39,6 +51,43 @@ function hashEmailCode(codeId: string, code: string): string {
   return sha256B64(`mast/email-code/v1\n${codeId}\n${code}`);
 }
 
+/** Refuses another email to an address that has been sent too many. */
+async function checkEmailIssuance(db: D1Database, email: string, now: number): Promise<void> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS day, COALESCE(SUM(created_at > ?), 0) AS recent
+       FROM email_codes WHERE email = ? AND created_at > ?`,
+    )
+    .bind(now - EMAIL_CODE_WINDOW_MS, email, now - DAY_MS)
+    .first<{ day: number; recent: number }>();
+  if (!row) return;
+  if (row.recent >= EMAIL_CODES_PER_WINDOW) {
+    throw new HttpError(
+      "rate_limited",
+      "too many emails sent to this address; use the latest one or try again in 15 minutes",
+      EMAIL_CODE_WINDOW_MS / 1000,
+    );
+  }
+  if (row.day >= EMAIL_CODES_PER_DAY) {
+    throw new HttpError("rate_limited", "too many emails sent to this address today", 60 * 60);
+  }
+}
+
+/** Refuses typed codes for an address that has had too many wrong ones in a day. */
+async function checkWrongCodes(db: D1Database, email: string, now: number): Promise<void> {
+  const row = await db
+    .prepare("SELECT COALESCE(SUM(attempts), 0) AS wrong FROM email_codes WHERE email = ? AND created_at > ?")
+    .bind(email, now - DAY_MS)
+    .first<{ wrong: number }>();
+  if (row && row.wrong >= EMAIL_WRONG_CODES_PER_DAY) {
+    throw new HttpError(
+      "rate_limited",
+      "too many wrong codes for this address; use the link in the email instead",
+      60 * 60,
+    );
+  }
+}
+
 export async function startEmailSignIn(
   env: Env,
   config: AccountsConfig,
@@ -49,6 +98,8 @@ export async function startEmailSignIn(
 ): Promise<void> {
   const email = normalizeEmail(rawEmail);
   if (!email) throw new HttpError("bad_request", "enter a valid email address");
+
+  await checkEmailIssuance(env.DB, email, now);
 
   const nextUrl = sanitizeNextUrl(rawNext, "/account");
   const id = randomId("ec_");
@@ -110,6 +161,7 @@ export async function verifyEmailSignInCode(
   if (!email || !/^\d{6}$/.test(code)) {
     throw new HttpError("bad_request", "invalid or expired code");
   }
+  await checkWrongCodes(db, email, now);
 
   const row = await db
     .prepare(
@@ -159,6 +211,7 @@ export async function startEmailChange(
 ): Promise<void> {
   const email = normalizeEmail(rawNewEmail);
   if (!email) throw new HttpError("bad_request", "enter a valid email address");
+  await checkEmailIssuance(env.DB, email, now);
 
   const id = randomId("ec_");
   const code = randomSixDigitCode();
@@ -224,6 +277,7 @@ export async function verifyEmailChangeCode(
   if (!email || !/^\d{6}$/.test(code)) {
     throw new HttpError("bad_request", "invalid or expired code");
   }
+  await checkWrongCodes(db, email, now);
 
   const row = await db
     .prepare(

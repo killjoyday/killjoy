@@ -6,6 +6,8 @@
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "accounts.mast.day", "custom_domain": true }],
+  // Once an hour, delete expired sessions, links, codes and sign-in state (src/purge.ts).
+  "triggers": { "crons": ["17 * * * *"] },
   "d1_databases": [
     {
       "binding": "DB",

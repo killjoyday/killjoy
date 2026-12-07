@@ -36,6 +36,7 @@ import {
   sanitizeNextUrl,
 } from "./http";
 import { clientAddress, enforceRateLimit, limitPeriods } from "./limits";
+import { purgeExpired } from "./purge";
 import {
   checkCodeForLink,
   createLink,
@@ -270,7 +271,17 @@ async function route(request: Request, env: Env): Promise<Response> {
     await enforceRateLimit(env.RL_SIGNIN_START, "signin", ip, periods.signinStart, "too many sign-in attempts");
     const fields = await readFormOrJson(request);
     const nextUrl = sanitizeNextUrl(fields.next, "/account");
-    await startEmailSignIn(env, config, url.origin, fields.email ?? "", nextUrl);
+    try {
+      await startEmailSignIn(env, config, url.origin, fields.email ?? "", nextUrl);
+    } catch (err) {
+      if (acceptsHtml(request) && err instanceof HttpError && err.code !== "server_error") {
+        return htmlResponse(
+          renderSignInPage({ config, nextUrl, error: err.message }),
+          err.code === "rate_limited" ? 429 : 400,
+        );
+      }
+      throw err;
+    }
     if (acceptsHtml(request)) {
       return htmlResponse(renderSignInPage({ config, nextUrl, emailSentTo: (fields.email ?? "").trim().toLowerCase() }));
     }
@@ -670,4 +681,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 
 export default {
   fetch: handleRequest,
+  async scheduled(_controller, env) {
+    await purgeExpired(env.DB);
+  },
 } satisfies ExportedHandler<Env>;

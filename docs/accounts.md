@@ -88,7 +88,8 @@ Storage is one D1 database, `mast-accounts`: sign-ins, their identities (provide
 - **Passkeys**: WebAuthn with RP ID `mast.day`, discoverable credentials, user verification required, PRF asked for and its availability recorded per credential.
 - **Sessions**: a `__Host-` cookie, `HttpOnly`, `Secure`, `SameSite=Lax`, 30 days sliding. State-changing requests check `Origin`.
 - **Pages**: `/` (sign in or the account page), `/link/{id}`, `/account` (ways to sign in, sessions, how the bundle is kept, delete). Server-rendered HTML with small scripts, a strict CSP, no third-party requests, the look of the web app (`web/src/styles.css`) and the one-colour mark (`design/icons/mast-line-small.svg`). Every page links `https://mast.day/privacy`.
-- **Limits**: Workers rate limiting bindings as the relay uses, per address, on sign-in starts, code checks, link writes and ticket issue.
+- **Limits**: Workers rate limiting bindings as the relay uses, per network address, on sign-in starts, code checks, link writes and ticket issue. Email codes are also limited per email address, whoever asks: at most 5 emails in 15 minutes and 20 in a day, and after 10 wrong codes in a day typed codes stop working for that address until the day has passed. The link in the email still signs in, so someone guessing codes can't lock the owner out, only make them use the link.
+- **Expiry**: once an hour the service deletes expired sessions, links and sign-in state, and email codes and ticket records more than a day old (they are kept that long because the limits count them).
 
 ## Clients
 
