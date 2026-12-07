@@ -184,6 +184,12 @@ mod tests {
             shown("en.wikipedia.org/wiki/Sail").as_deref(),
             Some("wikipedia.org")
         );
+        // Firefox describes its bar with the address and then a hint.
+        assert_eq!(
+            shown(" en.wikipedia.org/wiki/Sail. Search or enter address").as_deref(),
+            Some("wikipedia.org")
+        );
+        assert_eq!(shown("Search or enter address"), None);
         assert_eq!(shown("about:blank. Connection is not secure"), None);
         assert_eq!(shown("Search or type URL"), None);
         assert_eq!(shown(""), None);
