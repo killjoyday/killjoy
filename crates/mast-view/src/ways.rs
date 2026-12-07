@@ -483,7 +483,7 @@ impl Reader<'_> {
         };
         let seconds = |counts: &dyn Fn(&mast_model::Usage) -> bool| -> u64 {
             used.iter()
-                .filter(|u| counts(&u.usage))
+                .filter(|u| u.counts_for(counts))
                 .map(|u| u64::from(u.usage.seconds))
                 .sum()
         };

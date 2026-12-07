@@ -188,6 +188,20 @@ impl Device {
 
     // ---- Observations from Android ----------------------------------------
 
+    /// A different app is in the floating mini viewer (picture-in-picture),
+    /// or with `None` the viewer went away. The core counts its time as use
+    /// of that app, beside whatever is in front.
+    pub fn floating(&self, app: Option<String>, at: i64) {
+        let viewer = app.map(|app| PlatformForeground {
+            app,
+            ..Default::default()
+        });
+        self.send_observation(PlatformObservation::new(
+            TimeMs(at),
+            PlatformObservationKind::Floating(viewer),
+        ));
+    }
+
     /// A different app is in front, or nothing trackable is (`None`).
     pub fn foreground(&self, app: Option<String>, at: i64) {
         let fg = app.map(|app| PlatformForeground {
@@ -1316,6 +1330,7 @@ impl Device {
             .await;
 
         let mut hours = vec![0u32; 24];
+        let mut total_ms: i64 = 0;
         let mut ms_by_app: BTreeMap<String, i64> = BTreeMap::new();
         let mut ms_by_app_device: HashMap<(String, ClientId), i64> = HashMap::new();
         let mut labels_by_app: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
@@ -1331,6 +1346,17 @@ impl Device {
                 continue;
             };
             let dur = to - from;
+            // A mini viewer with something in front covers time that is
+            // already counted there: it adds to its own app's time, and not
+            // to the day's total, the hours or the device's time.
+            if iv.over.is_none() {
+                total_ms += dur;
+                *ms_by_device.entry(iv.device.clone()).or_default() += dur;
+                add_to_hours(&mut hours, start, from, to);
+            }
+            if !counts_toward(Some(&app_key), None, iv) {
+                continue;
+            }
             *ms_by_app.entry(app_key.clone()).or_default() += dur;
             *ms_by_app_device
                 .entry((app_key.clone(), iv.device.clone()))
@@ -1338,8 +1364,6 @@ impl Device {
             labels_by_app
                 .entry(app_key)
                 .or_insert_with(|| (iv.usage.service.clone(), iv.usage.category.clone()));
-            *ms_by_device.entry(iv.device.clone()).or_default() += dur;
-            add_to_hours(&mut hours, start, from, to);
         }
 
         // Sessions (opens + unlocks) and notifications.
@@ -1395,9 +1419,7 @@ impl Device {
         }
 
         let mut all_apps: BTreeMap<String, AppStats> = BTreeMap::new();
-        let mut total_ms: i64 = 0;
         for (app, ms) in ms_by_app {
-            total_ms += ms;
             let (service, category) = labels_by_app.get(&app).cloned().unwrap_or((None, None));
             let mut by_device: Vec<DeviceUsage> = ms_by_app_device
                 .iter()
@@ -1542,7 +1564,7 @@ impl Device {
             .map(|(start, end)| {
                 let mut ms: i64 = 0;
                 for iv in &intervals {
-                    if !matches_app_or_service(app, app_service.as_deref(), &iv.usage) {
+                    if !counts_toward(app, app_service.as_deref(), iv) {
                         continue;
                     }
                     let from = iv.start.0.max(start);
@@ -1574,7 +1596,7 @@ impl Device {
 
         let mut ms_by_device: HashMap<ClientId, i64> = HashMap::new();
         for iv in &intervals {
-            if !matches_app_or_service(Some(app), labels.service.as_deref(), &iv.usage) {
+            if !counts_toward(Some(app), labels.service.as_deref(), iv) {
                 continue;
             }
             let from = iv.start.0.max(start);
@@ -1708,6 +1730,17 @@ fn stream_class_name(class: StreamClass) -> &'static str {
         StreamClass::Detail => "detail",
         StreamClass::Ext => "ext",
     }
+}
+
+/// Whether a stretch of use adds to the time of `app` (or, with no app, of
+/// everything): it is that app's, and it wasn't a mini viewer over
+/// something that is too, whose own stretch already counts the time.
+fn counts_toward(app: Option<&str>, app_service: Option<&str>, interval: &Interval) -> bool {
+    matches_app_or_service(app, app_service, &interval.usage)
+        && !interval
+            .over
+            .as_ref()
+            .is_some_and(|over| matches_app_or_service(app, app_service, &over.as_usage()))
 }
 
 fn matches_app_or_service(

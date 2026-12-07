@@ -5,8 +5,8 @@
 use mast_model::observe::Playing;
 use mast_model::{
     Action, Attestation, Body, Cancel, ClientId, Condition, Context, Contribution, Decoded,
-    EventId, Foreground, Front, Heartbeat, Mapping, PersonId, Presence, PresenceState, Receipt,
-    ReceiptKind, Release, Retire, RetireTerms, Rule, RuleId, RuleKind, RuleTime, Session,
+    EventId, Floating, Foreground, Front, Heartbeat, Mapping, PersonId, Presence, PresenceState,
+    Receipt, ReceiptKind, Release, Retire, RetireTerms, Rule, RuleId, RuleKind, RuleTime, Session,
     SessionKind, Silence, StreamId, Target, TimeMs, Usage, MODEL_VERSION,
 };
 use serde::Deserialize;
@@ -94,6 +94,14 @@ pub(crate) enum Parsed {
         items: u32,
         act: ActOwned,
     },
+    /// What was in a floating mini viewer for `duration_ms`, and what was
+    /// in front of the person meanwhile. `over` is boxed for the same reason
+    /// as an open's `from`.
+    Floating {
+        duration_ms: u64,
+        act: ActOwned,
+        over: Option<Box<ActOwned>>,
+    },
     /// Whether the person was there, for `duration_ms`.
     Presence {
         duration_ms: u64,
@@ -165,6 +173,11 @@ impl Parsed {
                     category: f.category,
                     section: f.section,
                 },
+            }),
+            "core/floating" => read::<Floating>(data).map(|f| Self::Floating {
+                duration_ms: f.duration_ms,
+                act: ActOwned::from(f.front()),
+                over: f.over.map(|over| Box::new(ActOwned::from(over))),
             }),
             "core/presence" => read::<Presence>(data).map(|p| Self::Presence {
                 duration_ms: p.duration_ms,

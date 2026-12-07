@@ -244,9 +244,12 @@ pub(crate) struct UsageEntry<'a> {
     pub end: TimeMs,
     pub items: u32,
     pub act: Act<'a>,
+    /// For time in a floating mini viewer, what was in front meanwhile.
+    pub over: Option<Act<'a>>,
 }
 
-/// One of this device's foreground intervals.
+/// One of this device's foreground intervals, or one of what was in a
+/// floating mini viewer.
 #[derive(Debug)]
 pub(crate) struct ForegroundEntry<'a> {
     pub sender: &'a ClientId,
@@ -255,6 +258,8 @@ pub(crate) struct ForegroundEntry<'a> {
     pub playing: Playing,
     pub items: u32,
     pub act: Act<'a>,
+    /// For a floating interval, what was in front meanwhile.
+    pub over: Option<Act<'a>>,
 }
 
 #[derive(Debug)]
@@ -344,6 +349,7 @@ impl<'a> Index<'a> {
                     end: piece.end,
                     items: piece.items,
                     act: f.act,
+                    over: f.over,
                 });
             }
         }
@@ -519,6 +525,7 @@ impl<'a> Index<'a> {
                         section: usage.section.as_deref(),
                         local: None,
                     },
+                    over: None,
                 });
             }
             CoreEvent::Foreground(f) if own_detail && mine => {
@@ -541,12 +548,46 @@ impl<'a> Index<'a> {
                         section: f.section.as_deref(),
                         local: None,
                     },
+                    over: None,
                 });
                 self.set_context(
                     "audible",
                     (e.body.time, &e.id),
                     if f.audible { "true" } else { "false" },
                 );
+            }
+            // A mini viewer plays nothing as far as idle time goes, and
+            // says nothing about what is in front.
+            CoreEvent::Floating(f) if own_detail && mine => {
+                let end = e
+                    .body
+                    .time
+                    .plus(i64::try_from(f.duration_ms).unwrap_or(i64::MAX));
+                self.foreground.push(ForegroundEntry {
+                    sender: &e.sender,
+                    start: e.body.time,
+                    end,
+                    playing: Playing::Nothing,
+                    items: 0,
+                    act: Act {
+                        device: &e.sender,
+                        app: f.app.as_deref(),
+                        domain: f.domain.as_deref(),
+                        service: f.service.as_deref(),
+                        category: f.category.as_deref(),
+                        section: f.section.as_deref(),
+                        local: None,
+                    },
+                    over: f.over.as_ref().map(|over| Act {
+                        device: &e.sender,
+                        app: over.app.as_deref(),
+                        domain: over.domain.as_deref(),
+                        service: over.service.as_deref(),
+                        category: over.category.as_deref(),
+                        section: over.section.as_deref(),
+                        local: None,
+                    }),
+                });
             }
             CoreEvent::Presence(p) if own_detail && mine => {
                 let end = e

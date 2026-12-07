@@ -64,6 +64,11 @@ impl Observation {
 pub enum ObservationKind {
     /// Foreground window or app changed. `None` means no window is focused.
     Foreground(Option<Foreground>),
+    /// A different app took the floating mini viewer (picture-in-picture)
+    /// that stays on screen beside what is in front, or with `None` the
+    /// viewer went away. Only Android reports it. Time in the viewer counts
+    /// as use of that app (`docs/engine.md`, "Mini viewers").
+    Floating(Option<Foreground>),
     /// The person became idle.
     Idle,
     /// The person became active again after being idle.

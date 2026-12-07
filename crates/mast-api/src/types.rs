@@ -667,8 +667,8 @@ pub struct UsageDetail {
 
 /// One stretch of use, clipped to the query's window: a piece of a
 /// `core/foreground` interval that counted (see `docs/engine.md`, "Usage
-/// from observation"), or a `core/usage` event recorded before devices
-/// recorded intervals. `start`, `end` and `usage.seconds` describe the part
+/// from observation"), of a `core/floating` interval (a mini viewer), or a
+/// `core/usage` event recorded before devices recorded intervals. `start`, `end` and `usage.seconds` describe the part
 /// inside the window; `usage.items` are there only on the piece that starts
 /// the interval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -684,6 +684,12 @@ pub struct Interval {
     pub basis: Option<mast_model::observe::Basis>,
     #[serde(flatten)]
     pub usage: Usage,
+    /// Set when this was a floating mini viewer with something in front:
+    /// what was in front, whose own stretch covers the same time. A sum
+    /// leaves this stretch out where it would count that time twice: from a
+    /// device's total, and from a group that `over` falls in too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<mast_model::Front>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

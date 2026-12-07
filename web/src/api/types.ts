@@ -403,10 +403,21 @@ export interface UsageSummary {
 export type Basis = 'active' | 'audible' | 'video' | 'unobserved';
 
 /**
+/** What was in front: an app, and the site and section it showed. */
+export interface Front {
+  app?: string;
+  domain?: string;
+  service?: string;
+  category?: string;
+  section?: string;
+}
+
+/**
  * One stretch of use, clipped to the query's window: a piece of a
- * `core/foreground` interval that counted, or a `core/usage` event from
- * before devices recorded intervals (no `basis`). One interval cut by idle
- * time gives several pieces with the same `event`.
+ * `core/foreground` interval that counted, of a `core/floating` interval (a
+ * mini viewer), or a `core/usage` event from before devices recorded
+ * intervals (no `basis`). One interval cut by idle time gives several pieces
+ * with the same `event`.
  */
 export interface Interval extends Usage {
   event: EventId;
@@ -414,6 +425,12 @@ export interface Interval extends Usage {
   start: TimeMs;
   end: TimeMs;
   basis?: Basis;
+  /**
+   * Set when this was a floating mini viewer with something in front: what
+   * was in front, whose own stretch covers the same time. Sums leave this
+   * stretch out where it would count that time twice (`lib/usage.ts`).
+   */
+  over?: Front;
 }
 
 export interface UsageDetail {

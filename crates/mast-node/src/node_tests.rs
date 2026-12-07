@@ -116,6 +116,63 @@ impl Fixture {
     }
 }
 
+/// A video in a floating mini viewer is use of the video app, beside
+/// whatever is in front. It uses up a limit on the app, and the summaries
+/// count each minute of the device once.
+#[tokio::test]
+async fn time_in_a_mini_viewer_counts_beside_what_is_in_front() {
+    let f = fixture();
+    f.youtube_limit(240).await;
+    let viewer = |app: Option<&str>| {
+        ObservationKind::Floating(app.map(|app| mast_platform::Foreground {
+            app: app.into(),
+            ..Default::default()
+        }))
+    };
+    // Two minutes over the home screen, then three with notes in front.
+    f.signal(viewer(Some(YOUTUBE))).await;
+    f.pass(2 * MINUTE).await;
+    assert!(f.blocked_apps().is_empty());
+    f.front("org.example.notes").await;
+    f.pass(3 * MINUTE).await;
+    f.signal(viewer(None)).await;
+    f.pass(MINUTE).await;
+
+    let now = f.node.status().await.unwrap().now;
+    let summary = |group_by| {
+        f.node.usage_summary(UsageSummaryQuery {
+            from: START,
+            to: now,
+            group_by,
+            active: false,
+        })
+    };
+    let seconds = |summary: &UsageSummary, key: &str| {
+        summary
+            .groups
+            .iter()
+            .find(|g| g.key.as_deref() == Some(key))
+            .map_or(0, |g| g.seconds)
+    };
+    // Six minutes went by: two with only the viewer, four with notes.
+    let by_app = summary(GroupBy::App).await.unwrap();
+    assert_eq!(by_app.total_seconds, 360);
+    assert_eq!(seconds(&by_app, YOUTUBE), 300);
+    assert_eq!(seconds(&by_app, "org.example.notes"), 240);
+    let by_device = summary(GroupBy::Device).await.unwrap();
+    assert_eq!(by_device.total_seconds, 360);
+    assert_eq!(by_device.groups.len(), 1);
+    assert_eq!(by_device.groups[0].seconds, 360);
+
+    // The limit of four minutes was passed in the viewer. Nothing is sent
+    // for an app that isn't in front; opening it is blocked.
+    let rules = f.node.rules().await.unwrap().rules;
+    assert!(rules[0].in_force);
+    assert!(f.blocked_apps().is_empty());
+    f.front(YOUTUBE).await;
+    assert_eq!(f.blocked_apps(), vec![YOUTUBE.to_owned()]);
+}
+
 #[tokio::test]
 async fn usage_is_recorded() {
     let f = fixture();

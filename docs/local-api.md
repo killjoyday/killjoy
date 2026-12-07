@@ -253,7 +253,7 @@ Cancel a release during its week, named by its `core/release` event. Takes no bo
 
 ### `GET /usage/summary?from&to&group_by&active`
 
-Seconds of use in `[from, to)`, across all devices this one has data for: the pieces of `core/foreground` intervals that count as use, derived with presence by the core's rule (`docs/engine.md`, "Usage from observation"), plus `core/usage` events recorded before devices recorded intervals. This device's open intervals count up to its last tick. A piece that only partly overlaps the window counts for the overlapping part; pieces are summed in milliseconds and the sums rounded down to seconds. `from` and `to` are required; `group_by` is `category` (default), `service`, `app`, `domain`, `section` or `device`. Grouping by `app` uses the domain for intervals without an app; `section` keys are `service/section` (`youtube/shorts`). Groups are merged by key and sorted longest first (`docs/engine.md`, "Summaries"). With `active=true`, only time the person was active counts: each piece is intersected with its device's `active` presence periods, which leaves out idle time with sound, time with no presence report and `core/usage` events. Rules don't use this; it is a view.
+Seconds of use in `[from, to)`, across all devices this one has data for: the pieces of `core/foreground` and `core/floating` intervals that count as use, derived with presence by the core's rule (`docs/engine.md`, "Usage from observation" and "Mini viewers"), plus `core/usage` events recorded before devices recorded intervals. Time in a floating mini viewer adds to its own group unless what was in front at the time is in that group too. `total_seconds` counts each minute of a device once, so it leaves out a viewer with something in front and can be less than the groups add up to. This device's open intervals count up to its last tick. A piece that only partly overlaps the window counts for the overlapping part; pieces are summed in milliseconds and the sums rounded down to seconds. `from` and `to` are required; `group_by` is `category` (default), `service`, `app`, `domain`, `section` or `device`. Grouping by `app` uses the domain for intervals without an app; `section` keys are `service/section` (`youtube/shorts`). Groups are merged by key and sorted longest first (`docs/engine.md`, "Summaries"). With `active=true`, only time the person was active counts: each piece is intersected with its device's `active` presence periods, which leaves out idle time with sound, time with no presence report and `core/usage` events. Rules don't use this; it is a view.
 
 ```jsonc
 {
@@ -280,9 +280,12 @@ The stretches of use overlapping `[from, to)` that make up the summary, each cli
   "seconds": 300,              // whole seconds of [start, end)
   "app": "…", "domain": "…", "service": "…", "category": "…", "section": "…", "title": "…",
   "items": 12,                 // only on the piece that starts its interval
-  "media": true                // the interval was playing sound or a video in view
+  "media": true,               // the interval was playing sound or a video in view
+  "over": { "app": "…", "service": "…", "category": "…" }  // only for a mini viewer with something in front: what was in front
 } ] }
 ```
+
+A stretch with `over` overlaps the stretch of what was in front. A reader that sums stretches leaves it out of a device's total, and out of any group that `over` falls in too.
 
 ### `GET /events?type&stream_class&sender&from&to&limit&order`
 

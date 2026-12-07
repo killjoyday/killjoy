@@ -5,7 +5,7 @@ import { clock, count, date, duration, list, relative, when } from '../lib/forma
 import { upcoming } from '../lib/next';
 import { href } from '../lib/route';
 import { addDays, dayStart } from '../lib/time';
-import { basisNote, groupIntervals, groupKey, groupName, intervalSeconds, intervalTitle, USAGE_TYPES } from '../lib/usage';
+import { basisNote, groupIntervals, groupKey, groupName, intervalSeconds, intervalTitle, totalSeconds, USAGE_TYPES } from '../lib/usage';
 import { useDebounced, useLoad, useStoredState, useWatch } from '../state/hooks';
 import { api, clientName, ctx, current, devices, now, rules, status, zone } from '../state/store';
 import { Bars, DayTimeline, type TimelineLane } from '../ui/charts';
@@ -119,7 +119,7 @@ export function Today() {
   const intervals = data ? forDevice(data.intervals) : [];
   const sessions = data ? forDevice(data.sessions) : [];
   const notifications = data ? forDevice(data.notifications) : [];
-  const total = intervals.reduce((a, i) => a + intervalSeconds(i), 0);
+  const total = totalSeconds(intervals);
   const opens = sessions.filter((e) => (e.data as { kind?: string }).kind === 'open');
   const groups = useMemo(() => groupIntervals(intervals, by), [intervals, by]);
 
@@ -340,7 +340,7 @@ export function IntervalTable({ intervals, showDate = false }: { intervals: Inte
 }
 
 function DeviceTable({ data }: { data: DayData }) {
-  const total = data.intervals.reduce((a, i) => a + intervalSeconds(i), 0);
+  const total = totalSeconds(data.intervals);
   const list_ = myDevices();
   return (
     <div class="table-wrap">
@@ -357,7 +357,7 @@ function DeviceTable({ data }: { data: DayData }) {
         </thead>
         <tbody>
           {list_.map((d) => {
-            const seconds = data.intervals.filter((i) => i.device === d.id).reduce((a, i) => a + intervalSeconds(i), 0);
+            const seconds = totalSeconds(data.intervals.filter((i) => i.device === d.id));
             const opens = data.sessions.filter((e) => e.sender === d.id && (e.data as { kind?: string }).kind === 'open').length;
             const notes = data.notifications.filter((e) => e.sender === d.id).length;
             return (

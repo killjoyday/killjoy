@@ -11,8 +11,8 @@ use hpke::rand_core::{TryCryptoRng, TryRng};
 use mast_model::{
     signed_input, stream_id_input, AccountId, Action, AddBlockCap, Aggregate, Attestation, Body,
     Cancel, Capabilities, ClientKind, Cmp, Condition, Context, ContextIs, Contribution, CoreEvent,
-    Directory, DirectoryEntry, Envelope, EventId, Exit, Foreground, Front, GrantPayload, Heartbeat,
-    Label, Mapping, MappingOp, Matcher, Notification, PairingRequest, PairingResponse,
+    Directory, DirectoryEntry, Envelope, EventId, Exit, Floating, Foreground, Front, GrantPayload,
+    Heartbeat, Label, Mapping, MappingOp, Matcher, Notification, PairingRequest, PairingResponse,
     PersonAdmitted, PersonAnswer, PersonId, PersonInvite, Presence, PresenceState, Proposal,
     PrunePayload, Receipt, ReceiptKind, Release, Report, Retire, RetireTerms, RevocationPayload,
     Rule, RuleCaps, RuleId, RuleKind, RuleTime, Schedule, Scope, Session, SessionCause,
@@ -232,6 +232,7 @@ fn slot_types() -> Value {
         "core/directory",
         "core/usage",
         "core/foreground",
+        "core/floating",
         "core/presence",
         "core/session",
         "core/notification",
@@ -1412,6 +1413,7 @@ fn every_variant_has_a_sample(
     match event {
         CoreEvent::Usage(_)
         | CoreEvent::Foreground(_)
+        | CoreEvent::Floating(_)
         | CoreEvent::Presence(_)
         | CoreEvent::Session(_)
         | CoreEvent::Notification(_)
@@ -1779,6 +1781,26 @@ fn model() -> Value {
             duration_ms: 60_000,
             app: Some("org.example.notes".into()),
             ..Foreground::default()
+        }),
+        CoreEvent::Floating(Floating {
+            duration_ms: 600_000,
+            app: Some("org.mozilla.firefox".into()),
+            domain: Some("youtube.com".into()),
+            service: Some("youtube".into()),
+            category: Some("video".into()),
+            section: Some("shorts".into()),
+            over: Some(Front {
+                app: Some("org.example.notes".into()),
+                domain: Some("notes.example".into()),
+                service: Some("notes".into()),
+                category: Some("productivity".into()),
+                section: Some("inbox".into()),
+            }),
+        }),
+        CoreEvent::Floating(Floating {
+            duration_ms: 45_000,
+            app: Some("com.google.android.youtube".into()),
+            ..Floating::default()
         }),
         CoreEvent::Presence(Presence {
             duration_ms: 120_000,

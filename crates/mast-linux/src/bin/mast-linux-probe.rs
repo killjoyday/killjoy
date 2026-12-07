@@ -247,6 +247,11 @@ fn print_observation(obs: &Observation, json: bool) -> Result<()> {
         ObservationKind::Foreground(None) => {
             println!("[{}] foreground <none>", obs.at.0);
         }
+        // No Linux desktop reports a mini viewer; printed for completeness.
+        ObservationKind::Floating(viewer) => {
+            let app = viewer.as_ref().map(|fg| fg.app.as_str());
+            println!("[{}] mini viewer app={:?}", obs.at.0, app);
+        }
         ObservationKind::Idle => println!("[{}] idle", obs.at.0),
         ObservationKind::Active => println!("[{}] active", obs.at.0),
         ObservationKind::Locked => println!("[{}] locked", obs.at.0),

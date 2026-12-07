@@ -1297,6 +1297,16 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         self.act_matches(act) && !from.is_some_and(|from| self.matches_as(from, true))
     }
 
+    /// Whether a piece of usage counts toward the rule's target: it
+    /// matches, and for time in a floating mini viewer, what was in front
+    /// meanwhile (`over`) doesn't, since that already counts the same time
+    /// (`docs/engine.md`, "Mini viewers"). Matching `over` makes the time
+    /// count less, as matching an open's `from` does, so mappings apply to
+    /// it the same way.
+    fn used(&mut self, act: u32, over: Option<u32>) -> bool {
+        self.opened(act, over)
+    }
+
     /// This device's own value of a target aggregate over a calendar or
     /// session window. The running value is kept and catches up on usage and
     /// opens that arrived since; it starts again when the window moves or a
@@ -1336,14 +1346,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 }
                 _ => {
                     for ((time, _), usage) in ix.usage.range(from..until) {
-                        let delta = Delta {
-                            added: true,
-                            start: *time,
-                            usage: Some((usage.end, usage.items)),
-                            act: usage.act,
-                            from: None,
-                        };
-                        self.count(&mut running, source, delta);
+                        self.count(&mut running, source, usage.delta(true, *time));
                     }
                 }
             }
@@ -1373,12 +1376,12 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             (Source::TargetSeconds, Some((usage_end, _))) => {
                 let from = delta.start.max(start);
                 let to = end.map_or(usage_end, |end| usage_end.min(end));
-                if to > from && self.act_matches(delta.act) {
+                if to > from && self.used(delta.act, delta.from) {
                     running.ms = running.ms.saturating_add(sign * to.since(from));
                 }
             }
             (Source::TargetItems, Some((_, items))) => {
-                if inside && self.act_matches(delta.act) {
+                if inside && self.used(delta.act, delta.from) {
                     running.items = running.items.wrapping_add_signed(sign * i64::from(items));
                     running.count = running.count.wrapping_add_signed(sign);
                 }
@@ -1407,7 +1410,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 let from = (start.minus(ix.longest_usage_ms), first_id());
                 for ((time, _), usage) in ix.usage.range(from..) {
                     let begin = (*time).max(start);
-                    if usage.end > begin && self.act_matches(usage.act) {
+                    if usage.end > begin && self.used(usage.act, usage.over) {
                         total = total.saturating_add(usage.end.since(begin));
                         intervals.push((time.0, usage.end.0));
                     }
@@ -1421,7 +1424,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             Source::TargetItems => {
                 let mut items = Vec::new();
                 for ((time, _), usage) in ix.usage.range((start, first_id())..) {
-                    if self.act_matches(usage.act) {
+                    if self.used(usage.act, usage.over) {
                         self.w.note(leaves(*time));
                         items.push(f64::from(usage.items));
                     }
@@ -1506,7 +1509,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                         } else {
                             *time >= start && u.items > 0
                         };
-                        if counts && self.act_matches(u.act) {
+                        if counts && self.used(u.act, u.over) {
                             if seconds {
                                 ms_total = ms_total.saturating_add(until.since(begin));
                             } else {

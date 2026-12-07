@@ -54,7 +54,7 @@ stream id = "s_" + base32(HMAC-SHA256(account_secret, "mast/stream/v1\n" + class
 | `summary` | empty | `core/total` |
 | `rules` | empty | `core/rule`, `core/retire`, `core/cancel`, `core/release` (see "Giving up a revoked device's missing rules"), `core/mapping`, and `core/attestation` of kinds `accept` (see "Accepting a rule about you") and `pass`, `scan` and `earned` (see "Using a way through") |
 | `state` | empty | `core/contribution`, `core/heartbeat`, `core/capabilities`, `core/attestation`, `core/snapshot`, `core/directory` |
-| `detail` | client id of the device | `core/foreground`, `core/presence`, `core/usage`, `core/session`, `core/notification`, `core/context`, `core/receipt`, `core/report` |
+| `detail` | client id of the device | `core/foreground`, `core/floating`, `core/presence`, `core/usage`, `core/session`, `core/notification`, `core/context`, `core/receipt`, `core/report` |
 | `ext` | none: see below | Whatever the connected app or agent adds, including `core/proposal` and `core/attestation` |
 
 `ext` streams are listed in a `core/directory` event in `state`. A device's own `ext` stream has a random id. An app's or agent's is derived from its client id, so that once the client is revoked the relay can tell the one stream a device may clear (see "Clearing a revoked client's stream"):
@@ -123,17 +123,22 @@ Body types are listed in `docs/spec.md` and defined in `crates/mast-model/src/ev
 
 **Proposals.** A `core/proposal` names a rule to `add`, one to `retire`, a `mapping` to make (a `core/mapping` body), or any of these, with an optional `reason`. A proposal naming none of them is malformed. It changes nothing by itself: a device that accepts it makes the change as its own events. A proposal nobody has answered is offered only while its sender holds a valid grant: once a device removes the app or agent, or its grant runs out, every device stops offering it and none accepts it. A device that joins after the client's stream was cleared never sees it, so without this the devices would disagree about the inbox. An accepted proposal's change is the accepting device's own, in `rules`, and stays.
 
-**Observation intervals.** `core/foreground` and `core/presence` describe `[time, time + duration_ms)` on the sending device's clock. A device merges heartbeats into intervals before sealing them (`docs/node.md`, "Observation"), so an interval is one event however many reports made it; none is longer than an hour, and a device's intervals of one type don't overlap.
+**Observation intervals.** `core/foreground`, `core/floating` and `core/presence` describe `[time, time + duration_ms)` on the sending device's clock. A device merges heartbeats into intervals before sealing them (`docs/node.md`, "Observation"), so an interval is one event however many reports made it; none is longer than an hour, and a device's intervals of one type don't overlap. Intervals of different types do: a `core/floating` interval runs beside the `core/foreground` interval of what was in front.
 
 ```jsonc
 // core/foreground
 { "duration_ms": 754250, "app": "org.mozilla.firefox", "domain": "youtube.com", "service": "youtube",
   "category": "video", "section": "shorts", "title": "…", "audible": true, "video": true, "items": 12 }
+// core/floating: what was in a floating mini viewer (picture-in-picture), and what was in front meanwhile
+{ "duration_ms": 600000, "app": "com.google.android.youtube", "service": "youtube", "category": "video",
+  "over": { "app": "com.android.chrome", "service": "chrome", "category": "browser" } }
 // core/presence: state is "active", "idle" or "locked"
 { "duration_ms": 300000, "state": "idle" }
 ```
 
-Only `duration_ms` (and `state`) are required. `audible` (it played sound) and `video` (a video the person could plainly see was playing, with or without sound; `docs/browser.md`, "Muted video") are omitted when false. A reader that predates `video` reads such an interval as playing nothing. `title` is sensitive and goes only in `detail` streams. Neither type may carry a slot.
+Only `duration_ms` (and `state`) are required. `audible` (it played sound) and `video` (a video the person could plainly see was playing, with or without sound; `docs/browser.md`, "Muted video") are omitted when false. A reader that predates `video` reads such an interval as playing nothing. `title` is sensitive and goes only in `detail` streams. None of these types may carry a slot.
+
+A `core/floating` interval names what was in the viewer with the fields a `core/foreground` interval names what was in front with (`app`, `domain`, `service`, `category`, `section`), and has no title, sound or items. `over` is what was in front for the whole interval, in the form of an open's `from`; it is absent when nothing was in front (a home screen, a desktop). A device ends the interval and starts another when what is in front changes, so `over` is true throughout. Time in a viewer counts as use toward a target that matches the viewer and doesn't match `over` (`docs/engine.md`, "Mini viewers"). A reader that doesn't know the type counts no time for the viewer.
 
 **Opens and unlocks.** A `core/session` of kind `open` says what came to the front at `time` and, in `from`, what was in front just before it. A device records one whenever the app, site or section in front changes (`docs/node.md`, "Observation").
 

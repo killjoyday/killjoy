@@ -8,6 +8,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.InputMethodManager
 import dev.mast.app.MastApp
 import dev.mast.app.core.Mast
@@ -27,6 +28,10 @@ class MastAccessibilityService : AccessibilityService() {
 
     /** The app whose mini viewer a rule blocks and Android wouldn't close. */
     private var stuckViewer: String? = null
+
+    /** The app whose mini viewer Mast has just closed, and when: it takes a moment to go. */
+    private var closedViewer: String? = null
+    private var closedViewerAt = 0L
 
     override fun onServiceConnected() {
         instance = this
@@ -68,25 +73,32 @@ class MastAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Closes an app's floating mini viewer (picture-in-picture) if a rule
-     * blocks the app now. An app in a mini viewer is not in front, so nothing
-     * else would stop it: sent home by a block, a video app shrinks into one
-     * and carries on playing.
+     * Tells the core which app is in a floating mini viewer
+     * (picture-in-picture), so its time there counts, and closes the viewer
+     * if a rule blocks the app now. An app in a mini viewer is not in front,
+     * so nothing else would count or stop it: sent home by a block, a video
+     * app shrinks into one and carries on playing.
      *
      * Windows change far more often than mini viewers do, so the rules are
      * asked only when a viewer appears or changes hands, or with [again] set,
-     * which [MastService] does every so often and the enforcer does when the
-     * rules change: a limit can be reached while the viewer is up.
+     * which [MastService] does every so often and Mast does when the rules
+     * change: a limit can be reached while the viewer is up.
      */
     fun checkMiniViewer(again: Boolean = false, attempt: Int = 0) {
-        val root = windows.firstOrNull { it.isInPictureInPictureMode }?.root
-        val app = root?.packageName?.toString()
+        val viewers = miniViewerWindows()
+        val root = viewers.firstNotNullOfOrNull { window -> window.root?.takeUnless { it.packageName == SYSTEM_UI } }
         val known = ServiceState.miniViewer
-        ServiceState.miniViewer = app
-        if (app != stuckViewer) stuckViewer = null
-        if (root == null || app == null || (app == known && !again)) return
-
+        // With only Android's menu over the viewer to be seen, the app in it is the one it was.
+        val app = root?.packageName?.toString() ?: known.takeIf { viewers.isNotEmpty() }
         val now = System.currentTimeMillis()
+        ServiceState.miniViewer = app
+        if (app != known) Mast.device.floating(app, now)
+        if (app != stuckViewer) stuckViewer = null
+        if (app != closedViewer) closedViewer = null
+        if (root == null || app == null || (app == known && !again)) return
+        // Closed a moment ago and still on its way out: closing it again would only say so twice.
+        if (app == closedViewer && now - closedViewerAt < CLOSING_MS) return
+
         val stop = MastApp.enforcer.stopFor(app, now)
         val action = when (stop) {
             is Stop.Block -> "block"
@@ -105,6 +117,8 @@ class MastAccessibilityService : AccessibilityService() {
         stuckViewer = app.takeUnless { closed }
         Log.i(MastApp.TAG, "mini viewer of $app ${if (closed) "closed" else "would not close"} for ${stop.restriction.ruleId}")
         if (closed) {
+            closedViewer = app
+            closedViewerAt = now
             MastApp.enforcer.miniViewerClosed(stop.restriction.ruleId, app, now)
             // If the core took the app to be in front, it isn't any more.
             if (current == app) sentHome(now)
@@ -146,6 +160,11 @@ class MastAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         instance = null
         ServiceState.accessibilityConnected = false
+        // Nobody is left to say when the mini viewer goes away.
+        if (ServiceState.miniViewer != null) {
+            ServiceState.miniViewer = null
+            Mast.device.floating(null, System.currentTimeMillis())
+        }
         Thread { Mast.refreshCapabilities() }.start()
         super.onDestroy()
     }
@@ -158,7 +177,7 @@ class MastAccessibilityService : AccessibilityService() {
      * and missing it would let a blocked app through.
      */
     private fun isIgnored(app: String, className: String, activity: Boolean): Boolean {
-        if (app in keyboards || app == "com.android.systemui") return true
+        if (app in keyboards || app == SYSTEM_UI) return true
         if (app == packageName && className == BlockActivity::class.java.name) return true
         return !activity && (app == packageName || packageManager.getLaunchIntentForPackage(app) == null)
     }
@@ -176,15 +195,24 @@ class MastAccessibilityService : AccessibilityService() {
      * app's name put it there. An activity of the app in a window of its own
      * is the app opened again.
      */
-    private fun isMiniViewer(app: String, windowId: Int, activity: Boolean): Boolean {
-        val viewer = windows.firstOrNull { it.isInPictureInPictureMode } ?: return false
-        return viewer.id == windowId || (!activity && viewer.root?.packageName?.toString() == app)
-    }
+    private fun isMiniViewer(app: String, windowId: Int, activity: Boolean): Boolean =
+        miniViewerWindows().any { it.id == windowId || (!activity && it.root?.packageName?.toString() == app) }
+
+    /**
+     * The windows of the mini viewer: the app's own, and while its menu
+     * (expand, close) is showing, one of Android's over it.
+     */
+    private fun miniViewerWindows(): List<AccessibilityWindowInfo> = windows.filter { it.isInPictureInPictureMode }
 
     companion object {
         /** How often, and how many times, to ask again for a mini viewer that wouldn't close. */
         private const val CLOSE_RETRY_MS = 250L
         private const val CLOSE_TRIES = 12
+
+        /** How long a mini viewer Mast closed may take to go before Mast closes it again. */
+        private const val CLOSING_MS = 3_000L
+
+        private const val SYSTEM_UI = "com.android.systemui"
 
         /** How far back to look for the app that was in front when Mast started. */
         private const val LOOK_BACK_MS = 6 * 3_600_000L
