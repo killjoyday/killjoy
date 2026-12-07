@@ -119,16 +119,29 @@ export function makeManifest(target, { store = false } = {}) {
         // Mozilla's built-in data collection consent schema treats any data
         // transmitted outside the local browser as data collection, even when
         // end-to-end encrypted (`extensionworkshop.com`, Firefox 140+).
-        // When the person links a Mast account, this extension sends encrypted
-        // usage intervals (domains, site sections, page titles stripped in
-        // private windows -> `browsingActivity`) and audible/visible video
-        // playback state plus user-entered intent notes (`websiteActivity`) to
-        // their configured relay. In standalone browser-only mode nothing leaves
-        // the browser, and in desktop-service mode data goes only to the local
-        // native host over stdio; declaring both under `required` ensures
-        // upfront consent for the core cross-device sync feature.
+        // When the person links a Mast account, this extension transmits:
+        // - `authenticationInfo`: sealed account key bundles during pairing or
+        //   `accounts.mast.day` sign-in/attach (never website passwords or PINs);
+        // - `browsingActivity`: encrypted usage intervals (domains, catalogue
+        //   sections, and page titles stripped in private windows);
+        // - `locationInfo`: user-typed place definitions (point/radius or Wi-Fi
+        //   SSID on the Places screen) synced as encrypted rule events; the
+        //   extension itself never reads GPS, IP geolocation, or Wi-Fi SSIDs;
+        // - `websiteActivity`: audible/visible video playback state and
+        //   user-entered intent or unlock notes.
+        // In standalone browser-only mode nothing leaves the browser (except an
+        // optional unauthenticated time check if turned on), and in desktop-
+        // service mode data goes only to the local native host over stdio.
+        // Declaring all four under `required` matches the Chrome Web Store
+        // privacy form (`design/extension/store/privacy-practices.md`) and
+        // ensures upfront consent for cross-device sync.
         data_collection_permissions: {
-          required: ["browsingActivity", "websiteActivity"],
+          required: [
+            "authenticationInfo",
+            "browsingActivity",
+            "locationInfo",
+            "websiteActivity",
+          ],
         },
       },
     },
