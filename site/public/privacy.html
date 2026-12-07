@@ -40,7 +40,7 @@
       <h3>How the apps see this</h3>
       <ul>
         <li><strong>Android.</strong> The app uses an accessibility service to see which app is in front, which part of some apps you are in, and, in a browser, the address in the address bar. It reads these only to count time and enforce your rules, and records only what is listed above.</li>
-        <li><strong>Browser extension.</strong> The extension reads the address of the page in front and passes it to the Mast service on the same computer. It sends nothing to us or anyone else.</li>
+        <li><strong>Browser extension.</strong> The extension reads the address and title of the page in front, whether a video or sound is playing on it, and whether the computer is idle. It runs a small script on each page you open to hide the parts of a site a rule names, to show a pause or a question a rule asks for, and to notice a playing video; that script does not read what the page says or what you type into it. If the Mast service is installed on the same computer, the extension passes what it sees to that service and keeps nothing itself. If not, the extension is a device of its own: it keeps its records in the browser, encrypted with a key that stays in the browser. Used on its own, nothing leaves the browser. If you sign in or pair it with another device, it sends what it records to the relay the way every other device does, encrypted so that only your devices can read it. In a private window it counts the site but not the page's title, and only if you have allowed the extension in private windows.</li>
         <li><strong>Linux and Windows.</strong> The service reads which window is in front from the desktop.</li>
       </ul>
 
