@@ -209,6 +209,24 @@ impl Store {
         Ok(data.to_vec())
     }
 
+    /// Reads the cumulative change count and serializes the entire SQLite
+    /// database under a single lock so callers never observe a torn change
+    /// counter relative to the serialized bytes.
+    pub fn to_bytes_with_changes(&self) -> Result<(u64, Vec<u8>), StoreError> {
+        let mut conn = self.lock_conn()?;
+        let changes = conn.total_changes();
+        let data = conn.serialize(rusqlite::MAIN_DB)?;
+        Ok((changes, data.to_vec()))
+    }
+
+    /// Reclaims free pages inside the SQLite database (useful after pruning
+    /// large batches of old events so serialized snapshots shrink).
+    pub fn vacuum(&self) -> Result<(), StoreError> {
+        let conn = self.lock_conn()?;
+        conn.execute_batch("VACUUM")?;
+        Ok(())
+    }
+
     /// Cumulative number of rows modified on this connection since it opened.
     /// Callers persisting serialized snapshots can compare this against their
     /// last saved count to skip redundant writes.

@@ -1566,6 +1566,7 @@ dependencies = [
  "futures-util",
  "js-sys",
  "mast-api",
+ "mast-crypto",
  "mast-model",
  "mast-node",
  "mast-platform",

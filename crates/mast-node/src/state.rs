@@ -1095,6 +1095,9 @@ impl State {
 
         let marked_for_history = self.store.mark_events_pruned(&to_mark)?;
         let deleted_from_store = self.store.delete_events(&to_delete)?;
+        if deleted_from_store >= 100 {
+            let _ = self.store.vacuum();
+        }
         Ok(PruneReport {
             dropped_from_engine: pruned.dropped.len(),
             kept_in_engine: pruned.kept,

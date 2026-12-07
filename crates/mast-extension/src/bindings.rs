@@ -1,17 +1,78 @@
 //! `wasm-bindgen` exports for the Mast browser extension background script.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
-use js_sys::{Function, Uint8Array};
+use js_sys::{Function, Promise, Reflect, Uint8Array};
 use mast_api::BrowserObservation;
 use mast_sync::runtime::{self, TaskHandle};
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{mpsc, oneshot};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{spawn_local, JsFuture};
 
+use crate::persist::{PersistFuture, SnapshotPersister};
 use crate::ExtensionDevice;
 
 fn js_err(msg: impl Into<String>) -> JsError {
     JsError::new(&msg.into())
+}
+
+fn format_js_value(val: JsValue) -> String {
+    if let Some(s) = val.as_string() {
+        return s;
+    }
+    if let Ok(msg) = Reflect::get(&val, &JsValue::from_str("message")) {
+        if let Some(s) = msg.as_string() {
+            return s;
+        }
+    }
+    format!("{val:?}")
+}
+
+/// Bridges a JS async `(bytes: Uint8Array) => Promise<void>` callback onto a
+/// `Send + Sync` [`SnapshotPersister`] using an unbounded channel and a single
+/// `spawn_local` worker task (zero `unsafe`).
+struct JsSnapshotPersister {
+    tx: mpsc::UnboundedSender<(Vec<u8>, oneshot::Sender<Result<(), String>>)>,
+}
+
+impl JsSnapshotPersister {
+    fn new(callback: Function) -> Self {
+        let (tx, mut rx) =
+            mpsc::unbounded_channel::<(Vec<u8>, oneshot::Sender<Result<(), String>>)>();
+        spawn_local(async move {
+            while let Some((bytes, reply)) = rx.recv().await {
+                let arr = Uint8Array::from(bytes.as_slice());
+                let res = match callback.call1(&JsValue::NULL, &arr) {
+                    Ok(ret) => match ret.dyn_into::<Promise>() {
+                        Ok(promise) => JsFuture::from(promise)
+                            .await
+                            .map(|_| ())
+                            .map_err(format_js_value),
+                        Err(_) => Ok(()),
+                    },
+                    Err(err) => Err(format_js_value(err)),
+                };
+                let _ = reply.send(res);
+            }
+        });
+        Self { tx }
+    }
+}
+
+impl SnapshotPersister for JsSnapshotPersister {
+    fn persist(&self, bytes: Vec<u8>) -> PersistFuture {
+        let tx = self.tx.clone();
+        Box::pin(async move {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            tx.send((bytes, reply_tx))
+                .map_err(|_| "snapshot persister task closed".to_owned())?;
+            reply_rx
+                .await
+                .map_err(|_| "snapshot persister dropped reply".to_owned())?
+        })
+    }
 }
 
 /// Handle to an active `watch` listener; call `close()` to unsubscribe.
@@ -44,23 +105,36 @@ pub struct ExtensionNode {
 #[wasm_bindgen]
 impl ExtensionNode {
     /// Opens the node from a previously saved SQLite snapshot (or empty slice
-    /// on first start).
+    /// on first start). When `persist_fn` is provided (`(bytes: Uint8Array) =>
+    /// Promise<void>`), every mutating relay request persists dirty SQLite
+    /// changes first so the relay never moves ahead of IndexedDB.
     pub fn open(
         db_bytes: &[u8],
         device_name: &str,
         zone: &str,
         accounts_url: Option<String>,
+        persist_fn: Option<Function>,
     ) -> Result<ExtensionNode, JsError> {
-        let dev = ExtensionDevice::open(
+        let persister =
+            persist_fn.map(|f| Arc::new(JsSnapshotPersister::new(f)) as Arc<dyn SnapshotPersister>);
+        let dev = ExtensionDevice::open_with_persister(
             db_bytes,
             device_name.to_owned(),
             zone.to_owned(),
             accounts_url,
+            persister,
         )
         .map_err(js_err)?;
         Ok(ExtensionNode {
             inner: Rc::new(dev),
         })
+    }
+
+    /// Persists a snapshot through the registered `persist_fn` if SQLite has
+    /// unsaved changes. Returns `true` when a snapshot was written.
+    pub async fn persist_if_dirty(&self) -> Result<bool, JsError> {
+        let dev = Rc::clone(&self.inner);
+        dev.persist_if_dirty().await.map_err(js_err)
     }
 
     /// Starts the node's run loop (relay sync, outbox drain, 15-second tick,
