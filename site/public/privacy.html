@@ -33,14 +33,17 @@
         <li>that a notification arrived and from which app, not what it said;</li>
         <li>the rules you make, each change to them, and what Mast did to enforce them, including attempts to get round a block;</li>
         <li>things you tell it, such as why you are opening an app when a rule asks;</li>
-        <li>the names you give your devices and the apps and agents you connect.</li>
+        <li>the names you give your devices and the apps and agents you connect;</li>
+        <li>the places you define for rules that depend on where you are: a name with a point and a radius, or the name of a Wi-Fi network;</li>
+        <li>on a phone or computer, the name of the Wi-Fi network it is on and whether Do Not Disturb is on;</li>
+        <li>on a phone, while a rule in force depends on a place with a point and a radius, the phone's latest position. Each new position replaces the last, so there is no history of where you have been. With no such rule, Mast does not ask the phone where it is.</li>
       </ul>
-      <p>Mast does not record what you type, what is on the screen, the text of messages or notifications, your contacts, or your location.</p>
+      <p>Mast does not record what you type, what is on the screen, the text of messages or notifications, or your contacts.</p>
 
       <h3>How the apps see this</h3>
       <ul>
         <li><strong>Android.</strong> The app uses an accessibility service to see which app is in front, which part of some apps you are in, and, in a browser, the address in the address bar. It reads these only to count time and enforce your rules, and records only what is listed above.</li>
-        <li><strong>Browser extension.</strong> The extension reads the address and title of the page in front, whether a video or sound is playing on it, and whether the computer is idle. It runs a small script on each page you open to hide the parts of a site a rule names, to show a pause or a question a rule asks for, and to notice a playing video; that script does not read what the page says or what you type into it. If the Mast service is installed on the same computer, the extension passes what it sees to that service and keeps nothing itself. If not, the extension is a device of its own: it keeps its records in the browser, encrypted with a key that stays in the browser. Used on its own, nothing leaves the browser. If you sign in or pair it with another device, it sends what it records to the relay the way every other device does, encrypted so that only your devices can read it. In a private window it counts the site but not the page's title, and only if you have allowed the extension in private windows.</li>
+        <li><strong>Browser extension.</strong> The extension reads the address and title of the page in front, whether a video or sound is playing on it, and whether the computer is idle. Of the address it records what is listed above: the domain and, for some services, the section. It runs a small script on each page you open to hide the parts of a site a rule names, to show a pause or a question a rule asks for, and to notice a playing video; that script does not read what the page says or what you type into it. If the Mast service is installed on the same computer, the extension passes what it sees to that service and keeps nothing itself. If not, the extension is a device of its own: it keeps its records in the browser, encrypted with a key that stays in the browser. Used on its own, nothing leaves the browser, unless you turn on the clock check in Settings, which asks a relay what time it is and tells it nothing else. If you sign in or pair it with another device, it sends what it records to the relay the way every other device does, encrypted so that only your devices can read it. In a private window it counts the site but not the page's title, and only if you have allowed the extension in private windows.</li>
         <li><strong>Linux and Windows.</strong> The service reads which window is in front from the desktop.</li>
       </ul>
 

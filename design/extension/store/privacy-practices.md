@@ -46,7 +46,7 @@ In standalone ("Use on this browser only") mode, no data leaves the browser. In 
 | **Financial and payment information** | **No** | Mast takes no payments and collects no financial data. |
 | **Authentication information** | **Yes** *(see note)* | When the user links a synced account, the extension generates and holds its own Ed25519/X25519 device keys and exchanges an encrypted account key bundle during pairing or `accounts.mast.day` sign-in links. (Under default sign-in on `accounts.mast.day`, a copy of the account's keys is encrypted with a service-held key so new devices can join; passkey lock or device pairing avoids a readable server copy. The extension never collects website passwords or third-party credentials.) |
 | **Personal communications** | **No** | Never reads emails, chats, or message contents. |
-| **Location** | **No** | Does not read GPS, IP geolocation, or Wi-Fi SSIDs. (Users may manually type place definitions on the Places screen for linked mobile/desktop devices, which are stored as encrypted rule events.) |
+| **Location** | **Yes** | The extension never reads this computer's position, IP geolocation or Wi-Fi network. It is declared because a person can type place definitions (a point and radius, or a Wi-Fi network's name) on the Places screen, and on a synced account it shows the context their other devices report. Both are stored as encrypted events and, when synced, sent to the relay. |
 | **Web history** | **Yes** | Records domains, catalogue service sections (e.g., `youtube` / `shorts`), page titles (stripped in private/incognito windows), and time intervals spent on websites. Stays local in standalone mode; end-to-end encrypted before leaving the browser when synced through a Mast relay. |
 | **User activity** | **Yes** | Records active/idle/locked state, audible tab state, whether a visible non-looping video is playing, rule enforcement receipts, and short intent reasons or unlock notes that the user explicitly types when a rule asks. Stays local in standalone mode; end-to-end encrypted when synced. |
 | **Website content** | **No** | Does not collect, store, or transmit page text, images, DOM contents, form fields, or cookies. Content scripts only inject CSS to hide sections and inspect `<video>` playback geometry locally. |
@@ -69,5 +69,3 @@ Check all three Chrome Web Store limited-use certifications:
 
 - **Homepage URL:** `https://mast.day`
 - **Privacy Policy URL:** `https://mast.day/privacy`
-
-> **Important:** Before submitting to the Chrome Web Store, update the "Browser extension" bullet in `site/public/privacy.html` so it matches the standalone and synced browser-device modes (currently `site/public/privacy.html` line 43 still describes only the local-desktop-service sensor mode and says "It sends nothing to us or anyone else").
