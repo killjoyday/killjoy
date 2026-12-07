@@ -1,0 +1,30 @@
+// A test app, not part of Mast: one screen that shrinks into a floating mini
+// viewer (picture-in-picture) when it is left, the way a video app does. The
+// emulator's own video apps won't play, so this is what Mast's handling of
+// mini viewers is tried against (see android/README.md).
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "dev.mast.miniviewer"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "dev.mast.miniviewer"
+        minSdk = 31
+        targetSdk = 36
+        versionCode = 1
+        versionName = "1"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+kotlin {
+    jvmToolchain(17)
+}

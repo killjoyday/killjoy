@@ -154,6 +154,23 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
             is Limit.Unlocks -> progress?.let { "This phone picked up ${it.value.toInt()} times. You set ${limit.count}." }
             null -> null
         } ?: "A rule you set says to tell you about this."
+        notice(ruleId, app, text)
+        return ApplyOutcome.Enforced(null)
+    }
+
+    /**
+     * A rule closed [app]'s floating mini viewer. Unless the block screen has
+     * just said so, a notice does: otherwise the viewer would vanish with
+     * nothing to say why.
+     */
+    fun miniViewerClosed(ruleId: String, app: String, now: Long) {
+        val shown = synchronized(lock) { lastEnforcedApp == app && now - lastEnforcedAt < JUST_BLOCKED_MS }
+        if (shown || !NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        notice(ruleId, app, "Closed. A rule you set blocks it now.")
+    }
+
+    /** Posts a notice about [app] that opens the rule behind it. */
+    private fun notice(ruleId: String, app: String, text: String) {
         val manager = context.getSystemService(NotificationManager::class.java)
         // High importance, so it shows over the app it is about.
         manager.createNotificationChannel(NotificationChannel(NOTICE_CHANNEL, "Rule notices", NotificationManager.IMPORTANCE_HIGH))
@@ -170,7 +187,6 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
             .setTimeoutAfter(NOTICE_SHOWN_MS)
             .build()
         manager.notify(ruleId, NOTICE_ID, notice)
-        return ApplyOutcome.Enforced(null)
     }
 
     private fun applyLockOutDirective(ruleId: String, kind: PlatformDirectiveKind.LockOut): ApplyOutcome {
@@ -245,6 +261,7 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
 
     /** Looks again at the lock state and app in front after a local rule change. */
     fun recheck(now: Long = System.currentTimeMillis()) {
+        main.post { MastAccessibilityService.instance?.checkMiniViewer(again = true) }
         val app = synchronized(lock) { front } ?: return
         if (isExempt(app)) return
         val stop = stopFor(app, now) ?: return
@@ -345,6 +362,9 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
         const val HOME_TIMEOUT_MS = 1_000L
         const val SCREEN_OFF_DELAY_MS = 2_500L
         const val DEDUP_MS = 600L
+
+        /** A block screen shown this recently has already said why a mini viewer closed. */
+        const val JUST_BLOCKED_MS = 5_000L
 
         /** A friction pass survives leaving the app for this long, such as for a share sheet. */
         const val PASS_GRACE_MS = 20_000L
