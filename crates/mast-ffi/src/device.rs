@@ -1082,6 +1082,10 @@ impl Device {
         if let Some(store) = &secrets {
             config = config.with_secrets(Arc::clone(store));
         }
+        #[cfg(debug_assertions)]
+        {
+            config = debug_release_delay(&dir, config);
+        }
 
         let (node, meta) = if needs_legacy_migration(&dir) {
             let init_node = Node::open(config.clone())?;
@@ -1708,5 +1712,68 @@ fn one_off_end(when: &Condition) -> Option<i64> {
         Condition::Between { to, .. } => Some(to.0),
         Condition::All(parts) => parts.iter().filter_map(one_off_end).min(),
         _ => None,
+    }
+}
+
+/// The file in a device's data directory that shortens the wait before a
+/// release of a revoked device's missing rules takes effect, in
+/// milliseconds. Only a core built with `debug_assertions` reads it (the
+/// debug Android build, whose core uses the `android-debug` profile), so
+/// someone can see a release take effect on an emulator without waiting a
+/// week. A release build has no code that reads it.
+#[cfg(debug_assertions)]
+pub(crate) const RELEASE_DELAY_FILE: &str = "release-delay-ms";
+
+#[cfg(debug_assertions)]
+fn debug_release_delay(dir: &std::path::Path, config: NodeConfig) -> NodeConfig {
+    match std::fs::read_to_string(dir.join(RELEASE_DELAY_FILE)) {
+        Ok(text) => match text.trim().parse::<i64>() {
+            Ok(ms) if ms >= 0 => config.with_release_delay(ms),
+            _ => config,
+        },
+        Err(_) => config,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts_delay(name: &str, file: Option<&str>) -> i64 {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/ffi-unit")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(text) = file {
+            std::fs::write(dir.join(RELEASE_DELAY_FILE), text).unwrap();
+        }
+        let platform = mast_node::testing::FakePlatform::new(&[]);
+        let config = debug_release_delay(&dir, NodeConfig::new(&dir, "phone", "Etc/UTC", platform));
+        let delay = Node::open(config)
+            .unwrap()
+            .facts()
+            .unwrap()
+            .release_delay_ms;
+        let _ = std::fs::remove_dir_all(&dir);
+        delay
+    }
+
+    #[test]
+    fn a_debug_core_reads_a_shorter_release_wait_from_its_data_directory() {
+        assert_eq!(
+            facts_delay("delay-none", None),
+            mast_model::RELEASE_DELAY_MS
+        );
+        assert_eq!(facts_delay("delay-set", Some("60000\n")), 60_000);
+        // Anything unreadable leaves the week alone.
+        assert_eq!(
+            facts_delay("delay-bad", Some("soon")),
+            mast_model::RELEASE_DELAY_MS
+        );
+        assert_eq!(
+            facts_delay("delay-negative", Some("-5")),
+            mast_model::RELEASE_DELAY_MS
+        );
     }
 }

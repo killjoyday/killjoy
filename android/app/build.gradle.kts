@@ -21,21 +21,33 @@ val signingFile = file(
 )
 val signing = Properties().apply { if (signingFile.exists()) signingFile.inputStream().use(::load) }
 
-// The Rust core: scripts/android-build-core.sh builds libmast_ffi.so into
-// jniLibs and generates the Kotlin bindings into build/. Neither is committed.
+// The Rust core: scripts/android-build-core.sh builds libmast_ffi.so and
+// generates its Kotlin bindings into build/rust/<profile>/. Neither is
+// committed. Each variant has its own core: release uses Cargo's `release`
+// profile, debug uses `android-debug`, which is the same with debug
+// assertions on, so the core's debug-only hooks (`#[cfg(debug_assertions)]`,
+// such as a shorter wait before a release of missing rules takes effect) are
+// compiled into debug apps and left out of release ones.
 val repoRoot: File = rootDir.parentFile
-val uniffiBindings = layout.buildDirectory.dir("generated/uniffi/kotlin")
+val rustProfiles = mapOf("debug" to "android-debug", "release" to "release")
 
-val buildRustCore by tasks.registering(Exec::class) {
-    description = "Builds the Rust core for Android and generates its Kotlin bindings."
-    workingDir = repoRoot
-    commandLine("bash", "scripts/android-build-core.sh")
-    inputs.file(repoRoot.resolve("scripts/android-build-core.sh"))
-    inputs.files(repoRoot.resolve("Cargo.toml"), repoRoot.resolve("Cargo.lock"))
-    // mast-ffi and every crate it is built from.
-    inputs.dir(repoRoot.resolve("crates"))
-    outputs.dir(file("src/main/jniLibs"))
-    outputs.dir(uniffiBindings)
+fun rustOut(variant: String) = layout.buildDirectory.dir("rust/${rustProfiles.getValue(variant)}")
+
+val buildRustCore = rustProfiles.mapValues { (variant, profile) ->
+    tasks.register<Exec>("buildRustCore${variant.replaceFirstChar(Char::uppercase)}") {
+        description = "Builds the Rust core ($profile profile) for Android and generates its Kotlin bindings."
+        workingDir = repoRoot
+        environment("MAST_ANDROID_PROFILE", profile)
+        commandLine("bash", "scripts/android-build-core.sh")
+        inputs.file(repoRoot.resolve("scripts/android-build-core.sh"))
+        inputs.files(repoRoot.resolve("Cargo.toml"), repoRoot.resolve("Cargo.lock"))
+        // mast-ffi and every crate it is built from.
+        inputs.dir(repoRoot.resolve("crates"))
+        outputs.dir(rustOut(variant))
+        // Earlier builds put the core in src/main/jniLibs, where Gradle
+        // would package it beside this one and refuse the duplicate.
+        doFirst { delete(file("src/main/jniLibs")) }
+    }
 }
 
 android {
@@ -87,14 +99,21 @@ android {
         compose = true
     }
 
-    sourceSets["main"].java.srcDir(uniffiBindings)
+    for (variant in rustProfiles.keys) {
+        sourceSets[variant].java.srcDir(rustOut(variant).map { it.dir("kotlin") })
+        sourceSets[variant].jniLibs.srcDir(rustOut(variant).map { it.dir("jniLibs") })
+    }
 }
 
 kotlin {
     jvmToolchain(17)
 }
 
-tasks.named("preBuild") { dependsOn(buildRustCore) }
+// Each variant's tasks exist only once Android has configured it.
+for ((variant, task) in buildRustCore) {
+    tasks.matching { it.name == "pre${variant.replaceFirstChar(Char::uppercase)}Build" }
+        .configureEach { dependsOn(task) }
+}
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2025.10.01")
