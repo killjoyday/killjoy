@@ -1,7 +1,7 @@
 //! The [`Device`] UniFFI object: wraps [`mast_node::Node`], an owned Tokio
 //! runtime and the [`CallbackPlatform`] bridge.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -14,8 +14,8 @@ use mast_model::{
 };
 use mast_node::api::{
     AcceptPairing, AdmitPerson, CreateAccount, DecideQuery, DeclineProposal, DeviceInfo,
-    EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule, Order, PairingState, RuleState,
-    StartPairing, UsageDetailQuery, WatchMessage, WayUse,
+    EventsQuery, InspectPairing, Interval, JoinAsPerson, NewEvent, NewRule, Order, PairingState,
+    RuleState, StartPairing, UsageDetailQuery, WatchMessage, WayUse,
 };
 use mast_node::clock::{Clock, SystemClock};
 use mast_node::{Node, NodeConfig};
@@ -1259,6 +1259,43 @@ impl Device {
         views
     }
 
+    /// This person's use between `from` and `to`, on `device` or on any of
+    /// their devices. The account's other people share its relay and its
+    /// rules, not their day: the phone's usage screens are its person's own,
+    /// as joining as a new person promises.
+    async fn own_usage(
+        &self,
+        node: &Node,
+        from: i64,
+        to: i64,
+        device: Option<ClientId>,
+    ) -> Vec<Interval> {
+        let me = node.device().ok();
+        let person = node.status().await.ok().map(|s| s.person);
+        let mine: HashSet<ClientId> = node
+            .devices()
+            .await
+            .map(|d| d.devices)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| Some(&d.person) == person.as_ref())
+            .map(|d| d.id)
+            .collect();
+        node.usage_detail(UsageDetailQuery {
+            from: TimeMs(from),
+            to: TimeMs(to),
+            device,
+            limit: Some(100_000),
+            ..UsageDetailQuery::default()
+        })
+        .await
+        .map(|d| d.intervals)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|iv| Some(&iv.device) == me.as_ref() || mine.contains(&iv.device))
+        .collect()
+    }
+
     async fn build_day(&self, node: &Node, filter_device: Option<&str>, at: i64) -> DayStats {
         let tz = self.tz();
         let (start, end) = day_window(tz, at);
@@ -1270,17 +1307,9 @@ impl Device {
             .collect();
 
         let filter_client = filter_device.and_then(|id| ClientId::parse(id).ok());
-        let intervals = node
-            .usage_detail(UsageDetailQuery {
-                from: TimeMs(start),
-                to: TimeMs(end),
-                device: filter_client.clone(),
-                limit: Some(100_000),
-                ..UsageDetailQuery::default()
-            })
-            .await
-            .map(|d| d.intervals)
-            .unwrap_or_default();
+        let intervals = self
+            .own_usage(node, start, end, filter_client.clone())
+            .await;
 
         let mut hours = vec![0u32; 24];
         let mut ms_by_app: BTreeMap<String, i64> = BTreeMap::new();
@@ -1500,17 +1529,9 @@ impl Device {
         let filter_client = device_id.and_then(|id| ClientId::parse(id).ok());
         let app_service = app.and_then(|a| node.labels(Some(a), None).ok()?.service);
 
-        let intervals = node
-            .usage_detail(UsageDetailQuery {
-                from: TimeMs(first_start),
-                to: TimeMs(last_end),
-                device: filter_client.clone(),
-                limit: Some(100_000),
-                ..UsageDetailQuery::default()
-            })
-            .await
-            .map(|d| d.intervals)
-            .unwrap_or_default();
+        let intervals = self
+            .own_usage(node, first_start, last_end, filter_client.clone())
+            .await;
 
         windows
             .into_iter()
@@ -1545,16 +1566,7 @@ impl Device {
             .map(|d| (d.id.clone(), (d.name.clone(), d.this_device)))
             .collect();
 
-        let intervals = node
-            .usage_detail(UsageDetailQuery {
-                from: TimeMs(start),
-                to: TimeMs(end),
-                limit: Some(100_000),
-                ..UsageDetailQuery::default()
-            })
-            .await
-            .map(|d| d.intervals)
-            .unwrap_or_default();
+        let intervals = self.own_usage(node, start, end, None).await;
 
         let mut ms_by_device: HashMap<ClientId, i64> = HashMap::new();
         for iv in &intervals {

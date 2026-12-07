@@ -44,7 +44,8 @@ fun AppDetail(nav: Nav, app: String) {
     val data = rememberPolled(5_000, revision, app) { now ->
         val device = Mast.device
         val usage = device.appUsage(app, 7u, now)
-        val devices = device.devices().filter { it.valid && it.kind == "device" }
+        // This person's devices: another person's use isn't counted here.
+        val devices = People.groups(device.status().personId, device.devices()).firstOrNull { it.you }?.devices.orEmpty()
         AppData(
             usage = usage,
             multiDevice = devices.size > 1 || usage.byDevice.size > 1,
