@@ -17,6 +17,14 @@ export default defineConfig({
         bindings: {
           STORE_KEY: TEST_STORE_KEY,
         },
+        workers: [
+          {
+            name: "mast-accounts-stub",
+            modules: true,
+            scriptPath: "./test/support/accounts-stub.mjs",
+            compatibilityDate: "2026-12-01",
+          },
+        ],
       },
     }),
   ],

@@ -4,7 +4,7 @@
 import { b64, base32, concat, fromB64, fromBase32, fromUtf8, randomBytes, sha256, utf8 } from "./encoding.ts";
 import { MastError, RelayError, isRelayErrorCode, malformed } from "./errors.ts";
 import { hpkeOpen, hpkeSeal } from "./hpke.ts";
-import { ACCOUNT_ID, CLIENT_ID, PERSON_ID } from "./ids.ts";
+import { ACCOUNT_ID, CLIENT_ID, PERSON_ID, STREAM_ID } from "./ids.ts";
 import { EncKeyPair } from "./keys.ts";
 import { type FetchLike, parseRetryAfterMs } from "./relay.ts";
 import { type Infer, array, enumOf, integer, object, optional, pattern, string } from "./schema.ts";
@@ -57,9 +57,27 @@ export const AttachAnswer = object("AttachAnswer", {
 });
 export type AttachAnswer = Infer<typeof AttachAnswer>;
 
+export const AdmittedAccount = object("AdmittedAccount", {
+  relay: string(),
+  account: pattern(ACCOUNT_ID, "an account id"),
+  person: pattern(PERSON_ID, "a person id"),
+  roots: array(string()),
+  account_secret: string(),
+  ext_stream: pattern(STREAM_ID, "a stream id"),
+  first_v2: optional(integer(Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)),
+  keepers: array(pattern(CLIENT_ID, "a client id")),
+});
+export type AdmittedAccount = Infer<typeof AdmittedAccount>;
+
+export const AdmittedAnswer = object("AdmittedAnswer", {
+  admitted: AdmittedAccount,
+});
+export type AdmittedAnswer = Infer<typeof AdmittedAnswer>;
+
 export type LinkAnswer =
   | { kind: "join"; bundle: AccountBundle }
-  | { kind: "attach"; attach: AttachOffer };
+  | { kind: "attach"; attach: AttachOffer }
+  | { kind: "admitted"; admitted: AdmittedAccount };
 
 /** Parses a 26-character lower-case base32 link id into its 16 raw bytes. */
 export function linkIdBytes(id: string): Uint8Array {
@@ -87,11 +105,11 @@ export function linkCheckCode(idBytes: Uint8Array, devicePk: Uint8Array): string
   return `${code.slice(0, 3)}-${code.slice(3, 6)}`;
 }
 
-/** Seals a link answer (`AccountBundle` for `join`, or `AttachAnswer` for `attach`) to `devicePk`. */
+/** Seals a link answer (`AccountBundle` for `join`, `AttachAnswer` for `attach`, or `AdmittedAnswer` for `agent`) to `devicePk`. */
 export function sealLinkAnswer(
   devicePk: Uint8Array,
   idBytes: Uint8Array,
-  answer: AccountBundle | AttachAnswer,
+  answer: AccountBundle | AttachAnswer | AdmittedAnswer,
   ikmE?: Uint8Array,
 ): string {
   const plaintext = utf8(JSON.stringify(answer));
@@ -110,6 +128,10 @@ export function openLinkAnswer(deviceSk: Uint8Array, idBytes: Uint8Array, box: s
   if (typeof parsed === "object" && parsed !== null && "attach" in parsed) {
     const attach = AttachAnswer.parse(parsed, "link answer");
     return { kind: "attach", attach: attach.attach };
+  }
+  if (typeof parsed === "object" && parsed !== null && "admitted" in parsed) {
+    const admitted = AdmittedAnswer.parse(parsed, "link answer");
+    return { kind: "admitted", admitted: admitted.admitted };
   }
   const bundle = AccountBundle.parse(parsed, "link answer");
   return { kind: "join", bundle };

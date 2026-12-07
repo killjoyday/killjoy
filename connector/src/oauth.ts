@@ -11,6 +11,7 @@ import {
   type OAuthProviderOptions,
 } from "@cloudflare/workers-oauth-provider";
 import { b64, base32, randomBytes, sha256, utf8 } from "../../sdk/ts/src/encoding.ts";
+import type { AccountsService } from "./accounts-binding.ts";
 import {
   acceptsJson,
   authCookieName,
@@ -57,6 +58,7 @@ export interface AuthTx {
   pairingExpiresAt?: number;
   pairingRelay?: string;
   clientId?: string;
+  linkId?: string;
 }
 
 export function newConnectionId(): string {
@@ -238,6 +240,155 @@ async function handleDefaultRoutes(request: Request, env: Env, oauthApi: OAuthHe
       200,
       { "set-cookie": makeAuthCookie(url, bindToken, AUTH_TX_TTL_SECONDS) },
     );
+  }
+
+  if (request.method === "POST" && pathname === "/authorize/signin") {
+    if (!checkSameOrigin(request, url)) {
+      return htmlResponse(renderErrorPage("Origin check failed", "Reload and try again from the Mast connector page."), 403);
+    }
+    const form = await readFormBody(request);
+    const txId = form.get("tx") ?? "";
+    const tx = await loadBoundTx(request, url, env.OAUTH_KV, txId);
+    if (!tx) {
+      return htmlResponse(
+        renderErrorPage("Session expired", "This authorization request expired or belongs to another browser. Start again from your AI app."),
+        400,
+      );
+    }
+    if (!env.ACCOUNTS) {
+      return htmlResponse(
+        renderAuthorizePage({
+          txId: tx.txId,
+          appName: tx.appName,
+          appHost: tx.appHost,
+          redirectIsLoopback: tx.redirectIsLoopback,
+          defaultRelayUrl: env.DEFAULT_RELAY_URL,
+          signInAvailable: false,
+          error: "Sign-in is not configured here. Approve on a device instead.",
+        }),
+        503,
+      );
+    }
+
+    const zone = requestZone(request, form.get("zone") ?? undefined);
+    const stub = env.CONNECTION.getByName(tx.connectionId);
+    const started = await stub.startSignIn(tx.connectionId, { name: tx.appName, zone });
+    const returnTo = `${url.origin}/authorize/callback/${tx.txId}`;
+    const accounts = env.ACCOUNTS as AccountsService;
+    try {
+      await accounts.createAgentLink({
+        id: started.id,
+        key: started.key,
+        client: started.client,
+        sign_key: started.sign_key,
+        enc_key: started.enc_key,
+        app: { name: tx.appName, host: tx.appHost },
+        return_to: returnTo,
+      });
+    } catch {
+      await stub.destroy();
+      return htmlResponse(
+        renderErrorPage("Sign-in unavailable", "Could not reach the Mast accounts service. Try again or approve on a device instead."),
+        502,
+      );
+    }
+
+    tx.linkId = started.id;
+    tx.clientId = started.client;
+    await saveTx(env.OAUTH_KV, tx);
+
+    const accountsBase = env.ACCOUNTS_URL.replace(/\/+$/, "");
+    return redirectResponse(`${accountsBase}/link/${started.id}`, 302);
+  }
+
+  if (
+    request.method === "GET" &&
+    (pathname === "/authorize/callback" || pathname.startsWith("/authorize/callback/"))
+  ) {
+    const pathTx = pathname.startsWith("/authorize/callback/")
+      ? pathname.slice("/authorize/callback/".length)
+      : "";
+    const txId = pathTx || (url.searchParams.get("tx") ?? "");
+    const tx = await loadBoundTx(request, url, env.OAUTH_KV, txId);
+    if (!tx) {
+      return htmlResponse(
+        renderErrorPage("Session expired", "This authorization request expired or belongs to another browser. Start again from your AI app."),
+        400,
+      );
+    }
+
+    const clearCookie = clearAuthCookie(url);
+    const stub = env.CONNECTION.getByName(tx.connectionId);
+
+    if (url.searchParams.get("result") === "denied") {
+      await deleteTx(env.OAUTH_KV, tx.txId);
+      await stub.destroy();
+      const redirectTo = authorizationErrorRedirect(tx.authRequest, "access_denied", "user denied");
+      return redirectResponse(redirectTo, 302, [clearCookie]);
+    }
+
+    if (!tx.linkId || !env.ACCOUNTS) {
+      await deleteTx(env.OAUTH_KV, tx.txId);
+      await stub.destroy();
+      return htmlResponse(
+        renderErrorPage("Could not finish sign-in", "No sign-in link was started for this request."),
+        400,
+        { "set-cookie": clearCookie },
+      );
+    }
+
+    const accountsBase = env.ACCOUNTS_URL.replace(/\/+$/, "");
+    let box: string;
+    try {
+      const answerRes = await env.ACCOUNTS.fetch(
+        new Request(`${accountsBase}/v1/links/${tx.linkId}/answer`, { method: "GET" }),
+      );
+      if (!answerRes.ok) {
+        await deleteTx(env.OAUTH_KV, tx.txId);
+        await stub.destroy();
+        return htmlResponse(
+          renderErrorPage("Sign-in incomplete", "No approval was found for this link. Start again from your AI app."),
+          400,
+          { "set-cookie": clearCookie },
+        );
+      }
+      const parsed = (await answerRes.json()) as { box?: unknown };
+      if (typeof parsed.box !== "string" || !parsed.box) {
+        throw new Error("missing answer box");
+      }
+      box = parsed.box;
+    } catch {
+      await deleteTx(env.OAUTH_KV, tx.txId);
+      await stub.destroy();
+      return htmlResponse(
+        renderErrorPage("Sign-in failed", "Could not collect the approval from the accounts service."),
+        502,
+        { "set-cookie": clearCookie },
+      );
+    }
+
+    const result = await stub.completeSignIn(tx.connectionId, tx.linkId, box);
+    await deleteTx(env.OAUTH_KV, tx.txId);
+
+    if (result.status !== "joined") {
+      await stub.destroy();
+      return htmlResponse(renderErrorPage("Could not connect", result.message), 400, {
+        "set-cookie": clearCookie,
+      });
+    }
+
+    const { redirectTo } = await oauthApi.completeAuthorization({
+      request: tx.authRequest,
+      userId: tx.connectionId,
+      metadata: {
+        appName: tx.appName,
+        appHost: tx.appHost,
+        clientId: result.clientId,
+      },
+      scope: tx.authRequest.scope,
+      props: { connectionId: tx.connectionId } satisfies ConnectionProps,
+    });
+    return redirectResponse(redirectTo, 302, [clearCookie]);
   }
 
   if (request.method === "POST" && pathname === "/authorize/pair") {

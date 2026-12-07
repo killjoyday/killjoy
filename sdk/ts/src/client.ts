@@ -3,7 +3,12 @@
 // writes its own. Everything it accepts from the relay is verified here: the
 // relay stores and forwards, but is never trusted to say who may do what.
 
-import { type AccountBundle, AccountBundle as AccountBundleSchema } from "./account-link.ts";
+import {
+  type AccountBundle,
+  AccountBundle as AccountBundleSchema,
+  type AdmittedAccount,
+  AdmittedAccount as AdmittedAccountSchema,
+} from "./account-link.ts";
 import { b64, equalBytes, fromB64, fromB64Exact } from "./encoding.ts";
 import { MastError, NotAllowedError, RELAY_ERROR_STATUS, RelayError, isRelayErrorCode } from "./errors.ts";
 import { type Envelope, openEvent, sealEvent } from "./event.ts";
@@ -667,6 +672,44 @@ export class MastClient {
     try {
       const access = await this.#load({ joining: true });
       // Saved only once joined, with the cut-off the first load learned.
+      await this.#storage.set(KEY_ACCOUNT, JSON.stringify(joined.stored));
+      await this.cancelPairing();
+      return access;
+    } catch (error) {
+      if (this.#joined === joined) this.#joined = undefined;
+      throw error;
+    }
+  }
+
+  /**
+   * Completes joining an account when another party (such as the accounts
+   * consent page via `admitWithBundle`) has already registered a grant for
+   * this client's keys and wrapped its readable stream keys. Checks the
+   * admission on the relay (valid grant for this client, `ext_stream`
+   * appendable, `first_v2` agrees) before storing the account.
+   */
+  async joinAdmitted(rawAdmitted: AdmittedAccount, options: { name: string }): Promise<Access> {
+    if (this.#joined) throw new MastError("invalid_argument", "this client has already joined an account");
+    const admitted = AdmittedAccountSchema.parse(rawAdmitted, "admitted");
+    if (admitted.roots.length === 0) throw new MastError("malformed", "the admission names no root keys");
+    const relay = this.#relayFor(admitted.relay);
+    const stored: StoredAccount = {
+      relay: relay.baseUrl,
+      account: admitted.account,
+      person: admitted.person,
+      roots: admitted.roots,
+      account_secret: admitted.account_secret,
+      ext_stream: admitted.ext_stream,
+      name: options.name,
+      ...(admitted.first_v2 === undefined ? {} : { first_v2: admitted.first_v2 }),
+      keepers: admitted.keepers,
+    };
+    const joined = this.#attach(stored);
+    try {
+      const access = await this.#load({ joining: true });
+      if (!grantAllows(joined.grant, admitted.ext_stream, "append")) {
+        throw new MastError("malformed", "the admission names an ext stream that the grant can't append to");
+      }
       await this.#storage.set(KEY_ACCOUNT, JSON.stringify(joined.stored));
       await this.cancelPairing();
       return access;

@@ -95,6 +95,12 @@
           "id": "REPLACE_WITH_TEST_KV_NAMESPACE_ID"
         }
       ],
+      "services": [
+        {
+          "binding": "ACCOUNTS",
+          "service": "mast-accounts-stub"
+        }
+      ],
       "ratelimits": [
         {
           "name": "RL_REGISTER",

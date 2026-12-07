@@ -3,9 +3,12 @@
 // sealed under STORE_KEY with the connection id as associated data.
 
 import { DurableObject } from "cloudflare:workers";
+import { AccountLink, linkIdBytes } from "../../sdk/ts/src/account-link.ts";
 import { EventCache, buildCoreSetup, syncAccountCore } from "../../sdk/ts/src/cache.ts";
 import { MastClient, type PairingCode } from "../../sdk/ts/src/client.ts";
+import { b64, base32, fromB64Exact, randomBytes } from "../../sdk/ts/src/encoding.ts";
 import { MastError } from "../../sdk/ts/src/errors.ts";
+import { EncKeyPair } from "../../sdk/ts/src/keys.ts";
 import { Account, loadCore } from "./core.ts";
 import {
   type JsonRpcRequest,
@@ -17,6 +20,7 @@ import {
 import { SealedSqlStorage } from "./sealed-storage.ts";
 
 const META_KEY = "conn/meta";
+const SIGNIN_LINK_KEY = "conn/signin_link";
 export const DAILY_ALARM_MS = 24 * 60 * 60 * 1000;
 export const IDLE_EXPIRY_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -24,6 +28,23 @@ interface ConnectionMeta {
   zone: string;
   appName: string;
 }
+
+interface StoredSignInLink {
+  id: string;
+  secretKey: string;
+}
+
+export interface SignInLinkStarted {
+  id: string;
+  key: string;
+  client: string;
+  sign_key: string;
+  enc_key: string;
+}
+
+export type SignInCompleteResult =
+  | { status: "joined"; clientId: string; account: string; person: string }
+  | { status: "failed"; message: string };
 
 export type PairingCheckResult =
   | { status: "waiting"; expiresAt: number }
@@ -107,6 +128,104 @@ export class Connection extends DurableObject<Env> {
       kind: "agent",
     });
     return { ...code, clientId: client.clientId };
+  }
+
+  /**
+   * Prepares this connection for sign-in admission through the accounts
+   * service: generates its Mast identity (if not already present) and an
+   * ephemeral X25519 link keypair, storing both sealed under STORE_KEY.
+   */
+  async startSignIn(
+    connectionId: string,
+    options: { name: string; zone?: string },
+  ): Promise<SignInLinkStarted> {
+    const storage = this.#storageFor(connectionId);
+    const now = Date.now();
+    this.#recordLifecycle(connectionId, now);
+    await storage.set(
+      META_KEY,
+      JSON.stringify({ zone: options.zone || "Etc/UTC", appName: options.name }),
+    );
+    const client = await MastClient.open({ storage });
+    const idBytes = randomBytes(16);
+    const linkId = base32(idBytes);
+    const linkKey = EncKeyPair.generate();
+    const secretBytes = linkKey.toBytes();
+    try {
+      const publicKey = linkKey.publicKeyB64;
+      await storage.set(
+        SIGNIN_LINK_KEY,
+        JSON.stringify({ id: linkId, secretKey: b64(secretBytes) } satisfies StoredSignInLink),
+      );
+      return {
+        id: linkId,
+        key: publicKey,
+        client: client.clientId,
+        sign_key: client.identity.signKeyB64,
+        enc_key: client.identity.encKeyB64,
+      };
+    } finally {
+      secretBytes.fill(0);
+      linkKey.zeroize();
+    }
+  }
+
+  /**
+   * Opens the sealed `{ admitted: ... }` answer box from the accounts service,
+   * checks the admission on the relay (valid grant for this client, `first_v2`
+   * agrees), stores the account sealed, and schedules the daily alarm.
+   */
+  async completeSignIn(
+    connectionId: string,
+    linkId: string,
+    answerBox: string,
+  ): Promise<SignInCompleteResult> {
+    const storage = this.#storageFor(connectionId);
+    const rawLink = await storage.get(SIGNIN_LINK_KEY);
+    if (!rawLink) {
+      return { status: "failed", message: "no sign-in link is pending for this connection" };
+    }
+    await storage.remove(SIGNIN_LINK_KEY);
+
+    let storedLink: StoredSignInLink;
+    try {
+      storedLink = JSON.parse(rawLink) as StoredSignInLink;
+    } catch {
+      return { status: "failed", message: "corrupted sign-in link state" };
+    }
+    if (storedLink.id !== linkId) {
+      return { status: "failed", message: "sign-in link id mismatch" };
+    }
+
+    const secretBytes = fromB64Exact("link key", storedLink.secretKey, 32);
+    let linkKey: EncKeyPair | undefined;
+    let link: AccountLink | undefined;
+    try {
+      linkKey = EncKeyPair.fromBytes(secretBytes);
+      link = AccountLink.fromParts(linkIdBytes(linkId), linkKey);
+      const answer = link.openAnswer(answerBox);
+      if (answer.kind !== "admitted") {
+        return { status: "failed", message: "unexpected link answer kind" };
+      }
+      const meta = await this.#readMeta(storage);
+      const client = await MastClient.open({ storage });
+      const access = await client.joinAdmitted(answer.admitted, { name: meta.appName });
+      const now = Date.now();
+      this.#recordLifecycle(connectionId, now);
+      await this.#scheduleAlarm(now);
+      return {
+        status: "joined",
+        clientId: access.client,
+        account: access.account,
+        person: access.person,
+      };
+    } catch (error) {
+      return { status: "failed", message: error instanceof Error ? error.message : String(error) };
+    } finally {
+      secretBytes.fill(0);
+      link?.zeroize();
+      linkKey?.zeroize();
+    }
   }
 
   /** Checks once whether a device has admitted the pending pairing. */
