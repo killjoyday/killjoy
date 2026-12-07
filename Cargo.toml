@@ -17,7 +17,7 @@ chrono-tz = { version = "0.10", default-features = false }
 futures-util = "0.3"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled", "serialize"] }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 url = "2"
@@ -42,7 +42,8 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 zeroize = { version = "1", features = ["derive"] }
 mast-api = { path = "crates/mast-api" }
 async-trait = "0.1"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["json", "query"] }
+tower-service = "0.3"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"

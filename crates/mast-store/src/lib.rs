@@ -172,6 +172,51 @@ impl Store {
         })
     }
 
+    /// Opens an in-memory SQLite database restored from a serialized SQLite
+    /// image (produced by [`Store::to_bytes`]). When `bytes` is empty, creates
+    /// a fresh database and runs schema migrations.
+    pub fn open_from_bytes(bytes: &[u8]) -> Result<Self, StoreError> {
+        let conn = open_memory_from_bytes(bytes)?;
+        let conn = Arc::new(Mutex::new(conn));
+        let secrets = Arc::new(SqliteSecretStore::new(Arc::clone(&conn)));
+        Ok(Self {
+            conn,
+            secrets,
+            external_secrets: false,
+        })
+    }
+
+    /// Opens an in-memory SQLite database restored from `bytes` using a
+    /// caller-provided [`SecretStore`].
+    pub fn open_from_bytes_with_secrets(
+        bytes: &[u8],
+        secrets: Arc<dyn SecretStore>,
+    ) -> Result<Self, StoreError> {
+        let conn = open_memory_from_bytes(bytes)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            secrets,
+            external_secrets: true,
+        })
+    }
+
+    /// Serializes the entire SQLite database (`main` schema) into a standalone
+    /// SQLite file image that can be persisted externally and reloaded with
+    /// [`Store::open_from_bytes`].
+    pub fn to_bytes(&self) -> Result<Vec<u8>, StoreError> {
+        let mut conn = self.lock_conn()?;
+        let data = conn.serialize(rusqlite::MAIN_DB)?;
+        Ok(data.to_vec())
+    }
+
+    /// Cumulative number of rows modified on this connection since it opened.
+    /// Callers persisting serialized snapshots can compare this against their
+    /// last saved count to skip redundant writes.
+    pub fn change_count(&self) -> Result<u64, StoreError> {
+        let conn = self.lock_conn()?;
+        Ok(conn.total_changes())
+    }
+
     /// Moves any secret rows still in SQLite's `secrets` table into the
     /// injected [`SecretStore`] and removes them from SQLite.
     ///
@@ -294,6 +339,16 @@ impl Store {
         let bytes = serde_json::to_vec(value)?;
         self.kv_set(key, &bytes)
     }
+}
+
+fn open_memory_from_bytes(bytes: &[u8]) -> Result<Connection, StoreError> {
+    let mut conn = Connection::open_in_memory()?;
+    if !bytes.is_empty() {
+        conn.deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), false)?;
+    }
+    schema::configure(&conn)?;
+    schema::migrate(&mut conn)?;
+    Ok(conn)
 }
 
 fn open_file_connection(path: &Path) -> Result<Connection, StoreError> {
@@ -1487,5 +1542,41 @@ mod tests {
         }
         assert_eq!(store.lowest_seq(&detail, &me).unwrap(), Some(4));
         assert_eq!(store.highest_seq().unwrap(), Some(9));
+    }
+
+    #[test]
+    fn round_trip_serialize_and_deserialize_preserves_state() {
+        let store = Store::open_from_bytes(&[]).unwrap();
+        let initial_changes = store.change_count().unwrap();
+        let ev = sample_decoded(
+            event_id("0010"),
+            stream_id('a'),
+            client_id('b'),
+            "core/foreground",
+            1234,
+            None,
+            None,
+        );
+        store
+            .record_local_event(&ev, &sample_envelope(&ev, None))
+            .unwrap();
+        store.kv_set("node/test", b"hello").unwrap();
+        store.set_identity_key(b"secret-key-bytes").unwrap();
+        assert!(store.change_count().unwrap() > initial_changes);
+
+        let snapshot = store.to_bytes().unwrap();
+        assert!(!snapshot.is_empty());
+
+        let restored = Store::open_from_bytes(&snapshot).unwrap();
+        assert_eq!(restored.get_event(&ev.id).unwrap(), Some(ev));
+        assert_eq!(restored.pending_outbox_count().unwrap(), 1);
+        assert_eq!(
+            restored.kv_get("node/test").unwrap().as_deref(),
+            Some(b"hello".as_slice())
+        );
+        assert_eq!(
+            restored.get_identity_key().unwrap().as_deref(),
+            Some(b"secret-key-bytes".as_slice())
+        );
     }
 }
