@@ -484,6 +484,11 @@ export const Attestation = object("Attestation", {
   subject: optional(string()),
   value: optional(number()),
   detail: optional(string()),
+  /**
+   * The start of the rule-day it speaks for, on a claim of earned time. Engines count an attestation with a `day` only
+   * while its `received` time falls within that day of the rule.
+   */
+  day: optional(timeMs()),
 });
 export type Attestation = Infer<typeof Attestation>;
 

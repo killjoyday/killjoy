@@ -1241,6 +1241,7 @@ impl Play {
                     subject: Some(subject),
                     value: None,
                     detail: None,
+                    day: None,
                 });
                 self.core(&sender(*who), state_stream(), *recv, now, approval);
             }
@@ -1485,8 +1486,20 @@ impl Play {
                 let data = match (kind, data) {
                     ("core/attestation", n) => {
                         let tag = if n % 2 == 0 { "a" } else { "b" };
-                        json!({ "kind": "scan", "subject": "door", "value": f64::from(*n),
-                                "minutes": n, "tag": tag })
+                        let mut data = json!({ "kind": "scan", "subject": "door",
+                                "value": f64::from(*n), "minutes": n, "tag": tag });
+                        // Some name the day they speak for: today, the day
+                        // before, or something that isn't a time.
+                        let day = match n {
+                            1 => Some(json!(now.0)),
+                            3 => Some(json!(now.0 - DAY)),
+                            5 => Some(json!("today")),
+                            _ => None,
+                        };
+                        if let Some(day) = day {
+                            data["day"] = day;
+                        }
+                        data
                     }
                     ("core/usage", n) => json!({ "seconds": u32::from(*n) * 60, "tag": "a" }),
                     (_, 0) => json!({ "minutes": 30, "tag": "a" }),

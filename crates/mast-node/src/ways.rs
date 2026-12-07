@@ -49,9 +49,15 @@ impl Node {
             let (found, state) = way_state(&mut st, &rule)?;
             check_use(&st, &found, &state, &using)?;
             let now = st.engine_now();
+            let mut attestation = use_of(&state.way, &rule);
+            if let WayHow::Earn { .. } = state.way.how {
+                // Earned time is earned for this rule-day, and the claim
+                // counts only if the relay takes it within the day.
+                attestation.day = Some(mast_engine::day_start(&found.time, &st.zone, now.time)?);
+            }
             st.record_core(
                 To::Rules,
-                CoreEvent::Attestation(use_of(&state.way, &rule)),
+                CoreEvent::Attestation(attestation),
                 now.time,
                 None,
             )?

@@ -1862,10 +1862,24 @@ fn model() -> Value {
             subject: Some(event_id("retire event").to_string()),
             value: Some(1.0),
             detail: Some("ok by me".into()),
+            day: None,
         }),
         // A device's acceptance of a rule about its person, which goes in the
         // `rules` stream ("Accepting a rule about you").
         CoreEvent::Attestation(Attestation::accept(&event_id("rule event"))),
+        // A claim of earned time, which names the rule-day it was earned for
+        // ("Using a way through").
+        CoreEvent::Attestation(Attestation {
+            kind: Attestation::EARNED.into(),
+            subject: Some(block.id.to_string()),
+            value: None,
+            detail: Some(mast_model::earn_detail(
+                &["org.example.notes".into()],
+                &[],
+                30,
+            )),
+            day: Some(TimeMs(1_796_536_800_000)),
+        }),
         CoreEvent::Proposal(Proposal {
             add: Some(capped),
             retire: Some(block.id.clone()),

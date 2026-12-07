@@ -119,23 +119,32 @@ export function wayNow(state: WayState, zone: string, now: number, device = true
         spent: left === 0,
       };
     case 'earn': {
-      const needed = how.minutes * 60;
-      if ((state.used ?? 0) > 0) return { lines: ['Today’s earned time has been used.'], action: null, spent: true };
-      if (state.earned_seconds === undefined) {
-        return { lines: [wayText(way), 'It is earned and used on a device.'], action: null, spent: false };
-      }
-      if (state.earned_seconds >= needed) {
-        return {
-          lines: [`You’ve earned ${opens} of it today. It starts when you say.`],
-          action: device ? 'Use it now' : null,
-          spent: false,
-        };
-      }
-      return {
-        lines: [wayText(way), `${durationWords(Math.floor(state.earned_seconds / 60) * MINUTE)} so far today on this device.`],
-        action: null,
-        spent: false,
-      };
+      const result = earnNow(state, how.minutes, opens, device);
+      if (state.arrived_late) result.lines.push(ARRIVED_LATE);
+      return result;
     }
   }
+}
+
+/** Said under earned time when a claim reached the relay after its day. */
+export const ARRIVED_LATE = 'This claim arrived too late to count: it reached the relay after the day it was earned for.';
+
+function earnNow(state: WayState, minutes: number, opens: string, device: boolean): WayNow {
+  const needed = minutes * 60;
+  if ((state.used ?? 0) > 0) return { lines: ['Today’s earned time has been used.'], action: null, spent: true };
+  if (state.earned_seconds === undefined) {
+    return { lines: [wayText(state.way), 'It is earned and used on a device.'], action: null, spent: false };
+  }
+  if (state.earned_seconds >= needed) {
+    return {
+      lines: [`You’ve earned ${opens} of it today. It starts when you say.`],
+      action: device ? 'Use it now' : null,
+      spent: false,
+    };
+  }
+  return {
+    lines: [wayText(state.way), `${durationWords(Math.floor(state.earned_seconds / 60) * MINUTE)} so far today on this device.`],
+    action: null,
+    spent: false,
+  };
 }

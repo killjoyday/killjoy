@@ -944,6 +944,7 @@ async fn app_events_and_attestations_are_stored() {
             subject: Some("desk".into()),
             value: None,
             detail: None,
+            day: None,
         })
         .await
         .unwrap();
@@ -956,6 +957,7 @@ async fn app_events_and_attestations_are_stored() {
                 subject: Some("desk".into()),
                 value: None,
                 detail: None,
+                day: None,
             })
             .await;
         assert!(matches!(refused, Err(NodeError::BadRequest(_))), "{kind}");
@@ -4658,6 +4660,7 @@ async fn an_earned_way_through_cannot_be_claimed_without_earning_it() {
             subject: Some(WAY_RULE.into()),
             value: None,
             detail: Some(detail),
+            day: None,
         })
         .await;
     assert!(matches!(refused, Err(NodeError::BadRequest(_))));
@@ -4688,6 +4691,67 @@ async fn an_earned_way_through_cannot_be_claimed_without_earning_it() {
         matches!(&refused, Err(NodeError::Conflict(m)) if m == "Today's has been used."),
         "{refused:?}"
     );
+}
+
+/// A claim of earned time names the rule-day it was earned for, and counts
+/// only if the relay takes it within that day (third review, question C).
+/// A claim the relay took after its day has ended opens nothing and doesn't
+/// use up today's: the device says it arrived too late, and time earned
+/// today can still be claimed.
+#[tokio::test]
+async fn a_claim_that_reaches_the_relay_after_its_day_opens_nothing() {
+    let f = fixture();
+    let id = f.way_through(earn_notes()).await;
+    let rule = f
+        .node
+        .rules()
+        .await
+        .unwrap()
+        .rules
+        .into_iter()
+        .find(|r| r.rule.id == id)
+        .unwrap()
+        .rule;
+    let today = |at: TimeMs| mast_engine::day_start(&rule.time, "Etc/UTC", at).unwrap();
+
+    // Yesterday's claim, made while this device couldn't reach the relay,
+    // which takes it today.
+    {
+        let mut st = f.node.state().unwrap();
+        let now = st.now();
+        let mut claim = mast_view::ways::use_of(&earn_notes(), &id);
+        claim.day = Some(today(now).minus(TimeMs::DAY));
+        st.record_core(To::Rules, CoreEvent::Attestation(claim), now, None)
+            .unwrap();
+    }
+    f.node.evaluate().await.unwrap();
+    f.pass(15_000).await;
+    assert!(!f.youtube_allowed().await, "a late claim opened the block");
+    let state = f.way_state(&id).await;
+    assert!(state.arrived_late, "{state:?}");
+    assert_eq!(state.used, Some(0));
+
+    // Earned today, the claim goes through, names today and opens it.
+    f.front(NOTES).await;
+    f.pass(31 * MINUTE).await;
+    let used = f.node.use_way(id.clone(), WayUse::Claim).await.unwrap();
+    let event = f
+        .node
+        .query_events(EventsQuery {
+            kind: Some("core/attestation".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .events
+        .into_iter()
+        .find(|e| e.id == used.event)
+        .unwrap();
+    let now = f.clock.now();
+    assert_eq!(event.body.data["day"], serde_json::json!(today(now).0));
+    f.pass(15_000).await;
+    assert!(f.youtube_allowed().await);
+    assert_eq!(f.way_state(&id).await.used, Some(1));
 }
 
 /// Third review, finding 4: earned time counts use by category, and a
@@ -4858,6 +4922,7 @@ async fn uses_recorded_in_state_before_still_count() {
                 subject: Some(WAY_RULE.into()),
                 value: None,
                 detail: None,
+                day: None,
             }),
             now,
             None,

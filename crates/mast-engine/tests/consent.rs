@@ -88,6 +88,7 @@ fn only_a_device_of_the_subject_can_accept() {
             subject: Some(rule.id.to_string()),
             value: None,
             detail: None,
+            day: None,
         }),
     );
     assert!(!w.blocked(t().plus(2 * MIN), &youtube()));

@@ -153,6 +153,11 @@ pub struct ExitState {
     /// start the wait over, and the node refuses it.
     #[uniffi(default = None)]
     pub waiting_for_relay: Option<RelayWait>,
+    /// Earned time: a claim reached the relay today after the day it was
+    /// earned for, so it opened nothing. Time earned today can still be
+    /// claimed.
+    #[uniffi(default = false)]
+    pub arrived_late: bool,
 }
 
 impl From<&mast_node::api::WayState> for ExitState {
@@ -165,6 +170,7 @@ impl From<&mast_node::api::WayState> for ExitState {
                 mast_node::api::RelayWait::Ask => RelayWait::Ask,
                 mast_node::api::RelayWait::Use => RelayWait::Use,
             }),
+            arrived_late: state.arrived_late,
         }
     }
 }

@@ -1164,6 +1164,7 @@ fn a_blocks_way_through_is_shown_and_used() {
             used: Some(0),
             opens_at: None,
             earned_seconds: None,
+            arrived_late: false,
             waiting_for_relay: None,
         });
     });

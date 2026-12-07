@@ -298,6 +298,7 @@ impl World {
                 subject: Some(subject.into()),
                 value: None,
                 detail: None,
+                day: None,
             }),
         )
     }

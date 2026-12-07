@@ -55,7 +55,8 @@ struct EarnSpec {
 }
 
 /// The attestation that records a use of `way` on `rule`: its kind, subject
-/// and detail.
+/// and detail. The node adds the day to a claim of earned time
+/// ([`Attestation::day`]) when it records one.
 pub fn use_of(way: &WayThrough, rule: &RuleId) -> Attestation {
     let (kind, subject, detail) = match &way.how {
         WayHow::Ask { .. } => (Attestation::PASS, rule.to_string(), None),
@@ -75,6 +76,7 @@ pub fn use_of(way: &WayThrough, rule: &RuleId) -> Attestation {
         subject: Some(subject),
         value: None,
         detail,
+        day: None,
     }
 }
 
@@ -355,6 +357,7 @@ impl Reader<'_> {
             opens_at: None,
             earned_seconds: None,
             waiting_for_relay: None,
+            arrived_late: false,
         };
         let wait_ms = match state.way.how {
             WayHow::Ask { wait_minutes } => i64::from(wait_minutes) * TimeMs::MINUTE,
@@ -383,21 +386,42 @@ impl Reader<'_> {
             .minus(TimeMs::DAY);
         let wanted = use_of(&state.way, &rule.id);
         let scanner = scanner_of(rule);
-        let uses: Vec<Option<TimeMs>> = self
+        // Each use's stamp, and whether it counts: a claim that names its
+        // day counts only if it reached the relay within that day.
+        let all_uses: Vec<(Option<TimeMs>, bool)> = self
             .history
             .query(&Query::new().kind(ATTESTATION).from(earliest))?
             .into_iter()
             .filter(|e| {
                 self.is_own_act(e, &rule.subject)
                     && scanner.as_ref().is_none_or(|s| *s == e.sender)
-                    && matches!(CoreEvent::from_body(&e.body),
-                        Ok(Some(CoreEvent::Attestation(a)))
-                            if a.kind == wanted.kind && a.subject == wanted.subject
-                                && (wanted.detail.is_none() || a.detail == wanted.detail))
                     && (e.received.is_some() || e.sender == *self.me())
             })
-            .map(|e| e.received)
+            .filter_map(|e| match CoreEvent::from_body(&e.body) {
+                Ok(Some(CoreEvent::Attestation(a)))
+                    if a.kind == wanted.kind
+                        && a.subject == wanted.subject
+                        && (wanted.detail.is_none() || a.detail == wanted.detail) =>
+                {
+                    let at = e.received.unwrap_or(now);
+                    let counts = a.day.is_none_or(|day| {
+                        mast_engine::on_its_day(&rule.time, self.zone, day, at).unwrap_or(false)
+                    });
+                    Some((e.received, counts))
+                }
+                _ => None,
+            })
             .collect();
+        let uses: Vec<Option<TimeMs>> = all_uses
+            .iter()
+            .filter(|(_, counts)| *counts)
+            .map(|(received, _)| *received)
+            .collect();
+        state.arrived_late = cap_start.is_some_and(|start| {
+            all_uses
+                .iter()
+                .any(|(received, counts)| !counts && received.unwrap_or(now) >= start)
+        });
         // The receipts that record the rule opening, which lift it only
         // once the relay has taken them (`docs/engine.md`, "Exits").
         let receipts: Vec<Option<TimeMs>> = self

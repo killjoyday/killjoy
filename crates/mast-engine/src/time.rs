@@ -74,6 +74,36 @@ pub(crate) fn day_window(tz: Tz, resets: u16, t: TimeMs) -> (TimeMs, TimeMs) {
     )
 }
 
+/// The rule-day an attestation says it speaks for, from the `day` in its
+/// data: the day in `tz` that contains the stated time, as `[start, end)`.
+/// `None` if it states no day, which older claims don't, so they count
+/// whenever they arrive. A `day` that isn't a whole number of milliseconds
+/// gives an empty day, in which nothing counts.
+pub(crate) fn stated_day(
+    tz: Tz,
+    resets: u16,
+    data: &serde_json::Value,
+) -> Option<(TimeMs, TimeMs)> {
+    let day = data.get("day")?;
+    Some(match day.as_i64() {
+        Some(day) => day_window(tz, resets, TimeMs(day)),
+        None => (TimeMs(0), TimeMs(0)),
+    })
+}
+
+/// Whether `at` falls within the rule's day that contains `day`, in the
+/// rule's zone (or `device_zone` if the rule follows the device): whether a
+/// claim earned for `day` and received at `at` counts.
+pub fn on_its_day(
+    time: &RuleTime,
+    device_zone: &str,
+    day: TimeMs,
+    at: TimeMs,
+) -> Result<bool, EngineError> {
+    let (start, end) = day_window(zone_for(time, device_zone)?, time.day_resets, day);
+    Ok(start <= at && at < end)
+}
+
 /// The local date whose reset starts the day containing `t`.
 fn day_date(tz: Tz, resets: u16, t: TimeMs) -> NaiveDate {
     let date = local(tz, t).date();

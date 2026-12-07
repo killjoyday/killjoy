@@ -449,6 +449,7 @@ pub async fn run(cli: Cli) -> Result<()> {
                     subject,
                     value,
                     detail,
+                    day: None,
                 })
                 .await?;
             out.emit(&recorded, |r| println!("Recorded attestation {}.", r.event))

@@ -215,8 +215,10 @@ A block can have a way through: an `unless` with `grants_ms` over `core/attestat
 ```jsonc
 { "kind": "pass",   "subject": "r_…" }                     // a pass, or an ask that opens after a wait
 { "kind": "scan",   "subject": "<tag id>" }                 // the NFC tag, from the phone the rule names
-{ "kind": "earned", "subject": "r_…", "detail": "<what earns it>" }  // earned time, once a day
+{ "kind": "earned", "subject": "r_…", "detail": "<what earns it>", "day": ms }  // earned time, once a day
 ```
+
+**A claim counts on its day.** `day` is the start of the rule-day the time was earned in, as the rule's `time` defines it on the claiming device (`mast_engine::day_start`). Engines count any `core/attestation` that has a `day` only while its `received` time (now, for this device's unsent one) falls within the rule-day that contains `day`, in the zone and with the reset the evaluating engine uses for the rule. Nothing is added for slow connections: a claim the relay takes after that day has ended opens nothing and doesn't count against the next day's cap, and one waiting to be sent stops counting when its day ends. A `day` that isn't a whole number counts on no day. An attestation without `day`, such as a claim from a build before December 2026, counts whenever it arrives, as before; builds from before then ignore `day` and still count a late claim.
 
 **Only from the person's own device.** Engines count `core/attestation` events in an `events` source (these kinds, or any other a rule names) only from a `device` client of the rule's subject, in the `rules` stream or the `state` stream, where uses were recorded before December 2026. An app, an agent or a browser can't open a way through, whatever stream it writes to. Nodes check a use before recording it (the cap, the wait, the tag, what was earned) and the local API's generic attestation path refuses these kinds.
 

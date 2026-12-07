@@ -606,6 +606,16 @@
     },
     {
       "data": {
+        "day": 1796536800000,
+        "detail": "{\"minutes\":30,\"apps\":[\"org.example.notes\"],\"categories\":[]}",
+        "kind": "earned",
+        "subject": "r_cuxqftj5zhxif4ke5br6a573ku"
+      },
+      "time": 1796100035000,
+      "type": "core/attestation"
+    },
+    {
+      "data": {
         "add": {
           "action": [
             {
@@ -642,7 +652,7 @@
         "reason": "Video is over three hours today.",
         "retire": "r_cuxqftj5zhxif4ke5br6a573ku"
       },
-      "time": 1796100035000,
+      "time": 1796100036000,
       "type": "core/proposal"
     },
     {
@@ -658,7 +668,7 @@
         },
         "reason": "This new app is a game."
       },
-      "time": 1796100036000,
+      "time": 1796100037000,
       "type": "core/proposal"
     },
     {
@@ -669,7 +679,7 @@
         },
         "upto": 1042
       },
-      "time": 1796100037000,
+      "time": 1796100038000,
       "type": "core/snapshot"
     },
     {
@@ -704,7 +714,7 @@
           }
         ]
       },
-      "time": 1796100038000,
+      "time": 1796100039000,
       "type": "core/directory"
     }
   ],

@@ -55,6 +55,7 @@ fn only_a_device_of_the_approver_can_approve() {
             subject: Some(retire.as_str().into()),
             value: None,
             detail: None,
+            day: None,
         }),
     );
     assert!(w.blocked(t().plus(2 * HOUR), &youtube()));
@@ -274,6 +275,7 @@ fn an_app_cannot_open_a_way_through() {
             subject: Some(rule.id.to_string()),
             value: None,
             detail: detail.map(str::to_owned),
+            day: None,
         })
     };
     for (kind, detail) in [("earned", Some(detail)), ("pass", None)] {
