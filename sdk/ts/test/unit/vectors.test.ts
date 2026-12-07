@@ -230,7 +230,7 @@ describe("event.json cases", () => {
   });
 });
 
-type GrantAccount = Pick<typeof grants, "account" | "roots" | "grants" | "revocations" | "checks"> & {
+type GrantAccount = Pick<typeof grants, "account" | "roots" | "first_v2" | "grants" | "revocations" | "checks"> & {
   clients: Record<string, VectorClient>;
 };
 
@@ -264,6 +264,9 @@ describe.each([
     for (const grant of vectors.grants) set.addGrant(grant.value, grant.registered_at);
     for (const revocation of vectors.revocations) set.addRevocation(revocation.value, revocation.registered_at);
     const byLabel = new Map(vectors.grants.map((grant) => [grant.label, grant.payload_b64]));
+    // Every reader takes every listed grant in, a recasting one too, so all
+    // learn the same cut-off for version 1 grants.
+    expect(set.firstV2()).toBe(vectors.first_v2);
     expect(vectors.checks.length).toBeGreaterThan(0);
     for (const check of vectors.checks) {
       const applies = set.grantAt(check.client, check.at);
@@ -472,10 +475,10 @@ describe("every vector file", () => {
       Object.values(map).forEach(walk);
     };
     walk(ALL_VECTORS);
-    // Two events, sixteen grants, four revocations, nine malformed grants,
+    // Two events, nineteen grants, four revocations, nine malformed grants,
     // six version 1 account grants, two header requests, two WebSocket
     // requests, one stream key record and five person signatures: the
     // count the Rust generator asserts.
-    expect(count).toBe(47);
+    expect(count).toBe(50);
   });
 });

@@ -1047,6 +1047,11 @@ pub struct WayState {
     /// What, if anything, waits on the relay before the rule can open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for_relay: Option<RelayWait>,
+    /// Earned time only: a claim reached the relay in the current day after
+    /// the day it was earned for had ended, so it opened nothing. Time
+    /// earned today can still be claimed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub arrived_late: bool,
 }
 
 /// What a way through waits on the relay for.

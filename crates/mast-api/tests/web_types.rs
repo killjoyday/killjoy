@@ -33,7 +33,7 @@ fn parse<T: serde::de::DeserializeOwned + Serialize>(value: Value) -> Value {
 /// A rule using every condition, matcher, source, window, action and term.
 fn everything_rule() -> Value {
     json!({
-        "id": "r_everythingaaaaaaaaaaaaaaa",
+        "id": "r_everythingaaaaaaaaaaaaaaaa",
         "kind": "block",
         "owner": testing::PERSON,
         "subject": testing::PERSON,
@@ -356,7 +356,7 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             "ruleExplanation",
             "RuleExplanation",
             parse::<RuleExplanation>(json!({
-                "rule": "r_everythingaaaaaaaaaaaaaaa", "at": NOW.0,
+                "rule": "r_everythingaaaaaaaaaaaaaaaa", "at": NOW.0,
                 "aggregates": [{
                     "index": 0, "source": "target_seconds", "limit": 2700.0,
                     "window_start": NOW.0 - 3_600_000, "window_end": NOW.0 + 82_800_000,
@@ -560,7 +560,7 @@ fn template_rules() -> Vec<(String, Value)> {
             let template: Template = serde_json::from_value(value).unwrap();
             let rule = template
                 .into_rule(
-                    mast_model::RuleId::new_unchecked("r_templateaaaaaaaaaaaaaaaaa"),
+                    mast_model::RuleId::new_unchecked("r_templateaaaaaaaaaaaaaaaaaa"),
                     mast_model::PersonId::new_unchecked(testing::PERSON),
                     NOW,
                 )

@@ -26,6 +26,7 @@ import {
   grantChainValid,
   issuingGrantAt,
   mayIssueFor,
+  recasts,
   parseEnvelope,
   parseGrant,
   parsePrune,
@@ -351,6 +352,15 @@ export class Account extends DurableObject<Env> {
           "SELECT MIN(registered_at) AS first FROM grants WHERE json_extract(payload, '$.v') = 2",
         )
         .one().first,
+    firstGrant: (client) => {
+      const row = this.sql
+        .exec<{ payload: string }>(
+          "SELECT payload FROM grants WHERE client = ? ORDER BY registered_at, rowid LIMIT 1",
+          client,
+        )
+        .toArray()[0];
+      return row === undefined ? null : (JSON.parse(row.payload) as GrantPayload);
+    },
   };
 
   private roots(): string[] {
@@ -427,6 +437,12 @@ export class Account extends DurableObject<Env> {
     if (!(await grant.verify(issuer.sign_key))) throw new HttpError("forbidden", "grant signature does not verify");
     if (p.issuer !== p.client && this.isRoot(p.sign_key)) {
       throw new HttpError("forbidden", "a root holds its root grant and no other");
+    }
+    if (recasts(this.grantStore, p)) {
+      throw new HttpError(
+        "forbidden",
+        "a client keeps the kind and person of its first grant; this grant gives it another",
+      );
     }
     if (!mayIssueFor(issuer, p)) {
       throw new HttpError(
@@ -684,16 +700,15 @@ export class Account extends DurableObject<Env> {
   }
 
   /**
-   * Whether `client` counts towards the share of apps and agents: it has a
-   * grant of another kind than `device`. Any such grant counts, so a client
-   * re-issued as a device later still counts as what it was.
+   * Whether `client` counts towards the share of apps and agents: its first
+   * grant, which fixes its kind (`recasts`), is of another kind than
+   * `device`. A later grant of another kind, registered before the relay
+   * refused them, changes nothing: counting it would let another member's
+   * device move one of this person's devices into the apps' share.
    */
   private isLimited(client: string): boolean {
-    return (
-      this.sql
-        .exec("SELECT 1 FROM grants WHERE client = ? AND json_extract(payload, '$.kind') != 'device' LIMIT 1", client)
-        .toArray().length > 0
-    );
+    const first = this.grantStore.firstGrant(client);
+    return first !== null && first.kind !== "device";
   }
 
   /** What the account's apps and agents store together. Call after `ensureQuotaCounters`. */
@@ -701,7 +716,10 @@ export class Account extends DurableObject<Env> {
     return this.sql
       .exec<{ bytes: number }>(
         `SELECT COALESCE(SUM(bytes), 0) AS bytes FROM client_usage WHERE sender IN
-           (SELECT client FROM grants WHERE json_extract(payload, '$.kind') != 'device')`,
+           (SELECT g.client FROM grants g
+              WHERE json_extract(g.payload, '$.kind') != 'device'
+                AND g.rowid = (SELECT f.rowid FROM grants f WHERE f.client = g.client
+                                 ORDER BY f.registered_at, f.rowid LIMIT 1))`,
       )
       .one().bytes;
   }

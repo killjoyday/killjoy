@@ -372,11 +372,14 @@ Every rule the node knows that counts (see "Which events count" in `docs/engine.
   "used": 1,                     // uses counted in the cap's current day or week, unsent ones included (absent with no cap)
   "opens_at": ms,                // when a waiting ask opens the rule
   "earned_seconds": 1200,        // earned time only: what earns it today, on this device (absent on a client that isn't a device of the subject)
-  "waiting_for_relay": "ask"     // or "use": the ask's wait, or the opening, starts once the relay has it
+  "waiting_for_relay": "ask",    // or "use": the ask's wait, or the opening, starts once the relay has it
+  "arrived_late": true           // earned time only: a claim reached the relay today after the day it was earned for, so it opened nothing (absent when false)
 }
 ```
 
 A rule about someone else counts only once a device of that person accepts it (`docs/protocol.md`, "Accepting a rule about you"). While it waits, `in_force` is false and nothing else is reported for it. Compare `rule.subject` with `person` in `GET /status`: if they are the same, it is waiting for you; otherwise for the subject.
+
+While this device is missing `rules` events from another device (`GET /releases`), the list also holds the block on everything that stands for them. Its `rule.id` is `m_` and that device's id without its `c_`, a form no rule event may carry, so it never shares an id with a real rule; it is `unreadable`, has no retirement terms, and its `event` is all zeros. The `/rules/{id}/…` endpoints below refuse it with `bad_request`: it lifts only when the events arrive or a release of that device takes effect.
 
 ### `POST /rules/{id}/accept`
 
@@ -384,7 +387,7 @@ Accept a rule about this device's person that is waiting for acceptance. Takes n
 
 ### `POST /rules/{id}/way`
 
-Use a block's way through on this device. Body `{ "use": "pass" }`, `{ "use": "ask" }` or `{ "use": "claim" }` (earned time); it must match the rule's way through. A tag can't be used here: only the Android app reads tags. The node checks the use before recording it, all under one lock: the rule applies and is about this device's person, the cap has room, no ask is already waiting, the last use isn't still waiting for the relay, and, for earned time, this device's own use of what earns it today has reached the rule's minutes. It then records a `core/attestation` of kind `pass` or `earned` naming the rule in the `rules` stream and sends it at once. Response `{ "event": "01J…", "way": { … } }`: the use, and the way through's state after it. The rule opens once the relay has stamped the use (a pass or a claim) or once the wait has passed since then (an ask). `bad_request` with a message to show the person when the check fails (`"None left today."`, `"That isn't earned yet."`, …); `not_found` for a rule that doesn't apply; `forbidden` for a rule about someone else.
+Use a block's way through on this device. Body `{ "use": "pass" }`, `{ "use": "ask" }` or `{ "use": "claim" }` (earned time); it must match the rule's way through. A tag can't be used here: only the Android app reads tags. The node checks the use before recording it, all under one lock: the rule applies and is about this device's person, the cap has room, no ask is already waiting, the last use isn't still waiting for the relay, and, for earned time, this device's own use of what earns it today has reached the rule's minutes. It then records a `core/attestation` of kind `pass` or `earned` naming the rule in the `rules` stream and sends it at once; a claim of earned time carries `day`, the start of the rule-day it was earned for, and counts only if the relay takes it within that day. Response `{ "event": "01J…", "way": { … } }`: the use, and the way through's state after it. The rule opens once the relay has stamped the use (a pass or a claim) or once the wait has passed since then (an ask). `bad_request` with a message to show the person when the check fails (`"None left today."`, `"That isn't earned yet."`, …); `not_found` for a rule that doesn't apply; `forbidden` for a rule about someone else.
 
 Only a device of the rule's subject can open a way through: the engine counts these attestations from nowhere else (`docs/engine.md`, "Which events count"). The MCP server has no tool for it.
 

@@ -175,6 +175,8 @@ export interface Attestation {
   subject?: string;
   value?: number;
   detail?: string;
+  /** On a claim of earned time: the start of the rule-day it was earned for. */
+  day?: TimeMs;
 }
 
 // ---------------------------------------------------------------------------
@@ -585,6 +587,8 @@ export interface WayState {
   earned_seconds?: number;
   /** What waits on the relay before the rule can open. */
   waiting_for_relay?: 'ask' | 'use';
+  /** Earned time: a claim reached the relay today after the day it was earned for, so it opened nothing. */
+  arrived_late?: boolean;
 }
 
 export type WayUse = 'pass' | 'ask' | 'claim';

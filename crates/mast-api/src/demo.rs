@@ -1133,6 +1133,7 @@ fn rules(
                 used: Some(1),
                 opens_at: None,
                 earned_seconds: None,
+                arrived_late: false,
                 waiting_for_relay: None,
             });
         },

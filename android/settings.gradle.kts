@@ -16,3 +16,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "mast"
 include(":app")
+// A test app for mini viewers, see miniviewer/build.gradle.kts.
+include(":miniviewer")

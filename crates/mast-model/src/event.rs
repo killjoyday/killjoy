@@ -568,6 +568,14 @@ pub struct Attestation {
     pub value: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The start of the rule-day it speaks for, set on a claim of earned
+    /// time. An attestation that carries it counts only while its `received`
+    /// time falls within that day of the rule it is counted against, so a
+    /// claim that reaches the relay after the day it was earned for opens
+    /// nothing. Claims from builds that predate it carry none and count
+    /// whenever they arrive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<TimeMs>,
 }
 
 impl Attestation {
@@ -596,6 +604,7 @@ impl Attestation {
             subject: Some(rule_event.as_str().to_owned()),
             value: None,
             detail: None,
+            day: None,
         }
     }
 }

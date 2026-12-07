@@ -326,6 +326,9 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
                     Quiet("${duration(earned / 60 * 60)} so far today.", Modifier.padding(top = 6.dp))
                 }
             }
+            if (state.arrivedLate) {
+                Quiet("This claim arrived too late to count: it reached the relay after the day it was earned for.", Modifier.padding(top = 6.dp))
+            }
         }
     }
     error?.let { Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(top = 8.dp)) }

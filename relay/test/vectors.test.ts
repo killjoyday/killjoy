@@ -73,6 +73,8 @@ interface GrantVector extends SignedVector<Record<string, unknown>> {
 interface GrantAccount {
   account: string;
   roots: string[];
+  /** When the account's first version 2 grant was registered, as every reader learns it. */
+  first_v2: number | null;
   clients: Record<string, ClientVector>;
   grants: Array<GrantVector & { client: string; registered_at: number }>;
   revocations: Array<SignedVector<Record<string, unknown>> & { label: string; registered_at: number }>;
@@ -234,8 +236,13 @@ async function checkGrantAccount(vector: GrantAccount): Promise<void> {
       return earliest;
     },
     firstV2At: () => (v2Times.length > 0 ? Math.min(...v2Times) : null),
+    firstGrant: (client) =>
+      parsedGrants
+        .filter((g) => g.payload.client === client)
+        .sort((a, b) => a.registeredAt - b.registeredAt || a.order - b.order)[0]?.payload ?? null,
   };
 
+  expect(store.firstV2At()).toBe(vector.first_v2);
   expect(vector.checks.length).toBeGreaterThan(0);
   for (const check of vector.checks) {
     const applies = validGrantAt(store, check.client, check.at);

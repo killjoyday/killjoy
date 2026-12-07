@@ -56,6 +56,15 @@ fn default_min_version() -> u32 {
 impl Rule {
     /// Checks the constraints that the type system doesn't.
     pub fn validate(&self) -> Result<(), ModelError> {
+        // Ids outside this form are kept for blocks the engine makes itself,
+        // such as the one standing for a device's missing rules
+        // (`mast_engine::missing_rule_id`): no rule event may take one.
+        if RuleId::parse(self.id.as_str()).is_err() {
+            return Err(ModelError::InvalidRule(format!(
+                "{} is not a rule id: `r_` and 26 base32 characters",
+                self.id
+            )));
+        }
         match self.kind {
             RuleKind::Block if self.action.is_empty() => {
                 return Err(ModelError::InvalidRule(

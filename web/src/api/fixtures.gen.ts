@@ -573,7 +573,7 @@ export const ruleExplanation: T.RuleExplanation = {
     }
   ],
   "at": 1796500000000,
-  "rule": "r_everythingaaaaaaaaaaaaaaa"
+  "rule": "r_everythingaaaaaaaaaaaaaaaa"
 };
 
 export const events: T.Events = {
@@ -1587,7 +1587,7 @@ export const rules: T.Rules = {
             "screen_off": true
           }
         ],
-        "id": "r_everythingaaaaaaaaaaaaaaa",
+        "id": "r_everythingaaaaaaaaaaaaaaaa",
         "kind": "block",
         "min_version": 1,
         "name": "Everything",
@@ -1801,7 +1801,7 @@ export const ruleAdded: T.RuleAdded = {
         "screen_off": true
       }
     ],
-    "id": "r_everythingaaaaaaaaaaaaaaa",
+    "id": "r_everythingaaaaaaaaaaaaaaaa",
     "kind": "block",
     "min_version": 1,
     "name": "Everything",
@@ -2113,7 +2113,7 @@ export const proposalAccepted: T.ProposalAccepted = {
           "screen_off": true
         }
       ],
-      "id": "r_everythingaaaaaaaaaaaaaaa",
+      "id": "r_everythingaaaaaaaaaaaaaaaa",
       "kind": "block",
       "min_version": 1,
       "name": "Everything",
@@ -2498,7 +2498,7 @@ export const dailyLimitRule: T.Rule = {
       "do": "block"
     }
   ],
-  "id": "r_templateaaaaaaaaaaaaaaaaa",
+  "id": "r_templateaaaaaaaaaaaaaaaaaa",
   "kind": "block",
   "min_version": 1,
   "name": "Daily limit",
@@ -2551,7 +2551,7 @@ export const bedtimeRule: T.Rule = {
       "do": "block"
     }
   ],
-  "id": "r_templateaaaaaaaaaaaaaaaaa",
+  "id": "r_templateaaaaaaaaaaaaaaaaaa",
   "kind": "block",
   "min_version": 1,
   "name": "Bedtime",
@@ -2592,7 +2592,7 @@ export const focusSessionRule: T.Rule = {
       "do": "block"
     }
   ],
-  "id": "r_templateaaaaaaaaaaaaaaaaa",
+  "id": "r_templateaaaaaaaaaaaaaaaaaa",
   "kind": "block",
   "min_version": 1,
   "name": "Focus session",
@@ -2633,7 +2633,7 @@ export const breakTheLoopRule: T.Rule = {
       "seconds": 30
     }
   ],
-  "id": "r_templateaaaaaaaaaaaaaaaaa",
+  "id": "r_templateaaaaaaaaaaaaaaaaaa",
   "kind": "block",
   "min_version": 1,
   "name": "Break the loop",
@@ -2679,7 +2679,7 @@ export const earnItRule: T.Rule = {
       "do": "block"
     }
   ],
-  "id": "r_templateaaaaaaaaaaaaaaaaa",
+  "id": "r_templateaaaaaaaaaaaaaaaaaa",
   "kind": "block",
   "min_version": 1,
   "name": "Earn it",
@@ -2749,7 +2749,7 @@ export const lockNowRule: T.Rule = {
       "do": "block"
     }
   ],
-  "id": "r_templateaaaaaaaaaaaaaaaaa",
+  "id": "r_templateaaaaaaaaaaaaaaaaaa",
   "kind": "block",
   "min_version": 1,
   "name": "Lock now",

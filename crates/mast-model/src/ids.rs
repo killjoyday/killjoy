@@ -90,6 +90,22 @@ id_type!(
     EventId, is_ulid
 );
 
+impl RuleId {
+    /// Checks the form of an id a block can be enforced under: a rule's
+    /// (`r_`), or that of the block the engine makes for rules missing from
+    /// another device (`m_` and the device's base32, which no rule event can
+    /// carry; `docs/engine.md`, "Rules the engine makes"). For a receipt's
+    /// rule, which may be either.
+    pub fn parse_enforced(value: impl Into<String>) -> Result<Self, ModelError> {
+        let value = value.into();
+        if is_base32_id(&value, "m_") {
+            Ok(Self(value))
+        } else {
+            Self::parse(value)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,6 +115,15 @@ mod tests {
         assert!(AccountId::parse("a_abcdefghijklmnopqrstuvwxyz").is_ok());
         assert!(ClientId::parse("c_22223333444455556666777722").is_ok());
         assert!(EventId::parse("01JEF3K8Q2ZZZZZZZZZZZZZZZZ").is_ok());
+    }
+
+    #[test]
+    fn an_enforced_rule_is_a_rules_or_the_missing_rules_block() {
+        assert!(RuleId::parse("m_abcdefghijklmnopqrstuvwxyz").is_err());
+        assert!(RuleId::parse_enforced("m_abcdefghijklmnopqrstuvwxyz").is_ok());
+        assert!(RuleId::parse_enforced("r_abcdefghijklmnopqrstuvwxyz").is_ok());
+        assert!(RuleId::parse_enforced("x_abcdefghijklmnopqrstuvwxyz").is_err());
+        assert!(RuleId::parse_enforced("m_short").is_err());
     }
 
     #[test]

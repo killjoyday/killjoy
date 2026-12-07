@@ -435,6 +435,27 @@ fn a_timed_lock_covers_everything_and_ends_by_itself() {
 }
 
 #[test]
+fn a_timed_block_starts_at_once_when_the_nodes_clock_is_behind() {
+    let (device, clock, _platform) = open("behind");
+    // The phone's clock reads two minutes later than the node's, as it does
+    // once the app has been restarted a few times.
+    let wall = NOON + 2 * MINUTE;
+    clock.set_wall(TimeMs(wall));
+    let mut draft = block(&[NOTES]);
+    draft.until = Some(wall + 15 * MINUTE);
+    device.add_rule(draft, wall).unwrap();
+    assert_eq!(device.decide(NOTES.into(), wall).len(), 1);
+
+    // It lasts the fifteen minutes it was given.
+    clock.advance(14 * MINUTE);
+    device.tick(wall + 14 * MINUTE);
+    assert_eq!(device.decide(NOTES.into(), wall + 14 * MINUTE).len(), 1);
+    clock.advance(MINUTE);
+    device.tick(wall + 15 * MINUTE);
+    assert!(device.decide(NOTES.into(), wall + 15 * MINUTE).is_empty());
+}
+
+#[test]
 fn a_schedule_says_when_it_starts_and_ends() {
     let (device, clock, _) = open("schedule");
     let mut draft = block(&[VIDEO]);

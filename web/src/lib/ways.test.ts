@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WayState, WayThrough } from '../api/types';
-import { wayNow, wayText, wayUse } from './ways';
+import { ARRIVED_LATE, wayNow, wayText, wayUse } from './ways';
 
 const ZONE = 'UTC';
 const NOW = Date.UTC(2026, 11, 7, 10, 0);
@@ -33,6 +33,11 @@ describe('ways through', () => {
     expect(wayNow(state(ask, { opens_at: NOW + 20 * 60_000 }), ZONE, NOW).action).toBeNull();
     expect(wayNow(state(earn, { used: 0, earned_seconds: 1800 }), ZONE, NOW).action).toBe('Use it now');
     expect(wayNow(state(earn, { used: 0, earned_seconds: 600 }), ZONE, NOW).lines[1]).toBe('10 minutes so far today on this device.');
+    expect(wayNow(state(earn, { used: 0, earned_seconds: 1800, arrived_late: true }), ZONE, NOW)).toEqual({
+      lines: ['You’ve earned 20 minutes of it today. It starts when you say.', ARRIVED_LATE],
+      action: 'Use it now',
+      spent: false,
+    });
     expect(wayNow(state(tag), ZONE, NOW).lines).toEqual([
       'This rule opens with an NFC tag, which only the phone that made it can scan.',
     ]);

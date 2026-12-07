@@ -56,6 +56,8 @@ struct Revocation {
 ///   with `issue: true` on a device when it was registered, judged with only
 ///   the revocations registered before it.
 /// - A chain is at most [`MAX_CHAIN`] grants long.
+/// - A client's first grant fixes its kind and person: a grant that gives
+///   it another is taken in, but is never valid ([`GrantSet::recasts`]).
 #[derive(Debug, Clone)]
 pub struct GrantSet {
     account: AccountId,
@@ -434,6 +436,7 @@ impl GrantSet {
             .iter()
             .filter(|grant| grant.payload.client == *client && grant.registered_at <= at)
             .filter(|grant| grant.payload.expires_at.is_none_or(|expiry| at < expiry))
+            .filter(|grant| !self.recasts(&grant.payload))
             .filter(|grant| {
                 if grant.payload.v == 1
                     && self
@@ -464,6 +467,25 @@ impl GrantSet {
                 }
             })
             .max_by_key(|grant| grant.registered_at)
+    }
+
+    /// Whether `grant` gives its client another kind or person than the
+    /// client's first grant: the earliest registered of its grants this set
+    /// holds, the first added among equals, whether or not that one is valid.
+    /// Such a grant is never valid, so nothing can turn a device into an app
+    /// or move a client to another person after the fact (`docs/protocol.md`,
+    /// "Grants"; `docs/security.md`, third review, question B). The relay
+    /// refuses to register one; a relay that lists one anyway changes
+    /// nothing. A revoked client can't be granted again at all, so its
+    /// grants before the revocation are the ones that count.
+    pub fn recasts(&self, grant: &GrantPayload) -> bool {
+        self.grants
+            .iter()
+            .filter(|first| first.payload.client == grant.client)
+            .min_by_key(|first| first.registered_at)
+            .is_some_and(|first| {
+                first.payload.kind != grant.kind || first.payload.person != grant.person
+            })
     }
 
     /// When `client` was revoked: the `registered_at` of the earliest valid

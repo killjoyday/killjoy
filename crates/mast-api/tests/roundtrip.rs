@@ -556,6 +556,7 @@ async fn rules_retirements_mappings_decisions_and_attestations() {
             subject: Some("desk-tag".into()),
             value: None,
             detail: None,
+            day: None,
         })
         .await
         .unwrap_err();
@@ -572,6 +573,7 @@ async fn rules_retirements_mappings_decisions_and_attestations() {
             subject: Some("desk-tag".into()),
             value: None,
             detail: None,
+            day: None,
         })
         .await
         .unwrap();

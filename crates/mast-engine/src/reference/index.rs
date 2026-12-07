@@ -274,6 +274,9 @@ pub(crate) struct Countable<'a> {
     pub kind: &'a str,
     /// The relay's time, or now for this device's unsent events.
     pub time: TimeMs,
+    /// Whether it is this device's and not yet sent, so `time` moves with
+    /// the clock.
+    pub unsent: bool,
     pub data: &'a Value,
     /// The person whose own act this is, if it is one: a device's event in
     /// the `rules` or `state` stream. Only such attestations count.
@@ -395,6 +398,7 @@ impl<'a> Index<'a> {
             sender: &e.sender,
             kind: &e.body.kind,
             time: at_now,
+            unsent: e.received.is_none(),
             data: &e.body.data,
             act_of: (client.kind == ClientKind::Device
                 && matches!(class, Some(StreamClass::Rules | StreamClass::State)))

@@ -254,7 +254,20 @@ fn labels() -> Vec<Label> {
 }
 
 /// Rules draw their ids from a small pool, so some events claim the same id.
-const RULE_IDS: u8 = 7;
+const RULE_IDS: u8 = 9;
+
+/// Rule id number `n` of the pool. The last two are about the block that
+/// stands for the laptop's missing rules (third review, finding 6): `r_` and
+/// the laptop's base32, the id that block used to take and a real rule may
+/// carry, and that block's own id, which no rule event may carry.
+fn rule_n(n: u8) -> RuleId {
+    match n {
+        7 => RuleId::new_unchecked(format!("r_{}", &laptop().as_str()[2..])),
+        8 => mast_engine::missing_rule_id(&laptop()),
+        // Letters, since `0` and `1` aren't base32.
+        n => rid(&format!("rule{}", char::from(b'a' + n))),
+    }
+}
 
 const KINDS: [&str; 4] = [
     "app.focus/session",
@@ -659,7 +672,7 @@ fn rule_spec() -> impl Strategy<Value = RuleSpec> {
             )| RuleSpec {
                 id,
                 rule: Rule {
-                    id: rid(&format!("rule{id}")),
+                    id: rule_n(id),
                     kind: if block {
                         RuleKind::Block
                     } else {
@@ -1165,9 +1178,7 @@ impl Play {
                     Some((held, _)) => *held,
                     None => *rule,
                 };
-                let retire = CoreEvent::Retire(Retire {
-                    rule: rid(&format!("rule{rule}")),
-                });
+                let retire = CoreEvent::Retire(Retire { rule: rule_n(rule) });
                 self.core(&sender(*who), rules_stream(), *recv, now, retire);
                 let made = self.made.last().unwrap().id.clone();
                 self.retires.push(made);
@@ -1221,7 +1232,7 @@ impl Play {
             } => {
                 // A retirement if there is one to name, otherwise a rule.
                 let subject = if self.retires.is_empty() || what % 3 == 0 {
-                    rid(&format!("rule{}", what % RULE_IDS)).to_string()
+                    rule_n(what % RULE_IDS).to_string()
                 } else {
                     self.retires[*what as usize % self.retires.len()].to_string()
                 };
@@ -1230,6 +1241,7 @@ impl Play {
                     subject: Some(subject),
                     value: None,
                     detail: None,
+                    day: None,
                 });
                 self.core(&sender(*who), state_stream(), *recv, now, approval);
             }
@@ -1447,7 +1459,7 @@ impl Play {
                     _ => now,
                 };
                 let contribution = CoreEvent::Contribution(Contribution {
-                    rule: rid(&format!("rule{rule}")),
+                    rule: rule_n(*rule),
                     aggregate: u32::from(*aggregate),
                     window_start,
                     value: [0.0, 1.0, 59.5, 600.0, 4000.0, -5.0, f64::INFINITY]
@@ -1461,7 +1473,7 @@ impl Play {
                 recv,
             } => {
                 let device = device(*d);
-                self.exit_receipt(&device, rid(&format!("rule{rule}")), *recv);
+                self.exit_receipt(&device, rule_n(*rule), *recv);
             }
             Op::AppEvent {
                 sender: who,
@@ -1475,8 +1487,20 @@ impl Play {
                 let data = match (kind, data) {
                     ("core/attestation", n) => {
                         let tag = if n % 2 == 0 { "a" } else { "b" };
-                        json!({ "kind": "scan", "subject": "door", "value": f64::from(*n),
-                                "minutes": n, "tag": tag })
+                        let mut data = json!({ "kind": "scan", "subject": "door",
+                                "value": f64::from(*n), "minutes": n, "tag": tag });
+                        // Some name the day they speak for: today, the day
+                        // before, or something that isn't a time.
+                        let day = match n {
+                            1 => Some(json!(now.0)),
+                            3 => Some(json!(now.0 - DAY)),
+                            5 => Some(json!("today")),
+                            _ => None,
+                        };
+                        if let Some(day) = day {
+                            data["day"] = day;
+                        }
+                        data
                     }
                     ("core/usage", n) => json!({ "seconds": u32::from(*n) * 60, "tag": "a" }),
                     (_, 0) => json!({ "minutes": 30, "tag": "a" }),
@@ -1995,11 +2019,20 @@ fn a_replay_is_given_only_the_last_version_of_a_revised_interval() {
             Recv::Unsent,
         )
     };
-    let an_allow = || rule(allow("rule0", me(), video()), false);
+    let an_allow = || {
+        rule(
+            Rule {
+                id: rule_n(0),
+                ..allow("rule", me(), video())
+            },
+            false,
+        )
+    };
     let a_limit = rule(
         Rule {
+            id: rule_n(0),
             subject: partner(),
-            ..block("rule0", me(), video(), seconds_today_over(0.0), 0)
+            ..block("rule", me(), video(), seconds_today_over(0.0), 0)
         },
         true,
     );

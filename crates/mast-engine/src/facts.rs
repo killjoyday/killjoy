@@ -282,9 +282,19 @@ impl Facts {
 }
 
 /// The id of the rule that stands for what this device is missing from
-/// `device` ([`Facts::missing_rules`]). A release of `device` retires it.
+/// `device` ([`Facts::missing_rules`]): `m_` and the client id's base32
+/// part. A release of `device` retires it.
+///
+/// It is outside the form of a rule id (`r_`), which `Rule::validate`
+/// requires of every rule event, so no rule an event carries can share it:
+/// not in the engines' tables, and not in anything else that looks rules up
+/// by id (`docs/engine.md`, "Rules the engine makes").
 pub fn missing_rule_id(device: &ClientId) -> RuleId {
-    RuleId::new_unchecked(format!("r_{}", &device.as_str()[2..]))
+    let base32 = device
+        .as_str()
+        .strip_prefix("c_")
+        .unwrap_or(device.as_str());
+    RuleId::new_unchecked(format!("m_{base32}"))
 }
 
 /// The event id given to a rule from [`Facts::missing_rules`], which no
