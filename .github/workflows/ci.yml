@@ -223,8 +223,8 @@ jobs:
 
       - name: Check wasm32-unknown-unknown crates
         run: |
-          cargo check --target wasm32-unknown-unknown -p mast-model -p mast-crypto -p mast-engine -p mast-view -p mast-web -p mast-store -p mast-platform -p mast-sync -p mast-node -p mast-extension
-          cargo check --target wasm32-unknown-unknown -p mast-api --features router
+          cargo check --target wasm32-unknown-unknown --lib -p mast-model -p mast-crypto -p mast-engine -p mast-view -p mast-web -p mast-store -p mast-platform -p mast-sync -p mast-node -p mast-extension
+          cargo check --target wasm32-unknown-unknown --lib -p mast-api --features router
 
   windows:
     name: Rust (Windows, experimental)
