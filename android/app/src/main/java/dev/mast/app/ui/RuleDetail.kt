@@ -2,6 +2,7 @@ package dev.mast.app.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
@@ -14,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -25,6 +27,7 @@ import dev.mast.app.platform.Apps
 import uniffi.mast_ffi.CapPer
 import uniffi.mast_ffi.DeviceException
 import uniffi.mast_ffi.ExitHow
+import uniffi.mast_ffi.PlaceZoneInput
 import uniffi.mast_ffi.RuleView
 
 /** One rule: what it says, where it stands, and the only two things that can be done to it. */
@@ -129,6 +132,24 @@ fun RuleDetail(nav: Nav, id: String) {
                 "${if (place.away) "Away from" else "At"} ${place.name}$scopeNote$stateNote",
                 if (matched?.inside == true) colors.tide else colors.fog,
             )
+            val detailCircles = matched?.zones.orEmpty().mapNotNull { z ->
+                val c = z.zone as? PlaceZoneInput.Circle ?: return@mapNotNull null
+                MapCircle(c.lat, c.lon, c.radiusM, matched = z.matched, pendingRemove = z.removingAt != null)
+            }
+            if (detailCircles.isNotEmpty()) {
+                val previewCam = remember(detailCircles) {
+                    MapProjection.fitCircles(detailCircles, widthDp = 320.0, heightDp = 140.0, paddingDp = 22.0)
+                }
+                Gap(6.dp)
+                PlaceMap(
+                    camera = previewCam,
+                    circles = detailCircles,
+                    height = 140.dp,
+                    interactive = false,
+                    modifier = Modifier.clickable(onClickLabel = "Manage places", role = Role.Button) { nav.go(Route.Places) },
+                )
+                Gap(4.dp)
+            }
             TextAction("Manage places") { nav.go(Route.Places) }
         }
         draft.onlyNetwork?.let { net ->

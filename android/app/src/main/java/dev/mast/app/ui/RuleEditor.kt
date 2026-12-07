@@ -454,14 +454,30 @@ private fun ScopeControls(
                 }
                 val selectedPlace = places.firstOrNull { it.name.equals(place.name, ignoreCase = true) }
                 if (selectedPlace != null) {
+                    val mapCircles = selectedPlace.zones.mapNotNull { z ->
+                        val c = z.zone as? PlaceZoneInput.Circle ?: return@mapNotNull null
+                        MapCircle(c.lat, c.lon, c.radiusM, matched = z.matched, pendingRemove = z.removingAt != null)
+                    }
+                    if (mapCircles.isNotEmpty()) {
+                        val previewCam = remember(mapCircles) {
+                            MapProjection.fitCircles(mapCircles, widthDp = 320.0, heightDp = 132.0, paddingDp = 22.0)
+                        }
+                        PlaceMap(
+                            camera = previewCam,
+                            circles = mapCircles,
+                            height = 132.dp,
+                            interactive = false,
+                            modifier = Modifier.clickable(onClickLabel = "Edit places on map", role = Role.Button, onClick = onManagePlaces),
+                        )
+                    }
                     val zoneDesc = selectedPlace.zones.joinToString(" · ") { z ->
                         when (val input = z.zone) {
-                            is PlaceZoneInput.Circle -> "${formatRadius(input.radiusM)} GPS"
+                            is PlaceZoneInput.Circle -> "${formatRadius(input.radiusM)} area"
                             is PlaceZoneInput.Wifi -> "Wi-Fi ${input.ssid}"
                         }
                     }
                     if (zoneDesc.isNotEmpty()) Quiet(zoneDesc)
-                    val needsGps = selectedPlace.zones.any { it.zone is PlaceZoneInput.Circle }
+                    val needsGps = mapCircles.isNotEmpty()
                     if (needsGps && !ContextObserver.hasLocationPermission(context)) {
                         Text(
                             "Location access is off — this rule will fail closed (stay strict) until allowed.",
