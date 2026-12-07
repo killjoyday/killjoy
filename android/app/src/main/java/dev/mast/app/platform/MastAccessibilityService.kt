@@ -26,11 +26,8 @@ import uniffi.mast_ffi.siteShown
 class MastAccessibilityService : AccessibilityService() {
     private var current: String? = null
 
-    /** The site [current] shows, when it is a browser whose address bar Mast can read. */
-    private var site: String? = null
-
-    /** What that address bar last said, so the core is asked only when it changes. */
-    private var address: String? = null
+    /** Which site [current] shows, and the last site seen in each browser. */
+    private val sites = BrowserSiteTracker(::siteShown)
     private var siteCheckPending = false
     private var keyboards: Set<String> = emptySet()
     private val main = Handler(Looper.getMainLooper())
@@ -109,20 +106,13 @@ class MastAccessibilityService : AccessibilityService() {
     fun checkSite() {
         val app = current?.takeIf(Browsers::isKnown) ?: return
         val root = windowOf(app) ?: return
-        val text = when (val read = Browsers.address(app, root)) {
-            is Address.Showing -> read.text
-            Address.Editing, Address.Hidden -> return
-        }
-        ServiceState.addressRead = true
-        if (text == address) return
-        address = text
-        val shown = siteShown(text)
-        if (shown == site) return
+        val update = sites.onAddressRead(app, Browsers.address(app, root))
+        ServiceState.addressRead = sites.addressRead
+        if (update == null) return
         val now = System.currentTimeMillis()
-        site = shown
-        ServiceState.site = shown
-        MastApp.enforcer.foregroundChanged(app, shown, now)
-        Mast.device.foreground(app, shown, now)
+        ServiceState.site = update.site
+        MastApp.enforcer.foregroundChanged(app, update.site, now)
+        Mast.device.foreground(app, update.site, now)
     }
 
     /** The window [app] has in front, to look for its address bar in. */
@@ -209,19 +199,31 @@ class MastAccessibilityService : AccessibilityService() {
         val browser = Browsers.isKnown(app)
         watchAddress(browser)
         // A browser's window may not be there to read yet; if not, the look that follows finds the site.
-        val read = if (browser) windowOf(app)?.let { Browsers.address(app, it) } as? Address.Showing else null
-        address = read?.text
-        site = read?.let { siteShown(it.text) }
+        val read = if (browser) windowOf(app)?.let { Browsers.address(app, it) } else null
+        val site = sites.onForeground(app, browser, read)
         ServiceState.foreground = app
         ServiceState.foregroundSince = now
         ServiceState.site = site
-        ServiceState.addressRead = read != null
+        ServiceState.addressRead = sites.addressRead
         // Notify the enforcer first (so home runs any pending block screen and held locks enforce),
         // then feed the node, which evaluates and sends app directives through AndroidPlatform.
         MastApp.enforcer.foregroundChanged(app, site, now)
         // The home screen isn't use of anything.
         Mast.device.foreground(app.takeUnless { it in Apps.homePackages(this) }, site, now)
         if (browser) siteMayHaveChanged()
+    }
+
+    /**
+     * Drops the site remembered for [app] after Mast sent the browser away
+     * from a blocked page, so returning to [app] before the empty page loads
+     * doesn't count or block the old site again.
+     */
+    fun forgetSite(app: String) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            sites.forget(app)
+        } else {
+            main.post { sites.forget(app) }
+        }
     }
 
     /**
@@ -233,12 +235,12 @@ class MastAccessibilityService : AccessibilityService() {
      */
     fun sentHome(now: Long) {
         current = null
-        site = null
-        address = null
+        sites.onSentHome()
         watchAddress(false)
         ServiceState.foreground = null
         ServiceState.foregroundSince = now
         ServiceState.site = null
+        ServiceState.addressRead = false
         Mast.device.foreground(null, null, now)
     }
 
