@@ -307,6 +307,9 @@ export function retireText(rule: Pick<Rule, 'kind' | 'retire'>, ctx: Context): s
     parts.push(`${r.approver === ctx.person ? 'you' : personName(r.approver, ctx)} must also approve the retirement`);
   }
   let text = parts.join('; ') + '.';
+  if (r.or_event) {
+    text += ` Alternatively, a signed ${r.or_event.type} event from ${clientName(r.or_event.from, ctx)} retires it at once.`;
+  }
   if (delay > 0 || r.not_before !== undefined || r.approver) {
     text += ' An allow that overrides it waits the same terms.';
   }
@@ -321,6 +324,7 @@ export function retireShort(rule: Rule, ctx: Context): string {
   parts.push(r.delay_ms ? `${durationWords(r.delay_ms)} to retire` : 'retires at once');
   if (r.not_before !== undefined && r.not_before > ctx.now) parts.push(`not before ${when(r.not_before, ctx.zone, ctx.now)}`);
   if (r.approver) parts.push('needs approval');
+  if (r.or_event) parts.push(`or ${r.or_event.type}`);
   return parts.join(', ');
 }
 

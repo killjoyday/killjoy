@@ -219,6 +219,9 @@ pub fn retire_terms(t: &RetireTerms) -> String {
     if let Some(p) = &t.approver {
         parts.push(format!("approval by {p}"));
     }
+    if let Some(ev) = &t.or_event {
+        parts.push(format!("or {} from {}", ev.kind, ev.from));
+    }
     parts.join(", ")
 }
 

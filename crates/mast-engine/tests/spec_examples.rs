@@ -18,6 +18,7 @@ fn focus_minutes_at_least(minutes: f64) -> Condition {
         scope: Scope::Shared,
         cmp: Cmp::AtLeast,
         value: minutes,
+        target: None,
     })
 }
 
@@ -35,6 +36,8 @@ fn video_budget() -> Rule {
     rule.unless = Some(Exit {
         when: focus_minutes_at_least(30.0),
         grants_ms: Some(30 * MIN as u64),
+        label: None,
+        url: None,
     });
     rule.action = vec![
         Action::SlowNetwork { kbps: 150 },

@@ -1070,7 +1070,7 @@ export const rules: T.Rules = {
         ],
         "id": "r_futureruleaaaaaaaaaaaaaaaa",
         "kind": "block",
-        "min_version": 2,
+        "min_version": 3,
         "name": "Shared with a newer phone app",
         "on_silence": {
           "after_ms": 900000,
@@ -1589,7 +1589,7 @@ export const rules: T.Rules = {
         ],
         "id": "r_everythingaaaaaaaaaaaaaaaa",
         "kind": "block",
-        "min_version": 1,
+        "min_version": 2,
         "name": "Everything",
         "on_silence": {
           "after_ms": 900000,
@@ -1599,7 +1599,14 @@ export const rules: T.Rules = {
         "retire": {
           "approver": "p_partneraaaaaaaaaaaaaaaaaa",
           "delay_ms": 86400000,
-          "not_before": 1796507200000
+          "not_before": 1796507200000,
+          "or_event": {
+            "from": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "matching": {
+              "rule": "r_everythingaaaaaaaaaaaaaaaa"
+            },
+            "type": "app.pay/buyout"
+          }
         },
         "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
         "target": {
@@ -1639,6 +1646,8 @@ export const rules: T.Rules = {
         },
         "unless": {
           "grants_ms": 1800000,
+          "label": "Scan tag or pay to unlock",
+          "url": "https://pay.example/unlock",
           "when": {
             "aggregate": {
               "cmp": "at_least",
@@ -1693,6 +1702,13 @@ export const rules: T.Rules = {
                     "cmp": "over",
                     "scope": "shared",
                     "source": "target_seconds",
+                    "target": {
+                      "any": [
+                        {
+                          "category": "reading"
+                        }
+                      ]
+                    },
                     "value": 900.0,
                     "window": "session"
                   }
@@ -1803,7 +1819,7 @@ export const ruleAdded: T.RuleAdded = {
     ],
     "id": "r_everythingaaaaaaaaaaaaaaaa",
     "kind": "block",
-    "min_version": 1,
+    "min_version": 2,
     "name": "Everything",
     "on_silence": {
       "after_ms": 900000,
@@ -1813,7 +1829,14 @@ export const ruleAdded: T.RuleAdded = {
     "retire": {
       "approver": "p_partneraaaaaaaaaaaaaaaaaa",
       "delay_ms": 86400000,
-      "not_before": 1796507200000
+      "not_before": 1796507200000,
+      "or_event": {
+        "from": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "matching": {
+          "rule": "r_everythingaaaaaaaaaaaaaaaa"
+        },
+        "type": "app.pay/buyout"
+      }
     },
     "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
     "target": {
@@ -1853,6 +1876,8 @@ export const ruleAdded: T.RuleAdded = {
     },
     "unless": {
       "grants_ms": 1800000,
+      "label": "Scan tag or pay to unlock",
+      "url": "https://pay.example/unlock",
       "when": {
         "aggregate": {
           "cmp": "at_least",
@@ -1907,6 +1932,13 @@ export const ruleAdded: T.RuleAdded = {
                 "cmp": "over",
                 "scope": "shared",
                 "source": "target_seconds",
+                "target": {
+                  "any": [
+                    {
+                      "category": "reading"
+                    }
+                  ]
+                },
                 "value": 900.0,
                 "window": "session"
               }
@@ -2115,7 +2147,7 @@ export const proposalAccepted: T.ProposalAccepted = {
       ],
       "id": "r_everythingaaaaaaaaaaaaaaaa",
       "kind": "block",
-      "min_version": 1,
+      "min_version": 2,
       "name": "Everything",
       "on_silence": {
         "after_ms": 900000,
@@ -2125,7 +2157,14 @@ export const proposalAccepted: T.ProposalAccepted = {
       "retire": {
         "approver": "p_partneraaaaaaaaaaaaaaaaaa",
         "delay_ms": 86400000,
-        "not_before": 1796507200000
+        "not_before": 1796507200000,
+        "or_event": {
+          "from": "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "matching": {
+            "rule": "r_everythingaaaaaaaaaaaaaaaa"
+          },
+          "type": "app.pay/buyout"
+        }
       },
       "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
       "target": {
@@ -2165,6 +2204,8 @@ export const proposalAccepted: T.ProposalAccepted = {
       },
       "unless": {
         "grants_ms": 1800000,
+        "label": "Scan tag or pay to unlock",
+        "url": "https://pay.example/unlock",
         "when": {
           "aggregate": {
             "cmp": "at_least",
@@ -2219,6 +2260,13 @@ export const proposalAccepted: T.ProposalAccepted = {
                   "cmp": "over",
                   "scope": "shared",
                   "source": "target_seconds",
+                  "target": {
+                    "any": [
+                      {
+                        "category": "reading"
+                      }
+                    ]
+                  },
                   "value": 900.0,
                   "window": "session"
                 }
@@ -2567,7 +2615,11 @@ export const bedtimeRule: T.Rule = {
   },
   "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
   "target": {
-    "all_except": []
+    "all_except": [
+      {
+        "service": "phone"
+      }
+    ]
   },
   "time": {
     "day_resets": 0,
@@ -2765,7 +2817,11 @@ export const lockNowRule: T.Rule = {
   },
   "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
   "target": {
-    "all_except": []
+    "all_except": [
+      {
+        "category": "essential"
+      }
+    ]
   },
   "time": {
     "day_resets": 0,

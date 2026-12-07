@@ -49,7 +49,7 @@ fn everything_rule() -> Value {
                 { "aggregate": { "source": "target_seconds", "window": "day", "scope": "shared", "cmp": "over", "value": 60.0 } },
                 { "aggregate": { "source": "target_opens", "window": "week", "scope": "local", "cmp": "at_least", "value": 3.0 } },
                 { "aggregate": { "source": "target_items", "window": "hour", "cmp": "under", "value": 15.0 } },
-                { "aggregate": { "source": "target_seconds", "window": "session", "cmp": "over", "value": 900.0 } },
+                { "aggregate": { "source": "target_seconds", "target": { "any": [{ "category": "reading" }] }, "window": "session", "cmp": "over", "value": 900.0 } },
                 { "aggregate": { "source": { "events": {
                     "type": "app.strava/run", "from": testing::OTHER_DEVICE, "field": "km",
                     "matching": { "kind": "outdoor" }
@@ -61,7 +61,9 @@ fn everything_rule() -> Value {
         ] },
         "unless": {
             "when": { "aggregate": { "source": { "events": { "type": "core/attestation", "matching": { "kind": "scan" } } }, "window": "day", "cmp": "at_least", "value": 1.0 } },
-            "grants_ms": 1_800_000
+            "grants_ms": 1_800_000,
+            "label": "Scan tag or pay to unlock",
+            "url": "https://pay.example/unlock"
         },
         "action": [
             { "do": "inform" }, { "do": "wait", "seconds": 30 }, { "do": "intent" },
@@ -71,8 +73,13 @@ fn everything_rule() -> Value {
         ],
         "time": { "zone": "Europe/Lisbon", "day_resets": 240 },
         "on_silence": { "policy": "count_as_usage", "after_ms": 900_000 },
-        "min_version": 1,
-        "retire": { "delay_ms": 86_400_000, "not_before": NOW.0 + 7_200_000, "approver": "p_partneraaaaaaaaaaaaaaaaaa" }
+        "min_version": 2,
+        "retire": {
+            "delay_ms": 86_400_000,
+            "not_before": NOW.0 + 7_200_000,
+            "approver": "p_partneraaaaaaaaaaaaaaaaaa",
+            "or_event": { "type": "app.pay/buyout", "from": testing::OTHER_DEVICE, "matching": { "rule": "r_everythingaaaaaaaaaaaaaaaa" } }
+        }
     })
 }
 

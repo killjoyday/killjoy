@@ -22,7 +22,7 @@ use crate::facts::{
 };
 use crate::{EngineError, SNAPSHOT_VERSION};
 
-use eval::{aggregates, is_shared, Ctx, View};
+use eval::{aggregates_with_context, is_shared, Ctx, View};
 use index::{Act, Index, Parsed, Stored};
 
 /// The events the engine knows, plus one piece of memory: when it last saw
@@ -142,7 +142,7 @@ impl Engine {
                 })
                 .map(|a| {
                     if ctx.live(a) {
-                        let (when, bound) = ctx.cond_bound(a, &a.rule.when, &mut 0);
+                        let (when, bound) = ctx.cond_bound(a, &a.rule.when, &mut 0, false);
                         (a, when, bound)
                     } else {
                         (a, false, Bound::AnyMoment)
@@ -183,7 +183,9 @@ impl Engine {
                     }
                 }
                 if !r.unreadable {
-                    for (index, aggregate) in aggregates(&r.rule).into_iter().enumerate() {
+                    for (index, (aggregate, in_exit)) in
+                        aggregates_with_context(&r.rule).into_iter().enumerate()
+                    {
                         if !is_shared(aggregate) {
                             continue;
                         }
@@ -193,7 +195,7 @@ impl Engine {
                             rule: r.rule.id.clone(),
                             aggregate: index,
                             window_start: start,
-                            value: ctx.own_value(r, &aggregate.source, start, end, None),
+                            value: ctx.own_value(r, aggregate, in_exit, start, end, None),
                         });
                     }
                 }

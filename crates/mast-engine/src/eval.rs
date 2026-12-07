@@ -83,6 +83,9 @@ pub(crate) struct Deps {
 impl Deps {
     pub fn of(rule: &Rule, unreadable: bool) -> Self {
         let mut deps = Self::default();
+        if let Some(ev) = &rule.retire.or_event {
+            deps.kinds.push(ev.kind.clone());
+        }
         if unreadable {
             return deps;
         }
@@ -238,10 +241,18 @@ fn walk_aggregates<'c>(condition: &'c Condition, visit: &mut impl FnMut(&'c Aggr
 /// Every aggregate of a rule, numbered depth-first through `when` then
 /// `unless`, as contributions and explanations number them.
 pub fn aggregates(rule: &Rule) -> Vec<&Aggregate> {
+    aggregates_with_context(rule)
+        .into_iter()
+        .map(|(a, _)| a)
+        .collect()
+}
+
+/// Every aggregate of a rule paired with whether it sits inside `unless`.
+pub(crate) fn aggregates_with_context(rule: &Rule) -> Vec<(&Aggregate, bool)> {
     let mut found = Vec::new();
-    walk_aggregates(&rule.when, &mut |a| found.push(a));
+    walk_aggregates(&rule.when, &mut |a| found.push((a, false)));
     if let Some(exit) = &rule.unless {
-        walk_aggregates(&exit.when, &mut |a| found.push(a));
+        walk_aggregates(&exit.when, &mut |a| found.push((a, true)));
     }
     found
 }
@@ -332,8 +343,18 @@ impl Frame {
     }
 }
 
-/// Whether each of this device's activities matches a rule's target, for
-/// counting its aggregates. Good until a mapping starts to count.
+/// Cached activity matches for one target and mapping view: 0 unknown, 1 no, 2 yes.
+#[derive(Debug, Default)]
+struct ActMemo {
+    by_act: Vec<u8>,
+    /// The same, for where an open came from or what a mini viewer floated over,
+    /// which mappings loosen the other way round (see [`RuleEval::opened`]).
+    by_from: Vec<u8>,
+}
+
+/// Whether each of this device's activities matches a rule's target (and any
+/// per-aggregate target or exit view), for counting its aggregates. Good until
+/// a mapping starts to count.
 #[derive(Debug, Default)]
 struct Memo {
     /// Bumped whenever the answers are thrown away, so running values built
@@ -342,11 +363,11 @@ struct Memo {
     at: TimeMs,
     until: Option<TimeMs>,
     volatile: bool,
-    /// By activity index: 0 unknown, 1 no, 2 yes.
-    by_act: Vec<u8>,
-    /// The same, for where an open came from, which mappings loosen the
-    /// other way round (see [`Eval::opened`]).
-    by_from: Vec<u8>,
+    /// Rule's own target in `when` (`View::block`).
+    rule: ActMemo,
+    /// Per-aggregate caches when an aggregate sets its own `target` or sits
+    /// inside `unless` (`View::allow`). Keyed by aggregate index.
+    extra: BTreeMap<u32, ActMemo>,
 }
 
 /// The running value of one aggregate over this device's usage or opens in a
@@ -449,13 +470,37 @@ impl<'a> Env<'a> {
             .min()
     }
 
+    /// Earliest stamped buyout event matching `r.rule.retire.or_event`
+    /// received at or after `r.received`.
+    fn buyout_at(&self, r: &RuleEntry) -> Option<TimeMs> {
+        if r.rule.kind != RuleKind::Block || !r.retirable {
+            return None;
+        }
+        let ev = r.rule.retire.or_event.as_ref()?;
+        let rule_recv = r.received?;
+        let index = self.ix.kinds.get(&ev.kind)?;
+        index
+            .stamped
+            .range((rule_recv, first_id())..)
+            .find_map(|(recv, id)| {
+                let e = self.events.get(id)?;
+                if e.sender != ev.from {
+                    return None;
+                }
+                let matched = ev.matching.iter().all(|(key, value)| {
+                    e.body.data.get(key).and_then(|v| v.as_str()) == Some(value)
+                });
+                matched.then_some(*recv)
+            })
+    }
+
     /// When the rule stops applying, if a retirement that counts exists.
     pub fn retired_at(&self, r: &RuleEntry, w: &Waker) -> Option<TimeMs> {
         if r.event.as_str() == crate::facts::MISSING_EVENT {
             return self.released_at(r, w);
         }
         let owner = &r.rule.owner;
-        let at = self
+        let retire_at = self
             .ix
             .retires
             .get(&r.rule.id)
@@ -485,6 +530,7 @@ impl<'a> Env<'a> {
                 Some(effect)
             })
             .min();
+        let at = [retire_at, self.buyout_at(r)].into_iter().flatten().min();
         w.note_opt(at);
         at
     }
@@ -592,7 +638,10 @@ impl<'a> Env<'a> {
         contested_bound: Bound,
         allows: &[(&RuleEntry, &Frame)],
     ) -> Option<TimeMs> {
-        if b.event.as_str() == crate::facts::MISSING_EVENT || b.rule.unless.is_some() || b_contested
+        if b.event.as_str() == crate::facts::MISSING_EVENT
+            || b.rule.unless.is_some()
+            || (b.retirable && b.rule.retire.or_event.is_some())
+            || b_contested
         {
             return None;
         }
@@ -965,7 +1014,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 frame.when = true;
                 frame.when_bound = Bound::Never;
             } else {
-                let (holds, mut when_bound) = self.cond(&r.rule.when, &mut 0);
+                let (holds, mut when_bound) = self.cond(&r.rule.when, &mut 0, false);
                 let enforced = block
                     && r.rule.on_silence.policy == SilencePolicy::Enforce
                     && !self.silent_since().is_empty();
@@ -979,7 +1028,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 if let Some(exit) = &r.rule.unless {
                     let mut first = 0;
                     walk_aggregates(&r.rule.when, &mut |_| first += 1);
-                    let (open, _) = self.cond(&exit.when, &mut first);
+                    let (open, _) = self.cond(&exit.when, &mut first, true);
                     frame.exit_open = Some(open);
                     match exit.grants_ms {
                         None => frame.lifted = open,
@@ -998,13 +1047,15 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 }
             }
             if !r.unreadable {
-                for (index, aggregate) in aggregates(&r.rule).into_iter().enumerate() {
+                for (index, (aggregate, in_exit)) in
+                    aggregates_with_context(&r.rule).into_iter().enumerate()
+                {
                     if !is_shared(aggregate) {
                         continue;
                     }
                     let index = u32::try_from(index).unwrap_or(u32::MAX);
                     let (start, end) = self.window(aggregate.window);
-                    let value = self.own_value(&aggregate.source, index, start, end);
+                    let value = self.own_value(aggregate, index, in_exit, start, end);
                     frame.contributions.push((index, start, value));
                 }
             }
@@ -1027,7 +1078,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
     /// Evaluates every branch, without short-circuiting, so aggregates are
     /// numbered consistently and every boundary is reported. Returns whether
     /// the condition holds and how long that truth value is certain to last.
-    fn cond(&mut self, c: &Condition, next: &mut u32) -> (bool, Bound) {
+    fn cond(&mut self, c: &Condition, next: &mut u32, in_exit: bool) -> (bool, Bound) {
         match c {
             Condition::Always => (true, Bound::Never),
             Condition::All(parts) => {
@@ -1035,7 +1086,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 let mut min_all = Bound::Never;
                 let mut max_false = Bound::AnyMoment;
                 for p in parts {
-                    let (holds, bound) = self.cond(p, next);
+                    let (holds, bound) = self.cond(p, next, in_exit);
                     min_all = min_all.min(bound);
                     if !holds {
                         all = false;
@@ -1049,7 +1100,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 let mut min_all = Bound::Never;
                 let mut max_true = Bound::AnyMoment;
                 for p in parts {
-                    let (holds, bound) = self.cond(p, next);
+                    let (holds, bound) = self.cond(p, next, in_exit);
                     min_all = min_all.min(bound);
                     if holds {
                         any = true;
@@ -1059,13 +1110,13 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 (any, if any { max_true } else { min_all })
             }
             Condition::Not(inner) => {
-                let (holds, bound) = self.cond(inner, next);
+                let (holds, bound) = self.cond(inner, next, in_exit);
                 (!holds, bound)
             }
             Condition::Aggregate(aggregate) => {
                 let index = *next;
                 *next += 1;
-                self.aggregate(aggregate, index)
+                self.aggregate(aggregate, index, in_exit)
             }
             Condition::Schedule(schedule) => self.schedule(schedule),
             Condition::Between { from, to } => {
@@ -1120,7 +1171,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         (holds, next.map_or(Bound::AnyMoment, Bound::Until))
     }
 
-    fn aggregate(&mut self, a: &Aggregate, index: u32) -> (bool, Bound) {
+    fn aggregate(&mut self, a: &Aggregate, index: u32, in_exit: bool) -> (bool, Bound) {
         let now = self.env.now;
         let (start, end) = self.window(a.window);
         let rolling = match a.window {
@@ -1136,15 +1187,19 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             before_silence = v;
             v
         } else if let Some(length) = rolling {
-            let v = self.rolling_value(a, start, length);
+            let v = self.rolling_value(a, index, in_exit, start, length);
             before_silence = v;
             v
         } else {
-            let mut value = self.own_value(&a.source, index, start, end);
+            let mut value = self.own_value(a, index, in_exit, start, end);
             if is_shared(a) {
                 value += self.contributed(index, start);
                 before_silence = value;
-                if a.source == Source::TargetSeconds
+                // Silence only adds usage to `when` (making blocks tighter),
+                // never to `unless` (which would loosen a block when a device
+                // goes silent).
+                if !in_exit
+                    && a.source == Source::TargetSeconds
                     && self.r.rule.on_silence.policy == SilencePolicy::CountAsUsage
                 {
                     for since in self.silent_since() {
@@ -1232,79 +1287,108 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             .map_or(TimeMs(i64::MIN), |(t, _)| *t)
     }
 
-    /// Whether one of this device's activities matches the rule's target.
-    fn act_matches(&mut self, act: u32) -> bool {
-        self.matches_as(act, false)
-    }
-
-    /// Whether one of this device's activities matches the rule's target,
-    /// as what was in front before an open (`from`) or as anything else.
-    fn matches_as(&mut self, act: u32, from: bool) -> bool {
+    /// Whether one of this device's activities matches an aggregate's target
+    /// (the aggregate's own `target`, or the rule's when absent), as what was
+    /// in front before an open (`from`) or as anything else.
+    fn matches_as(
+        &mut self,
+        index: u32,
+        target: Option<&Target>,
+        in_exit: bool,
+        act: u32,
+        from: bool,
+    ) -> bool {
         let slot = act as usize;
-        let memo = &mut self.cache.memo;
-        let by_act = if from {
-            &mut memo.by_from
-        } else {
-            &mut memo.by_act
-        };
-        if by_act.len() <= slot {
-            by_act.resize(slot + 1, 0);
-        }
-        if by_act[slot] == 0 {
-            let env = self.env;
-            let ActOwned {
-                app,
-                domain,
-                service,
-                category,
-                section,
-            } = &env.ix.acts[slot];
-            let act = Act {
-                device: env.me(),
-                app: app.as_deref(),
-                domain: domain.as_deref(),
-                service: service.as_deref(),
-                category: category.as_deref(),
-                section: section.as_deref(),
-                local: None,
-            };
-            let view = if from {
-                View::block(self.r).flipped()
-            } else {
-                View::block(self.r)
-            };
-            let matches = env.matches(&self.r.rule.target, &act, view, &self.memo_w);
+        let use_rule_memo = target.is_none() && !in_exit;
+        let cached = {
             let memo = &mut self.cache.memo;
-            let by_act = if from {
-                &mut memo.by_from
+            let entry = if use_rule_memo {
+                &mut memo.rule
             } else {
-                &mut memo.by_act
+                memo.extra.entry(index).or_default()
             };
-            by_act[slot] = if matches { 2 } else { 1 };
+            let by_act = if from {
+                &mut entry.by_from
+            } else {
+                &mut entry.by_act
+            };
+            if by_act.len() <= slot {
+                by_act.resize(slot + 1, 0);
+            }
+            by_act[slot]
+        };
+        if cached != 0 {
+            return cached == 2;
         }
-        let memo = &self.cache.memo;
-        let by_act = if from { &memo.by_from } else { &memo.by_act };
-        by_act[slot] == 2
+        let env = self.env;
+        let ActOwned {
+            app,
+            domain,
+            service,
+            category,
+            section,
+        } = &env.ix.acts[slot];
+        let act = Act {
+            device: env.me(),
+            app: app.as_deref(),
+            domain: domain.as_deref(),
+            service: service.as_deref(),
+            category: category.as_deref(),
+            section: section.as_deref(),
+            local: None,
+        };
+        let base_view = if in_exit {
+            View::allow(self.r)
+        } else {
+            View::block(self.r)
+        };
+        let view = if from { base_view.flipped() } else { base_view };
+        let resolved_target = target.unwrap_or(&self.r.rule.target);
+        let matches = env.matches(resolved_target, &act, view, &self.memo_w);
+        let memo = &mut self.cache.memo;
+        let entry = if use_rule_memo {
+            &mut memo.rule
+        } else {
+            memo.extra.entry(index).or_default()
+        };
+        let by_act = if from {
+            &mut entry.by_from
+        } else {
+            &mut entry.by_act
+        };
+        by_act[slot] = if matches { 2 } else { 1 };
+        matches
     }
 
-    /// Whether an open moved the front into the rule's target: what it
+    /// Whether an open moved the front into the aggregate's target: what it
     /// opened matches, and what was in front before it, if known, doesn't.
-    /// Matching `from` makes an open count less, so there a mapping that
-    /// adds to the target is the looser change and one that removes from
-    /// it the stricter (`docs/engine.md`, "Mappings"): `from` is matched as
-    /// an allow's target would be (third review, finding 1).
-    fn opened(&mut self, act: u32, from: Option<u32>) -> bool {
-        self.act_matches(act) && !from.is_some_and(|from| self.matches_as(from, true))
+    /// Matching `from` makes an open count less, so there mappings apply in
+    /// the flipped direction (`docs/engine.md`, "Mappings").
+    fn opened(
+        &mut self,
+        index: u32,
+        target: Option<&Target>,
+        in_exit: bool,
+        act: u32,
+        from: Option<u32>,
+    ) -> bool {
+        self.matches_as(index, target, in_exit, act, false)
+            && !from.is_some_and(|from| self.matches_as(index, target, in_exit, from, true))
     }
 
-    /// Whether a piece of usage counts toward the rule's target: it
+    /// Whether a piece of usage counts toward the aggregate's target: it
     /// matches, and for time in a floating mini viewer, what was in front
     /// meanwhile (`over`) doesn't, since that already counts the same time
-    /// (`docs/engine.md`, "Mini viewers"). Matching `over` makes the time
-    /// count less, as matching an open's `from` does, so mappings apply to
-    /// it the same way.
-    fn used(&mut self, act: u32, over: Option<u32>) -> bool {
-        self.opened(act, over)
+    /// (`docs/engine.md`, "Mini viewers").
+    fn used(
+        &mut self,
+        index: u32,
+        target: Option<&Target>,
+        in_exit: bool,
+        act: u32,
+        over: Option<u32>,
+    ) -> bool {
+        self.opened(index, target, in_exit, act, over)
     }
 
     /// This device's own value of a target aggregate over a calendar or
@@ -1313,8 +1397,9 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
     /// mapping changes which activities match.
     fn own_value(
         &mut self,
-        source: &Source,
+        a: &Aggregate,
         index: u32,
+        in_exit: bool,
         start: TimeMs,
         end: Option<TimeMs>,
     ) -> f64 {
@@ -1338,25 +1423,25 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
         if running.seen == usize::MAX {
             let from = (start.minus(ix.longest_usage_ms), first_id());
             let until = (end.unwrap_or(TimeMs(i64::MAX)), first_id());
-            match source {
+            match a.source {
                 Source::TargetOpens => {
                     for ((time, _), open) in ix.opens.range((start, first_id())..until) {
-                        self.count(&mut running, source, open.delta(true, *time));
+                        self.count(&mut running, a, index, in_exit, open.delta(true, *time));
                     }
                 }
                 _ => {
                     for ((time, _), usage) in ix.usage.range(from..until) {
-                        self.count(&mut running, source, usage.delta(true, *time));
+                        self.count(&mut running, a, index, in_exit, usage.delta(true, *time));
                     }
                 }
             }
         } else {
             for delta in &ix.log[running.seen - ix.log_base..] {
-                self.count(&mut running, source, *delta);
+                self.count(&mut running, a, index, in_exit, *delta);
             }
         }
         running.seen = ix.log_end();
-        let value = match source {
+        let value = match a.source {
             Source::TargetSeconds => running.ms as f64 / 1000.0,
             // An empty sum, as summing no items gives it.
             _ if running.count == 0 => std::iter::empty::<f64>().sum(),
@@ -1368,26 +1453,34 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
     }
 
     /// Adds one usage interval or open to a running value, or takes it out.
-    fn count(&mut self, running: &mut Running, source: &Source, delta: Delta) {
+    fn count(
+        &mut self,
+        running: &mut Running,
+        a: &Aggregate,
+        index: u32,
+        in_exit: bool,
+        delta: Delta,
+    ) {
         let (start, end) = (running.start, running.end);
         let inside = start <= delta.start && end.is_none_or(|end| delta.start < end);
         let sign = if delta.added { 1 } else { -1 };
-        match (source, delta.usage) {
+        let target = a.target.as_ref();
+        match (&a.source, delta.usage) {
             (Source::TargetSeconds, Some((usage_end, _))) => {
                 let from = delta.start.max(start);
                 let to = end.map_or(usage_end, |end| usage_end.min(end));
-                if to > from && self.used(delta.act, delta.from) {
+                if to > from && self.used(index, target, in_exit, delta.act, delta.from) {
                     running.ms = running.ms.saturating_add(sign * to.since(from));
                 }
             }
             (Source::TargetItems, Some((_, items))) => {
-                if inside && self.used(delta.act, delta.from) {
+                if inside && self.used(index, target, in_exit, delta.act, delta.from) {
                     running.items = running.items.wrapping_add_signed(sign * i64::from(items));
                     running.count = running.count.wrapping_add_signed(sign);
                 }
             }
             (Source::TargetOpens, None) => {
-                if inside && self.opened(delta.act, delta.from) {
+                if inside && self.opened(index, target, in_exit, delta.act, delta.from) {
                     running.count = running.count.wrapping_add_signed(sign);
                 }
             }
@@ -1398,9 +1491,17 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
     /// This device's own value of a target aggregate over the last `length`
     /// milliseconds, worked out from the events each time. Reports exactly
     /// when the comparison with the threshold will flip as the window slides.
-    fn rolling_value(&mut self, a: &Aggregate, start: TimeMs, length: i64) -> f64 {
+    fn rolling_value(
+        &mut self,
+        a: &Aggregate,
+        index: u32,
+        in_exit: bool,
+        start: TimeMs,
+        length: i64,
+    ) -> f64 {
         let ix = self.env.ix;
         let leaves = |t: TimeMs| t.plus(length).plus(1);
+        let target = a.target.as_ref();
         match a.source {
             Source::TargetSeconds => {
                 // A rolling window has no end: an interval counts from the
@@ -1410,7 +1511,8 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                 let from = (start.minus(ix.longest_usage_ms), first_id());
                 for ((time, _), usage) in ix.usage.range(from..) {
                     let begin = (*time).max(start);
-                    if usage.end > begin && self.used(usage.act, usage.over) {
+                    if usage.end > begin && self.used(index, target, in_exit, usage.act, usage.over)
+                    {
                         total = total.saturating_add(usage.end.since(begin));
                         intervals.push((time.0, usage.end.0));
                     }
@@ -1424,7 +1526,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             Source::TargetItems => {
                 let mut items = Vec::new();
                 for ((time, _), usage) in ix.usage.range((start, first_id())..) {
-                    if self.used(usage.act, usage.over) {
+                    if self.used(index, target, in_exit, usage.act, usage.over) {
                         self.w.note(leaves(*time));
                         items.push(f64::from(usage.items));
                     }
@@ -1434,7 +1536,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             _ => {
                 let mut opens = Vec::new();
                 for ((time, _), open) in ix.opens.range((start, first_id())..) {
-                    if self.opened(open.act, open.from) {
+                    if self.opened(index, target, in_exit, open.act, open.from) {
                         self.w.note(leaves(*time));
                         opens.push(1.0);
                     }
@@ -1485,7 +1587,10 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             return out;
         }
         let ix = self.env.ix;
-        for (index, a) in aggregates(&self.r.rule).into_iter().enumerate() {
+        for (index, (a, in_exit)) in aggregates_with_context(&self.r.rule)
+            .into_iter()
+            .enumerate()
+        {
             let index = u32::try_from(index).unwrap_or(u32::MAX);
             if let Source::Events { .. } = a.source {
                 continue;
@@ -1494,6 +1599,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             let mut counted = Vec::new();
             // Summed as evaluation sums them, so the values agree exactly.
             let (mut ms_total, mut whole) = (0i64, 0u64);
+            let target = a.target.as_ref();
             match a.source {
                 Source::TargetSeconds | Source::TargetItems => {
                     let seconds = a.source == Source::TargetSeconds;
@@ -1509,7 +1615,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                         } else {
                             *time >= start && u.items > 0
                         };
-                        if counts && self.used(u.act, u.over) {
+                        if counts && self.used(index, target, in_exit, u.act, u.over) {
                             if seconds {
                                 ms_total = ms_total.saturating_add(until.since(begin));
                             } else {
@@ -1528,7 +1634,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
                     let until =
                         end.map_or((self.env.now.plus(1), first_id()), |end| (end, first_id()));
                     for ((time, id), open) in ix.opens.range((start, first_id())..until) {
-                        if self.opened(open.act, open.from) {
+                        if self.opened(index, target, in_exit, open.act, open.from) {
                             whole += 1;
                             counted.push(Counted {
                                 event: id.clone(),

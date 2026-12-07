@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 use mast_model::{
     Action, Aggregate, ClientId, Cmp, Condition, Matcher, PersonId, RetireTerms, Rule, RuleId,
     RuleKind, RuleTime, Schedule, Scope, Silence, Source, Target, TimeMs, Window, Zone,
-    MODEL_VERSION,
 };
 use mast_node::api::{WayCap, WayHow, WayPer, WayThrough};
 use mast_view::ways::{exit_of, way_of};
@@ -285,7 +284,7 @@ pub fn rule_from_draft(
             day_resets: draft.day_starts,
         },
         on_silence: Silence::default(),
-        min_version: MODEL_VERSION,
+        min_version: 1,
         retire: if draft.allow {
             RetireTerms::default()
         } else {
@@ -333,6 +332,7 @@ fn aggregate(limit: Limit, here_only: bool, device: &ClientId) -> Result<Aggrega
     };
     Ok(Aggregate {
         source,
+        target: None,
         window,
         scope,
         cmp: Cmp::Over,
@@ -406,6 +406,7 @@ impl From<&DraftExit> for WayThrough {
 /// about this person still reads in a draft's words.
 pub fn draft_from_rule(rule: &Rule) -> (RuleDraft, bool) {
     let mut custom = rule.retire.approver.is_some()
+        || rule.retire.or_event.is_some()
         || rule.time.zone != Zone::default()
         || rule.on_silence != Silence::default();
 
@@ -532,7 +533,7 @@ fn read_limit(aggregate: &Aggregate) -> Option<(Limit, bool)> {
         },
         Window::Session => Per::Sitting,
     };
-    if aggregate.cmp != Cmp::Over || aggregate.value < 0.0 {
+    if aggregate.target.is_some() || aggregate.cmp != Cmp::Over || aggregate.value < 0.0 {
         return None;
     }
     let here_only = aggregate.scope == Scope::Local
@@ -820,6 +821,8 @@ mod tests {
         rule.unless = Some(mast_model::Exit {
             when: Condition::Always,
             grants_ms: None,
+            label: None,
+            url: None,
         });
         assert!(draft_from_rule(&rule).1);
     }

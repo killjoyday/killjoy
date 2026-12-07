@@ -3,7 +3,7 @@
 
 use mast_model::{
     Action, Aggregate, Cmp, Condition, Exit, Matcher, PersonId, RetireTerms, Rule, RuleId,
-    RuleKind, RuleTime, Schedule, Scope, Silence, Source, Target, TimeMs, Window, MODEL_VERSION,
+    RuleKind, RuleTime, Schedule, Scope, Silence, Source, Target, TimeMs, Window,
 };
 
 /// What every template needs: the new rule's id, the person it is for (who
@@ -29,7 +29,7 @@ fn block(basics: Basics, name: &str, target: Target, when: Condition, action: Ve
         action,
         time: basics.time,
         on_silence: Silence::default(),
-        min_version: MODEL_VERSION,
+        min_version: 1,
         retire: basics.retire,
     }
 }
@@ -37,6 +37,7 @@ fn block(basics: Basics, name: &str, target: Target, when: Condition, action: Ve
 fn seconds_today_over(limit_seconds: u32) -> Condition {
     Condition::Aggregate(Aggregate {
         source: Source::TargetSeconds,
+        target: None,
         window: Window::Day,
         scope: Scope::Shared,
         cmp: Cmp::Over,
@@ -77,7 +78,7 @@ pub fn bedtime(basics: Basics, days: Vec<u8>, start: u16, end: u16, allow: Vec<M
     block(
         basics,
         "Bedtime",
-        Target::AllExcept(Vec::new()),
+        Target::AllExcept(allow.clone()),
         Condition::Schedule(Schedule { days, start, end }),
         lock_out(allow),
     )
@@ -111,6 +112,7 @@ pub fn break_the_loop(
         target,
         Condition::Aggregate(Aggregate {
             source: Source::TargetOpens,
+            target: None,
             window: Window::RollingMs(within_ms),
             scope: Scope::Local,
             cmp: Cmp::AtLeast,
@@ -140,12 +142,15 @@ pub fn earn_it(
     rule.unless = Some(Exit {
         when: Condition::Aggregate(Aggregate {
             source: earned,
+            target: None,
             window: Window::Day,
             scope: Scope::Shared,
             cmp: Cmp::AtLeast,
             value: at_least,
         }),
         grants_ms: Some(grants_ms),
+        label: None,
+        url: None,
     });
     rule
 }
@@ -157,7 +162,7 @@ pub fn lock_now(basics: Basics, now: TimeMs, duration_ms: u64, allow: Vec<Matche
     let mut rule = block(
         basics,
         "Lock now",
-        Target::AllExcept(Vec::new()),
+        Target::AllExcept(allow.clone()),
         Condition::Between { from: now, to },
         lock_out(allow),
     );

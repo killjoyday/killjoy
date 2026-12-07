@@ -31,4 +31,4 @@ pub use time::TimeMs;
 
 /// Version of the rule model this build understands. A rule whose
 /// `min_version` is higher can't be evaluated and fails closed.
-pub const MODEL_VERSION: u32 = 1;
+pub const MODEL_VERSION: u32 = 2;

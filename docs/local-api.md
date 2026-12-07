@@ -411,11 +411,11 @@ Every template's params also take `time` (a `RuleTime`: `{ "zone": "device" | IA
 | `template` | `params` | Builds |
 |---|---|---|
 | `daily_limit` | `target`, `limit_seconds`, `action` (default `[{ "do": "block", "close": true }]`) | A block when the target's shared daily seconds exceed the limit. |
-| `bedtime` | `start`, `end` (minutes of the day; an end before the start runs past midnight), `days` (ISO weekdays 1–7, default every day), `allow` (matchers still usable) | A lock-out of everything except `allow` on that schedule. |
+| `bedtime` | `start`, `end` (minutes of the day; an end before the start runs past midnight), `days` (ISO weekdays 1–7, default every day), `allow` (matchers still usable) | A lock-out of everything except `allow` (on both `target` and `lock_out.allow`, so a fallback `block` honours `allow` too) on that schedule. |
 | `focus_session` | `target`, `duration_ms`, `from` (default now) | A block of the target from `from` for `duration_ms`, not retirable before it ends. |
 | `break_the_loop` | `target`, `opens`, `within_ms`, `action` (default block and close) | A block once the target was opened `opens` times within `within_ms` on one device. |
 | `earn_it` | `target`, `limit_seconds`, `earned` (a `mast_model::Source`, usually `{ "events": { "type": "app.focus/session", "field": "minutes" } }`), `at_least`, `grants_ms` | A daily limit that lifts for `grants_ms` once `earned` reaches `at_least` today. |
-| `lock_now` | `duration_ms`, `allow` | A lock-out of everything except `allow` from now for `duration_ms`, not retirable before it ends. |
+| `lock_now` | `duration_ms`, `allow` | A lock-out of everything except `allow` (on both `target` and `lock_out.allow`) from now for `duration_ms`, not retirable before it ends. |
 
 A zero `duration_ms`, `opens` or `within_ms` is `bad_request`.
 
@@ -654,16 +654,21 @@ Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago)
 
 ## MCP
 
-`mast mcp` is an MCP server over stdio, built on the official Rust SDK (`rmcp`), that calls this API. Its tools return the API's response as structured content (and as JSON text); a refusal or an API error is a tool result with `isError: true` and a message the agent can read.
+`mast mcp` is an MCP server over stdio, built on the official Rust SDK (`rmcp`), that calls this API. Its tools advertise full JSON Schemas derived from `mast-model` and `mast-api` (including rules, templates and mappings) and return the API's response as structured content (and as JSON text); a refusal or an API error is a tool result with `isError: true` and a message the agent can read.
 
 | Tool | Calls |
 |---|---|
+| `status()` | `GET /status`: current relay-clock time (`now`), timezone, device/person ids, capabilities and clock status |
 | `usage_summary(from, to, group_by?, active?)` | `GET /usage/summary` |
 | `usage_detail(from, to, device?, app?, service?, category?, limit?, active?, flood?)` | `GET /usage/detail` |
 | `list_events(type?, from, to?, limit?, latest_first?)` | `GET /events` |
 | `add_event(type, time?, data)` | `POST /events`, refusing anything but `app.*` types |
 | `list_rules()` | `GET /rules`, including each block's `way_through` state, to read only |
+| `decide(app?, domain?)` | `GET /decide`: resolved activity labels and currently restricting rules |
+| `explain_rule(rule)` | `GET /rules/{id}/explain`: piece-by-piece breakdown of what a rule's target aggregates counted |
+| `lookup_catalog(query?, category?, limit?)` | Built-in `mast-catalog`: search category paths, services, domains and site sections |
 | `add_block(rule)` | `POST /rules`, refusing anything but a block within the limits below |
+| `add_block_from_template(template, params)` | `POST /rules/from-template`, enforcing the same retirement cap (timed `focus_session` and `lock_now` templates must end within the cap) |
 | `propose(add?, retire?, mapping?, reason)` | `POST /events` with a `core/proposal`; `add` is filled in like `POST /rules` (new id, this device's person); `mapping` is a `core/mapping` body, checked before it is filed |
 
 Run from a device's own account the MCP server has the device's full rights, so the server itself enforces the agent limits in the spec:

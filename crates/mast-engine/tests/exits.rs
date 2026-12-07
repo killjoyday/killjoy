@@ -38,6 +38,8 @@ fn an_exit_without_a_grant_lifts_while_it_holds() {
     rule.unless = Some(Exit {
         when: at_library(),
         grants_ms: None,
+        label: None,
+        url: None,
     });
     w.rule(&phone(), Some(t()), &rule);
     assert!(w.blocked(t(), &youtube()));
@@ -58,6 +60,8 @@ fn an_exit_lifts_only_its_own_rule() {
     lifted.unless = Some(Exit {
         when: at_library(),
         grants_ms: None,
+        label: None,
+        url: None,
     });
     let other = block("other", me(), video(), Condition::Always, DAY);
     w.rule(&phone(), Some(t()), &lifted);
@@ -81,8 +85,11 @@ fn scan_rule() -> Rule {
             scope: Scope::Local,
             cmp: Cmp::AtLeast,
             value: 1.0,
+            target: None,
         }),
         grants_ms: Some(30 * MIN as u64),
+        label: None,
+        url: None,
     });
     rule
 }
@@ -183,6 +190,7 @@ fn exits_used_can_be_counted() {
             scope: Scope::Shared,
             cmp: Cmp::AtLeast,
             value: 3.0,
+            target: None,
         }),
         DAY,
     );

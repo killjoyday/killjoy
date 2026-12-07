@@ -300,7 +300,7 @@
         ],
         "id": "r_cuxqftj5zhxif4ke5br6a573ku",
         "kind": "block",
-        "min_version": 1,
+        "min_version": 2,
         "name": "Video budget",
         "on_silence": {
           "after_ms": 900000,
@@ -310,7 +310,14 @@
         "retire": {
           "approver": "p_yzxhdcjpdkb5wugjbtl5aplzhu",
           "delay_ms": 86400000,
-          "not_before": 1796704800000
+          "not_before": 1796704800000,
+          "or_event": {
+            "from": "c_tnyjqzs3l27aqplberpe4yjcmi",
+            "matching": {
+              "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+            },
+            "type": "app.pay/buyout"
+          }
         },
         "subject": "p_gcy5zwkivxrpbd65afwg3fge5i",
         "target": {
@@ -350,6 +357,8 @@
         },
         "unless": {
           "grants_ms": 1800000,
+          "label": "Log 30m of workout",
+          "url": "https://workout.example/log",
           "when": {
             "aggregate": {
               "cmp": "at_least",
@@ -437,6 +446,13 @@
                 "cmp": "over",
                 "scope": "local",
                 "source": "target_seconds",
+                "target": {
+                  "any": [
+                    {
+                      "category": "reading"
+                    }
+                  ]
+                },
                 "value": 600.0,
                 "window": "session"
               }

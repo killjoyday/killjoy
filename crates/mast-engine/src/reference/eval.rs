@@ -87,12 +87,12 @@ pub(crate) fn walk_aggregates<'c>(condition: &'c Condition, visit: &mut impl FnM
     }
 }
 
-/// Every aggregate of a rule, numbered depth-first through `when` then `unless`.
-pub(crate) fn aggregates(rule: &Rule) -> Vec<&Aggregate> {
+/// Every aggregate of a rule paired with whether it sits inside `unless`.
+pub(crate) fn aggregates_with_context(rule: &Rule) -> Vec<(&Aggregate, bool)> {
     let mut found = Vec::new();
-    walk_aggregates(&rule.when, &mut |a| found.push(a));
+    walk_aggregates(&rule.when, &mut |a| found.push((a, false)));
     if let Some(exit) = &rule.unless {
-        walk_aggregates(&exit.when, &mut |a| found.push(a));
+        walk_aggregates(&exit.when, &mut |a| found.push((a, true)));
     }
     found
 }
@@ -185,13 +185,37 @@ impl<'a> Ctx<'a> {
             .min()
     }
 
+    /// Earliest stamped buyout event matching `r.rule.retire.or_event`
+    /// received at or after `r.received`.
+    fn buyout_at(&self, r: &RuleEntry) -> Option<TimeMs> {
+        if r.rule.kind != RuleKind::Block || !r.retirable || r.unsent {
+            return None;
+        }
+        let ev = r.rule.retire.or_event.as_ref()?;
+        self.ix
+            .countable
+            .iter()
+            .filter(|e| {
+                !e.unsent
+                    && e.kind == ev.kind
+                    && e.sender == &ev.from
+                    && e.time >= r.received
+                    && ev
+                        .matching
+                        .iter()
+                        .all(|(key, value)| e.data.get(key).and_then(|v| v.as_str()) == Some(value))
+            })
+            .map(|e| e.time)
+            .min()
+    }
+
     /// When the rule stops applying, if a retirement that counts exists.
     pub fn retired_at(&self, r: &RuleEntry) -> Option<TimeMs> {
         if r.event.as_str() == crate::facts::MISSING_EVENT {
             return self.released_at(r);
         }
         let owner = &r.rule.owner;
-        let at =
+        let retire_at =
             self.ix
                 .retires
                 .iter()
@@ -213,6 +237,7 @@ impl<'a> Ctx<'a> {
                     (!cancelled).then_some(effect)
                 })
                 .min();
+        let at = [retire_at, self.buyout_at(r)].into_iter().flatten().min();
         if let Some(at) = at {
             self.wake(at);
         }
@@ -272,7 +297,7 @@ impl<'a> Ctx<'a> {
         if r.unreadable {
             return (true, Bound::Never);
         }
-        let (holds, mut bound) = self.cond_bound(r, &r.rule.when, &mut 0);
+        let (holds, mut bound) = self.cond_bound(r, &r.rule.when, &mut 0, false);
         let enforced =
             r.rule.on_silence.policy == SilencePolicy::Enforce && !self.silent_since(r).is_empty();
         if !holds && enforced {
@@ -286,7 +311,7 @@ impl<'a> Ctx<'a> {
         let exit = r.rule.unless.as_ref()?;
         let mut first = 0;
         walk_aggregates(&r.rule.when, &mut |_| first += 1);
-        Some(self.cond_bound(r, &exit.when, &mut first).0)
+        Some(self.cond_bound(r, &exit.when, &mut first, true).0)
     }
 
     pub fn lifted(&self, r: &RuleEntry) -> bool {
@@ -343,7 +368,7 @@ impl<'a> Ctx<'a> {
         r.rule.kind == RuleKind::Allow
             && self.applies_here(r)
             && self.live(r)
-            && self.cond_bound(r, &r.rule.when, &mut 0).0
+            && self.cond_bound(r, &r.rule.when, &mut 0, false).0
     }
 
     /// Earliest relay-clock time block `b` (currently in force) could stop
@@ -357,7 +382,10 @@ impl<'a> Ctx<'a> {
         contested_bound: Bound,
         allows: &[(&RuleEntry, bool, Bound)],
     ) -> Option<TimeMs> {
-        if b.event.as_str() == crate::facts::MISSING_EVENT || b.rule.unless.is_some() || b_contested
+        if b.event.as_str() == crate::facts::MISSING_EVENT
+            || b.rule.unless.is_some()
+            || (b.retirable && b.rule.retire.or_event.is_some())
+            || b_contested
         {
             return None;
         }
@@ -463,7 +491,13 @@ impl<'a> Ctx<'a> {
     /// Evaluates every branch, without short-circuiting, so aggregates are
     /// numbered consistently and every boundary is reported. Returns whether
     /// the condition holds and how long that truth value is certain to last.
-    pub fn cond_bound(&self, r: &RuleEntry, c: &Condition, next: &mut u32) -> (bool, Bound) {
+    pub fn cond_bound(
+        &self,
+        r: &RuleEntry,
+        c: &Condition,
+        next: &mut u32,
+        in_exit: bool,
+    ) -> (bool, Bound) {
         match c {
             Condition::Always => (true, Bound::Never),
             Condition::All(parts) => {
@@ -471,7 +505,7 @@ impl<'a> Ctx<'a> {
                 let mut min_all = Bound::Never;
                 let mut max_false = Bound::AnyMoment;
                 for p in parts {
-                    let (holds, bound) = self.cond_bound(r, p, next);
+                    let (holds, bound) = self.cond_bound(r, p, next, in_exit);
                     min_all = min_all.min(bound);
                     if !holds {
                         all = false;
@@ -485,7 +519,7 @@ impl<'a> Ctx<'a> {
                 let mut min_all = Bound::Never;
                 let mut max_true = Bound::AnyMoment;
                 for p in parts {
-                    let (holds, bound) = self.cond_bound(r, p, next);
+                    let (holds, bound) = self.cond_bound(r, p, next, in_exit);
                     min_all = min_all.min(bound);
                     if holds {
                         any = true;
@@ -495,13 +529,13 @@ impl<'a> Ctx<'a> {
                 (any, if any { max_true } else { min_all })
             }
             Condition::Not(inner) => {
-                let (holds, bound) = self.cond_bound(r, inner, next);
+                let (holds, bound) = self.cond_bound(r, inner, next, in_exit);
                 (!holds, bound)
             }
             Condition::Aggregate(aggregate) => {
                 let index = *next;
                 *next += 1;
-                self.aggregate(r, aggregate, index)
+                self.aggregate(r, aggregate, index, in_exit)
             }
             Condition::Schedule(schedule) => {
                 let mut next_b: Option<TimeMs> = None;
@@ -534,13 +568,13 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn aggregate(&self, r: &RuleEntry, a: &Aggregate, index: u32) -> (bool, Bound) {
+    fn aggregate(&self, r: &RuleEntry, a: &Aggregate, index: u32, in_exit: bool) -> (bool, Bound) {
         let compare = |value: f64| match a.cmp {
             Cmp::Over => value > a.value,
             Cmp::AtLeast => value >= a.value,
             Cmp::Under => value < a.value,
         };
-        let (value, before_silence, silent) = self.aggregate_value(r, a, index);
+        let (value, before_silence, silent) = self.aggregate_value(r, a, index, in_exit);
         let holds = compare(value);
         let (_, end) = self.window(r, a.window);
         // Silent time grows with the clock: wake at the first millisecond at
@@ -612,6 +646,7 @@ impl<'a> Ctx<'a> {
         r: &RuleEntry,
         a: &Aggregate,
         index: u32,
+        in_exit: bool,
     ) -> (f64, f64, Vec<TimeMs>) {
         let (start, end) = self.window(r, a.window);
         let rolling = match a.window {
@@ -622,13 +657,14 @@ impl<'a> Ctx<'a> {
             let value = self.events_value(r, &a.source, start, end, rolling);
             return (value, value, Vec::new());
         }
-        let mut value = self.own_value(r, &a.source, start, end, rolling);
+        let mut value = self.own_value(r, a, in_exit, start, end, rolling);
         let mut silent = Vec::new();
         if is_shared(a) {
             value += self.contributed(r, index, start);
         }
         let before_silence = value;
-        if is_shared(a)
+        if !in_exit
+            && is_shared(a)
             && a.source == Source::TargetSeconds
             && r.rule.on_silence.policy == SilencePolicy::CountAsUsage
         {
@@ -641,29 +677,33 @@ impl<'a> Ctx<'a> {
         (value, before_silence, silent)
     }
 
-    /// Whether a piece of usage counts toward the rule's target: it
-    /// matches, and for time in a floating mini viewer, what was in front
-    /// meanwhile doesn't, since that already counts the same time. Matching
-    /// what was in front makes the time count less, so there mappings are
-    /// judged as for an allow, as they are for where an open came from.
-    fn used(&self, r: &RuleEntry, u: &UsageEntry, view: View) -> bool {
-        self.matches(&r.rule.target, &u.act, view)
+    /// Whether a piece of usage counts toward `target`: it matches, and for
+    /// time in a floating mini viewer, what was in front meanwhile doesn't,
+    /// since that already counts the same time.
+    fn used(&self, target: &Target, u: &UsageEntry, view: View) -> bool {
+        self.matches(target, &u.act, view)
             && !u
                 .over
                 .as_ref()
-                .is_some_and(|over| self.matches(&r.rule.target, over, view.flipped()))
+                .is_some_and(|over| self.matches(target, over, view.flipped()))
     }
 
     /// This device's own value of a target aggregate.
     pub fn own_value(
         &self,
         r: &RuleEntry,
-        source: &Source,
+        a: &Aggregate,
+        in_exit: bool,
         start: TimeMs,
         end: Option<TimeMs>,
         rolling: Option<i64>,
     ) -> f64 {
-        let view = View::block(r);
+        let view = if in_exit {
+            View::allow(r)
+        } else {
+            View::block(r)
+        };
+        let target = a.target.as_ref().unwrap_or(&r.rule.target);
         let me = self.me();
         let inside = |t: TimeMs| start <= t && end.is_none_or(|e| t < e);
         // A rolling window is `[now - length, now]`, so an instant `t` in it
@@ -673,13 +713,13 @@ impl<'a> Ctx<'a> {
                 self.wake(t.plus(length).plus(1));
             }
         };
-        match source {
+        match &a.source {
             Source::TargetSeconds => {
                 let mut total_ms: i64 = 0;
                 for u in self.ix.usage.iter().filter(|u| u.sender == me) {
                     let from = u.start.max(start);
                     let to = end.map_or(u.end, |e| u.end.min(e));
-                    if to > from && self.used(r, u, view) {
+                    if to > from && self.used(target, u, view) {
                         total_ms = total_ms.saturating_add(to.since(from));
                         leaves(u.start);
                         leaves(u.end);
@@ -692,7 +732,7 @@ impl<'a> Ctx<'a> {
                 .usage
                 .iter()
                 .filter(|u| u.sender == me && inside(u.start))
-                .filter(|u| self.used(r, u, view))
+                .filter(|u| self.used(target, u, view))
                 .map(|u| {
                     leaves(u.start);
                     f64::from(u.items)
@@ -708,10 +748,11 @@ impl<'a> Ctx<'a> {
                     // doesn't. Matching what was before makes the open count
                     // less, so there mappings are judged as for an allow.
                     .filter(|o| {
-                        self.matches(&r.rule.target, &o.act, view)
-                            && !o.from.as_ref().is_some_and(|from| {
-                                self.matches(&r.rule.target, from, view.flipped())
-                            })
+                        self.matches(target, &o.act, view)
+                            && !o
+                                .from
+                                .as_ref()
+                                .is_some_and(|from| self.matches(target, from, view.flipped()))
                     })
                     .map(|o| {
                         leaves(o.time);

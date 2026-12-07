@@ -694,5 +694,6 @@ pub fn seconds_today_over(seconds: f64) -> Condition {
         scope: Scope::Shared,
         cmp: Cmp::Over,
         value: seconds,
+        target: None,
     })
 }

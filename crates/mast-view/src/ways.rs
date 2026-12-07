@@ -95,6 +95,7 @@ fn attested(kind: &str, subject: &str, from: Option<&ClientId>) -> Source {
 fn happened(source: &Source, within_ms: u64) -> Condition {
     Condition::Aggregate(Aggregate {
         source: source.clone(),
+        target: None,
         window: Window::RollingMs(within_ms),
         scope: Scope::Local,
         cmp: Cmp::AtLeast,
@@ -173,6 +174,7 @@ pub fn exit_of(
     if let Some(cap) = cap_of(way) {
         parts.push(Condition::Aggregate(Aggregate {
             source: uses,
+            target: None,
             window: match cap.per {
                 WayPer::Day => Window::Day,
                 WayPer::Week => Window::Week,
@@ -190,6 +192,8 @@ pub fn exit_of(
             _ => Condition::All(parts),
         },
         grants_ms: Some(u64::from(way.opens_minutes) * 60_000),
+        label: None,
+        url: None,
     })
 }
 
@@ -612,6 +616,8 @@ mod tests {
         let exit = Exit {
             when: Condition::Always,
             grants_ms: None,
+            label: None,
+            url: None,
         };
         assert_eq!(read_exit(&exit, &rule_id()), None);
     }

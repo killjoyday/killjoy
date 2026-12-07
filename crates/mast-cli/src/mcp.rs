@@ -3,17 +3,23 @@
 //! It runs with the device's own rights, so it enforces the agent limits
 //! from the spec itself (see "MCP" in `docs/local-api.md`): it adds only
 //! blocks, whose retirement delay is at most the cap and which carry no
-//! fixed end or approver; it never adds allows or starts retirements. Those
-//! go through `propose`, which files a `core/proposal` for a person to
-//! confirm on a device. It shows a block's way through but has no tool to
-//! use one: that is the person's own act.
+//! fixed end or approver (except timed focus/lock templates whose end is
+//! within the cap); it never adds allows or starts retirements. Those go
+//! through `propose`, which files a `core/proposal` for a person to confirm
+//! on a device. It shows a block's way through but has no tool to use one:
+//! that is the person's own act.
 
 use anyhow::Result;
 use mast_api::client::{Client, ClientError};
 use mast_api::{
-    EventsQuery, GroupBy, NewEvent, NewRule, Order, UsageDetailQuery, UsageSummaryQuery,
+    DecideQuery, EventsQuery, GroupBy, NewEvent, NewRule, Order, Template, UsageDetailQuery,
+    UsageSummaryQuery,
 };
-use mast_model::{ClientId, Mapping, PersonId, Proposal, RuleId, RuleKind, TimeMs, MODEL_VERSION};
+use mast_catalog::Catalog;
+use mast_model::{
+    Action, ClientId, Condition, Exit, Mapping, PersonId, Proposal, RetireTerms, RuleId, RuleKind,
+    RuleTime, Silence, Target, TimeMs, MODEL_VERSION,
+};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -32,6 +38,58 @@ pub struct MastMcp {
     client: Client,
     max_retire_ms: u64,
     tool_router: ToolRouter<Self>,
+}
+
+/// The JSON schema advertised to MCP callers for a rule input (`id`, `owner`
+/// and `subject` are optional and filled in by the service).
+#[allow(dead_code)]
+#[derive(Debug, schemars::JsonSchema)]
+pub struct RuleInputSchema {
+    #[serde(default)]
+    id: Option<RuleId>,
+    kind: RuleKind,
+    #[serde(default)]
+    owner: Option<PersonId>,
+    #[serde(default)]
+    subject: Option<PersonId>,
+    #[serde(default)]
+    name: Option<String>,
+    target: Target,
+    #[serde(default)]
+    when: Option<Condition>,
+    #[serde(default)]
+    unless: Option<Exit>,
+    #[serde(default)]
+    action: Option<Vec<Action>>,
+    #[serde(default)]
+    time: Option<RuleTime>,
+    #[serde(default)]
+    on_silence: Option<Silence>,
+    #[serde(default)]
+    min_version: Option<u32>,
+    #[serde(default)]
+    retire: Option<RetireTerms>,
+}
+
+/// Accepts any JSON value at runtime (so malformed inputs return a readable
+/// tool error rather than a JSON-RPC protocol error) while advertising the
+/// exact `JsonSchema` of `T` in `tools/list`.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct SchemaValue<T> {
+    pub value: serde_json::Value,
+    #[serde(skip)]
+    _marker: std::marker::PhantomData<T>,
+}
+
+impl<T: schemars::JsonSchema> schemars::JsonSchema for SchemaValue<T> {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        T::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        T::json_schema(generator)
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
@@ -107,16 +165,23 @@ pub struct AddEventParams {
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct AddBlockParams {
-    /// A Mast rule of kind `block`, as JSON (see `docs/spec.md` section 3).
-    /// `id`, `owner` and `subject` may be left out.
-    pub rule: serde_json::Value,
+    /// A Mast rule of kind `block`. `id`, `owner` and `subject` may be left out.
+    pub rule: SchemaValue<RuleInputSchema>,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+pub struct AddBlockFromTemplateParams {
+    /// One of the six rule templates (`daily_limit`, `bedtime`, `focus_session`,
+    /// `break_the_loop`, `earn_it`, `lock_now`) with its `params`.
+    #[serde(flatten)]
+    pub template: SchemaValue<Template>,
 }
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct ProposeParams {
     /// A rule to add, usually an allow. `id`, `owner` and `subject` may be left out.
     #[serde(default)]
-    pub add: Option<serde_json::Value>,
+    pub add: Option<SchemaValue<RuleInputSchema>>,
     /// The id of a rule to retire, `r_…`.
     #[serde(default)]
     pub retire: Option<String>,
@@ -125,9 +190,58 @@ pub struct ProposeParams {
     /// {"category": "games"}}`. The member is an `app`, `domain`, `service`
     /// or `section` (`{"service": "youtube", "section": "shorts"}`).
     #[serde(default)]
-    pub mapping: Option<serde_json::Value>,
+    pub mapping: Option<SchemaValue<Mapping>>,
     /// Why, in a sentence the person will read before confirming.
     pub reason: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+pub struct DecideParams {
+    /// A platform app id (Android package name, desktop app id).
+    #[serde(default)]
+    pub app: Option<String>,
+    /// A registrable domain, such as `youtube.com`.
+    #[serde(default)]
+    pub domain: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+pub struct ExplainRuleParams {
+    /// The rule id, `r_…`.
+    pub rule: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+pub struct LookupCatalogParams {
+    /// Optional substring to match against category paths/names, service ids/names,
+    /// or domains (case-insensitive). Omit to list the full category tree.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Optional category path prefix to filter services (such as `video` or `social`).
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Maximum number of services to return. Default 50, at most 200.
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct CatalogCategoryView<'a> {
+    path: &'a str,
+    name: &'a str,
+    about: &'a str,
+}
+
+#[derive(Serialize)]
+struct CatalogServiceView<'a> {
+    id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    category: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    domains: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sections: Vec<&'a str>,
 }
 
 /// A tool-level error: the caller sees the message.
@@ -170,6 +284,13 @@ impl MastMcp {
             .await
             .map(|s| s.person)
             .map_err(|e| refuse(e.to_string()))
+    }
+
+    #[tool(
+        description = "Device status: current relay-clock time (`now` in Unix ms), timezone (`zone`), this device's id and person id, model version, capabilities, account connection and clock status."
+    )]
+    async fn status(&self) -> Result<CallToolResult, ErrorData> {
+        Ok(api(self.client.status().await))
     }
 
     #[tool(
@@ -278,13 +399,127 @@ impl MastMcp {
     }
 
     #[tool(
+        description = "Check whether an app or domain is allowed or restricted right now, with the resolved activity labels and restricting rules."
+    )]
+    async fn decide(
+        &self,
+        Parameters(p): Parameters<DecideParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let query = DecideQuery {
+            app: p.app,
+            domain: p.domain,
+        };
+        if let Err(e) = query.check() {
+            return Ok(refuse(e.message));
+        }
+        Ok(api(self.client.decide(&query).await))
+    }
+
+    #[tool(
+        description = "Explain what each of a rule's target aggregates counted in its current window, piece by piece, plus other devices' contributions."
+    )]
+    async fn explain_rule(
+        &self,
+        Parameters(p): Parameters<ExplainRuleParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let rule = match RuleId::parse(p.rule) {
+            Ok(id) => id,
+            Err(e) => return Ok(refuse(e.to_string())),
+        };
+        Ok(api(self.client.explain_rule(&rule).await))
+    }
+
+    #[tool(
+        description = "Search Mast's built-in catalogue of category paths, services, domains and site sections. Call this before writing rules or category mappings so you use valid category paths and service names."
+    )]
+    async fn lookup_catalog(
+        &self,
+        Parameters(p): Parameters<LookupCatalogParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let catalog = Catalog::builtin();
+        let needle = p.query.as_deref().map(|q| q.trim().to_ascii_lowercase());
+        let needle = needle.as_deref().filter(|q| !q.is_empty());
+        let category_filter = p
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty());
+        let limit = p.limit.unwrap_or(50).clamp(1, 200);
+
+        let categories: Vec<CatalogCategoryView<'_>> = catalog
+            .categories()
+            .filter(|(path, cat)| {
+                let in_tree =
+                    category_filter.is_none_or(|prefix| mast_model::category_covers(prefix, path));
+                let matches_query = needle.is_none_or(|q| {
+                    path.to_ascii_lowercase().contains(q)
+                        || cat.name.to_ascii_lowercase().contains(q)
+                        || cat.about.to_ascii_lowercase().contains(q)
+                });
+                in_tree && matches_query
+            })
+            .map(|(path, cat)| CatalogCategoryView {
+                path,
+                name: &cat.name,
+                about: &cat.about,
+            })
+            .collect();
+
+        let mut service_ids: Vec<&str> = catalog.services().collect();
+        service_ids.sort_unstable();
+        let services: Vec<CatalogServiceView<'_>> = service_ids
+            .into_iter()
+            .filter_map(|id| {
+                let cat = catalog.category_of_service(id)?;
+                if let Some(prefix) = category_filter {
+                    if !mast_model::category_covers(prefix, cat) {
+                        return None;
+                    }
+                }
+                let name = catalog.service_name(id);
+                let domains: Vec<&str> =
+                    catalog.domains_of(id).iter().map(String::as_str).collect();
+                let sections: Vec<&str> =
+                    catalog.sections_of(id).iter().map(String::as_str).collect();
+                if let Some(q) = needle {
+                    let hit = id.to_ascii_lowercase().contains(q)
+                        || name.is_some_and(|n| n.to_ascii_lowercase().contains(q))
+                        || cat.to_ascii_lowercase().contains(q)
+                        || domains.iter().any(|d| d.to_ascii_lowercase().contains(q))
+                        || sections.iter().any(|s| s.to_ascii_lowercase().contains(q));
+                    if !hit {
+                        return None;
+                    }
+                }
+                Some(CatalogServiceView {
+                    id,
+                    name,
+                    category: cat,
+                    domains,
+                    sections,
+                })
+            })
+            .take(limit)
+            .collect();
+
+        match serde_json::to_value(serde_json::json!({
+            "version": catalog.version(),
+            "categories": categories,
+            "services": services,
+        })) {
+            Ok(v) => Ok(CallToolResult::structured(v)),
+            Err(e) => Ok(refuse(e.to_string())),
+        }
+    }
+
+    #[tool(
         description = "Add a block rule. It applies at once. Its retirement delay (retire.delay_ms) must be within this server's cap, and it may not set retire.not_before or retire.approver. Allows and retirements go through propose."
     )]
     async fn add_block(
         &self,
         Parameters(p): Parameters<AddBlockParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let rule = match NewRule::from_value(p.rule) {
+        let rule = match NewRule::from_value(p.rule.value) {
             Ok(rule) => rule,
             Err(e) => return Ok(refuse(e.message)),
         };
@@ -325,6 +560,53 @@ impl MastMcp {
     }
 
     #[tool(
+        description = "Add a block from one of the six templates (`daily_limit`, `bedtime`, `focus_session`, `break_the_loop`, `earn_it`, `lock_now`). Enforces the same retirement cap as `add_block` (timed `focus_session` and `lock_now` blocks must end within the cap)."
+    )]
+    async fn add_block_from_template(
+        &self,
+        Parameters(p): Parameters<AddBlockFromTemplateParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let template: Template = match serde_json::from_value(p.template.value) {
+            Ok(t) => t,
+            Err(e) => return Ok(refuse(format!("malformed template: {e}"))),
+        };
+        let status = match self.client.status().await {
+            Ok(s) => s,
+            Err(e) => return Ok(refuse(e.to_string())),
+        };
+        let is_timed = matches!(template, Template::FocusSession(_) | Template::LockNow(_));
+        let parsed = match template
+            .clone()
+            .into_rule(random_rule_id(), status.person, status.now)
+        {
+            Ok(r) => r,
+            Err(e) => return Ok(refuse(e.message)),
+        };
+        if parsed.retire.delay_ms > self.max_retire_ms {
+            return Ok(refuse(format!(
+                "retire.delay_ms is {} but agents may add blocks retirable within {} ms ({} hours)",
+                parsed.retire.delay_ms,
+                self.max_retire_ms,
+                self.max_retire_ms / 3_600_000
+            )));
+        }
+        if parsed.retire.approver.is_some() {
+            return Ok(refuse(
+                "agents can't add blocks with retire.approver, which outlast any cap",
+            ));
+        }
+        if let Some(not_before) = parsed.retire.not_before {
+            let max_i64 = i64::try_from(self.max_retire_ms).unwrap_or(i64::MAX);
+            if !is_timed || not_before.since(status.now) > max_i64 {
+                return Ok(refuse(
+                    "agents can't add blocks with retire.not_before beyond the cap",
+                ));
+            }
+        }
+        Ok(api(self.client.add_from_template(&template).await))
+    }
+
+    #[tool(
         description = "Propose a change for the person to confirm on a device, with a reason: a rule to add (such as an allow), a rule to retire, something to put under a category or service or take out of one (such as a new app that is a game), or several of these. Nothing changes until they confirm, and the usual waits then apply."
     )]
     async fn propose(
@@ -350,7 +632,7 @@ impl MastMcp {
                     Ok(person) => person,
                     Err(refusal) => return Ok(refusal),
                 };
-                match NewRule::from_value(value)
+                match NewRule::from_value(value.value)
                     .and_then(|r| r.into_rule(random_rule_id(), &person))
                 {
                     Ok(rule) => Some(rule),
@@ -358,7 +640,11 @@ impl MastMcp {
                 }
             }
         };
-        let mapping = match p.mapping.map(serde_json::from_value::<Mapping>).transpose() {
+        let mapping = match p
+            .mapping
+            .map(|m| serde_json::from_value::<Mapping>(m.value))
+            .transpose()
+        {
             Ok(mapping) => mapping,
             Err(e) => return Ok(refuse(format!("malformed mapping: {e}"))),
         };
@@ -392,10 +678,12 @@ impl ServerHandler for MastMcp {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("mast", env!("CARGO_PKG_VERSION")))
             .with_instructions(format!(
-                "Mast screen time on this device. Times are milliseconds since the Unix epoch. \
-                 You may read usage, events and rules, add app.* events, and add blocks whose \
-                 retirement delay is at most {} hours. Allows, retirements and changes to \
-                 categories can only be proposed, for the person to confirm.",
+                "Mast screen time on this device. Times are milliseconds since the Unix epoch; \
+                 call `status` to get the current relay-clock time and timezone, and `lookup_catalog` \
+                 to discover valid category paths and service names. You may read usage, events, \
+                 rules, decisions and explanations, add app.* events, and add blocks (raw or from \
+                 a template) whose retirement delay is at most {} hours. Allows, retirements and \
+                 changes to categories can only be proposed, for the person to confirm.",
                 self.max_retire_ms / 3_600_000
             ))
     }

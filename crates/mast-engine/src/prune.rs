@@ -133,10 +133,16 @@ impl Engine {
             session: false,
         };
         let mut kinds: BTreeMap<&str, Reach> = BTreeMap::new();
+        let mut buyouts: Vec<&mast_model::RetireEvent> = Vec::new();
         for e in self.events.values() {
             let Parsed::Rule(Some(read)) = &e.parsed else {
                 continue;
             };
+            // Keep any event matching a held rule's buyout clause forever so
+            // pruning never un-retires a bought-out rule.
+            if let Some(ev) = &read.rule.retire.or_event {
+                buyouts.push(ev);
+            }
             if read.unreadable || settled.contains(&e.id) {
                 continue;
             }
@@ -173,6 +179,16 @@ impl Engine {
                 return true;
             };
             let kind = e.body.kind.as_str();
+            if buyouts.iter().any(|ev| {
+                ev.kind == kind
+                    && ev.from == e.sender
+                    && ev
+                        .matching
+                        .iter()
+                        .all(|(k, v)| e.body.data.get(k).and_then(|val| val.as_str()) == Some(v))
+            }) {
+                return true;
+            }
             if kinds
                 .get(kind)
                 .is_some_and(|reach| received >= reach.cut(time, session_start))

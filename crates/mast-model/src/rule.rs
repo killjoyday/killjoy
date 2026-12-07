@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ClientId, ModelError, PersonId, RuleId, TimeMs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RuleKind {
     Block,
@@ -15,6 +16,7 @@ pub enum RuleKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Rule {
     pub id: RuleId,
     pub kind: RuleKind,
@@ -54,6 +56,22 @@ fn default_min_version() -> u32 {
 }
 
 impl Rule {
+    /// The lowest [`crate::MODEL_VERSION`] needed to evaluate this rule.
+    /// Rules with per-aggregate targets require version 2 so older builds
+    /// fail closed instead of measuring the rule's own target.
+    pub fn required_version(&self) -> u32 {
+        let needs_v2 = self.when.uses_aggregate_target()
+            || self
+                .unless
+                .as_ref()
+                .is_some_and(|e| e.when.uses_aggregate_target());
+        if needs_v2 {
+            2
+        } else {
+            1
+        }
+    }
+
     /// Checks the constraints that the type system doesn't.
     pub fn validate(&self) -> Result<(), ModelError> {
         // Ids outside this form are kept for blocks the engine makes itself,
@@ -86,7 +104,14 @@ impl Rule {
         }
         self.when.validate()?;
         if let Some(exit) = &self.unless {
-            exit.when.validate()?;
+            exit.validate()?;
+        }
+        self.retire.validate()?;
+        let required = self.required_version();
+        if self.min_version < required {
+            return Err(ModelError::InvalidRule(format!(
+                "rule requires min_version {required} or higher"
+            )));
         }
         Ok(())
     }
@@ -94,6 +119,7 @@ impl Rule {
 
 /// What a rule applies to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
     /// Anything matching at least one matcher.
@@ -104,6 +130,7 @@ pub enum Target {
 
 /// One level of an activity's identity.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Matcher {
     /// A category and every category under it: `video` covers
@@ -186,6 +213,7 @@ pub(crate) fn deserialize_category<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Condition {
     #[default]
@@ -205,13 +233,32 @@ pub enum Condition {
 }
 
 impl Condition {
+    pub(crate) fn uses_aggregate_target(&self) -> bool {
+        match self {
+            Self::All(parts) | Self::Any(parts) => parts.iter().any(Self::uses_aggregate_target),
+            Self::Not(inner) => inner.uses_aggregate_target(),
+            Self::Aggregate(aggregate) => aggregate.target.is_some(),
+            _ => false,
+        }
+    }
+
     fn validate(&self) -> Result<(), ModelError> {
         match self {
             Self::All(parts) | Self::Any(parts) => parts.iter().try_for_each(Self::validate),
             Self::Not(inner) => inner.validate(),
-            Self::Aggregate(aggregate) if !aggregate.value.is_finite() => Err(
-                ModelError::InvalidRule("an aggregate threshold must be finite".into()),
-            ),
+            Self::Aggregate(aggregate) => {
+                if !aggregate.value.is_finite() {
+                    return Err(ModelError::InvalidRule(
+                        "an aggregate threshold must be finite".into(),
+                    ));
+                }
+                if aggregate.target.is_some() && matches!(aggregate.source, Source::Events { .. }) {
+                    return Err(ModelError::InvalidRule(
+                        "an events aggregate cannot set target".into(),
+                    ));
+                }
+                Ok(())
+            }
             Self::Schedule(schedule) => schedule.validate(),
             Self::Between { from, to } if to <= from => Err(ModelError::InvalidRule(
                 "a between window must end after it starts".into(),
@@ -223,8 +270,14 @@ impl Condition {
 
 /// A sum or count of matching events over a window, compared with a threshold.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Aggregate {
     pub source: Source,
+    /// Optional target to measure instead of the rule's own `target`. Valid
+    /// only for `target_seconds`, `target_opens` and `target_items`; requires
+    /// `min_version >= 2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<Target>,
     pub window: Window,
     #[serde(default)]
     pub scope: Scope,
@@ -234,6 +287,7 @@ pub struct Aggregate {
 
 /// What an aggregate adds up.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     /// Seconds of foreground use of the rule's target.
@@ -261,6 +315,7 @@ pub enum Source {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Window {
     /// Since the rule's last day reset.
@@ -276,6 +331,7 @@ pub enum Window {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     /// Summed across the subject's devices through `core/contribution` events.
@@ -286,6 +342,7 @@ pub enum Scope {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Cmp {
     Over,
@@ -295,6 +352,7 @@ pub enum Cmp {
 
 /// Times of day on some days, in the rule's time zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Schedule {
     /// ISO weekdays, 1 for Monday to 7 for Sunday. Empty means every day. A
     /// window that crosses midnight belongs to the day it starts on.
@@ -326,21 +384,51 @@ impl Schedule {
 /// Holds while the latest `core/context` value for `key` on this device equals `is`.
 /// Well-known keys: `location`, `network`, `calendar`, `focus_mode`, `session_cause`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ContextIs {
     pub key: String,
     pub is: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Exit {
     pub when: Condition,
     /// How long the rule stays lifted once the condition first holds. When
     /// absent, the rule is lifted for exactly as long as the condition holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grants_ms: Option<u64>,
+    /// Optional short label a block screen can show for a custom exit, such
+    /// as `"Pay $5 to unlock for 15m"`. Display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Optional `https://` URL a block screen can offer to initiate a custom
+    /// exit (such as a payment checkout or habit tracker). Display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl Exit {
+    fn validate(&self) -> Result<(), ModelError> {
+        self.when.validate()?;
+        if let Some(url) = &self.url {
+            let valid = url.strip_prefix("https://").is_some_and(|rest| {
+                !rest.is_empty()
+                    && !rest.starts_with('/')
+                    && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+            });
+            if !valid {
+                return Err(ModelError::InvalidRule(
+                    "exit url must be an https:// URL with no whitespace".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Action {
     /// Show a notice or running timer.
@@ -396,6 +484,7 @@ impl Action {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RuleTime {
     #[serde(default)]
     pub zone: Zone,
@@ -427,6 +516,17 @@ pub enum Zone {
     Fixed(String),
 }
 
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for Zone {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        std::borrow::Cow::Borrowed("Zone")
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        String::json_schema(generator)
+    }
+}
+
 impl From<String> for Zone {
     fn from(value: String) -> Self {
         if value == "device" {
@@ -448,6 +548,7 @@ impl From<Zone> for String {
 
 /// What a silent device costs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Silence {
     #[serde(default)]
     pub policy: SilencePolicy,
@@ -470,6 +571,7 @@ impl Default for Silence {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SilencePolicy {
     #[default]
@@ -480,8 +582,62 @@ pub enum SilencePolicy {
     Enforce,
 }
 
-/// The terms on which a block can be retired. All that are set must be met.
+/// Whether `kind` is a valid `app.<name>/<event>` type.
+pub fn is_app_event_type(kind: &str) -> bool {
+    kind.strip_prefix("app.")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(app, name)| {
+            let ok = |s: &str| {
+                !s.is_empty()
+                    && s.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b)
+                    })
+            };
+            ok(app) && ok(name)
+        })
+}
+
+/// A signed `app.*` event that retires a block immediately as an alternative
+/// to waiting out `delay_ms`, `not_before`, or `approver` — for example, a
+/// buyout receipt from a payment app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RetireEvent {
+    /// An `app.<name>/<event>` type, such as `app.pay/buyout`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Only events signed by this client count.
+    pub from: ClientId,
+    /// Only events whose `data` has these string values count (for example
+    /// `{"rule": "r_…"}`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub matching: std::collections::BTreeMap<String, String>,
+}
+
+impl RetireEvent {
+    pub fn validate(&self) -> Result<(), ModelError> {
+        if !is_app_event_type(&self.kind) {
+            return Err(ModelError::InvalidRule(format!(
+                "retire.or_event.type {:?} must be an app.<name>/<event> type",
+                self.kind
+            )));
+        }
+        if ClientId::parse(self.from.as_str()).is_err() {
+            return Err(ModelError::InvalidRule(format!(
+                "retire.or_event.from {:?} is not a client id",
+                self.from
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// The terms on which a block can be retired. All primary fields that are set
+/// (`delay_ms`, `not_before`, `approver`) must be met; when `or_event` is set,
+/// a matching event received at or after the rule retires the block at its
+/// `received` time as an alternative.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RetireTerms {
     /// How long after a retirement request the rule stops applying.
     #[serde(default)]
@@ -493,6 +649,19 @@ pub struct RetireTerms {
     /// by a client of this person, is also required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approver: Option<PersonId>,
+    /// An alternative event buyout that retires the block immediately when
+    /// received by the relay (at or after the rule's own `received` time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub or_event: Option<RetireEvent>,
+}
+
+impl RetireTerms {
+    fn validate(&self) -> Result<(), ModelError> {
+        if let Some(ev) = &self.or_event {
+            ev.validate()?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -606,5 +775,68 @@ mod tests {
             end: 60,
         });
         assert!(bad_schedule.validate().is_err());
+    }
+
+    #[test]
+    fn retire_or_event_exit_metadata_and_aggregate_target_validate() {
+        let mut rule: Rule = serde_json::from_value(video_budget()).unwrap();
+        rule.retire.or_event = Some(RetireEvent {
+            kind: "app.pay/buyout".into(),
+            from: ClientId::parse("c_22223333444455556666777722").unwrap(),
+            matching: [("rule".into(), rule.id.to_string())].into(),
+        });
+        if let Some(exit) = &mut rule.unless {
+            exit.label = Some("Pay $5 to unlock".into());
+            exit.url = Some("https://pay.example/unlock".into());
+        }
+        rule.validate().unwrap();
+        let json = serde_json::to_value(&rule).unwrap();
+        assert_eq!(serde_json::from_value::<Rule>(json).unwrap(), rule);
+
+        // Non-app buyout type is rejected.
+        let mut bad_buyout = rule.clone();
+        bad_buyout.retire.or_event.as_mut().unwrap().kind = "core/attestation".into();
+        assert!(bad_buyout.validate().is_err());
+
+        // Non-https exit URL is rejected.
+        let mut bad_url = rule.clone();
+        bad_url.unless.as_mut().unwrap().url = Some("javascript:alert(1)".into());
+        assert!(bad_url.validate().is_err());
+
+        // Per-aggregate target requires min_version >= 2 and cannot be on Events.
+        let mut cross = rule.clone();
+        cross.unless = Some(Exit {
+            when: Condition::Aggregate(Aggregate {
+                source: Source::TargetSeconds,
+                target: Some(Target::Any(vec![Matcher::Category("reading".into())])),
+                window: Window::Day,
+                scope: Scope::Shared,
+                cmp: Cmp::AtLeast,
+                value: 1800.0,
+            }),
+            grants_ms: None,
+            label: None,
+            url: None,
+        });
+        assert_eq!(cross.required_version(), 2);
+        assert!(cross.validate().is_err(), "min_version 1 must be rejected");
+        cross.min_version = 2;
+        cross.validate().unwrap();
+
+        let mut bad_events_target = cross;
+        bad_events_target.unless.as_mut().unwrap().when = Condition::Aggregate(Aggregate {
+            source: Source::Events {
+                kind: "app.focus/session".into(),
+                from: None,
+                field: None,
+                matching: Default::default(),
+            },
+            target: Some(Target::Any(vec![Matcher::Category("reading".into())])),
+            window: Window::Day,
+            scope: Scope::Local,
+            cmp: Cmp::AtLeast,
+            value: 1.0,
+        });
+        assert!(bad_events_target.validate().is_err());
     }
 }

@@ -22,6 +22,7 @@ fn hourly(zone: &str, scope: Scope) -> Rule {
             scope,
             cmp: Cmp::Over,
             value: 600.0,
+            target: None,
         }),
         DAY,
     );

@@ -109,6 +109,7 @@ fn rolling_session_context_under_and_exit_return_none() {
             scope: Scope::Local,
             cmp: Cmp::Over,
             value: 30.0,
+            target: None,
         }),
         24 * HOUR,
     );
@@ -124,6 +125,7 @@ fn rolling_session_context_under_and_exit_return_none() {
             scope: Scope::Local,
             cmp: Cmp::Over,
             value: 30.0,
+            target: None,
         }),
         24 * HOUR,
     );
@@ -151,6 +153,7 @@ fn rolling_session_context_under_and_exit_return_none() {
             scope: Scope::Local,
             cmp: Cmp::Under,
             value: 3600.0,
+            target: None,
         }),
         24 * HOUR,
     );
@@ -163,6 +166,8 @@ fn rolling_session_context_under_and_exit_return_none() {
             is: "yes".into(),
         }),
         grants_ms: Some((30 * MIN) as u64),
+        label: None,
+        url: None,
     });
     w.rule(&phone(), Some(now.minus(HOUR)), &with_exit);
 

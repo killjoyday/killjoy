@@ -22,6 +22,7 @@ import {
   isCoreEventType,
   Mapping,
   mayHaveSlot,
+  requiredRuleVersion,
   validateRule,
 } from "./model.ts";
 import { PAIRING_TTL_MS, PairingSecret } from "./pairing.ts";
@@ -1180,12 +1181,16 @@ export class MastClient {
 
   #rule(joined: Joined, rule: NewRule): Rule {
     const { person } = joined.grant;
+    const explicitVersion = rule.min_version !== undefined;
     let parsed: Rule;
     try {
       parsed = Rule.parse({ ...rule, id: rule.id ?? newRuleId(), owner: rule.owner ?? person, subject: rule.subject ?? person }, "rule");
     } catch (error) {
       // The caller's rule is wrong, not something received.
       throw new MastError("invalid_argument", `invalid rule: ${message(error)}`, { cause: error });
+    }
+    if (!explicitVersion) {
+      parsed.min_version = Math.max(parsed.min_version, requiredRuleVersion(parsed));
     }
     validateRule(parsed);
     return parsed;

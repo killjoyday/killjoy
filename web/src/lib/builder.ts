@@ -13,11 +13,13 @@ import type {
   Condition,
   Matcher,
   NewRule,
+  RetireEvent,
   Rule,
   RuleKind,
   Scope,
   SilencePolicy,
   Source,
+  Target,
   TimeMs,
   Window,
 } from '../api/types';
@@ -42,6 +44,7 @@ export type CondNode =
       id: string;
       kind: 'aggregate';
       source: SourceDraft;
+      target?: Target;
       window: WindowDraft;
       scope: Scope;
       cmp: Cmp;
@@ -69,6 +72,8 @@ export interface Draft {
   exit: CondNode;
   /** null: lifted only while the exit holds. */
   grantsMs: number | null;
+  exitLabel?: string;
+  exitUrl?: string;
   actions: Item<Action>[];
   /** `device` or an IANA zone. */
   zone: string;
@@ -79,6 +84,7 @@ export interface Draft {
   delayMs: number;
   notBefore: TimeMs | null;
   approver: string;
+  retireOrEvent?: RetireEvent;
 }
 
 export function item<T>(value: T): Item<T> {
@@ -160,6 +166,7 @@ export function conditionOf(node: CondNode): Condition {
     case 'aggregate': {
       const aggregate: Aggregate = {
         source: sourceOf(node.source),
+        ...(node.target !== undefined ? { target: node.target } : {}),
         window: windowOf(node.window),
         scope: node.scope,
         cmp: node.cmp,
@@ -190,11 +197,17 @@ export function draftToRule(d: Draft): NewRule {
   if (d.kind === 'block') {
     rule.action = d.actions.map((a) => a.value);
     if (d.hasExit) {
-      rule.unless = d.grantsMs !== null ? { when: conditionOf(d.exit), grants_ms: d.grantsMs } : { when: conditionOf(d.exit) };
+      rule.unless = {
+        when: conditionOf(d.exit),
+        ...(d.grantsMs !== null ? { grants_ms: d.grantsMs } : {}),
+        ...(d.exitLabel ? { label: d.exitLabel } : {}),
+        ...(d.exitUrl ? { url: d.exitUrl } : {}),
+      };
     }
     rule.retire = { delay_ms: d.delayMs };
     if (d.notBefore !== null) rule.retire.not_before = d.notBefore;
     if (d.approver.trim()) rule.retire.approver = d.approver.trim();
+    if (d.retireOrEvent) rule.retire.or_event = d.retireOrEvent;
   }
   return rule;
 }
@@ -225,7 +238,16 @@ export function conditionDraft(c: Condition): CondNode {
   if ('not' in c) return { id, kind: 'not', child: conditionDraft(c.not) };
   if ('aggregate' in c) {
     const a = c.aggregate;
-    return { id, kind: 'aggregate', source: sourceDraft(a.source), window: windowDraft(a.window), scope: a.scope ?? 'shared', cmp: a.cmp, value: a.value };
+    return {
+      id,
+      kind: 'aggregate',
+      source: sourceDraft(a.source),
+      ...(a.target !== undefined ? { target: a.target } : {}),
+      window: windowDraft(a.window),
+      scope: a.scope ?? 'shared',
+      cmp: a.cmp,
+      value: a.value,
+    };
   }
   if ('schedule' in c) return { id, kind: 'schedule', days: c.schedule.days ?? [], start: c.schedule.start, end: c.schedule.end };
   if ('between' in c) return { id, kind: 'between', from: c.between.from, to: c.between.to };
@@ -243,6 +265,8 @@ export function ruleToDraft(rule: Rule): Draft {
     hasExit: !!rule.unless,
     exit: rule.unless ? conditionDraft(rule.unless.when) : base.exit,
     grantsMs: rule.unless ? (rule.unless.grants_ms ?? null) : base.grantsMs,
+    ...(rule.unless?.label ? { exitLabel: rule.unless.label } : {}),
+    ...(rule.unless?.url ? { exitUrl: rule.unless.url } : {}),
     actions: (rule.action ?? []).map(item),
     zone: rule.time?.zone ?? 'device',
     dayResets: rule.time?.day_resets ?? 240,
@@ -252,6 +276,7 @@ export function ruleToDraft(rule: Rule): Draft {
     delayMs: rule.retire?.delay_ms ?? 0,
     notBefore: rule.retire?.not_before ?? null,
     approver: rule.retire?.approver ?? '',
+    ...(rule.retire?.or_event ? { retireOrEvent: rule.retire.or_event } : {}),
   };
 }
 

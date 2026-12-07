@@ -51,6 +51,7 @@ export type Cmp = 'over' | 'at_least' | 'under';
 
 export interface Aggregate {
   source: Source;
+  target?: Target;
   window: Window;
   scope?: Scope;
   cmp: Cmp;
@@ -81,6 +82,8 @@ export type Condition =
 export interface Exit {
   when: Condition;
   grants_ms?: number;
+  label?: string;
+  url?: string;
 }
 
 export type Action =
@@ -111,10 +114,17 @@ export interface Silence {
   after_ms?: number;
 }
 
+export interface RetireEvent {
+  type: string;
+  from: ClientId;
+  matching?: Record<string, string>;
+}
+
 export interface RetireTerms {
   delay_ms?: number;
   not_before?: TimeMs;
   approver?: PersonId;
+  or_event?: RetireEvent;
 }
 
 export interface Rule {

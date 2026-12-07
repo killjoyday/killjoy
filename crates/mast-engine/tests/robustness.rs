@@ -121,8 +121,11 @@ fn busy_world() -> World {
             scope: Scope::Local,
             cmp: Cmp::AtLeast,
             value: 1.0,
+            target: None,
         }),
         grants_ms: Some(20 * MIN as u64),
+        label: None,
+        url: None,
     });
     w.rule(&phone(), Some(at("2026-12-07T05:00:00Z")), &budget);
     let old = block("old", me(), everything(), Condition::Always, HOUR);

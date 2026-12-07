@@ -106,8 +106,10 @@ fn bedtime_crosses_midnight_and_belongs_to_its_start_day() {
     );
     assert!(w.blocked(at("2026-12-14T23:00:00Z"), &youtube()));
 
-    // The lock-out's allowlist goes to the platform with the action.
-    let decision = w.decide(at("2026-12-11T23:00:00Z"), &dialer());
+    // An allowed app isn't restricted even on a fallback `block`; a blocked
+    // activity still receives the lock-out action with its allowlist.
+    assert!(!w.blocked(at("2026-12-11T23:00:00Z"), &dialer()));
+    let decision = w.decide(at("2026-12-11T23:00:00Z"), &youtube());
     assert_eq!(
         decision.restrictions[0].action[0],
         Action::LockOut {

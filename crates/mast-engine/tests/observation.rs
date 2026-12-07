@@ -161,6 +161,7 @@ fn items_count_at_the_start_of_their_interval_even_when_idle() {
             scope: Scope::Local,
             cmp: Cmp::AtLeast,
             value: 5.0,
+            target: None,
         }),
         0,
     );

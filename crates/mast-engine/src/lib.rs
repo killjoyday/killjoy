@@ -186,8 +186,13 @@ impl Derived {
                 self.by_rule.push(group);
             }
         }
-        for slot in &self.slots {
-            for kind in &slot.entry.deps.kinds {
+        for entry in self
+            .slots
+            .iter()
+            .map(|slot| &slot.entry)
+            .chain(self.awaiting.iter())
+        {
+            for kind in &entry.deps.kinds {
                 self.ix.watch_kind(kind, events.values());
             }
         }
@@ -658,6 +663,34 @@ impl Engine {
         self.with_rule(facts, now, rule, |env, entry, w| {
             let act = Act::of(device, activity);
             env.matches(&entry.rule.target, &act, eval::View::block(entry), w)
+        })
+    }
+
+    /// Whether `activity` on `device` matches aggregate `index` of `rule`
+    /// (using the aggregate's own `target` when set, and the exit mapping view
+    /// when the aggregate sits inside `unless`).
+    pub fn aggregate_matches_activity(
+        &self,
+        facts: &Facts,
+        now: &Now,
+        rule: &RuleId,
+        index: u32,
+        device: &ClientId,
+        activity: &Activity,
+    ) -> bool {
+        self.with_rule(facts, now, rule, |env, entry, w| {
+            let list = eval::aggregates_with_context(&entry.rule);
+            let Some((agg, in_exit)) = list.get(index as usize) else {
+                return false;
+            };
+            let act = Act::of(device, activity);
+            let target = agg.target.as_ref().unwrap_or(&entry.rule.target);
+            let view = if *in_exit {
+                eval::View::allow(entry)
+            } else {
+                eval::View::block(entry)
+            };
+            env.matches(target, &act, view, w)
         })
     }
 

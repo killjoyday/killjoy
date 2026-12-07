@@ -257,6 +257,7 @@ fn aggregate(source: Source, window: Window, scope: Scope, cmp: Cmp, value: f64)
         scope,
         cmp,
         value,
+        target: None,
     })
 }
 
@@ -479,6 +480,8 @@ fn rules<F: FnMut(Decoded)>(h: &mut History<F>) {
             is: "library".into(),
         }),
         grants_ms: None,
+        label: None,
+        url: None,
     });
     list.push(library);
     list.push(block(

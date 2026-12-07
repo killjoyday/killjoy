@@ -116,14 +116,22 @@ A rule has a target, a condition, an exit condition, an action and retirement te
     "kind": "block",                       // or "allow"
     "owner": "p_self",                     // who may retire it
     "subject": "p_self",                   // whose usage it covers
-    "target": { "category": "video" },
-    "when":   { "sum": "core/usage.seconds", "window": "day", "scope": "shared", "over": 2700 },
-    "unless": { "sum": "app.focus/session.minutes", "from": "c_focusapp", "window": "day", "over": 30, "grants": "30m" },
-    "action": ["slow-network", "block"],   // first one the device can enforce
-    "time":   { "zone": "Etc/UTC", "day_resets": "04:00" },
-    "on_silence": "count-as-usage",
+    "target": { "any": [{ "category": "video" }] },
+    "when":   { "aggregate": { "source": "target_seconds", "window": "day", "scope": "shared", "cmp": "over", "value": 2700 } },
+    "unless": {
+      "when": { "aggregate": { "source": { "events": { "type": "app.focus/session", "from": "c_focusapp", "field": "minutes" } }, "window": "day", "cmp": "at_least", "value": 30 } },
+      "grants_ms": 1800000,
+      "label": "Log 30m of focus",
+      "url": "https://focus.example/"
+    },
+    "action": [{ "do": "slow_network", "kbps": 150 }, { "do": "block" }],
+    "time":   { "zone": "Etc/UTC", "day_resets": 240 },
+    "on_silence": { "policy": "count_as_usage" },
     "min_version": 1,
-    "retire": { "delay": "24h" }
+    "retire": {
+      "delay_ms": 86400000,
+      "or_event": { "type": "app.pay/buyout", "from": "c_payapp", "matching": { "rule": "r_01JEF…" } }
+    }
   }
 }
 ```
@@ -150,7 +158,7 @@ A rule has a target, a condition, an exit condition, an action and retirement te
 
 **Time.** Each rule states its time zone (fixed, or following the device) and when its day resets.
 
-**Retirement terms.** A delay, a fixed end date, or approval by a named person. Only the rule's owner can start a retirement. Because owner and subject are separate, a partner-held commitment and a parent's rule for a child need no extra machinery.
+**Retirement terms.** A delay, a fixed end date, or approval by a named person (all primary terms that are set must be met), plus an optional `or_event` buyout matching a signed `app.*` event from a named client (such as a payment receipt) that retires the block immediately as an alternative. Only the rule's owner can start a retirement. Because owner and subject are separate, a partner-held commitment and a parent's rule for a child need no extra machinery.
 
 ### How rules combine
 

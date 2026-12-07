@@ -12,8 +12,9 @@ name = "mast"
 path = "src/main.rs"
 
 [dependencies]
-mast-model.workspace = true
-mast-api = { workspace = true, features = ["client"] }
+mast-model = { workspace = true, features = ["schema"] }
+mast-api = { workspace = true, features = ["client", "schema"] }
+mast-catalog.workspace = true
 anyhow = "1"
 clap.workspace = true
 chrono = { workspace = true, features = ["clock"] }

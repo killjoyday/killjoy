@@ -22,6 +22,8 @@ client = [
 ]
 # An in-memory `Backend` for tests of the server, the CLI and the MCP server.
 testing = ["dep:tokio", "tokio/sync", "dep:mast-catalog"]
+# Derives `schemars::JsonSchema` for templates and rule inputs.
+schema = ["dep:schemars", "mast-model/schema"]
 
 [dependencies]
 mast-model.workspace = true
@@ -39,6 +41,7 @@ http-body-util = { workspace = true, optional = true }
 serde_urlencoded = { workspace = true, optional = true }
 mast-catalog = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Turns the features on for this crate's own tests.

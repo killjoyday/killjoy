@@ -316,9 +316,9 @@ impl Reader<'_> {
                                 section: u.usage.section.clone(),
                                 local: None,
                             };
-                            if engine
-                                .rule_matches_activity(self.facts, now, &rule, &u.device, &activity)
-                            {
+                            if engine.aggregate_matches_activity(
+                                self.facts, now, &rule, a.index, &u.device, &activity,
+                            ) {
                                 other_counted.push(CountedPiece {
                                     event: u.event.clone(),
                                     device: Some(u.device.clone()),
@@ -369,10 +369,11 @@ impl Reader<'_> {
                                     section: front.section.clone(),
                                     local: None,
                                 };
-                                engine.rule_matches_activity(
+                                engine.aggregate_matches_activity(
                                     self.facts,
                                     now,
                                     &rule,
+                                    a.index,
                                     &event.sender,
                                     &activity,
                                 )

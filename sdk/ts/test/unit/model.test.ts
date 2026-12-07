@@ -133,5 +133,39 @@ describe("schemas", () => {
     expect(() => validateRule({ ...block, when: { all: [{ not: { between: { from: 5, to: 5 } } }] } })).toThrowError(
       /end after/,
     );
+    expect(() =>
+      validateRule({
+        ...block,
+        unless: { when: "always", url: "javascript:alert(1)" },
+      }),
+    ).toThrowError(/https:\/\//);
+    expect(() =>
+      validateRule({
+        ...block,
+        retire: {
+          delay_ms: 0,
+          or_event: { type: "core/attestation", from: "c_22223333444455556666777722" },
+        },
+      }),
+    ).toThrowError(/app\.<name>\/<event>/);
+    const crossTarget = Rule.parse({
+      ...block,
+      min_version: 1,
+      unless: {
+        when: {
+          aggregate: {
+            source: "target_seconds",
+            target: { any: [{ category: "reading" }] },
+            window: "day",
+            cmp: "at_least",
+            value: 1800,
+          },
+        },
+        label: "Read 30 minutes",
+        url: "https://read.example/",
+      },
+    });
+    expect(() => validateRule(crossTarget)).toThrowError(/min_version 2/);
+    validateRule({ ...crossTarget, min_version: 2 });
   });
 });

@@ -58,6 +58,7 @@ fn attested(kind: &str, rule: &RuleId, detail: Option<String>) -> Source {
 fn aggregate(source: &Source, window: Window, cmp: Cmp, value: f64) -> Condition {
     Condition::Aggregate(Aggregate {
         source: source.clone(),
+        target: None,
         window,
         scope: Scope::Local,
         cmp,
@@ -92,6 +93,8 @@ pub fn earned_exit(
             aggregate(&claims, Window::Day, Cmp::Under, 2.0),
         ]),
         grants_ms: Some(opens_ms),
+        label: None,
+        url: None,
     }
 }
 
@@ -136,6 +139,7 @@ pub fn earlier_earned_exit(exit: &Exit, rule: &RuleId) -> Option<Exit> {
                     field: Some(field),
                     matching,
                 },
+            target: None,
             window: Window::Day,
             scope: Scope::Local,
             cmp: Cmp::AtLeast,

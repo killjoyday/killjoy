@@ -35,7 +35,7 @@ import {
 } from "./schema.ts";
 
 /** Version of the rule model this SDK writes and understands. */
-export const MODEL_VERSION = 1;
+export const MODEL_VERSION = 2;
 
 const clientId = () => pattern(CLIENT_ID, "a client id");
 const personId = () => pattern(PERSON_ID, "a person id");
@@ -107,6 +107,8 @@ export type Cmp = Infer<typeof Cmp>;
 /** A sum or count of matching events over a window, compared with a threshold. */
 export const Aggregate = object("Aggregate", {
   source: Source,
+  /** Optional target to measure instead of the rule's own target. Requires `min_version >= 2`. */
+  target: optional(Target),
   window: Window,
   scope: withDefault(Scope, () => "shared" as const),
   cmp: Cmp,
@@ -168,6 +170,10 @@ export const Exit = object("Exit", {
   when: Condition,
   /** How long the rule stays lifted once the condition first holds. Absent: for as long as it holds. */
   grants_ms: optional(u64()),
+  /** Optional short label a block screen can show for a custom exit. Display only. */
+  label: optional(string()),
+  /** Optional `https://` URL a block screen can offer to initiate a custom exit. Display only. */
+  url: optional(string()),
 });
 export type Exit = Infer<typeof Exit>;
 
@@ -206,7 +212,18 @@ export const Silence = object("Silence", {
 });
 export type Silence = Infer<typeof Silence>;
 
-/** The terms on which a block can be retired. All that are set must be met. */
+/** A signed `app.*` event that retires a block immediately as an alternative to waiting out its primary retirement terms. */
+export const RetireEvent = object("RetireEvent", {
+  /** An `app.<name>/<event>` type, such as `app.pay/buyout`. */
+  type: string(),
+  /** Only events signed by this client count. */
+  from: clientId(),
+  /** Only events whose `data` has these string values count. */
+  matching: optional(record(string())),
+});
+export type RetireEvent = Infer<typeof RetireEvent>;
+
+/** The terms on which a block can be retired. All primary fields that are set must be met; `or_event` is an alternative. */
 export const RetireTerms = object("RetireTerms", {
   /** How long after a retirement request the rule stops applying. */
   delay_ms: withDefault(u64(), () => 0),
@@ -214,6 +231,8 @@ export const RetireTerms = object("RetireTerms", {
   not_before: optional(timeMs()),
   /** An approval by a client of this person is also required. */
   approver: optional(personId()),
+  /** An alternative signed event that retires the block immediately when received by the relay. */
+  or_event: optional(RetireEvent),
 });
 export type RetireTerms = Infer<typeof RetireTerms>;
 
@@ -248,12 +267,31 @@ function invalidRule(detail: string): MastError {
   return new MastError("invalid_argument", `invalid rule: ${detail}`);
 }
 
+function conditionUsesAggregateTarget(condition: Condition): boolean {
+  if (condition === "always") return false;
+  if ("all" in condition) return condition.all.some(conditionUsesAggregateTarget);
+  if ("any" in condition) return condition.any.some(conditionUsesAggregateTarget);
+  if ("not" in condition) return conditionUsesAggregateTarget(condition.not);
+  if ("aggregate" in condition) return condition.aggregate.target !== undefined;
+  return false;
+}
+
+/** The lowest model version needed to evaluate `rule`. */
+export function requiredRuleVersion(rule: Pick<Rule, "when" | "unless">): number {
+  const needsV2 = conditionUsesAggregateTarget(rule.when) || (rule.unless !== undefined && conditionUsesAggregateTarget(rule.unless.when));
+  return needsV2 ? 2 : 1;
+}
+
 function validateCondition(condition: Condition): void {
   if (condition === "always") return;
   if ("all" in condition) condition.all.forEach(validateCondition);
   else if ("any" in condition) condition.any.forEach(validateCondition);
   else if ("not" in condition) validateCondition(condition.not);
-  else if ("schedule" in condition) {
+  else if ("aggregate" in condition) {
+    if (condition.aggregate.target !== undefined && typeof condition.aggregate.source === "object") {
+      throw invalidRule("an events aggregate cannot set target");
+    }
+  } else if ("schedule" in condition) {
     const { start, end, days } = condition.schedule;
     if (start >= 24 * 60 || end >= 24 * 60) throw invalidRule("schedule times must be minutes of the day");
     if (days?.some((day) => day < 1 || day > 7)) throw invalidRule("schedule days must be 1 to 7");
@@ -275,7 +313,27 @@ export function validateRule(rule: Rule): void {
   if (rule.kind === "allow" && rule.unless !== undefined) throw invalidRule("an allow has no exit");
   if (rule.time.day_resets >= 24 * 60) throw invalidRule("day_resets must be a minute of the day");
   validateCondition(rule.when);
-  if (rule.unless) validateCondition(rule.unless.when);
+  if (rule.unless) {
+    validateCondition(rule.unless.when);
+    if (rule.unless.url !== undefined) {
+      const url = rule.unless.url;
+      const valid =
+        url.startsWith("https://") &&
+        url.length > "https://".length &&
+        !url.startsWith("https:///") &&
+        !/[\s\u0000-\u001f\u007f]/.test(url);
+      if (!valid) throw invalidRule("exit url must be an https:// URL with no whitespace");
+    }
+  }
+  if (rule.retire.or_event !== undefined) {
+    if (!APP_EVENT_TYPE.test(rule.retire.or_event.type)) {
+      throw invalidRule(`retire.or_event.type "${rule.retire.or_event.type}" must be an app.<name>/<event> type`);
+    }
+  }
+  const required = requiredRuleVersion(rule);
+  if (rule.min_version < required) {
+    throw invalidRule(`rule requires min_version ${required} or higher`);
+  }
 }
 
 // --- Events ----------------------------------------------------------------

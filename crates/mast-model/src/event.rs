@@ -490,6 +490,7 @@ pub const RELEASE_DELAY_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// Puts a member under a label, or takes it out. Adding is instant. A removal
 /// counts against each block after that block's delay, like an allow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Mapping {
     pub op: MappingOp,
     /// An app, a domain (and its subdomains), a service, or a section of a
@@ -526,6 +527,7 @@ impl Mapping {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum MappingOp {
     Add,
@@ -533,6 +535,7 @@ pub enum MappingOp {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Label {
     #[serde(deserialize_with = "crate::rule::deserialize_category")]

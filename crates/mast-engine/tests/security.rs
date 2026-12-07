@@ -158,8 +158,11 @@ fn another_persons_app_cannot_open_an_unnamed_exit() {
             scope: Scope::Local,
             cmp: Cmp::AtLeast,
             value: 1.0,
+            target: None,
         }),
         grants_ms: None,
+        label: None,
+        url: None,
     });
     w.rule(&phone(), Some(t()), &b);
     w.app_event(
@@ -246,6 +249,7 @@ fn way_through(kind: &str, detail: Option<&str>) -> Rule {
                 scope: Scope::Local,
                 cmp: Cmp::AtLeast,
                 value: 1.0,
+                target: None,
             }),
             Condition::Aggregate(Aggregate {
                 source: uses,
@@ -253,9 +257,12 @@ fn way_through(kind: &str, detail: Option<&str>) -> Rule {
                 scope: Scope::Local,
                 cmp: Cmp::Under,
                 value: 2.0,
+                target: None,
             }),
         ]),
         grants_ms: Some(20 * MIN as u64),
+        label: None,
+        url: None,
     });
     rule
 }

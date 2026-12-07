@@ -167,10 +167,15 @@ fn lists_tools_and_calls_each() {
         names,
         [
             "add_block",
+            "add_block_from_template",
             "add_event",
+            "decide",
+            "explain_rule",
             "list_events",
             "list_rules",
+            "lookup_catalog",
             "propose",
+            "status",
             "usage_detail",
             "usage_summary"
         ]
@@ -183,6 +188,38 @@ fn lists_tools_and_calls_each() {
         .unwrap()
         .clone();
     assert!(summary_tool["inputSchema"]["properties"]["from"].is_object());
+    // `add_block` advertises the real Rule schema instead of an opaque value.
+    let add_block_tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "add_block")
+        .unwrap()
+        .clone();
+    assert!(
+        add_block_tool["inputSchema"]["$defs"]["RuleInputSchema"]["properties"]["retire"]
+            .is_object()
+            || add_block_tool["inputSchema"]["properties"]["rule"]["properties"]["retire"]
+                .is_object(),
+        "add_block schema should describe Rule fields: {add_block_tool}"
+    );
+
+    let status = mcp.ok("status", json!({}));
+    assert_eq!(status["person"], testing::PERSON);
+    assert_eq!(status["device"], testing::DEVICE);
+
+    let catalog = mcp.ok("lookup_catalog", json!({ "query": "youtube" }));
+    assert!(
+        catalog["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "youtube"),
+        "expected youtube in catalog lookup: {catalog}"
+    );
+
+    let decision = mcp.ok("decide", json!({ "domain": "youtube.com" }));
+    assert_eq!(decision["allowed"], true);
 
     let from = now.minus(3_600_000).0;
     let to = now.plus(1000).0;
@@ -224,6 +261,21 @@ fn lists_tools_and_calls_each() {
     assert_eq!(rules["rules"][0]["in_force"], true);
 
     let rule_id = added["rule"]["id"].as_str().unwrap().to_owned();
+    let explained = mcp.ok("explain_rule", json!({ "rule": rule_id }));
+    assert_eq!(explained["rule"], rule_id);
+
+    let from_tpl = mcp.ok(
+        "add_block_from_template",
+        json!({
+            "template": "daily_limit",
+            "params": {
+                "target": { "any": [{ "category": "video" }] },
+                "limit_seconds": 1800
+            }
+        }),
+    );
+    assert_eq!(from_tpl["rule"]["kind"], "block");
+
     let proposed = mcp.ok(
         "propose",
         json!({
@@ -259,7 +311,7 @@ fn lists_tools_and_calls_each() {
     let calls = server.backend.calls();
     assert_eq!(calls.get("retire_rule"), None);
     let rules = mcp.ok("list_rules", json!({}));
-    assert_eq!(rules["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(rules["rules"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -322,9 +374,25 @@ fn refuses_what_agents_may_not_do() {
         json!({ "mapping": { "op": "add" }, "reason": "x" }),
     );
 
+    let text = mcp.refused(
+        "add_block_from_template",
+        json!({
+            "template": "focus_session",
+            "params": {
+                "target": { "any": [{ "category": "video" }] },
+                "duration_ms": 25 * 3_600_000i64
+            }
+        }),
+    );
+    assert!(text.contains("not_before"), "{text}");
+
+    let text = mcp.refused("decide", json!({}));
+    assert!(text.contains("app") || text.contains("domain"), "{text}");
+
     // Nothing reached the rules.
     let calls = server.backend.calls();
     assert_eq!(calls.get("add_rule"), None);
+    assert_eq!(calls.get("add_from_template"), None);
     assert_eq!(calls.get("retire_rule"), None);
 }
 

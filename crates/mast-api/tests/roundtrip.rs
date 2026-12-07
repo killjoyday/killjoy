@@ -451,7 +451,10 @@ async fn rules_retirements_mappings_decisions_and_attestations() {
         terms: Terms::default(),
     });
     let lock = client.add_from_template(&template).await.unwrap();
-    assert_eq!(lock.rule.target, Target::AllExcept(vec![]));
+    assert_eq!(
+        lock.rule.target,
+        Target::AllExcept(vec![Matcher::App("dialer".into())])
+    );
     assert!(lock.rule.retire.not_before.is_some());
 
     let limit = client

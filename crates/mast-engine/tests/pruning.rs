@@ -144,6 +144,7 @@ fn a_long_rolling_window_keeps_the_usage_it_reads() {
         scope: Scope::Local,
         cmp: Cmp::Over,
         value: 40_000.0,
+        target: None,
     });
     let w = two_months(&rule);
     let mut whole = w.engine.clone();
@@ -181,6 +182,7 @@ fn a_rule_added_after_pruning_is_exact_within_the_kept_days() {
         scope: Scope::Local,
         cmp: Cmp::Over,
         value: 3600.0,
+        target: None,
     });
     let rule = w.event(
         &phone(),
@@ -208,6 +210,7 @@ fn unsent_events_and_the_current_session_survive() {
         scope: Scope::Local,
         cmp: Cmp::Over,
         value: 1200.0,
+        target: None,
     });
     let mut w = World::new();
     let start = t().minus(40 * DAY);

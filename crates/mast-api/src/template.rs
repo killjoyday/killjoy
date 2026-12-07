@@ -11,6 +11,7 @@ use crate::ApiError;
 
 /// The request body: `{ "template": "daily_limit", "params": { … } }`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "template", content = "params", rename_all = "snake_case")]
 pub enum Template {
     DailyLimit(DailyLimit),
@@ -23,6 +24,7 @@ pub enum Template {
 
 /// Params every template takes. All are optional.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Terms {
     /// The rule's zone and day reset. Defaults to the device's zone and 04:00.
     #[serde(default)]
@@ -48,6 +50,7 @@ fn default_action() -> Vec<Action> {
 
 /// No more than `limit_seconds` of the target per day, across devices.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct DailyLimit {
     pub target: Target,
     pub limit_seconds: u32,
@@ -62,6 +65,7 @@ pub struct DailyLimit {
 /// the day (an end before the start runs past midnight), on `days` (ISO
 /// weekdays 1 to 7; empty for every day).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Bedtime {
     #[serde(default)]
     pub days: Vec<u8>,
@@ -75,6 +79,7 @@ pub struct Bedtime {
 
 /// Blocks the target for `duration_ms` from `from` (default now).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FocusSession {
     pub target: Target,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +92,7 @@ pub struct FocusSession {
 /// Restricts the target once it has been opened `opens` times within
 /// `within_ms` on one device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BreakTheLoop {
     pub target: Target,
     pub opens: u32,
@@ -101,6 +107,7 @@ pub struct BreakTheLoop {
 /// A daily limit that lifts for `grants_ms` once `earned` reaches `at_least`
 /// today.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct EarnIt {
     pub target: Target,
     pub limit_seconds: u32,
@@ -114,6 +121,7 @@ pub struct EarnIt {
 
 /// Locks the device apart from `allow` for `duration_ms` from now.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LockNow {
     pub duration_ms: u64,
     #[serde(default)]

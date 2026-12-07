@@ -499,17 +499,26 @@ fn source() -> impl Strategy<Value = Source> {
 fn aggregate() -> impl Strategy<Value = Aggregate> {
     (
         source(),
+        prop::option::weighted(0.25, target()),
         window(),
         prop_oneof![Just(Scope::Shared), Just(Scope::Local)],
         prop_oneof![Just(Cmp::Over), Just(Cmp::AtLeast), Just(Cmp::Under)],
         prop::sample::select(vec![0.0, 0.6, 1.0, 2.0, 60.0, 600.0, 3600.0]),
     )
-        .prop_map(|(source, window, scope, cmp, value)| Aggregate {
-            source,
-            window,
-            scope,
-            cmp,
-            value,
+        .prop_map(|(source, agg_target, window, scope, cmp, value)| {
+            let target = if matches!(source, Source::Events { .. }) {
+                None
+            } else {
+                agg_target
+            };
+            Aggregate {
+                source,
+                target,
+                window,
+                scope,
+                cmp,
+                value,
+            }
         })
 }
 
@@ -588,6 +597,7 @@ fn exit_condition() -> impl Strategy<Value = Condition> {
             field: None,
             matching: BTreeMap::new(),
         },
+        target: None,
         window: Window::Day,
         scope: Scope::Shared,
         cmp: Cmp::AtLeast,
@@ -636,6 +646,20 @@ fn rule_spec() -> impl Strategy<Value = RuleSpec> {
             },
             after_ms,
         });
+    let or_event = prop::option::weighted(
+        0.12,
+        (0..2usize, 0..SENDERS as u8, any::<bool>()).prop_map(|(kind, who, matching)| {
+            mast_model::RetireEvent {
+                kind: KINDS[kind].into(),
+                from: sender(who),
+                matching: if matching {
+                    BTreeMap::from([("tag".to_owned(), "a".to_owned())])
+                } else {
+                    BTreeMap::new()
+                },
+            }
+        }),
+    );
     let retire = (
         prop::sample::select(vec![
             0,
@@ -646,12 +670,14 @@ fn rule_spec() -> impl Strategy<Value = RuleSpec> {
         ]),
         prop::option::weighted(0.15, -6..48i64),
         prop::option::weighted(0.15, people()),
+        or_event,
     )
-        .prop_map(|(delay_ms, not_before, approver)| RetireTerms {
+        .prop_map(|(delay_ms, not_before, approver, or_event)| RetireTerms {
             delay_ms,
             // An offset; `shift` adds the start.
             not_before: not_before.map(|hours| TimeMs(hours * HOUR)),
             approver,
+            or_event,
         });
     (
         (
@@ -679,9 +705,8 @@ fn rule_spec() -> impl Strategy<Value = RuleSpec> {
                 (id, block, owner, subject, target),
                 (when, exit, time, on_silence, retire),
                 (shape, sender, in_rules_stream),
-            )| RuleSpec {
-                id,
-                rule: Rule {
+            )| {
+                let mut rule = Rule {
                     id: rule_n(id),
                     kind: if block {
                         RuleKind::Block
@@ -693,9 +718,12 @@ fn rule_spec() -> impl Strategy<Value = RuleSpec> {
                     name: String::new(),
                     target,
                     when,
-                    unless: exit
-                        .filter(|_| block)
-                        .map(|(when, grants_ms)| Exit { when, grants_ms }),
+                    unless: exit.filter(|_| block).map(|(when, grants_ms)| Exit {
+                        when,
+                        grants_ms,
+                        label: None,
+                        url: None,
+                    }),
                     action: if block {
                         vec![Action::Block { close: false }]
                     } else {
@@ -709,10 +737,15 @@ fn rule_spec() -> impl Strategy<Value = RuleSpec> {
                     } else {
                         RetireTerms::default()
                     },
-                },
-                shape,
-                sender,
-                in_rules_stream,
+                };
+                rule.min_version = rule.required_version();
+                RuleSpec {
+                    id,
+                    rule,
+                    shape,
+                    sender,
+                    in_rules_stream,
+                }
             },
         )
 }
@@ -768,7 +801,7 @@ fn op() -> impl Strategy<Value = Op> {
             .prop_map(|(what, sender, recv)| Op::Approve { what, sender, recv }),
         // Mostly the partner's phone, since most rules about someone else
         // are mine about my partner; then my own devices; then anyone.
-        8 => (
+        12 => (
             any::<u8>(),
             prop_oneof![3 => Just(3u8), 2 => 0..3u8, 1 => 0..SENDERS as u8],
             prop::bool::weighted(0.9),
@@ -1148,7 +1181,7 @@ impl Play {
                     0 => {}
                     1 => data["action"] = json!([]),
                     shape => {
-                        data["min_version"] = json!(2);
+                        data["min_version"] = json!(mast_model::MODEL_VERSION + 1);
                         data["when"] = json!({ "something_new": 1 });
                         match shape {
                             3 => data["retire"] = json!("soon"),

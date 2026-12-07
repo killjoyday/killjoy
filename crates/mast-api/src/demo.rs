@@ -1144,7 +1144,7 @@ fn rules(
             "id": future, "kind": "block", "name": "Shared with a newer phone app",
             "target": { "any": [{ "service": "tiktok" }] },
             "action": [{ "do": "block" }],
-            "min_version": 2,
+            "min_version": mast_model::MODEL_VERSION + 1,
             "retire": { "delay_ms": 604_800_000 }
         })),
         now.minus(DAY + 5 * HOUR),

@@ -1258,6 +1258,7 @@ impl NewRule {
 
     /// Fills in the defaults, parses and validates the rule.
     pub fn into_rule(mut self, id: RuleId, person: &PersonId) -> Result<Rule, ApiError> {
+        let explicit_version = self.0.contains_key("min_version");
         let fill = |value: &str| serde_json::Value::String(value.to_owned());
         self.0.entry("id").or_insert_with(|| fill(id.as_str()));
         self.0
@@ -1266,8 +1267,11 @@ impl NewRule {
         self.0
             .entry("subject")
             .or_insert_with(|| fill(person.as_str()));
-        let rule: Rule = serde_json::from_value(serde_json::Value::Object(self.0))
+        let mut rule: Rule = serde_json::from_value(serde_json::Value::Object(self.0))
             .map_err(|e| ApiError::bad_request(format!("malformed rule: {e}")))?;
+        if !explicit_version {
+            rule.min_version = rule.min_version.max(rule.required_version());
+        }
         rule.validate()
             .map_err(|e| ApiError::bad_request(e.to_string()))?;
         Ok(rule)

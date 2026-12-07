@@ -187,6 +187,7 @@ fn silent_limit(w: &mut World, cmp: Cmp) {
             scope: Scope::Shared,
             cmp,
             value: 1800.0,
+            target: None,
         }),
         DAY,
     );
@@ -250,6 +251,7 @@ fn an_unlock_dated_ahead_of_the_clock_is_announced() {
         scope: Scope::Local,
         cmp: Cmp::Over,
         value: 300.0,
+        target: None,
     });
     w.rule(&phone(), Some(t().minus(DAY)), &rule);
     unlock(&mut w, t().minus(HOUR), t().minus(HOUR));
@@ -279,6 +281,7 @@ fn an_unlock_resets_a_session_count_of_other_events() {
         scope: Scope::Shared,
         cmp: Cmp::AtLeast,
         value: 1.0,
+        target: None,
     });
     w.rule(&phone(), Some(t().minus(DAY)), &rule);
     unlock(&mut w, t().minus(HOUR), t().minus(HOUR));

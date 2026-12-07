@@ -14,11 +14,11 @@ use mast_model::{
     Directory, DirectoryEntry, Envelope, EventId, Exit, Floating, Foreground, Front, GrantPayload,
     Heartbeat, Label, Mapping, MappingOp, Matcher, Notification, PairingRequest, PairingResponse,
     PersonAdmitted, PersonAnswer, PersonId, PersonInvite, Presence, PresenceState, Proposal,
-    PrunePayload, Receipt, ReceiptKind, Release, Report, Retire, RetireTerms, RevocationPayload,
-    Rule, RuleCaps, RuleId, RuleKind, RuleTime, Schedule, Scope, Session, SessionCause,
-    SessionKind, Silence, SilencePolicy, Snapshot, Source, StreamClass, StreamId, StreamKeyPayload,
-    StreamOp, Target, TimeMs, Total, Usage, Window, Zone, ALL_STREAMS, GRANT_CONTEXT,
-    PERSON_CONTEXT, SLOT_CONTEXT,
+    PrunePayload, Receipt, ReceiptKind, Release, Report, Retire, RetireEvent, RetireTerms,
+    RevocationPayload, Rule, RuleCaps, RuleId, RuleKind, RuleTime, Schedule, Scope, Session,
+    SessionCause, SessionKind, Silence, SilencePolicy, Snapshot, Source, StreamClass, StreamId,
+    StreamKeyPayload, StreamOp, Target, TimeMs, Total, Usage, Window, Zone, ALL_STREAMS,
+    GRANT_CONTEXT, PERSON_CONTEXT, SLOT_CONTEXT,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -1555,6 +1555,7 @@ fn model() -> Value {
     let aggregate = |source, window, scope, cmp, value| {
         Condition::Aggregate(Aggregate {
             source,
+            target: None,
             window,
             scope,
             cmp,
@@ -1621,13 +1622,14 @@ fn model() -> Value {
                 Cmp::Under,
                 15.5,
             ),
-            aggregate(
-                Source::TargetSeconds,
-                Window::Session,
-                Scope::Local,
-                Cmp::Over,
-                600.0,
-            ),
+            Condition::Aggregate(Aggregate {
+                source: Source::TargetSeconds,
+                target: Some(Target::Any(vec![Matcher::Category("reading".into())])),
+                window: Window::Session,
+                scope: Scope::Local,
+                cmp: Cmp::Over,
+                value: 600.0,
+            }),
         ]),
         unless: Some(Exit {
             when: aggregate(
@@ -1643,6 +1645,8 @@ fn model() -> Value {
                 30.0,
             ),
             grants_ms: Some(1_800_000),
+            label: Some("Log 30m of workout".into()),
+            url: Some("https://workout.example/log".into()),
         }),
         action: vec![
             Action::Inform,
@@ -1669,11 +1673,16 @@ fn model() -> Value {
             policy: SilencePolicy::CountAsUsage,
             after_ms: 900_000,
         },
-        min_version: 1,
+        min_version: 2,
         retire: RetireTerms {
             delay_ms: 86_400_000,
             not_before: Some(TimeMs(T0 + 7 * TimeMs::DAY)),
             approver: Some(partner.clone()),
+            or_event: Some(RetireEvent {
+                kind: "app.pay/buyout".into(),
+                from: app.client_id().clone(),
+                matching: [("rule".to_owned(), rule_id("rule: video budget").to_string())].into(),
+            }),
         },
     };
     let allow = Rule {
@@ -1699,6 +1708,7 @@ fn model() -> Value {
             delay_ms: 0,
             not_before: None,
             approver: None,
+            or_event: None,
         },
     };
     // What an agent with an `add_block` cap of one hour may add.
@@ -1725,6 +1735,7 @@ fn model() -> Value {
             delay_ms: 3_600_000,
             not_before: None,
             approver: None,
+            or_event: None,
         },
     };
     for rule in [&block, &allow, &capped] {

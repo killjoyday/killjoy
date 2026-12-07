@@ -48,7 +48,12 @@ export function previewRule(template: Template, id: string, person: string, now:
     time: { zone: p.time?.zone ?? 'device', day_resets: p.time?.day_resets ?? 240 },
     on_silence: { policy: 'ignore', after_ms: 900_000 },
     min_version: MODEL_VERSION,
-    retire: { delay_ms: p.retire?.delay_ms ?? 0, ...(p.retire?.not_before !== undefined ? { not_before: p.retire.not_before } : {}), ...(p.retire?.approver ? { approver: p.retire.approver } : {}) },
+    retire: {
+      delay_ms: p.retire?.delay_ms ?? 0,
+      ...(p.retire?.not_before !== undefined ? { not_before: p.retire.not_before } : {}),
+      ...(p.retire?.approver ? { approver: p.retire.approver } : {}),
+      ...(p.retire?.or_event ? { or_event: p.retire.or_event } : {}),
+    },
   });
   const notBefore = (rule: Rule, end: TimeMs): Rule => ({
     ...rule,
@@ -63,7 +68,7 @@ export function previewRule(template: Template, id: string, person: string, now:
     case 'bedtime': {
       const t = template.params;
       const schedule = t.days?.length ? { days: t.days, start: t.start, end: t.end } : { start: t.start, end: t.end };
-      return base(name, { all_except: [] }, { schedule }, lockOut(t.allow ?? []));
+      return base(name, { all_except: t.allow ?? [] }, { schedule }, lockOut(t.allow ?? []));
     }
     case 'focus_session': {
       const t = template.params;
@@ -93,7 +98,7 @@ export function previewRule(template: Template, id: string, person: string, now:
     case 'lock_now': {
       const t = template.params;
       const to = now + t.duration_ms;
-      return notBefore(base(name, { all_except: [] }, { between: { from: now, to } }, lockOut(t.allow ?? [])), to);
+      return notBefore(base(name, { all_except: t.allow ?? [] }, { between: { from: now, to } }, lockOut(t.allow ?? [])), to);
     }
   }
 }

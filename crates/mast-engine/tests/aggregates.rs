@@ -106,6 +106,7 @@ fn local_scope_uses_only_this_device() {
             scope: Scope::Local,
             cmp: Cmp::Over,
             value: 1800.0,
+            target: None,
         }),
         DAY,
     );
@@ -192,6 +193,7 @@ fn events_sources_filter_by_sender_and_data() {
             scope: Scope::Shared,
             cmp: Cmp::AtLeast,
             value: 1.0,
+            target: None,
         }),
         0,
     );
@@ -277,6 +279,7 @@ fn opens_counted(w: &mut World, name: &str, target: Target, time: TimeMs) -> f64
             scope: Scope::Local,
             cmp: Cmp::AtLeast,
             value: 100.0,
+            target: None,
         }),
         0,
     );
@@ -345,6 +348,7 @@ fn a_limit_on_opens_of_a_site_blocks_it() {
             scope: Scope::Local,
             cmp: Cmp::AtLeast,
             value: 3.0,
+            target: None,
         }),
         0,
     );
@@ -380,6 +384,7 @@ fn items_scrolled_are_summed() {
             scope: Scope::Local,
             cmp: Cmp::AtLeast,
             value: 15.0,
+            target: None,
         }),
         0,
     );
@@ -444,6 +449,7 @@ fn a_weekly_limit_runs_monday_to_monday() {
             scope: Scope::Shared,
             cmp: Cmp::Over,
             value: 2.0 * 3600.0,
+            target: None,
         }),
         0,
     );
@@ -475,6 +481,7 @@ fn mapping_where_opens_came_from_into_the_target_waits_like_an_allow() {
             scope: Scope::Local,
             cmp: Cmp::AtLeast,
             value: 3.0,
+            target: None,
         }),
         DAY,
     );
