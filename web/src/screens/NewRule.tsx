@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
-import type { Action, Approver, Matcher, RetireTerms, Source, Target, Template, TemplateName, WayCap } from '../api/types';
+import type { Action, Approver, Matcher, NewRule as NewRuleBody, RetireTerms, Source, Target, Template, TemplateName, WayCap } from '../api/types';
 import { item, type Item } from '../lib/builder';
 import { retireText, ruleParagraph, ruleSentence } from '../lib/describe';
 import { durationWords } from '../lib/format';
@@ -30,6 +30,22 @@ export function NewRule({ template }: { template: string | null }) {
           </div>
         </header>
         <Builder key={from ?? 'new'} fromId={from} />
+      </div>
+    );
+  }
+  if (template === 'json') {
+    return (
+      <div class="page">
+        <p class="small" style={{ marginBottom: '8px' }}>
+          <a href={href('rules')}>Rules</a> / <a href={href('rules/new')}>New rule</a>
+        </p>
+        <header class="page-head">
+          <div>
+            <h1>JSON rule</h1>
+            <p>Write a rule directly in JSON for options not in the editor. The id, owner, and subject fields are filled in automatically.</p>
+          </div>
+        </header>
+        <JsonRuleForm />
       </div>
     );
   }
@@ -71,6 +87,82 @@ export function NewRule({ template }: { template: string | null }) {
         <a href={href('rules/new/build')}>
           <strong>Build your own</strong>
           <span>Blocks and allows with any target, conditions, exits and terms.</span>
+        </a>
+        <a href={href('rules/new/json')}>
+          <strong>JSON rule</strong>
+          <span>Write a rule directly in JSON for options not in the editor.</span>
+        </a>
+      </div>
+    </div>
+  );
+}
+
+const STARTER_JSON = JSON.stringify(
+  {
+    kind: 'block',
+    name: 'No video on weekday mornings',
+    target: { any: [{ category: 'video' }] },
+    when: { schedule: { days: [1, 2, 3, 4, 5], start: 360, end: 720 } },
+    action: [{ do: 'block', close: false }],
+    retire: { delay_ms: 3_600_000 },
+  },
+  null,
+  2,
+);
+
+function JsonRuleForm() {
+  const [text, setText] = useState(STARTER_JSON);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const offline = connection.value === 'offline';
+
+  const submit = async () => {
+    setError(null);
+    let parsed: NewRuleBody;
+    try {
+      parsed = JSON.parse(text) as NewRuleBody;
+    } catch (e) {
+      setError(`Invalid JSON: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    setBusy(true);
+    try {
+      const added = await api.addRule(parsed);
+      await refreshRules();
+      go(`rules/${added.rule.id}`);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div class="stack measure">
+      <p class="small muted">Rules can’t be edited after they start.</p>
+      <Field label="Rule JSON">
+        <textarea
+          class="mono"
+          rows={14}
+          spellcheck={false}
+          value={text}
+          onInput={(e) => {
+            setText(e.currentTarget.value);
+            setError(null);
+          }}
+        />
+      </Field>
+      {error && (
+        <p class="error-text" role="alert">
+          {error}
+        </p>
+      )}
+      <div class="row">
+        <button type="button" class="button primary" disabled={busy || offline} onClick={() => void submit()}>
+          {busy ? 'Starting…' : 'Start rule'}
+        </button>
+        <a class="button quiet fog" href={href('rules/new')}>
+          Back
         </a>
       </div>
     </div>

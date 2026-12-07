@@ -8,8 +8,8 @@ import { addDays, dayStart } from '../lib/time';
 import { basisNote, groupIntervals, groupKey, groupName, intervalSeconds, intervalTitle, totalSeconds, USAGE_TYPES } from '../lib/usage';
 import { useDebounced, useLoad, useStoredState, useWatch } from '../state/hooks';
 import { api, clientName, ctx, current, devices, now, rules, status, zone } from '../state/store';
-import { Bars, DayTimeline, type TimelineLane } from '../ui/charts';
-import { Empty, ErrorState, Loading, Segmented } from '../ui/common';
+import { Bars, DayLine, DayTimeline, hourlyTotals, scheduleBands, WeekBars, type TimelineLane, type WeekBarDay } from '../ui/charts';
+import { Empty, ErrorState, Loading, Meter, Segmented, TotalFigure } from '../ui/common';
 import { categoryName, serviceName } from '../lib/catalog';
 import { DetailNote } from '../ui/rights';
 import { MissingRulesNotice } from '../ui/missing';
@@ -35,6 +35,8 @@ interface Week {
   totalFullDay: number;
   opensByNow: number;
   notificationsByNow: number;
+  /** The previous 6 days' totals, oldest first, for Android-style WeekBars. */
+  daily: { start: TimeMs; seconds: number }[];
 }
 
 async function loadDay(from: TimeMs, to: TimeMs): Promise<DayData> {
@@ -61,12 +63,17 @@ async function loadWeek(today: TimeMs, elapsed: number, by: GroupBy, tz: string)
     const start = dayStart(e.time, tz);
     return e.time - start <= elapsed;
   };
+  const daily = starts
+    .slice(0, 6)
+    .map((s, idx) => ({ start: s, seconds: full[idx]?.total_seconds ?? 0 }))
+    .reverse();
   return {
     byNow,
     totalByNow: partial.reduce((a, d) => a + d.total_seconds, 0) / 7,
     totalFullDay: full.reduce((a, d) => a + d.total_seconds, 0) / 7,
     opensByNow: sessions.filter((e) => (e.data as { kind?: string }).kind === 'open' && sinceStart(e)).length / 7,
     notificationsByNow: notifications.filter(sinceStart).length / 7,
+    daily,
   };
 }
 
@@ -96,11 +103,16 @@ export function Today() {
   const [by, setBy] = useStoredState<GroupBy>('today.by', 'category');
   const [device, setDevice] = useStoredState<string>('today.device', 'all');
   const [selected, setSelected] = useState<string | null>(null);
+  const [pickedDay, setPickedDay] = useState<TimeMs | null>(null);
+
+  const activeDay = pickedDay !== null && pickedDay < today ? pickedDay : today;
+  const isToday = activeDay === today;
+  const dayEnd = addDays(activeDay, 1, tz);
 
   // Reload when the day changes, not on every tick of the clock.
   // And every minute: the interval in front grows without an event for it.
   const minute = Math.floor(t / 60_000);
-  const day = useLoad(() => loadDay(today, addDays(today, 1, tz)), [today, tz, minute]);
+  const day = useLoad(() => loadDay(activeDay, dayEnd), [activeDay, dayEnd, tz, isToday ? minute : 0]);
   const elapsed = Math.max(60_000, t - today);
   // The comparison moves slowly; refresh it every quarter hour of the day.
   const quarter = Math.floor(elapsed / (15 * 60_000));
@@ -108,7 +120,7 @@ export function Today() {
 
   const reloadDay = useDebounced(day.reload, 1500);
   useWatch((m) => {
-    if (m.kind === 'event' && [...USAGE_TYPES, 'core/session', 'core/notification'].includes(m.event.type) && m.event.time >= today) reloadDay();
+    if (isToday && m.kind === 'event' && [...USAGE_TYPES, 'core/session', 'core/notification'].includes(m.event.type) && m.event.time >= today) reloadDay();
   });
 
   const deviceList = myDevices();
@@ -123,6 +135,27 @@ export function Today() {
   const opens = sessions.filter((e) => (e.data as { kind?: string }).kind === 'open');
   const groups = useMemo(() => groupIntervals(intervals, by), [intervals, by]);
 
+  const hours = useMemo(() => hourlyTotals(intervals, activeDay, dayEnd), [intervals, activeDay, dayEnd]);
+  const bands = useMemo(
+    () => (isToday ? scheduleBands(rules.value ?? [], activeDay, dayEnd, tz) : []),
+    [isToday, rules.value, activeDay, dayEnd, tz],
+  );
+  const weekDays: WeekBarDay[] = useMemo(() => {
+    const shortFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', timeZone: tz });
+    const fullFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long', timeZone: tz });
+    const prior = week.data?.daily ?? Array.from({ length: 6 }, (_, i) => ({ start: addDays(today, -(6 - i), tz), seconds: 0 }));
+    const all = [...prior, { start: today, seconds: isToday ? total : (prior.find((d) => d.start === today)?.seconds ?? 0) }];
+    return all.map((d) => {
+      const probe = new Date(d.start + 12 * 3600_000);
+      return {
+        start: d.start,
+        shortLabel: shortFmt.format(probe).slice(0, 2),
+        fullLabel: fullFmt.format(probe),
+        seconds: d.seconds,
+      };
+    });
+  }, [week.data, today, isToday, total, tz]);
+
   const deviceOptions: [string, string][] = [['all', 'All devices'], ...deviceList.map((d) => [d.id, d.name] as [string, string])];
 
   return (
@@ -130,7 +163,7 @@ export function Today() {
       <header class="page-head">
         <div>
           <h1>Today</h1>
-          <p>{date(t, tz, t)}</p>
+          <p>{date(isToday ? t : activeDay + 12 * 3600_000, tz, t)}</p>
         </div>
         {deviceList.length > 1 && <Segmented label="Device" value={device} options={deviceOptions} onChange={setDevice} />}
       </header>
@@ -146,25 +179,48 @@ export function Today() {
           <section class="section" aria-label="Totals">
             <div class="figures">
               <div class="figure">
-                <div class="value">{duration(total)}</div>
+                <TotalFigure seconds={total} />
                 <div class="label">Screen time{device === 'all' ? ' across devices' : ` on ${clientName(device)}`}</div>
-                {week.data && device === 'all' && <Comparison today={total} usual={week.data.totalByNow} unit="time" />}
+                {week.data && device === 'all' && isToday && <Comparison today={total} usual={week.data.totalByNow} unit="time" />}
               </div>
               <div class="figure">
                 <div class="value small-value">{count(opens.length)}</div>
                 <div class="label">Opens</div>
-                {week.data && device === 'all' && <Comparison today={opens.length} usual={week.data.opensByNow} unit="count" />}
+                {week.data && device === 'all' && isToday && <Comparison today={opens.length} usual={week.data.opensByNow} unit="count" />}
               </div>
               <div class="figure">
                 <div class="value small-value">{count(notifications.length)}</div>
                 <div class="label">Notifications</div>
-                {week.data && device === 'all' && <Comparison today={notifications.length} usual={week.data.notificationsByNow} unit="count" />}
+                {week.data && device === 'all' && isToday && <Comparison today={notifications.length} usual={week.data.notificationsByNow} unit="count" />}
               </div>
               {week.data && device === 'all' && (
                 <div class="figure">
                   <div class="value small-value">{duration(week.data.totalFullDay)}</div>
                   <div class="label">Daily average, last 7 days</div>
                 </div>
+              )}
+            </div>
+            <div style={{ marginTop: '20px' }}>
+              <DayLine
+                hours={hours}
+                dayStartMs={activeDay}
+                dayEndMs={dayEnd}
+                zone={tz}
+                bands={bands}
+                now={isToday ? t : null}
+                totalSeconds={total}
+              />
+              <WeekBars
+                days={weekDays}
+                selectedStart={activeDay}
+                onSelect={(start) => setPickedDay(start === today ? null : start)}
+              />
+              {!isToday && (
+                <p style={{ marginTop: '10px' }}>
+                  <button type="button" class="link-button small" onClick={() => setPickedDay(null)}>
+                    Back to today
+                  </button>
+                </p>
               )}
             </div>
           </section>
@@ -465,7 +521,14 @@ function NowPanel() {
               <li key={r.rule.id}>
                 <a href={href(`rules/${r.rule.id}`)}>{r.rule.name || 'Unnamed rule'}</a>
                 <div class="small muted">{stateText(r, c).label}. It would otherwise apply to {matcherSummary(r)}.</div>
-                {prog && <div class="small faint num">{prog.inline}</div>}
+                {prog && r.progress && (
+                  <div style={{ marginTop: '6px' }}>
+                    <div class="small faint num" style={{ marginBottom: '4px' }}>
+                      {prog.inline}
+                    </div>
+                    <Meter fraction={r.progress.limit > 0 ? r.progress.value / r.progress.limit : 1} holding={false} />
+                  </div>
+                )}
               </li>
             );
           })}
@@ -488,6 +551,17 @@ function NowPanel() {
           ))}
         </ul>
       )}
+      <div class="quick-actions">
+        <a class="button small" href={href('rules/new/focus_session')}>
+          Focus session
+        </a>
+        <a class="button small" href={href('rules/new/lock_now')}>
+          Lock now
+        </a>
+        <a class="button quiet small" href={href('rules/new')}>
+          Add a rule
+        </a>
+      </div>
     </section>
   );
 }
@@ -520,7 +594,14 @@ function BlockNow({ state }: { state: RuleState }) {
         )}
       </div>
       <div class="small muted">{why}</div>
-      {prog && <div class="small faint num">{prog.inline}</div>}
+      {prog && state.progress && (
+        <div style={{ marginTop: '6px' }}>
+          <div class="small faint num" style={{ marginBottom: '4px' }}>
+            {prog.inline}
+          </div>
+          <Meter fraction={state.progress.limit > 0 ? state.progress.value / state.progress.limit : 1} holding />
+        </div>
+      )}
       {by && <div class="small faint">Added by {by}</div>}
       {state.retiring?.[0]?.at !== undefined && <div class="small muted">Retiring {relative(state.retiring[0].at, t)}.</div>}
     </li>

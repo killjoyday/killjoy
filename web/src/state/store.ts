@@ -147,15 +147,33 @@ const proposalsSoon = debounce(() => void refreshProposals(), 500);
 const unlocksSoon = debounce(() => void refreshUnlockRequests(), 500);
 
 let started = false;
+let stopWatch: (() => void) | null = null;
+let stopReachability: (() => void) | null = null;
+let clockTimer: ReturnType<typeof setInterval> | null = null;
 
 /**
  * Answers the screens' calls with `backend`, and hears changes from
  * `following` instead of the local service's /watch. Call before `start`.
+ * Set `options.webApp` to `false` when `backend` talks to a real device
+ * (such as the browser extension's own device node or desktop service).
  */
-export function useBackend(backend: Api, following: typeof watch): void {
+export function useBackend(
+  backend: Api,
+  following: typeof watch,
+  options: { webApp?: boolean } = {},
+): void {
+  stopWatch?.();
+  stopWatch = null;
+  stopReachability?.();
+  stopReachability = null;
+  if (clockTimer) {
+    clearInterval(clockTimer);
+    clockTimer = null;
+  }
+  started = false;
   api = backend;
   follow = following;
-  webApp.value = true;
+  webApp.value = options.webApp ?? true;
   connection.value = 'starting';
 }
 
@@ -163,13 +181,13 @@ export function useBackend(backend: Api, following: typeof watch): void {
 export function start(): void {
   if (started || !api.hasToken()) return;
   started = true;
-  api.onReachability((state) => {
+  stopReachability = api.onReachability((state) => {
     if (state === 'unauthorized') connection.value = 'unauthorized';
     else if (state === 'offline') connection.value = 'offline';
     else if (connection.value !== 'unauthorized') connection.value = 'ok';
   });
-  setInterval(() => (now.value = currentNow()), 20_000);
-  follow(api, {
+  clockTimer = setInterval(() => (now.value = currentNow()), 20_000);
+  stopWatch = follow(api, {
     onOpen: () => {
       epoch.value += 1;
       void refreshStatus();

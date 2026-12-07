@@ -325,7 +325,8 @@ function ConditionEditor({
             </Field>
           </div>
           <p class="help" style={{ marginTop: '6px' }}>
-            Holds while inside any circle or Wi-Fi zone of this place. Fails closed if location is unavailable.
+            Holds while inside any circle or Wi-Fi zone of this place. Fails closed if location is unavailable.{' '}
+            <a href={href('places')}>Manage places</a>
           </p>
           {errors}
         </div>

@@ -3,7 +3,7 @@
 
 import type { ComponentChildren, RefObject } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { TimeMs } from '../api/types';
+import type { Condition, Interval, RuleState, TimeMs } from '../api/types';
 import { clock, duration } from '../lib/format';
 import { HOUR, localParts } from '../lib/time';
 import { focusPoint, useTooltip } from './common';
@@ -302,5 +302,244 @@ export function Strip({ values, max, label }: { values: number[]; max: number; l
         return <rect key={i} class="bar" x={i * (w + g)} y={h - bh} width={w} height={bh} rx={1} />;
       })}
     </svg>
+  );
+}
+
+// --------------------------------------------------- Android DayLine & WeekBars
+
+export interface DayBand {
+  from: number; // 0..1 fraction of day
+  to: number;
+}
+
+/** Splits intervals into 24 hourly buckets (seconds, capped at 3600) starting at `dayStart`. */
+export function hourlyTotals(intervals: Interval[], dayStartMs: TimeMs, dayEndMs: TimeMs): number[] {
+  const buckets = new Array<number>(24).fill(0);
+  const hourMs = Math.max(1, (dayEndMs - dayStartMs) / 24);
+  for (const iv of intervals) {
+    if (iv.over) continue;
+    const s = Math.max(iv.start, dayStartMs);
+    const e = Math.min(iv.end, dayEndMs);
+    if (e <= s) continue;
+    let cursor = s;
+    while (cursor < e) {
+      const idx = Math.min(23, Math.max(0, Math.floor((cursor - dayStartMs) / hourMs)));
+      const slotEnd = dayStartMs + (idx + 1) * hourMs;
+      const chunk = Math.min(e, slotEnd) - cursor;
+      buckets[idx] = Math.min(3600, (buckets[idx] ?? 0) + chunk / 1000);
+      cursor = Math.min(e, slotEnd);
+    }
+  }
+  return buckets;
+}
+
+function collectSchedules(c: Condition | undefined, out: { days?: number[]; start: number; end: number }[]): void {
+  if (!c || c === 'always') return;
+  if ('schedule' in c) out.push(c.schedule);
+  else if ('all' in c) c.all.forEach((child) => collectSchedules(child, out));
+  else if ('any' in c) c.any.forEach((child) => collectSchedules(child, out));
+}
+
+function collectBetweens(c: Condition | undefined, out: { from: TimeMs; to: TimeMs }[]): void {
+  if (!c || c === 'always') return;
+  if ('between' in c) out.push(c.between);
+  else if ('all' in c) c.all.forEach((child) => collectBetweens(child, out));
+  else if ('any' in c) c.any.forEach((child) => collectBetweens(child, out));
+}
+
+/** Where scheduled and timed blocks fall in `[dayStartMs, dayEndMs)`, matching Android `bands()`. */
+export function scheduleBands(rules: RuleState[], dayStartMs: TimeMs, dayEndMs: TimeMs, zone: string): DayBand[] {
+  const DAY_MIN = 1440;
+  const parts = localParts(dayStartMs, zone);
+  const first = parts.hour * 60 + parts.minute;
+  const dayLen = Math.max(1, dayEndMs - dayStartMs);
+  const out: DayBand[] = [];
+  const addMin = (fromMin: number, toMin: number) => {
+    const f = Math.max(fromMin, first);
+    const t = Math.min(toMin, first + DAY_MIN);
+    if (t > f) out.push({ from: (f - first) / DAY_MIN, to: (t - first) / DAY_MIN });
+  };
+
+  for (const r of rules) {
+    if (r.rule.kind !== 'block' || r.awaiting_acceptance || (r.retired !== undefined && r.retired <= dayStartMs)) continue;
+    const betweens: { from: TimeMs; to: TimeMs }[] = [];
+    collectBetweens(r.rule.when, betweens);
+    for (const b of betweens) {
+      const f = (Math.max(b.from, dayStartMs) - dayStartMs) / dayLen;
+      const t = (Math.min(b.to, dayEndMs) - dayStartMs) / dayLen;
+      if (t > f) out.push({ from: f, to: t });
+    }
+    const scheds: { days?: number[]; start: number; end: number }[] = [];
+    collectSchedules(r.rule.when, scheds);
+    for (const s of scheds) {
+      const sMin = s.start;
+      const eMin = s.end > sMin ? s.end : s.end + DAY_MIN;
+      for (const offset of [-1, 0, 1]) {
+        const probe = localParts(dayStartMs + offset * 86_400_000 + 12 * 3600_000, zone);
+        const wd = probe.weekday;
+        if (s.days && s.days.length > 0 && !s.days.includes(wd)) continue;
+        addMin(offset * DAY_MIN + sMin, offset * DAY_MIN + eMin);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The Android DayLine: 24 hourly bars from day reset (default 04:00) to next
+ * reset, a 30 min guide, ruler ticks every hour with labels every 4 hours,
+ * brass bands under the ruler for scheduled/timed blocks, and an ink `now` line.
+ */
+export function DayLine({
+  hours,
+  dayStartMs,
+  dayEndMs,
+  zone,
+  bands = [],
+  now,
+  totalSeconds,
+}: {
+  hours: number[];
+  dayStartMs: TimeMs;
+  dayEndMs: TimeMs;
+  zone: string;
+  bands?: DayBand[];
+  now?: TimeMs | null;
+  totalSeconds: number;
+}) {
+  const [ref, width] = useWidth<HTMLDivElement>();
+  const barsHeight = 96;
+  const rulerY = barsHeight + 6;
+  const bandY = rulerY + 28;
+  const height = bands.length > 0 ? 142 : 124;
+  const slot = width / 24;
+  const gap = 2;
+  const firstHour = localParts(dayStartMs, zone).hour;
+  const nowAt = now != null ? Math.min(1, Math.max(0, (now - dayStartMs) / Math.max(1, dayEndMs - dayStartMs))) : null;
+
+  return (
+    <div ref={ref}>
+      <svg
+        class="chart"
+        width={width}
+        height={height}
+        role="img"
+        aria-label={`Daily usage chart, ${duration(totalSeconds)} total.`}
+      >
+        {/* 30 min half-hour guide */}
+        <line class="grid" x1={0} x2={width} y1={barsHeight / 2} y2={barsHeight / 2} />
+        <text x={width} y={barsHeight / 2 - 4} text-anchor="end">
+          30 min
+        </text>
+        {hours.slice(0, 24).map((sec, idx) => {
+          const left = idx * slot + gap / 2;
+          const barW = Math.max(2, slot - gap);
+          const bh = barsHeight * Math.min(1, Math.max(0, sec / 3600));
+          const upcoming = nowAt !== null && idx / 24 >= nowAt;
+          return (
+            <g key={idx}>
+              {!upcoming && <rect class="seg dim" x={left} y={barsHeight - 2} width={barW} height={2} rx={1} />}
+              {bh > 0 && (
+                <rect
+                  class="seg"
+                  x={left}
+                  y={barsHeight - Math.max(bh, 3)}
+                  width={barW}
+                  height={Math.max(bh, 3)}
+                  rx={2}
+                />
+              )}
+            </g>
+          );
+        })}
+
+        {/* Ruler: 1h short ticks, 4h long ticks with two-digit hour labels */}
+        <line class="tick" x1={0} x2={width} y1={rulerY} y2={rulerY} />
+        {Array.from({ length: 25 }, (_, h) => {
+          const x = Math.min(width - 0.5, Math.max(0.5, h * slot));
+          const long = h % 4 === 0;
+          return (
+            <g key={h}>
+              <line class="tick" x1={x} x2={x} y1={rulerY} y2={rulerY + (long ? 7 : 4)} />
+              {long && h < 24 && (
+                <text x={x + 3} y={rulerY + 19} text-anchor="start">
+                  {String((firstHour + h) % 24).padStart(2, '0')}
+                </text>
+              )}
+            </g>
+          );
+        })}
+
+        {/* Brass strip for scheduled / timed blocks */}
+        {bands.map((b, i) => (
+          <rect
+            key={i}
+            class="band"
+            x={b.from * width}
+            y={bandY}
+            width={Math.max(3, (b.to - b.from) * width)}
+            height={5}
+            rx={2.5}
+          />
+        ))}
+
+        {/* Current time indicator */}
+        {nowAt !== null && (
+          <line
+            class="now"
+            x1={nowAt * width}
+            x2={nowAt * width}
+            y1={0}
+            y2={bands.length > 0 ? bandY + 5 : rulerY + 7}
+          />
+        )}
+      </svg>
+    </div>
+  );
+}
+
+export interface WeekBarDay {
+  start: TimeMs;
+  shortLabel: string;
+  fullLabel: string;
+  seconds: number;
+}
+
+/** Seven daily columns to compare days and pick one (matching Android `WeekBars`). */
+export function WeekBars({
+  days,
+  selectedStart,
+  onSelect,
+}: {
+  days: WeekBarDay[];
+  selectedStart: TimeMs | null;
+  onSelect?: (start: TimeMs) => void;
+}) {
+  const max = Math.max(1800, ...days.map((d) => d.seconds));
+  return (
+    <div class="week-bars" role="tablist" aria-label="Last 7 days">
+      {days.map((d) => {
+        const isSelected = selectedStart === d.start;
+        const pct = Math.min(100, Math.max(4.5, (d.seconds / max) * 100));
+        return (
+          <button
+            key={d.start}
+            type="button"
+            role="tab"
+            class="week-bar-btn"
+            aria-selected={isSelected}
+            aria-label={`${d.fullLabel}, ${duration(d.seconds)}`}
+            onClick={() => onSelect?.(d.start)}
+          >
+            <span class="week-bar-col">
+              <span class="week-bar-fill" style={{ height: `${pct}%` }} />
+            </span>
+            <span class="week-bar-label" aria-hidden="true">
+              {d.shortLabel}
+            </span>
+          </button>
+        );
+      })}
+    </div>
   );
 }

@@ -8,13 +8,15 @@ import { Activity } from './screens/Activity';
 import { Categories } from './screens/Categories';
 import { Devices } from './screens/Devices';
 import { History } from './screens/History';
+import { Places } from './screens/Places';
 import { Proposals } from './screens/Proposals';
 import { RuleDetail, Rules } from './screens/Rules';
+import { Settings } from './screens/Settings';
 import { Mark } from './mark.gen';
 import { NewRule } from './screens/NewRule';
 import { Today } from './screens/Today';
 import { awaitsMe } from './lib/describe';
-import { connection, ctx, now, proposals, rules, status } from './state/store';
+import { connection, ctx, now, proposals, rules, status, unlockRequests } from './state/store';
 
 const SCREENS: [string, string][] = [
   ['today', 'Today'],
@@ -34,6 +36,12 @@ const DASHBOARD_SCREENS: [string, string][] = [...SCREENS, ['account', 'Account'
  */
 export interface Shell {
   screens: [string, string][];
+  /** If true, `screens` replaces the default sidebar list rather than appending to it. */
+  replaceScreens?: boolean;
+  /** Optional compact bottom tab bar for phone-width screens (matching Android TabBar). */
+  bottomTabs?: [string, string][];
+  /** Map a sub-screen to which bottom tab should appear active (e.g. account/devices -> settings). */
+  bottomTabFor?: (screen: string) => string;
   screen: (name: string) => ComponentChildren | null;
   /** Under the screens: who this is, and whether the relay answers. */
   foot: () => ComponentChildren;
@@ -60,10 +68,14 @@ function Screen({ shell }: { shell: Shell | undefined }) {
       return <Activity />;
     case 'categories':
       return <Categories />;
+    case 'places':
+      return <Places />;
     case 'devices':
       return <Devices />;
     case 'account':
       return <Account />;
+    case 'settings':
+      return <Settings />;
     default:
       return <Today />;
   }
@@ -139,10 +151,20 @@ export function App({ shell }: { shell?: Shell } = {}) {
   const c = connection.value;
   const parts = route.value.parts;
   const active = parts[0] ?? 'today';
-  const screens = shell ? [...SCREENS, ...shell.screens] : DASHBOARD_SCREENS;
+  const screens = shell
+    ? shell.replaceScreens
+      ? shell.screens
+      : [...SCREENS, ...shell.screens]
+    : DASHBOARD_SCREENS;
+  const inboxCount =
+    (proposals.value?.length ?? 0) +
+    (rules.value ?? []).filter((r) => awaitsMe(r, ctx.value)).length +
+    (unlockRequests.value ?? []).filter((r) => r.status === 'open' && r.can_answer).length;
+  const bottomTabs = shell?.bottomTabs;
+  const activeBottomTab = shell?.bottomTabFor ? shell.bottomTabFor(active) : active;
 
   useEffect(() => {
-    const name = screens.find(([k]) => k === active)?.[1] ?? 'Today';
+    const name = screens.find(([k]) => k === active)?.[1] ?? (active === 'places' ? 'Places' : active === 'settings' ? 'Settings' : 'Today');
     document.title = `${name} · Mast`;
     // On narrow screens the nav scrolls sideways; keep the current screen in view.
     document.querySelector('.nav a[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -154,7 +176,7 @@ export function App({ shell }: { shell?: Shell } = {}) {
   }
 
   return (
-    <div class="shell">
+    <div class={`shell${bottomTabs ? ' has-bottom-tabs' : ''}`}>
       <a class="skip" href="#main" onClick={(e) => (e.preventDefault(), document.getElementById('main')?.focus())}>
         Skip to content
       </a>
@@ -165,14 +187,14 @@ export function App({ shell }: { shell?: Shell } = {}) {
         </div>
         <ul>
           {screens.map(([key, name]) => {
-            const count = key === 'proposals' ? (proposals.value?.length ?? 0) + (rules.value ?? []).filter((r) => awaitsMe(r, ctx.value)).length : 0;
+            const badge = key === 'proposals' ? inboxCount : 0;
             return (
               <li key={key}>
                 <a href={href(key)} aria-current={active === key ? 'page' : undefined}>
                   <span>{name}</span>
-                  {count > 0 && (
-                    <span class="nav-count num" aria-label={`${count} open`}>
-                      {count}
+                  {badge > 0 && (
+                    <span class="nav-count num" aria-label={`${badge} open`}>
+                      {badge}
                     </span>
                   )}
                 </a>
@@ -211,7 +233,7 @@ export function App({ shell }: { shell?: Shell } = {}) {
                   made. This page reconnects by itself when <code>mastd</code> starts again.
                 </div>
               ))}
-            {!shell && status.value?.account?.revoked && (
+            {status.value?.account?.revoked && (
               <div class="banner" role="alert">
                 <strong>This device was removed from the account.</strong> Existing rules still apply here, and nothing
                 is syncing with your other devices. To rejoin, start a new pairing on{' '}
@@ -223,6 +245,21 @@ export function App({ shell }: { shell?: Shell } = {}) {
           </>
         )}
       </main>
+      {bottomTabs && (
+        <nav class="bottom-tabs" aria-label="Main sections">
+          {bottomTabs.map(([key, name]) => {
+            const badge = key === 'proposals' ? inboxCount : 0;
+            return (
+              <a key={key} href={href(key)} aria-current={activeBottomTab === key ? 'page' : undefined}>
+                <span>
+                  {name}
+                  {badge > 0 ? ` ${badge}` : ''}
+                </span>
+              </a>
+            );
+          })}
+        </nav>
+      )}
     </div>
   );
 }

@@ -319,6 +319,22 @@ export interface StartPairing {
   device_name: string;
 }
 
+export interface JoinAsPerson {
+  relay: string;
+  code: string;
+  device_name: string;
+}
+
+export interface AdmitPerson {
+  code: string;
+}
+
+export interface NewEvent {
+  type: string;
+  time?: TimeMs;
+  data: unknown;
+}
+
 export interface PairingStarted {
   code: string;
   expires_at: TimeMs;

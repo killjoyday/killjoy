@@ -74,6 +74,7 @@ function csp(relayList: string[], accounts: string, headers: boolean): string {
     "script-src 'self' 'wasm-unsafe-eval'",
     "style-src 'self'",
     "img-src 'self'",
+    "font-src 'self'",
     "manifest-src 'self'",
     `connect-src 'self' ${uniqueConnect.join(' ')}`,
     "base-uri 'none'",
