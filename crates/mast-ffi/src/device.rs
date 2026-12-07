@@ -47,7 +47,7 @@ use crate::types::{
     DeviceUsage, EventView, EventsFilter, ExitState, MissingRulesView, Observation,
     ObservationKind, PairingAcceptedView, PairingCancelledView, PairingStartedView,
     PairingStateView, Progress, ReceiptOutcome, ReleaseStartedView, ReleaseView, ReleasesView,
-    Restriction, RuleView,
+    Restriction, RuleView, SiteUsage,
 };
 
 #[derive(Default)]
@@ -301,12 +301,12 @@ impl Device {
 
     /// The blocks that restrict `app` now, showing `site` if it is a browser
     /// showing one. Empty means it may be used.
-    pub fn decide(&self, app: String, site: Option<String>, _at: i64) -> Vec<Restriction> {
+    pub fn decide(&self, app: Option<String>, site: Option<String>, _at: i64) -> Vec<Restriction> {
         let node = self.node();
         self.runtime.block_on(async {
             let Ok(decision) = node
                 .decide(DecideQuery {
-                    app: Some(app),
+                    app,
                     domain: site.as_deref().and_then(site::site),
                 })
                 .await
@@ -550,7 +550,19 @@ impl Device {
     pub fn app_usage(&self, app: String, days: u32, at: i64) -> AppUsageSummary {
         let node = self.node();
         self.runtime
-            .block_on(async { self.build_app_usage(&node, &app, days, at).await })
+            .block_on(async { self.build_usage(&node, Subject::App(&app), days, at).await })
+    }
+
+    /// Usage of one site, in every browser and on every device that names
+    /// the sites it shows. `site` is an address as [`crate::site_of`] gives
+    /// it; anything else has no usage.
+    pub fn site_usage(&self, site: String, days: u32, at: i64) -> AppUsageSummary {
+        let node = self.node();
+        let site = site::site(&site).unwrap_or(site);
+        self.runtime.block_on(async {
+            self.build_usage(&node, Subject::Site(&site), days, at)
+                .await
+        })
     }
 
     /// An app's category as people see it, such as `social`: the
@@ -1338,6 +1350,7 @@ impl Device {
         let mut ms_by_app_device: HashMap<(String, ClientId), i64> = HashMap::new();
         let mut labels_by_app: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
         let mut ms_by_device: HashMap<ClientId, i64> = HashMap::new();
+        let mut ms_by_app_site: HashMap<String, HashMap<String, i64>> = HashMap::new();
 
         for iv in &intervals {
             let from = iv.start.0.max(start);
@@ -1364,6 +1377,13 @@ impl Device {
             *ms_by_app_device
                 .entry((app_key.clone(), iv.device.clone()))
                 .or_default() += dur;
+            if let (Some(_), Some(domain)) = (&iv.usage.app, &iv.usage.domain) {
+                *ms_by_app_site
+                    .entry(app_key.clone())
+                    .or_default()
+                    .entry(domain.clone())
+                    .or_default() += dur;
+            }
             labels_by_app
                 .entry(app_key)
                 .or_insert_with(|| (iv.usage.service.clone(), iv.usage.category.clone()));
@@ -1446,6 +1466,7 @@ impl Device {
                     .cmp(&a.seconds)
                     .then_with(|| a.device_name.cmp(&b.device_name))
             });
+            let sites = sites_by_time(ms_by_app_site.remove(&app).unwrap_or_default());
             all_apps.insert(
                 app.clone(),
                 AppStats {
@@ -1456,6 +1477,7 @@ impl Device {
                     opens: 0,
                     notifications: 0,
                     by_device,
+                    sites,
                 },
             );
         }
@@ -1470,6 +1492,7 @@ impl Device {
                     opens: 0,
                     notifications: 0,
                     by_device: Vec::new(),
+                    sites: Vec::new(),
                 })
                 .opens = count;
         }
@@ -1484,6 +1507,7 @@ impl Device {
                     opens: 0,
                     notifications: 0,
                     by_device: Vec::new(),
+                    sites: Vec::new(),
                 })
                 .notifications = count;
         }
@@ -1584,10 +1608,25 @@ impl Device {
             .collect()
     }
 
-    async fn build_app_usage(&self, node: &Node, app: &str, days: u32, at: i64) -> AppUsageSummary {
+    async fn build_usage(
+        &self,
+        node: &Node,
+        subject: Subject<'_>,
+        days: u32,
+        at: i64,
+    ) -> AppUsageSummary {
         let tz = self.tz();
         let (start, end) = day_window(tz, at);
-        let labels = node.labels(Some(app), None).unwrap_or_default();
+        let key = subject.key();
+        // A site's page is about the site alone: time in the app of the
+        // same service is that app's, as a rule about the site leaves it.
+        let labels = match subject {
+            Subject::App(app) => node.labels(Some(app), None).unwrap_or_default(),
+            Subject::Site(site) => mast_view::Labels {
+                service: None,
+                ..node.labels(None, Some(site)).unwrap_or_default()
+            },
+        };
         let me = node.device().ok();
         let devices_list = node.devices().await.map(|d| d.devices).unwrap_or_default();
         let device_meta: HashMap<ClientId, (String, bool)> = devices_list
@@ -1598,14 +1637,21 @@ impl Device {
         let intervals = self.own_usage(node, start, end, None).await;
 
         let mut ms_by_device: HashMap<ClientId, i64> = HashMap::new();
+        let mut ms_by_site: HashMap<String, i64> = HashMap::new();
         for iv in &intervals {
-            if !counts_toward(Some(app), labels.service.as_deref(), iv) {
+            if !counts_toward(Some(key), labels.service.as_deref(), iv) {
                 continue;
             }
             let from = iv.start.0.max(start);
             let to = iv.end.0.min(end);
-            if to > from {
-                *ms_by_device.entry(iv.device.clone()).or_default() += to - from;
+            if to <= from {
+                continue;
+            }
+            *ms_by_device.entry(iv.device.clone()).or_default() += to - from;
+            if let (Subject::App(app), Some(domain)) = (subject, &iv.usage.domain) {
+                if iv.usage.app.as_deref() == Some(app) {
+                    *ms_by_site.entry(domain.clone()).or_default() += to - from;
+                }
             }
         }
         let sessions = node
@@ -1619,22 +1665,33 @@ impl Device {
             .await
             .map(|e| e.events)
             .unwrap_or_default();
-        // An open of the app is a move into it from something else, as the
-        // day's figures and opens limits count it: going between sites in a
-        // browser, or between screens of one service, isn't another open.
-        let is_this = |front_app: Option<&String>, service: Option<&String>| {
-            front_app.map(String::as_str) == Some(app)
-                || (labels.service.is_some() && service == labels.service.as_ref())
-        };
+        // An open is a move into it from something else, as the day's
+        // figures and opens limits count it: going between sites in a
+        // browser, or between screens of one service, isn't another open of
+        // the app, and going between pages of a site isn't another of the
+        // site.
+        let is_this =
+            |app: Option<&String>, domain: Option<&String>, service: Option<&String>| match subject
+            {
+                Subject::App(this) => {
+                    app.map(String::as_str) == Some(this)
+                        || (labels.service.is_some() && service == labels.service.as_ref())
+                }
+                Subject::Site(this) => domain.map(String::as_str) == Some(this),
+            };
         let opens = sessions
             .into_iter()
             .filter(|ev| match CoreEvent::from_body(&ev.body) {
                 Ok(Some(CoreEvent::Session(s))) => {
-                    is_this(s.app.as_ref(), s.service.as_ref())
-                        && !s
-                            .from
-                            .as_ref()
-                            .is_some_and(|from| is_this(from.app.as_ref(), from.service.as_ref()))
+                    s.kind == SessionKind::Open
+                        && is_this(s.app.as_ref(), s.domain.as_ref(), s.service.as_ref())
+                        && !s.from.as_ref().is_some_and(|from| {
+                            is_this(
+                                from.app.as_ref(),
+                                from.domain.as_ref(),
+                                from.service.as_ref(),
+                            )
+                        })
                 }
                 _ => false,
             })
@@ -1655,7 +1712,7 @@ impl Device {
             .into_iter()
             .filter(|ev| match CoreEvent::from_body(&ev.body) {
                 Ok(Some(CoreEvent::Notification(n))) => {
-                    n.app == app || (labels.service.is_some() && n.service == labels.service)
+                    n.app == key || (labels.service.is_some() && n.service == labels.service)
                 }
                 _ => false,
             })
@@ -1689,11 +1746,11 @@ impl Device {
         });
 
         let week = self
-            .build_daily_totals(node, Some(app), None, days, at)
+            .build_daily_totals(node, Some(key), None, days, at)
             .await;
 
         AppUsageSummary {
-            app: app.to_owned(),
+            app: key.to_owned(),
             service: labels.service,
             category: labels.category,
             today_seconds: u32::try_from(total_ms / 1000).unwrap_or(u32::MAX),
@@ -1702,6 +1759,26 @@ impl Device {
             notifications,
             by_device,
             week,
+            sites: sites_by_time(ms_by_site),
+        }
+    }
+}
+
+/// What a page of usage is about.
+#[derive(Clone, Copy)]
+enum Subject<'a> {
+    /// An app, with its service on this person's other devices.
+    App(&'a str),
+    /// A site, by the address a rule names it by, in whichever browser.
+    Site(&'a str),
+}
+
+impl<'a> Subject<'a> {
+    /// What stretches of use are recorded under: the app, or the site's
+    /// address.
+    fn key(self) -> &'a str {
+        match self {
+            Subject::App(key) | Subject::Site(key) => key,
         }
     }
 }
@@ -1733,6 +1810,25 @@ fn stream_class_name(class: StreamClass) -> &'static str {
         StreamClass::Detail => "detail",
         StreamClass::Ext => "ext",
     }
+}
+
+/// Sites and the time on each, most used first, without those that came
+/// to less than a second.
+fn sites_by_time(ms_by_site: HashMap<String, i64>) -> Vec<SiteUsage> {
+    let mut sites: Vec<SiteUsage> = ms_by_site
+        .into_iter()
+        .map(|(domain, ms)| SiteUsage {
+            domain,
+            seconds: u32::try_from(ms / 1000).unwrap_or(u32::MAX),
+        })
+        .filter(|site| site.seconds > 0)
+        .collect();
+    sites.sort_by(|a, b| {
+        b.seconds
+            .cmp(&a.seconds)
+            .then_with(|| a.domain.cmp(&b.domain))
+    });
+    sites
 }
 
 /// Whether a stretch of use adds to the time of `app` (or, with no app, of

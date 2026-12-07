@@ -203,6 +203,18 @@ pub struct AppStats {
     pub notifications: u32,
     /// Per-device breakdown when more than one device contributed.
     pub by_device: Vec<DeviceUsage>,
+    /// For a browser: the sites that were open in it, most used first. Their
+    /// time is part of `seconds`, which also has the time on pages that
+    /// aren't a site, such as a new tab.
+    pub sites: Vec<SiteUsage>,
+}
+
+/// Time on one site, by the address rules name it by, such as
+/// `wikipedia.org`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SiteUsage {
+    pub domain: String,
+    pub seconds: u32,
 }
 
 /// One of the device's days, which run from 04:00 to 04:00.
@@ -230,9 +242,11 @@ pub struct DayTotal {
     pub seconds: u32,
 }
 
-/// Usage for one app (and its catalogue service across devices) on its detail page.
+/// Usage for one app (and its catalogue service across devices) on its
+/// detail page, or for one site in whichever browsers it was open in.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AppUsageSummary {
+    /// The app, or the site's address.
     pub app: String,
     pub service: Option<String>,
     pub category: Option<String>,
@@ -242,6 +256,8 @@ pub struct AppUsageSummary {
     pub notifications: u32,
     pub by_device: Vec<DeviceUsage>,
     pub week: Vec<DayTotal>,
+    /// For a browser: today's sites in it, most used first.
+    pub sites: Vec<SiteUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]

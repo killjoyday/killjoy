@@ -180,8 +180,9 @@ All code is in `app/src/main/java/dev/mast/app/`:
   - `MainActivity.kt` holds the stack of screens. The screens are Today
     (including the multi-device total, device filter, and per-device
     breakdown when linked), Rules, the Inbox, the new-rule
-    templates, the rule editor and app picker, a rule's page, an app's page,
-    Settings (including how far Mast's clock is behind and, with no
+    templates, the rule editor and app picker, a rule's page, an app's page
+    and a site's (`AppDetail.kt`, with `Sites.kt` for the rows that list
+    sites), Settings (including how far Mast's clock is behind and, with no
     account, keeping time with a relay, off unless turned on), the account
     screens (`AccountScreens.kt`, `AccountFormat.kt`),
     the clients screens (`ClientScreens.kt`), and the first-run walk-through.
@@ -356,26 +357,37 @@ keep `wikipedia.org` open through everything else. A phone has no browser
 extension to say which site is open, so the accessibility service reads the
 browser's address bar.
 
-- **What is read.** Only the address bar, found by the name each browser
-  gives that view (`platform/Browsers.kt`), and only while that browser is
-  in front. The text goes to the core, which keeps the site's name and
-  drops the rest of the address (`crates/mast-ffi/src/site.rs`): the
-  registrable domain, `bbc.co.uk` for `www.bbc.co.uk/news`, or a host the
-  catalogue lists as a service of its own, such as `news.ycombinator.com`.
-  This is what the desktop extension reports, so one rule covers a site on
-  every device. Private tabs are read like any other, or they would be a
-  way round every rule.
-- **Which browsers.** Chrome and browsers built on it (Brave, Edge, Vivaldi,
-  Kiwi), Firefox and Focus, Samsung Internet, Opera and DuckDuckGo. Only
-  Chrome has been tried; the others' view names come from what is publicly
-  known of them and may be out of date. In a browser that isn't listed, or
-  whose address bar Mast can't find, a rule on a site does nothing and the
-  browser still counts and blocks as an app. `dumpsys` (below) says whether
-  the bar was found.
+- **What is read.** Only the address bar, found where each browser keeps
+  it (`platform/Browsers.kt`), and only while that browser is in front. The
+  text goes to the core, which keeps the site's name and drops the rest of
+  the address (`crates/mast-ffi/src/site.rs`): the registrable domain,
+  `bbc.co.uk` for `www.bbc.co.uk/news`, or a host the catalogue lists as a
+  service of its own, such as `news.ycombinator.com`. This is what the
+  desktop extension reports, so one rule covers a site on every device.
+  Private tabs are read like any other, or they would be a way round every
+  rule.
+- **Which browsers.** Tried on an emulator on 2026-12-07, each reading the
+  site of a page: Chrome 154, Brave 1.101, Vivaldi 8.3, DuckDuckGo 5.306,
+  Firefox 161 and Firefox Focus 161. Firefox draws its toolbar with Compose,
+  which gives its parts no view names, so there Mast finds the toolbar and
+  looks inside it for the part Firefox tags as the address. Opera 104 has
+  the view Mast looks for (`url_field`, checked in its package), but Opera
+  for ARM won't start on the emulator, so it hasn't been run. Edge, Kiwi
+  and Samsung Internet haven't been tried: their view names come from what
+  is publicly known of them and may be out of date. In a browser that isn't
+  listed, or whose address bar Mast can't find, a rule on a site does
+  nothing and the browser still counts and blocks as an app. `dumpsys`
+  (below) says whether the bar was found.
 - **Counting.** Time on a site counts toward rules on that site, on its
   service and on its kind, so "anything in Social" now covers social sites
-  in a browser as well as apps. The day's figures still show it as time in
-  the browser.
+  in a browser as well as apps.
+- **Seeing it.** A site's time is part of its browser's. Today lists under
+  each browser the three sites with the most time (a minute or more), the
+  browser's own page lists them all, and each leads to a page for the site:
+  its time today and over the week in every browser and on every device,
+  how often it was gone to, the rules that cover it, and the same quick
+  rules an app's page offers. When choosing what a rule covers, the sites
+  with the most time today are offered before anything is typed.
 - **Blocking.** Sending the browser home would leave the page there to be
   blocked again every time the browser was opened. So when a rule blocks
   the site and not the browser, Mast first has the browser open an empty

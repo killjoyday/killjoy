@@ -188,6 +188,22 @@ fun TodayScreen(nav: Nav) {
                     }
                     ShareBar(stats.seconds.toFloat() / most, Modifier.padding(start = 50.dp, bottom = 6.dp))
                 }
+                // Where a browser's time went: the few sites with the most of it, and the rest on its own page.
+                val sites = stats.sites.filter { it.seconds >= 60u }
+                for (site in sites.take(3)) SiteRow(site, quiet = true) { nav.go(Route.Site(site.domain)) }
+                if (sites.size > 3) {
+                    val more = sites.size - 3
+                    Text(
+                        if (more == 1) "1 more site" else "$more more sites",
+                        style = MastType.small,
+                        color = colors.fog,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button) { nav.go(Route.App(stats.app)) }
+                            .padding(start = 50.dp, top = 7.dp, bottom = 7.dp),
+                    )
+                }
             }
             if (day.apps.size > 5 && !all) TextAction("All ${day.apps.size} apps") { all = true }
         } else if (data.isToday) {

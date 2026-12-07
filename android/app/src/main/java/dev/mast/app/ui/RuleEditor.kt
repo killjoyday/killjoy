@@ -64,7 +64,6 @@ import uniffi.mast_ffi.ExitHow
 import uniffi.mast_ffi.Limit
 import uniffi.mast_ffi.Per
 import uniffi.mast_ffi.RuleDraft
-import uniffi.mast_ffi.catalogSites
 import uniffi.mast_ffi.siteOf
 
 /** Which list of apps the picker is filling in. */
@@ -374,12 +373,6 @@ private fun Chosen(apps: List<String>, categories: List<String>, empty: String, 
         )
     }
 }
-
-/** The sites the catalogue knows, for naming a site and offering it as someone types. */
-private val knownSites: Map<String, String> by lazy { catalogSites().associate { it.domain to it.name } }
-
-/** What a site is, under its address: "YouTube, in a browser". */
-private fun siteNote(site: String): String = knownSites[site]?.let { "$it, in a browser" } ?: "Website, in a browser"
 
 /** Whether anything in the rule is counted over a day or a week, so that when the day starts matters. */
 private fun countsByDay(draft: RuleDraft): Boolean {
@@ -703,6 +696,21 @@ fun AppPicker(
             .sortedWith(compareByDescending<InstalledApp> { used[it.app] ?: 0L }.thenBy { it.label.lowercase() })
             .map { Triple(it, device.categoryOf(it.app), used[it.app] ?: 0L) }
     }
+    // The sites with the most time today, to offer before anything is typed.
+    val visited = rememberPolled(600_000, sites != null) { now ->
+        if (sites == null) {
+            emptyList()
+        } else {
+            Mast.device.day(now).apps
+                .flatMap { it.sites }
+                .groupBy({ it.domain }, { it.seconds.toLong() })
+                .mapValues { it.value.sum() }
+                .filterValues { it >= 60 }
+                .entries.sortedByDescending { it.value }
+                .take(5)
+                .map { it.key to it.value }
+        }
+    }.orEmpty()
     // Going back keeps what was chosen, unless the caller has somewhere else for back to go.
     BackHandler { if (onBack != null) onBack() else onDone(chosen.toList(), kinds.toList(), places) }
     Page(
@@ -822,6 +830,9 @@ fun AppPicker(
                     }
                     items(places, key = { "site:$it" }) { site ->
                         KindRow(site, siteNote(site), chosen = true) { toggleSite(site) }
+                    }
+                    items(visited.filter { it.first !in places }, key = { "visited:${it.first}" }) { (site, seconds) ->
+                        KindRow(site, "${duration(seconds)} today", chosen = false) { toggleSite(site) }
                     }
                 }
                 item { Heading("Apps") }

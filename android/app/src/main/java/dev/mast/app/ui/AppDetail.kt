@@ -8,7 +8,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -30,45 +33,68 @@ private class AppData(
     val stopping: List<Restriction>,
 )
 
-/** Whether a rule's target names this app. Only for listing rules beside an app; the core decides what applies. */
-private fun covers(draft: RuleDraft, app: String, category: String?): Boolean {
-    val named = app in draft.apps || (category != null && category in draft.categories)
+/**
+ * Whether a rule's target names this app, or this site. Only for listing
+ * rules beside it; the core decides what applies.
+ */
+private fun covers(draft: RuleDraft, subject: String, site: Boolean, category: String?): Boolean {
+    val named = when {
+        // A rule about a site covers what is under it: wikipedia.org covers en.wikipedia.org.
+        site -> draft.sites.any { subject == it || subject.endsWith(".$it") }
+        else -> subject in draft.apps
+    } || (category != null && category in draft.categories)
     return if (draft.everythingExcept) !named else named
 }
 
 /** One app: how much it is used across devices and per device, which rules cover it, and quick ways to add one. */
 @Composable
-fun AppDetail(nav: Nav, app: String) {
+fun AppDetail(nav: Nav, app: String) = UsagePage(nav, app, site = false)
+
+/** The same for one site, in whichever browsers it was open in. */
+@Composable
+fun SiteDetail(nav: Nav, site: String) = UsagePage(nav, site, site = true)
+
+/** [subject] is an app's package, or with [site] a site's address. */
+@Composable
+private fun UsagePage(nav: Nav, subject: String, site: Boolean) {
     val context = LocalContext.current
     val revision by Mast.revision.collectAsState()
-    val data = rememberPolled(5_000, revision, app) { now ->
+    val data = rememberPolled(5_000, revision, subject, site) { now ->
         val device = Mast.device
-        val usage = device.appUsage(app, 7u, now)
+        val usage = if (site) device.siteUsage(subject, 7u, now) else device.appUsage(subject, 7u, now)
         // This person's devices: another person's use isn't counted here.
         val devices = People.groups(device.status().personId, device.devices()).firstOrNull { it.you }?.devices.orEmpty()
         AppData(
             usage = usage,
             multiDevice = devices.size > 1 || usage.byDevice.size > 1,
-            // Rules about someone else cover their use of the app, not this phone's.
-            rules = device.rules(now).filter { it.subjectId == null && covers(it.draft, app, usage.category) },
-            stopping = device.decide(app, null, now),
+            // Rules about someone else cover their use of it, not this phone's.
+            rules = device.rules(now).filter { it.subjectId == null && covers(it.draft, subject, site, usage.category) },
+            // A site is asked about on its own: a rule about one browser doesn't hold it in another.
+            stopping = if (site) device.decide(null, subject, now) else device.decide(subject, null, now),
         )
     }
     val now = rememberNow(30_000)
     val words = remember { RuleWords { Apps.label(context, it) } }
-    val name = Apps.label(context, app)
+    val name = if (site) subject else Apps.label(context, subject)
 
     Page(onBack = nav::back) {
-        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            AppIcon(app, 44.dp)
-            Column {
+        if (site) {
+            Column(Modifier.padding(top = 4.dp)) {
                 Text(name, style = MastType.headline, color = colors.ink)
-                data?.usage?.category?.let { Quiet(categoryName(it).replaceFirstChar(Char::uppercase)) }
+                Quiet(siteNote(subject))
+            }
+        } else {
+            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                AppIcon(subject, 44.dp)
+                Column {
+                    Text(name, style = MastType.headline, color = colors.ink)
+                    data?.usage?.category?.let { Quiet(categoryName(it).replaceFirstChar(Char::uppercase)) }
+                }
             }
         }
         if (data == null) return@Page
         val usage = data.usage
-        val exempt = dev.mast.app.MastApp.enforcer.isExempt(app)
+        val exempt = !site && dev.mast.app.MastApp.enforcer.isExempt(subject)
         // The rules holding it now, by the names the rows below use.
         val holding = data.stopping.map { stop ->
             data.rules.firstOrNull { it.id == stop.ruleId }?.let { words.title(it, now) } ?: stop.ruleName.ifBlank { "a rule" }
@@ -95,12 +121,22 @@ fun AppDetail(nav: Nav, app: String) {
                 Fact(label, duration(dev.seconds.toLong()))
             }
         }
-        Fact("Opened", "${usage.opens} times")
-        Fact("Notifications", "${usage.notifications}")
+        Fact("Opened", if (usage.opens == 1u) "once" else "${usage.opens} times")
+        // A site's notifications come through its browser, and are counted as the browser's.
+        if (!site) Fact("Notifications", "${usage.notifications}")
         val weekSeconds = usage.week.sumOf { it.seconds.toLong() }
         Fact("Last 7 days", duration(weekSeconds))
         Gap(16.dp)
         WeekBars(usage.week, selected = usage.week.lastOrNull()?.start)
+
+        if (usage.sites.isNotEmpty()) {
+            Heading("Sites today")
+            var all by rememberSaveable(subject) { mutableStateOf(false) }
+            for (visited in if (all) usage.sites else usage.sites.take(SITES_SHOWN)) {
+                SiteRow(visited) { nav.go(Route.Site(visited.domain)) }
+            }
+            if (usage.sites.size > SITES_SHOWN && !all) TextAction("All ${usage.sites.size} sites") { all = true }
+        }
 
         if (data.rules.isNotEmpty()) {
             Heading("Rules that cover it")
@@ -109,7 +145,7 @@ fun AppDetail(nav: Nav, app: String) {
 
         if (!exempt) {
             Heading("Add a rule for $name")
-            val base = blankDraft().copy(apps = listOf(app))
+            val base = if (site) blankDraft().copy(sites = listOf(subject)) else blankDraft().copy(apps = listOf(subject))
             // A limit a little under what a usual day has been, so it bites without being a wall.
             val usual = (weekSeconds / 7 / 60).toInt()
             val suggested = when {
@@ -128,6 +164,9 @@ fun AppDetail(nav: Nav, app: String) {
         }
     }
 }
+
+/** How many of a browser's sites its page lists before asking. */
+private const val SITES_SHOWN = 8
 
 @Composable
 private fun QuickRule(text: String, onClick: () -> Unit) {

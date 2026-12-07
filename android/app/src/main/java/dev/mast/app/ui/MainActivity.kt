@@ -56,6 +56,7 @@ sealed interface Route {
     data class Editor(val heading: String, val draft: RuleDraft, val forMinutes: Int? = null) : Route
     data class Rule(val id: String) : Route
     data class App(val app: String) : Route
+    data class Site(val site: String) : Route
     data object Devices : Route
     data class DeviceDetail(val id: String) : Route
     data object CreateAccount : Route
@@ -185,6 +186,7 @@ private fun Screens(nav: Nav) {
                         is Route.Editor -> RuleEditor(nav, route)
                         is Route.Rule -> RuleDetail(nav, route.id)
                         is Route.App -> AppDetail(nav, route.app)
+                        is Route.Site -> SiteDetail(nav, route.site)
                         Route.Devices -> DevicesScreen(nav)
                         is Route.DeviceDetail -> DeviceDetailScreen(nav, route.id)
                         Route.CreateAccount -> CreateAccountScreen(nav)
