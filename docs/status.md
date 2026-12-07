@@ -80,7 +80,7 @@ Updated as work lands. Newest first.
 
 ## In progress
 
-Nothing.
+- **The hosted connector** (`docs/connector.md`): an MCP server at `mcp.mast.day` that Claude, ChatGPT and other AI apps sign in to through `accounts.mast.day`. Design written 2026-12-08; nothing built yet.
 
 ## Next
 

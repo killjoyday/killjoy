@@ -100,4 +100,4 @@ Storage is one D1 database, `mast-accounts`: sign-ins, their identities (provide
 
 ## Not here
 
-A hosted connector for Claude and ChatGPT will live in the accounts service later; nothing in this page builds it. Payments likewise.
+The hosted connector for Claude and ChatGPT is its own Worker (`docs/connector.md`); this service's part in it is the agent link and the Connections list described there. Payments are not here.
