@@ -29,8 +29,8 @@ use tokio::task::JoinHandle;
 
 use crate::catalog::CategoryView;
 use crate::clients::{
-    grant_spec, kind_name, parse_kind, proposal_view, GrantChoice, PairingPreviewView,
-    ProposalAcceptedView, ProposalView,
+    grant_spec, kind_name, parse_kind, proposal_view, retire_event_view, GrantChoice,
+    PairingPreviewView, ProposalAcceptedView, ProposalView,
 };
 use crate::draft::{draft_from_rule, rule_from_draft, RuleDraft};
 use crate::migrate::{
@@ -870,10 +870,18 @@ impl Device {
         self.runtime.block_on(async {
             let listed = node.proposals().await?;
             let rules = node.rules().await?.rules;
+            let device_names: HashMap<ClientId, String> = node
+                .devices()
+                .await
+                .map(|d| d.devices)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|d| (d.id, d.name))
+                .collect();
             Ok(listed
                 .proposals
                 .into_iter()
-                .map(|item| proposal_view(item, &rules))
+                .map(|item| proposal_view(item, &rules, &device_names))
                 .collect())
         })
     }
@@ -1231,12 +1239,19 @@ impl Device {
             let (draft, custom) = draft_from_rule(rule);
             let draft = clocks.phone_draft(draft);
             let exit = match &state.way_through {
-                Some(way) if !custom => Some(ExitState {
+                Some(way) if draft.exit.is_some() => Some(ExitState {
                     opens_at: way.opens_at.map(|t| clocks.phone(t.0)),
                     ..ExitState::from(way)
                 }),
                 _ => None,
             };
+            let exit_label = rule.unless.as_ref().and_then(|u| u.label.clone());
+            let exit_url = rule.unless.as_ref().and_then(|u| u.url.clone());
+            let retire_or_event = rule
+                .retire
+                .or_event
+                .as_ref()
+                .map(|ev| retire_event_view(ev, &device_names));
             let retiring_at = retiring_at_of(&state).map(|t| clocks.phone(t));
             let retiring_pending_sync = state
                 .retiring
@@ -1306,6 +1321,9 @@ impl Device {
                 owner_id: other_than_me(&state.rule.owner),
                 subject_id: other_than_me(&state.rule.subject),
                 missing_from: missing_from.get(&state.rule.id).cloned(),
+                exit_label,
+                exit_url,
+                retire_or_event,
             });
         }
         views.sort_by_key(|view| std::cmp::Reverse(view.added_at));

@@ -7,6 +7,7 @@ import org.junit.Test
 import uniffi.mast_ffi.DraftAction
 import uniffi.mast_ffi.ProposalView
 import uniffi.mast_ffi.ProposedRule
+import uniffi.mast_ffi.RetireEventView
 import uniffi.mast_ffi.RetireTermsView
 import uniffi.mast_ffi.RuleDraft
 
@@ -74,6 +75,16 @@ class GrantsTest {
         assertTrue(none, none.startsWith("The rule ends once synced with the relay."))
         val approved = retireTiming(allow = false, terms = terms.copy(needsApproval = true), now = now)
         assertTrue(approved, approved.contains("approval"))
+        val buyout = retireTiming(
+            allow = false,
+            terms = terms.copy(orEvent = RetireEventView("app.pay/buyout", "c_1234567890", "Billing")),
+            now = now,
+        )
+        assertTrue(buyout, buyout.contains("app.pay/buyout from Billing"))
+        assertEquals(
+            "app.pay/buyout from client c_123456…",
+            retireEventWords(RetireEventView("app.pay/buyout", "c_1234567890", null)),
+        )
         assertEquals(
             "The allow rule ends once synced with the relay.",
             retireTiming(allow = true, terms = terms, now = now),

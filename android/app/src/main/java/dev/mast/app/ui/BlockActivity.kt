@@ -3,6 +3,7 @@ package dev.mast.app.ui
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -283,96 +284,118 @@ private fun BlockScreen(
  */
 @Composable
 private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -> Unit) {
-    val exit = rule.draft.exit ?: return
-    val state = rule.exit ?: return
+    val exit = rule.draft.exit
+    val state = rule.exit
+    val hasBuiltIn = exit != null && state != null
+    val customLabel = rule.exitLabel?.takeIf { it.isNotBlank() }
+    val customUrl = rule.exitUrl?.takeIf { it.startsWith("https://") }
+    if (!hasBuiltIn && customLabel == null && customUrl == null) return
     val context = LocalContext.current
     var error by remember(rule.id) { mutableStateOf<String?>(null) }
-    val opens = spoken(exit.opensMinutes.toLong() * 60_000)
-    val cap = exit.cap
-    val left = state.used?.let { used -> cap?.let { (it.count.toInt() - used.toInt()).coerceAtLeast(0) } }
-    val window = if (cap?.per == CapPer.DAY) "today" else "this week"
-    fun attempt(act: (Long) -> Unit) {
-        try {
-            act(System.currentTimeMillis())
-            error = null
-            onUsed()
-        } catch (problem: DeviceException) {
-            error = problem.message
-        }
-    }
 
     Heading("Temporary access")
-    val relayWait = state.waitingForRelay
-    if (relayWait != null) {
-        // Asking again now would only start a wait over, so nothing is offered.
-        Text(words.waitingForRelay(exit, relayWait), style = MastType.body, color = colors.ink)
-        Quiet("The relay timestamps requests so changing the phone's clock can't bypass the wait.", Modifier.padding(top = 4.dp))
-    } else when (val how = exit.how) {
-        is ExitHow.Ask -> {
-            val asked = state.opensAt
-            val passes = how.waitMinutes == 0u
-            when {
-                asked != null -> {
-                    Text("Requested. Opens ${atTime(asked, now)} for $opens.", style = MastType.body, color = colors.ink)
-                    Quiet("${timeLeft(asked - now).replaceFirstChar(Char::uppercase)} remaining.", Modifier.padding(top = 4.dp))
-                }
-                left == 0 -> Text(
-                    if (passes) "No passes left $window." else "Request limit reached for $window.",
-                    style = MastType.body,
-                    color = colors.fog,
-                )
-                passes -> {
-                    Text(
-                        "$left of ${cap?.count} ${if (cap?.count == 1u) "pass" else "passes"} left $window. Opens for $opens.",
+    if (hasBuiltIn) {
+        val opens = spoken(exit.opensMinutes.toLong() * 60_000)
+        val cap = exit.cap
+        val left = state.used?.let { used -> cap?.let { (it.count.toInt() - used.toInt()).coerceAtLeast(0) } }
+        val window = if (cap?.per == CapPer.DAY) "today" else "this week"
+        fun attempt(act: (Long) -> Unit) {
+            try {
+                act(System.currentTimeMillis())
+                error = null
+                onUsed()
+            } catch (problem: DeviceException) {
+                error = problem.message
+            }
+        }
+
+        val relayWait = state.waitingForRelay
+        if (relayWait != null) {
+            // Asking again now would only start a wait over, so nothing is offered.
+            Text(words.waitingForRelay(exit, relayWait), style = MastType.body, color = colors.ink)
+            Quiet("The relay timestamps requests so changing the phone's clock can't bypass the wait.", Modifier.padding(top = 4.dp))
+        } else when (val how = exit.how) {
+            is ExitHow.Ask -> {
+                val asked = state.opensAt
+                val passes = how.waitMinutes == 0u
+                when {
+                    asked != null -> {
+                        Text("Requested. Opens ${atTime(asked, now)} for $opens.", style = MastType.body, color = colors.ink)
+                        Quiet("${timeLeft(asked - now).replaceFirstChar(Char::uppercase)} remaining.", Modifier.padding(top = 4.dp))
+                    }
+                    left == 0 -> Text(
+                        if (passes) "No passes left $window." else "Request limit reached for $window.",
                         style = MastType.body,
-                        color = colors.ink,
+                        color = colors.fog,
                     )
-                    Gap(16.dp)
-                    HoldButton("Hold to use a pass") { attempt { Mast.device.askExit(rule.id, it) } }
+                    passes -> {
+                        Text(
+                            "$left of ${cap?.count} ${if (cap?.count == 1u) "pass" else "passes"} left $window. Opens for $opens.",
+                            style = MastType.body,
+                            color = colors.ink,
+                        )
+                        Gap(16.dp)
+                        HoldButton("Hold to use a pass") { attempt { Mast.device.askExit(rule.id, it) } }
+                    }
+                    else -> {
+                        val wait = how.waitMinutes.toLong() * 60_000
+                        val leftNote = left?.let { " ($it left $window)" }.orEmpty()
+                        Text("Opens ${atTime(now + wait, now)} for $opens.$leftNote", style = MastType.body, color = colors.ink)
+                        TextAction("Request access") { attempt { Mast.device.askExit(rule.id, it) } }
+                    }
+                }
+            }
+
+            is ExitHow.Tag -> when {
+                !Tags.available(context) -> Text("This rule unlocks with an NFC tag, which this phone doesn't support.", style = MastType.body, color = colors.fog)
+                left == 0 -> Text("NFC tag limit reached for $window.", style = MastType.body, color = colors.fog)
+                !Tags.enabled(context) -> {
+                    Text("Turn on NFC to unlock for $opens with your tag.", style = MastType.body, color = colors.ink)
+                    TextAction("Enable NFC") { context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS)) }
                 }
                 else -> {
-                    val wait = how.waitMinutes.toLong() * 60_000
+                    TagReader { read -> attempt { Mast.device.scanTag(rule.id, read, it) } }
                     val leftNote = left?.let { " ($it left $window)" }.orEmpty()
-                    Text("Opens ${atTime(now + wait, now)} for $opens.$leftNote", style = MastType.body, color = colors.ink)
-                    TextAction("Request access") { attempt { Mast.device.askExit(rule.id, it) } }
+                    Text("Hold this phone to your NFC tag to unlock for $opens.$leftNote", style = MastType.body, color = colors.ink)
+                }
+            }
+
+            is ExitHow.Earn -> {
+                val needed = how.minutes.toLong() * 60
+                val earned = (state.earnedSeconds ?: 0u).toLong()
+                when {
+                    (state.used ?: 0u) > 0u -> Text("Today's earned time has already been used.", style = MastType.body, color = colors.fog)
+                    earned >= needed -> {
+                        // Earned time waits here until it's wanted; it doesn't start by itself.
+                        Text("You've earned $opens of access today.", style = MastType.body, color = colors.ink)
+                        Gap(16.dp)
+                        HoldButton("Hold to use earned time") { attempt { Mast.device.askExit(rule.id, it) } }
+                    }
+                    else -> {
+                        Text(words.exit(exit), style = MastType.body, color = colors.ink)
+                        Gap(8.dp)
+                        Meter((earned.toFloat() / needed).coerceIn(0f, 1f))
+                        Quiet("${duration(earned / 60 * 60)} earned today.", Modifier.padding(top = 6.dp))
+                    }
+                }
+                if (state.arrivedLate) {
+                    Quiet("This claim reached the relay too late to count for the day it was earned.", Modifier.padding(top = 6.dp))
                 }
             }
         }
-
-        is ExitHow.Tag -> when {
-            !Tags.available(context) -> Text("This rule unlocks with an NFC tag, which this phone doesn't support.", style = MastType.body, color = colors.fog)
-            left == 0 -> Text("NFC tag limit reached for $window.", style = MastType.body, color = colors.fog)
-            !Tags.enabled(context) -> {
-                Text("Turn on NFC to unlock for $opens with your tag.", style = MastType.body, color = colors.ink)
-                TextAction("Enable NFC") { context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS)) }
-            }
-            else -> {
-                TagReader { read -> attempt { Mast.device.scanTag(rule.id, read, it) } }
-                val leftNote = left?.let { " ($it left $window)" }.orEmpty()
-                Text("Hold this phone to your NFC tag to unlock for $opens.$leftNote", style = MastType.body, color = colors.ink)
-            }
+    }
+    if (customLabel != null || customUrl != null) {
+        if (hasBuiltIn) Gap(12.dp)
+        if (customLabel != null) {
+            Text(customLabel, style = MastType.body, color = colors.ink)
+        } else if (customUrl != null) {
+            Text("External unlock available at ${AccountWords.relayHost(customUrl)}.", style = MastType.body, color = colors.ink)
         }
-
-        is ExitHow.Earn -> {
-            val needed = how.minutes.toLong() * 60
-            val earned = (state.earnedSeconds ?: 0u).toLong()
-            when {
-                (state.used ?: 0u) > 0u -> Text("Today's earned time has already been used.", style = MastType.body, color = colors.fog)
-                earned >= needed -> {
-                    // Earned time waits here until it's wanted; it doesn't start by itself.
-                    Text("You've earned $opens of access today.", style = MastType.body, color = colors.ink)
-                    Gap(16.dp)
-                    HoldButton("Hold to use earned time") { attempt { Mast.device.askExit(rule.id, it) } }
-                }
-                else -> {
-                    Text(words.exit(exit), style = MastType.body, color = colors.ink)
-                    Gap(8.dp)
-                    Meter((earned.toFloat() / needed).coerceIn(0f, 1f))
-                    Quiet("${duration(earned / 60 * 60)} earned today.", Modifier.padding(top = 6.dp))
-                }
-            }
-            if (state.arrivedLate) {
-                Quiet("This claim reached the relay too late to count for the day it was earned.", Modifier.padding(top = 6.dp))
+        if (customUrl != null) {
+            TextAction("Open ${AccountWords.relayHost(customUrl)}") {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(customUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure { error = "Couldn't open link." }
             }
         }
     }
@@ -382,6 +405,7 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
 /** Why a block is holding, with its numbers: the limit used, and when it lifts. */
 private fun blockReason(stop: Stop.Block, rule: RuleView?, multiDevice: Boolean, now: Long): String {
     rule?.missingFrom?.let { return "Missing rules from ${ReleaseWords.name(it)}." }
+    if (rule?.unreadable == true) return "This rule requires a newer version of Mast."
     val until = stop.restriction.until
     val lifts = until?.let { "Opens ${atTime(it, now)}." }
     val progress = rule?.progress

@@ -36,7 +36,7 @@ pub use types::{
     DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
     DeviceUsage, EventView, EventsFilter, ExitState, Observation, ObservationKind,
     PairingAcceptedView, PairingCancelledView, PairingStartedView, PairingStateView, Progress,
-    ReceiptOutcome, RelayWait, Restriction, RuleView, SiteUsage,
+    ReceiptOutcome, RelayWait, Restriction, RetireEventView, RuleView, SiteUsage,
 };
 
 use mast_model::{PersonId, Rule, RuleId};

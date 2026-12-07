@@ -1,6 +1,7 @@
 package dev.mast.app.ui
 
 import uniffi.mast_ffi.GrantChoice
+import uniffi.mast_ffi.RetireEventView
 import uniffi.mast_ffi.RetireTermsView
 
 // What the person chooses when admitting an app or agent. The presets match
@@ -93,6 +94,12 @@ object Grants {
     }
 }
 
+/** Plain-language summary of an alternative retirement event (`retire.or_event`). */
+fun retireEventWords(event: RetireEventView): String {
+    val sender = event.fromName?.takeIf { it.isNotBlank() } ?: "client ${event.fromId.take(8)}…"
+    return "${event.kind} from $sender"
+}
+
 /**
  * What happens once a removal is asked for, from the rule's own terms. The
  * removal still waits out the rule's delay, counted from when the relay
@@ -117,6 +124,7 @@ fun retireTiming(allow: Boolean, terms: RetireTermsView, now: Long, retiringAt: 
         }
     }
     if (terms.needsApproval) parts += "Also requires approval as configured by the rule."
+    terms.orEvent?.let { parts += "Can also be ended immediately by ${retireEventWords(it)}." }
     parts += "You can cancel removal from the rule's page before then."
     return parts.joinToString(" ")
 }

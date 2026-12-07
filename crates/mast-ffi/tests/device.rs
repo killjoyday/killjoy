@@ -1883,3 +1883,58 @@ fn a_phone_keeps_time_with_the_network_time_its_host_reports() {
     // Mast's clock is now three hours ahead of this machine's.
     assert!((clock.ahead_ms + 3 * HOUR).abs() < 10_000, "{clock:?}");
 }
+
+#[test]
+fn rule_view_exposes_v2_exit_metadata_and_retire_buyout() {
+    let (device, clock, _) = open("v2-primitives");
+    let me = device.status().unwrap().device_id;
+    let json = serde_json::json!({
+        "kind": "block",
+        "name": "Pay to unlock",
+        "target": { "any": [{ "app": VIDEO }] },
+        "when": "always",
+        "unless": {
+            "when": {
+                "aggregate": {
+                    "source": { "events": { "type": "app.pay/unlock", "from": me } },
+                    "window": { "rolling_ms": 1_800_000 },
+                    "cmp": "at_least",
+                    "value": 1
+                }
+            },
+            "grants_ms": 1_800_000,
+            "label": "Pay $5 to unlock for 30 minutes",
+            "url": "https://pay.example.com/unlock"
+        },
+        "action": [{ "do": "block" }],
+        "retire": {
+            "delay_ms": 86_400_000,
+            "or_event": {
+                "type": "app.pay/buyout",
+                "from": me
+            }
+        }
+    })
+    .to_string();
+    let id = device.add_rule_json(json, NOON).unwrap();
+    advance_to(&clock, NOON + MINUTE);
+    let view = device
+        .rules(NOON + MINUTE)
+        .into_iter()
+        .find(|r| r.id == id)
+        .expect("rule present");
+    assert!(!view.unreadable);
+    assert!(view.in_force);
+    assert_eq!(
+        view.exit_label.as_deref(),
+        Some("Pay $5 to unlock for 30 minutes")
+    );
+    assert_eq!(
+        view.exit_url.as_deref(),
+        Some("https://pay.example.com/unlock")
+    );
+    let buyout = view.retire_or_event.expect("retire_or_event present");
+    assert_eq!(buyout.kind, "app.pay/buyout");
+    assert_eq!(buyout.from_id, me);
+    assert_eq!(buyout.from_name.as_deref(), Some("test-phone"));
+}

@@ -371,6 +371,7 @@ fun ruleStatus(rule: RuleView, now: Long, names: Names = Names.nobody): Pair<Str
         rule.inForce && used != null -> "limit reached"
         // A rule that only notifies doesn't block anything.
         rule.inForce && rule.draft.action is DraftAction.Inform -> "notifying"
+        rule.inForce && rule.unreadable -> "active (newer rule version)"
         rule.inForce -> "active"
         used != null -> null
         next != null -> "starts ${dayAndClock(next, now)}"

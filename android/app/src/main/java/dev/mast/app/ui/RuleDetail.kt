@@ -1,5 +1,7 @@
 package dev.mast.app.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
@@ -70,7 +72,11 @@ fun RuleDetail(nav: Nav, id: String) {
         val (status, holding) = ruleStatus(rule, now, names)
         Text(words.title(draft, now), style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
         Text(
-            if (rule.custom) "This rule uses options not shown in the visual editor. See the JSON below for the full definition." else words.sentence(draft, now),
+            when {
+                rule.unreadable -> "This rule uses features from a newer version of Mast and is enforced strictly until you update."
+                rule.custom -> "This rule uses options not shown in the visual editor. See the JSON below for the full definition."
+                else -> words.sentence(draft, now)
+            },
             style = MastType.sentence,
             color = colors.ink,
         )
@@ -106,6 +112,7 @@ fun RuleDetail(nav: Nav, id: String) {
                 },
             )
             draft.keepUntil?.let { Fact("Earliest removal", dayOfYear(it, now)) }
+            rule.retireOrEvent?.let { Fact("Early removal", retireEventWords(it)) }
             if (draft.dayStarts.toInt() != DAY_STARTS) Fact("Day resets at", minuteOfDay(draft.dayStarts.toInt()))
             val exit = draft.exit
             val cap = exit?.cap
@@ -127,6 +134,18 @@ fun RuleDetail(nav: Nav, id: String) {
                         else -> "${duration(earned.toLong() / 60 * 60)} of ${duration(needed * 60)}"
                     },
                 )
+            }
+            val customLabel = rule.exitLabel?.takeIf { it.isNotBlank() }
+            val customUrl = rule.exitUrl?.takeIf { it.startsWith("https://") }
+            if (customLabel != null || customUrl != null) {
+                Fact("Temporary access", customLabel ?: AccountWords.relayHost(customUrl!!))
+                if (customUrl != null) {
+                    TextAction("Open ${AccountWords.relayHost(customUrl)}") {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(customUrl)))
+                        }.onFailure { error = "Couldn't open link." }
+                    }
+                }
             }
         }
         Gap(8.dp)
@@ -196,8 +215,13 @@ fun RuleDetail(nav: Nav, id: String) {
             }
             until != null && !draft.allow -> {
                 Gap(20.dp)
+                val orEvent = rule.retireOrEvent
                 Text(
-                    "Ends automatically at ${dayAndClock(until, now)} and can't be removed early.",
+                    if (orEvent != null) {
+                        "Ends automatically at ${dayAndClock(until, now)}, or immediately on ${retireEventWords(orEvent)}."
+                    } else {
+                        "Ends automatically at ${dayAndClock(until, now)} and can't be removed early."
+                    },
                     style = MastType.body,
                     color = colors.fog,
                 )

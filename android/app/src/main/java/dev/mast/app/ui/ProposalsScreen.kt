@@ -320,6 +320,13 @@ private fun RuleReading(rule: ProposedRule, words: RuleWords, now: Long) {
     Text(words.title(rule.draft, now), style = MastType.strong, color = colors.ink)
     Gap(4.dp)
     Text(words.sentence(rule.draft, now), style = MastType.body, color = colors.ink)
+    val customLabel = rule.exitLabel?.takeIf { it.isNotBlank() }
+    val customUrl = rule.exitUrl?.takeIf { it.startsWith("https://") }
+    if (customLabel != null || customUrl != null) {
+        Gap(4.dp)
+        val detail = listOfNotNull(customLabel, customUrl?.let { AccountWords.relayHost(it) }).joinToString(" · ")
+        Quiet("Temporary access: $detail")
+    }
     if (rule.custom) {
         Gap(4.dp)
         Quiet("Includes options not shown here. Full JSON will be visible on the rule page after adding.")
@@ -329,7 +336,12 @@ private fun RuleReading(rule: ProposedRule, words: RuleWords, now: Long) {
 private fun removalWords(rule: ProposedRule, words: RuleWords): String {
     if (rule.custom) {
         val delay = rule.retire.delayMs.toLong()
-        return if (delay == 0L) "Can be removed immediately." else "${spoken(delay).replaceFirstChar(Char::uppercase)} removal delay."
+        val parts = mutableListOf(
+            if (delay == 0L) "Can be removed immediately." else "${spoken(delay).replaceFirstChar(Char::uppercase)} removal delay.",
+        )
+        if (rule.retire.needsApproval) parts += "Requires approval."
+        rule.retire.orEvent?.let { parts += "Can also be ended immediately by ${retireEventWords(it)}." }
+        return parts.joinToString(" ")
     }
     return words.removal(rule.draft)
 }

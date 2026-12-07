@@ -48,6 +48,7 @@ class RuleStatusTest {
         ownerId: String? = null,
         subjectId: String? = null,
         missingFrom: String? = null,
+        unreadable: Boolean = false,
     ) = RuleView(
         id = "r_aaaaaaaaaaaaaaaaaaaaaaaaaa",
         draft = draft,
@@ -70,7 +71,7 @@ class RuleStatusTest {
         lifted = false,
         liftedUntil = null,
         exit = null,
-        unreadable = false,
+        unreadable = unreadable,
         awaitingAcceptance = awaitingAcceptance,
         awaitingYou = awaitingYou,
         ownerId = ownerId,
@@ -183,5 +184,11 @@ class RuleStatusTest {
             words.sentence(site.copy(allow = true), now),
         )
         assertEquals("everything except reddit.com", words.target(site.copy(everythingExcept = true)))
+    }
+
+    @Test
+    fun unreadableRuleReportsNewerVersionInStatus() {
+        val rule = view(draft = draft(), inForce = true, unreadable = true)
+        assertEquals("Active (newer rule version)" to true, ruleStatus(rule, now))
     }
 }

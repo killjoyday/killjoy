@@ -141,6 +141,30 @@ pub struct RuleView {
     /// removed or copied like a rule.
     #[uniffi(default = None)]
     pub missing_from: Option<String>,
+    /// Human-readable description of a rule's exit condition (`unless.label`),
+    /// for blocks whose way through is external or custom.
+    #[uniffi(default = None)]
+    pub exit_label: Option<String>,
+    /// Validated `https://` URL for an external exit (`unless.url`), offered
+    /// as a link on the block screen and rule detail.
+    #[uniffi(default = None)]
+    pub exit_url: Option<String>,
+    /// Alternative signed app event that retires this rule immediately
+    /// (`retire.or_event`), when configured.
+    #[uniffi(default = None)]
+    pub retire_or_event: Option<RetireEventView>,
+}
+
+/// An alternative signed app event that retires a rule immediately
+/// (`retire.or_event`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RetireEventView {
+    /// Event type (an `app.*` namespace), e.g. `app.pay/buyout`.
+    pub kind: String,
+    /// Client id that must sign the event.
+    pub from_id: String,
+    /// Client name, when known from the account directory.
+    pub from_name: Option<String>,
 }
 
 /// The numbers behind a rule's way through, for a person to read.

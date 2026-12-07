@@ -12,7 +12,7 @@ use mast_model::{
 use mast_node::api::{GrantSpec, GrantSummary, MappingEffect, NamedRule, ProposalItem, RuleState};
 
 use crate::draft::{draft_from_rule, RuleDraft};
-use crate::types::DeviceError;
+use crate::types::{DeviceError, RetireEventView};
 
 /// The access chosen for an app or agent before admitting it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -49,6 +49,9 @@ pub struct RetireTermsView {
     pub not_before: Option<i64>,
     /// Removing it also waits for someone's approval.
     pub needs_approval: bool,
+    /// An alternative signed app event that retires the rule immediately.
+    #[uniffi(default = None)]
+    pub or_event: Option<RetireEventView>,
 }
 
 /// A rule named in a proposal, ready to read out.
@@ -65,6 +68,12 @@ pub struct ProposedRule {
     /// For a rule this phone holds: removal has already been asked for and
     /// takes effect at this time.
     pub retiring_at: Option<i64>,
+    /// Human-readable description of a custom exit (`unless.label`).
+    #[uniffi(default = None)]
+    pub exit_label: Option<String>,
+    /// Validated `https://` URL for an external exit (`unless.url`).
+    #[uniffi(default = None)]
+    pub exit_url: Option<String>,
 }
 
 /// One open proposal from an app or agent.
@@ -226,7 +235,24 @@ pub(crate) fn grant_spec(grant: &GrantChoice) -> Result<GrantSpec, DeviceError> 
     })
 }
 
-pub(crate) fn proposed_rule(rule: &Rule) -> ProposedRule {
+pub(crate) fn retire_event_view(
+    event: &mast_model::RetireEvent,
+    device_names: &std::collections::HashMap<mast_model::ClientId, String>,
+) -> RetireEventView {
+    RetireEventView {
+        kind: event.kind.clone(),
+        from_id: event.from.to_string(),
+        from_name: device_names
+            .get(&event.from)
+            .filter(|name| !name.is_empty())
+            .cloned(),
+    }
+}
+
+pub(crate) fn proposed_rule(
+    rule: &Rule,
+    device_names: &std::collections::HashMap<mast_model::ClientId, String>,
+) -> ProposedRule {
     let (draft, custom) = draft_from_rule(rule);
     ProposedRule {
         id: rule.id.to_string(),
@@ -239,12 +265,23 @@ pub(crate) fn proposed_rule(rule: &Rule) -> ProposedRule {
             delay_ms: rule.retire.delay_ms,
             not_before: rule.retire.not_before.map(|t| t.0),
             needs_approval: rule.retire.approver.is_some(),
+            or_event: rule
+                .retire
+                .or_event
+                .as_ref()
+                .map(|ev| retire_event_view(ev, device_names)),
         },
         retiring_at: None,
+        exit_label: rule.unless.as_ref().and_then(|u| u.label.clone()),
+        exit_url: rule.unless.as_ref().and_then(|u| u.url.clone()),
     }
 }
 
-pub(crate) fn proposal_view(item: ProposalItem, rules: &[RuleState]) -> ProposalView {
+pub(crate) fn proposal_view(
+    item: ProposalItem,
+    rules: &[RuleState],
+    device_names: &std::collections::HashMap<mast_model::ClientId, String>,
+) -> ProposalView {
     let retire_rule = item.proposal.retire.as_ref().and_then(|id| {
         rules
             .iter()
@@ -256,7 +293,7 @@ pub(crate) fn proposal_view(item: ProposalItem, rules: &[RuleState]) -> Proposal
                     .filter_map(|r| r.at)
                     .map(|t| t.0)
                     .min(),
-                ..proposed_rule(&state.rule)
+                ..proposed_rule(&state.rule, device_names)
             })
     });
     ProposalView {
@@ -267,7 +304,11 @@ pub(crate) fn proposal_view(item: ProposalItem, rules: &[RuleState]) -> Proposal
         time: item.time.0,
         received: item.received.map(|t| t.0),
         reason: item.proposal.reason,
-        add: item.proposal.add.as_ref().map(proposed_rule),
+        add: item
+            .proposal
+            .add
+            .as_ref()
+            .map(|rule| proposed_rule(rule, device_names)),
         retire_id: item.proposal.retire.map(|id| id.to_string()),
         retire_rule,
         mapping: item.proposal.mapping.as_ref().and_then(proposed_mapping),

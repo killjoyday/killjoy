@@ -175,6 +175,18 @@ pub fn rule_from_draft(
             matchers.push(matcher);
         }
     }
+    if draft.everything_except {
+        if let DraftAction::LockOut { allow, .. } = &draft.action {
+            // Keep LockOut's allowlist in Target::AllExcept too so a fallback
+            // block on a device without lock_out respects the same allowlist.
+            for app in allow {
+                let matcher = Matcher::App(app.clone());
+                if !matchers.contains(&matcher) {
+                    matchers.push(matcher);
+                }
+            }
+        }
+    }
     let target = if draft.everything_except {
         Target::AllExcept(matchers)
     } else if matchers.is_empty() {
@@ -412,6 +424,10 @@ pub fn draft_from_rule(rule: &Rule) -> (RuleDraft, bool) {
 
     let exit = way_of(rule).map(DraftExit::from);
     custom |= rule.unless.is_some() && exit.is_none();
+    custom |= rule
+        .unless
+        .as_ref()
+        .is_some_and(|u| u.label.is_some() || u.url.is_some());
 
     let (matchers, everything_except) = match &rule.target {
         Target::Any(matchers) => (matchers, false),
@@ -501,6 +517,15 @@ pub fn draft_from_rule(rule: &Rule) -> (RuleDraft, bool) {
             name: other.name().to_owned(),
         },
     };
+
+    if everything_except {
+        if let DraftAction::LockOut { allow, .. } = &action {
+            // Mirror `rule_from_draft`: strip apps that belong to LockOut's own
+            // allowlist from `draft.apps` so Android's lock editor and desktop
+            // `bedtime`/`lock_now` templates round-trip cleanly.
+            apps.retain(|app| !allow.contains(app));
+        }
+    }
 
     let draft = RuleDraft {
         name: rule.name.clone(),
@@ -643,6 +668,10 @@ mod tests {
         };
         let rule = build(&lock).unwrap();
         assert_eq!(rule.retire.not_before, Some(TimeMs(9_000_000)));
+        assert_eq!(
+            rule.target,
+            Target::AllExcept(vec![Matcher::App("com.example.dialer".into())])
+        );
         assert_eq!(draft_from_rule(&rule), (lock, false));
     }
 
@@ -825,5 +854,37 @@ mod tests {
             url: None,
         });
         assert!(draft_from_rule(&rule).1);
+
+        // A built-in way through with custom exit metadata is marked custom so
+        // duplicating doesn't drop the label or URL.
+        let mut passes = blocked();
+        passes.exit = Some(DraftExit {
+            how: ExitHow::Ask { wait_minutes: 0 },
+            opens_minutes: 15,
+            cap: Some(ExitCap {
+                count: 2,
+                per: CapPer::Day,
+            }),
+        });
+        let mut with_meta = build(&passes).unwrap();
+        if let Some(exit) = &mut with_meta.unless {
+            exit.label = Some("Emergency pass".into());
+            exit.url = Some("https://example.com/pass".into());
+        }
+        let (read, custom) = draft_from_rule(&with_meta);
+        assert!(custom);
+        assert_eq!(read.exit, None);
+
+        // A built-in way through alongside retire.or_event stays recognized so
+        // the block screen still offers passes, while marking the rule custom.
+        let mut with_buyout = build(&passes).unwrap();
+        with_buyout.retire.or_event = Some(mast_model::RetireEvent {
+            kind: "app.pay/buyout".into(),
+            from: device(),
+            matching: BTreeMap::new(),
+        });
+        let (read, custom) = draft_from_rule(&with_buyout);
+        assert!(custom);
+        assert_eq!(read.exit, passes.exit);
     }
 }
