@@ -78,7 +78,7 @@ Nothing.
 
 ## Next
 
-- An app icon: `design/icons/` holds the proposals and `design/icons/lashing.html` the variations on the one preferred so far; none is exported to the apps yet.
+- An app icon: `design/icons/` holds the proposals, `lashing.html` the variations on Lashing, and `whipping.html` the chosen variation, Whipping, in twenty colourings and ten styles; the colour and style are not chosen, and nothing is exported to the apps yet.
 - Android: the app has not been used with TalkBack itself, only checked in the accessibility tree.
 - Who may bind a child (`docs/security.md`, decision G).
 

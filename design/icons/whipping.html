@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mast icon: Whipping in colours and styles</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --fg: var(--foreground, CanvasText);
+    --soft: var(--muted-foreground, color-mix(in srgb, CanvasText 62%, Canvas));
+    --line: var(--border, color-mix(in srgb, CanvasText 16%, Canvas));
+  }
+  body { margin: 0; font: 14px/1.5 var(--font-sans, system-ui, sans-serif); color: var(--fg); }
+  p { margin: 0; }
+  .intro { color: var(--soft); max-width: 62ch; margin-bottom: 20px; }
+  .concept { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 22px 0; border-top: 1px solid var(--line); }
+  .concept h2 { font-size: 15px; font-weight: 600; margin: 0 0 2px; display: flex; gap: 8px; align-items: baseline; }
+  .concept h2 span { font-weight: 400; color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .concept .why { color: var(--soft); max-width: 62ch; }
+  .concept .pick { color: var(--fg); }
+  .tiles { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px 16px; }
+  .tile { display: block; flex: none; }
+  .tile svg { display: block; width: 100%; height: 100%; }
+  .sq { border-radius: 22.5%; overflow: hidden; }
+  .circle { border-radius: 50%; overflow: hidden; }
+  .edge { box-shadow: inset 0 0 0 1px rgba(29, 28, 26, 0.14); }
+  .strip { padding: 22px 0 6px; border-top: 1px solid var(--line); }
+  .strip h2 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+  .strip h3 { font-size: 12px; font-weight: 600; margin: 14px 0 10px; color: var(--soft); text-transform: none; }
+  .strip > p { color: var(--soft); max-width: 62ch; margin-bottom: 6px; }
+  .strip .row { display: flex; flex-wrap: wrap; gap: 16px 18px; align-items: flex-start; margin-bottom: 8px; }
+  .strip .cell { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 11px; line-height: 1.35; color: var(--soft); text-align: center; width: 88px; }
+  .strip .cell b { color: var(--fg); font-weight: 600; }
+  .strip .row.lineup { gap: 12px 12px; }
+  @media (min-width: 640px) {
+    .concept { grid-template-columns: 190px minmax(0, 1fr); gap: 24px; }
+  }
+</style>
+</head>
+<body>
+<p class="intro">Whipping, first in twenty colourings and then in ten styles. The drawing in the colour section is the one you chose, unchanged: only the three colours move. In the style section the idea stays (a mast with a tight binding in the middle) and the way it is drawn changes. Each style is shown as the app icon on night and on paper, in Android's round mask, and at 40 and 24 pixels.</p>
+<p class="intro" style="color:var(--fg)">For colour my pick is still <b>Night</b>, the one the apps already use, with <b>Forest</b> as the alternative if you want Mast to look less like a developer tool: green and brass read as a boat and as something calm. On light grounds <b>Paper with red</b> is the strongest, since a red whipping is what rope actually has. For style I would stay with <b>Flat</b> for every small size and consider <b>Twisted</b> for the large icon only: it is the one style that makes the cord unmistakably rope, and it falls back to Flat by itself when small. <b>Shaded</b> is the most finished-looking as a phone icon, and <b>Line</b> is the one to keep for a toolbar or a tray, where it sits with other outline icons.</p>
+
+<div class="strip" style="border-top:0;padding-top:0">
+  <h2>Colour</h2>
+  <p>Named by the ground. Each lists the mast and then the cord.</p>
+  <h3>On dark</h3>
+  <div class="row" id="dark"></div>
+  <h3>On light</h3>
+  <div class="row" id="light"></div>
+  <h3>On colour</h3>
+  <div class="row" id="bold"></div>
+</div>
+
+<div id="styles"></div>
+
+<div class="strip">
+  <h2>Styles side by side</h2>
+  <div class="row lineup" id="lineup-night"></div>
+  <div class="row lineup" id="lineup-paper"></div>
+  <p style="margin-top:10px">The same ten in Forest and in Paper with red, to see that style and colour are independent.</p>
+  <div class="row lineup" id="lineup-forest" style="margin-top:12px"></div>
+  <div class="row lineup" id="lineup-red"></div>
+</div>
+
+<script>
+// Whipping's geometry on a 64-unit grid: the mast, and wraps from x0 to x1
+// whose left ends are at `ys` and which rise by `rise`. Below 32 pixels the
+// mark uses three heavier wraps.
+const BIG = { mx: 27, mw: 10, my: 7, mh: 50, ys: [27, 32.5, 38, 43.5], x0: 22.5, x1: 41.5, rise: 5, w: 3.4, gap: 6.4 };
+const SMALL = { mx: 26, mw: 12, my: 6, mh: 52, ys: [28.5, 36, 43.5], x0: 20, x1: 44, rise: 6, w: 5, gap: 9 };
+
+let uid = 0;
+const wrap = (g, y) => `M${g.x0} ${y} L${g.x1} ${y - g.rise}`;
+const stroke = (d, colour, w, cap = 'round', extra = '') =>
+  `<path d="${d}" fill="none" stroke="${colour}" stroke-width="${w}" stroke-linecap="${cap}" stroke-linejoin="round" ${extra}/>`;
+const mast = (c, g, rx = 2.5) =>
+  `<rect x="${g.mx}" y="${g.my}" width="${g.mw}" height="${g.mh}" rx="${rx}" fill="${c.fg}"/>`;
+// A cord laid over the mast: a gap in the ground's colour, then the cord.
+const cords = (c, g, d = (y) => wrap(g, y), w = g.w, gap = g.gap) =>
+  g.ys.map((y) => stroke(d(y), c.bg, gap)).join('') + g.ys.map((y) => stroke(d(y), c.accent, w)).join('');
+
+const flat = (c, g) => mast(c, g) + cords(c, g);
+
+const styles = [
+  {
+    name: 'Flat',
+    note: 'As chosen: a rounded bar and four round-ended cords.',
+    why: 'The reference. Two flat colours and nothing else, so it is the same picture at every size and prints in one pass.',
+    draw: flat,
+  },
+  {
+    name: 'Soft',
+    note: 'The mast is a full pill and the cords bow a little, as cord round a spar does.',
+    why: 'Friendlier, and the bow says the mast is round without any shading. It gives up some of the crispness at 24 pixels, where the curve is one pixel.',
+    draw: (c, g) => {
+      const d = (y) => `M${g.x0} ${y} Q32 ${y - g.rise / 2 + 2} ${g.x1} ${y - g.rise}`;
+      return mast(c, g, g.mw / 2) + cords(c, g, d, g.w * 1.1);
+    },
+  },
+  {
+    name: 'Sharp',
+    note: 'Square corners, and cords cut straight down at their ends.',
+    why: 'A stencil: it looks cut out of something, and every edge lands on the pixel grid. Colder than the others, closer to a technical mark than to rope.',
+    draw: (c, g) => {
+      const band = (y, t, colour) =>
+        `<path d="M${g.x0} ${y - t} L${g.x1} ${y - g.rise - t} L${g.x1} ${y - g.rise + t} L${g.x0} ${y + t} Z" fill="${colour}"/>`;
+      return (
+        `<rect x="${g.mx}" y="${g.my}" width="${g.mw}" height="${g.mh}" fill="${c.fg}"/>` +
+        g.ys.map((y) => band(y, g.gap / 2, c.bg)).join('') +
+        g.ys.map((y) => band(y, (g.w / 2) * 1.08, c.accent)).join('')
+      );
+    },
+  },
+  {
+    name: 'Line',
+    note: 'The mast in outline, and everything one weight.',
+    why: 'Sits beside system icons in a toolbar, a tray or a settings list, and works in one colour. As an app icon it is the lightest of the ten and fades on a busy home screen.',
+    draw: (c, g) => {
+      const sw = g === SMALL ? 3.8 : 2.5;
+      return (
+        `<rect x="${g.mx - 1 + sw / 2}" y="${g.my + sw / 2}" width="${g.mw + 2 - sw}" height="${g.mh - sw}" rx="2.2" fill="none" stroke="${c.fg}" stroke-width="${sw}"/>` +
+        cords(c, g, (y) => wrap(g, y), sw, sw * 2.5)
+      );
+    },
+  },
+  {
+    name: 'Twisted',
+    note: 'Heavier cords that touch, each with the lay of its strands marked.',
+    why: 'The only one that cannot be read as stripes: it is plainly rope. The strand marks need about 56 pixels, so the two small tiles here are drawn as Flat.',
+    draw: (c, g, size) => {
+      if (size < 56) return flat(c, g);
+      const w = 4.5;
+      const dark = `color-mix(in srgb, ${c.accent} 58%, #000)`;
+      const marks = g.ys
+        .map((y) =>
+          [0.12, 0.31, 0.5, 0.69, 0.88]
+            .map((t) => {
+              const px = g.x0 + t * (g.x1 - g.x0);
+              const py = y - t * g.rise;
+              return stroke(`M${px - 1.05} ${py - w / 2 + 0.5} L${px + 1.05} ${py + w / 2 - 0.5}`, dark, 0.85);
+            })
+            .join(''),
+        )
+        .join('');
+      return mast(c, g) + cords(c, g, (y) => wrap(g, y), w, 6.6) + marks;
+    },
+  },
+  {
+    name: 'Shaded',
+    note: 'One side of the mast in shade, a shadow under each cord, and a highlight along it.',
+    why: 'Depth without a gradient ground: the shadow does the job the gap does elsewhere. It looks the most like a finished phone icon, and it is the hardest to reduce to one colour.',
+    draw: (c, g) => {
+      const id = `s${uid++}`;
+      const at = (y, t) => `${g.x0 + t * (g.x1 - g.x0)} ${y - t * g.rise - g.w * 0.22}`;
+      const lit = (y) => `M${at(y, 0.1)} L${at(y, 0.9)}`;
+      // A light mast gets a darker side; a dark one, where black wouldn't show, a lighter one.
+      const side = c.light ? ['#fff', 0.16] : ['#000', 0.17];
+      return (
+        `<defs><clipPath id="${id}"><rect x="${g.mx}" y="${g.my}" width="${g.mw}" height="${g.mh}" rx="2.5"/></clipPath></defs>` +
+        mast(c, g) +
+        `<g clip-path="url(#${id})">` +
+        `<rect x="${g.mx + g.mw * 0.6}" y="${g.my}" width="${g.mw * 0.4}" height="${g.mh}" fill="${side[0]}" opacity="${side[1]}"/>` +
+        g.ys.map((y) => stroke(wrap(g, y + 1.5), '#000', g.w, 'round', 'opacity="0.3"')).join('') +
+        `</g>` +
+        g.ys.map((y) => stroke(wrap(g, y), c.accent, g.w)).join('') +
+        g.ys.map((y) => stroke(lit(y), '#fff', g.w * 0.24, 'round', `opacity="${c.light ? 0.3 : 0.4}"`)).join('')
+      );
+    },
+  },
+  {
+    name: 'Heeled',
+    note: 'Flat, leaning thirteen degrees, as a mast does under sail.',
+    why: 'Movement, and it stops the mark being a plain upright bar. The cost is that the lean and the slant of the cords fight each other, and it no longer centres neatly in a circle.',
+    draw: (c, g) => `<g transform="rotate(13 32 32)">${flat(c, g)}</g>`,
+  },
+  {
+    name: 'Roundel',
+    note: 'Flat, smaller, inside a ring.',
+    why: 'A seal, which suits something about keeping a promise. The ring takes a quarter of the space, so the binding goes to a few pixels at 24, and inside Android\'s round mask it is a ring inside a ring.',
+    draw: (c, g) => {
+      const small = g === SMALL;
+      return (
+        `<circle cx="32" cy="32" r="${small ? 26 : 26.5}" fill="none" stroke="${c.fg}" stroke-width="${small ? 4 : 2.6}"/>` +
+        `<g transform="translate(32 32) scale(${small ? 0.68 : 0.72}) translate(-32 -32)">${flat(c, g)}</g>`
+      );
+    },
+  },
+  {
+    name: 'Full bleed',
+    note: 'The cords run off both edges of the icon.',
+    why: 'A poster: bold, and unlike any other app icon. But the cord stops being something tied round the mast and becomes a sash across the tile, so it loses the idea it started from.',
+    draw: (c, g) => {
+      const slope = g.rise / (g.x1 - g.x0);
+      const d = (y) => `M-6 ${y + slope * (g.x0 + 6)} L70 ${y - slope * (70 - g.x0)}`;
+      return mast(c, g) + cords(c, g, d);
+    },
+  },
+  {
+    name: 'Lit ground',
+    note: 'Flat, on a ground that lightens toward one corner.',
+    why: 'The mark is untouched and the tile gets some depth, which is how most phone icons are finished now. It only exists as an app icon: a favicon or a tray glyph has no ground to light.',
+    draw: (c, g) => {
+      const id = `g${uid++}`;
+      const [a, b] = c.grad ?? [c.bg, c.bg];
+      return (
+        `<defs><linearGradient id="${id}" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>` +
+        `<mask id="${id}m"><rect width="64" height="64" fill="#fff"/>${g.ys.map((y) => stroke(wrap(g, y), '#000', g.gap)).join('')}</mask></defs>` +
+        `<rect width="64" height="64" fill="url(#${id})"/>` +
+        `<g mask="url(#${id}m)">${mast(c, g)}</g>` +
+        g.ys.map((y) => stroke(wrap(g, y), c.accent, g.w)).join('')
+      );
+    },
+  },
+];
+
+const night = { fg: '#eef2f0', accent: '#e3b556', bg: '#0e2128', grad: ['#0b1a20', '#1f4a55'] };
+const paper = { fg: '#1d1c1a', accent: '#2f56a8', bg: '#faf9f6', grad: ['#ece6d8', '#ffffff'], light: true };
+const forest = { fg: '#f2ead8', accent: '#d6a94a', bg: '#12332b', grad: ['#0c2620', '#1f5546'] };
+const red = { fg: '#1d1c1a', accent: '#c2412d', bg: '#faf9f6', grad: ['#ece6d8', '#ffffff'], light: true };
+
+const colourings = {
+  dark: [
+    ['Night', 'foam, amber', night],
+    ['Night, teal', 'foam, teal', { fg: '#eef2f0', accent: '#5cc3cb', bg: '#0e2128' }],
+    ['Night, coral', 'foam, coral', { fg: '#eef2f0', accent: '#ee8466', bg: '#0e2128' }],
+    ['Night, reversed', 'amber, foam', { fg: '#e3b556', accent: '#eef2f0', bg: '#0e2128' }],
+    ['Night, quiet', 'foam, sea grey', { fg: '#eef2f0', accent: '#7fa3a9', bg: '#0e2128' }],
+    ['Navy', 'foam, amber', { fg: '#f1f0ea', accent: '#e9b44c', bg: '#152444' }],
+    ['Forest', 'cream, brass', forest],
+    ['Oxblood', 'cream, brass', { fg: '#f3e7d6', accent: '#dba957', bg: '#3b1518' }],
+    ['Charcoal', 'paper, red', { fg: '#faf9f6', accent: '#e2553d', bg: '#1d1c1a' }],
+    ['Black', 'white, yellow', { fg: '#ffffff', accent: '#f5c518', bg: '#0a0a0a' }],
+  ],
+  light: [
+    ['Paper', 'ink, blue', paper],
+    ['Paper with red', 'ink, red', red],
+    ['Paper, amber', 'night, amber', { fg: '#0e2128', accent: '#c8922a', bg: '#faf9f6', light: true }],
+    ['Sand', 'ink, rust', { fg: '#2a2622', accent: '#b5532a', bg: '#e8dcc3', light: true }],
+    ['Sea mist', 'night, teal', { fg: '#0e2128', accent: '#1f8a94', bg: '#dcebe9', light: true }],
+    ['White', 'navy, coral', { fg: '#152444', accent: '#e2553d', bg: '#ffffff', light: true }],
+  ],
+  bold: [
+    ['Amber', 'night, foam', { fg: '#0e2128', accent: '#eef2f0', bg: '#e3b556' }],
+    ['Teal', 'night, foam', { fg: '#0e2128', accent: '#eef2f0', bg: '#5cc3cb' }],
+    ['Blue', 'paper, amber', { fg: '#faf9f6', accent: '#e9b44c', bg: '#2f56a8' }],
+    ['Coral', 'cream, night', { fg: '#fbf3e6', accent: '#0e2128', bg: '#e2664c' }],
+  ],
+};
+
+// Below 32 pixels a style is drawn on the small geometry.
+const tile = (style, c, size, shape = 'sq') =>
+  `<span class="tile ${shape}${c.light ? ' edge' : ''}" style="width:${size}px;height:${size}px;background:${c.bg}">` +
+  `<svg viewBox="0 0 64 64" role="img" aria-label="${style.name}">${style.draw(c, size < 32 ? SMALL : BIG, size)}</svg></span>`;
+
+for (const [group, list] of Object.entries(colourings)) {
+  document.getElementById(group).innerHTML = list
+    .map(([name, parts, c]) => `<span class="cell">${tile(styles[0], c, 84)}<span><b>${name}</b><br>${parts}</span></span>`)
+    .join('');
+}
+
+const host = document.getElementById('styles');
+styles.forEach((style, i) => {
+  const el = document.createElement('section');
+  el.className = 'concept';
+  el.innerHTML = `
+    <div>
+      <h2>${style.name} <span>${i === 0 ? 'as chosen' : String(i).padStart(2, '0')}</span></h2>
+      <p class="why pick">${style.note}</p>
+      <p class="why" style="margin-top:6px">${style.why}</p>
+    </div>
+    <div class="tiles">
+      ${tile(style, night, 112)}
+      ${tile(style, paper, 112)}
+      ${tile(style, night, 72, 'circle')}
+      ${tile(style, night, 40)}
+      ${tile(style, night, 24)}
+    </div>`;
+  host.appendChild(el);
+});
+
+const lineup = (id, c, labels) => {
+  document.getElementById(id).innerHTML = styles
+    .map((style) => `<span class="cell" style="width:56px">${tile(style, c, 56)}${labels ? style.name : ''}</span>`)
+    .join('');
+};
+lineup('lineup-night', night, true);
+lineup('lineup-paper', paper, false);
+lineup('lineup-forest', forest, false);
+lineup('lineup-red', red, false);
+</script>
+</body>
+</html>
