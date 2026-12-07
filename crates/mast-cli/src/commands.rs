@@ -9,9 +9,9 @@ use futures_util::StreamExt;
 use mast_api::client::{Client, ClientError};
 use mast_api::*;
 use mast_model::{
-    Action, AddBlockCap, Attestation, ClientId, ClientKind, EventId, Label, Mapping, MappingOp,
-    PersonId, RetireTerms, RuleCaps, RuleId, RuleKind, RuleTime, Source, StreamClass, Target,
-    TimeMs, Zone,
+    Action, AddBlockCap, Attestation, ClientId, ClientKind, EventId, Label, LinkPurpose, Mapping,
+    MappingOp, PersonId, RetireTerms, RuleCaps, RuleId, RuleKind, RuleTime, Source, StreamClass,
+    Target, TimeMs, Zone,
 };
 use serde::Serialize;
 
@@ -42,6 +42,70 @@ pub async fn run(cli: Cli) -> Result<()> {
     let out = Out { json: cli.json };
     match cli.command {
         Command::Status => status(&client, out).await,
+        Command::Account {
+            command: AccountCommand::Status,
+        } => account_status(&client, out).await,
+        Command::Account {
+            command:
+                AccountCommand::SignIn {
+                    accounts,
+                    device_name,
+                    new,
+                    no_open,
+                },
+        } => {
+            let purpose = if new {
+                LinkPurpose::Attach
+            } else {
+                LinkPurpose::Join
+            };
+            account_link_flow(
+                &client,
+                out,
+                StartAccountLink {
+                    purpose,
+                    accounts_url: accounts,
+                    device_name: device_name.unwrap_or_default(),
+                },
+                no_open,
+            )
+            .await
+        }
+        Command::Account {
+            command: AccountCommand::Attach { accounts, no_open },
+        } => {
+            account_link_flow(
+                &client,
+                out,
+                StartAccountLink {
+                    purpose: LinkPurpose::Attach,
+                    accounts_url: accounts,
+                    device_name: String::new(),
+                },
+                no_open,
+            )
+            .await
+        }
+        Command::Account {
+            command: AccountCommand::Detach,
+        } => {
+            let detached = client.detach_account().await?;
+            out.emit(&detached, |d| {
+                let ids: Vec<&str> = d.revoked.iter().map(ClientId::as_str).collect();
+                println!(
+                    "Detached sign-in (revoked {}). Stream keys were rotated; new devices will need pairing unless you attach a sign-in again.",
+                    ids.join(", ")
+                );
+            })
+        }
+        Command::Account {
+            command: AccountCommand::Cancel,
+        } => {
+            let cancelled = client.cancel_account_link().await?;
+            out.emit(&cancelled, |c| {
+                println!("Cancelled sign-in link {}.", c.id);
+            })
+        }
         Command::Account {
             command:
                 AccountCommand::Create {
@@ -765,6 +829,130 @@ fn list_or_none(items: &[String]) -> String {
         "nothing".into()
     } else {
         items.join(", ")
+    }
+}
+
+async fn account_status(client: &Client, out: Out) -> Result<()> {
+    let status = client.account_sign_in_status().await?;
+    out.emit(&status, |s| {
+        let mut t = format::Table::new(&["", ""]);
+        let sign_in = if !s.has_account {
+            "not signed in (standalone device)".to_owned()
+        } else if s.signed_in {
+            match &s.keeper {
+                Some(k) => format!("signed in (keeper {k})"),
+                None => "signed in".to_owned(),
+            }
+        } else {
+            "not signed in (account without sign-in)".to_owned()
+        };
+        t.row(vec!["Sign-in".into(), sign_in]);
+        t.row(vec!["Accounts".into(), s.accounts_url.clone()]);
+        if s.has_account && !s.can_attach {
+            if let Some(reason) = &s.attach_blocked_reason {
+                t.row(vec!["Attach".into(), format!("unavailable: {reason}")]);
+            }
+        }
+        if let Some(link) = &s.link {
+            let desc = match link {
+                AccountLinkState::Waiting {
+                    url,
+                    check_code,
+                    expires_at,
+                    ..
+                } => format!(
+                    "waiting ({check_code}, expires at {}): {url}",
+                    format::time(*expires_at)
+                ),
+                AccountLinkState::Done { account, .. } => format!("done ({account})"),
+                AccountLinkState::Failed { reason } => format!("failed: {reason}"),
+                AccountLinkState::Cancelled => "cancelled".to_owned(),
+            };
+            t.row(vec!["Link".into(), desc]);
+        }
+        t.print_body();
+    })
+}
+
+async fn account_link_flow(
+    client: &Client,
+    out: Out,
+    request: StartAccountLink,
+    no_open: bool,
+) -> Result<()> {
+    let started = client.start_account_link(&request).await?;
+    if out.json {
+        println!("{}", serde_json::to_string_pretty(&started)?);
+    } else {
+        println!("Open:       {}", started.url);
+        println!("Check code: {}", started.check_code);
+        println!("Confirm the browser shows the same check code before continuing.");
+        if !no_open && std::env::var_os("MAST_NO_BROWSER_OPEN").is_none() {
+            if let Err(err) = crate::open::open_url(&started.url) {
+                eprintln!("note: {err}");
+            }
+        }
+        println!(
+            "Waiting (the link expires at {})…",
+            format::time(started.expires_at)
+        );
+    }
+    wait_for_account_link(client, out, &started).await
+}
+
+async fn wait_for_account_link(
+    client: &Client,
+    out: Out,
+    started: &AccountLinkStarted,
+) -> Result<()> {
+    let give_up = started.expires_at.plus(30 * TimeMs::SECOND);
+    loop {
+        let state = match client.account_link().await {
+            Ok(state) => state,
+            Err(ClientError::Api(error)) if error.code == ErrorCode::NotFound => {
+                bail!("the sign-in link was cancelled")
+            }
+            Err(error) => return Err(error.into()),
+        };
+        match &state {
+            AccountLinkState::Waiting { .. } => {
+                if Local::now().timestamp_millis() > give_up.0 {
+                    bail!("the sign-in link expired before the browser confirmed it");
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            AccountLinkState::Done {
+                purpose,
+                account,
+                keeper,
+                ..
+            } => {
+                let purpose = *purpose;
+                let account = account.clone();
+                let keeper = keeper.clone();
+                return out.emit(&state, |_| match purpose {
+                    LinkPurpose::Join => {
+                        println!("Signed in: this device is now on account {account}.")
+                    }
+                    LinkPurpose::Attach => match keeper {
+                        Some(k) => println!("Sign-in attached to account {account} (keeper {k})."),
+                        None => println!("Sign-in attached to account {account}."),
+                    },
+                });
+            }
+            AccountLinkState::Failed { reason } => {
+                if out.json {
+                    println!("{}", serde_json::to_string_pretty(&state)?);
+                }
+                bail!("sign-in failed: {reason}");
+            }
+            AccountLinkState::Cancelled => {
+                if out.json {
+                    println!("{}", serde_json::to_string_pretty(&state)?);
+                }
+                bail!("the sign-in link was cancelled");
+            }
+        }
     }
 }
 

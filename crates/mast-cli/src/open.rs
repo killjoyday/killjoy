@@ -23,6 +23,18 @@ fn opener_command(url: &str) -> Command {
     }
 }
 
+/// Asks the desktop to open `url` in the user's browser.
+pub fn open_url(url: &str) -> Result<()> {
+    let mut cmd = opener_command(url);
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("can't run {program}; open the URL above yourself"))?;
+    Ok(())
+}
+
 /// Prints the URL and, unless `print_only`, asks the desktop to open it.
 pub fn open(socket: &Path, print_only: bool) -> Result<()> {
     let url = match mast_api::loopback::dashboard_url(socket) {
@@ -38,14 +50,7 @@ pub fn open(socket: &Path, print_only: bool) -> Result<()> {
     if print_only {
         return Ok(());
     }
-    let mut cmd = opener_command(&url);
-    let program = cmd.get_program().to_string_lossy().into_owned();
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("can't run {program}; open the URL above yourself"))?;
-    Ok(())
+    open_url(&url)
 }
 
 #[cfg(test)]

@@ -248,6 +248,59 @@ export interface AccountCreated {
   device: ClientId;
 }
 
+export type LinkPurpose = 'join' | 'attach';
+
+export interface AccountSignInStatus {
+  has_account: boolean;
+  signed_in: boolean;
+  keeper?: ClientId;
+  can_attach: boolean;
+  attach_blocked_reason?: string;
+  accounts_url: string;
+  link?: AccountLinkState;
+}
+
+export interface StartAccountLink {
+  purpose: LinkPurpose;
+  accounts_url?: string;
+  device_name?: string;
+}
+
+export interface AccountLinkStarted {
+  id: string;
+  url: string;
+  check_code: string;
+  purpose: LinkPurpose;
+  expires_at: TimeMs;
+}
+
+export type AccountLinkState =
+  | {
+      state: 'waiting';
+      id: string;
+      url: string;
+      check_code: string;
+      purpose: LinkPurpose;
+      expires_at: TimeMs;
+    }
+  | {
+      state: 'done';
+      purpose: LinkPurpose;
+      account: AccountId;
+      person: PersonId;
+      keeper?: ClientId;
+    }
+  | { state: 'failed'; reason: string }
+  | { state: 'cancelled' };
+
+export interface AccountLinkCancelled {
+  id: string;
+}
+
+export interface AccountDetached {
+  revoked: ClientId[];
+}
+
 export interface StartPairing {
   relay: string;
   device_name: string;

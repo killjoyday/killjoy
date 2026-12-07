@@ -1272,3 +1272,66 @@ fn giving_up_a_lost_devices_missing_rules() {
     let assert = server.mast().arg("releases").assert().success();
     assert!(stdout(&assert).contains("(cancelled"));
 }
+
+#[test]
+fn account_sign_in_attach_status_and_detach() {
+    let server = Server::start();
+
+    // Standalone: status says not signed in.
+    let assert = server.mast().args(["account", "status"]).assert().success();
+    let out = stdout(&assert);
+    assert!(out.contains("not signed in (standalone device)"), "{out}");
+
+    // Sign in from standalone: prints URL + check code and waits until done.
+    let assert = server
+        .mast()
+        .args([
+            "account",
+            "sign-in",
+            "--accounts",
+            "https://accounts.example",
+            "--no-open",
+        ])
+        .timeout(Duration::from_secs(20))
+        .assert()
+        .success();
+    let out = stdout(&assert);
+    assert!(out.contains("https://accounts.example/link/"), "{out}");
+    assert!(
+        out.contains(&format!("Check code: {}", testing::ACCOUNT_LINK_CHECK_CODE)),
+        "{out}"
+    );
+    assert!(
+        out.contains("Signed in: this device is now on account a_"),
+        "{out}"
+    );
+
+    // Now signed in: status shows the keeper.
+    let assert = server
+        .mast()
+        .args(["account", "status", "--json"])
+        .assert()
+        .success();
+    let st = json(&assert);
+    assert_eq!(st["has_account"], true);
+    assert_eq!(st["signed_in"], true);
+    assert_eq!(st["keeper"], testing::KEEPER);
+
+    // Detach revokes the keeper.
+    let assert = server.mast().args(["account", "detach"]).assert().success();
+    assert!(stdout(&assert).contains(testing::KEEPER));
+
+    let assert = server.mast().args(["account", "status"]).assert().success();
+    assert!(stdout(&assert).contains("not signed in (account without sign-in)"));
+
+    // Re-attach on the existing account.
+    let assert = server
+        .mast()
+        .args(["account", "attach", "--no-open"])
+        .timeout(Duration::from_secs(20))
+        .assert()
+        .success();
+    let out = stdout(&assert);
+    assert!(out.contains("Sign-in attached to account"), "{out}");
+    assert!(out.contains(testing::KEEPER), "{out}");
+}

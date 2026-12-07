@@ -199,6 +199,101 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
             ),
         ),
         (
+            "accountSignInStatus",
+            "AccountSignInStatus",
+            parse::<AccountSignInStatus>(json!({
+                "has_account": true,
+                "signed_in": true,
+                "keeper": testing::KEEPER,
+                "can_attach": true,
+                "accounts_url": testing::DEFAULT_ACCOUNTS_URL,
+                "link": {
+                    "state": "done",
+                    "purpose": "attach",
+                    "account": testing::ACCOUNT,
+                    "person": testing::PERSON,
+                    "keeper": testing::KEEPER
+                }
+            })),
+        ),
+        (
+            "accountSignInStatusBlocked",
+            "AccountSignInStatus",
+            parse::<AccountSignInStatus>(json!({
+                "has_account": true,
+                "signed_in": false,
+                "can_attach": false,
+                "attach_blocked_reason": "this device is at grant chain depth 3 and cannot create a sign-in; attach from laptop instead",
+                "accounts_url": testing::DEFAULT_ACCOUNTS_URL
+            })),
+        ),
+        (
+            "startAccountLink",
+            "StartAccountLink",
+            parse::<StartAccountLink>(json!({
+                "purpose": "join",
+                "accounts_url": testing::DEFAULT_ACCOUNTS_URL,
+                "device_name": "laptop"
+            })),
+        ),
+        (
+            "accountLinkStarted",
+            "AccountLinkStarted",
+            parse::<AccountLinkStarted>(json!({
+                "id": testing::ACCOUNT_LINK_ID,
+                "url": format!("{}/link/{}", testing::DEFAULT_ACCOUNTS_URL, testing::ACCOUNT_LINK_ID),
+                "check_code": testing::ACCOUNT_LINK_CHECK_CODE,
+                "purpose": "attach",
+                "expires_at": NOW.0 + 10 * TimeMs::MINUTE
+            })),
+        ),
+        (
+            "accountLinkWaiting",
+            "AccountLinkState",
+            parse::<AccountLinkState>(json!({
+                "state": "waiting",
+                "id": testing::ACCOUNT_LINK_ID,
+                "url": format!("{}/link/{}", testing::DEFAULT_ACCOUNTS_URL, testing::ACCOUNT_LINK_ID),
+                "check_code": testing::ACCOUNT_LINK_CHECK_CODE,
+                "purpose": "join",
+                "expires_at": NOW.0 + 10 * TimeMs::MINUTE
+            })),
+        ),
+        (
+            "accountLinkDone",
+            "AccountLinkState",
+            parse::<AccountLinkState>(json!({
+                "state": "done",
+                "purpose": "attach",
+                "account": testing::ACCOUNT,
+                "person": testing::PERSON,
+                "keeper": testing::KEEPER
+            })),
+        ),
+        (
+            "accountLinkFailed",
+            "AccountLinkState",
+            parse::<AccountLinkState>(json!({
+                "state": "failed",
+                "reason": "sign-in link timed out before the browser confirmed it"
+            })),
+        ),
+        (
+            "accountLinkCancelledState",
+            "AccountLinkState",
+            parse::<AccountLinkState>(json!({ "state": "cancelled" })),
+        ),
+        (
+            "accountLinkCancelled",
+            "AccountLinkCancelled",
+            parse::<AccountLinkCancelled>(json!({ "id": testing::ACCOUNT_LINK_ID })),
+        ),
+        (
+            "accountDetached",
+            "AccountDetached",
+            parse::<AccountDetached>(json!({ "revoked": [testing::KEEPER] })),
+        ),
+        (
             "startPairing",
             "StartPairing",
             parse::<StartPairing>(

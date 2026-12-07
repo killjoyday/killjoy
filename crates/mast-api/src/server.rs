@@ -29,14 +29,15 @@ use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
 use tokio::sync::watch;
 
 use crate::{
-    AcceptPairing, AccountCreated, AdmitPerson, ApiError, Backend, BrowserDecision,
+    AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
+    AccountLinkState, AccountSignInStatus, AdmitPerson, ApiError, Backend, BrowserDecision,
     BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount,
     DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery,
     InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled,
     PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded,
     ReleaseStarted, Releases, RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules,
-    SetTimeRelay, StartPairing, Status, Template, UsageDetail, UsageDetailQuery, UsageSummary,
-    UsageSummaryQuery, UseWay, WatchQuery, WayUsed, PREFIX,
+    SetTimeRelay, StartAccountLink, StartPairing, Status, Template, UsageDetail, UsageDetailQuery,
+    UsageSummary, UsageSummaryQuery, UseWay, WatchQuery, WayUsed, PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -71,6 +72,11 @@ pub(crate) fn router_with_shutdown(
     let api = Router::new()
         .route("/status", get(status))
         .route("/account", post(create_account))
+        .route("/account/status", get(account_sign_in_status))
+        .route("/account/link", get(account_link))
+        .route("/account/link/start", post(start_account_link))
+        .route("/account/link/cancel", post(cancel_account_link))
+        .route("/account/detach", post(detach_account))
         .route("/pairing", get(pairing))
         .route("/pairing/start", post(start_pairing))
         .route("/pairing/accept", post(accept_pairing))
@@ -236,6 +242,29 @@ async fn create_account(
     input: Result<Json<CreateAccount>, JsonRejection>,
 ) -> ApiResult<AccountCreated> {
     s.backend.create_account(body(input)?).await.map(Json)
+}
+
+async fn account_sign_in_status(State(s): State<AppState>) -> ApiResult<AccountSignInStatus> {
+    s.backend.account_sign_in_status().await.map(Json)
+}
+
+async fn account_link(State(s): State<AppState>) -> ApiResult<AccountLinkState> {
+    s.backend.account_link().await.map(Json)
+}
+
+async fn start_account_link(
+    State(s): State<AppState>,
+    input: Result<Json<StartAccountLink>, JsonRejection>,
+) -> ApiResult<AccountLinkStarted> {
+    s.backend.start_account_link(body(input)?).await.map(Json)
+}
+
+async fn cancel_account_link(State(s): State<AppState>) -> ApiResult<AccountLinkCancelled> {
+    s.backend.cancel_account_link().await.map(Json)
+}
+
+async fn detach_account(State(s): State<AppState>) -> ApiResult<AccountDetached> {
+    s.backend.detach_account().await.map(Json)
 }
 
 async fn start_pairing(

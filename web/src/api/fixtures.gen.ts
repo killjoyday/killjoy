@@ -127,6 +127,79 @@ export const accountCreated: T.AccountCreated = {
   "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa"
 };
 
+export const accountSignInStatus: T.AccountSignInStatus = {
+  "accounts_url": "https://accounts.mast.day",
+  "can_attach": true,
+  "has_account": true,
+  "keeper": "c_eeeeeeeeeeeeeeeeeeeeeeeeee",
+  "link": {
+    "account": "a_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "keeper": "c_eeeeeeeeeeeeeeeeeeeeeeeeee",
+    "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "purpose": "attach",
+    "state": "done"
+  },
+  "signed_in": true
+};
+
+export const accountSignInStatusBlocked: T.AccountSignInStatus = {
+  "accounts_url": "https://accounts.mast.day",
+  "attach_blocked_reason": "this device is at grant chain depth 3 and cannot create a sign-in; attach from laptop instead",
+  "can_attach": false,
+  "has_account": true,
+  "signed_in": false
+};
+
+export const startAccountLink: T.StartAccountLink = {
+  "accounts_url": "https://accounts.mast.day",
+  "device_name": "laptop",
+  "purpose": "join"
+};
+
+export const accountLinkStarted: T.AccountLinkStarted = {
+  "check_code": "ABC-DEF",
+  "expires_at": 1796500600000,
+  "id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "purpose": "attach",
+  "url": "https://accounts.mast.day/link/aaaaaaaaaaaaaaaaaaaaaaaaaa"
+};
+
+export const accountLinkWaiting: T.AccountLinkState = {
+  "check_code": "ABC-DEF",
+  "expires_at": 1796500600000,
+  "id": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "purpose": "join",
+  "state": "waiting",
+  "url": "https://accounts.mast.day/link/aaaaaaaaaaaaaaaaaaaaaaaaaa"
+};
+
+export const accountLinkDone: T.AccountLinkState = {
+  "account": "a_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "keeper": "c_eeeeeeeeeeeeeeeeeeeeeeeeee",
+  "person": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "purpose": "attach",
+  "state": "done"
+};
+
+export const accountLinkFailed: T.AccountLinkState = {
+  "reason": "sign-in link timed out before the browser confirmed it",
+  "state": "failed"
+};
+
+export const accountLinkCancelledState: T.AccountLinkState = {
+  "state": "cancelled"
+};
+
+export const accountLinkCancelled: T.AccountLinkCancelled = {
+  "id": "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+};
+
+export const accountDetached: T.AccountDetached = {
+  "revoked": [
+    "c_eeeeeeeeeeeeeeeeeeeeeeeeee"
+  ]
+};
+
 export const startPairing: T.StartPairing = {
   "device_name": "phone",
   "relay": "https://relay.example"

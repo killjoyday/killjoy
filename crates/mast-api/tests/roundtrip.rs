@@ -271,6 +271,64 @@ async fn status_and_setup() {
     let error = client.revoke_device(&this).await.unwrap_err();
     assert!(matches!(error, ClientError::Api(e) if e.code == ErrorCode::BadRequest));
 
+    // Account sign-in endpoints: status, start link, poll waiting -> done, cancel, detach.
+    let sign_in = client.account_sign_in_status().await.unwrap();
+    assert!(sign_in.has_account);
+    assert!(!sign_in.signed_in);
+    assert!(sign_in.can_attach);
+
+    let started = client
+        .start_account_link(&StartAccountLink {
+            purpose: mast_model::LinkPurpose::Attach,
+            accounts_url: Some("https://accounts.example".into()),
+            device_name: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(started.check_code, testing::ACCOUNT_LINK_CHECK_CODE);
+    assert!(started.url.starts_with("https://accounts.example/link/"));
+
+    let cancelled = client.cancel_account_link().await.unwrap();
+    assert_eq!(cancelled.id, started.id);
+    assert!(matches!(
+        client.account_link().await.unwrap(),
+        AccountLinkState::Cancelled
+    ));
+
+    let started = client
+        .start_account_link(&StartAccountLink {
+            purpose: mast_model::LinkPurpose::Attach,
+            accounts_url: None,
+            device_name: String::new(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        client.account_link().await.unwrap(),
+        AccountLinkState::Waiting { .. }
+    ));
+    assert!(matches!(
+        client.account_link().await.unwrap(),
+        AccountLinkState::Done {
+            purpose: mast_model::LinkPurpose::Attach,
+            keeper: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(started.id, testing::ACCOUNT_LINK_ID);
+
+    let sign_in = client.account_sign_in_status().await.unwrap();
+    assert!(sign_in.signed_in);
+    assert_eq!(
+        sign_in.keeper.as_ref().map(|c| c.as_str()),
+        Some(testing::KEEPER)
+    );
+
+    let detached = client.detach_account().await.unwrap();
+    assert_eq!(detached.revoked.len(), 1);
+    assert_eq!(detached.revoked[0].as_str(), testing::KEEPER);
+    assert!(!client.account_sign_in_status().await.unwrap().signed_in);
+
     server.stop().await.unwrap();
 }
 
