@@ -57,9 +57,6 @@ struct Shared {
     withheld: Vec<String>,
     /// Who announced each stream epoch, as listed so far.
     issuers: std::collections::HashMap<(String, u64), String>,
-    /// Stream key records that passed through to the relay and were taken:
-    /// stream, epoch and issuer.
-    announced: Vec<(String, u64, String)>,
 }
 
 pub struct Proxy {
@@ -118,12 +115,6 @@ impl Proxy {
     /// through: `(stream, epoch) -> issuer`.
     pub fn issuers(&self) -> std::collections::HashMap<(String, u64), String> {
         lock(&self.shared).issuers.clone()
-    }
-
-    /// The stream key records announced through the proxy that the relay
-    /// took: stream, epoch and issuer.
-    pub fn announced(&self) -> Vec<(String, u64, String)> {
-        lock(&self.shared).announced.clone()
     }
 }
 
@@ -401,19 +392,7 @@ async fn plain(
         })
         .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
         .collect();
-    let request_body = body;
     let mut body = response.bytes().await?.to_vec();
-    if method == "PUT" && status.is_success() {
-        if let Some((key_stream, epoch, None)) = key_path(&path) {
-            let sent: Value = serde_json::from_slice(&request_body).unwrap_or_default();
-            if let Some(issuer) = sent["record"]
-                .as_str()
-                .and_then(|r| signed_field(r, "issuer"))
-            {
-                lock(shared).announced.push((key_stream, epoch, issuer));
-            }
-        }
-    }
     if method == "GET" && status.is_success() && path.ends_with("/streams") {
         let listed: Value = serde_json::from_slice(&body)?;
         let mut shared_now = lock(shared);

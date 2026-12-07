@@ -1038,7 +1038,8 @@ async fn holds_every_block(device: &Device) -> Result<bool> {
 /// epoch of every stream, and adds a block sealed to K's key. R revokes K,
 /// but its rotation is cut off (the proxy fails every key announcement), so
 /// the newest epoch of the `rules` stream is still K's. R rotates when it
-/// starts again. A and R add a block each. Then:
+/// starts again, unless another device that may issue refreshed first and
+/// did. A and R add a block each. Then:
 ///
 /// - N2 joins and must hold every device's rules: before the fix it refused
 ///   K's keys, because K is revoked now, dropped K's block and counted K as
@@ -1150,17 +1151,37 @@ async fn revoked_keys_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()
         r.stop().await?;
         Device::open(dir, "rotator")?
     };
+    // R rotates when it starts again, unless another device that may issue
+    // refreshed first (A does on reconnecting) and rotated already; then R
+    // finds the stream rotated and leaves it.
+    let rotated = Instant::now();
+    let rotator = || {
+        proxy
+            .issuers()
+            .into_iter()
+            .find(|((stream, epoch), issuer)| {
+                *stream == rules_stream && *epoch > newest_k && *issuer != k_id.as_str()
+            })
+            .map(|(_, issuer)| issuer)
+    };
     wait_for(
-        "R, started again, announces a rules epoch newer than K's",
+        "R, started again, lists a rules epoch newer than K's, announced by a device that isn't K",
         SYNC,
         || async {
-            Ok(proxy.announced().iter().any(|(stream, epoch, issuer)| {
-                *stream == rules_stream && *epoch > newest_k && *issuer == r_id.as_str()
-            }))
+            r.node.refresh_account().await?;
+            Ok(rotator().is_some())
         },
     )
     .await?;
-    ok("R rotated the keys a removed device holds when it started again");
+    let who = if rotator().as_deref() == Some(r_id.as_str()) {
+        "R"
+    } else {
+        "another device"
+    };
+    ok(format!(
+        "{who} rotated the keys a removed device holds, {} ms after R started again",
+        rotated.elapsed().as_millis()
+    ));
     a.node.add_rule(block("No chess", CHESS)?).await?;
     r.node.add_rule(block("No dice", DICE)?).await?;
     wait_for("A and R hold each other's blocks", SYNC, || async {
