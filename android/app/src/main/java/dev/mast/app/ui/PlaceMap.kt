@@ -35,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
@@ -54,6 +56,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.atan
 import kotlin.math.cos
@@ -205,28 +208,36 @@ object MapProjection {
 }
 
 /**
- * In-memory + disk-cached slippy tile loader for CARTO Voyager (light) and
- * CARTO Dark Matter (dark) raster tiles, with OpenStreetMap fallback.
+ * In-memory + disk-cached slippy tile loader for OpenStreetMap raster tiles.
+ * Uses a single cache namespace (`osm-v1`) and tints tiles cleanly for dark mode
+ * at draw time so light and dark themes share cached tiles.
  */
 private object MapTileStore {
     private const val USER_AGENT = "Mast/0.1.0 (https://mast.day)"
-    private val memory = object : LruCache<String, ImageBitmap>(140) {}
+    private val memory = object : LruCache<String, ImageBitmap>(160) {}
     private val inFlight = ConcurrentHashMap<String, Boolean>()
-    private val fetchPermits = Semaphore(6)
+    private val fetchPermits = Semaphore(2)
+    private val cleanedLegacyCache = AtomicBoolean(false)
 
-    private fun key(dark: Boolean, z: Int, x: Int, y: Int): String =
-        "${if (dark) "d" else "l"}/$z/$x/$y"
+    private fun key(z: Int, x: Int, y: Int): String = "$z/$x/$y"
 
-    fun peek(dark: Boolean, z: Int, x: Int, y: Int): ImageBitmap? =
-        memory.get(key(dark, z, x, y))
+    fun peek(z: Int, x: Int, y: Int): ImageBitmap? = memory.get(key(z, x, y))
 
-    suspend fun load(context: Context, dark: Boolean, z: Int, x: Int, y: Int): ImageBitmap? {
-        val k = key(dark, z, x, y)
+    private fun cleanLegacyCartoCache(context: Context) {
+        if (!cleanedLegacyCache.compareAndSet(false, true)) return
+        val root = File(context.cacheDir, "map-tiles")
+        runCatching { File(root, "light").deleteRecursively() }
+        runCatching { File(root, "dark").deleteRecursively() }
+    }
+
+    suspend fun load(context: Context, z: Int, x: Int, y: Int): ImageBitmap? {
+        val k = key(z, x, y)
         memory.get(k)?.let { return it }
         if (inFlight.putIfAbsent(k, true) != null) return null
         return try {
             withContext(Dispatchers.IO) {
-                val cacheDir = File(context.cacheDir, "map-tiles/${if (dark) "dark" else "light"}/$z/$x")
+                cleanLegacyCartoCache(context)
+                val cacheDir = File(context.cacheDir, "map-tiles/osm-v1/$z/$x")
                 val cacheFile = File(cacheDir, "$y.png")
                 if (cacheFile.isFile && cacheFile.length() > 0L) {
                     val bmp = BitmapFactory.decodeFile(cacheFile.absolutePath)?.asImageBitmap()
@@ -236,17 +247,10 @@ private object MapTileStore {
                     }
                 }
                 fetchPermits.withPermit {
-                    val urls = if (dark) {
-                        listOf(
-                            "https://basemaps.cartocdn.com/dark_all/$z/$x/$y@2x.png",
-                            "https://tile.openstreetmap.org/$z/$x/$y.png",
-                        )
-                    } else {
-                        listOf(
-                            "https://basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y@2x.png",
-                            "https://tile.openstreetmap.org/$z/$x/$y.png",
-                        )
-                    }
+                    val urls = listOf(
+                        "https://tile.openstreetmap.org/$z/$x/$y.png",
+                        "https://tile.openstreetmap.de/$z/$x/$y.png",
+                    )
                     for (url in urls) {
                         val bytes = fetchBytes(url) ?: continue
                         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
@@ -284,6 +288,21 @@ private object MapTileStore {
         }
     }.getOrNull()
 }
+
+/**
+ * Invert + 180° hue-rotation color filter so standard OpenStreetMap tiles
+ * render as a cohesive dark-mode nautical map (preserving blue water and green parks).
+ */
+private val DarkMapColorFilter: ColorFilter = ColorFilter.colorMatrix(
+    ColorMatrix(
+        floatArrayOf(
+            0.517f, -1.287f, -0.130f, 0f, 240f,
+            -0.383f, -0.387f, -0.130f, 0f, 242f,
+            -0.383f, -1.287f, 0.770f, 0f, 246f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    ),
+)
 
 /** Searches addresses and places via OpenStreetMap Nominatim (no API key required). */
 suspend fun searchMapPlaces(query: String): Result<List<MapSearchResult>> = withContext(Dispatchers.IO) {
@@ -364,8 +383,8 @@ fun PlaceMap(
     val tileZ = floor(camera.zoom).toInt().coerceIn(3, 18)
     val tilesAtZ = 1 shl tileZ
 
-    // Prefetch visible tiles whenever camera or theme changes.
-    LaunchedEffect(camera.lat, camera.lon, tileZ, dark) {
+    // Prefetch visible tiles whenever camera changes.
+    LaunchedEffect(camera.lat, camera.lon, tileZ) {
         val (cx, cy) = MapProjection.latLonToWorld(camera.lat, camera.lon, tileZ.toDouble())
         val centerTx = floor(cx / MapProjection.TILE_DP).toInt()
         val centerTy = floor(cy / MapProjection.TILE_DP).toInt()
@@ -374,9 +393,9 @@ fun PlaceMap(
             if (ty < 0 || ty >= tilesAtZ) continue
             for (dx in -2..2) {
                 val tx = ((centerTx + dx) % tilesAtZ + tilesAtZ) % tilesAtZ
-                if (MapTileStore.peek(dark, tileZ, tx, ty) == null) {
+                if (MapTileStore.peek(tileZ, tx, ty) == null) {
                     scope.launch {
-                        val loaded = MapTileStore.load(context, dark, tileZ, tx, ty)
+                        val loaded = MapTileStore.load(context, tileZ, tx, ty)
                         if (loaded != null) tileTick++
                     }
                 }
@@ -464,16 +483,18 @@ fun PlaceMap(
                     val screenTop = ((ty * MapProjection.TILE_DP * zoomScale - centerWy) * pxPerDp + viewH / 2.0).roundToInt()
                     val dstSize = IntSize(tilePx.roundToInt() + 1, tilePx.roundToInt() + 1)
 
-                    val bmp = MapTileStore.peek(dark, tileZ, tx, ty)
+                    val tileFilter = if (dark) DarkMapColorFilter else null
+                    val bmp = MapTileStore.peek(tileZ, tx, ty)
                     if (bmp != null) {
                         drawImage(
                             image = bmp,
                             dstOffset = IntOffset(screenLeft, screenTop),
                             dstSize = dstSize,
+                            colorFilter = tileFilter,
                         )
                     } else if (tileZ > 3) {
                         // Fall back to parent tile quadrant while loading so panning never flashes blank.
-                        val parent = MapTileStore.peek(dark, tileZ - 1, tx / 2, ty / 2)
+                        val parent = MapTileStore.peek(tileZ - 1, tx / 2, ty / 2)
                         if (parent != null) {
                             val halfW = parent.width / 2
                             val halfH = parent.height / 2
@@ -483,6 +504,7 @@ fun PlaceMap(
                                 srcSize = IntSize(halfW, halfH),
                                 dstOffset = IntOffset(screenLeft, screenTop),
                                 dstSize = dstSize,
+                                colorFilter = tileFilter,
                             )
                         }
                     }
@@ -585,7 +607,7 @@ fun PlaceMap(
                 Text(formatRadius(scaleMeters), style = MastType.tick, color = inkColor)
             }
             Text(
-                "© OSM · CARTO",
+                "© OpenStreetMap",
                 style = MastType.tick,
                 color = fogColor,
                 modifier = Modifier
