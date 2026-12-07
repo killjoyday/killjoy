@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.mast.app.MastApp
 import dev.mast.app.core.Mast
+import dev.mast.app.platform.AndroidPlatform
 import dev.mast.app.platform.Apps
 import dev.mast.app.platform.Requirement
 import dev.mast.app.platform.ServiceState
@@ -156,8 +157,9 @@ fun SettingsScreen(nav: Nav) {
 
 /**
  * Mast's clock against this phone's, and what keeps it right. With no
- * account, keeping time with a relay can be turned on here; it is off until
- * someone turns it on.
+ * account that is the time the phone gets from the network, where Android
+ * offers it. Keeping time with a relay can be turned on here instead while
+ * nothing else keeps the clock right; it is off until someone turns it on.
  */
 @Composable
 private fun ClockSection(clock: ClockStatusView, hasAccount: Boolean, now: Long, onChanged: () -> Unit) {
@@ -184,9 +186,14 @@ private fun ClockSection(clock: ClockStatusView, hasAccount: Boolean, now: Long,
     Text(ClockWords.compared(clock, hasAccount), style = MastType.body, color = colors.ink)
     if (ClockWords.needsAdvice(clock)) {
         Gap(6.dp)
-        Quiet(ClockWords.advice(hasAccount))
+        Quiet(ClockWords.advice(hasAccount, AndroidPlatform.HAS_NETWORK_TIME))
     }
     if (hasAccount) return
+    if (ClockWords.keptByNetworkTime(clock, hasAccount)) {
+        Gap(6.dp)
+        Quiet(ClockWords.NETWORK_TIME)
+        return
+    }
     Gap(8.dp)
     val asking = clock.timeRelay
     if (asking != null) {

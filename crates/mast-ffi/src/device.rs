@@ -17,7 +17,7 @@ use mast_node::api::{
     EventsQuery, InspectPairing, Interval, JoinAsPerson, NewEvent, NewRule, Order, PairingState,
     RuleState, StartPairing, UsageDetailQuery, WatchMessage, WayUse,
 };
-use mast_node::clock::{Clock, SystemClock};
+use mast_node::clock::Clock;
 use mast_node::{Node, NodeConfig};
 use mast_platform::{
     Foreground as PlatformForeground, Observation as PlatformObservation,
@@ -36,7 +36,7 @@ use crate::draft::{draft_from_rule, rule_from_draft, RuleDraft};
 use crate::migrate::{
     load_or_init_meta, migrate_legacy_into_store, needs_legacy_migration, save_meta, FfiMeta,
 };
-use crate::platform::{view_action, CallbackPlatform, PlatformCallback};
+use crate::platform::{view_action, CallbackPlatform, HostClock, PlatformCallback};
 use crate::secrets::{CallbackSecretStore, SecretStoreCallback};
 use crate::site;
 pub(crate) mod time;
@@ -89,12 +89,13 @@ impl Device {
     ) -> Result<Arc<Self>, DeviceError> {
         let secret_store: Option<Arc<dyn SecretStore>> =
             secrets.map(|cb| CallbackSecretStore::new(Arc::from(cb)) as Arc<dyn SecretStore>);
+        let platform: Arc<dyn PlatformCallback> = Arc::from(platform);
         Self::open_with_clock_and_secrets(
             dir,
             device_name,
             zone,
-            Arc::from(platform),
-            Arc::new(SystemClock::new()),
+            Arc::clone(&platform),
+            Arc::new(HostClock::new(platform)),
             secret_store,
         )
     }

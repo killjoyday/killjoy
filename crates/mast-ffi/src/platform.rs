@@ -8,7 +8,8 @@
 use std::sync::{mpsc as std_mpsc, Arc, Mutex};
 use std::thread;
 
-use mast_model::{Action, Capabilities, Matcher};
+use mast_model::{Action, Capabilities, Matcher, TimeMs};
+use mast_node::clock::{Clock, SystemClock};
 use mast_platform::{
     BoxFuture, DeviceState, Directive, DirectiveKind, Enforcer, Observation, ObservationStream,
     Observer, Outcome, Platform, PlatformError,
@@ -67,6 +68,53 @@ pub trait PlatformCallback: Send + Sync {
     fn stop_observing(&self);
     fn apply(&self, directive: PlatformDirective) -> ApplyOutcome;
     fn on_rules_changed(&self);
+    /// The time the operating system has itself fetched from the network,
+    /// in milliseconds since the Unix epoch, if it keeps that apart from the
+    /// clock a person can set (on Android 13 and later,
+    /// `SystemClock.currentNetworkTimeClock()`). `None` where there is no
+    /// such clock or it has no reading yet. A device with no account uses
+    /// it to make up the time it was off (`docs/node.md`, "Time"). Called
+    /// from the node's own threads, like `capabilities`, so it must answer
+    /// without calling back into [`crate::Device`].
+    fn network_time(&self) -> Option<i64>;
+}
+
+/// The device's clocks: the system's, and the time the host says the
+/// operating system has from the network, which only the host can read.
+pub(crate) struct HostClock {
+    system: SystemClock,
+    host: Arc<dyn PlatformCallback>,
+}
+
+impl HostClock {
+    pub fn new(host: Arc<dyn PlatformCallback>) -> Self {
+        Self {
+            system: SystemClock::new(),
+            host,
+        }
+    }
+}
+
+impl Clock for HostClock {
+    fn now(&self) -> TimeMs {
+        self.system.now()
+    }
+
+    fn monotonic_ms(&self) -> i64 {
+        self.system.monotonic_ms()
+    }
+
+    fn counts_suspend(&self) -> bool {
+        self.system.counts_suspend()
+    }
+
+    fn boot_id(&self) -> Option<String> {
+        self.system.boot_id()
+    }
+
+    fn network_time(&self) -> Option<TimeMs> {
+        self.host.network_time().map(TimeMs)
+    }
 }
 
 enum CallbackJob {

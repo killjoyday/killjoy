@@ -26,6 +26,19 @@ class ClockWordsTest {
     }
 
     @Test
+    fun thePhonesNetworkTimeKeepingTimeIsNamed() {
+        val kept = clock(-40_000, corrected = true)
+        assertEquals(
+            "40 seconds ahead of this phone's clock; kept right by the time this phone gets from the network.",
+            ClockWords.compared(kept, hasAccount = false),
+        )
+        assertTrue(ClockWords.keptByNetworkTime(kept, hasAccount = false))
+        assertFalse(ClockWords.keptByNetworkTime(kept, hasAccount = true))
+        assertFalse(ClockWords.keptByNetworkTime(clock(0, corrected = true, relay = "https://relay.example"), hasAccount = false))
+        assertFalse(ClockWords.keptByNetworkTime(clock(0), hasAccount = false))
+    }
+
+    @Test
     fun aClockAheadIsDescribedButNeverAdvisedOn() {
         val ahead = clock(-5 * 60_000L)
         assertEquals("5 minutes ahead of this phone's clock; nothing corrects it.", ClockWords.compared(ahead, hasAccount = false))

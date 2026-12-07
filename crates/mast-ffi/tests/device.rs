@@ -30,6 +30,9 @@ struct FakePlatform {
     stopped: AtomicU32,
     rules_changed: AtomicU32,
     directives: Mutex<Vec<PlatformDirective>>,
+    /// What the system's network time is ahead of the real clock by, if the
+    /// phone has one.
+    network_ahead: Option<i64>,
 }
 
 impl FakePlatform {
@@ -72,6 +75,11 @@ impl PlatformCallback for FakePlatform {
 
     fn on_rules_changed(&self) {
         self.rules_changed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn network_time(&self) -> Option<i64> {
+        self.network_ahead
+            .map(|ahead| mast_platform::now_ms().0 + ahead)
     }
 }
 
@@ -1841,4 +1849,37 @@ fn a_browser_can_be_blocked_apart_from_some_sites() {
     assert_eq!(held(BROWSER, Some("reddit.com")), 1);
     assert_eq!(held(BROWSER, None), 1);
     assert_eq!(held(NOTES, None), 1);
+}
+
+/// A phone opened the way the app opens it keeps time with the network time
+/// its host reports: with no account and no block, the node takes it whole
+/// soon after it starts, and says its clock is corrected.
+#[test]
+fn a_phone_keeps_time_with_the_network_time_its_host_reports() {
+    let platform = FakePlatform {
+        network_ahead: Some(3 * HOUR),
+        ..FakePlatform::default()
+    };
+    let device = Device::open(
+        dir("network-time"),
+        "test-phone".into(),
+        "Etc/UTC".into(),
+        Box::new(platform),
+        None,
+    )
+    .unwrap();
+    device.start().unwrap();
+    let mut clock = device.clock_status().unwrap();
+    for _ in 0..100 {
+        if clock.measured_at.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        clock = device.clock_status().unwrap();
+    }
+    device.stop();
+    assert!(clock.corrected, "{clock:?}");
+    assert_eq!(clock.time_relay, None);
+    // Mast's clock is now three hours ahead of this machine's.
+    assert!((clock.ahead_ms + 3 * HOUR).abs() < 10_000, "{clock:?}");
 }

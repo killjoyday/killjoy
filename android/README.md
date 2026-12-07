@@ -182,8 +182,9 @@ All code is in `app/src/main/java/dev/mast/app/`:
     breakdown when linked), Rules, the Inbox, the new-rule
     templates, the rule editor and app picker, a rule's page, an app's page
     and a site's (`AppDetail.kt`, with `Sites.kt` for the rows that list
-    sites), Settings (including how far Mast's clock is behind and, with no
-    account, keeping time with a relay, off unless turned on), the account
+    sites), Settings (including how far Mast's clock is behind and what
+    keeps it right; with no account that is the phone's network time, or
+    keeping time with a relay, which is off unless turned on), the account
     screens (`AccountScreens.kt`, `AccountFormat.kt`),
     the clients screens (`ClientScreens.kt`), and the first-run walk-through.
   - `ClientScreens.kt` lists the account's devices, apps and agents, each
@@ -273,9 +274,18 @@ shrinks into a floating mini viewer when it is left. See "Mini viewers".
   everything else it holds. Hours of the day and the start of a rule's day
   are not restated: they run on the core's time, so they come late by
   however far it is behind. The day's figures and the history are in the
-  core's time as well. Once the core is five minutes behind with nothing
-  correcting it, Today says so and leads to Settings, where keeping time
-  with a relay puts it right.
+  core's time as well.
+- With no account, the core makes up the time the phone was off from the
+  time Android itself has fetched from the network
+  (`AndroidPlatform.networkTime`, Android 13 and later), once the phone has
+  been online since it started. Nothing is sent, nothing needs turning on,
+  and setting the phone's clock doesn't change that time. The core takes it
+  under the same limits as a relay's time (`docs/node.md`, "Time";
+  `docs/security.md`, decision A). On Android 9 to 12, or while the phone
+  hasn't been online, nothing corrects the core; once it is five minutes
+  behind, Today says so and leads to Settings, where keeping time with a
+  relay can be turned on instead. A relay that is turned on is used in
+  place of the phone's network time.
 - The phone app is never blocked. Apps chosen as "always open" in the
   walk-through become an allow rule; since it is older than any block added
   later, it wins against those blocks at once.
