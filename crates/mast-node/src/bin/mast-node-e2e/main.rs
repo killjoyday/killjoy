@@ -17,6 +17,15 @@
 //! clock). `proxy.rs` is the withholding relay. Prints each step and exits
 //! non-zero on the first failure. Data goes in `data-dir` (default
 //! `target/mast-node-e2e`), which is removed afterwards.
+//!
+//! Environment variables:
+//! - `MAST_E2E_WAIT_SCALE`: integer multiplier for `wait_for` timeouts (distant relay).
+//! - `MAST_E2E_PRUNE_FLOOR_LOWERED`: expect relay pruning to free events immediately.
+//! - `MAST_E2E_ONLY`: run a single scenario (`release` or `silent`) after creating
+//!   an account on A.
+//! - `MAST_E2E_EXTRA_DEVICES`: with `MAST_E2E_ONLY`, pair this many extra devices
+//!   onto A's account first (and stop them, leaving their grants and streams on the
+//!   account) to match a larger account.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -62,19 +71,19 @@ const DICE: &str = "org.example.dice";
 const SILENT_APP: &str = "org.example.silentapp";
 
 struct Device {
-    name: &'static str,
+    name: String,
     node: Node,
     platform: Arc<FakePlatform>,
     task: JoinHandle<mast_node::Result<()>>,
 }
 
 impl Device {
-    fn open(dir: &Path, name: &'static str) -> Result<Self> {
+    fn open(dir: &Path, name: &str) -> Result<Self> {
         Self::open_with_clock(dir, name, None)
     }
 
     /// A device on `clock` instead of the system clock, if given.
-    fn open_with_clock(dir: &Path, name: &'static str, clock: Option<FakeClock>) -> Result<Self> {
+    fn open_with_clock(dir: &Path, name: &str, clock: Option<FakeClock>) -> Result<Self> {
         let platform = FakePlatform::new(&["block", "lock_out", "inform"]);
         let mut config = NodeConfig::new(dir.join(name), name, "Etc/UTC", platform.clone());
         if let Some(clock) = clock {
@@ -86,25 +95,21 @@ impl Device {
     /// A device whose releases of missing rules take `ms` instead of a week.
     /// Only a debug build can shorten it.
     #[cfg(debug_assertions)]
-    fn open_with_release_delay(dir: &Path, name: &'static str, ms: i64) -> Result<Self> {
+    fn open_with_release_delay(dir: &Path, name: &str, ms: i64) -> Result<Self> {
         let platform = FakePlatform::new(&["block", "lock_out", "inform"]);
         let config = NodeConfig::new(dir.join(name), name, "Etc/UTC", platform.clone())
             .with_release_delay(ms);
         Self::open_config(name, config, platform)
     }
 
-    fn open_config(
-        name: &'static str,
-        config: NodeConfig,
-        platform: Arc<FakePlatform>,
-    ) -> Result<Self> {
+    fn open_config(name: &str, config: NodeConfig, platform: Arc<FakePlatform>) -> Result<Self> {
         let node = Node::open(config)?;
         let task = tokio::spawn({
             let node = node.clone();
             async move { node.run().await }
         });
         Ok(Self {
-            name,
+            name: name.to_owned(),
             node,
             platform,
             task,
@@ -326,6 +331,50 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
     ok(format!("account {}", account.account));
     if a.node.status().await?.account.is_none() {
         bail!("A is not in relay mode after creating an account");
+    }
+
+    if let Ok(only) = std::env::var("MAST_E2E_ONLY") {
+        let extra: usize = std::env::var("MAST_E2E_EXTRA_DEVICES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        if extra > 0 {
+            step(format!("pairing {extra} extra devices onto A's account"));
+            for i in 0..extra {
+                let d = Device::open(dir, &format!("extra-{i}"))?;
+                pair(relay, &a, &d).await?;
+                d.stop().await?;
+            }
+        }
+        match only.as_str() {
+            "release" => {
+                // `release_scenario` looks up the rules stream from a rule on A.
+                a.node
+                    .add_rule(NewRule::from_value(serde_json::json!({
+                        "kind": "block",
+                        "name": "Seed rule",
+                        "target": { "any": [{ "app": REDDIT }] },
+                        "action": [{ "do": "block" }],
+                    }))?)
+                    .await?;
+                #[cfg(debug_assertions)]
+                {
+                    step("release scenario only (MAST_E2E_ONLY=release)");
+                    release_scenario(relay, dir, &a).await?;
+                }
+                #[cfg(not(debug_assertions))]
+                bail!("MAST_E2E_ONLY=release requires a debug build");
+            }
+            "silent" => {
+                step("silent connection scenario only (MAST_E2E_ONLY=silent)");
+                silent_connection_scenario(relay, dir, &a).await?;
+            }
+            other => bail!("unknown MAST_E2E_ONLY={other:?} (supported: release, silent)"),
+        }
+        for device in [a, b, c] {
+            device.stop().await?;
+        }
+        return Ok(());
     }
 
     step("B starts a pairing and cancels it; A can't admit it");
@@ -1378,17 +1427,20 @@ async fn release_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
     if r.node.may_revoke(&a.node.device()?)? || !r.node.may_revoke(&l_id)? {
         bail!("R may revoke the root A, or may not revoke L");
     }
+    let started = Instant::now();
     let first = within(
         "R revoking L and giving up its missing rules",
         CALL,
         r.node.release_device(l_id.clone()),
     )
-    .await??;
+    .await?
+    .context("R revoking L and giving up its missing rules failed")?;
     let Some(first_at) = first.at else {
         bail!("R's release wasn't stamped by the relay");
     };
     ok(format!(
-        "R revoked L and gave up its missing rules; it takes effect in {} s",
+        "R revoked L and gave up its missing rules in {} ms; it takes effect in {} s",
+        started.elapsed().as_millis(),
         (first_at.0 - r.now().await?.0) / 1000
     ));
     wait_for(

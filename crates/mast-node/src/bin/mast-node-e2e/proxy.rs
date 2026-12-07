@@ -79,6 +79,8 @@ impl Proxy {
         let upstream = upstream.trim_end_matches('/').to_owned();
         let http = reqwest::Client::builder()
             .no_proxy()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .read_timeout(std::time::Duration::from_secs(30))
             .build()
             .context("an HTTP client for the proxy")?;
         let task = tokio::spawn({
