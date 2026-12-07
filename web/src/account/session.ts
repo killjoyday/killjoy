@@ -12,13 +12,18 @@
 import { signal } from '@preact/signals';
 import {
   type Access,
+  ACCOUNT_LINK_TTL_MS,
+  AccountLink,
+  AccountsClient,
   type EventSubscription,
   type MastEvent,
   MastClient,
   MastError,
   type PairingCode,
+  RelayError,
   SealedIndexedDbStorage,
 } from '@mast/client';
+import { accountsUrl } from 'virtual:mast-build';
 import type { StoredEvent, WatchMessage } from '../api/types';
 import { type Rights, rights } from '../state/rights';
 import { browserZone } from '../lib/time';
@@ -31,6 +36,8 @@ export type Phase =
   | { kind: 'new' }
   /** Showing a code, waiting for a device to admit this browser. */
   | { kind: 'pairing'; code: PairingCode }
+  /** Waiting for the person to confirm sign-in in the browser. */
+  | { kind: 'signing_in'; url: string; checkCode: string; expiresAt: number }
   /** Admitted: reading the account. `ready` once the backlog is in. */
   | { kind: 'joined'; ready: boolean }
   /** A device took this browser's access away, or the grant ran out. */
@@ -121,7 +128,82 @@ export class Session {
     phase.value = { kind: 'new' };
   }
 
+  /**
+   * Starts a sign-in link (`purpose: "join"`) against the accounts service,
+   * returns the link URL to open, and polls in the background until the
+   * bundle arrives, then joins this browser as an `app` client.
+   */
+  async startSignIn(baseUrl = accountsUrl): Promise<{ url: string; checkCode: string; expiresAt: number }> {
+    this.#abort?.abort();
+    const accounts = new AccountsClient({ baseUrl });
+    const link = AccountLink.generate();
+    try {
+      await accounts.createLink({
+        id: link.id,
+        key: link.publicKeyB64,
+        name: CLIENT_NAME,
+        kind: 'app',
+        purpose: 'join',
+      });
+    } catch (error) {
+      link.zeroize();
+      throw error;
+    }
+    const url = accounts.linkUrl(link.id);
+    const expiresAt = Date.now() + ACCOUNT_LINK_TTL_MS;
+    const started = { url, checkCode: link.checkCode, expiresAt };
+    phase.value = { kind: 'signing_in', ...started };
+    void this.#awaitSignIn(accounts, link, expiresAt);
+    return started;
+  }
+
+  cancelSignIn(): void {
+    this.#abort?.abort();
+    this.#abort = null;
+    phase.value = { kind: 'new' };
+  }
+
   #abort: AbortController | null = null;
+
+  async #awaitSignIn(accounts: AccountsClient, link: AccountLink, expiresAt: number): Promise<void> {
+    const abort = new AbortController();
+    this.#abort = abort;
+    try {
+      let box: string | undefined;
+      while (box === undefined) {
+        if (abort.signal.aborted) return;
+        try {
+          box = await accounts.getLinkAnswer(link.id);
+        } catch (error) {
+          const waiting = error instanceof RelayError ? error.relayCode === 'not_found' || error.retryable : true;
+          if (!waiting) throw error;
+          if (Date.now() >= expiresAt) {
+            phase.value = { kind: 'failed', message: 'The sign-in link expired before it was confirmed.' };
+            return;
+          }
+          const retryAfterMs = error instanceof RelayError ? (error.retryAfterMs ?? 0) : 0;
+          const waitMs = Math.min(Math.max(1500, retryAfterMs), Math.max(0, expiresAt - Date.now()));
+          await sleepAbortable(waitMs, abort.signal);
+        }
+      }
+      if (abort.signal.aborted) return;
+      const answer = link.openAnswer(box);
+      if (answer.kind !== 'join') {
+        phase.value = {
+          kind: 'failed',
+          message: 'This sign-in has no Mast account yet. Create an account on a device first, then sign in here.',
+        };
+        return;
+      }
+      await this.client.joinFromBundle(answer.bundle, { name: CLIENT_NAME });
+      await this.#join();
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      phase.value = { kind: 'failed', message: message(error) };
+    } finally {
+      link.zeroize();
+    }
+  }
 
   async #await(): Promise<void> {
     this.#abort = new AbortController();
@@ -187,6 +269,7 @@ export class Session {
           // The cut-off for version 1 grants this browser saved with its
           // stored account, so the relay can't move it between visits.
           first_v2: records.firstV2 ?? undefined,
+          keepers: records.keepers,
         }),
       );
       this.#noteGrants();
@@ -441,4 +524,22 @@ export function toRights(access: Access): Rights {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }

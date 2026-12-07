@@ -336,10 +336,16 @@ export class TestDevice {
     return { client, kind: request.kind, name: request.name, grant: granted, stream: own };
   }
 
-  /** Publishes the `core/directory` listing the `ext` streams this device created. */
+  /** Publishes the `core/directory` listing the `ext` streams this device created and any keepers. */
   async publishDirectory(): Promise<void> {
     const streams = [...this.#ext].map(([stream, { owner, name }]) => ({ stream, class: "ext" as const, owner, name }));
-    await this.publish(this.streamId("state"), "core/directory", { streams }, { slot: "directory" });
+    const keepers = [...this.#keepers];
+    await this.publish(
+      this.streamId("state"),
+      "core/directory",
+      keepers.length > 0 ? { streams, keepers } : { streams },
+      { slot: "directory" },
+    );
   }
 
   /** Creates a keeper client for this device's person, wraps all stream keys to it, publishes it in `core/directory`, and returns its v1 bundle. */
@@ -368,16 +374,7 @@ export class TestDevice {
     }
     this.#keepers.add(keeper.client);
     const grants = await this.grants();
-    await this.publish(
-      this.streamId("state"),
-      "core/directory",
-      {
-        streams: Object.fromEntries([...this.#ext.entries()]),
-        clients: { [this.client]: this.name },
-        keepers: [...this.#keepers],
-      },
-      { slot: "directory" },
-    );
+    await this.publishDirectory();
     const bytes = keeper.toBytes();
     const signKey = b64(bytes.subarray(0, 32));
     const encKey = b64(bytes.subarray(32, 64));

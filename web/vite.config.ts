@@ -30,6 +30,13 @@ function parseRelays(value: string): string[] {
 /** The relays the web app offers when a browser joins. Its CSP allows these and the kept ones. */
 const relays = () => parseRelays(process.env.MAST_RELAYS ?? 'https://relay.mast.day');
 
+/** The accounts service URL used for sign-in links. */
+const accountsUrl = (): string => {
+  const url = (process.env.MAST_ACCOUNTS_URL ?? 'https://accounts.mast.day').trim().replace(/\/+$/, '');
+  new URL(url); // Fails the build on a malformed entry.
+  return url;
+};
+
 /**
  * Relays the page no longer offers but may still talk to (`MAST_RELAYS_KEPT`),
  * so a browser that joined through an address a relay used to have keeps working.
@@ -50,13 +57,17 @@ function version(): string {
   return /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/.exec(cargo)?.[1] ?? '0.0.0';
 }
 
-/** The page's Content Security Policy. Nothing inline, nothing from another origin but the relays. */
-function csp(relayList: string[], headers: boolean): string {
-  const connect = relayList.flatMap((r) => {
-    const url = new URL(r);
-    const ws = `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}`;
-    return [url.origin, ws];
-  });
+/** The page's Content Security Policy. Nothing inline, nothing from another origin but the relays and accounts service. */
+function csp(relayList: string[], accounts: string, headers: boolean): string {
+  const connect = [
+    ...relayList.flatMap((r) => {
+      const url = new URL(r);
+      const ws = `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}`;
+      return [url.origin, ws];
+    }),
+    new URL(accounts).origin,
+  ];
+  const uniqueConnect = [...new Set(connect)];
   return [
     "default-src 'none'",
     // WebAssembly needs 'wasm-unsafe-eval'; it allows compiling WebAssembly and nothing else.
@@ -64,7 +75,7 @@ function csp(relayList: string[], headers: boolean): string {
     "style-src 'self'",
     "img-src 'self'",
     "manifest-src 'self'",
-    `connect-src 'self' ${connect.join(' ')}`,
+    `connect-src 'self' ${uniqueConnect.join(' ')}`,
     "base-uri 'none'",
     "form-action 'none'",
     "require-trusted-types-for 'script'",
@@ -81,6 +92,7 @@ function csp(relayList: string[], headers: boolean): string {
  */
 function webApp(): Plugin {
   const relayList = relays();
+  const accounts = accountsUrl();
   // Every relay the page may reach: the ones it offers and the ones it keeps.
   const allowed = [...new Set([...relayList, ...keptRelays()])];
   const wasm = here('src/core/generated/mast_web_bg.wasm');
@@ -100,6 +112,7 @@ function webApp(): Plugin {
           `export const version = ${JSON.stringify(version())};`,
           `export const commit = ${JSON.stringify(commit())};`,
           `export const relays = ${JSON.stringify(relayList)};`,
+          `export const accountsUrl = ${JSON.stringify(accounts)};`,
         ].join('\n');
       }
       return null;
@@ -110,7 +123,7 @@ function webApp(): Plugin {
         // The dev server injects inline scripts of its own, so only the build gets these.
         const bundle = context.bundle;
         if (!bundle) return html;
-        const policy = `<meta http-equiv="Content-Security-Policy" content="${csp(allowed, false)}" />`;
+        const policy = `<meta http-equiv="Content-Security-Policy" content="${csp(allowed, accounts, false)}" />`;
         return (
           html
             .replace(/(<meta charset="utf-8" \/>)/, `$1\n    ${policy}`)
@@ -130,7 +143,7 @@ function webApp(): Plugin {
         fileName: '_headers',
         source: [
           '/*',
-          `  Content-Security-Policy: ${csp(allowed, true)}`,
+          `  Content-Security-Policy: ${csp(allowed, accounts, true)}`,
           '  X-Content-Type-Options: nosniff',
           '  Referrer-Policy: no-referrer',
           '  Cross-Origin-Opener-Policy: same-origin',

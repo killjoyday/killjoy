@@ -7,7 +7,7 @@ import { durationWords, list, relative, when } from '../lib/format';
 import { type Rights, rights } from '../state/rights';
 import { devices, now } from '../state/store';
 import { Confirm } from '../ui/common';
-import { commit, relays, version } from 'virtual:mast-build';
+import { accountsUrl, commit, relays, version } from 'virtual:mast-build';
 import { grantOrderDisputes, lastHeard, online, phase, type Session } from '../account/session';
 
 /** What we suggest a device grants this browser; see docs/web-app.md. */
@@ -39,6 +39,8 @@ export function WebApp({ session }: { session: Session | null }) {
       return <Join session={session} />;
     case 'pairing':
       return <Pairing session={session} code={p.code.formatted} raw={p.code.code} expiresAt={p.code.expiresAt} />;
+    case 'signing_in':
+      return <SigningIn session={session} url={p.url} checkCode={p.checkCode} expiresAt={p.expiresAt} />;
     case 'revoked':
       return <Ended session={session} title="This browser was removed from your account" text={p.message} />;
     case 'failed':
@@ -59,16 +61,31 @@ export function WebApp({ session }: { session: Session | null }) {
 
 function Join({ session }: { session: Session }) {
   const [relay, setRelay] = useState(relays[0] ?? '');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'sign-in' | 'pair' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const signIn = async () => {
+    setBusy('sign-in');
+    setError(null);
+    try {
+      const started = await session.startSignIn(accountsUrl);
+      try {
+        window.open(started.url, '_blank', 'noopener,noreferrer');
+      } catch {
+        // Blocked popups still leave the clickable URL on the next screen.
+      }
+    } catch (e) {
+      setError(`Couldn’t reach the accounts service: ${message(e)}`);
+      setBusy(null);
+    }
+  };
   const start = async () => {
-    setBusy(true);
+    setBusy('pair');
     setError(null);
     try {
       await session.startPairing(relay);
     } catch (e) {
       setError(`Couldn’t reach the relay: ${message(e)}`);
-      setBusy(false);
+      setBusy(null);
     }
   };
   return (
@@ -79,8 +96,18 @@ function Join({ session }: { session: Session }) {
           This page shows your account’s screen time and rules. It reads them through the relay and decrypts them here,
           in this browser; the relay and whoever serves this page can’t read them.
         </p>
-        <p>To let this browser in, you’ll need one of your devices with Mast on it.</p>
+        <p>Sign in with your Mast account, or let this browser in from one of your devices with a pairing code.</p>
+        <div class="row" style={{ marginTop: '16px' }}>
+          <button type="button" class="button primary" disabled={busy !== null} onClick={() => void signIn()}>
+            {busy === 'sign-in' ? 'Starting sign-in…' : 'Sign in'}
+          </button>
+        </div>
+        <p class="small muted" style={{ marginTop: '8px' }}>
+          In default sign-in mode, the accounts service holds your sign-in bundle and could read your account’s data;
+          passkey lock keeps the bundle encrypted under your passkey so the service can’t open it.
+        </p>
         <form
+          style={{ marginTop: '20px' }}
           onSubmit={(e) => {
             e.preventDefault();
             void start();
@@ -102,8 +129,8 @@ function Join({ session }: { session: Session }) {
               Relay: <code>{relay}</code>
             </p>
           )}
-          <div class="row" style={{ marginTop: '16px' }}>
-            <button type="submit" class="button primary" disabled={busy || !relay}>
+          <div class="row" style={{ marginTop: '12px' }}>
+            <button type="submit" class="button" disabled={busy !== null || !relay}>
               Get a pairing code
             </button>
           </div>
@@ -116,6 +143,58 @@ function Join({ session }: { session: Session }) {
         <p class="small muted" style={{ marginTop: '24px' }}>
           Mast {version} · build {buildHash()}
         </p>
+      </div>
+    </div>
+  );
+}
+
+function SigningIn({
+  session,
+  url,
+  checkCode,
+  expiresAt,
+}: {
+  session: Session;
+  url: string;
+  checkCode: string;
+  expiresAt: number;
+}) {
+  const [t, setT] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setT(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const left = Math.max(0, expiresAt - t);
+  return (
+    <div class="full-state">
+      <div>
+        <h1>Sign in to Mast</h1>
+        <p>
+          Open the sign-in page and check that it shows this exact code before approving:
+        </p>
+        <p class="pairing-code" aria-label={`Check code ${checkCode.split('').join(' ')}`}>
+          {checkCode}
+        </p>
+        <p class="small muted">
+          <a href={url} target="_blank" rel="noopener noreferrer">
+            {url}
+          </a>
+        </p>
+        <p class="small muted" style={{ marginTop: '8px' }}>
+          The link works once, and for {durationWords(Math.ceil(left / 60_000) * 60_000)} more. This browser joins as
+          an app with 30-day access; the keeper’s keys are erased as soon as it joins.
+        </p>
+        <p class="loading" role="status" style={{ marginTop: '16px' }}>
+          Waiting for sign-in…
+        </p>
+        <div class="row" style={{ marginTop: '12px' }}>
+          <a class="button primary" href={url} target="_blank" rel="noopener noreferrer">
+            Open sign-in page
+          </a>
+          <button type="button" class="button quiet" onClick={() => session.cancelSignIn()}>
+            Cancel
+          </button>
+        </div>
       </div>
     </div>
   );

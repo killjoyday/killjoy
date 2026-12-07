@@ -284,6 +284,11 @@ export class AccountApi extends Api {
   // So does a use of a way through: the web app shows them and can't use one.
   override useWay = onlyDevices;
   override createAccount = onlyDevices;
+  override accountSignInStatus = onlyDevices;
+  override startAccountLink = onlyDevices;
+  override accountLink = onlyDevices;
+  override cancelAccountLink = onlyDevices;
+  override detachAccount = onlyDevices;
   override startPairing = onlyDevices;
   override pairing = onlyDevices;
   override inspectPairing = onlyDevices;

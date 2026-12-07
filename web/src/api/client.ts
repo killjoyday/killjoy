@@ -7,6 +7,11 @@
 import type {
   AcceptPairing,
   AccountCreated,
+  AccountDetached,
+  AccountLinkCancelled,
+  AccountLinkStarted,
+  AccountLinkState,
+  AccountSignInStatus,
   ClockStatus,
   CreateAccount,
   Decision,
@@ -37,6 +42,7 @@ import type {
   RuleExplanation,
   Rules,
   SetTimeRelay,
+  StartAccountLink,
   StartPairing,
   Status,
   StreamClass,
@@ -196,6 +202,11 @@ export class Api {
 
   status = () => this.get<Status>('/status');
   createAccount = (body: CreateAccount) => this.post<AccountCreated>('/account', body);
+  accountSignInStatus = () => this.get<AccountSignInStatus>('/account/status');
+  startAccountLink = (body: StartAccountLink) => this.post<AccountLinkStarted>('/account/link/start', body);
+  accountLink = () => this.get<AccountLinkState>('/account/link');
+  cancelAccountLink = () => this.post<AccountLinkCancelled>('/account/link/cancel', {});
+  detachAccount = () => this.post<AccountDetached>('/account/detach', {});
   startPairing = (body: StartPairing) => this.post<PairingStarted>('/pairing/start', body);
   pairing = () => this.get<PairingState>('/pairing');
   cancelPairing = () => this.post<PairingCancelled>('/pairing/cancel', {});

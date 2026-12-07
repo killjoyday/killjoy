@@ -3,6 +3,7 @@ import { useEffect } from 'preact/hooks';
 import { forgetToken } from './api/client';
 import { count, relative } from './lib/format';
 import { href, route } from './lib/route';
+import { Account } from './screens/Account';
 import { Activity } from './screens/Activity';
 import { Categories } from './screens/Categories';
 import { Devices } from './screens/Devices';
@@ -24,6 +25,8 @@ const SCREENS: [string, string][] = [
   ['categories', 'Categories'],
   ['devices', 'Devices'],
 ];
+
+const DASHBOARD_SCREENS: [string, string][] = [...SCREENS, ['account', 'Account']];
 
 /**
  * What the web app adds to the dashboard: its own screens, and words for a
@@ -59,6 +62,8 @@ function Screen({ shell }: { shell: Shell | undefined }) {
       return <Categories />;
     case 'devices':
       return <Devices />;
+    case 'account':
+      return <Account />;
     default:
       return <Today />;
   }
@@ -134,7 +139,7 @@ export function App({ shell }: { shell?: Shell } = {}) {
   const c = connection.value;
   const parts = route.value.parts;
   const active = parts[0] ?? 'today';
-  const screens = shell ? [...SCREENS, ...shell.screens] : SCREENS;
+  const screens = shell ? [...SCREENS, ...shell.screens] : DASHBOARD_SCREENS;
 
   useEffect(() => {
     const name = screens.find(([k]) => k === active)?.[1] ?? 'Today';

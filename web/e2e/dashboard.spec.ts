@@ -433,12 +433,12 @@ test('every screen is reachable from the keyboard', async ({ page }) => {
   await open(page, 'today');
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
-  for (const name of [/^Today$/, /^History$/, /^Rules$/, /^Proposals/, /^Activity$/, /^Categories$/, /^Devices$/]) {
+  for (const name of [/^Today$/, /^History$/, /^Rules$/, /^Proposals/, /^Activity$/, /^Categories$/, /^Devices$/, /^Account$/]) {
     await page.keyboard.press('Tab');
     await expect(page.getByRole('navigation', { name: 'Screens' }).getByRole('link', { name })).toBeFocused();
   }
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('heading', { name: 'Devices', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
 });
 
 test('when the service is down the page says so, then recovers', async ({ page }) => {
@@ -477,4 +477,29 @@ test('a device missing another device’s rules says why and can give them up af
   } finally {
     child.kill('SIGTERM');
   }
+});
+
+test('account screen shows sign-in status, attaches with a check code, and detaches', async ({ page, context }) => {
+  // Never touch the real accounts service when window.open fires.
+  await context.route('https://accounts.mast.day/**', (route) => route.fulfill({ status: 200, body: 'ok' }));
+  await open(page, 'account');
+  await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
+  await expect(page.getByText('Not signed in (account uses pairing only)')).toBeVisible();
+  await expect(page.getByText(/accounts service holds the sign-in bundle/i)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Attach sign-in' }).click();
+  await expect(page.getByRole('heading', { name: 'Confirm in your browser' })).toBeVisible();
+  await expect(page.locator('.pairing-code')).toHaveText('ABC-DEF');
+
+  // FakeBackend completes after two polls (~3s).
+  await expect(page.getByText('Signed in', { exact: true })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('c_eeeeeeeeeeeeeeeeeeeeeeeeee')).toBeVisible();
+
+  // Detach behind confirmation dialog.
+  await page.getByRole('button', { name: 'Detach sign-in…' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('revokes the sign-in keeper');
+  await dialog.getByRole('button', { name: 'Detach sign-in' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText('Not signed in (account uses pairing only)')).toBeVisible();
 });
