@@ -151,6 +151,7 @@ let started = false;
 let stopWatch: (() => void) | null = null;
 let stopReachability: (() => void) | null = null;
 let clockTimer: ReturnType<typeof setInterval> | null = null;
+let statusTimer: ReturnType<typeof setInterval> | null = null;
 
 /**
  * Answers the screens' calls with `backend`, and hears changes from
@@ -171,6 +172,10 @@ export function useBackend(
     clearInterval(clockTimer);
     clockTimer = null;
   }
+  if (statusTimer) {
+    clearInterval(statusTimer);
+    statusTimer = null;
+  }
   started = false;
   api = backend;
   follow = following;
@@ -188,6 +193,13 @@ export function start(): void {
     else if (connection.value !== 'unauthorized') connection.value = 'ok';
   });
   clockTimer = setInterval(() => (now.value = currentNow()), 20_000);
+  if (!webApp.value) {
+    // Sync errors, revocation, and clock drift change on the node without
+    // emitting a core event, so poll /status lightly to keep notices live.
+    statusTimer = setInterval(() => {
+      if (connection.value === 'ok') void refreshStatus();
+    }, 5_000);
+  }
   stopWatch = follow(api, {
     onOpen: () => {
       epoch.value += 1;
@@ -204,6 +216,7 @@ export function start(): void {
       if (message.kind === 'rules') {
         void refreshRules();
         unlocksSoon();
+        statusSoon();
       }
       if (message.kind === 'decision') current.value = { activity: message.activity, decision: message.decision, at: currentNow() };
       if (message.kind === 'event') {

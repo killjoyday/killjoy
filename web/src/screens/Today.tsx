@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'preact/hooks';
 import type { GroupBy, Interval, RuleState, StoredEvent, TimeMs } from '../api/types';
+import { clockNeedsWarning, clockWarning } from '../lib/clock';
 import { conditionText, matcherText, progressText, ruleName, senderName, stateText } from '../lib/describe';
 import { clock, count, date, duration, list, relative, when } from '../lib/format';
 import { upcoming } from '../lib/next';
@@ -7,7 +8,7 @@ import { href } from '../lib/route';
 import { addDays, dayStart } from '../lib/time';
 import { basisNote, groupIntervals, groupKey, groupName, intervalSeconds, intervalTitle, totalSeconds, USAGE_TYPES } from '../lib/usage';
 import { useDebounced, useLoad, useStoredState, useWatch } from '../state/hooks';
-import { api, clientName, ctx, current, devices, now, rules, status, zone } from '../state/store';
+import { api, clientName, ctx, current, devices, now, rules, status, webApp, zone } from '../state/store';
 import { Bars, DayLine, DayTimeline, hourlyTotals, scheduleBands, WeekBars, type TimelineLane, type WeekBarDay } from '../ui/charts';
 import { Empty, ErrorState, Loading, Meter, Segmented, TotalFigure } from '../ui/common';
 import { categoryName, serviceName } from '../lib/catalog';
@@ -123,7 +124,9 @@ export function Today() {
     if (isToday && m.kind === 'event' && [...USAGE_TYPES, 'core/session', 'core/notification'].includes(m.event.type) && m.event.time >= today) reloadDay();
   });
 
+  const s = status.value;
   const deviceList = myDevices();
+  const multiDevice = deviceList.length > 1;
   const forDevice = <T extends { device?: string; sender?: string }>(items: T[]) =>
     device === 'all' ? items : items.filter((i) => (i.device ?? i.sender) === device);
 
@@ -134,6 +137,39 @@ export function Today() {
   const total = totalSeconds(intervals);
   const opens = sessions.filter((e) => (e.data as { kind?: string }).kind === 'open');
   const groups = useMemo(() => groupIntervals(intervals, by), [intervals, by]);
+
+  const scopeDevices =
+    device === 'all'
+      ? deviceList.length > 0
+        ? deviceList
+        : s
+          ? [{ capabilities: s.capabilities }]
+          : []
+      : deviceList.filter((d) => d.id === device);
+  const reportsNotifications =
+    notifications.length > 0 ||
+    (week.data?.notificationsByNow ?? 0) > 0 ||
+    scopeDevices.some((d) => d.capabilities?.observe.includes('notification'));
+  const reportsOpens =
+    opens.length > 0 ||
+    (week.data?.opensByNow ?? 0) > 0 ||
+    scopeDevices.some((d) => d.capabilities?.observe.includes('session'));
+  const showDailyAvg = Boolean(week.data && device === 'all' && (week.data.totalFullDay > 0 || multiDevice));
+  const showSecondary = reportsOpens || reportsNotifications || showDailyAvg;
+
+  const screenTimeLabel =
+    device !== 'all'
+      ? `Screen time on ${clientName(device)}`
+      : multiDevice
+        ? 'Screen time across devices'
+        : total === 0 && isToday
+          ? 'No screen time yet today.'
+          : isToday
+            ? 'Screen time today.'
+            : 'Screen time.';
+
+  const showSyncNotice = Boolean(isToday && s?.account && !s.account.revoked && !s.account.connected && s.relay_error);
+  const showClockNotice = Boolean(isToday && s && !webApp.value && clockNeedsWarning(s));
 
   const hours = useMemo(() => hourlyTotals(intervals, activeDay, dayEnd), [intervals, activeDay, dayEnd]);
   const bands = useMemo(
@@ -168,6 +204,24 @@ export function Today() {
         {deviceList.length > 1 && <Segmented label="Device" value={device} options={deviceOptions} onChange={setDevice} />}
       </header>
       <MissingRulesNotice />
+      {showSyncNotice && s?.relay_error && (
+        <div class="today-notice" role="status" data-testid="sync-error-notice">
+          <div class="today-notice-title warn">Not syncing</div>
+          <p class="small">{s.relay_error}</p>
+          <p class="small">
+            <a href={href('devices')}>View devices</a>
+          </p>
+        </div>
+      )}
+      {showClockNotice && s && (
+        <div class="today-notice" role="status" data-testid="clock-behind-notice">
+          <div class="today-notice-title warn">Mast’s clock is behind</div>
+          <p class="small">{clockWarning(s)}</p>
+          <p class="small">
+            <a href={href('settings')}>Fix clock</a>
+          </p>
+        </div>
+      )}
       <DetailNote />
 
       {day.error && !data ? (
@@ -177,26 +231,40 @@ export function Today() {
       ) : (
         <>
           <section class="section" aria-label="Totals">
-            <div class="figures">
-              <div class="figure">
+            <div class="today-totals">
+              <div class="figure figure-hero">
                 <TotalFigure seconds={total} />
-                <div class="label">Screen time{device === 'all' ? ' across devices' : ` on ${clientName(device)}`}</div>
-                {week.data && device === 'all' && isToday && <Comparison today={total} usual={week.data.totalByNow} unit="time" />}
+                <div class={`label${!multiDevice && device === 'all' ? ' day-sentence' : ''}`}>{screenTimeLabel}</div>
+                {week.data && device === 'all' && isToday && (week.data.totalByNow > 0 || multiDevice) && (
+                  <Comparison today={total} usual={week.data.totalByNow} unit="time" />
+                )}
               </div>
-              <div class="figure">
-                <div class="value small-value">{count(opens.length)}</div>
-                <div class="label">Opens</div>
-                {week.data && device === 'all' && isToday && <Comparison today={opens.length} usual={week.data.opensByNow} unit="count" />}
-              </div>
-              <div class="figure">
-                <div class="value small-value">{count(notifications.length)}</div>
-                <div class="label">Notifications</div>
-                {week.data && device === 'all' && isToday && <Comparison today={notifications.length} usual={week.data.notificationsByNow} unit="count" />}
-              </div>
-              {week.data && device === 'all' && (
-                <div class="figure">
-                  <div class="value small-value">{duration(week.data.totalFullDay)}</div>
-                  <div class="label">Daily average, last 7 days</div>
+              {showSecondary && (
+                <div class="figures-secondary">
+                  {reportsOpens && (
+                    <div class="figure">
+                      <div class="value small-value">{count(opens.length)}</div>
+                      <div class="label">Opens</div>
+                      {week.data && device === 'all' && isToday && (week.data.opensByNow > 0 || multiDevice) && (
+                        <Comparison today={opens.length} usual={week.data.opensByNow} unit="count" />
+                      )}
+                    </div>
+                  )}
+                  {reportsNotifications && (
+                    <div class="figure">
+                      <div class="value small-value">{count(notifications.length)}</div>
+                      <div class="label">Notifications</div>
+                      {week.data && device === 'all' && isToday && (
+                        <Comparison today={notifications.length} usual={week.data.notificationsByNow} unit="count" />
+                      )}
+                    </div>
+                  )}
+                  {showDailyAvg && week.data && (
+                    <div class="figure">
+                      <div class="value small-value">{duration(week.data.totalFullDay)}</div>
+                      <div class="label">Daily average, last 7 days</div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -291,28 +359,32 @@ export function Today() {
               <h2 id="day-h">The day</h2>
               <p>
                 {selected ? `${groupName(selected === 'null' ? null : selected, by)} highlighted. ` : 'Choose a row above to highlight it. '}
-                Ticks below each line: opens (short) and notifications (faint).
+                {reportsNotifications
+                  ? 'Ticks below each line: opens (short) and notifications (faint).'
+                  : 'Ticks below each line: opens.'}
               </p>
             </div>
             <Timeline data={{ ...data, intervals, sessions, notifications }} by={by} selected={selected} device={device} />
           </section>
 
-          {device === 'all' && deviceList.length > 0 && (
+          {device === 'all' && multiDevice && (
             <section class="section" aria-labelledby="devices-h">
               <div class="section-head">
                 <h2 id="devices-h">By device</h2>
               </div>
-              <DeviceTable data={data} />
+              <DeviceTable data={data} showNotifications={reportsNotifications} />
             </section>
           )}
 
-          <section class="section" aria-labelledby="notif-h">
-            <div class="section-head">
-              <h2 id="notif-h">Opens and notifications</h2>
-              <p>What pulled you in today</p>
-            </div>
-            <Pulls sessions={sessions} notifications={notifications} />
-          </section>
+          {(reportsNotifications || opens.length > 0) && (
+            <section class="section" aria-labelledby="notif-h">
+              <div class="section-head">
+                <h2 id="notif-h">{reportsNotifications ? 'Opens and notifications' : 'Opens'}</h2>
+                <p>{reportsNotifications ? 'What pulled you in today' : 'Site and app opens today'}</p>
+              </div>
+              <Pulls sessions={sessions} notifications={notifications} showNotifications={reportsNotifications} />
+            </section>
+          )}
         </>
       )}
     </div>
@@ -395,7 +467,7 @@ export function IntervalTable({ intervals, showDate = false }: { intervals: Inte
   );
 }
 
-function DeviceTable({ data }: { data: DayData }) {
+function DeviceTable({ data, showNotifications }: { data: DayData; showNotifications: boolean }) {
   const total = totalSeconds(data.intervals);
   const list_ = myDevices();
   return (
@@ -407,7 +479,7 @@ function DeviceTable({ data }: { data: DayData }) {
             <th class="r">Time</th>
             <th class="r hide-narrow">Share</th>
             <th class="r">Opens</th>
-            <th class="r hide-narrow">Notifications</th>
+            {showNotifications && <th class="r hide-narrow">Notifications</th>}
             <th>Last heard</th>
           </tr>
         </thead>
@@ -425,7 +497,7 @@ function DeviceTable({ data }: { data: DayData }) {
                 <td class="r num">{duration(seconds)}</td>
                 <td class="r num hide-narrow">{total ? `${Math.round((seconds / total) * 100)}%` : '–'}</td>
                 <td class="r num">{count(opens)}</td>
-                <td class="r num hide-narrow">{count(notes)}</td>
+                {showNotifications && <td class="r num hide-narrow">{count(notes)}</td>}
                 <td>{d.last_heartbeat ? relative(d.last_heartbeat, now.value) : <span class="faint">never</span>}</td>
               </tr>
             );
@@ -436,7 +508,15 @@ function DeviceTable({ data }: { data: DayData }) {
   );
 }
 
-function Pulls({ sessions, notifications }: { sessions: StoredEvent[]; notifications: StoredEvent[] }) {
+function Pulls({
+  sessions,
+  notifications,
+  showNotifications,
+}: {
+  sessions: StoredEvent[];
+  notifications: StoredEvent[];
+  showNotifications: boolean;
+}) {
   const opens = sessions.filter((e) => (e.data as { kind?: string }).kind === 'open');
   const fromNotification = opens.filter((e) => (e.data as { cause?: string }).cause === 'notification').length;
   const byApp = new Map<string, number>();
@@ -452,9 +532,11 @@ function Pulls({ sessions, notifications }: { sessions: StoredEvent[]; notificat
     <div class="cols">
       <div>
         <p>
-          {count(opens.length)} opens{unlocks ? ` after ${count(unlocks)} unlocks` : ''}.{' '}
-          {opens.length > 0 && (
+          {count(opens.length)} {opens.length === 1 ? 'open' : 'opens'}
+          {unlocks ? ` after ${count(unlocks)} unlocks` : ''}.
+          {showNotifications && opens.length > 0 && (
             <>
+              {' '}
               {count(fromNotification)} ({Math.round((fromNotification / opens.length) * 100)}%) started from a notification.
             </>
           )}
