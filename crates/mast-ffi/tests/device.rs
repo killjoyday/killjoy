@@ -529,7 +529,36 @@ fn a_timed_block_starts_at_once_when_the_nodes_clock_is_behind() {
     let mut draft = block(&[NOTES]);
     draft.until = Some(wall + 15 * MINUTE);
     device.add_rule(draft, wall).unwrap();
-    assert_eq!(device.decide(Some(NOTES.into()), None, wall).len(), 1);
+    let holding = device.decide(Some(NOTES.into()), None, wall);
+    assert_eq!(holding.len(), 1);
+
+    // What comes back says its times by the phone's clock too, so "15
+    // minutes left" is what the person reads and what is left.
+    assert_eq!(holding[0].until, Some(wall + 15 * MINUTE));
+    let rule = &device.rules(wall)[0];
+    assert_eq!(rule.draft.until, Some(wall + 15 * MINUTE));
+    assert_eq!(rule.in_force_until, Some(wall + 15 * MINUTE));
+    assert_eq!(rule.added_at, wall);
+
+    // What the phone records is in the node's time, like everything else
+    // the node holds: a receipt made now is not two minutes after the rule.
+    device.receipt(
+        ReceiptOutcome::Attempt,
+        Some(rule.id.clone()),
+        None,
+        Some(NOTES.into()),
+        None,
+        wall,
+    );
+    let recorded = device
+        .query_events(EventsFilter {
+            kind: Some("core/receipt".into()),
+            ..EventsFilter::default()
+        })
+        .unwrap();
+    assert!(recorded
+        .iter()
+        .any(|e| e.time == NOON && e.data_json.contains("\"kind\":\"attempt\"")));
 
     // It lasts the fifteen minutes it was given.
     clock.advance(14 * MINUTE);

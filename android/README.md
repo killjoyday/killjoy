@@ -263,10 +263,19 @@ shrinks into a floating mini viewer when it is left. See "Mini viewers".
   delay has passed, and "Keep this rule" takes the request back.
 - A rule "for a while" ends by itself and can't be removed early.
 - A rule "for a while", or until a time, is started and ended by the phone's
-  clock. The core keeps its own time, which falls behind the phone's each
-  time the app or the phone has been off, so `mast-ffi` restates a draft's
-  times in the core's time when the rule is added. Hours of the day and the
-  start of a rule's day are not restated: they still run on the core's time.
+  clock. The core keeps its own time, which falls behind the phone's when
+  the phone has been off (`docs/node.md`, "Time"), so `mast-ffi` restates
+  the moments a rule names both ways (`Clocks` in `device.rs`): a draft's
+  times go in as the core's, and what a rule's screens and the block screen
+  show (when it ends, when it next starts, when it is removed, when an ask
+  opens it) comes back by the phone's clock, so "12 minutes left" is what
+  is left. Receipts and stated reasons are recorded in the core's time, like
+  everything else it holds. Hours of the day and the start of a rule's day
+  are not restated: they run on the core's time, so they come late by
+  however far it is behind. The day's figures and the history are in the
+  core's time as well. Once the core is five minutes behind with nothing
+  correcting it, Today says so and leads to Settings, where keeping time
+  with a relay puts it right.
 - The phone app is never blocked. Apps chosen as "always open" in the
   walk-through become an allow rule; since it is older than any block added
   later, it wins against those blocks at once.

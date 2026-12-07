@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import dev.mast.app.core.Mast
 import dev.mast.app.platform.Apps
 import dev.mast.app.platform.Requirement
+import uniffi.mast_ffi.ClockStatusView
 import uniffi.mast_ffi.DayStats
 import uniffi.mast_ffi.DayTotal
 import uniffi.mast_ffi.DeviceInfoView
@@ -44,6 +45,7 @@ private class TodayData(
     val week: List<DayTotal>,
     val rules: List<RuleView>,
     val status: DeviceStatus,
+    val clock: ClockStatusView?,
     val devices: List<DeviceInfoView>,
     val isToday: Boolean,
     val missing: List<MissingRulesView>,
@@ -67,6 +69,7 @@ fun TodayScreen(nav: Nav) {
             // Today is this person's day: rules about someone else don't apply to it.
             rules = device.rules(now).filter { it.subjectId == null },
             status = device.status(),
+            clock = runCatching { device.clockStatus() }.getOrNull(),
             devices = device.devices(),
             isToday = at == null,
             missing = device.releases().missing.filter { it.blocking },
@@ -122,6 +125,11 @@ fun TodayScreen(nav: Nav) {
                     "See devices",
                     color = colors.brass,
                 ) { nav.go(Route.Devices) }
+            }
+            data.clock?.takeIf(ClockWords::needsWarning)?.let { clock ->
+                Notice("Mast's clock is behind", ClockWords.warning(clock), "Put it right", color = colors.brass) {
+                    nav.go(Route.Settings)
+                }
             }
             for (m in data.missing) {
                 Notice(

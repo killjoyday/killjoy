@@ -279,6 +279,7 @@ impl Device {
             app,
             detail,
         };
+        let at = self.clocks().node(at);
         let _ = self
             .runtime
             .block_on(self.node.record_receipt(receipt, Some(TimeMs(at))));
@@ -292,6 +293,7 @@ impl Device {
             value: None,
             app: Some(app),
         };
+        let at = self.clocks().node(at);
         let _ = self
             .runtime
             .block_on(self.node.record_report(report, Some(TimeMs(at))));
@@ -303,6 +305,7 @@ impl Device {
     /// showing one. Empty means it may be used.
     pub fn decide(&self, app: Option<String>, site: Option<String>, _at: i64) -> Vec<Restriction> {
         let node = self.node();
+        let clocks = self.clocks();
         self.runtime.block_on(async {
             let Ok(decision) = node
                 .decide(DecideQuery {
@@ -326,7 +329,7 @@ impl Device {
                         rule_id: restriction.rule.to_string(),
                         rule_name: state.rule.name.clone(),
                         actions: restriction.action.iter().map(view_action).collect(),
-                        until: state.in_force_until.map(|t| t.0),
+                        until: state.in_force_until.map(|t| clocks.phone(t.0)),
                     })
                 })
                 .collect()
@@ -337,6 +340,7 @@ impl Device {
     /// the whole device.
     pub fn lock_out(&self, _at: i64) -> Option<Restriction> {
         let node = self.node();
+        let clocks = self.clocks();
         self.runtime.block_on(async {
             let rules = node.rules().await.ok()?.rules;
             rules
@@ -351,7 +355,7 @@ impl Device {
                     rule_id: state.rule.id.to_string(),
                     rule_name: state.rule.name.clone(),
                     actions: state.rule.action.iter().map(view_action).collect(),
-                    until: state.in_force_until.map(|t| t.0),
+                    until: state.in_force_until.map(|t| clocks.phone(t.0)),
                 })
                 .next()
         })
@@ -368,7 +372,7 @@ impl Device {
     pub fn preview(&self, draft: RuleDraft, _at: i64) -> Result<String, DeviceError> {
         let node = self.node();
         let status = self.runtime.block_on(node.status())?;
-        let draft = in_node_time(draft, status.clock_offset_ms);
+        let draft = self.clocks().node_draft(draft);
         let rule = rule_from_draft(
             &draft,
             new_rule_id(),
@@ -385,7 +389,7 @@ impl Device {
         let node = self.node();
         self.runtime.block_on(async {
             let status = node.status().await?;
-            let draft = in_node_time(draft, status.clock_offset_ms);
+            let draft = self.clocks().node_draft(draft);
             let rule = rule_from_draft(
                 &draft,
                 new_rule_id(),
@@ -443,14 +447,15 @@ impl Device {
         self.runtime.block_on(async {
             // If removal is already pending, return its effective time rather
             // than recording a duplicate retirement event.
+            let clocks = self.clocks();
             let current = node.rules().await?.rules;
             if let Some(existing) = current.iter().find(|r| r.rule.id == parsed) {
                 if let Some(pending) = retiring_at_of(existing) {
-                    return Ok(pending);
+                    return Ok(clocks.phone(pending));
                 }
             }
             let started = node.retire_rule(parsed).await?;
-            Ok(started.at.map(|t| t.0).unwrap_or(at))
+            Ok(started.at.map(|t| clocks.phone(t.0)).unwrap_or(at))
         })
     }
 
@@ -1153,6 +1158,14 @@ impl Device {
         Arc::clone(&self.node)
     }
 
+    /// The phone's clock beside the node's, now. If the node can't say, the
+    /// two are taken to agree.
+    fn clocks(&self) -> Clocks {
+        Clocks {
+            ahead_ms: self.node.clock_status().map_or(0, |clock| clock.ahead_ms),
+        }
+    }
+
     /// The node underneath, for Rust tests that need to set up what only a
     /// relay or another device could (`mast_node::testing`). Not exported
     /// to Kotlin.
@@ -1184,7 +1197,8 @@ impl Device {
             return Vec::new();
         };
         let status = node.status().await.ok();
-        let now = status.as_ref().map(|s| s.now.0).unwrap_or(at);
+        let clocks = self.clocks();
+        let now = status.as_ref().map_or_else(|| clocks.node(at), |s| s.now.0);
         let me = status.as_ref().map(|s| s.device.clone());
         let my_person = status.as_ref().map(|s| s.person.clone());
         let other_than_me = |person: &mast_model::PersonId| {
@@ -1213,11 +1227,15 @@ impl Device {
             }
             let rule = &state.rule;
             let (draft, custom) = draft_from_rule(rule);
+            let draft = clocks.phone_draft(draft);
             let exit = match &state.way_through {
-                Some(way) if !custom => Some(ExitState::from(way)),
+                Some(way) if !custom => Some(ExitState {
+                    opens_at: way.opens_at.map(|t| clocks.phone(t.0)),
+                    ..ExitState::from(way)
+                }),
                 _ => None,
             };
-            let retiring_at = retiring_at_of(&state);
+            let retiring_at = retiring_at_of(&state).map(|t| clocks.phone(t));
             let retiring_pending_sync = state
                 .retiring
                 .iter()
@@ -1231,7 +1249,7 @@ impl Device {
                 ),
                 None => (None, None, true),
             };
-            let added_at = state.received.map(|t| t.0).unwrap_or(now);
+            let added_at = clocks.phone(state.received.map(|t| t.0).unwrap_or(now));
 
             let (progress, shared, contributions) = match state.progress {
                 Some(p) => {
@@ -1264,8 +1282,8 @@ impl Device {
                 json: serde_json::to_string_pretty(rule).unwrap_or_default(),
                 added_at,
                 in_force: state.in_force,
-                in_force_until: state.in_force_until.map(|t| t.0),
-                next_start: state.next_start.map(|t| t.0),
+                in_force_until: state.in_force_until.map(|t| clocks.phone(t.0)),
+                next_start: state.next_start.map(|t| clocks.phone(t.0)),
                 progress,
                 retiring_at,
                 sender_id,
@@ -1277,7 +1295,7 @@ impl Device {
                 retiring_pending_sync,
                 retiring_needs_approval,
                 lifted: state.lifted,
-                lifted_until: state.lifted_until.map(|t| t.0),
+                lifted_until: state.lifted_until.map(|t| clocks.phone(t.0)),
                 exit,
                 unreadable: state.unreadable,
                 awaiting_acceptance: state.awaiting_acceptance,
@@ -1785,17 +1803,44 @@ impl<'a> Subject<'a> {
 
 // ---- Pure helpers ---------------------------------------------------------
 
-/// Restates the times a draft names in the node's time. A draft says them
-/// by the phone's clock, and the node keeps its own (`docs/security.md`,
-/// decision A), which runs behind once the phone or the app has been off.
-/// `offset_ms` is the node's time less the phone's. With this a rule "for 15
-/// minutes" starts at once and ends when the phone's clock reads the time
-/// that was chosen, instead of both coming late by however far behind the
-/// node is.
-fn in_node_time(mut draft: RuleDraft, offset_ms: i64) -> RuleDraft {
-    draft.until = draft.until.map(|t| t.saturating_add(offset_ms));
-    draft.keep_until = draft.keep_until.map(|t| t.saturating_add(offset_ms));
-    draft
+/// The phone's clock beside the node's. The node keeps its own time
+/// (`docs/security.md`, decision A), which runs behind the phone's once the
+/// phone has been off, and everything it records and answers is in that
+/// time. A person reads the phone's clock, so what a rule's screens show and
+/// take is restated here: a rule "for 15 minutes" starts at once and ends
+/// when the phone's clock reads the time that was chosen, and "12 minutes
+/// left" is what is left. Only moments are restated; the phone's clock
+/// decides nothing.
+#[derive(Debug, Clone, Copy)]
+struct Clocks {
+    /// The phone's time less the node's.
+    ahead_ms: i64,
+}
+
+impl Clocks {
+    /// A moment of the node's, as the phone's clock reads it.
+    fn phone(self, node: i64) -> i64 {
+        node.saturating_add(self.ahead_ms)
+    }
+
+    /// A moment by the phone's clock, in the node's time.
+    fn node(self, phone: i64) -> i64 {
+        phone.saturating_sub(self.ahead_ms)
+    }
+
+    /// A draft that says its times by the phone's clock, in the node's time.
+    fn node_draft(self, mut draft: RuleDraft) -> RuleDraft {
+        draft.until = draft.until.map(|t| self.node(t));
+        draft.keep_until = draft.keep_until.map(|t| self.node(t));
+        draft
+    }
+
+    /// A rule's draft, saying its times by the phone's clock.
+    fn phone_draft(self, mut draft: RuleDraft) -> RuleDraft {
+        draft.until = draft.until.map(|t| self.phone(t));
+        draft.keep_until = draft.keep_until.map(|t| self.phone(t));
+        draft
+    }
 }
 
 fn retiring_at_of(state: &RuleState) -> Option<i64> {

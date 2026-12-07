@@ -37,6 +37,20 @@ object ClockWords {
     /** Whether to say why Mast's clock is behind and what puts it right. */
     fun needsAdvice(clock: ClockStatusView): Boolean = !clock.corrected && clock.aheadMs >= ADVISE_MS
 
+    /**
+     * Behind by this much with nothing correcting it, Today says so as well
+     * as Settings: by now a bedtime starts noticeably late, and the person
+     * may not know why.
+     */
+    private const val WARN_MS = 5 * 60_000L
+
+    /** Whether Today should say that Mast's clock is behind. */
+    fun needsWarning(clock: ClockStatusView): Boolean = !clock.corrected && clock.aheadMs >= WARN_MS
+
+    /** "Schedules and the daily reset come 12 minutes late." Whole minutes, since it grows no faster. */
+    fun warning(clock: ClockStatusView): String =
+        "Schedules and the daily reset come ${spoken(clock.aheadMs / 60_000 * 60_000)} late, because Mast counts only the time this phone is on."
+
     /** Why the clock falls behind, and what to do about it. */
     fun advice(hasAccount: Boolean): String = if (hasAccount) {
         "Mast counts only the time this phone is on, so after it has been off its clock runs behind until it reaches the relay. Until then, schedules and the daily reset come late."

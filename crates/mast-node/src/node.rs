@@ -1862,8 +1862,9 @@ impl Node {
         self.clock_status()
     }
 
-    /// How the node keeps time, for `status`.
-    fn clock_status(&self) -> Result<ClockStatus> {
+    /// How the node keeps time, for `status`, and for a host that restates
+    /// the node's times by the device's own clock when it shows them.
+    pub fn clock_status(&self) -> Result<ClockStatus> {
         let time_relay = lock(&self.inner.time_relay)?
             .as_ref()
             .map(|(url, _)| url.clone());
