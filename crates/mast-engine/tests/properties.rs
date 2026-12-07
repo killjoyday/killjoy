@@ -356,6 +356,16 @@ enum Op {
         items: u8,
         recv: Recv,
     },
+    /// Something in a floating mini viewer, over what was in front or over
+    /// nothing.
+    Floating {
+        device: u8,
+        back: i64,
+        ms: u64,
+        act: u8,
+        over: Option<u8>,
+        recv: Recv,
+    },
     Presence {
         device: u8,
         back: i64,
@@ -778,6 +788,9 @@ fn op() -> impl Strategy<Value = Op> {
             |(device, back, ms, act, audible, video, items, recv)| Op::Foreground {
                 device, back, ms, act, audible, video, items, recv
             }
+        ),
+        5 => (d(), back(), ms(), a(), prop::option::of(a()), recv()).prop_map(
+            |(device, back, ms, act, over, recv)| Op::Floating { device, back, ms, act, over, recv }
         ),
         6 => (d(), back(), ms(), 0..3u8, recv()).prop_map(
             |(device, back, ms, state, recv)| Op::Presence { device, back, ms, state, recv }
@@ -1337,6 +1350,37 @@ impl Play {
                     now.minus(*back),
                     foreground,
                 );
+            }
+            Op::Floating {
+                device: d,
+                back,
+                ms,
+                act,
+                over,
+                recv,
+            } => {
+                let front = |index: u8| {
+                    let activity = &activities()[index as usize % 6];
+                    Front {
+                        app: activity.app.clone(),
+                        domain: activity.domain.clone(),
+                        service: activity.service.clone(),
+                        category: activity.category.clone(),
+                        section: activity.section.clone(),
+                    }
+                };
+                let shown = front(*act);
+                let floating = CoreEvent::Floating(Floating {
+                    duration_ms: *ms,
+                    app: shown.app,
+                    domain: shown.domain,
+                    service: shown.service,
+                    category: shown.category,
+                    section: shown.section,
+                    over: over.map(front),
+                });
+                let device = device(*d);
+                self.core(&device, detail(&device), *recv, now.minus(*back), floating);
             }
             Op::Presence {
                 device: d,

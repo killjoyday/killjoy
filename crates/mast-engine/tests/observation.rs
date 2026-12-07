@@ -214,3 +214,55 @@ fn explain_lists_the_pieces_a_limit_counted() {
         ]
     );
 }
+
+#[test]
+fn time_in_a_mini_viewer_counts_toward_a_limit() {
+    let mut w = World::new();
+    half_hour_of_video(&mut w);
+    // YouTube floats over the home screen for 20 minutes, then over maps
+    // for 11: nothing else counts toward video, so the viewer's time does.
+    w.floating(&phone(), t("08:00"), 20, &youtube(), None);
+    w.presence(&phone(), t("08:00"), 31, PresenceState::Active);
+    assert!(!w.blocked(t("09:00"), &youtube()));
+    w.foreground(&phone(), t("08:20"), 11, &maps(), false);
+    w.floating(&phone(), t("08:20"), 11, &youtube(), Some(&maps()));
+    assert!(w.blocked(t("09:00"), &youtube()));
+}
+
+#[test]
+fn a_mini_viewer_over_something_the_limit_also_counts_is_counted_once() {
+    let mut w = World::new();
+    half_hour_of_video(&mut w);
+    // 20 minutes of video in front with another video floating over it is
+    // 20 minutes of video, not 40.
+    w.foreground(&phone(), t("08:00"), 20, &youtube(), false);
+    w.floating(&phone(), t("08:00"), 20, &youtube(), Some(&youtube()));
+    assert!(!w.blocked(t("09:00"), &youtube()));
+    // A limit on everything counts each minute once, whatever floats.
+    let mut w = World::new();
+    let rule = block(
+        "everything",
+        me(),
+        everything(),
+        seconds_today_over(1800.0),
+        DAY,
+    );
+    w.rule(&phone(), Some(t("05:00")), &rule);
+    w.foreground(&phone(), t("08:00"), 20, &maps(), false);
+    w.floating(&phone(), t("08:00"), 20, &youtube(), Some(&maps()));
+    assert!(!w.blocked(t("09:00"), &maps()));
+    // Over the home screen nothing else counts the time, so the viewer does.
+    w.floating(&phone(), t("08:20"), 11, &youtube(), None);
+    assert!(w.blocked(t("09:00"), &maps()));
+}
+
+#[test]
+fn a_mini_viewer_counts_no_time_while_locked_or_idle() {
+    let mut w = World::new();
+    half_hour_of_video(&mut w);
+    w.floating(&phone(), t("08:00"), 40, &youtube(), None);
+    w.presence(&phone(), t("08:00"), 15, PresenceState::Active);
+    w.presence(&phone(), t("08:15"), 10, PresenceState::Idle);
+    w.presence(&phone(), t("08:25"), 15, PresenceState::Locked);
+    assert!(!w.blocked(t("09:00"), &youtube()));
+}

@@ -99,6 +99,17 @@ Items scrolled past all count, on a piece at the interval's start (a zero-length
 - **Labels are the foreground interval's.** A piece carries its interval's activity (app, domain, service, category, section); presence only decides time.
 - **`core/usage` still counts.** Events recorded before devices recorded intervals, and the node's synthetic silent-browser usage, are read as before.
 
+### Mini viewers
+
+A phone can keep one app playing in a floating viewer (picture-in-picture) while another is in front. The device records the viewer's app as `core/floating` intervals beside its `core/foreground` intervals (`docs/protocol.md`, "Observation intervals"), each naming in `over` what was in front for its whole length.
+
+- **A floating interval is split by presence exactly as a foreground interval that plays nothing:** active and unobserved time counts, idle and locked time doesn't. No platform reports idle beside a viewer today; if one does, whether a playing viewer should count idle time (as a video in view does in a browser) is still to decide.
+- **A piece of it counts toward a target that matches the viewer and doesn't match `over`.** Twenty minutes of YouTube floating over a browser is twenty minutes of YouTube and twenty of the browser. Toward a limit on both, or on everything, it is twenty minutes, not forty: what was in front already counts that time. Over a home screen there is no `over`, and the viewer's time counts toward everything it matches.
+- **`over` is matched as an open's `from` is** (see [Opens](#opens)): matching it makes time count less, so a mapping that adds `over` to the target waits out the block's terms there, and one that removes it counts at once.
+- **It is not what is in front.** A floating interval makes no open, doesn't set the `audible` context key, and no directive is sent for it. Whether to close a viewer is the platform's question: it asks `decide` about the viewer's app (`android/README.md`, "Mini viewers").
+
+The pieces sit in the index's `usage` map like any others, each with the activity `over` names, and the sums check it where they check the piece's own activity (`Eval::used`). `tests/properties.rs` generates floating intervals over every activity and over nothing, so the engine and its reference agree on them.
+
 **Open intervals.** The node shows the engine the interval it is still growing as an unsent event, and `Engine::revise` replaces it with each longer copy under the same id (an unsent event whose body differs; a received copy is applied as usual). When the interval finishes, the recorded event has the same id, so it replaces the last revision. Rules see use up to the node's last tick (15 seconds), not up to when the interval ends.
 
 **Explaining a count.** `Engine::explain(facts, now, rule)` gives, for each aggregate over a rule's target, its window, the pieces it counts with the events they come from, this device's value summed exactly as evaluation sums it, and the other devices' contributions. `tests/properties.rs` checks that this value equals the engine's own contribution for every generated history. The node serves it as `GET /rules/{id}/explain`.
@@ -122,7 +133,7 @@ What people read (the node's `GET /usage/summary` and `GET /usage/detail`, the d
 
 ## Aggregates
 
-- `target_seconds` adds the part of each matching usage piece that falls inside the window: a piece of a `core/foreground` interval (see above) or a `core/usage` event. A piece is placed by the sending device's clock (body `time`, plus the interval's length).
+- `target_seconds` adds the part of each matching usage piece that falls inside the window: a piece of a `core/foreground` interval (see above), a piece of a `core/floating` interval whose `over` the target doesn't match ("Mini viewers"), or a `core/usage` event. A piece is placed by the sending device's clock (body `time`, plus the interval's length).
 - `target_opens` counts the `core/session` events of kind `open` that move the front into the target: what the open names matches the target, and what it says was in front before (`from`) doesn't. Mappings are applied to `from` as to an allow's target: one that adds to the target waits out the block's terms there, one that removes from it counts at once (third review, finding 1). An open without `from` (nothing was in front, or a device recorded it before `from` existed) counts if it matches. `target_items` sums `items` of matching usage. Both are placed by body `time`.
 - **`scope: shared`** with a `day`, `week` or `hour` window: this device's own value plus, for each other device of the rule's subject, its latest `core/contribution` for the rule and aggregate index, counted only if its `window_start` equals the current window's start. Non-finite contributions are ignored and negative ones count as zero.
 - **`scope: local`**, `session` and `rolling_ms` windows use only this device's events and publish no contribution.

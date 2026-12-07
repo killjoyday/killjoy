@@ -12,7 +12,7 @@ use mast_model::{
     PersonId, Rule, RuleKind, Scope, SilencePolicy, Source, Target, TimeMs, Window,
 };
 
-use super::index::{Act, Index, MappingEntry, RuleEntry};
+use super::index::{Act, Index, MappingEntry, RuleEntry, UsageEntry};
 use crate::eval::Bound;
 use crate::facts::Facts;
 use crate::time;
@@ -641,6 +641,19 @@ impl<'a> Ctx<'a> {
         (value, before_silence, silent)
     }
 
+    /// Whether a piece of usage counts toward the rule's target: it
+    /// matches, and for time in a floating mini viewer, what was in front
+    /// meanwhile doesn't, since that already counts the same time. Matching
+    /// what was in front makes the time count less, so there mappings are
+    /// judged as for an allow, as they are for where an open came from.
+    fn used(&self, r: &RuleEntry, u: &UsageEntry, view: View) -> bool {
+        self.matches(&r.rule.target, &u.act, view)
+            && !u
+                .over
+                .as_ref()
+                .is_some_and(|over| self.matches(&r.rule.target, over, view.flipped()))
+    }
+
     /// This device's own value of a target aggregate.
     pub fn own_value(
         &self,
@@ -666,7 +679,7 @@ impl<'a> Ctx<'a> {
                 for u in self.ix.usage.iter().filter(|u| u.sender == me) {
                     let from = u.start.max(start);
                     let to = end.map_or(u.end, |e| u.end.min(e));
-                    if to > from && self.matches(&r.rule.target, &u.act, view) {
+                    if to > from && self.used(r, u, view) {
                         total_ms = total_ms.saturating_add(to.since(from));
                         leaves(u.start);
                         leaves(u.end);
@@ -679,7 +692,7 @@ impl<'a> Ctx<'a> {
                 .usage
                 .iter()
                 .filter(|u| u.sender == me && inside(u.start))
-                .filter(|u| self.matches(&r.rule.target, &u.act, view))
+                .filter(|u| self.used(r, u, view))
                 .map(|u| {
                     leaves(u.start);
                     f64::from(u.items)

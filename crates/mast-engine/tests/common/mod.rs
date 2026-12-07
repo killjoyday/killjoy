@@ -414,6 +414,40 @@ impl World {
         id
     }
 
+    /// `minutes` of `activity` in a floating mini viewer on `device`, with
+    /// `over` in front of the person meanwhile (nothing, for a home screen),
+    /// received a second after it ended.
+    pub fn floating(
+        &mut self,
+        device: &ClientId,
+        start: TimeMs,
+        minutes: i64,
+        activity: &Activity,
+        over: Option<&Activity>,
+    ) -> EventId {
+        let shown = front(activity);
+        let floating = Floating {
+            duration_ms: u64::try_from(minutes * MIN).unwrap(),
+            app: shown.app,
+            domain: shown.domain,
+            service: shown.service,
+            category: shown.category,
+            section: shown.section,
+            over: over.map(front),
+        };
+        let received = start.plus(minutes * MIN + 1000);
+        let event = self.event(
+            device,
+            &detail(device),
+            Some(received),
+            start,
+            CoreEvent::Floating(floating),
+        );
+        let id = event.id.clone();
+        self.push(event);
+        id
+    }
+
     /// A presence interval of `minutes` on `device`, received a second after
     /// it ended.
     pub fn presence(

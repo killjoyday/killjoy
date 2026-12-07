@@ -198,6 +198,9 @@ impl Engine {
                     &e.sender == me
                         && (end_of(e.body.time, *duration_ms) >= own_cut || latest.holds(e))
                 }
+                Parsed::Floating { duration_ms, .. } => {
+                    &e.sender == me && end_of(e.body.time, *duration_ms) >= own_cut
+                }
                 Parsed::Presence { duration_ms, .. } => {
                     &e.sender == me
                         && (end_of(e.body.time, *duration_ms) > presence_cut || latest.holds(e))
@@ -207,7 +210,11 @@ impl Engine {
             }
         };
         for e in self.events.values() {
-            if matches!(e.parsed, Parsed::Foreground { .. }) && keeps(e, own_cut) {
+            if matches!(
+                e.parsed,
+                Parsed::Foreground { .. } | Parsed::Floating { .. }
+            ) && keeps(e, own_cut)
+            {
                 presence_cut = presence_cut.min(e.body.time);
             }
         }
