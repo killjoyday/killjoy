@@ -18,15 +18,23 @@ const demo = process.env.MAST_DEMO_URL ?? 'http://127.0.0.1:47311';
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const sha384 = (bytes: Buffer | string | Uint8Array) => `sha384-${createHash('sha384').update(bytes).digest('base64')}`;
 
-/** The relays the web app may talk to. Its CSP allows only these. */
-function relays(): string[] {
-  const list = (process.env.MAST_RELAYS ?? 'https://mast-relay.callumalpass.workers.dev')
+function parseRelays(value: string): string[] {
+  const list = value
     .split(',')
     .map((r) => r.trim().replace(/\/+$/, ''))
     .filter(Boolean);
   for (const r of list) new URL(r); // Fails the build on a malformed entry.
   return list;
 }
+
+/** The relays the web app offers when a browser joins. Its CSP allows these and the kept ones. */
+const relays = () => parseRelays(process.env.MAST_RELAYS ?? 'https://relay.mast.day');
+
+/**
+ * Relays the page no longer offers but may still talk to (`MAST_RELAYS_KEPT`),
+ * so a browser that joined through an address a relay used to have keeps working.
+ */
+const keptRelays = () => parseRelays(process.env.MAST_RELAYS_KEPT ?? '');
 
 function commit(): string {
   if (process.env.MAST_COMMIT) return process.env.MAST_COMMIT;
@@ -73,6 +81,8 @@ function csp(relayList: string[], headers: boolean): string {
  */
 function webApp(): Plugin {
   const relayList = relays();
+  // Every relay the page may reach: the ones it offers and the ones it keeps.
+  const allowed = [...new Set([...relayList, ...keptRelays()])];
   const wasm = here('src/core/generated/mast_web_bg.wasm');
   return {
     name: 'mast-web-app',
@@ -100,7 +110,7 @@ function webApp(): Plugin {
         // The dev server injects inline scripts of its own, so only the build gets these.
         const bundle = context.bundle;
         if (!bundle) return html;
-        const policy = `<meta http-equiv="Content-Security-Policy" content="${csp(relayList, false)}" />`;
+        const policy = `<meta http-equiv="Content-Security-Policy" content="${csp(allowed, false)}" />`;
         return (
           html
             .replace(/(<meta charset="utf-8" \/>)/, `$1\n    ${policy}`)
@@ -120,7 +130,7 @@ function webApp(): Plugin {
         fileName: '_headers',
         source: [
           '/*',
-          `  Content-Security-Policy: ${csp(relayList, true)}`,
+          `  Content-Security-Policy: ${csp(allowed, true)}`,
           '  X-Content-Type-Options: nosniff',
           '  Referrer-Policy: no-referrer',
           '  Cross-Origin-Opener-Policy: same-origin',

@@ -22,7 +22,7 @@ import uniffi.mast_ffi.modelVersion
  * Android UI.
  */
 object Mast {
-    const val DEFAULT_RELAY = "https://mast-relay.callumalpass.workers.dev"
+    const val DEFAULT_RELAY = "https://relay.mast.day"
 
     lateinit var device: Device
         private set
