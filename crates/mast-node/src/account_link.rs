@@ -3,7 +3,6 @@
 //! missing stream-key wraps for keepers (`docs/accounts.md`, `docs/protocol.md`).
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use futures_util::{stream, StreamExt, TryStreamExt};
 use mast_api::{
@@ -19,7 +18,8 @@ use mast_model::{
     GRANT_VERSION,
 };
 use mast_store::StoredGrant;
-use mast_sync::{AccountsClient, RelayClient, RelayErrorCode, SyncError};
+use mast_sync::runtime::{self, MonotonicInstant};
+use mast_sync::{AccountsClient, RelayErrorCode, SyncError};
 use tokio::sync::watch;
 
 use super::{
@@ -350,7 +350,8 @@ impl Node {
             Signed::<GrantPayload>::parse(&bundle.keeper.grant, &bundle.account)?;
         let keeper_id = bundle.keeper.client.clone();
 
-        let keeper_client = RelayClient::new(&bundle.relay, Arc::new(keeper_identity.clone()))?;
+        let keeper_client =
+            self.relay_client(&bundle.relay, Arc::new(keeper_identity.clone()))?;
         let listed = keeper_client.get_grants(&bundle.account).await?;
         let now = keeper_client.get_time().await?.now;
 
@@ -552,7 +553,7 @@ impl Node {
         // Drop and zeroize the bundle before completing the join.
         drop(bundle);
 
-        let my_client = RelayClient::new(&relay, Arc::new(my_identity.clone()))?;
+        let my_client = self.relay_client(&relay, Arc::new(my_identity.clone()))?;
         self.join_inner(
             my_client,
             response,
@@ -708,7 +709,7 @@ impl Node {
         } else {
             existing_identity
         };
-        let client = RelayClient::new(&relay, Arc::new(identity.clone()))?;
+        let client = self.relay_client(&relay, Arc::new(identity.clone()))?;
         let now = client.get_time().await?.now;
         let (mut account, keys) = Account::generate(identity, name, Some(relay), now)?;
         client
@@ -792,7 +793,8 @@ impl Node {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| self.inner.accounts_url.clone());
-        let accounts_client = AccountsClient::new(&accounts_url)
+        let accounts_client = self
+            .accounts_client(&accounts_url)
             .map_err(|e| format_accounts_error("could not start sign-in link", &e))?;
 
         let link = AccountLink::generate();
@@ -839,7 +841,7 @@ impl Node {
 
         let node = self.clone();
         let purpose = request.purpose;
-        tokio::spawn(async move {
+        runtime::spawn(async move {
             let outcome = node
                 .wait_for_account_link(accounts_client, link, purpose, name, stop_rx)
                 .await;
@@ -882,7 +884,9 @@ impl Node {
         mut stop: watch::Receiver<bool>,
     ) -> Result<AccountLinkState> {
         let id = link.id().to_base32();
-        let deadline = Instant::now() + PAIRING_LIFETIME;
+        let deadline = MonotonicInstant::now()
+            .checked_add(PAIRING_LIFETIME)
+            .unwrap_or_else(MonotonicInstant::now);
         let mut shutdown = self.inner.shutdown.subscribe();
         let answer_box = loop {
             let wait = match accounts_client.get_link_answer(&id).await {
@@ -897,7 +901,7 @@ impl Node {
                     ));
                 }
             };
-            let now = Instant::now();
+            let now = MonotonicInstant::now();
             if now >= deadline {
                 return Err(NodeError::Conflict(
                     "sign-in link timed out before the browser confirmed it".into(),
@@ -907,7 +911,7 @@ impl Node {
             tokio::select! {
                 _ = wait_shutdown(&mut shutdown) => return Err(NodeError::Internal("shutting down".into())),
                 _ = stop.wait_for(|stop| *stop) => return Err(link_cancelled()),
-                _ = tokio::time::sleep(sleep_for) => {}
+                _ = runtime::sleep(sleep_for) => {}
             }
         };
 

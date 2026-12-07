@@ -89,7 +89,7 @@ pub trait Clock: Send + Sync + 'static {
 #[derive(Debug)]
 pub struct SystemClock {
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    start: std::time::Instant,
+    start: mast_sync::runtime::MonotonicInstant,
     boot: Option<String>,
 }
 
@@ -97,7 +97,7 @@ impl SystemClock {
     pub fn new() -> Self {
         Self {
             #[cfg(not(any(target_os = "linux", target_os = "android")))]
-            start: std::time::Instant::now(),
+            start: mast_sync::runtime::MonotonicInstant::now(),
             boot: Self::read_boot_id(),
         }
     }
