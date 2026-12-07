@@ -1545,7 +1545,7 @@ impl Device {
     }
 
     fn send_observation(&self, observation: PlatformObservation) {
-        if let Err(observation) = self.platform.push_observation(observation) {
+        if let Some(observation) = self.platform.push_observation(observation) {
             let node = self.node();
             self.runtime.block_on(async {
                 let _ = node.observe(observation).await;
