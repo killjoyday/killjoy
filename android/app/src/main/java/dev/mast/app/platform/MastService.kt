@@ -123,7 +123,8 @@ class MastService : Service() {
         ServiceState.lastTamper?.let { out.println("tamper: $it") }
         try {
             val status = Mast.device.status()
-            out.println("core ${status.version}, its time ${at(status.now)} (offset ${status.clockOffsetMs} ms), account=${status.account != null}")
+            val ahead = Mast.device.clockStatus().aheadMs
+            out.println("core ${status.version}, its time ${at(status.now)} (the phone's clock is $ahead ms ahead of it), account=${status.account != null}")
         } catch (error: DeviceException) {
             out.println("status failed: $error")
         }
