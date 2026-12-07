@@ -208,14 +208,37 @@ pub struct PairingBoxResponse {
 /// Messages delivered by a relay WebSocket subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubscribeMessage {
-    Hello { now: TimeMs, head: u64 },
+    Hello {
+        now: TimeMs,
+        head: u64,
+    },
     Events(Vec<Envelope>),
+    /// A [`crate::ResumingSubscription`] lost its connection (or failed to
+    /// connect) with a retryable error and is backing off before retrying.
+    Disconnected {
+        reason: String,
+    },
 }
 
-/// Settings for [`crate::RelayClient::subscribe_resuming`].
+/// Default interval between WebSocket `{"t":"ping"}` keepalive frames.
+pub const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(30);
+/// Default deadline for any message or control frame from the relay after
+/// sending a ping before treating the subscription as dead.
+pub const DEFAULT_PONG_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default timeout for establishing the WebSocket connection and upgrade
+/// handshake.
+pub const DEFAULT_WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Settings for [`crate::RelayClient::subscribe`] and
+/// [`crate::RelayClient::subscribe_resuming`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubscribeConfig {
     pub ping_interval: Duration,
+    /// How long to wait for any frame from the relay after sending a ping
+    /// before ending the subscription with [`crate::SyncError::Transport`].
+    pub pong_timeout: Duration,
+    /// How long to wait for the WebSocket connect and upgrade handshake.
+    pub connect_timeout: Duration,
     pub initial_backoff: Duration,
     pub max_backoff: Duration,
 }
@@ -223,7 +246,9 @@ pub struct SubscribeConfig {
 impl Default for SubscribeConfig {
     fn default() -> Self {
         Self {
-            ping_interval: Duration::from_secs(30),
+            ping_interval: DEFAULT_PING_INTERVAL,
+            pong_timeout: DEFAULT_PONG_TIMEOUT,
+            connect_timeout: DEFAULT_WS_CONNECT_TIMEOUT,
             initial_backoff: Duration::from_millis(500),
             max_backoff: Duration::from_secs(60),
         }

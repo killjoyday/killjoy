@@ -19,6 +19,14 @@ use crate::{
     SyncError,
 };
 
+/// Default timeout for establishing an HTTP connection (DNS, TCP, TLS).
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default read-idle timeout for HTTP requests. Applies while waiting for
+/// response headers (including sending the request body) and between response
+/// body chunks, resetting on every chunk received so slow but steady transfers
+/// can finish.
+pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Async client for the Mast relay HTTP and WebSocket API.
 ///
 /// Transport only: callers encrypt, decrypt and verify events using `mast-crypto`.
@@ -31,9 +39,28 @@ pub struct RelayClient {
 
 impl RelayClient {
     /// Creates a new relay client targeting `base_url` (e.g. `https://relay.example.com`)
-    /// and authenticating requests with `signer`.
+    /// and authenticating requests with `signer`, using [`DEFAULT_CONNECT_TIMEOUT`]
+    /// and [`DEFAULT_READ_TIMEOUT`].
     pub fn new(base_url: &str, signer: Arc<dyn Signer>) -> Result<Self, SyncError> {
+        Self::with_timeouts(
+            base_url,
+            signer,
+            DEFAULT_CONNECT_TIMEOUT,
+            DEFAULT_READ_TIMEOUT,
+        )
+    }
+
+    /// Creates a new relay client with explicit HTTP connect and read-idle
+    /// timeouts.
+    pub fn with_timeouts(
+        base_url: &str,
+        signer: Arc<dyn Signer>,
+        connect_timeout: Duration,
+        read_timeout: Duration,
+    ) -> Result<Self, SyncError> {
         let http = reqwest::Client::builder()
+            .connect_timeout(connect_timeout)
+            .read_timeout(read_timeout)
             .build()
             .map_err(|e| SyncError::Transport(e.to_string()))?;
         Self::with_http_client(base_url, http, signer)
@@ -355,22 +382,17 @@ impl RelayClient {
     // --- WebSocket subscribe ---
 
     /// Opens one WebSocket subscription (`GET /v1/accounts/{a}/subscribe?after={seq}`),
-    /// sending `{ "t": "ping" }` every `ping_interval` and surfacing disconnects as
-    /// errors on the stream.
+    /// bounding the handshake by `config.connect_timeout`, sending `{ "t": "ping" }`
+    /// every `config.ping_interval`, ending with [`SyncError::Transport`] if
+    /// nothing arrives within `config.pong_timeout` of a ping, and surfacing
+    /// disconnects as errors on the stream.
     pub async fn subscribe(
         &self,
         account: &AccountId,
         after: u64,
-        ping_interval: Duration,
+        config: SubscribeConfig,
     ) -> Result<Subscription, SyncError> {
-        connect_subscription(
-            &self.base_url,
-            self.signer.as_ref(),
-            account,
-            after,
-            ping_interval,
-        )
-        .await
+        connect_subscription(&self.base_url, self.signer.as_ref(), account, after, config).await
     }
 
     /// Keeps a subscription alive across disconnects with capped exponential
