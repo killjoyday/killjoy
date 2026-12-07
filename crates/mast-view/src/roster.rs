@@ -47,6 +47,11 @@ pub struct Roster {
     /// Raw `(sender, candidate_keeper)` claims from `core/directory` events,
     /// re-checked whenever grants arrive so arrival order never matters.
     directory_keepers: BTreeSet<(ClientId, ClientId)>,
+    /// Raw `(sender, stream, owner, name)` `ext` entries from `core/directory`
+    /// events, in arrival order, re-checked whenever grants arrive so a
+    /// directory naming a newly admitted app or agent still applies if it
+    /// arrives before the client's grant.
+    directory_streams: Vec<(ClientId, StreamId, ClientId, String)>,
     grant_texts: BTreeSet<String>,
     revocation_texts: BTreeSet<String>,
 }
@@ -76,6 +81,7 @@ impl Roster {
             keepers: BTreeSet::new(),
             pinned_keepers: BTreeSet::new(),
             directory_keepers: BTreeSet::new(),
+            directory_streams: Vec::new(),
             grant_texts: BTreeSet::new(),
             revocation_texts: BTreeSet::new(),
         })
@@ -130,7 +136,8 @@ impl Roster {
         let set = &self.grants;
         self.grant_list.retain(|(grant, _)| !set.recasts(grant));
         let keepers_changed = self.recompute_keepers();
-        (added && self.grant_list != start) || keepers_changed
+        let streams_changed = self.recompute_directory_streams();
+        (added && self.grant_list != start) || keepers_changed || streams_changed
     }
 
     /// Marks `keeper` as a known keeper immediately (for example, the keeper
@@ -448,6 +455,34 @@ impl Roster {
         self.names.get(client).cloned().unwrap_or_default()
     }
 
+    /// Re-evaluates recorded `core/directory` `ext` stream entries against the
+    /// current `grant_list` in arrival order so the newest accepted name wins.
+    fn recompute_directory_streams(&mut self) -> bool {
+        let mut changed = false;
+        for (sender, stream, owner, name) in &self.directory_streams {
+            let allowed =
+                owner == sender
+                    || (self.grant_list.iter().any(|(g, _)| {
+                        &g.client == sender && g.kind == ClientKind::Device && g.issue
+                    }) && self.grant_list.iter().any(|(g, _)| {
+                        &g.client == owner
+                            && g.kind != ClientKind::Device
+                            && g.allows(stream, StreamOp::Append)
+                    }));
+            if allowed {
+                changed |= self
+                    .ext_streams
+                    .insert(stream.clone(), owner.clone())
+                    .is_none();
+                if !name.is_empty() {
+                    changed |=
+                        self.names.insert(owner.clone(), name.clone()).as_ref() != Some(name);
+                }
+            }
+        }
+        changed
+    }
+
     /// The `ext` streams and keepers a device lists in its `core/directory`,
     /// and the names it gives stream owners. Accepts a device naming itself
     /// as owner, an issuing device naming an admitted `app` or `agent` whose
@@ -455,11 +490,7 @@ impl Roster {
     /// non-root issuing device of its own person as a keeper. Directories are
     /// read oldest first, so the newest name for a client wins.
     pub fn note_directory(&mut self, sender: &ClientId, directory: &Directory) -> bool {
-        let sender_can_issue = self
-            .grant_list
-            .iter()
-            .any(|(g, _)| &g.client == sender && g.kind == ClientKind::Device && g.issue);
-        let mut changed = false;
+        let mut added_streams = false;
         for entry in &directory.streams {
             if entry.class != StreamClass::Ext {
                 continue;
@@ -467,27 +498,21 @@ impl Roster {
             let Some(owner) = &entry.owner else {
                 continue;
             };
-            let allowed = owner == sender
-                || (sender_can_issue
-                    && self.grant_list.iter().any(|(g, _)| {
-                        &g.client == owner
-                            && g.kind != ClientKind::Device
-                            && g.allows(&entry.stream, StreamOp::Append)
-                    }));
-            if allowed {
-                changed |= self
-                    .ext_streams
-                    .insert(entry.stream.clone(), owner.clone())
-                    .is_none();
-                if !entry.name.is_empty() {
-                    changed |= self
-                        .names
-                        .insert(owner.clone(), entry.name.clone())
-                        .as_ref()
-                        != Some(&entry.name);
-                }
-            }
+            self.directory_streams
+                .retain(|(s, st, o, _)| !(s == sender && st == &entry.stream && o == owner));
+            self.directory_streams.push((
+                sender.clone(),
+                entry.stream.clone(),
+                owner.clone(),
+                entry.name.clone(),
+            ));
+            added_streams = true;
         }
+        let mut changed = if added_streams {
+            self.recompute_directory_streams()
+        } else {
+            false
+        };
         if !directory.keepers.is_empty() {
             for keeper in &directory.keepers {
                 self.directory_keepers
@@ -631,5 +656,76 @@ mod tests {
             .devices
             .iter()
             .any(|d| d.id == *bob_device.client_id()));
+    }
+
+    #[test]
+    fn keeper_directory_names_agent_even_if_directory_arrives_before_grant() {
+        let account = new_account_id();
+        let root = Identity::generate();
+        let alice_key = PersonKey::generate();
+        let keeper = Identity::generate();
+        let agent = Identity::generate();
+        let agent_ext = mast_crypto::ext_stream_for(&account, agent.client_id());
+
+        let root_grant = device_grant(&account, &root, &root, &alice_key, true);
+        let keeper_grant = device_grant(&account, &keeper, &root, &alice_key, false);
+        let agent_grant = sign_grant(
+            &keeper,
+            &GrantPayload {
+                v: GRANT_VERSION,
+                account: account.clone(),
+                client: agent.client_id().clone(),
+                sign_key: agent.sign_key().to_b64(),
+                enc_key: agent.enc_key().to_b64(),
+                kind: ClientKind::Agent,
+                person: alice_key.person_id(),
+                person_key: Some(alice_key.public_key().to_b64()),
+                streams: BTreeMap::from([(
+                    agent_ext.to_string(),
+                    vec![StreamOp::Append, StreamOp::Read],
+                )]),
+                rules: None,
+                issue: false,
+                issued_at: TimeMs(120),
+                expires_at: None,
+                issuer: keeper.client_id().clone(),
+            },
+            None,
+        );
+
+        let secret = AccountSecret::generate();
+        let mut roster = Roster::new(
+            account,
+            &[root.sign_key().to_b64()],
+            root.client_id().clone(),
+            secret,
+            None,
+        )
+        .unwrap();
+        roster.add_grants([
+            (root_grant.as_str(), TimeMs(10)),
+            (keeper_grant.as_str(), TimeMs(20)),
+        ]);
+
+        // Keeper's `core/directory` arrives over WebSocket before `GET /grants`
+        // has fetched the new agent's grant.
+        assert!(!roster.note_directory(
+            keeper.client_id(),
+            &Directory {
+                streams: vec![mast_model::DirectoryEntry {
+                    stream: agent_ext.clone(),
+                    class: StreamClass::Ext,
+                    owner: Some(agent.client_id().clone()),
+                    name: "Claude".into(),
+                }],
+                keepers: Vec::new(),
+            },
+        ));
+        assert_eq!(roster.name(agent.client_id()), "");
+
+        // Once the grant arrives, the recorded directory entry resolves the name.
+        assert!(roster.add_grants([(agent_grant.as_str(), TimeMs(30))]));
+        assert_eq!(roster.name(agent.client_id()), "Claude");
+        assert_eq!(roster.ext_streams.get(&agent_ext), Some(agent.client_id()));
     }
 }

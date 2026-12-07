@@ -2647,6 +2647,22 @@ fn account_link_vectors_verify() {
         let reparsed: AccountBundle = serde_json::from_slice(&reopened).expect("reparse resealed");
         assert_eq!(reparsed, bundle, "{name}: round-trip bundle");
 
+        // Agent link answers (`admitted_plain` / `admitted_box`) exist only in
+        // `account_link.ts.json` (the Rust core does not run agent links), so
+        // verify the HPKE box when present.
+        if let (Some(admitted_plain), Some(admitted_box)) = (
+            link["admitted_plain"].as_str(),
+            link["admitted_box"].as_str(),
+        ) {
+            let opened_admitted =
+                open_link_answer(&device_key, &link_id, admitted_box).expect("open admitted_box");
+            assert_eq!(
+                std::str::from_utf8(&opened_admitted).expect("utf8"),
+                admitted_plain,
+                "{name}: admitted_plain"
+            );
+        }
+
         checked += 1;
     }
     assert!(checked >= 1, "expected at least account_link.rs.json");

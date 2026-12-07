@@ -364,6 +364,7 @@ impl Node {
             relay_error: revoked.then(|| REVOKED_MESSAGE.to_owned()),
             dropped: 0,
             key_requests: false,
+            directory_refresh: false,
             keys_answered: BTreeSet::new(),
             keeper_keys_verified: BTreeSet::new(),
             published: Published::default(),
@@ -1700,6 +1701,15 @@ impl Node {
             let st = self.state()?;
             if max > st.store.get_sync_cursor()? {
                 st.store.set_sync_cursor(max)?;
+            }
+        }
+        let needs_dir_refresh = {
+            let mut st = self.state()?;
+            std::mem::take(&mut st.directory_refresh)
+        };
+        if needs_dir_refresh {
+            if let Err(error) = self.refresh_account().await {
+                self.note_error(&error);
             }
         }
         if let Err(error) = self.answer_key_requests().await {
