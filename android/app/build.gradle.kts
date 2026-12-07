@@ -10,7 +10,7 @@ import java.util.Properties
 // on a phone: Android treats a different id as a different app, with none of the
 // first one's rules or history. The Kotlin package name (`dev.mast.app`) is
 // separate and needn't match.
-val mastApplicationId = "net.callumalpass.mast"
+val mastApplicationId = "day.mast"
 
 // The release signing key is kept outside the repository. This file names the
 // keystore and its passwords (see android/README.md). Without it, release

@@ -42,7 +42,7 @@ effect, to see it happen on an emulator: put the wait in milliseconds in the
 app's data directory, then restart the app.
 
 ```sh
-adb shell "run-as net.callumalpass.mast sh -c 'echo 240000 > files/mast/release-delay-ms'"
+adb shell "run-as day.mast sh -c 'echo 240000 > files/mast/release-delay-ms'"
 ```
 
 A release build has no code that reads that file (`strings` on its
@@ -76,7 +76,7 @@ Two things must stay the same for as long as the app is on a phone, because
 Android won't install an update over it otherwise, and uninstalling loses the
 rules and history:
 
-- The application id, `net.callumalpass.mast`, set in `app/build.gradle.kts`.
+- The application id, `day.mast`, set in `app/build.gradle.kts`.
 - The signing key. The build reads `~/.config/mast/android-signing.properties`
   (or the file named by `MAST_ANDROID_SIGNING`), which has four lines:
   `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. The keystore and
@@ -390,7 +390,7 @@ The service describes itself to `dumpsys`, which only the shell and the
 system may call:
 
 ```sh
-adb shell dumpsys activity service net.callumalpass.mast/dev.mast.app.platform.MastService 6 com.google.android.youtube
+adb shell dumpsys activity service day.mast/dev.mast.app.platform.MastService 6 com.google.android.youtube
 ```
 
 It prints whether the accessibility service and the core are running, the
