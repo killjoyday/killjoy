@@ -1,6 +1,7 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ApiError } from '../api/client';
+import { duration } from '../lib/format';
 
 let ids = 0;
 export function useId(prefix = 'f'): string {
@@ -326,7 +327,7 @@ export function TotalFigure({
   const whole = Math.max(0, Math.floor(seconds));
   const hours = Math.floor(whole / 3600);
   const minutes = Math.floor((whole % 3600) / 60);
-  const aria = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
+  const aria = duration(seconds);
   return (
     <div
       class={`hero-figure${compact ? ' compact' : ''}${tone ? ` ${tone}` : ''}`}
