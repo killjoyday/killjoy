@@ -126,3 +126,25 @@ export async function queryIdleState(seconds: number): Promise<chrome.idle.IdleS
     }
   });
 }
+
+export async function hasNativeMessagingPermission(): Promise<boolean> {
+  const api = ext();
+  if (!api.runtime?.connectNative) return false;
+  if (!api.permissions?.contains) return true;
+  return new Promise((resolve) => {
+    try {
+      const maybe = api.permissions.contains(
+        { permissions: ["nativeMessaging"] },
+        (granted) => {
+          void api.runtime.lastError;
+          resolve(Boolean(granted));
+        }
+      ) as unknown as Promise<boolean> | undefined;
+      if (maybe && typeof maybe.then === "function") {
+        maybe.then((granted) => resolve(Boolean(granted)), () => resolve(false));
+      }
+    } catch {
+      resolve(false);
+    }
+  });
+}

@@ -1,12 +1,19 @@
 // Mast MV3 background script (service worker in Chromium, event/module page in Firefox).
-// Tracks the active tab of the focused window, talks to `mast native-host` over
-// native messaging (the only external I/O — zero network requests), and enforces
-// returned decisions.
+//
+// Operates in one of three modes chosen on startup by probing `dev.mast.native_host`:
+// - "service": desktop `mastd` is present; this extension is strictly a sensor
+//   and enforcer talking over native messaging so usage is never double-counted.
+// - "device":  no desktop service is present and this browser has joined an
+//   account or enabled browser-only standalone mode; the real Rust `mast-node`
+//   runs here in WebAssembly with sealed IndexedDB SQLite persistence.
+// - "none":    no desktop service is present and the browser has not been set up
+//   yet; waits quietly for the user to sign in, pair, or choose standalone mode.
 
 import {
   ext,
   getLastFocusedWindow,
   getTab,
+  hasNativeMessagingPermission,
   isAllowedIncognitoAccess,
   queryIdleState,
   queryTabs,
@@ -15,6 +22,15 @@ import {
 } from "./browser-api";
 import { DecisionCache } from "./cache";
 import { ActivityDebouncer, type ActivitySnapshot } from "./debouncer";
+import { DeviceRuntime, type ApiResult, type WatchMessage } from "./device-runtime";
+import {
+  buildReplacedDeviceNotice,
+  isExtensionContext,
+  parsePersistedModeState,
+  type ExtensionMode,
+  type MastModeResponse,
+  type PersistedModeState,
+} from "./mode";
 import {
   NATIVE_HOST_NAME,
   buildHeartbeatRequest,
@@ -38,9 +54,14 @@ declare const __MAST_VERSION__: string;
 const EXTENSION_VERSION =
   typeof __MAST_VERSION__ === "string" ? __MAST_VERSION__ : "0.1.0";
 const DEBOUNCE_MS = 250;
+const STARTUP_PROBE_TIMEOUT_MS = 4_000;
+const LATER_PROBE_TIMEOUT_MS = 2_500;
 const HEARTBEAT_ALARM = "mast-heartbeat";
 const RECONNECT_ALARM = "mast-reconnect";
+const DEVICE_TICK_ALARM = "mast-device-tick";
+const SERVICE_PROBE_ALARM = "mast-service-probe";
 const CACHE_STORAGE_KEY = "mast_decision_cache_v1";
+const MODE_STORAGE_KEY = "mast_device_mode_v1";
 
 export type ConnectionState =
   | "connecting"
@@ -80,8 +101,22 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface ProbeSuccess {
+  port: chrome.runtime.Port;
+  firstMessage: HostResponse;
+}
+
 const api = ext();
+const extensionOrigin = api.runtime.getURL("");
 const blockedPageBase = api.runtime.getURL("blocked.html");
+
+let extensionMode: ExtensionMode | "probing" = "probing";
+let persistedMode: PersistedModeState = { standalone: false };
+let serviceDashboardUrl: string | null = null;
+let modeReadyResolve: (() => void) | null = null;
+const modeReady = new Promise<void>((resolve) => {
+  modeReadyResolve = resolve;
+});
 
 let port: chrome.runtime.Port | null = null;
 let connectionState: ConnectionState = "connecting";
@@ -110,13 +145,16 @@ const NOTHING: ActivitySnapshot = {
 function attending(): boolean {
   return windowFocused && idleState !== "locked";
 }
+
 let nextRequestId = 1;
 let reconnectBackoffMs = 1_000;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
 const pendingRequests = new Map<number, PendingRequest>();
 const tabActions = new Map<number, PageActionPayload>();
 // Tabs that already passed wait/intent on a given (domain, section, rule) during this visit.
 const passedFriction = new Map<string, number>();
+const watchPorts = new Set<chrome.runtime.Port>();
 
 let decisionCache = new DecisionCache();
 /** Playing videos reported by each tab's frames (`watch.ts`). */
@@ -124,23 +162,76 @@ const tabVideos = new TabVideos();
 let activeTabId: number | null = null;
 let activeTabUrl: string | null = null;
 
+const deviceRuntime = new DeviceRuntime({
+  onWatchMessage: (msg) => {
+    broadcastWatchMessage(msg);
+  },
+  onRulesOrDecision: () => {
+    if (extensionMode !== "device") return;
+    debouncer.resetHistory();
+    void observeCurrentActiveTab({ immediate: true, force: true });
+    void recheckBlockedTabs();
+  },
+  onAccountJoined: () => {
+    if (extensionMode === "none") {
+      void enterDeviceMode();
+    }
+  },
+});
+
 const debouncer = new ActivityDebouncer(DEBOUNCE_MS, (snapshot) => {
   void sendObservation(snapshot, activeTabId, activeTabUrl);
 });
 
+function broadcastWatchMessage(msg: WatchMessage): void {
+  for (const watchPort of watchPorts) {
+    try {
+      watchPort.postMessage(msg);
+    } catch {
+      watchPorts.delete(watchPort);
+    }
+  }
+}
+
+async function savePersistedMode(): Promise<void> {
+  await storageSet({ [MODE_STORAGE_KEY]: persistedMode });
+}
+
 async function init(): Promise<void> {
   const savedCache = await storageGet(CACHE_STORAGE_KEY);
   decisionCache = DecisionCache.fromJSON(savedCache);
+  persistedMode = parsePersistedModeState(await storageGet(MODE_STORAGE_KEY));
   incognitoAllowed = await isAllowedIncognitoAccess();
   idleState = await queryIdleState(60);
 
-  connectNativeHost();
-  scheduleAlarms();
-  await sendHeartbeat();
-  await observeCurrentActiveTab({ immediate: true, force: true });
+  const probe = await probeNativeHost(STARTUP_PROBE_TIMEOUT_MS);
+  if (probe) {
+    await enterServiceMode(probe.port, probe.firstMessage);
+  } else {
+    let shouldRunDevice = persistedMode.standalone;
+    if (!shouldRunDevice && (await deviceRuntime.hasPersistedDatabase())) {
+      try {
+        await deviceRuntime.ensureOpen({ startRunLoop: false });
+        shouldRunDevice = await deviceRuntime.hasAccount();
+      } catch {
+        shouldRunDevice = false;
+      }
+    }
+    if (shouldRunDevice) {
+      await enterDeviceMode();
+    } else {
+      enterNoneMode();
+    }
+  }
+
+  if (modeReadyResolve) {
+    modeReadyResolve();
+    modeReadyResolve = null;
+  }
+
   // Video reports held in memory are gone if the worker restarted: ask the
   // tab in front for them again.
-  if (activeTabId !== null) {
+  if (activeTabId !== null && (extensionMode === "service" || extensionMode === "device")) {
     try {
       api.tabs.sendMessage(activeTabId, { type: "video_query" }, () => {
         void api.runtime.lastError;
@@ -151,30 +242,193 @@ async function init(): Promise<void> {
   }
 }
 
-function scheduleAlarms(): void {
+/**
+ * Probes `dev.mast.native_host` once. Resolves with the live port and its first
+ * valid message if the desktop native host is installed, or `null` if absent
+ * (or `nativeMessaging` permission is not granted).
+ */
+async function probeNativeHost(timeoutMs: number): Promise<ProbeSuccess | null> {
+  if (!(await hasNativeMessagingPermission())) {
+    return null;
+  }
+
+  let probePort: chrome.runtime.Port;
+  try {
+    probePort = api.runtime.connectNative(NATIVE_HOST_NAME);
+  } catch {
+    return null;
+  }
+
+  return new Promise<ProbeSuccess | null>((resolve) => {
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      probePort.onMessage.removeListener(onMessage);
+      probePort.onDisconnect.removeListener(onDisconnect);
+    };
+
+    const onMessage = (raw: unknown) => {
+      const msg = parseHostResponse(raw);
+      if (!msg || settled) return;
+      settled = true;
+      cleanup();
+      resolve({ port: probePort, firstMessage: msg });
+    };
+
+    const onDisconnect = () => {
+      void api.runtime.lastError;
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(null);
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        probePort.disconnect();
+      } catch {
+        // Ignore disconnect error.
+      }
+      resolve(null);
+    }, timeoutMs);
+
+    probePort.onMessage.addListener(onMessage);
+    probePort.onDisconnect.addListener(onDisconnect);
+
+    try {
+      const req = buildHeartbeatRequest(nextRequestId++, {
+        enabled: true,
+        incognitoAllowed,
+        extensionVersion: EXTENSION_VERSION,
+        at: Date.now(),
+      });
+      probePort.postMessage(req);
+    } catch {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve(null);
+      }
+    }
+  });
+}
+
+async function handleDesktopTakeoverIfNeeded(): Promise<void> {
+  const hadDevice =
+    deviceRuntime.isOpen() ||
+    persistedMode.standalone ||
+    (await deviceRuntime.hasPersistedDatabase());
+  if (!hadDevice) return;
+
+  const info = await deviceRuntime.stopAndInspect();
+  let changed = false;
+  if (persistedMode.standalone) {
+    persistedMode.standalone = false;
+    changed = true;
+  }
+  if (info && info.has_account && !info.revoked && info.device) {
+    persistedMode.replaced_device = buildReplacedDeviceNotice(info.device, info.device_name);
+    changed = true;
+  }
+  if (changed) {
+    await savePersistedMode();
+  }
+}
+
+async function enterServiceMode(
+  activePort: chrome.runtime.Port,
+  firstMessage: HostResponse
+): Promise<void> {
+  await handleDesktopTakeoverIfNeeded();
+
+  extensionMode = "service";
+  api.alarms?.clear(DEVICE_TICK_ALARM);
+  api.alarms?.clear(SERVICE_PROBE_ALARM);
   api.alarms?.create(HEARTBEAT_ALARM, { periodInMinutes: 1 });
+
+  attachNativePort(activePort);
+  handleHostMessage(firstMessage);
+  await sendHeartbeat();
+  await observeCurrentActiveTab({ immediate: true, force: true });
+}
+
+async function enterDeviceMode(): Promise<void> {
+  if (extensionMode === "service") return;
+  clearReconnectTimer();
+  extensionMode = "device";
+  detectedBrowser = deviceRuntime.browser.id;
+  setConnection("connected", "Running on this browser");
+
+  api.alarms?.clear(HEARTBEAT_ALARM);
+  api.alarms?.clear(RECONNECT_ALARM);
+  api.alarms?.create(DEVICE_TICK_ALARM, { periodInMinutes: 0.5 });
+  api.alarms?.create(SERVICE_PROBE_ALARM, { periodInMinutes: 5 });
+
+  await deviceRuntime.ensureOpen({ startRunLoop: true });
+  await deviceRuntime.observeIdleState(idleState);
+  debouncer.resetHistory();
+  await observeCurrentActiveTab({ immediate: true, force: true });
+  await recheckBlockedTabs();
+}
+
+function enterNoneMode(): void {
+  clearReconnectTimer();
+  extensionMode = "none";
+  detectedBrowser = deviceRuntime.browser.id;
+  setConnection("connecting", "Not set up yet");
+  api.alarms?.clear(HEARTBEAT_ALARM);
+  api.alarms?.clear(RECONNECT_ALARM);
+  api.alarms?.clear(DEVICE_TICK_ALARM);
+  api.alarms?.create(SERVICE_PROBE_ALARM, { periodInMinutes: 5 });
+}
+
+let serviceProbeInFlight: Promise<boolean> | null = null;
+
+async function probeForLaterDesktopService(): Promise<boolean> {
+  if (extensionMode === "service") return true;
+  if (serviceProbeInFlight) return serviceProbeInFlight;
+  serviceProbeInFlight = (async () => {
+    const probe = await probeNativeHost(LATER_PROBE_TIMEOUT_MS);
+    if (!probe) return false;
+    await enterServiceMode(probe.port, probe.firstMessage);
+    return true;
+  })();
+  try {
+    return await serviceProbeInFlight;
+  } finally {
+    serviceProbeInFlight = null;
+  }
+}
+
+function attachNativePort(nextPort: chrome.runtime.Port): void {
+  port = nextPort;
+  nextPort.onMessage.addListener((raw: unknown) => {
+    const msg = parseHostResponse(raw);
+    if (!msg) return;
+    handleHostMessage(msg);
+  });
+
+  nextPort.onDisconnect.addListener(() => {
+    const errMsg = api.runtime.lastError?.message ?? "Native messaging host disconnected";
+    port = null;
+    rejectAllPending(new Error(errMsg));
+    if (extensionMode === "service") {
+      setConnection("host_disconnected", errMsg);
+      scheduleReconnect();
+    }
+  });
 }
 
 function connectNativeHost(): void {
-  if (port) return;
+  if (port || extensionMode !== "service") return;
   try {
     const nextPort = api.runtime.connectNative(NATIVE_HOST_NAME);
-    port = nextPort;
     setConnection("connecting", "Connecting to Mast service…");
-
-    nextPort.onMessage.addListener((raw: unknown) => {
-      const msg = parseHostResponse(raw);
-      if (!msg) return;
-      handleHostMessage(msg);
-    });
-
-    nextPort.onDisconnect.addListener(() => {
-      const errMsg = api.runtime.lastError?.message ?? "Native messaging host disconnected";
-      port = null;
-      rejectAllPending(new Error(errMsg));
-      setConnection("host_disconnected", errMsg);
-      scheduleReconnect();
-    });
+    attachNativePort(nextPort);
   } catch (err) {
     port = null;
     const message = err instanceof Error ? err.message : String(err);
@@ -183,11 +437,21 @@ function connectNativeHost(): void {
   }
 }
 
+function clearReconnectTimer(): void {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
 function scheduleReconnect(): void {
+  if (extensionMode !== "service") return;
   const delayMs = reconnectBackoffMs;
   reconnectBackoffMs = Math.min(reconnectBackoffMs * 2, 15_000);
-  setTimeout(() => {
-    if (!port) {
+  clearReconnectTimer();
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (!port && extensionMode === "service") {
       connectNativeHost();
       if (port) {
         void sendHeartbeat();
@@ -215,6 +479,10 @@ function setConnection(state: ConnectionState, message: string): void {
 
 function updateBadge(): void {
   if (!api.action) return;
+  if (extensionMode === "none" || extensionMode === "device") {
+    void api.action.setBadgeText({ text: "" });
+    return;
+  }
   if (connectionState === "connected") {
     void api.action.setBadgeText({ text: "" });
   } else if (connectionState === "service_unavailable" || connectionState === "host_disconnected") {
@@ -227,6 +495,9 @@ function updateBadge(): void {
 }
 
 function sendHostRequest(req: HostRequest, timeoutMs = 5_000): Promise<HostResponse> {
+  if (extensionMode !== "service") {
+    return Promise.reject(new Error("Native host is not active in this mode"));
+  }
   if (!port) {
     connectNativeHost();
   }
@@ -281,10 +552,17 @@ function handleHostMessage(msg: HostResponse): void {
       reconnectBackoffMs = 1_000;
       setConnection("connected", "Connected to Mast service");
       break;
+    case "popup_info":
+      detectedBrowser = msg.browser;
+      if (typeof msg.account_url === "string" && msg.account_url.length > 0) {
+        serviceDashboardUrl = msg.account_url;
+      }
+      break;
     case "recheck":
       debouncer.resetHistory();
       void observeCurrentActiveTab({ immediate: true, force: true });
       void recheckBlockedTabs();
+      broadcastWatchMessage({ kind: msg.reason === "decision" ? "decision" : "rules" });
       break;
     default:
       break;
@@ -292,6 +570,7 @@ function handleHostMessage(msg: HostResponse): void {
 }
 
 async function sendHeartbeat(): Promise<void> {
+  if (extensionMode !== "service") return;
   incognitoAllowed = await isAllowedIncognitoAccess();
   const req = buildHeartbeatRequest(nextRequestId++, {
     enabled: true,
@@ -315,6 +594,8 @@ async function sendHeartbeat(): Promise<void> {
 async function observeCurrentActiveTab(
   options: { immediate?: boolean; force?: boolean } = {}
 ): Promise<void> {
+  if (extensionMode !== "service" && extensionMode !== "device") return;
+
   if (!attending()) {
     activeTabUrl = null;
     debouncer.update(NOTHING, options);
@@ -344,6 +625,8 @@ function observeTab(
   tab: chrome.tabs.Tab,
   options: { immediate?: boolean; force?: boolean } = {}
 ): void {
+  if (extensionMode !== "service" && extensionMode !== "device") return;
+
   const tabId = tab.id ?? null;
   const rawUrl = tab.url ?? null;
   activeTabId = tabId;
@@ -396,6 +679,12 @@ async function sendObservation(
   tabId: number | null,
   tabUrl: string | null
 ): Promise<void> {
+  if (extensionMode === "device") {
+    await sendDeviceObservation(snapshot, tabId, tabUrl);
+    return;
+  }
+  if (extensionMode !== "service") return;
+
   const classified = classifyUrl(tabUrl);
   const req = buildObservationRequest(nextRequestId++, {
     domain: snapshot.domain,
@@ -423,6 +712,42 @@ async function sendObservation(
     if (resp.type === "service_unavailable") {
       setConnection("service_unavailable", resp.message);
       await enforceFromCache(tabId, tabUrl, classified.domain, classified.section, classified.service);
+    }
+  } catch {
+    await enforceFromCache(tabId, tabUrl, classified.domain, classified.section, classified.service);
+  }
+}
+
+async function sendDeviceObservation(
+  snapshot: ActivitySnapshot,
+  tabId: number | null,
+  tabUrl: string | null
+): Promise<void> {
+  if (!attending() || (tabUrl !== null && tabUrl.startsWith(blockedPageBase))) {
+    try {
+      await deviceRuntime.observeUnfocused();
+    } catch {
+      // Ignore transient errors during shutdown/reload.
+    }
+    return;
+  }
+
+  const classified = classifyUrl(tabUrl);
+  try {
+    const decision = await deviceRuntime.observeTab({
+      domain: snapshot.domain,
+      section: snapshot.section,
+      title: snapshot.title,
+      at: Date.now(),
+      incognito: snapshot.incognito,
+      audible: snapshot.audible,
+      video: snapshot.video,
+    });
+    decisionCache.record(snapshot.domain, snapshot.section, decision);
+    await persistCache();
+    if (tabId !== null && tabUrl) {
+      const service = decision.activity.service ?? classified.service;
+      await enforceDecisionOnTab(tabId, tabUrl, service, decision);
     }
   } catch {
     await enforceFromCache(tabId, tabUrl, classified.domain, classified.section, classified.service);
@@ -548,6 +873,7 @@ function hasPassedFriction(tabId: number, domain: string | null, rule: string): 
 }
 
 async function recheckBlockedTabs(): Promise<void> {
+  if (extensionMode !== "service" && extensionMode !== "device") return;
   const tabs = await queryTabs({});
   for (const tab of tabs) {
     if (tab.id === undefined || !tab.url || !tab.url.startsWith(blockedPageBase)) {
@@ -562,6 +888,7 @@ async function recheckSingleBlockedTab(
   blockedUrl: string,
   incognito: boolean
 ): Promise<boolean> {
+  await modeReady;
   let originalUrl: string | null = null;
   try {
     originalUrl = new URL(blockedUrl).searchParams.get("url");
@@ -570,39 +897,133 @@ async function recheckSingleBlockedTab(
   }
   if (!originalUrl) return false;
   const classified = classifyUrl(originalUrl);
-  const req = buildObservationRequest(nextRequestId++, {
-    domain: classified.domain,
-    section: classified.section,
-    title: null,
-    at: Date.now(),
-    incognito,
-    audible: false,
-    video: false,
-  });
-  try {
-    const resp = await sendHostRequest(req);
-    if (resp.type !== "decision") return false;
-    decisionCache.record(classified.domain, classified.section, resp.decision);
-    await persistCache();
-    const enforcement = resolveEnforcement(resp.decision);
-    if (!enforcement.block) {
-      await api.tabs.update(tabId, { url: originalUrl });
-      return true;
+
+  let decision: BrowserDecision | null = null;
+  if (extensionMode === "device") {
+    try {
+      decision = await deviceRuntime.decideTab({
+        domain: classified.domain,
+        section: classified.section,
+        title: null,
+        at: Date.now(),
+        incognito,
+        audible: false,
+        video: false,
+      });
+    } catch {
+      return false;
     }
-    // Update block page details if end time or reason changed.
-    await enforceDecisionOnTab(
-      tabId,
-      originalUrl,
-      resp.decision.activity.service ?? classified.service,
-      resp.decision
-    );
-    return false;
-  } catch {
+  } else if (extensionMode === "service") {
+    const req = buildObservationRequest(nextRequestId++, {
+      domain: classified.domain,
+      section: classified.section,
+      title: null,
+      at: Date.now(),
+      incognito,
+      audible: false,
+      video: false,
+    });
+    try {
+      const resp = await sendHostRequest(req);
+      if (resp.type !== "decision") return false;
+      decision = resp.decision;
+    } catch {
+      return false;
+    }
+  } else {
     return false;
   }
+
+  decisionCache.record(classified.domain, classified.section, decision);
+  await persistCache();
+  const enforcement = resolveEnforcement(decision);
+  if (!enforcement.block) {
+    await api.tabs.update(tabId, { url: originalUrl });
+    return true;
+  }
+  // Update block page details if end time or reason changed.
+  await enforceDecisionOnTab(
+    tabId,
+    originalUrl,
+    decision.activity.service ?? classified.service,
+    decision
+  );
+  return false;
+}
+
+async function getModeResponse(): Promise<MastModeResponse> {
+  await modeReady;
+  const mode: ExtensionMode = extensionMode === "probing" ? "none" : extensionMode;
+  if (mode === "service") {
+    if (!serviceDashboardUrl && port) {
+      const now = Date.now();
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+      try {
+        const resp = await sendHostRequest(
+          buildPopupInfoRequest(nextRequestId++, {
+            domain: null,
+            section: null,
+            dayStart: startOfDay.getTime(),
+            now,
+          }),
+          1_500
+        );
+        if (resp.type === "popup_info" && typeof resp.account_url === "string") {
+          serviceDashboardUrl = resp.account_url;
+        }
+      } catch {
+        // Return mode even if mastd is temporarily stopped.
+      }
+    }
+    const result: MastModeResponse = { mode: "service" };
+    if (serviceDashboardUrl) {
+      result.service_dashboard = serviceDashboardUrl;
+    }
+    if (persistedMode.replaced_device) {
+      result.replaced_device = persistedMode.replaced_device;
+    }
+    return result;
+  }
+  return { mode };
+}
+
+async function handleMastApi(
+  method: string,
+  path: string,
+  body: unknown
+): Promise<ApiResult> {
+  await modeReady;
+  if (extensionMode === "service") {
+    return {
+      status: 503,
+      body: {
+        error: "unavailable",
+        message: "Mast desktop service owns this device.",
+        ...(serviceDashboardUrl ? { service_dashboard: serviceDashboardUrl } : {}),
+      },
+    };
+  }
+
+  const normalizedMethod = method.trim().toUpperCase();
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const res = await deviceRuntime.callApi(normalizedMethod, normalizedPath, body);
+
+  if (
+    extensionMode === "device" &&
+    normalizedMethod !== "GET" &&
+    normalizedMethod !== "HEAD"
+  ) {
+    debouncer.resetHistory();
+    void recheckBlockedTabs();
+    void observeCurrentActiveTab({ immediate: true, force: true });
+  }
+
+  return res;
 }
 
 async function buildPopupState(): Promise<PopupStateResponse> {
+  await modeReady;
   const tabs = await queryTabs({ active: true, lastFocusedWindow: true });
   const tab = tabs[0];
   let effectiveUrl = tab?.url ?? null;
@@ -626,35 +1047,72 @@ async function buildPopupState(): Promise<PopupStateResponse> {
   let accountUrl: string | null = null;
   let rules: PopupRule[] = [];
 
-  try {
-    const resp = await sendHostRequest(
-      buildPopupInfoRequest(nextRequestId++, {
-        domain: classified.domain,
-        section: classified.section,
-        dayStart: startOfDay.getTime(),
-        now,
-      }),
-      3_000
-    );
-    if (resp.type === "popup_info") {
-      detectedBrowser = resp.browser;
-      setConnection("connected", "Connected to Mast service");
-      todaySeconds = resp.today_seconds;
-      serviceVersion = resp.service_version;
-      deviceName = resp.device_name;
-      signedIn = typeof resp.signed_in === "boolean" ? resp.signed_in : null;
-      accountUrl = typeof resp.account_url === "string" ? resp.account_url : null;
-      rules = resp.rules;
-    } else if (resp.type === "service_unavailable") {
-      setConnection("service_unavailable", resp.message);
+  if (extensionMode === "service") {
+    try {
+      const resp = await sendHostRequest(
+        buildPopupInfoRequest(nextRequestId++, {
+          domain: classified.domain,
+          section: classified.section,
+          dayStart: startOfDay.getTime(),
+          now,
+        }),
+        3_000
+      );
+      if (resp.type === "popup_info") {
+        detectedBrowser = resp.browser;
+        setConnection("connected", "Connected to Mast service");
+        todaySeconds = resp.today_seconds;
+        serviceVersion = resp.service_version;
+        deviceName = resp.device_name;
+        signedIn = typeof resp.signed_in === "boolean" ? resp.signed_in : null;
+        accountUrl = typeof resp.account_url === "string" ? resp.account_url : null;
+        if (accountUrl) serviceDashboardUrl = accountUrl;
+        rules = resp.rules;
+      } else if (resp.type === "service_unavailable") {
+        setConnection("service_unavailable", resp.message);
+      }
+    } catch {
+      // Popup shows disconnected/unavailable state cleanly.
     }
-  } catch {
-    // Popup shows disconnected/unavailable state cleanly.
+  } else if (extensionMode === "device") {
+    try {
+      const statusRes = await deviceRuntime.callApi("GET", "/status");
+      if (statusRes.status === 200 && statusRes.body && typeof statusRes.body === "object") {
+        const s = statusRes.body as {
+          device_name?: string;
+          version?: string;
+          account?: unknown;
+        };
+        deviceName = s.device_name ?? deviceRuntime.browser.name;
+        serviceVersion = s.version ?? EXTENSION_VERSION;
+        signedIn = Boolean(s.account);
+      }
+      if (classified.domain) {
+        const summaryRes = await deviceRuntime.callApi(
+          "GET",
+          `/usage/summary?from=${startOfDay.getTime()}&to=${now}&group_by=domain`
+        );
+        if (
+          summaryRes.status === 200 &&
+          summaryRes.body &&
+          typeof summaryRes.body === "object"
+        ) {
+          const rows = (summaryRes.body as { rows?: { key?: string; ms?: number }[] }).rows;
+          if (Array.isArray(rows)) {
+            const match = rows.find((r) => r.key === classified.domain);
+            todaySeconds = match && typeof match.ms === "number" ? Math.round(match.ms / 1_000) : 0;
+          }
+        }
+      }
+    } catch {
+      // Keep graceful defaults.
+    }
   }
 
   return {
-    connection: connectionState,
-    connectionMessage,
+    connection: extensionMode === "none" ? "host_disconnected" : connectionState,
+    connectionMessage:
+      extensionMode === "none" ? "Not connected to an account yet" : connectionMessage,
     browser: detectedBrowser,
     incognitoAllowed,
     currentDomain: classified.domain,
@@ -747,6 +1205,9 @@ api.windows?.onFocusChanged.addListener((windowId) => {
 
 api.idle?.onStateChanged.addListener((newState) => {
   idleState = newState;
+  if (extensionMode === "device") {
+    void deviceRuntime.observeIdleState(newState);
+  }
   if (newState === "locked") {
     activeTabUrl = null;
     debouncer.update(NOTHING, { immediate: true });
@@ -756,25 +1217,149 @@ api.idle?.onStateChanged.addListener((newState) => {
 });
 
 api.alarms?.onAlarm.addListener((alarm) => {
-  if (alarm.name === HEARTBEAT_ALARM) {
+  if (alarm.name === HEARTBEAT_ALARM && extensionMode === "service") {
     void sendHeartbeat();
     void recheckBlockedTabs();
-  } else if (alarm.name === RECONNECT_ALARM && !port) {
+  } else if (alarm.name === RECONNECT_ALARM && extensionMode === "service" && !port) {
     connectNativeHost();
+  } else if (alarm.name === DEVICE_TICK_ALARM && extensionMode === "device") {
+    void deviceRuntime
+      .tick()
+      .then(() => {
+        void recheckBlockedTabs();
+        void observeCurrentActiveTab({ immediate: true, force: true });
+      })
+      .catch(() => {
+        // Ignore transient tick errors.
+      });
+  } else if (
+    alarm.name === SERVICE_PROBE_ALARM &&
+    (extensionMode === "device" || extensionMode === "none")
+  ) {
+    void probeForLaterDesktopService();
   }
 });
 
-// Messages from popup, blocked page, and content script.
+api.permissions?.onAdded?.addListener((perms) => {
+  if (
+    perms.permissions?.includes("nativeMessaging") &&
+    (extensionMode === "device" || extensionMode === "none")
+  ) {
+    void probeForLaterDesktopService();
+  }
+});
+
+// Watch port for extension pages (`chrome.runtime.connect({ name: "mast/watch" })`).
+api.runtime.onConnect.addListener((watchPort) => {
+  if (watchPort.name !== "mast/watch") return;
+  if (!isExtensionContext(watchPort.sender, api.runtime.id, extensionOrigin)) {
+    watchPort.disconnect();
+    return;
+  }
+  watchPorts.add(watchPort);
+  watchPort.onDisconnect.addListener(() => {
+    watchPorts.delete(watchPort);
+  });
+});
+
+// Messages from extension pages (popup, dashboard, blocked page) and content scripts.
 api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
   if (!message || typeof message !== "object") return false;
   const msg = message as Record<string, unknown>;
 
   switch (msg.type) {
+    case "mast/mode": {
+      if (!isExtensionContext(sender, api.runtime.id, extensionOrigin)) {
+        sendResponse({ error: "forbidden" });
+        return false;
+      }
+      void getModeResponse().then(sendResponse);
+      return true;
+    }
+
+    case "mast/standalone": {
+      if (!isExtensionContext(sender, api.runtime.id, extensionOrigin)) {
+        sendResponse({ ok: false, error: "forbidden" });
+        return false;
+      }
+      void (async () => {
+        await modeReady;
+        if (extensionMode === "service") {
+          sendResponse({
+            ok: false,
+            mode: "service",
+            error: "Desktop Mast service is active on this machine.",
+          });
+          return;
+        }
+        persistedMode.standalone = true;
+        await savePersistedMode();
+        await enterDeviceMode();
+        sendResponse({ ok: true, mode: "device" });
+      })();
+      return true;
+    }
+
+    case "mast/probe_service": {
+      if (!isExtensionContext(sender, api.runtime.id, extensionOrigin)) {
+        sendResponse({ error: "forbidden" });
+        return false;
+      }
+      void (async () => {
+        await modeReady;
+        if (extensionMode !== "service") {
+          await probeForLaterDesktopService();
+        }
+        sendResponse(await getModeResponse());
+      })();
+      return true;
+    }
+
+    case "mast/api": {
+      if (!isExtensionContext(sender, api.runtime.id, extensionOrigin)) {
+        sendResponse({ status: 403, body: { error: "forbidden" } });
+        return false;
+      }
+      const method = typeof msg.method === "string" ? msg.method : "";
+      const path = typeof msg.path === "string" ? msg.path : "";
+      if (!method || !path) {
+        sendResponse({
+          status: 400,
+          body: { error: "bad_request", message: "method and path are required" },
+        });
+        return false;
+      }
+      void handleMastApi(method, path, msg.body)
+        .then(sendResponse)
+        .catch((err) => {
+          sendResponse({
+            status: 500,
+            body: {
+              error: "internal",
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        });
+      return true;
+    }
+
     case "get_popup_state":
+      if (!isExtensionContext(sender, api.runtime.id, extensionOrigin)) {
+        sendResponse(null);
+        return false;
+      }
       void buildPopupState().then(sendResponse);
       return true;
 
     case "open_account":
+      if (!isExtensionContext(sender, api.runtime.id, extensionOrigin)) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      if (extensionMode !== "service") {
+        sendResponse({ ok: false });
+        return false;
+      }
       void sendHostRequest(buildOpenAccountRequest(nextRequestId++), 3_000)
         .then((resp) => sendResponse({ ok: resp.type === "account_opened" }))
         .catch(() => sendResponse({ ok: false }));
@@ -861,6 +1446,26 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
       if (!intent) {
         sendResponse({ ok: false, error: "empty intent" });
         return false;
+      }
+      if (extensionMode === "device") {
+        void deviceRuntime
+          .callApi("POST", "/events", {
+            type: "app.browser/intent",
+            time: Date.now(),
+            data: {
+              browser: deviceRuntime.browser.id,
+              domain,
+              section,
+              intent,
+            },
+          })
+          .then((res) => {
+            sendResponse({ ok: res.status >= 200 && res.status < 300 });
+          })
+          .catch(() => {
+            sendResponse({ ok: false });
+          });
+        return true;
       }
       void sendHostRequest(
         buildRecordIntentRequest(nextRequestId++, {

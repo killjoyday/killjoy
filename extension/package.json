@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "generate:catalog": "node scripts/generate-catalog.mjs",
+    "build:core": "bash ../scripts/extension-build-core.sh",
     "build": "pnpm run generate:catalog && node scripts/build.mjs",
     "typecheck": "pnpm run generate:catalog && tsc --noEmit",
     "test": "pnpm run generate:catalog && vitest run",
