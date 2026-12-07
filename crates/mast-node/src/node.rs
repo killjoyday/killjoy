@@ -2209,19 +2209,21 @@ impl Node {
     /// with it, and drops it. See "Adding a person" in `docs/protocol.md`.
     pub async fn join_as_person(&self, request: JoinAsPerson) -> Result<PairingStarted> {
         let _setup = self.inner.setup_lock.lock().await;
-        let rejoining = self.check_can_start_pairing()?;
+        self.check_can_start_pairing()?;
         if matches!(
             *lock(&self.inner.pairing)?,
             Some(PairingState::Waiting { .. })
         ) {
             return Err(NodeError::Conflict("a pairing is already waiting".into()));
         }
-        let (existing_identity, name) = self.identity_and_name(&request.device_name)?;
-        let identity = if rejoining {
-            Identity::generate()
-        } else {
-            existing_identity
-        };
+        let (_, name) = self.identity_and_name(&request.device_name)?;
+        // Every answer gets a key pair of its own, which replaces the stored
+        // identity only once the join succeeds. Each admission makes a new
+        // person, and no device takes a second grant giving a client another
+        // person (`Roster::add_grants`). So if a join failed after the root
+        // admitted it, as one refused on the cut-off does, a retry with the
+        // same key would join as a person the account doesn't hold it as.
+        let identity = Identity::generate();
         let client = RelayClient::new(&request.relay, Arc::new(identity.clone()))?;
         let secret = PairingSecret::from_code(&request.code)
             .map_err(|_| NodeError::bad("that is not an invitation code"))?;
