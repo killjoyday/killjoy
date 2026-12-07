@@ -191,7 +191,8 @@ test('every screen agrees with the device', async () => {
   const { intervals } = await device.mast<{ intervals: { start: number; end: number }[] }>('usage', 'detail');
   const seconds = intervals.reduce((a, i) => a + (i.end - i.start) / 1000, 0);
   expect(seconds).toBeGreaterThan(0);
-  await expect(page.locator('.figure', { hasText: 'Screen time across devices' })).toContainText(duration(seconds));
+  // The figure shows whole minutes; its spoken label carries the seconds.
+  await expect(page.locator('.hero-figure').first()).toHaveAttribute('aria-label', duration(seconds));
   await expect(page.getByRole('region', { name: 'Right now' })).toContainText('No game');
 
   // Rule detail: "What counted" lists the pieces counted by the limit and
