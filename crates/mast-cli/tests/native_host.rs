@@ -218,6 +218,43 @@ fn native_host_bridges_observations_heartbeats_watch_and_exits_cleanly() {
     assert_eq!(shorts["decision"]["allowed"], false);
     assert_eq!(shorts["decision"]["restrictions"][0]["name"], "No Shorts");
 
+    // PopupInfo reports sign-in state and Account screen URL (without any token).
+    std::fs::write(
+        mast_api::loopback::address_path(&server.socket),
+        "127.0.0.1:47310\n",
+    )
+    .unwrap();
+    write_native_frame(
+        &mut stdin,
+        &json!({
+            "id": 6,
+            "type": "popup_info",
+            "domain": "reddit.com",
+            "section": null,
+            "day_start": 1_700_000_000_000i64,
+            "now": 1_700_000_005_000i64
+        }),
+    );
+    let popup = read_until(&mut stdout, |m| m["id"] == 6);
+    assert_eq!(popup["type"], "popup_info");
+    assert_eq!(popup["signed_in"], false);
+    assert_eq!(popup["account_url"], "http://127.0.0.1:47310/#/account");
+
+    server.backend.set_keeper(Some(mast_api::testing::KEEPER));
+    write_native_frame(
+        &mut stdin,
+        &json!({
+            "id": 7,
+            "type": "popup_info",
+            "domain": "reddit.com",
+            "section": null,
+            "day_start": 1_700_000_000_000i64,
+            "now": 1_700_000_006_000i64
+        }),
+    );
+    let popup2 = read_until(&mut stdout, |m| m["id"] == 7);
+    assert_eq!(popup2["signed_in"], true);
+
     // Closing stdin causes a clean exit with code 0.
     drop(stdin);
     let status = child.wait().expect("wait native-host");

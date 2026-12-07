@@ -349,6 +349,126 @@ pub struct AccountCreatedView {
     pub device_id: String,
 }
 
+/// Whether an account sign-in link asks for an existing account's bundle
+/// (`Join`) or creates/attaches a sign-in (`Attach`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AccountLinkPurposeView {
+    /// Join an existing Mast account (or make one if the sign-in has none yet).
+    Join,
+    /// Attach a sign-in to this device's existing account, or create a brand-new
+    /// account on a standalone phone using a signup ticket from the accounts service.
+    Attach,
+}
+
+/// Sign-in state of this device and its account (`GET /account/status`).
+///
+/// Use this to render Settings -> Account:
+/// - If `has_account` is false, the phone is standalone (offer Sign in, Create
+///   account, or Pair from another device).
+/// - If `has_account` is true and `signed_in` is true, a sign-in is attached
+///   (offer Detach; explain that detaching revokes the keeper and future
+///   devices will need pairing unless sign-in is attached again).
+/// - If `has_account` is true and `signed_in` is false, check `can_attach`:
+///   if true, offer Attach sign-in; if false, display `attach_blocked_reason`
+///   plainly (it names the shallowest device to attach from when blocked by
+///   grant chain depth).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccountSignInStatusView {
+    /// True when this device belongs to an active (non-revoked) relay account.
+    pub has_account: bool,
+    /// True when this person currently has an active keeper (sign-in attached).
+    pub signed_in: bool,
+    /// The active keeper's client id when `signed_in` is true. Keepers never
+    /// appear in [`crate::Device::devices`].
+    pub keeper_id: Option<String>,
+    /// True when this device may attach a sign-in right now (`has_account` is
+    /// true, this device may issue grants, and its grant chain depth is < 3).
+    pub can_attach: bool,
+    /// Plain-language explanation when `can_attach` is false. When blocked by
+    /// grant chain depth, this names the shallowest valid issuing device of
+    /// this person to attach from instead.
+    pub attach_blocked_reason: Option<String>,
+    /// Default accounts service base URL (`https://accounts.mast.day`).
+    pub accounts_url: String,
+    /// Current or most recent sign-in link started on this device
+    /// (`AccountLinkStateView::None` if none has been started).
+    pub link: AccountLinkStateView,
+}
+
+/// Returned by [`crate::Device::start_account_sign_in`],
+/// [`crate::Device::start_account_create`], and
+/// [`crate::Device::start_account_attach`].
+///
+/// Open `url` in a Custom Tab (or browser) and display `check_code` (`ABC-DEF`)
+/// prominently so the person can confirm the browser page shows the exact same
+/// code before approving. Poll [`crate::Device::account_link_state`] until it
+/// transitions out of `Waiting`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccountLinkStartedView {
+    /// Random 16-byte link id, base32-encoded.
+    pub id: String,
+    /// Full URL on the accounts service (`https://accounts.mast.day/link/{id}`).
+    pub url: String,
+    /// Six-character check code formatted `ABC-DEF`.
+    pub check_code: String,
+    /// The link purpose that was started.
+    pub purpose: AccountLinkPurposeView,
+    /// When the link expires (milliseconds since Unix epoch, node clock).
+    pub expires_at: i64,
+}
+
+/// Live status of an account sign-in link (`GET /account/link`).
+///
+/// Poll [`crate::Device::account_link_state`] every 1-2 seconds while `Waiting`.
+/// Once `Done`, the node has already joined the account or uploaded the sealed
+/// bundle and erased all temporary keeper keys from memory; refresh `status()`
+/// and `account_sign_in_status()` and leave the sign-in screen.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum AccountLinkStateView {
+    /// No sign-in link has been started on this device in this session.
+    None,
+    /// Waiting for the person to finish signing in and confirm `check_code` in
+    /// the browser.
+    Waiting {
+        id: String,
+        url: String,
+        check_code: String,
+        purpose: AccountLinkPurposeView,
+        expires_at: i64,
+    },
+    /// Completed. For `Join`, this phone has joined `account_id` as `person_id`.
+    /// For `Attach`, a keeper (`keeper_id`) has been created and its sealed
+    /// bundle uploaded to the accounts service (and a new account created first
+    /// if the phone was standalone).
+    Done {
+        purpose: AccountLinkPurposeView,
+        account_id: String,
+        person_id: String,
+        keeper_id: Option<String>,
+    },
+    /// The link expired, the accounts service returned an error, or verifying
+    /// the bundle failed. Show `reason` plainly and let the user retry.
+    Failed { reason: String },
+    /// Cancelled via [`crate::Device::cancel_account_link`].
+    Cancelled,
+}
+
+/// Returned by [`crate::Device::cancel_account_link`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccountLinkCancelledView {
+    /// The cancelled link's id.
+    pub id: String,
+}
+
+/// Returned by [`crate::Device::detach_account`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccountDetachedView {
+    /// The keeper client id(s) that were revoked. Stream keys have already been
+    /// rotated so the accounts service's stored bundle can no longer read new
+    /// events or admit new devices.
+    pub revoked_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PairingStartedView {
     pub code: String,

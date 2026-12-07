@@ -11,34 +11,39 @@ use futures_util::stream::{self, StreamExt};
 use mast_model::observe::{usage_pieces, Basis, Interval as ObservedInterval, LONGEST_INTERVAL_MS};
 use mast_model::{
     AccountId, AddBlockCap, Aggregate, Attestation, Body, Capabilities, ClientId, ClientKind,
-    Condition, CoreEvent, Decoded, EventId, Mapping, Matcher, PersonId, PresenceState, Retire,
-    Rule, RuleCaps, RuleId, RuleKind, Scope, SessionKind, Source, StreamClass, StreamId, Target,
-    TimeMs, Usage, Window,
+    Condition, CoreEvent, Decoded, EventId, LinkPurpose, Mapping, Matcher, PersonId, PresenceState,
+    Retire, Rule, RuleCaps, RuleId, RuleKind, Scope, SessionKind, Source, StreamClass, StreamId,
+    Target, TimeMs, Usage, Window,
 };
 use tokio::sync::broadcast;
 
 use crate::{
-    AcceptPairing, AccountCreated, AccountStatus, AggregateExplanation, ApiError, Backend,
+    AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
+    AccountLinkState, AccountSignInStatus, AccountStatus, AggregateExplanation, ApiError, Backend,
     BrowserDecision, BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, BrowserRestriction,
     ClockStatus, CountedPiece, CreateAccount, DecideQuery, Decision, DeclineProposal,
     DeviceContribution, DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery, GrantSummary,
     GroupBy, InspectPairing, Interval, MissingRules, NewEvent, NewRule, Order, PairingAccepted,
     PairingCancelled, PairingPreview, PairingStarted, PairingState, ProposalAccepted, ProposalItem,
     Proposals, Recorded, ReleaseInfo, ReleaseStarted, Releases, RetireStarted, Retirement,
-    RuleAccepted, RuleAdded, RuleExplanation, RuleState, Rules, SetTimeRelay, StartPairing, Status,
-    StoredEvent, Template, UsageDetail, UsageDetailQuery, UsageGroup, UsageSummary,
-    UsageSummaryQuery, WatchMessage, WatchStream, WayHow, WayUse, WayUsed,
+    RuleAccepted, RuleAdded, RuleExplanation, RuleState, Rules, SetTimeRelay, StartAccountLink,
+    StartPairing, Status, StoredEvent, Template, UsageDetail, UsageDetailQuery, UsageGroup,
+    UsageSummary, UsageSummaryQuery, WatchMessage, WatchStream, WayHow, WayUse, WayUsed,
 };
 
 pub const DEVICE: &str = "c_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const OTHER_DEVICE: &str = "c_bbbbbbbbbbbbbbbbbbbbbbbbbb";
 pub const AGENT_CLIENT: &str = "c_cccccccccccccccccccccccccc";
 pub const APP_CLIENT: &str = "c_dddddddddddddddddddddddddd";
+pub const KEEPER: &str = "c_eeeeeeeeeeeeeeeeeeeeeeeeee";
 pub const PERSON: &str = "p_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const ACCOUNT: &str = "a_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const PAIRING_CODE: &str = "WXYZ-2345";
 pub const AGENT_PAIRING_CODE: &str = "AGNT-5678";
 pub const APP_PAIRING_CODE: &str = "APPP-3456";
+pub const ACCOUNT_LINK_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const ACCOUNT_LINK_CHECK_CODE: &str = "ABC-DEF";
+pub const DEFAULT_ACCOUNTS_URL: &str = "https://accounts.mast.day";
 
 const STREAM: &str = "s_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -56,6 +61,11 @@ struct Inner {
     clock: Option<TimeMs>,
     counter: u64,
     account: Option<AccountStatus>,
+    keeper: Option<ClientId>,
+    accounts_url: String,
+    attach_blocked_reason: Option<String>,
+    account_link: Option<AccountLinkState>,
+    account_link_polls: u32,
     pairing: Option<PairingState>,
     pairing_polls: u32,
     waiting_pairings: BTreeMap<String, PairingPreview>,
@@ -178,6 +188,11 @@ impl FakeBackend {
                 // Starts high so fake event ids sort after any a test writes by hand.
                 counter: 1 << 40,
                 account: None,
+                keeper: None,
+                accounts_url: DEFAULT_ACCOUNTS_URL.into(),
+                attach_blocked_reason: None,
+                account_link: None,
+                account_link_polls: 0,
                 pairing: None,
                 pairing_polls: 0,
                 waiting_pairings,
@@ -441,6 +456,21 @@ impl FakeBackend {
         self.lock().account = account;
     }
 
+    /// Sets the active keeper (sign-in attached) or clears it with `None`.
+    pub fn set_keeper(&self, keeper: Option<&str>) {
+        self.lock().keeper = keeper.map(ClientId::new_unchecked);
+    }
+
+    /// Sets a plain-language reason why attaching a sign-in is refused.
+    pub fn set_attach_blocked_reason(&self, reason: Option<String>) {
+        self.lock().attach_blocked_reason = reason;
+    }
+
+    /// Sets the accounts service URL reported by `GET /account/status`.
+    pub fn set_accounts_url(&self, url: impl Into<String>) {
+        self.lock().accounts_url = url.into();
+    }
+
     /// Sets the `outbox`, `rejected` and `dropped` counters returned by `GET /status`.
     pub fn set_status_counts(&self, outbox: u64, rejected: u64, dropped: u64) {
         let mut inner = self.lock();
@@ -569,6 +599,149 @@ impl Backend for FakeBackend {
             account: AccountId::new_unchecked(ACCOUNT),
             person: PersonId::new_unchecked(PERSON),
             device: ClientId::new_unchecked(DEVICE),
+        })
+    }
+
+    async fn account_sign_in_status(&self) -> Result<AccountSignInStatus, ApiError> {
+        let inner = self.called("account_sign_in_status");
+        let has_account = inner.account.as_ref().is_some_and(|a| !a.revoked);
+        let attach_blocked_reason = if !has_account {
+            Some("this device has no account yet".into())
+        } else {
+            inner.attach_blocked_reason.clone()
+        };
+        Ok(AccountSignInStatus {
+            has_account,
+            signed_in: inner.keeper.is_some(),
+            keeper: inner.keeper.clone(),
+            can_attach: has_account && attach_blocked_reason.is_none(),
+            attach_blocked_reason,
+            accounts_url: inner.accounts_url.clone(),
+            link: inner.account_link.clone(),
+        })
+    }
+
+    async fn start_account_link(
+        &self,
+        request: StartAccountLink,
+    ) -> Result<AccountLinkStarted, ApiError> {
+        let mut inner = self.called("start_account_link");
+        if matches!(inner.account_link, Some(AccountLinkState::Waiting { .. })) {
+            return Err(ApiError::conflict("a sign-in link is already waiting"));
+        }
+        let has_active_account = inner.account.as_ref().is_some_and(|a| !a.revoked);
+        match request.purpose {
+            LinkPurpose::Join => {
+                if has_active_account {
+                    return Err(ApiError::conflict("this device already has an account"));
+                }
+            }
+            LinkPurpose::Attach => {
+                if has_active_account {
+                    if let Some(reason) = &inner.attach_blocked_reason {
+                        return Err(ApiError::forbidden(reason.clone()));
+                    }
+                }
+            }
+        }
+        let base = request
+            .accounts_url
+            .unwrap_or_else(|| inner.accounts_url.clone());
+        let base = base.trim_end_matches('/');
+        let url = format!("{base}/link/{ACCOUNT_LINK_ID}");
+        let expires_at = inner.now().plus(10 * TimeMs::MINUTE);
+        inner.account_link = Some(AccountLinkState::Waiting {
+            id: ACCOUNT_LINK_ID.into(),
+            url: url.clone(),
+            check_code: ACCOUNT_LINK_CHECK_CODE.into(),
+            purpose: request.purpose,
+            expires_at,
+        });
+        inner.account_link_polls = 0;
+        Ok(AccountLinkStarted {
+            id: ACCOUNT_LINK_ID.into(),
+            url,
+            check_code: ACCOUNT_LINK_CHECK_CODE.into(),
+            purpose: request.purpose,
+            expires_at,
+        })
+    }
+
+    /// Reports `waiting` once, then `done`.
+    async fn account_link(&self) -> Result<AccountLinkState, ApiError> {
+        let mut inner = self.called("account_link");
+        let state = inner
+            .account_link
+            .clone()
+            .ok_or_else(|| ApiError::not_found("no sign-in link started on this device"))?;
+        inner.account_link_polls += 1;
+        let state = match state {
+            AccountLinkState::Waiting { purpose, .. } if inner.account_link_polls > 1 => {
+                let keeper = ClientId::new_unchecked(KEEPER);
+                inner.keeper = Some(keeper.clone());
+                let account_id = inner
+                    .account
+                    .as_ref()
+                    .map(|a| a.account.clone())
+                    .unwrap_or_else(|| AccountId::new_unchecked(ACCOUNT));
+                let relay = inner
+                    .account
+                    .as_ref()
+                    .map(|a| a.relay.clone())
+                    .unwrap_or_else(|| "https://relay.example".into());
+                if inner.account.as_ref().is_none_or(|a| a.revoked) {
+                    inner.account = Some(AccountStatus {
+                        account: account_id.clone(),
+                        relay,
+                        connected: true,
+                        last_heard: Some(inner.now()),
+                        revoked: false,
+                    });
+                    inner.relay_error = None;
+                    if let Some(me) = inner.devices.iter_mut().find(|d| d.this_device) {
+                        me.valid = true;
+                    }
+                }
+                let done = AccountLinkState::Done {
+                    purpose,
+                    account: account_id,
+                    person: PersonId::new_unchecked(PERSON),
+                    keeper: (purpose == LinkPurpose::Attach).then_some(keeper),
+                };
+                inner.account_link = Some(done.clone());
+                done
+            }
+            state => state,
+        };
+        Ok(state)
+    }
+
+    async fn cancel_account_link(&self) -> Result<AccountLinkCancelled, ApiError> {
+        let mut inner = self.called("cancel_account_link");
+        match inner.account_link.take() {
+            Some(AccountLinkState::Waiting { id, .. }) => {
+                inner.account_link = Some(AccountLinkState::Cancelled);
+                Ok(AccountLinkCancelled { id })
+            }
+            other => {
+                inner.account_link = other;
+                Err(ApiError::not_found("no sign-in link is waiting"))
+            }
+        }
+    }
+
+    async fn detach_account(&self) -> Result<AccountDetached, ApiError> {
+        let mut inner = self.called("detach_account");
+        if inner.account.as_ref().is_none_or(|a| a.revoked) {
+            return Err(ApiError::unavailable("this device has no account"));
+        }
+        let Some(keeper) = inner.keeper.take() else {
+            return Err(ApiError::not_found(
+                "this account has no sign-in attached for this person",
+            ));
+        };
+        Ok(AccountDetached {
+            revoked: vec![keeper],
         })
     }
 

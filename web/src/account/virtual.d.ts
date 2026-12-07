@@ -13,4 +13,6 @@ declare module 'virtual:mast-build' {
   export const commit: string;
   /** The relays this build may talk to; the page's CSP allows only these. The first is the default. */
   export const relays: string[];
+  /** The accounts service base URL this build uses for sign-in links. */
+  export const accountsUrl: string;
 }

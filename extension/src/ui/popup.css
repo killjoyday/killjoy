@@ -52,6 +52,30 @@ body {
   word-break: break-word;
 }
 
+.account-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  background: #0f172a;
+  border-bottom: 1px solid #1e293b;
+  font-size: 11px;
+}
+
+.account-status {
+  color: #cbd5e1;
+}
+
+.account-link {
+  color: #38bdf8;
+  text-decoration: none;
+}
+
+.account-link:hover {
+  text-decoration: underline;
+}
+
 .warning {
   padding: 9px 14px;
   background: #451a03;

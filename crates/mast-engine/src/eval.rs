@@ -1785,7 +1785,7 @@ impl<'e, 'a, 'c> RuleEval<'e, 'a, 'c> {
             .clients
             .iter()
             .filter(|(id, c)| {
-                c.kind == ClientKind::Device && &c.person == subject && *id != env.me()
+                c.kind == ClientKind::Device && !c.keeper && &c.person == subject && *id != env.me()
             })
             .filter_map(|(id, _)| {
                 let last = env

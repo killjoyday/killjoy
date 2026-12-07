@@ -1938,3 +1938,29 @@ fn rule_view_exposes_v2_exit_metadata_and_retire_buyout() {
     assert_eq!(buyout.from_id, me);
     assert_eq!(buyout.from_name.as_deref(), Some("test-phone"));
 }
+
+#[test]
+fn standalone_device_reports_sign_in_status_and_refuses_detach_or_cancel() {
+    let (device, _, _) = open("account-sign-in-standalone");
+    let status = device.account_sign_in_status().unwrap();
+    assert!(!status.has_account);
+    assert!(!status.signed_in);
+    assert!(status.keeper_id.is_none());
+    assert!(!status.can_attach);
+    assert!(status.attach_blocked_reason.is_some());
+    assert_eq!(status.accounts_url, mast_node::DEFAULT_ACCOUNTS_URL);
+    assert_eq!(status.link, mast_ffi::AccountLinkStateView::None);
+
+    assert_eq!(
+        device.account_link_state().unwrap(),
+        mast_ffi::AccountLinkStateView::None
+    );
+    assert!(matches!(
+        device.cancel_account_link(),
+        Err(DeviceError::NotFound(_))
+    ));
+    assert!(matches!(
+        device.detach_account(),
+        Err(DeviceError::Unavailable(_))
+    ));
+}

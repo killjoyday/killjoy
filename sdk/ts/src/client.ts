@@ -3,12 +3,23 @@
 // writes its own. Everything it accepts from the relay is verified here: the
 // relay stores and forwards, but is never trusted to say who may do what.
 
-import { b64, equalBytes, fromB64 } from "./encoding.ts";
+import { type AccountBundle, AccountBundle as AccountBundleSchema } from "./account-link.ts";
+import { b64, equalBytes, fromB64, fromB64Exact } from "./encoding.ts";
 import { MastError, NotAllowedError, RELAY_ERROR_STATUS, RelayError, isRelayErrorCode } from "./errors.ts";
 import { type Envelope, openEvent, sealEvent } from "./event.ts";
 import { GrantSet } from "./grants.ts";
-import { ACCOUNT_ID, EVENT_ID, PERSON_ID, RULE_ID, STREAM_ID, newEventId, newRuleId } from "./ids.ts";
-import { AccountSecret, type EncKeyPair, Identity, type StreamClass, parseEncKey } from "./keys.ts";
+import {
+  ACCOUNT_ID,
+  CLIENT_ID,
+  EVENT_ID,
+  PERSON_ID,
+  RULE_ID,
+  STREAM_ID,
+  newEventId,
+  newExtStreamId,
+  newRuleId,
+} from "./ids.ts";
+import { AccountSecret, EncKeyPair, Identity, type StreamClass, parseEncKey } from "./keys.ts";
 import {
   APP_EVENT_TYPE,
   CORE_EVENTS,
@@ -32,12 +43,15 @@ import {
   type ClientKind,
   GRANT,
   type GrantPayload,
+  STREAM_KEY,
   type StreamOp,
   grantAllows,
   parseSigned,
+  signGrant,
+  signPayload,
 } from "./signed.ts";
 import type { Storage } from "./storage.ts";
-import { unwrapStreamKey } from "./stream-key.ts";
+import { unwrapStreamKey, wrapStreamKey } from "./stream-key.ts";
 
 // --- What is stored ------------------------------------------------------------
 
@@ -69,6 +83,11 @@ const StoredAccount = object("StoredAccount", {
    * on every load so a relay can't move it (docs/protocol.md, "Grant version 1").
    */
   first_v2: optional(number()),
+  /**
+   * Public client ids of keepers learned out-of-band (for example the keeper
+   * that admitted this app from a bundle). Never holds secrets.
+   */
+  keepers: optional(array(pattern(CLIENT_ID, "a client id"))),
 });
 type StoredAccount = Infer<typeof StoredAccount>;
 
@@ -245,6 +264,8 @@ export interface AccountRecords {
    * follow a listing this client refused.
    */
   firstV2: number | null;
+  /** Public client ids of keepers learned out-of-band (e.g. from bundle sign-in). */
+  keepers: string[];
 }
 
 /** A stream id, or a class name meaning every readable stream of that class. `own` is this client's stream. */
@@ -569,6 +590,237 @@ export class MastClient {
     }
   }
 
+  /**
+   * Admits this client as an `app` client using an `AccountBundle` obtained
+   * from the accounts service (`docs/accounts.md`), then erases the keeper's
+   * keys from memory. The bundle itself is never stored.
+   *
+   * Grants the recommended web-app rights: read `summary`, `rules`, `state`,
+   * and `detail` of every valid non-keeper device of this person, append to
+   * its own `ext` stream and `rules` (`add_block` up to 24h, `retire: true`,
+   * no `add_allow`), expiring in 30 days by default.
+   */
+  async joinFromBundle(
+    rawBundle: AccountBundle,
+    options: { name: string; expiresInMs?: number },
+  ): Promise<Access> {
+    if (this.#joined) throw new MastError("invalid_argument", "this client has already joined an account");
+    const bundle = AccountBundleSchema.parse(rawBundle, "bundle");
+    if (bundle.roots.length === 0) throw new MastError("malformed", "the bundle names no root keys");
+    const secret = AccountSecret.fromB64(bundle.account_secret);
+
+    const keeperSignSeed = fromB64Exact("keeper sign_key", bundle.keeper.sign_key, 32);
+    const keeperEncSecret = fromB64Exact("keeper enc_key", bundle.keeper.enc_key, 32);
+    let keeperIdentity: Identity | undefined;
+    try {
+      keeperIdentity = Identity.fromSeeds(keeperSignSeed, keeperEncSecret);
+      if (keeperIdentity.client !== bundle.keeper.client) {
+        throw new MastError("client_mismatch", "bundle keeper key does not match keeper client id");
+      }
+      const bundleGrant = parseSigned(GRANT, bundle.keeper.grant, bundle.account).payload;
+      if (
+        bundleGrant.client !== keeperIdentity.client ||
+        bundleGrant.sign_key !== keeperIdentity.signKeyB64 ||
+        bundleGrant.enc_key !== keeperIdentity.encKeyB64 ||
+        bundleGrant.person !== bundle.person ||
+        bundleGrant.kind !== "device" ||
+        !bundleGrant.issue
+      ) {
+        throw new MastError("malformed", "bundle carries an invalid keeper grant");
+      }
+
+      const keeperRelay = new RelayClient({
+        baseUrl: bundle.relay,
+        identity: keeperIdentity,
+        fetch: this.#options.fetch,
+        webSocket: this.#options.webSocket,
+        now: this.#options.now,
+      });
+      await keeperRelay.syncClock();
+      let listed: GrantsResponse;
+      let records;
+      try {
+        listed = await keeperRelay.listGrants(bundle.account);
+        records = await keeperRelay.listStreams(bundle.account);
+      } catch (error) {
+        throw this.#refused(error);
+      }
+
+      const grants = new GrantSet(bundle.account, bundle.roots);
+      if (bundle.first_v2 !== undefined) grants.pinFirstV2(bundle.first_v2);
+      for (const { grant, registered_at } of listed.grants) {
+        try {
+          grants.addGrant(grant, registered_at);
+        } catch {
+          // Invalid grants are ignored, same as `#load`.
+        }
+      }
+      const disputes = grants.takeDisputes();
+      const earliest = grants.earliestVersion2();
+      if (bundle.first_v2 !== undefined && (disputes.length > 0 || earliest !== bundle.first_v2)) {
+        const detail =
+          disputes.length > 0
+            ? disputes
+            : [earliest === undefined ? "it lists no version 2 grant" : `the earliest version 2 grant it lists was registered at ${earliest}`];
+        throw new MastError(
+          "cut_off_disputed",
+          `the relay's grant listing contradicts the cut-off ${bundle.first_v2} in the bundle, so this client didn't join: ${detail.join("; ")}`,
+        );
+      }
+      for (const { revocation, registered_at } of listed.revocations) {
+        try {
+          grants.addRevocation(revocation, registered_at);
+        } catch {
+          // Ignore unverifiable revocations.
+        }
+      }
+
+      const now = Math.max(keeperRelay.now(), grants.latestRegistration());
+      const keeperGrant = grants.grantAt(keeperIdentity.client, now);
+      if (!keeperGrant || keeperGrant.kind !== "device" || !keeperGrant.issue || keeperGrant.person !== bundle.person) {
+        throw new MastError("revoked", "the sign-in keeper is no longer valid on this account");
+      }
+
+      // Build the recommended app grant for this browser: read summary, rules,
+      // state, and every valid non-keeper device's detail stream; write own
+      // ext stream and rules (add_block up to 24h, retire: true).
+      const extStream = newExtStreamId();
+      const streams: Record<string, StreamOp[]> = {
+        [secret.streamId("summary")]: ["read"],
+        [secret.streamId("rules")]: ["append", "read"],
+        [secret.streamId("state")]: ["read"],
+        [extStream]: ["append", "read"],
+      };
+      for (const client of grants.clients()) {
+        if (client === keeperIdentity.client) continue;
+        const g = grants.grantAt(client, now);
+        if (g && g.kind === "device" && g.person === bundle.person) {
+          streams[secret.streamId("detail", client)] = ["read"];
+        }
+      }
+      const expiresInMs = options.expiresInMs ?? 30 * 24 * 60 * 60 * 1000;
+      const appGrantPayload = {
+        v: 2 as const,
+        account: bundle.account,
+        client: this.identity.client,
+        sign_key: this.identity.signKeyB64,
+        enc_key: this.identity.encKeyB64,
+        kind: "app" as const,
+        person: bundle.person,
+        ...(keeperGrant.person_key === undefined ? {} : { person_key: keeperGrant.person_key }),
+        streams,
+        rules: {
+          add_block: { max_retire_ms: 24 * 60 * 60 * 1000 },
+          add_allow: false,
+          retire: true,
+        },
+        issue: false,
+        issued_at: now,
+        expires_at: now + expiresInMs,
+        issuer: keeperIdentity.client,
+      };
+      const signedAppGrant = signGrant(keeperIdentity, appGrantPayload);
+      const appRegAt = await keeperRelay.registerGrant(bundle.account, signedAppGrant);
+      grants.addGrant(signedAppGrant, appRegAt);
+      const afterReg = Math.max(now, appRegAt);
+
+      // Announce epoch 1 of this app's own `ext` stream and wrap it to this
+      // app and every valid reader (every device with `*` read, including the keeper).
+      const extKey = EncKeyPair.generate();
+      try {
+        const extRecord = signPayload(keeperIdentity, STREAM_KEY, {
+          v: 1,
+          account: bundle.account,
+          stream: extStream,
+          epoch: 1,
+          enc_key: extKey.publicKeyB64,
+          issued_at: afterReg,
+          issuer: keeperIdentity.client,
+        });
+        await keeperRelay.putStreamKey(bundle.account, extStream, 1, extRecord);
+        const recipients = new Map<string, Uint8Array>();
+        recipients.set(this.identity.client, this.identity.encKey);
+        recipients.set(keeperIdentity.client, keeperIdentity.encKey);
+        for (const client of grants.clients()) {
+          const g = grants.grantAt(client, afterReg);
+          if (g && grantAllows(g, extStream, "read")) {
+            recipients.set(client, parseEncKey(g.enc_key));
+          }
+        }
+        for (const [readerId, readerKey] of recipients) {
+          const wrapped = wrapStreamKey(extKey, extStream, 1, readerId, readerKey);
+          await keeperRelay.putWrappedKey(bundle.account, extStream, 1, readerId, wrapped);
+        }
+      } finally {
+        extKey.zeroize();
+      }
+
+      // Unwrap every readable stream epoch held by the keeper and wrap it to this app.
+      const toRewrap: { stream: string; epoch: number; encKey: Uint8Array }[] = [];
+      for (const rec of records) {
+        if (rec.stream === extStream) continue;
+        if (!grantAllows(appGrantPayload, rec.stream, "read")) continue;
+        let encKey: Uint8Array | undefined;
+        try {
+          const verified = grants.verifyStreamKey(rec.record, afterReg);
+          if (verified.stream === rec.stream && verified.epoch === rec.epoch) {
+            encKey = parseEncKey(verified.enc_key);
+          }
+        } catch {
+          encKey = this.#signedRecord(grants, rec.record, rec.stream, rec.epoch);
+        }
+        if (encKey) toRewrap.push({ stream: rec.stream, epoch: rec.epoch, encKey });
+      }
+      for (let i = 0; i < toRewrap.length; i += 8) {
+        await Promise.all(
+          toRewrap.slice(i, i + 8).map(async ({ stream, epoch, encKey }) => {
+            let wrappedForKeeper: string;
+            try {
+              wrappedForKeeper = await keeperRelay.getWrappedKey(bundle.account, stream, epoch, keeperIdentity!.client);
+            } catch (error) {
+              if (error instanceof RelayError && error.relayCode === "not_found") return;
+              throw error;
+            }
+            const epochKey = unwrapStreamKey(keeperIdentity!, wrappedForKeeper, stream, epoch);
+            try {
+              if (!equalBytes(epochKey.publicKey, encKey)) return;
+              const wrappedForApp = wrapStreamKey(epochKey, stream, epoch, this.identity.client, this.identity.encKey);
+              await keeperRelay.putWrappedKey(bundle.account, stream, epoch, this.identity.client, wrappedForApp);
+            } finally {
+              epochKey.zeroize();
+            }
+          }),
+        );
+      }
+
+      const stored: StoredAccount = {
+        relay: keeperRelay.baseUrl,
+        account: bundle.account,
+        person: bundle.person,
+        roots: bundle.roots,
+        account_secret: bundle.account_secret,
+        ext_stream: extStream,
+        name: options.name,
+        ...(bundle.first_v2 === undefined ? {} : { first_v2: bundle.first_v2 }),
+        keepers: [keeperIdentity.client],
+      };
+      const joined = this.#attach(stored);
+      try {
+        const access = await this.#load({ joining: true });
+        await this.#storage.set(KEY_ACCOUNT, JSON.stringify(joined.stored));
+        await this.cancelPairing();
+        return access;
+      } catch (error) {
+        if (this.#joined === joined) this.#joined = undefined;
+        throw error;
+      }
+    } finally {
+      keeperSignSeed.fill(0);
+      keeperEncSecret.fill(0);
+      keeperIdentity?.zeroize();
+    }
+  }
+
   /** Forgets the account and the identity. The grant stays valid until a device revokes it. */
   async forget(): Promise<void> {
     this.close();
@@ -834,6 +1086,7 @@ export class MastClient {
       ownStream: this.#ownStream(joined),
       grants: joined.listed,
       firstV2: joined.stored.first_v2 ?? null,
+      keepers: [...(joined.stored.keepers ?? [])],
     };
   }
 

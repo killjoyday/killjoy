@@ -44,6 +44,9 @@ pub struct Args {
     /// Disable talking to mast-guard even if its socket exists.
     #[arg(long, env = "MAST_NO_GUARD")]
     pub no_guard: bool,
+    /// The accounts service base URL for sign-in links. Default https://accounts.mast.day.
+    #[arg(long, env = "MAST_ACCOUNTS_URL", value_name = "URL")]
+    pub accounts_url: Option<String>,
     /// Log more: -v for each directive and relay state change, -vv for
     /// everything. $MAST_LOG takes a tracing filter instead.
     #[arg(short, long, action = clap::ArgAction::Count)]
@@ -68,6 +71,7 @@ pub struct File {
     pub dashboard_port: Option<u16>,
     pub guard: Option<bool>,
     pub guard_socket: Option<PathBuf>,
+    pub accounts_url: Option<String>,
 }
 
 /// How the service talks to the desktop.
@@ -95,6 +99,8 @@ pub struct Config {
     pub dashboard_port: Option<u16>,
     /// Path to `mast-guard`'s Unix socket, or `None` when no guard is used.
     pub guard_socket: Option<PathBuf>,
+    /// Accounts service base URL (defaults to `https://accounts.mast.day`).
+    pub accounts_url: String,
     /// Where the settings came from, for the log.
     pub file: Option<PathBuf>,
 }
@@ -214,6 +220,12 @@ impl Config {
         } else {
             None
         };
+        let accounts_url = args
+            .accounts_url
+            .clone()
+            .or(file.accounts_url)
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or_else(|| mast_node::DEFAULT_ACCOUNTS_URL.to_owned());
         Ok(Self {
             data_dir: absolute(data_dir)?,
             socket: absolute(socket)?,
@@ -222,6 +234,7 @@ impl Config {
             platform,
             dashboard_port,
             guard_socket,
+            accounts_url: accounts_url.trim().to_owned(),
             file: file_path,
         })
     }

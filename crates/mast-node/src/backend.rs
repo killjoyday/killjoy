@@ -18,6 +18,29 @@ impl Backend for Node {
         Ok(Node::create_account(self, request).await?)
     }
 
+    async fn account_sign_in_status(&self) -> Result<AccountSignInStatus, ApiError> {
+        Ok(Node::account_sign_in_status(self).await?)
+    }
+
+    async fn account_link(&self) -> Result<AccountLinkState, ApiError> {
+        Ok(self.account_link_state().await?)
+    }
+
+    async fn start_account_link(
+        &self,
+        request: StartAccountLink,
+    ) -> Result<AccountLinkStarted, ApiError> {
+        Ok(Node::start_account_link(self, request).await?)
+    }
+
+    async fn cancel_account_link(&self) -> Result<AccountLinkCancelled, ApiError> {
+        Ok(Node::cancel_account_link(self).await?)
+    }
+
+    async fn detach_account(&self) -> Result<AccountDetached, ApiError> {
+        Ok(Node::detach_account(self).await?)
+    }
+
     async fn start_pairing(&self, request: StartPairing) -> Result<PairingStarted, ApiError> {
         Ok(Node::start_pairing(self, request).await?)
     }

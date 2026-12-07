@@ -116,6 +116,7 @@ fn an_acceptance_from_a_device_revoked_before_it_was_received_counts_for_nothing
             ],
             revoked: Some(t().plus(HOUR)),
             root: false,
+            keeper: false,
         },
     );
     let late = theirs("late", video(), 0);

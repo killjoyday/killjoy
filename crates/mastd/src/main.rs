@@ -96,12 +96,15 @@ async fn run(args: Args) -> Result<()> {
             String::new()
         }
     };
-    let node = Node::open(NodeConfig::new(
-        &config.data_dir,
-        &config.device_name,
-        zone,
-        Arc::new(platform::Supervised::new(platform)),
-    ))
+    let node = Node::open(
+        NodeConfig::new(
+            &config.data_dir,
+            &config.device_name,
+            zone,
+            Arc::new(platform::Supervised::new(platform)),
+        )
+        .with_accounts_url(&config.accounts_url),
+    )
     .with_context(|| format!("opening the node in {}", config.data_dir.display()))?;
 
     // The server binds the socket at once, and refuses if another server

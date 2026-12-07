@@ -116,6 +116,11 @@ export class EncKeyPair {
   open(info: string, aad: Uint8Array, sealed: Uint8Array): Uint8Array {
     return hpkeOpen(this.#secret, info, aad, sealed);
   }
+
+  /** Overwrites the private key bytes in memory. */
+  zeroize(): void {
+    this.#secret.fill(0);
+  }
 }
 
 /**
@@ -204,6 +209,12 @@ export class Identity {
    */
   slot(logicalKey: string): string {
     return b64(hmacSha256(this.slotSecret(), utf8(logicalKey)).subarray(0, 16));
+  }
+
+  /** Overwrites both private key seeds in memory. */
+  zeroize(): void {
+    this.#signSeed.fill(0);
+    this.#enc.zeroize();
   }
 }
 

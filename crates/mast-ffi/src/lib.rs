@@ -32,11 +32,13 @@ pub use platform::{
 pub use secrets::{SecretStoreCallback, SecretStoreError};
 pub use site::{catalog_sites, site_of, site_shown, SiteView};
 pub use types::{
-    AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
-    DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
-    DeviceUsage, EventView, EventsFilter, ExitState, Observation, ObservationKind,
-    PairingAcceptedView, PairingCancelledView, PairingStartedView, PairingStateView, Progress,
-    ReceiptOutcome, RelayWait, Restriction, RetireEventView, RuleView, SiteUsage,
+    AccountCreatedView, AccountDetachedView, AccountLinkCancelledView, AccountLinkPurposeView,
+    AccountLinkStartedView, AccountLinkStateView, AccountSignInStatusView, AccountStatusView,
+    AppStats, AppUsageSummary, DayStats, DayTotal, DeviceCapabilitiesView, DeviceError,
+    DeviceInfoView, DeviceRevokedView, DeviceStatus, DeviceUsage, EventView, EventsFilter,
+    ExitState, Observation, ObservationKind, PairingAcceptedView, PairingCancelledView,
+    PairingStartedView, PairingStateView, Progress, ReceiptOutcome, RelayWait, Restriction,
+    RetireEventView, RuleView, SiteUsage,
 };
 
 use mast_model::{PersonId, Rule, RuleId};

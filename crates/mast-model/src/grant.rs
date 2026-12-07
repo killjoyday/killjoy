@@ -26,6 +26,14 @@ pub const PRUNE_MIN_AGE_MS: i64 = 90 * TimeMs::DAY;
 pub const KEYWRAP_CONTEXT: &str = "mast/keywrap/v1";
 pub const PAIRING_CONTEXT: &str = "mast/pairing/v1";
 pub const SLOT_CONTEXT: &str = "mast/slot/v1";
+/// HPKE info and check-code context for an account link (`docs/accounts.md`).
+pub const ACCOUNT_LINK_CONTEXT: &str = "mast/account/link/v1";
+/// HPKE info for sealing an account bundle back to the accounts page.
+pub const ACCOUNT_BUNDLE_CONTEXT: &str = "mast/account/bundle/v1";
+/// Signing context for a signup ticket from the accounts service.
+pub const SIGNUP_TICKET_CONTEXT: &str = "mast/signup/v1";
+/// Bundle format version (`docs/accounts.md`, "Bundle").
+pub const BUNDLE_VERSION: u32 = 1;
 
 /// The key in [`GrantPayload::streams`] that covers every stream.
 pub const ALL_STREAMS: &str = "*";
@@ -321,6 +329,45 @@ pub struct PairingResponse {
     /// Absent from a device that has none, and from builds before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_v2: Option<TimeMs>,
+}
+
+/// Why a client opened a link with the accounts service (`docs/accounts.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkPurpose {
+    /// Ask for the sign-in's bundle so this client can join the account.
+    Join,
+    /// Offer a bundle to attach this device's account (or create a new one
+    /// with a signup ticket) to a sign-in.
+    Attach,
+}
+
+/// The payload inside a signup ticket (`payload_b64.sig_b64`) issued by the
+/// accounts service (`docs/accounts.md`, "A new account"). The relay verifies
+/// the signature; clients only read the payload to learn the relay address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignupTicketPayload {
+    pub v: u32,
+    pub sub: String,
+    pub relay: String,
+    pub exp: TimeMs,
+    pub jti: String,
+}
+
+/// The inner object of an `attach` answer from the accounts page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachOffer {
+    /// base64url X25519 public key of the accounts page (`p_pk`).
+    pub key: String,
+    /// Present only when the sign-in has no Mast account yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signup_ticket: Option<String>,
+}
+
+/// The JSON sealed into the answer box for an `attach` link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachAnswer {
+    pub attach: AttachOffer,
 }
 
 #[cfg(test)]

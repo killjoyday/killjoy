@@ -38,7 +38,7 @@ pub struct Cli {
 pub enum Command {
     /// The service's state: device, account, relay connection, clock, outbox.
     Status,
-    /// Create an account on a relay.
+    /// Sign in, manage sign-in on this account, or create an account on a relay.
     Account {
         #[command(subcommand)]
         command: AccountCommand,
@@ -288,7 +288,37 @@ pub enum GuardCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum AccountCommand {
-    /// Create an account and make this device its first.
+    /// Whether this device has an account and a sign-in attached.
+    Status,
+    /// Sign in on a device with no account: joins an existing account or makes a new one.
+    SignIn {
+        /// Override the accounts service URL (default https://accounts.mast.day).
+        #[arg(long, value_name = "URL")]
+        accounts: Option<String>,
+        /// Name for this device on the account. Defaults to the service's device name.
+        #[arg(long)]
+        device_name: Option<String>,
+        /// Create a new account instead of joining an existing one.
+        #[arg(long)]
+        new: bool,
+        /// Print the link URL without trying to open a browser.
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Attach a sign-in to this device's existing account.
+    Attach {
+        /// Override the accounts service URL (default https://accounts.mast.day).
+        #[arg(long, value_name = "URL")]
+        accounts: Option<String>,
+        /// Print the link URL without trying to open a browser.
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Detach sign-in from this account by revoking its keeper and rotating stream keys.
+    Detach,
+    /// Stop waiting for a sign-in link started on this device.
+    Cancel,
+    /// Create an account directly on a relay with a signup token.
     Create {
         #[arg(long)]
         relay: String,

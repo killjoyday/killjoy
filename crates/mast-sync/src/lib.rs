@@ -4,12 +4,14 @@
 //! every endpoint in `docs/protocol.md`, including WebSocket subscriptions and
 //! the pairing mailbox. This crate does not encrypt, decrypt, or verify events.
 
+mod accounts;
 mod auth;
 mod client;
 mod error;
 mod subscribe;
 mod types;
 
+pub use accounts::{AccountsClient, DEFAULT_ACCOUNTS_URL};
 pub use auth::{HEADER_CLIENT, HEADER_SIGNATURE, HEADER_TIME};
 pub use client::{
     compute_clock_offset, RelayClient, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT,

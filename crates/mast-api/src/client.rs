@@ -15,14 +15,15 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
-    AcceptPairing, AccountCreated, AdmitPerson, ApiError, BrowserDecision, BrowserHeartbeat,
-    BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount, DecideQuery, Decision,
-    DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery, InspectPairing,
-    JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled, PairingPreview,
-    PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded, ReleaseStarted, Releases,
-    RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartPairing,
-    Status, Template, UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay,
-    WatchMessage, WatchQuery, WayUse, WayUsed, PREFIX,
+    AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
+    AccountLinkState, AccountSignInStatus, AdmitPerson, ApiError, BrowserDecision,
+    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount,
+    DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery,
+    InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled,
+    PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded,
+    ReleaseStarted, Releases, RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules,
+    SetTimeRelay, StartAccountLink, StartPairing, Status, Template, UsageDetail, UsageDetailQuery,
+    UsageSummary, UsageSummaryQuery, UseWay, WatchMessage, WatchQuery, WayUse, WayUsed, PREFIX,
 };
 
 /// Environment variable that overrides the default socket path.
@@ -204,6 +205,30 @@ impl Client {
         request: &CreateAccount,
     ) -> Result<AccountCreated, ClientError> {
         self.post("/account", request).await
+    }
+
+    pub async fn account_sign_in_status(&self) -> Result<AccountSignInStatus, ClientError> {
+        self.get("/account/status").await
+    }
+
+    pub async fn account_link(&self) -> Result<AccountLinkState, ClientError> {
+        self.get("/account/link").await
+    }
+
+    pub async fn start_account_link(
+        &self,
+        request: &StartAccountLink,
+    ) -> Result<AccountLinkStarted, ClientError> {
+        self.post("/account/link/start", request).await
+    }
+
+    pub async fn cancel_account_link(&self) -> Result<AccountLinkCancelled, ClientError> {
+        self.post("/account/link/cancel", &serde_json::json!({}))
+            .await
+    }
+
+    pub async fn detach_account(&self) -> Result<AccountDetached, ClientError> {
+        self.post("/account/detach", &serde_json::json!({})).await
     }
 
     pub async fn start_pairing(

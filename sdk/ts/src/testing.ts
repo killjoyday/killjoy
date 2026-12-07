@@ -7,6 +7,7 @@
 // This class enforces nothing and keeps its keys in memory. Use it to give an
 // app or agent under development something to pair with.
 
+import { type AccountBundle, BUNDLE_VERSION } from "./account-link.ts";
 import { b64, equalBytes } from "./encoding.ts";
 import { MastError, RelayError } from "./errors.ts";
 import { type Decoded, decodeEvent, sealEvent } from "./event.ts";
@@ -89,6 +90,8 @@ export class TestDevice {
   readonly #keys = new Map<string, Epoch[]>();
   /** `ext` streams by owner, as published in the directory. */
   readonly #ext = new Map<string, { owner: string; name: string }>();
+  /** Keeper client ids published in the directory. */
+  readonly #keepers = new Set<string>();
   /**
    * The cut-off for version 1 grants, pinned from the first listing as a
    * device pins it, and handed to every client this device admits.
@@ -333,10 +336,65 @@ export class TestDevice {
     return { client, kind: request.kind, name: request.name, grant: granted, stream: own };
   }
 
-  /** Publishes the `core/directory` listing the `ext` streams this device created. */
+  /** Publishes the `core/directory` listing the `ext` streams this device created and any keepers. */
   async publishDirectory(): Promise<void> {
     const streams = [...this.#ext].map(([stream, { owner, name }]) => ({ stream, class: "ext" as const, owner, name }));
-    await this.publish(this.streamId("state"), "core/directory", { streams }, { slot: "directory" });
+    const keepers = [...this.#keepers];
+    await this.publish(
+      this.streamId("state"),
+      "core/directory",
+      keepers.length > 0 ? { streams, keepers } : { streams },
+      { slot: "directory" },
+    );
+  }
+
+  /** Creates a keeper client for this device's person, wraps all stream keys to it, publishes it in `core/directory`, and returns its v1 bundle. */
+  async makeKeeperBundle(): Promise<AccountBundle> {
+    await this.syncKeys();
+    const keeper = Identity.generate();
+    const keeperGrant = signGrant(this.identity, {
+      v: 2,
+      account: this.account,
+      client: keeper.client,
+      sign_key: keeper.signKeyB64,
+      enc_key: keeper.encKeyB64,
+      kind: "device",
+      person: this.person,
+      person_key: this.personKey,
+      streams: { [ALL_STREAMS]: ["append", "read"] },
+      rules: { add_block: { max_retire_ms: null }, add_allow: true, retire: true },
+      issue: true,
+      issued_at: this.relay.now(),
+      expires_at: null,
+      issuer: this.client,
+    });
+    await this.relay.registerGrant(this.account, keeperGrant);
+    for (const [stream, epochs] of this.#keys) {
+      await this.#wrap(stream, epochs, new Map([[keeper.client, keeper.encKey]]));
+    }
+    this.#keepers.add(keeper.client);
+    const grants = await this.grants();
+    await this.publishDirectory();
+    const bytes = keeper.toBytes();
+    const signKey = b64(bytes.subarray(0, 32));
+    const encKey = b64(bytes.subarray(32, 64));
+    bytes.fill(0);
+    keeper.zeroize();
+    return {
+      v: BUNDLE_VERSION,
+      relay: this.relay.baseUrl,
+      account: this.account,
+      roots: grants.roots(),
+      account_secret: this.secret.toB64(),
+      person: this.person,
+      ...(this.#firstV2 === undefined ? {} : { first_v2: this.#firstV2 }),
+      keeper: {
+        client: keeper.client,
+        sign_key: signKey,
+        enc_key: encKey,
+        grant: keeperGrant,
+      },
+    };
   }
 
   /** Publishes an event as this device, to the newest epoch of `stream`. */

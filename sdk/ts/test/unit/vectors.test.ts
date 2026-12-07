@@ -6,6 +6,7 @@
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { describe, expect, it } from "vitest";
 import {
+  AccountLink,
   AccountSecret,
   CORE_EVENTS,
   EncKeyPair,
@@ -30,12 +31,18 @@ import {
   fromUtf8,
   hkdf32,
   keywrapAad,
+  linkCheckCode,
+  linkIdBytes,
   mayHaveSlot,
   openEvent,
+  openLinkAnswer,
+  openLinkBundle,
   parseSigned,
   personIdFor,
   requestSigningInput,
   sealEvent,
+  sealLinkAnswer,
+  sealLinkBundle,
   sha256B64,
   signPayload,
   signRequest,
@@ -56,6 +63,7 @@ import {
 import {
   ALL_VECTORS,
   type VectorClient,
+  accountLinkVectors,
   derivation,
   event,
   eventUnslotted,
@@ -450,6 +458,59 @@ describe("pairing.json", () => {
     const sealed = chacha20poly1305(secret.key(), nonce).encrypt(utf8(JSON.stringify({ ...response, later_field: 1 })));
     const later = secret.openResponse(b64(concat(nonce, sealed)));
     expect(later).toEqual(response);
+  });
+});
+
+describe("account_link*.json", () => {
+  it("finds at least one account_link vector file", () => {
+    expect(accountLinkVectors.length).toBeGreaterThan(0);
+  });
+
+  describe.each(accountLinkVectors)("%s", (_name, vector) => {
+    const { link } = vector;
+    const idBytes = linkIdBytes(link.id);
+    const deviceKey = EncKeyPair.fromBytes(fromB64(link.device_sk));
+    const pageKey = EncKeyPair.fromBytes(fromB64(link.page_sk));
+
+    it("derives keys and check code", () => {
+      expect(deviceKey.publicKeyB64).toBe(link.device_pk);
+      expect(pageKey.publicKeyB64).toBe(link.page_pk);
+      expect(linkCheckCode(idBytes, deviceKey.publicKey)).toBe(link.check_code);
+      const acctLink = AccountLink.fromParts(idBytes, deviceKey);
+      expect(acctLink.id).toBe(link.id);
+      expect(acctLink.checkCode).toBe(link.check_code);
+    });
+
+    it("opens join_box, attach_box and bundle_box and rejects wrong keys or aad", () => {
+      const join = openLinkAnswer(deviceKey.toBytes(), idBytes, link.join_box);
+      expect(join.kind).toBe("join");
+      if (join.kind === "join") {
+        expect(join.bundle).toEqual(JSON.parse(link.join_plain));
+        // Roundtrip reseal/open with our TS implementation.
+        const resealed = sealLinkAnswer(deviceKey.publicKey, idBytes, join.bundle);
+        const reopened = openLinkAnswer(deviceKey.toBytes(), idBytes, resealed);
+        expect(reopened).toEqual(join);
+      }
+
+      const attach = openLinkAnswer(deviceKey.toBytes(), idBytes, link.attach_box);
+      expect(attach.kind).toBe("attach");
+      if (attach.kind === "attach") {
+        expect({ attach: attach.attach }).toEqual(JSON.parse(link.attach_plain));
+      }
+
+      const bundle = openLinkBundle(pageKey.toBytes(), idBytes, link.bundle_box);
+      expect(bundle).toEqual(JSON.parse(link.bundle_plain));
+      const resealedBundle = sealLinkBundle(pageKey.publicKey, idBytes, bundle);
+      expect(openLinkBundle(pageKey.toBytes(), idBytes, resealedBundle)).toEqual(bundle);
+
+      // Wrong key or wrong link id must fail decryption.
+      const wrongKey = EncKeyPair.generate();
+      const wrongId = new Uint8Array(16).fill(0xff);
+      expect(() => openLinkAnswer(wrongKey.toBytes(), idBytes, link.join_box)).toThrowError("could not decrypt");
+      expect(() => openLinkAnswer(deviceKey.toBytes(), wrongId, link.join_box)).toThrowError("could not decrypt");
+      expect(() => openLinkBundle(wrongKey.toBytes(), idBytes, link.bundle_box)).toThrowError("could not decrypt");
+      expect(() => openLinkBundle(pageKey.toBytes(), wrongId, link.bundle_box)).toThrowError("could not decrypt");
+    });
   });
 });
 

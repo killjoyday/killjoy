@@ -12,8 +12,8 @@ use mast_api::GrantSummary;
 use mast_crypto::{AccountSecret, GrantSet, SignPublicKey, Signed};
 use mast_engine::{ClientFacts, Facts, RulesFrom, StreamFacts};
 use mast_model::{
-    AccountId, ClientId, ClientKind, DirectoryEntry, GrantPayload, RevocationPayload, StreamClass,
-    StreamId, StreamOp, TimeMs, ALL_STREAMS,
+    AccountId, ClientId, ClientKind, Directory, GrantPayload, PersonId, RevocationPayload,
+    StreamClass, StreamId, StreamOp, TimeMs, ALL_STREAMS,
 };
 
 use crate::ViewError;
@@ -37,6 +37,16 @@ pub struct Roster {
     /// Clients' display names, from the directories that listed them. Names
     /// are not in grants, so the relay never sees them.
     pub names: BTreeMap<ClientId, String>,
+    /// Client ids accepted as keepers (from encrypted `core/directory` events
+    /// or pinned when joining from a bundle). Active and revoked keepers stay
+    /// here so a keeper never triggers silence checks or appears on Devices.
+    pub keepers: BTreeSet<ClientId>,
+    /// Keepers known directly (for example from the bundle this client joined
+    /// with, before `state` syncs).
+    pinned_keepers: BTreeSet<ClientId>,
+    /// Raw `(sender, candidate_keeper)` claims from `core/directory` events,
+    /// re-checked whenever grants arrive so arrival order never matters.
+    directory_keepers: BTreeSet<(ClientId, ClientId)>,
     grant_texts: BTreeSet<String>,
     revocation_texts: BTreeSet<String>,
 }
@@ -63,6 +73,9 @@ impl Roster {
             revocations: Vec::new(),
             ext_streams: BTreeMap::new(),
             names: BTreeMap::new(),
+            keepers: BTreeSet::new(),
+            pinned_keepers: BTreeSet::new(),
+            directory_keepers: BTreeSet::new(),
             grant_texts: BTreeSet::new(),
             revocation_texts: BTreeSet::new(),
         })
@@ -116,7 +129,84 @@ impl Roster {
         // held, and so become the client's first: judge them all again.
         let set = &self.grants;
         self.grant_list.retain(|(grant, _)| !set.recasts(grant));
-        added && self.grant_list != start
+        let keepers_changed = self.recompute_keepers();
+        (added && self.grant_list != start) || keepers_changed
+    }
+
+    /// Marks `keeper` as a known keeper immediately (for example, the keeper
+    /// in the bundle this client just joined from, or one this device just
+    /// created).
+    pub fn pin_keeper(&mut self, keeper: ClientId) {
+        self.pinned_keepers.insert(keeper.clone());
+        self.keepers.insert(keeper);
+    }
+
+    /// Whether `client` is a keeper (`docs/protocol.md`, "Keepers").
+    pub fn is_keeper(&self, client: &ClientId) -> bool {
+        self.keepers.contains(client)
+    }
+
+    /// All keepers (active and revoked) known for `person`, sorted.
+    pub fn keepers_of(&self, person: &PersonId) -> Vec<ClientId> {
+        self.keepers
+            .iter()
+            .filter(|id| {
+                self.grant_list
+                    .iter()
+                    .any(|(g, _)| &g.client == *id && &g.person == person)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The currently valid keeper of `person` at `now`, if any (newest by
+    /// registration if several ever existed).
+    pub fn active_keeper(&self, person: &PersonId, now: TimeMs) -> Option<ClientId> {
+        let at = self.check_time(now);
+        self.grant_list
+            .iter()
+            .filter(|(g, _)| {
+                g.person == *person
+                    && g.kind == ClientKind::Device
+                    && self.is_keeper(&g.client)
+                    && self.grants.grant_at(&g.client, at).is_some()
+            })
+            .max_by_key(|(_, registered_at)| *registered_at)
+            .map(|(g, _)| g.client.clone())
+    }
+
+    /// Recomputes `self.keepers` from pinned keepers and accepted
+    /// `core/directory` keeper claims. A claim `(sender, candidate)` is
+    /// accepted only if `sender` is an issuing device, `candidate != sender`,
+    /// `candidate` is not a root, and `candidate` is an issuing device of
+    /// `sender`'s person (`docs/protocol.md`, "Keepers").
+    fn recompute_keepers(&mut self) -> bool {
+        let mut next = self.pinned_keepers.clone();
+        for (sender, candidate) in &self.directory_keepers {
+            if sender == candidate || self.grants.is_root_client(candidate) {
+                continue;
+            }
+            let Some(sender_person) = self
+                .grant_list
+                .iter()
+                .find(|(g, _)| &g.client == sender && g.kind == ClientKind::Device && g.issue)
+                .map(|(g, _)| &g.person)
+            else {
+                continue;
+            };
+            let valid_keeper = self.grant_list.iter().any(|(g, _)| {
+                &g.client == candidate
+                    && g.kind == ClientKind::Device
+                    && g.issue
+                    && &g.person == sender_person
+            });
+            if valid_keeper {
+                next.insert(candidate.clone());
+            }
+        }
+        let changed = next != self.keepers;
+        self.keepers = next;
+        changed
     }
 
     /// Adds revocations, given as their text and `registered_at`, whose
@@ -145,15 +235,15 @@ impl Roster {
     }
 
     /// The time at which to judge grants and stream key records "now": now,
-    /// but no earlier than the latest registration, so a slightly slow clock
-    /// estimate doesn't reject a record whose issuer was registered a moment
-    /// ago.
+    /// but no earlier than the latest grant or revocation registration, so a
+    /// slightly slow clock estimate doesn't reject a grant registered a moment
+    /// ago or miss a revocation registered a moment ago.
     pub fn check_time(&self, now: TimeMs) -> TimeMs {
         self.grant_list
             .iter()
             .map(|(_, at)| *at)
-            .max()
-            .map_or(now, |latest| latest.max(now))
+            .chain(self.revocations.iter().map(|(_, at)| *at))
+            .fold(now, TimeMs::max)
     }
 
     /// Summarizes a [`GrantPayload`] into stream classes, rule caps, issuing
@@ -294,7 +384,8 @@ impl Roster {
         }
         let clients = self.clients(now);
         for (client, (grant, _)) in &clients {
-            if grant.kind == ClientKind::Device {
+            let keeper = self.is_keeper(client);
+            if grant.kind == ClientKind::Device && !keeper {
                 facts.streams.insert(
                     self.stream(StreamClass::Detail, Some(client)),
                     StreamFacts {
@@ -311,6 +402,7 @@ impl Roster {
                     rules: self.rules_history(client),
                     revoked: self.grants.revoked_at(client),
                     root: self.grants.is_root_client(client),
+                    keeper,
                 },
             );
         }
@@ -349,18 +441,19 @@ impl Roster {
         self.names.get(client).cloned().unwrap_or_default()
     }
 
-    /// The `ext` streams a device lists in its `core/directory`, and the
-    /// names it gives their owners. Accepts a device naming itself as owner,
-    /// or an issuing device naming an admitted `app` or `agent` whose grant
-    /// allows appending to that stream. Directories are read oldest first, so
-    /// the newest name for a client wins.
-    pub fn note_directory(&mut self, sender: &ClientId, entries: &[DirectoryEntry]) -> bool {
+    /// The `ext` streams and keepers a device lists in its `core/directory`,
+    /// and the names it gives stream owners. Accepts a device naming itself
+    /// as owner, an issuing device naming an admitted `app` or `agent` whose
+    /// grant allows appending to that stream, and an issuing device marking a
+    /// non-root issuing device of its own person as a keeper. Directories are
+    /// read oldest first, so the newest name for a client wins.
+    pub fn note_directory(&mut self, sender: &ClientId, directory: &Directory) -> bool {
         let sender_can_issue = self
             .grant_list
             .iter()
             .any(|(g, _)| &g.client == sender && g.kind == ClientKind::Device && g.issue);
         let mut changed = false;
-        for entry in entries {
+        for entry in &directory.streams {
             if entry.class != StreamClass::Ext {
                 continue;
             }
@@ -388,6 +481,148 @@ impl Roster {
                 }
             }
         }
+        if !directory.keepers.is_empty() {
+            for keeper in &directory.keepers {
+                self.directory_keepers
+                    .insert((sender.clone(), keeper.clone()));
+            }
+            changed |= self.recompute_keepers();
+        }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mast_crypto::{new_account_id, sign_grant, Identity, PersonKey};
+    use mast_model::{AddBlockCap, RuleCaps, GRANT_VERSION};
+
+    use super::*;
+
+    fn device_grant(
+        account: &AccountId,
+        subject: &Identity,
+        issuer: &Identity,
+        person_key: &PersonKey,
+        person_sign: bool,
+    ) -> String {
+        let payload = GrantPayload {
+            v: GRANT_VERSION,
+            account: account.clone(),
+            client: subject.client_id().clone(),
+            sign_key: subject.sign_key().to_b64(),
+            enc_key: subject.enc_key().to_b64(),
+            kind: ClientKind::Device,
+            person: person_key.person_id(),
+            person_key: Some(person_key.public_key().to_b64()),
+            streams: BTreeMap::from([(
+                ALL_STREAMS.to_owned(),
+                vec![StreamOp::Append, StreamOp::Read],
+            )]),
+            rules: Some(RuleCaps {
+                add_block: Some(AddBlockCap {
+                    max_retire_ms: None,
+                }),
+                add_allow: true,
+                retire: true,
+            }),
+            issue: true,
+            issued_at: TimeMs(100),
+            expires_at: None,
+            issuer: issuer.client_id().clone(),
+        };
+        sign_grant(issuer, &payload, person_sign.then_some(person_key))
+    }
+
+    #[test]
+    fn keeper_directory_acceptance_rules_and_facts() {
+        let account = new_account_id();
+        let root = Identity::generate();
+        let alice_key = PersonKey::generate();
+        let bob_key = PersonKey::generate();
+        let alice_keeper = Identity::generate();
+        let bob_device = Identity::generate();
+        let secret = AccountSecret::generate();
+
+        let mut roster = Roster::new(
+            account.clone(),
+            &[root.sign_key().to_b64()],
+            root.client_id().clone(),
+            secret,
+            None,
+        )
+        .unwrap();
+
+        let g_root = device_grant(&account, &root, &root, &alice_key, true);
+        let g_keeper = device_grant(&account, &alice_keeper, &root, &alice_key, false);
+        let g_bob = device_grant(&account, &bob_device, &root, &bob_key, true);
+
+        // Directory arriving before the keeper's grant resolves once the grant arrives.
+        roster.add_grants([(g_root.as_str(), TimeMs(10)), (g_bob.as_str(), TimeMs(20))]);
+        assert!(!roster.note_directory(
+            root.client_id(),
+            &Directory {
+                streams: Vec::new(),
+                keepers: vec![alice_keeper.client_id().clone()],
+            },
+        ));
+        assert!(!roster.is_keeper(alice_keeper.client_id()));
+
+        assert!(roster.add_grants([(g_keeper.as_str(), TimeMs(30))]));
+        assert!(roster.is_keeper(alice_keeper.client_id()));
+        assert_eq!(
+            roster.active_keeper(&alice_key.person_id(), TimeMs(40)),
+            Some(alice_keeper.client_id().clone())
+        );
+
+        // Root cannot be marked as a keeper; sender cannot mark itself; Bob cannot mark Alice's devices.
+        assert!(!roster.note_directory(
+            root.client_id(),
+            &Directory {
+                streams: Vec::new(),
+                keepers: vec![root.client_id().clone(), bob_device.client_id().clone()],
+            },
+        ));
+        assert!(!roster.note_directory(
+            bob_device.client_id(),
+            &Directory {
+                streams: Vec::new(),
+                keepers: vec![root.client_id().clone(), bob_device.client_id().clone()],
+            },
+        ));
+        assert!(!roster.is_keeper(root.client_id()));
+        assert!(!roster.is_keeper(bob_device.client_id()));
+
+        // Facts mark the keeper and omit its Detail stream.
+        let facts = roster.facts(TimeMs(40));
+        assert!(facts.clients[alice_keeper.client_id()].keeper);
+        assert!(!facts.clients[root.client_id()].keeper);
+        let keeper_detail = roster.stream(StreamClass::Detail, Some(alice_keeper.client_id()));
+        assert!(!facts.streams.contains_key(&keeper_detail));
+        let root_detail = roster.stream(StreamClass::Detail, Some(root.client_id()));
+        assert!(facts.streams.contains_key(&root_detail));
+
+        // `Reader::devices` omits keepers (both active and revoked).
+        let history = crate::MemoryHistory::new();
+        let labeler = crate::Labeler::new(mast_catalog::Catalog::builtin());
+        let reader = crate::Reader {
+            history: &history,
+            roster: &roster,
+            facts: &facts,
+            labeler: &labeler,
+            zone: "UTC",
+            name: "Root",
+            open: Vec::new(),
+        };
+        let listed = reader.devices(TimeMs(40)).unwrap();
+        assert!(!listed
+            .devices
+            .iter()
+            .any(|d| d.id == *alice_keeper.client_id()));
+        assert!(listed.devices.iter().any(|d| d.id == *root.client_id()));
+        assert!(listed
+            .devices
+            .iter()
+            .any(|d| d.id == *bob_device.client_id()));
     }
 }

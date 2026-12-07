@@ -92,6 +92,9 @@ fn facts(variant: u8, start: TimeMs) -> Facts {
         tablet(),
         ClientFacts::new(ClientKind::Device, me(), device_caps()),
     );
+    let mut keeper = ClientFacts::new(ClientKind::Device, me(), device_caps());
+    keeper.keeper = true;
+    facts.clients.insert(client("keeper"), keeper);
     facts.streams.insert(
         detail(&tablet()),
         StreamFacts {

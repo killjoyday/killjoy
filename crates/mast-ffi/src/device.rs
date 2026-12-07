@@ -13,9 +13,10 @@ use mast_model::{
     RuleKind, RuleTime, SessionKind, StreamClass, TimeMs,
 };
 use mast_node::api::{
-    AcceptPairing, AdmitPerson, CreateAccount, DecideQuery, DeclineProposal, DeviceInfo,
-    EventsQuery, InspectPairing, Interval, JoinAsPerson, NewEvent, NewRule, Order, PairingState,
-    RuleState, StartPairing, UsageDetailQuery, WatchMessage, WayUse,
+    AcceptPairing, AccountLinkState, AdmitPerson, CreateAccount, DecideQuery, DeclineProposal,
+    DeviceInfo, EventsQuery, InspectPairing, Interval, JoinAsPerson, NewEvent, NewRule, Order,
+    PairingState, RuleState, StartAccountLink, StartPairing, UsageDetailQuery, WatchMessage,
+    WayUse,
 };
 use mast_node::clock::Clock;
 use mast_node::{Node, NodeConfig};
@@ -42,12 +43,13 @@ use crate::site;
 pub(crate) mod time;
 
 use crate::types::{
-    AccountCreatedView, AccountStatusView, AppStats, AppUsageSummary, DayStats, DayTotal,
-    DeviceCapabilitiesView, DeviceError, DeviceInfoView, DeviceRevokedView, DeviceStatus,
-    DeviceUsage, EventView, EventsFilter, ExitState, MissingRulesView, Observation,
-    ObservationKind, PairingAcceptedView, PairingCancelledView, PairingStartedView,
-    PairingStateView, Progress, ReceiptOutcome, ReleaseStartedView, ReleaseView, ReleasesView,
-    Restriction, RuleView, SiteUsage,
+    AccountCreatedView, AccountDetachedView, AccountLinkCancelledView, AccountLinkPurposeView,
+    AccountLinkStartedView, AccountLinkStateView, AccountSignInStatusView, AccountStatusView,
+    AppStats, AppUsageSummary, DayStats, DayTotal, DeviceCapabilitiesView, DeviceError,
+    DeviceInfoView, DeviceRevokedView, DeviceStatus, DeviceUsage, EventView, EventsFilter,
+    ExitState, MissingRulesView, Observation, ObservationKind, PairingAcceptedView,
+    PairingCancelledView, PairingStartedView, PairingStateView, Progress, ReceiptOutcome,
+    ReleaseStartedView, ReleaseView, ReleasesView, Restriction, RuleView, SiteUsage,
 };
 
 #[derive(Default)]
@@ -702,6 +704,127 @@ impl Device {
         })
     }
 
+    /// Returns whether this phone has an account and a sign-in attached,
+    /// whether it can attach a sign-in right now (or why not), and the state
+    /// of any sign-in link in flight.
+    ///
+    /// Safe to call from any screen (onboarding or Settings -> Account); does
+    /// not require network access.
+    pub fn account_sign_in_status(&self) -> Result<AccountSignInStatusView, DeviceError> {
+        let status = self.runtime.block_on(self.node.account_sign_in_status())?;
+        Ok(AccountSignInStatusView {
+            has_account: status.has_account,
+            signed_in: status.signed_in,
+            keeper_id: status.keeper.map(|id| id.to_string()),
+            can_attach: status.can_attach,
+            attach_blocked_reason: status.attach_blocked_reason,
+            accounts_url: status.accounts_url,
+            link: status
+                .link
+                .map(account_link_state_view)
+                .unwrap_or(AccountLinkStateView::None),
+        })
+    }
+
+    /// Starts signing in on a standalone (or revoked) phone to join an existing
+    /// Mast account (`purpose = "join"`). If the sign-in in the browser has no
+    /// Mast account yet and returns a signup ticket, the core transparently
+    /// creates a new account and attaches the sign-in.
+    ///
+    /// Pass `accounts_url = None` to use the default (`https://accounts.mast.day`).
+    /// Pass `device_name` (or an empty string to keep the device name passed to
+    /// [`Device::open`]).
+    ///
+    /// Next steps for the UI:
+    /// 1. Open `started.url` in an Android Custom Tab (so the person can sign in
+    ///    with Google, GitHub, email, or a passkey / WebAuthn PRF).
+    /// 2. Show `started.check_code` (`ABC-DEF`) visibly so the person confirms
+    ///    the browser page shows the exact same code.
+    /// 3. Poll [`Device::account_link_state`] until it returns `Done`, `Failed`,
+    ///    or `Cancelled`. Call [`Device::cancel_account_link`] if the user
+    ///    leaves the flow.
+    pub fn start_account_sign_in(
+        &self,
+        accounts_url: Option<String>,
+        device_name: String,
+    ) -> Result<AccountLinkStartedView, DeviceError> {
+        self.start_account_link_inner(mast_model::LinkPurpose::Join, accounts_url, device_name)
+    }
+
+    /// Starts creating a brand-new Mast account on a standalone (or revoked)
+    /// phone through the accounts service (`purpose = "attach"`).
+    ///
+    /// The accounts page returns a signed `signup_ticket`; the core creates the
+    /// account on the ticket's relay, creates a keeper, seals the bundle to the
+    /// browser page's ephemeral key, uploads it, and erases the keeper's keys.
+    ///
+    /// Pass `accounts_url = None` to use the default (`https://accounts.mast.day`).
+    /// Then open `started.url` in a Custom Tab, show `started.check_code`, and
+    /// poll [`Device::account_link_state`] until `Done` / `Failed` / `Cancelled`.
+    pub fn start_account_create(
+        &self,
+        accounts_url: Option<String>,
+        device_name: String,
+    ) -> Result<AccountLinkStartedView, DeviceError> {
+        self.start_account_link_inner(mast_model::LinkPurpose::Attach, accounts_url, device_name)
+    }
+
+    /// Starts attaching a sign-in to this phone's existing account
+    /// (`purpose = "attach"`).
+    ///
+    /// Fails with `DeviceError::Forbidden` if this phone has no account, is
+    /// revoked, cannot issue grants, or sits at grant chain depth >= 3 (the
+    /// error message names the shallowest device to attach from instead).
+    /// Creating a new keeper automatically revokes any previous keeper for this
+    /// person.
+    ///
+    /// Pass `accounts_url = None` to use the default (`https://accounts.mast.day`).
+    /// Then open `started.url` in a Custom Tab, show `started.check_code`, and
+    /// poll [`Device::account_link_state`] until `Done` / `Failed` / `Cancelled`.
+    pub fn start_account_attach(
+        &self,
+        accounts_url: Option<String>,
+    ) -> Result<AccountLinkStartedView, DeviceError> {
+        self.start_account_link_inner(mast_model::LinkPurpose::Attach, accounts_url, String::new())
+    }
+
+    /// Returns the state of the current or most recent account sign-in link
+    /// started on this phone (`AccountLinkStateView::None` if none was started).
+    ///
+    /// Poll every 1-2 seconds while `Waiting`. Does not block on network I/O;
+    /// background polling runs inside the node.
+    pub fn account_link_state(&self) -> Result<AccountLinkStateView, DeviceError> {
+        match self.runtime.block_on(self.node.account_link_state()) {
+            Ok(state) => Ok(account_link_state_view(state)),
+            Err(mast_node::NodeError::NotFound(_)) => Ok(AccountLinkStateView::None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Cancels a waiting sign-in link so another can be started. Returns
+    /// `DeviceError::NotFound` if no link is currently waiting.
+    pub fn cancel_account_link(&self) -> Result<AccountLinkCancelledView, DeviceError> {
+        let cancelled = self.runtime.block_on(self.node.cancel_account_link())?;
+        Ok(AccountLinkCancelledView { id: cancelled.id })
+    }
+
+    /// Detaches sign-in from this person's account by revoking the active
+    /// keeper(s) on the relay and rotating every stream key.
+    ///
+    /// Existing devices stay signed in and unaffected; future devices will
+    /// require pairing from an existing device unless a sign-in is attached
+    /// again. Returns `DeviceError::NotFound` if no sign-in is attached.
+    pub fn detach_account(&self) -> Result<AccountDetachedView, DeviceError> {
+        let detached = self.runtime.block_on(self.node.detach_account())?;
+        Ok(AccountDetachedView {
+            revoked_ids: detached
+                .revoked
+                .into_iter()
+                .map(|id| id.to_string())
+                .collect(),
+        })
+    }
+
     pub fn start_pairing(
         &self,
         relay: String,
@@ -1166,6 +1289,28 @@ impl Device {
 
     fn node(&self) -> Arc<Node> {
         Arc::clone(&self.node)
+    }
+
+    fn start_account_link_inner(
+        &self,
+        purpose: mast_model::LinkPurpose,
+        accounts_url: Option<String>,
+        device_name: String,
+    ) -> Result<AccountLinkStartedView, DeviceError> {
+        let started = self
+            .runtime
+            .block_on(self.node.start_account_link(StartAccountLink {
+                purpose,
+                accounts_url,
+                device_name,
+            }))?;
+        Ok(AccountLinkStartedView {
+            id: started.id,
+            url: started.url,
+            check_code: started.check_code,
+            purpose: account_link_purpose_view(started.purpose),
+            expires_at: started.expires_at.0,
+        })
     }
 
     /// The phone's clock beside the node's, now. If the node can't say, the
@@ -1972,6 +2117,44 @@ fn debug_release_delay(dir: &std::path::Path, config: NodeConfig) -> NodeConfig 
             _ => config,
         },
         Err(_) => config,
+    }
+}
+
+fn account_link_purpose_view(purpose: mast_model::LinkPurpose) -> AccountLinkPurposeView {
+    match purpose {
+        mast_model::LinkPurpose::Join => AccountLinkPurposeView::Join,
+        mast_model::LinkPurpose::Attach => AccountLinkPurposeView::Attach,
+    }
+}
+
+fn account_link_state_view(state: AccountLinkState) -> AccountLinkStateView {
+    match state {
+        AccountLinkState::Waiting {
+            id,
+            url,
+            check_code,
+            purpose,
+            expires_at,
+        } => AccountLinkStateView::Waiting {
+            id,
+            url,
+            check_code,
+            purpose: account_link_purpose_view(purpose),
+            expires_at: expires_at.0,
+        },
+        AccountLinkState::Done {
+            purpose,
+            account,
+            person,
+            keeper,
+        } => AccountLinkStateView::Done {
+            purpose: account_link_purpose_view(purpose),
+            account_id: account.to_string(),
+            person_id: person.to_string(),
+            keeper_id: keeper.map(|id| id.to_string()),
+        },
+        AccountLinkState::Failed { reason } => AccountLinkStateView::Failed { reason },
+        AccountLinkState::Cancelled => AccountLinkStateView::Cancelled,
     }
 }
 

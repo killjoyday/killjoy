@@ -302,6 +302,34 @@ impl GrantSet {
             .map(|grant| &grant.payload)
     }
 
+    /// The length of the chain from `client`'s valid grant at `at` up to and
+    /// including the root grant: `1` for a root grant, `2` for a client
+    /// issued by a root, `3` for one issued by that client, `4` at
+    /// [`MAX_CHAIN`], or `None` if `client` holds no valid grant at `at`.
+    pub fn chain_depth(&self, client: &ClientId, at: TimeMs) -> Option<usize> {
+        self.depth_at(client, at, None, 1)
+    }
+
+    fn depth_at(
+        &self,
+        client: &ClientId,
+        at: TimeMs,
+        known_before: Option<TimeMs>,
+        depth: usize,
+    ) -> Option<usize> {
+        let grant = self.valid_at(client, at, known_before, depth)?;
+        if grant.payload.is_root() {
+            return Some(1);
+        }
+        let issuer_depth = self.depth_at(
+            &grant.payload.issuer,
+            grant.registered_at,
+            known_before,
+            depth + 1,
+        )?;
+        Some(issuer_depth + 1)
+    }
+
     /// Checks an envelope as a device does before trusting it: the sender
     /// holds a grant at `at` (normally the event's `received` time) that
     /// allows appending to the stream, and the signature verifies.
@@ -1491,5 +1519,38 @@ mod tests {
             account.set.verify_prune(&own, TimeMs(4)),
             Err(CryptoError::Malformed { what: "prune", .. })
         ));
+    }
+
+    #[test]
+    fn chain_depth_tracks_distance_to_root() {
+        let mut account = Account::new();
+        let root = account.root.clone();
+        let d2 = Identity::generate();
+        let d3 = Identity::generate();
+        let d4 = Identity::generate();
+        let d5 = Identity::generate();
+
+        let p2 = account.payload(&d2, &root, ClientKind::Device);
+        account.add(&root, p2, 2);
+        let p3 = account.payload(&d3, &d2, ClientKind::Device);
+        account.add(&d2, p3, 3);
+        let p4 = account.payload(&d4, &d3, ClientKind::Device);
+        account.add(&d3, p4, 4);
+        let p5 = account.payload(&d5, &d4, ClientKind::Device);
+        account.add(&d4, p5, 5);
+
+        assert_eq!(
+            account.set.chain_depth(root.client_id(), TimeMs(10)),
+            Some(1)
+        );
+        assert_eq!(account.set.chain_depth(d2.client_id(), TimeMs(10)), Some(2));
+        assert_eq!(account.set.chain_depth(d3.client_id(), TimeMs(10)), Some(3));
+        assert_eq!(account.set.chain_depth(d4.client_id(), TimeMs(10)), Some(4));
+        assert_eq!(account.set.chain_depth(d5.client_id(), TimeMs(10)), None);
+
+        account.revoke(&root, &d3, 6, 6);
+        assert_eq!(account.set.chain_depth(d3.client_id(), TimeMs(10)), None);
+        // A grant issued before its issuer was revoked keeps its depth.
+        assert_eq!(account.set.chain_depth(d4.client_id(), TimeMs(10)), Some(4));
     }
 }

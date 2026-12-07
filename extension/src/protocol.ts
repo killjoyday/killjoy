@@ -94,6 +94,10 @@ export type HostRequest =
   | {
       id: number;
       type: "ping";
+    }
+  | {
+      id: number;
+      type: "open_account";
     };
 
 export type HostResponse =
@@ -117,6 +121,12 @@ export type HostResponse =
       device_name: string;
       today_seconds: number;
       rules: PopupRule[];
+      signed_in?: boolean;
+      account_url?: string;
+    }
+  | {
+      id?: number;
+      type: "account_opened";
     }
   | {
       id?: number;
@@ -280,6 +290,8 @@ export function parseHostResponse(raw: unknown): HostResponse | null {
         return obj as unknown as HostResponse;
       }
       return null;
+    case "account_opened":
+      return obj as unknown as HostResponse;
     case "recheck":
       if (typeof obj.reason === "string") {
         return obj as unknown as HostResponse;
@@ -381,4 +393,8 @@ export function buildRecordIntentRequest(
     intent: params.intent,
     at: params.at,
   };
+}
+
+export function buildOpenAccountRequest(id: number): HostRequest {
+  return { id, type: "open_account" };
 }

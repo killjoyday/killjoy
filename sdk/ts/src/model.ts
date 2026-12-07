@@ -601,8 +601,11 @@ export const DirectoryEntry = object("DirectoryEntry", {
 });
 export type DirectoryEntry = Infer<typeof DirectoryEntry>;
 
-/** The streams whose ids can't be derived. Replaced through its slot. */
-export const Directory = object("Directory", { streams: array(DirectoryEntry) });
+/** The streams whose ids can't be derived, plus any keepers. Replaced through its slot. */
+export const Directory = object("Directory", {
+  streams: array(DirectoryEntry),
+  keepers: optional(array(clientId())),
+});
 export type Directory = Infer<typeof Directory>;
 
 /** The schema of every core event type this SDK knows, by type name. */

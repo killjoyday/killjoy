@@ -174,7 +174,7 @@ impl RelayClient {
 
     // --- Authenticated account endpoints ---
 
-    /// `POST /v1/accounts`
+    /// `POST /v1/accounts` with an optional operator `signup_token`.
     pub async fn create_account(
         &self,
         account: &AccountId,
@@ -193,6 +193,31 @@ impl RelayClient {
             account,
             root_grant,
             signup_token,
+        })
+        .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
+        self.send_empty_response(Method::POST, url, Some(body), true)
+            .await
+    }
+
+    /// `POST /v1/accounts` with a `signup_ticket` issued by the accounts
+    /// service (`docs/accounts.md`, "A new account").
+    pub async fn create_account_with_ticket(
+        &self,
+        account: &AccountId,
+        root_grant: &str,
+        signup_ticket: &str,
+    ) -> Result<(), SyncError> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            account: &'a AccountId,
+            root_grant: &'a str,
+            signup_ticket: &'a str,
+        }
+        let url = join_api_url(&self.base_url, "v1/accounts")?;
+        let body = serde_json::to_vec(&Body {
+            account,
+            root_grant,
+            signup_ticket,
         })
         .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
         self.send_empty_response(Method::POST, url, Some(body), true)

@@ -2,13 +2,15 @@ use futures_util::stream::BoxStream;
 use mast_model::{Attestation, ClientId, EventId, Mapping, RuleId};
 
 use crate::{
-    AcceptPairing, AccountCreated, AdmitPerson, ApiError, BrowserDecision, BrowserHeartbeat,
-    BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount, DecideQuery, Decision,
-    DeclineProposal, DeviceRevoked, Devices, Events, EventsQuery, InspectPairing, JoinAsPerson,
-    NewEvent, NewRule, PairingAccepted, PairingCancelled, PairingPreview, PairingStarted,
-    PairingState, ProposalAccepted, Proposals, Recorded, ReleaseStarted, Releases, RetireStarted,
-    RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartPairing, Status, Template,
-    UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, WatchMessage, WayUse, WayUsed,
+    AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
+    AccountLinkState, AccountSignInStatus, AdmitPerson, ApiError, BrowserDecision,
+    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount,
+    DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, Events, EventsQuery,
+    InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled,
+    PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded,
+    ReleaseStarted, Releases, RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules,
+    SetTimeRelay, StartAccountLink, StartPairing, Status, Template, UsageDetail, UsageDetailQuery,
+    UsageSummary, UsageSummaryQuery, WatchMessage, WayUse, WayUsed,
 };
 
 /// Every message the node produces, from the moment of subscribing. Ends
@@ -28,6 +30,31 @@ pub trait Backend: Send + Sync + 'static {
     async fn status(&self) -> Result<Status, ApiError>;
     /// `POST /account`.
     async fn create_account(&self, request: CreateAccount) -> Result<AccountCreated, ApiError>;
+    /// `GET /account/status`: whether this person has a sign-in attached,
+    /// whether this device can attach one, and any link in flight.
+    async fn account_sign_in_status(&self) -> Result<AccountSignInStatus, ApiError> {
+        Err(ApiError::unavailable("account sign-in not implemented"))
+    }
+    /// `GET /account/link`: state of the account link started on this device.
+    async fn account_link(&self) -> Result<AccountLinkState, ApiError> {
+        Err(ApiError::unavailable("account sign-in not implemented"))
+    }
+    /// `POST /account/link/start`: start a `join` or `attach` link against
+    /// the accounts service.
+    async fn start_account_link(
+        &self,
+        _request: StartAccountLink,
+    ) -> Result<AccountLinkStarted, ApiError> {
+        Err(ApiError::unavailable("account sign-in not implemented"))
+    }
+    /// `POST /account/link/cancel`: cancel a waiting account link.
+    async fn cancel_account_link(&self) -> Result<AccountLinkCancelled, ApiError> {
+        Err(ApiError::unavailable("account sign-in not implemented"))
+    }
+    /// `POST /account/detach`: revoke the active keeper for this person.
+    async fn detach_account(&self) -> Result<AccountDetached, ApiError> {
+        Err(ApiError::unavailable("account sign-in not implemented"))
+    }
     /// `POST /pairing/start`.
     async fn start_pairing(&self, request: StartPairing) -> Result<PairingStarted, ApiError>;
     /// `GET /pairing`. `not_found` if this device never started one.
