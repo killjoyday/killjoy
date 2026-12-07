@@ -1,16 +1,17 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mast_crypto::sign_request;
 use mast_model::{AccountId, ClientId, Envelope, Signer, StreamId, TimeMs};
-use reqwest::Method;
 use serde::{de::DeserializeOwned, Serialize};
 use url::Url;
 
 use crate::{
     auth::{join_api_url, local_now_ms, path_and_query},
     error::{error_from_http, parse_retry_after},
+    runtime::MonotonicInstant,
     subscribe::{connect_subscription, ResumingSubscription, Subscription},
+    transport::{default_transport, HttpMethod, HttpRequest, Transport},
     types::{
         check_not_future, check_stamps, AccountResponse, AppendResponse, ClockOffset,
         FetchEventsParams, FetchEventsResponse, GrantsResponse, PairingBoxResponse, PruneResponse,
@@ -18,6 +19,8 @@ use crate::{
     },
     SyncError,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::transport::NativeTransport;
 
 /// Default timeout for establishing an HTTP connection (DNS, TCP, TLS).
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,7 +36,9 @@ pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct RelayClient {
     base_url: Url,
-    http: reqwest::Client,
+    transport: Arc<dyn Transport>,
+    connect_timeout: Duration,
+    read_timeout: Duration,
     signer: Arc<dyn Signer>,
 }
 
@@ -58,19 +63,45 @@ impl RelayClient {
         connect_timeout: Duration,
         read_timeout: Duration,
     ) -> Result<Self, SyncError> {
-        let http = reqwest::Client::builder()
-            .connect_timeout(connect_timeout)
-            .read_timeout(read_timeout)
-            .build()
-            .map_err(|e| SyncError::Transport(e.to_string()))?;
-        Self::with_http_client(base_url, http, signer)
+        let transport = default_transport(connect_timeout, read_timeout)?;
+        Self::with_transport_and_timeouts(base_url, transport, signer, connect_timeout, read_timeout)
     }
 
     /// Creates a new relay client using a custom `reqwest::Client`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_http_client(
         base_url: &str,
         http: reqwest::Client,
         signer: Arc<dyn Signer>,
+    ) -> Result<Self, SyncError> {
+        Self::with_transport(
+            base_url,
+            Arc::new(NativeTransport::with_http_client(http)),
+            signer,
+        )
+    }
+
+    /// Creates a new relay client using a caller-supplied [`Transport`].
+    pub fn with_transport(
+        base_url: &str,
+        transport: Arc<dyn Transport>,
+        signer: Arc<dyn Signer>,
+    ) -> Result<Self, SyncError> {
+        Self::with_transport_and_timeouts(
+            base_url,
+            transport,
+            signer,
+            DEFAULT_CONNECT_TIMEOUT,
+            DEFAULT_READ_TIMEOUT,
+        )
+    }
+
+    fn with_transport_and_timeouts(
+        base_url: &str,
+        transport: Arc<dyn Transport>,
+        signer: Arc<dyn Signer>,
+        connect_timeout: Duration,
+        read_timeout: Duration,
     ) -> Result<Self, SyncError> {
         let url = Url::parse(base_url).map_err(|e| SyncError::InvalidUrl(e.to_string()))?;
         if !matches!(url.scheme(), "http" | "https") {
@@ -81,7 +112,9 @@ impl RelayClient {
         }
         Ok(Self {
             base_url: url,
-            http,
+            transport,
+            connect_timeout,
+            read_timeout,
             signer,
         })
     }
@@ -94,19 +127,24 @@ impl RelayClient {
         &self.signer
     }
 
+    pub fn transport(&self) -> &Arc<dyn Transport> {
+        &self.transport
+    }
+
     // --- Unauthenticated endpoints ---
 
     /// `GET /v1/time`
     pub async fn get_time(&self) -> Result<TimeResponse, SyncError> {
         let url = join_api_url(&self.base_url, "v1/time")?;
-        self.send_json_response(Method::GET, url, None, false).await
+        self.send_json_response(HttpMethod::Get, url, None, false)
+            .await
     }
 
     /// Estimates the clock offset between the relay and the local clock using
     /// `GET /v1/time`, correcting for half the measured round-trip time.
     pub async fn estimate_clock_offset(&self) -> Result<ClockOffset, SyncError> {
         let local_before = local_now_ms();
-        let started = Instant::now();
+        let started = MonotonicInstant::now();
         let resp = self.get_time().await?;
         let rtt_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         Ok(compute_clock_offset(local_before, rtt_ms, resp.now))
@@ -126,7 +164,7 @@ impl RelayClient {
         let url = join_api_url(&self.base_url, &format!("v1/pairings/{pairing_id}/request"))?;
         let body = serde_json::to_vec(&Body { data: box_b64 })
             .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        self.send_empty_response(Method::PUT, url, Some(body), false)
+        self.send_empty_response(HttpMethod::Put, url, Some(body), false)
             .await
     }
 
@@ -136,7 +174,8 @@ impl RelayClient {
         pairing_id: &str,
     ) -> Result<PairingBoxResponse, SyncError> {
         let url = join_api_url(&self.base_url, &format!("v1/pairings/{pairing_id}/request"))?;
-        self.send_json_response(Method::GET, url, None, false).await
+        self.send_json_response(HttpMethod::Get, url, None, false)
+            .await
     }
 
     /// `PUT /v1/pairings/{id}/response`
@@ -156,7 +195,7 @@ impl RelayClient {
         )?;
         let body = serde_json::to_vec(&Body { data: box_b64 })
             .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        self.send_empty_response(Method::PUT, url, Some(body), false)
+        self.send_empty_response(HttpMethod::Put, url, Some(body), false)
             .await
     }
 
@@ -169,7 +208,8 @@ impl RelayClient {
             &self.base_url,
             &format!("v1/pairings/{pairing_id}/response"),
         )?;
-        self.send_json_response(Method::GET, url, None, false).await
+        self.send_json_response(HttpMethod::Get, url, None, false)
+            .await
     }
 
     // --- Authenticated account endpoints ---
@@ -195,7 +235,7 @@ impl RelayClient {
             signup_token,
         })
         .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        self.send_empty_response(Method::POST, url, Some(body), true)
+        self.send_empty_response(HttpMethod::Post, url, Some(body), true)
             .await
     }
 
@@ -220,14 +260,15 @@ impl RelayClient {
             signup_ticket,
         })
         .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        self.send_empty_response(Method::POST, url, Some(body), true)
+        self.send_empty_response(HttpMethod::Post, url, Some(body), true)
             .await
     }
 
     /// `GET /v1/accounts/{a}`
     pub async fn get_account(&self, account: &AccountId) -> Result<AccountResponse, SyncError> {
         let url = join_api_url(&self.base_url, &format!("v1/accounts/{account}"))?;
-        self.send_json_response(Method::GET, url, None, true).await
+        self.send_json_response(HttpMethod::Get, url, None, true)
+            .await
     }
 
     /// `POST /v1/accounts/{a}/grants`
@@ -239,14 +280,15 @@ impl RelayClient {
         let url = join_api_url(&self.base_url, &format!("v1/accounts/{account}/grants"))?;
         let body = serde_json::to_vec(&Body { grant })
             .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        self.send_empty_response(Method::POST, url, Some(body), true)
+        self.send_empty_response(HttpMethod::Post, url, Some(body), true)
             .await
     }
 
     /// `GET /v1/accounts/{a}/grants`
     pub async fn get_grants(&self, account: &AccountId) -> Result<GrantsResponse, SyncError> {
         let url = join_api_url(&self.base_url, &format!("v1/accounts/{account}/grants"))?;
-        self.send_json_response(Method::GET, url, None, true).await
+        self.send_json_response(HttpMethod::Get, url, None, true)
+            .await
     }
 
     /// `POST /v1/accounts/{a}/revocations`
@@ -265,7 +307,7 @@ impl RelayClient {
         )?;
         let body = serde_json::to_vec(&Body { revocation })
             .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        self.send_empty_response(Method::POST, url, Some(body), true)
+        self.send_empty_response(HttpMethod::Post, url, Some(body), true)
             .await
     }
 
@@ -284,7 +326,7 @@ impl RelayClient {
         let url = join_api_url(&self.base_url, &format!("v1/accounts/{account}/prunes"))?;
         let body = serde_json::to_vec(&Body { prune })
             .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        self.send_json_response(Method::POST, url, Some(body), true)
+        self.send_json_response(HttpMethod::Post, url, Some(body), true)
             .await
     }
 
@@ -306,14 +348,15 @@ impl RelayClient {
         )?;
         let body = serde_json::to_vec(&Body { record })
             .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        self.send_empty_response(Method::PUT, url, Some(body), true)
+        self.send_empty_response(HttpMethod::Put, url, Some(body), true)
             .await
     }
 
     /// `GET /v1/accounts/{a}/streams`
     pub async fn list_streams(&self, account: &AccountId) -> Result<StreamsResponse, SyncError> {
         let url = join_api_url(&self.base_url, &format!("v1/accounts/{account}/streams"))?;
-        self.send_json_response(Method::GET, url, None, true).await
+        self.send_json_response(HttpMethod::Get, url, None, true)
+            .await
     }
 
     /// `PUT /v1/accounts/{a}/streams/{s}/keys/{epoch}/wrapped/{client}`
@@ -335,7 +378,7 @@ impl RelayClient {
         )?;
         let body = serde_json::to_vec(&Body { wrapped })
             .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        self.send_empty_response(Method::PUT, url, Some(body), true)
+        self.send_empty_response(HttpMethod::Put, url, Some(body), true)
             .await
     }
 
@@ -351,7 +394,8 @@ impl RelayClient {
             &self.base_url,
             &format!("v1/accounts/{account}/streams/{stream}/keys/{epoch}/wrapped/{client}"),
         )?;
-        self.send_json_response(Method::GET, url, None, true).await
+        self.send_json_response(HttpMethod::Get, url, None, true)
+            .await
     }
 
     /// `POST /v1/accounts/{a}/events`
@@ -368,7 +412,7 @@ impl RelayClient {
         let body = serde_json::to_vec(&Body { events })
             .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
         let response: AppendResponse = self
-            .send_json_response(Method::POST, url, Some(body), true)
+            .send_json_response(HttpMethod::Post, url, Some(body), true)
             .await?;
         // A block counts from its `received` time, so a relay that answered
         // with a time far ahead would switch the block off on the device that
@@ -398,7 +442,7 @@ impl RelayClient {
             }
         }
         let response: FetchEventsResponse = self
-            .send_json_response(Method::GET, url, None, true)
+            .send_json_response(HttpMethod::Get, url, None, true)
             .await?;
         check_stamps(&response.events, params.after, None, local_now_ms())?;
         Ok(response)
@@ -417,7 +461,15 @@ impl RelayClient {
         after: u64,
         config: SubscribeConfig,
     ) -> Result<Subscription, SyncError> {
-        connect_subscription(&self.base_url, self.signer.as_ref(), account, after, config).await
+        connect_subscription(
+            self.transport.as_ref(),
+            &self.base_url,
+            self.signer.as_ref(),
+            account,
+            after,
+            config,
+        )
+        .await
     }
 
     /// Keeps a subscription alive across disconnects with capped exponential
@@ -435,18 +487,17 @@ impl RelayClient {
 
     async fn send_raw(
         &self,
-        method: Method,
+        method: HttpMethod,
         url: Url,
         body: Option<Vec<u8>>,
         authenticated: bool,
     ) -> Result<Vec<u8>, SyncError> {
         let target = path_and_query(&url);
-        let path = url.path().to_owned();
         let body_bytes = body.as_deref().unwrap_or(&[]);
 
-        let mut req = self.http.request(method.clone(), url);
+        let mut headers = Vec::new();
         if body.is_some() {
-            req = req.header(reqwest::header::CONTENT_TYPE, "application/json");
+            headers.push(("content-type".to_owned(), "application/json".to_owned()));
         }
         if authenticated {
             let auth = sign_request(
@@ -457,38 +508,31 @@ impl RelayClient {
                 body_bytes,
             );
             for (name, value) in auth.headers() {
-                req = req.header(name, value);
+                headers.push((name.to_owned(), value));
             }
         }
-        if let Some(bytes) = body {
-            req = req.body(bytes);
+
+        let resp = self
+            .transport
+            .http(HttpRequest {
+                method,
+                url: url.into(),
+                headers,
+                body,
+                connect_timeout: self.connect_timeout,
+                read_timeout: self.read_timeout,
+            })
+            .await?;
+        let retry_after = parse_retry_after(resp.retry_after.as_deref());
+        if !(200..300).contains(&resp.status) {
+            return Err(error_from_http(resp.status, retry_after, &resp.body));
         }
-
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| SyncError::Transport(format!("{method} {path}: {e}")))?;
-        let status = resp.status();
-        let retry_after = parse_retry_after(
-            resp.headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok()),
-        );
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| SyncError::Transport(format!("{method} {path}: {e}")))?;
-
-        if !status.is_success() {
-            return Err(error_from_http(status.as_u16(), retry_after, &bytes));
-        }
-
-        Ok(bytes.to_vec())
+        Ok(resp.body)
     }
 
     async fn send_json_response<T: DeserializeOwned>(
         &self,
-        method: Method,
+        method: HttpMethod,
         url: Url,
         body: Option<Vec<u8>>,
         authenticated: bool,
@@ -499,7 +543,7 @@ impl RelayClient {
 
     async fn send_empty_response(
         &self,
-        method: Method,
+        method: HttpMethod,
         url: Url,
         body: Option<Vec<u8>>,
         authenticated: bool,

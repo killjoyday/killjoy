@@ -6,23 +6,25 @@ use std::sync::{
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use futures_util::{SinkExt, Stream, StreamExt};
+use futures_util::Stream;
 use mast_model::{AccountId, Envelope, Signer, TimeMs};
-use rand::Rng;
 use serde::Deserialize;
 use tokio::sync::mpsc;
-use tokio_tungstenite::{connect_async, tungstenite, tungstenite::Message};
 use url::Url;
 
 use crate::{
     auth::{build_signed_ws_url, local_now_ms},
-    error::{code_from_status, error_from_http, parse_retry_after},
+    error::RelayErrorCode,
+    runtime::{self, Interval, MonotonicInstant},
+    transport::{Transport, WsIncoming, WsOutgoing},
     types::{check_stamps, SubscribeConfig, SubscribeMessage},
     RelayClient, SyncError,
 };
 
 const PING_FRAME: &str = r#"{"t":"ping"}"#;
 const CHANNEL_CAPACITY: usize = 64;
+/// Relay close code when a client's grant has been revoked (`relay/src/account.ts`).
+const CLOSE_REVOKED: u16 = 4003;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -65,13 +67,13 @@ impl Stream for Subscription {
 }
 
 pub(crate) async fn connect_subscription(
+    transport: &dyn Transport,
     base_url: &Url,
     signer: &dyn Signer,
     account: &AccountId,
     after: u64,
     config: SubscribeConfig,
 ) -> Result<Subscription, SyncError> {
-    let ws_path = format!("/v1/accounts/{account}/subscribe");
     let ws_url = build_signed_ws_url(
         base_url,
         signer,
@@ -81,41 +83,37 @@ pub(crate) async fn connect_subscription(
     )?;
 
     let connect_timeout = config.connect_timeout.max(Duration::from_millis(10));
-    let (ws_stream, _response) =
-        tokio::time::timeout(connect_timeout, connect_async(ws_url.as_str()))
-            .await
-            .map_err(|_| {
-                SyncError::Transport(format!("GET {ws_path}: websocket connect timed out"))
-            })?
-            .map_err(map_connect_error)?;
+    let conn = transport
+        .connect_ws(ws_url.to_string(), connect_timeout)
+        .await?;
 
     let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
     let ping_interval = config.ping_interval.max(Duration::from_millis(10));
     let pong_timeout = config.pong_timeout.max(Duration::from_millis(10));
 
-    tokio::spawn(async move {
-        let (mut sink, mut stream) = ws_stream.split();
+    runtime::spawn(async move {
+        let sink = conn.tx;
+        let mut stream = conn.rx;
         // The last `seq` and `received` delivered on this connection.
         let mut stamps = (after, None);
-        let mut ticker = tokio::time::interval(ping_interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut ticker = Interval::new(ping_interval);
         // Skip the immediate first tick so we wait one full interval before pinging.
         ticker.tick().await;
         // Set when a ping is sent and cleared when any frame arrives from the
         // relay. An already-armed deadline is kept so a later ping cannot push
         // back an earlier unanswered one.
-        let mut pong_deadline: Option<tokio::time::Instant> = None;
+        let mut pong_deadline: Option<MonotonicInstant> = None;
 
         loop {
             tokio::select! {
                 _ = tx.closed() => {
                     let close_wait = pong_timeout.min(Duration::from_secs(1));
-                    let _ = tokio::time::timeout(close_wait, sink.send(Message::Close(None))).await;
+                    let _ = runtime::timeout(close_wait, sink.send(WsOutgoing::Close)).await;
                     break;
                 }
                 _ = async {
                     match pong_deadline {
-                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        Some(deadline) => runtime::sleep_until(deadline).await,
                         None => std::future::pending().await,
                     }
                 } => {
@@ -125,18 +123,24 @@ pub(crate) async fn connect_subscription(
                     break;
                 }
                 _ = ticker.tick() => {
-                    match tokio::time::timeout(
+                    match runtime::timeout(
                         pong_timeout,
-                        sink.send(Message::Text(PING_FRAME.into())),
+                        sink.send(WsOutgoing::Text(PING_FRAME.into())),
                     )
                     .await
                     {
                         Ok(Ok(())) => {
                             pong_deadline
-                                .get_or_insert_with(|| tokio::time::Instant::now() + pong_timeout);
+                                .get_or_insert_with(|| {
+                                    MonotonicInstant::now()
+                                        .checked_add(pong_timeout)
+                                        .unwrap_or_else(MonotonicInstant::now)
+                                });
                         }
-                        Ok(Err(err)) => {
-                            let _ = tx.send(Err(SyncError::Transport(err.to_string()))).await;
+                        Ok(Err(_)) => {
+                            let _ = tx.send(Err(SyncError::Transport(
+                                "websocket sink closed".into(),
+                            ))).await;
                             break;
                         }
                         Err(_) => {
@@ -147,9 +151,9 @@ pub(crate) async fn connect_subscription(
                         }
                     }
                 }
-                maybe_msg = stream.next() => {
+                maybe_msg = stream.recv() => {
                     match maybe_msg {
-                        Some(Ok(Message::Text(text))) => {
+                        Some(Ok(WsIncoming::Text(text))) => {
                             pong_deadline = None;
                             match serde_json::from_str::<WireServerMessage>(text.as_str()) {
                                 Ok(WireServerMessage::Hello { now, head }) => {
@@ -176,17 +180,19 @@ pub(crate) async fn connect_subscription(
                                 }
                             }
                         }
-                        Some(Ok(Message::Ping(payload))) => {
+                        Some(Ok(WsIncoming::Ping(payload))) => {
                             pong_deadline = None;
-                            match tokio::time::timeout(
+                            match runtime::timeout(
                                 pong_timeout,
-                                sink.send(Message::Pong(payload)),
+                                sink.send(WsOutgoing::Pong(payload)),
                             )
                             .await
                             {
                                 Ok(Ok(())) => {}
-                                Ok(Err(err)) => {
-                                    let _ = tx.send(Err(SyncError::Transport(err.to_string()))).await;
+                                Ok(Err(_)) => {
+                                    let _ = tx.send(Err(SyncError::Transport(
+                                        "websocket sink closed".into(),
+                                    ))).await;
                                     break;
                                 }
                                 Err(_) => {
@@ -197,27 +203,25 @@ pub(crate) async fn connect_subscription(
                                 }
                             }
                         }
-                        Some(Ok(Message::Pong(_))) => {
+                        Some(Ok(WsIncoming::Pong)) => {
                             pong_deadline = None;
                         }
-                        Some(Ok(Message::Binary(_))) => {
-                            let _ = tx.send(Err(SyncError::InvalidResponse(
-                                "unexpected binary websocket frame".into(),
-                            ))).await;
-                            break;
-                        }
-                        Some(Ok(Message::Frame(_))) => {
-                            pong_deadline = None;
-                        }
-                        Some(Ok(Message::Close(frame))) => {
-                            let reason = frame
-                                .map(|f| format!("{} ({})", f.code, f.reason))
-                                .unwrap_or_else(|| "server closed connection".into());
-                            let _ = tx.send(Err(SyncError::Disconnected(reason))).await;
+                        Some(Ok(WsIncoming::Closed { code, reason })) => {
+                            let err = if code == Some(CLOSE_REVOKED) {
+                                SyncError::Relay {
+                                    code: RelayErrorCode::Forbidden,
+                                    message: reason,
+                                    status: 403,
+                                    retry_after: None,
+                                }
+                            } else {
+                                SyncError::Disconnected(reason)
+                            };
+                            let _ = tx.send(Err(err)).await;
                             break;
                         }
                         Some(Err(err)) => {
-                            let _ = tx.send(Err(SyncError::Disconnected(err.to_string()))).await;
+                            let _ = tx.send(Err(err)).await;
                             break;
                         }
                         None => {
@@ -233,40 +237,6 @@ pub(crate) async fn connect_subscription(
     });
 
     Ok(Subscription { rx })
-}
-
-fn map_connect_error(err: tungstenite::Error) -> SyncError {
-    match err {
-        tungstenite::Error::Http(resp) => {
-            let status = resp.status().as_u16();
-            let retry_after = parse_retry_after(
-                resp.headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok()),
-            );
-            let body = resp.body().as_deref().unwrap_or(&[]);
-            if !body.is_empty() {
-                return error_from_http(status, retry_after, body);
-            }
-            // tungstenite stops reading after the response headers when a server
-            // flushes headers before the body (as workerd/Cloudflare Workers does),
-            // leaving `body` empty. Fall back to the protocol's 1:1 HTTP status mapping.
-            if let Some(code) = code_from_status(status) {
-                return SyncError::Relay {
-                    code,
-                    message: resp
-                        .status()
-                        .canonical_reason()
-                        .unwrap_or("websocket upgrade rejected")
-                        .to_owned(),
-                    status,
-                    retry_after,
-                };
-            }
-            error_from_http(status, retry_after, body)
-        }
-        other => SyncError::Transport(other.to_string()),
-    }
 }
 
 /// A self-healing subscription that reconnects across disconnects using capped
@@ -290,7 +260,7 @@ impl ResumingSubscription {
         let last_seq = Arc::new(AtomicU64::new(after));
         let shared_seq = Arc::clone(&last_seq);
 
-        tokio::spawn(async move {
+        runtime::spawn(async move {
             let mut attempt: u32 = 0;
 
             'reconnect: loop {
@@ -324,7 +294,7 @@ impl ResumingSubscription {
                         attempt = attempt.saturating_add(1);
                         tokio::select! {
                             _ = tx.closed() => break 'reconnect,
-                            _ = tokio::time::sleep(delay) => continue 'reconnect,
+                            _ = runtime::sleep(delay) => continue 'reconnect,
                         }
                     }
                 };
@@ -391,7 +361,7 @@ impl ResumingSubscription {
                 attempt = attempt.saturating_add(1);
                 tokio::select! {
                     _ = tx.closed() => break 'reconnect,
-                    _ = tokio::time::sleep(delay) => {}
+                    _ = runtime::sleep(delay) => {}
                 }
             }
         });
@@ -430,8 +400,9 @@ pub(crate) fn backoff_with_jitter(attempt: u32, initial: Duration, max: Duration
     let factor = 1u64.checked_shl(shift).unwrap_or(u64::MAX);
     let ceiling = initial_ms.saturating_mul(factor).min(max_ms);
     let half = ceiling / 2;
-    let jitter = if ceiling > half {
-        rand::rng().random_range(0..=(ceiling - half))
+    let span = ceiling.saturating_sub(half);
+    let jitter = if span > 0 {
+        runtime::random_u64() % (span + 1)
     } else {
         0
     };
@@ -441,6 +412,55 @@ pub(crate) fn backoff_with_jitter(attempt: u32, initial: Duration, max: Duration
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::{HttpRequest, HttpResponse, TransportFuture, WsConnection};
+    use mast_model::{ClientId, Signer};
+
+    struct TestSigner(ClientId);
+    impl Signer for TestSigner {
+        fn client(&self) -> &ClientId {
+            &self.0
+        }
+        fn sign(&self, message: &[u8]) -> Vec<u8> {
+            message.to_vec()
+        }
+    }
+
+    struct ScriptedTransport {
+        http_body: Vec<u8>,
+        ws_frames: Vec<WsIncoming>,
+    }
+
+    impl Transport for ScriptedTransport {
+        fn http(&self, _req: HttpRequest) -> TransportFuture<'_, Result<HttpResponse, SyncError>> {
+            let body = self.http_body.clone();
+            Box::pin(async move {
+                Ok(HttpResponse {
+                    status: 200,
+                    retry_after: None,
+                    body,
+                })
+            })
+        }
+
+        fn connect_ws(
+            &self,
+            _url: String,
+            _connect_timeout: Duration,
+        ) -> TransportFuture<'_, Result<WsConnection, SyncError>> {
+            let frames = self.ws_frames.clone();
+            Box::pin(async move {
+                let (out_tx, _out_rx) = mpsc::channel(8);
+                let (in_tx, in_rx) = mpsc::channel(8);
+                for frame in frames {
+                    let _ = in_tx.send(Ok(frame)).await;
+                }
+                Ok(WsConnection {
+                    tx: out_tx,
+                    rx: in_rx,
+                })
+            })
+        }
+    }
 
     #[test]
     fn backoff_is_bounded_and_capped() {
@@ -458,13 +478,16 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn map_connect_error_falls_back_to_status_when_ws_body_is_empty() {
+        use tokio_tungstenite::tungstenite;
+
         let resp = tungstenite::http::Response::builder()
             .status(401)
             .body(Some(Vec::new()))
             .unwrap();
-        let err = map_connect_error(tungstenite::Error::Http(resp));
+        let err = crate::transport::map_connect_error(tungstenite::Error::Http(resp));
         assert_eq!(
             err.relay_code(),
             Some(crate::RelayErrorCode::Unauthenticated)
@@ -475,11 +498,45 @@ mod tests {
             .status(502)
             .body(None)
             .unwrap();
-        let err_502 = map_connect_error(tungstenite::Error::Http(resp_502));
+        let err_502 = crate::transport::map_connect_error(tungstenite::Error::Http(resp_502));
         assert!(matches!(
             err_502,
             SyncError::UnexpectedStatus { status: 502, .. }
         ));
         assert!(err_502.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn custom_transport_handles_http_and_revoked_ws_close_code() {
+        let transport = Arc::new(ScriptedTransport {
+            http_body: br#"{"now":1796500000000}"#.to_vec(),
+            ws_frames: vec![
+                WsIncoming::Text(r#"{"t":"hello","now":1796500000000,"head":0}"#.into()),
+                WsIncoming::Closed {
+                    code: Some(CLOSE_REVOKED),
+                    reason: "4003 (client no longer has a valid grant)".into(),
+                },
+            ],
+        });
+        let signer = Arc::new(TestSigner(
+            ClientId::parse("c_abcdefghijklmnopqrstuvwxyz").unwrap(),
+        ));
+        let client =
+            RelayClient::with_transport("https://relay.example.com", transport, signer).unwrap();
+        let time = client.get_time().await.unwrap();
+        assert_eq!(time.now, TimeMs(1_796_500_000_000));
+
+        let account = AccountId::parse("a_abcdefghijklmnopqrstuvwxyz").unwrap();
+        let mut sub = client
+            .subscribe(&account, 0, SubscribeConfig::default())
+            .await
+            .unwrap();
+        assert!(matches!(
+            sub.next().await,
+            Some(Ok(SubscribeMessage::Hello { head: 0, .. }))
+        ));
+        let err = sub.next().await.unwrap().unwrap_err();
+        assert_eq!(err.relay_code(), Some(RelayErrorCode::Forbidden));
+        assert!(!err.is_retryable());
     }
 }

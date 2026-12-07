@@ -5,16 +5,19 @@
 //! - `GET /v1/links/{id}/answer`
 //! - `PUT /v1/links/{id}/bundle`
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use mast_model::{ClientKind, LinkPurpose};
-use reqwest::Method;
 use serde::Serialize;
 use url::Url;
 
 use crate::auth::join_api_url;
 use crate::client::{DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT};
 use crate::error::{error_from_http, parse_retry_after};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::transport::NativeTransport;
+use crate::transport::{default_transport, HttpMethod, HttpRequest, Transport};
 use crate::types::PairingBoxResponse;
 use crate::SyncError;
 
@@ -25,7 +28,9 @@ pub const DEFAULT_ACCOUNTS_URL: &str = "https://accounts.mast.day";
 #[derive(Clone)]
 pub struct AccountsClient {
     base_url: Url,
-    http: reqwest::Client,
+    transport: Arc<dyn Transport>,
+    connect_timeout: Duration,
+    read_timeout: Duration,
 }
 
 impl AccountsClient {
@@ -40,15 +45,34 @@ impl AccountsClient {
         connect_timeout: Duration,
         read_timeout: Duration,
     ) -> Result<Self, SyncError> {
-        let http = reqwest::Client::builder()
-            .connect_timeout(connect_timeout)
-            .read_timeout(read_timeout)
-            .build()
-            .map_err(|e| SyncError::Transport(e.to_string()))?;
-        Self::with_http_client(base_url, http)
+        let transport = default_transport(connect_timeout, read_timeout)?;
+        Self::with_transport_and_timeouts(base_url, transport, connect_timeout, read_timeout)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_http_client(base_url: &str, http: reqwest::Client) -> Result<Self, SyncError> {
+        Self::with_transport(base_url, Arc::new(NativeTransport::with_http_client(http)))
+    }
+
+    /// Creates a new accounts client using a caller-supplied [`Transport`].
+    pub fn with_transport(
+        base_url: &str,
+        transport: Arc<dyn Transport>,
+    ) -> Result<Self, SyncError> {
+        Self::with_transport_and_timeouts(
+            base_url,
+            transport,
+            DEFAULT_CONNECT_TIMEOUT,
+            DEFAULT_READ_TIMEOUT,
+        )
+    }
+
+    fn with_transport_and_timeouts(
+        base_url: &str,
+        transport: Arc<dyn Transport>,
+        connect_timeout: Duration,
+        read_timeout: Duration,
+    ) -> Result<Self, SyncError> {
         let url = Url::parse(base_url.trim()).map_err(|e| SyncError::InvalidUrl(e.to_string()))?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(SyncError::InvalidUrl(format!(
@@ -58,7 +82,9 @@ impl AccountsClient {
         }
         Ok(Self {
             base_url: url,
-            http,
+            transport,
+            connect_timeout,
+            read_timeout,
         })
     }
 
@@ -97,14 +123,14 @@ impl AccountsClient {
             purpose,
         })
         .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        self.send_raw(Method::POST, url, Some(body)).await?;
+        self.send_raw(HttpMethod::Post, url, Some(body)).await?;
         Ok(())
     }
 
     /// `GET /v1/links/{id}/answer`
     pub async fn get_link_answer(&self, id: &str) -> Result<PairingBoxResponse, SyncError> {
         let url = join_api_url(&self.base_url, &format!("v1/links/{id}/answer"))?;
-        let bytes = self.send_raw(Method::GET, url, None).await?;
+        let bytes = self.send_raw(HttpMethod::Get, url, None).await?;
         serde_json::from_slice(&bytes)
             .map_err(|e| SyncError::InvalidResponse(format!("malformed link answer response: {e}")))
     }
@@ -119,40 +145,35 @@ impl AccountsClient {
         let url = join_api_url(&self.base_url, &format!("v1/links/{id}/bundle"))?;
         let body = serde_json::to_vec(&Body { data: box_b64 })
             .map_err(|e| SyncError::InvalidResponse(e.to_string()))?;
-        self.send_raw(Method::PUT, url, Some(body)).await?;
+        self.send_raw(HttpMethod::Put, url, Some(body)).await?;
         Ok(())
     }
 
     async fn send_raw(
         &self,
-        method: Method,
+        method: HttpMethod,
         url: Url,
         body: Option<Vec<u8>>,
     ) -> Result<Vec<u8>, SyncError> {
-        let label = format!("{method} {}", url.path());
-        let mut req = self.http.request(method, url);
-        if let Some(bytes) = body {
-            req = req
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(bytes);
+        let mut headers = Vec::new();
+        if body.is_some() {
+            headers.push(("content-type".to_owned(), "application/json".to_owned()));
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| SyncError::Transport(format!("{label}: {e}")))?;
-        let status = resp.status().as_u16();
-        let retry_after = parse_retry_after(
-            resp.headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok()),
-        );
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| SyncError::Transport(format!("{label}: {e}")))?;
-        if (200..300).contains(&status) {
-            return Ok(bytes.to_vec());
+        let resp = self
+            .transport
+            .http(HttpRequest {
+                method,
+                url: url.into(),
+                headers,
+                body,
+                connect_timeout: self.connect_timeout,
+                read_timeout: self.read_timeout,
+            })
+            .await?;
+        let retry_after = parse_retry_after(resp.retry_after.as_deref());
+        if (200..300).contains(&resp.status) {
+            return Ok(resp.body);
         }
-        Err(error_from_http(status, retry_after, &bytes))
+        Err(error_from_http(resp.status, retry_after, &resp.body))
     }
 }
