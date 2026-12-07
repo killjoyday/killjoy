@@ -527,3 +527,58 @@ The block that stands for a device's missing rules takes the id `missing_rule_id
 ## Not looked at
 
 Kotlin beyond the editor's mappings and `MissingRules.kt` (read, not run); the SDK's and web app's handling of stamps below what they have read (they keep no floor like the store's); an actual older build beside a new one; the relay's rate limits again; iframe embeds and wrapper pages (YouTube in an embed on another site counts as that site, by design, and isn't listed among muted video's gaps either); and anything on a real phone.
+
+# Stream keys of a revoked device (2026-12-07, outside a review)
+
+A protocol change made outside a review, on `lane/stream-keys`, after a bug found on an emulator. It changes what a device checks before it reads under a stream key, how devices rotate keys after a revocation, and what a device says when it can't read a device's rules. The relay doesn't change.
+
+## The bug
+
+A device that joined an account after the account revoked a device that once announced a stream key couldn't read what was sealed to that key. When some of it was in the `rules` stream, the new device counted the sender as missing rules (`docs/protocol.md`, "Rules log") and blocked everything; when the sender was the root device that made the account, nothing could lift it, since only a root may revoke a root and a root's missing rules can only be given up once it is revoked. Seen on a phone and a desktop joining as new persons and a phone joining as a device of the first person.
+
+**Cause.** `Account::unwrap_key` in the node checked the key's record with `GrantSet::verify_stream_key` at the current time: the record's issuer had to hold a grant *now*. Device B announced epochs 2 and 3 of the `rules` stream while valid (a revocation it made rotated every stream) and was later revoked. A device joining after that refused B's keys, `join` ignored the error, the events sealed to them were dropped ("no key for that stream epoch"), and a heartbeat counting them made their senders count as missing rules. Devices that held the keys before B's revocation weren't affected, since a held key isn't checked again. The TypeScript SDK (and so the web app) already read under such keys: it accepted any record signed by a client of the account. Shown by `mast-node` `a_revoked_devices_key_still_reads_what_was_sealed_to_it` and the `mast-node-e2e` step "a device that rotated the stream keys is revoked…", both of which failed before the fix.
+
+## What changed
+
+**Reading is judged without time.** A record is good to read under if its signature verifies under its issuer's key and the issuer held a valid device grant with `issue: true` at the `registered_at` of one of its own grants (`GrantSet::verify_stream_key_to_read`, and `verifyStreamKeyToRead` in the SDK, which no longer accepts a record from an app or agent either). Encrypting is unchanged: the issuer must hold such a grant now (`verify_stream_key`).
+
+The coordinator's first proposal was to have the relay list each record's `registered_at` and judge the record at that time, as grants are. That was not done, because it protects nothing more and needs the relay:
+
+- **What a relay could do by lying about the time.** The only thing a record's time could decide is whether a record its issuer signed after its revocation is accepted. Under that proposal a dishonest relay accepts such a record and lists it backdated; under the rule chosen, it is accepted anyway. Forward-dating a record would make it refused, which stops readers reading under it: the same as withholding the record, which a relay can always do.
+- **What accepting such a record gives.** Nothing to read: the relay never has the private key, and the removed device B already holds it. Nothing to make count: a record decides only which private key opens an epoch's events, and every event is judged by its own sender's grant at its `received` time. No device encrypts to the epoch, since that needs the issuer to hold a grant now, so only B's own events could be sealed to it, and B's events after its revocation are refused by every device. If the relay lists B's record in place of an honest device's record for the same epoch, readers can't open that device's events under it and, for `rules` events, block everything until the key is right: the same as withholding them. A device thief who held B before it was revoked could in any case have signed records for many future epochs then, which the `registered_at` rule would accept as made while B was valid. So it is no worse than before the change, when B made the key while valid and readers accepted it.
+- **What the rule does rely on.** The grant listing's `registered_at`, as for every event: whether B's grant was ever valid. A relay can't forge a grant, and the existing protections for grant times (the pinned version 1 cut-off, the chain judged at each grant's registration) are unchanged.
+
+So, plainly: for reading under a key, nothing beyond the issuer's signature and its having once been a device that may issue is checked, and nothing more is needed, because a key can only open what was sealed to it and opening an event never makes it count.
+
+**A device that can't get a key says so.** `join` still continues when a key won't unwrap or wasn't wrapped to it (one missing key shouldn't stop a device joining; it blocks everything instead, which is stricter), and every refresh asks again for each listed epoch it holds no key for. What changed: each event dropped for want of a key is noted with its stream, epoch and sender (`node/unreadable` in the store), and `GET /releases` marks a device whose `rules` events were dropped this way as `unreadable`. The dashboard and the Android app say: "Rules from *device* reached this device locked with a key it was never given, so it can't read them. It asks for the key again each time it syncs." The note is forgotten once the key arrives.
+
+**A key that arrives late is read under.** When a refresh brings a key for an epoch whose record the device had listed before, the device reads that stream again from the start and takes in what it doesn't hold, through the same checks as the catch-up read of the `rules` stream (signature, the sender's grant at `received`, the stamp check below the cursor). A device left stuck by an older build has exactly that: the record listed, no key, the events dropped. After updating, its first refresh (at start) takes the key, reads the stream again and lifts the block. The `mast-node-e2e` step puts a device in that state (through a proxy that won't hand over the revoked device's keys, then with the store's notes removed) and checks it recovers when started again.
+
+**Rotation catches what a revoking device missed.** The question was why rotation on revocation didn't protect later events. It does in the normal case: the device that revokes announces a new epoch of every stream to the remaining readers at once, so events after the revocation are sealed to keys B never had. The emulator's case was this normal case; the bug was only in reading. But looking at it found three gaps, now closed:
+
+1. A rotation cut off half way (the relay unreachable after the revocation registered, or the app killed) was never finished. Every other device kept encrypting to the old epoch, which B holds.
+2. The new epoch was the revoking device's current epoch plus one. A device that loaded its store after B's revocation takes the newest epoch it can encrypt to now, which can be older than B's newest, so its rotation could collide with B's epoch and, on the relay's conflict, was skipped as "another device rotated first".
+3. That conflict was taken on trust: the epoch's record was never checked.
+
+Now a rotation goes above every epoch listed for the stream, its record's `issued_at` is after every revocation the device knows of, and every device that may issue, whenever it refreshes the account (at start, on reconnecting, every 15 minutes), rotates any stream whose current epoch was announced at or before the revocation of a client that could read it (`State::stale_streams`). A conflict is judged by that check at the next refresh. The `mast-node-e2e` step cuts off the revoking device's rotation and checks it rotates when started again. `issued_at` is the announcing device's claim; an honest device announcing after a revocation it knows of stamps it after, and a key made before a revocation by a device later stolen is never one to encrypt to after that device's revocation anyway. An older build's rotation may be stamped a few milliseconds early by its clock estimate, which costs one extra rotation.
+
+**Left as it was.** Between a revocation and a device's next refresh, that device keeps encrypting to its current epoch, which B may hold. An honest relay refuses B every read from the moment the revocation is registered, so this matters only with a relay that serves B. Such a relay can also keep B reading longer by withholding the revocation and the new keys from other devices; the device that revoked B stops encrypting to B's keys at once whatever the relay does. Against a relay that colludes with a removed device, confidentiality of what other devices send next rests on them hearing of the revocation.
+
+## Older builds, older relays
+
+The relay doesn't change, so a new device with an old relay and an old device with a new relay are the same as both new or both old. Between builds:
+
+| | What happens | Can anything open? |
+|---|---|---|
+| New device joins after a revocation | Reads the revoked device's keys; holds every device's rules | No: reading changes nothing a rule counts |
+| Old device joins after a revocation | As before the fix: blocks everything for the revoked device | No: stricter |
+| Old device stuck, then updated | Takes the keys at its first refresh, reads the streams again, lifts the block it shouldn't have had | No: it lifts only the missing-rules block, once it holds the rules |
+| New and old devices, a revocation by an old build cut off half way | The new device rotates at its next refresh; the old one picks up the new epoch | No |
+| Old SDK or web app | Already read under such keys (any client's signed record); new one accepts only a device that could issue | No |
+| An app or agent's record | Was accepted for reading by the old SDK; refused now | No: a refused key only stops reading |
+
+`MissingRules.unreadable` is a new optional field (omitted when false): an older dashboard or app ignores it and shows the older wording. The web app reads through the SDK, which reports a key it can't use among its access problems rather than per device; it doesn't set the field.
+
+## Sync said "Connected" for two minutes on a removed phone
+
+The relay closes a revoked client's subscription the moment it registers the revocation, and the node's reconnect is refused at once, so an idle node that hears the close says it was removed within about a second: the `mast-node-e2e` step measures it on a local relay and requires under 10 seconds. The node shows "Connected" until its subscription reports an error it can't retry. On the phone, where the close frame wasn't seen for about two minutes, the likeliest cause is a connection the phone's network or Android's background limits had left half open: the subscription sends a ping every 30 seconds, the relay answers a ping from a revoked client by closing, and a write on a dead connection fails only when the system's TCP retransmission gives up. Not reproduced here (no emulator was used); nothing in the code waits two minutes on purpose. If it matters, a subscription could treat a ping that gets no pong within a few seconds as a dropped connection.
