@@ -53,7 +53,9 @@
     "EMAIL_FROM_ADDRESS": "sign-in@mast.day",
     "EMAIL_FROM_NAME": "Mast",
     // Providers without a client id are not offered.
-    "GOOGLE_CLIENT_ID": "",
+    "GOOGLE_CLIENT_ID": "594290207436-gkfvte0c7aehcfc0tq56ken4m2udbdt6.apps.googleusercontent.com",
+    // GitHub: OAuth App "Mast" in the mastday organisation, client id Ov23liWEObNVrbrl1pdu.
+    // Left empty, so not offered, until its client secret is set as a Worker secret.
     "GITHUB_CLIENT_ID": "",
     // Never set to "1" in production.
     "DEV_EMAIL_OUTBOX": "0",
