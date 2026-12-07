@@ -537,6 +537,22 @@ Accept an open proposal. Takes no body. Performs the proposed `add` (with this d
 
 Decline an open proposal. Optional body `{ "reason": "…" }`. Records a `proposal_declined` attestation in `state` without applying any rule change. Response `{ "event": "01J…" }`. `not_found` for an unknown proposal; `conflict` if already answered.
 
+## Unlock grants
+
+Endpoints for blocks with `WayHow::Approval` (`docs/protocol.md`, "Unlock grants").
+
+### `POST /rules/{id}/unlock-requests`
+
+Send a `core/unlock_request` in the `rules` stream asking the approver named by rule `id` for a temporary unlock. Optional body `{ "note"?: "…", "expires_in_ms"?: 3600000 }` (`note` at most 500 characters; `expires_in_ms` between 1 minute and 24 hours, default 1 hour). Refused if the rule is retired, already lifted, has an open request, has hit its daily/weekly cap, is within the 5-minute cooldown after a decline or expiry, or its approver is no longer valid. Response `{ "event", "expires_at", "way" }`.
+
+### `GET /unlock-requests?status&for_me&rule`
+
+List unlock requests on live approval rules, newest first. Optional query parameters: `status` (`pending_sync`, `open`, `granted`, `declined`, `expired`), `for_me=true` (only requests this device/person may answer), and `rule` (`r_…`). Response `{ "requests": [ UnlockRequestView ] }`. Carries no usage data.
+
+### `POST /unlock-requests/{event}/answer`
+
+Grant or decline an open `core/unlock_request`, recording a `core/unlock_answer` in this client's `ext` stream. Body `{ "decision": "grant" | "decline", "note"?: "…" }`. Refused (`forbidden`) if the caller is not the rule's approver, or (`conflict`) if the request is expired, unsynced, already answered, or the rule's cap is exhausted. Response `{ "event", "request", "decision", "lifted_until"? }`.
+
 ## Browser
 
 Endpoints called by the browser extension's native messaging host (`mast native-host`) to report the active site inside a browser and receive enforcement decisions. See `docs/browser.md` for how the node wires these into tracking, silence handling and rule re-checks.
@@ -642,12 +658,17 @@ Response:
 | `mast rule accept <id>` | `POST /rules/{id}/accept` |
 | `mast rule way <id>` | `GET /rules`: the block's way through and where it stands, in the Android app's words |
 | `mast rule pass <id>`, `ask <id>`, `claim <id>` | `POST /rules/{id}/way` with `pass`, `ask` or `claim` |
+| `mast unlock request <rule> [--note --expires-in]` | `POST /rules/{id}/unlock-requests` |
+| `mast unlock list [--status --for-me --rule]` | `GET /unlock-requests` |
+| `mast unlock grant/decline <event> [--note]` | `POST /unlock-requests/{event}/answer` |
+| `mast agent pair --relay <url> --name <name> [--dir <dir>]` | Pairs a standalone `ClientKind::Agent` identity directly with the relay and writes `<dir>/agent.json` (mode 0600) |
+| `mast agent status [--dir <dir>]` | Shows the paired agent's client id, grant summary and readable streams |
 | `mast retirement cancel <event>` | `POST /retirements/{event}/cancel` |
 | `mast map add/remove <member> --category or --service` | `POST /mappings` |
 | `mast decide --app/--domain` | `GET /decide` |
 | `mast attest <kind> [--subject --value --detail]` | `POST /attestations`; refuses `pass`, `scan` and `earned`, pointing to `mast rule pass`, `ask` or `claim` |
 | `mast open [--print]` | Opens the dashboard, signed in (see [Loopback and the dashboard](#loopback-and-the-dashboard)) |
-| `mast mcp [--max-retire-hours N]` | The MCP server below |
+| `mast mcp [--max-retire-hours N] [--agent <dir>]` | The MCP server below (local `mastd` mode by default, or paired agent-identity mode against the relay with `--agent`) |
 | `mast service install/uninstall/status` | Nothing: manages the systemd user unit for `mastd`; `status` also calls `GET /status`. See `docs/linux.md` |
 
 Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago), `HH:MM` (today), `YYYY-MM-DD`, `YYYY-MM-DD HH:MM` or milliseconds. Durations are like `90s`, `45m`, `1h20m`, `2d`. Matchers are `category:video`, `service:youtube`, `app:…`, `domain:…`, `section:youtube/shorts` or `device:c_…`. Actions are `block`, `block-close`, `inform`, `intent`, `grayscale`, `hide-section`, `hold-notifications`, `lock-out`, `wait:30s`, `slow:150` (kbps) or `task:math`. Template commands take `--target` (repeatable), `--all-except` or `--everything`, plus `--retire-delay` (default as for the templates above), `--name`, `--zone` and `--day-resets`. `mast limit` and `mast loop` default to `block-close`.
@@ -667,6 +688,8 @@ Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago)
 | `decide(app?, domain?)` | `GET /decide`: resolved activity labels and currently restricting rules |
 | `explain_rule(rule)` | `GET /rules/{id}/explain`: piece-by-piece breakdown of what a rule's target aggregates counted |
 | `lookup_catalog(query?, category?, limit?)` | Built-in `mast-catalog`: search category paths, services, domains and site sections |
+| `list_unlock_requests(status?, for_me?, rule?)` | `GET /unlock-requests` (or relay `rules` + own `ext` in `--agent` mode); defaults to `status: "open"`, `for_me: true` |
+| `answer_unlock_request(request, decision, note?)` | `POST /unlock-requests/{event}/answer` (or seals `core/unlock_answer` to own `ext` in `--agent` mode) |
 | `add_block(rule)` | `POST /rules`, refusing anything but a block within the limits below |
 | `add_block_from_template(template, params)` | `POST /rules/from-template`, enforcing the same retirement cap (timed `focus_session` and `lock_now` templates must end within the cap) |
 | `propose(add?, retire?, mapping?, reason)` | `POST /events` with a `core/proposal`; `add` is filled in like `POST /rules` (new id, this device's person); `mapping` is a `core/mapping` body, checked before it is filed |

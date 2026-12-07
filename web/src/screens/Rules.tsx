@@ -211,20 +211,28 @@ function WayThrough({ state, compact = false }: { state: RuleState; compact?: bo
   const c = ctx.value;
   const way = state.way_through!;
   const [open, setOpen] = useState(false);
+  const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const device = !webApp.value;
   const at = wayNow(way, c.zone, c.now, device);
   const use = wayUse(way.way);
+  const isApproval = way.way.how.kind === 'approval';
   const offline = connection.value === 'offline';
   const name = state.rule.name || 'this rule';
 
   const act = async () => {
-    if (!use) return;
+    if (!use && !isApproval) return;
     setBusy(true);
     setError(null);
     try {
-      await api.useWay(state.rule.id, use);
+      if (isApproval) {
+        const trimmed = note.trim();
+        await api.requestUnlock(state.rule.id, trimmed ? { note: trimmed } : {});
+        setNote('');
+      } else if (use) {
+        await api.useWay(state.rule.id, use);
+      }
       setOpen(false);
       void refreshRules();
     } catch (e) {
@@ -259,7 +267,23 @@ function WayThrough({ state, compact = false }: { state: RuleState; compact?: bo
         onClose={() => setOpen(false)}
       >
         <p>{wayText(way.way)}</p>
-        <p class="muted">It counts on every device, and the relay stamps the time, so changing a clock doesn’t change it.</p>
+        {isApproval ? (
+          <div style={{ marginTop: '12px' }}>
+            <label class="field-label" for={`unlock-note-${state.rule.id}`}>
+              Note for your approver (optional)
+            </label>
+            <input
+              id={`unlock-note-${state.rule.id}`}
+              type="text"
+              maxLength={500}
+              placeholder="e.g. Finished the chapter draft"
+              value={note}
+              onInput={(e) => setNote(e.currentTarget.value)}
+            />
+          </div>
+        ) : (
+          <p class="muted">It counts on every device, and the relay stamps the time, so changing a clock doesn’t change it.</p>
+        )}
       </Confirm>
     </>
   );

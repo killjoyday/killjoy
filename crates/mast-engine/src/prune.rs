@@ -171,9 +171,12 @@ impl Engine {
 
         // Foreground intervals stand for usage only together with the
         // presence intervals that overlap them, so those stay as long as any
-        // kept foreground interval reaches them.
+        // kept foreground interval reaches them. Similarly, any kept
+        // `core/unlock_answer` referencing a request pins both that request
+        // and every other answer to the same request (so an earlier decline
+        // is never dropped while a later grant for the same request stays).
         let mut presence_cut = own_cut;
-        let keeps = |e: &Stored, presence_cut: TimeMs| -> bool {
+        let keeps_base = |e: &Stored, presence_cut: TimeMs| -> bool {
             let Some(received) = e.received else {
                 // Not sent yet: the stamped copy will replace it.
                 return true;
@@ -206,6 +209,7 @@ impl Engine {
                 | Parsed::Mapping(_)
                 | Parsed::Approval { .. }
                 | Parsed::Accept { .. } => true,
+                Parsed::UnlockRequest(req) => req.expires_at > time,
                 Parsed::Usage { seconds, .. } => {
                     let end = e.body.time.plus(i64::from(*seconds) * TimeMs::SECOND);
                     &e.sender == me && end >= own_cut
@@ -225,15 +229,36 @@ impl Engine {
                 _ => latest.holds(e),
             }
         };
+        let mut pinned_requests: BTreeSet<&EventId> = BTreeSet::new();
         for e in self.events.values() {
             if matches!(
                 e.parsed,
                 Parsed::Foreground { .. } | Parsed::Floating { .. }
-            ) && keeps(e, own_cut)
+            ) && keeps_base(e, own_cut)
             {
                 presence_cut = presence_cut.min(e.body.time);
             }
+            if let Parsed::UnlockAnswer(ans) = &e.parsed {
+                if keeps_base(e, own_cut) {
+                    if let Some(req_id) = &ans.request {
+                        pinned_requests.insert(req_id);
+                    }
+                }
+            }
         }
+        let keeps = |e: &Stored, presence_cut: TimeMs| -> bool {
+            if keeps_base(e, presence_cut) {
+                return true;
+            }
+            match &e.parsed {
+                Parsed::UnlockRequest(_) => pinned_requests.contains(&e.id),
+                Parsed::UnlockAnswer(ans) => ans
+                    .request
+                    .as_ref()
+                    .is_some_and(|req_id| pinned_requests.contains(req_id)),
+                _ => false,
+            }
+        };
         let dropped: Vec<EventId> = self
             .events
             .values()

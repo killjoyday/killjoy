@@ -78,6 +78,7 @@ fn scan_rule() -> Rule {
             source: Source::Events {
                 kind: "app.tag/scan".into(),
                 from: None,
+                from_person: None,
                 field: None,
                 matching: Default::default(),
             },
@@ -183,6 +184,7 @@ fn exits_used_can_be_counted() {
             source: Source::Events {
                 kind: "core/receipt".into(),
                 from: None,
+                from_person: None,
                 field: None,
                 matching,
             },

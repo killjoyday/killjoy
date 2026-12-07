@@ -135,8 +135,18 @@ fun RuleDetail(nav: Nav, id: String) {
                     },
                 )
             }
-            val customLabel = rule.exitLabel?.takeIf { it.isNotBlank() }
+            val customLabel = if (exit?.how is ExitHow.Approval) null else rule.exitLabel?.takeIf { it.isNotBlank() }
             val customUrl = rule.exitUrl?.takeIf { it.startsWith("https://") }
+            if (exit?.how is ExitHow.Approval) {
+                val approval = exit.how as ExitHow.Approval
+                approval.condition?.takeIf { it.isNotBlank() }?.let { Fact("Condition", it) }
+                if (rule.exit?.approverValid == false) {
+                    Fact("Approver", "No longer has access")
+                }
+                rule.exit?.openRequest?.let { req ->
+                    Fact("Unlock request", "Waiting (expires ${atTime(req.expiresAt, now)})")
+                }
+            }
             if (customLabel != null || customUrl != null) {
                 Fact("Temporary access", customLabel ?: AccountWords.relayHost(customUrl!!))
                 if (customUrl != null) {

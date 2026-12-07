@@ -7,7 +7,8 @@ use mast_model::{
     Action, Attestation, Body, Cancel, ClientId, Condition, Context, Contribution, Decoded,
     EventId, Floating, Foreground, Front, Heartbeat, Mapping, PersonId, Presence, PresenceState,
     Receipt, ReceiptKind, Release, Retire, RetireTerms, Rule, RuleId, RuleKind, RuleTime, Session,
-    SessionKind, Silence, StreamId, Target, TimeMs, Usage, MODEL_VERSION,
+    SessionKind, Silence, StreamId, Target, TimeMs, UnlockAnswer, UnlockRequest, Usage,
+    MODEL_VERSION,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -76,6 +77,10 @@ pub(crate) enum Parsed {
     Accept {
         rule_event: Option<String>,
     },
+    /// A `core/unlock_request` in `rules`.
+    UnlockRequest(UnlockRequest),
+    /// A `core/unlock_answer` in an approver's `ext` stream.
+    UnlockAnswer(UnlockAnswer),
     /// A `core/receipt` of kind `exit_used`.
     ExitReceipt {
         rule: Option<RuleId>,
@@ -142,6 +147,8 @@ impl Parsed {
                     Self::Other
                 }
             }),
+            "core/unlock_request" => read(data).map(Self::UnlockRequest),
+            "core/unlock_answer" => read(data).map(Self::UnlockAnswer),
             "core/receipt" => read::<Receipt>(data).map(|r| {
                 if r.kind == ReceiptKind::ExitUsed {
                     Self::ExitReceipt { rule: r.rule }

@@ -76,6 +76,10 @@ impl Account {
         self.0.proposals(now).map_err(thrown)
     }
 
+    pub fn unlock_requests(&self, query: &str, now: f64) -> Result<String, JsError> {
+        self.0.unlock_requests(query, now).map_err(thrown)
+    }
+
     pub fn devices(&self, now: f64) -> Result<String, JsError> {
         self.0.devices(now).map_err(thrown)
     }

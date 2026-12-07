@@ -1,6 +1,7 @@
 //! `mast`: the command line client of the local API, and `mast mcp`, the MCP
 //! server for agents. See `docs/local-api.md`.
 
+mod agent;
 mod browser;
 mod commands;
 mod format;
@@ -169,9 +170,24 @@ pub enum Command {
     },
     /// Run the MCP server on stdin and stdout.
     Mcp {
-        /// The longest retirement delay of a block an agent may add, in hours.
+        /// The longest retirement delay of a block an agent may add, in hours
+        /// (local mastd mode only).
         #[arg(long, default_value_t = 24)]
         max_retire_hours: u64,
+        /// Run in paired agent-identity mode using `<DIR>/agent.json` (created by
+        /// `mast agent pair`) instead of talking to local mastd.
+        #[arg(long, value_name = "DIR")]
+        agent: Option<PathBuf>,
+    },
+    /// Pair or inspect a standalone agent identity (for `mast mcp --agent`).
+    Agent {
+        #[command(subcommand)]
+        command: AgentCommand,
+    },
+    /// Request, list, grant or decline approval unlocks.
+    Unlock {
+        #[command(subcommand)]
+        command: UnlockCommand,
     },
     /// Run the browser native messaging host on stdin and stdout.
     NativeHost {
@@ -702,6 +718,71 @@ pub struct BrowserSelectArgs {
     pub zen: bool,
     #[arg(long)]
     pub all: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentCommand {
+    /// Pair a new standalone agent identity with an account on a relay.
+    Pair {
+        /// Relay URL (e.g. https://relay.example.net).
+        #[arg(long)]
+        relay: String,
+        /// Display name for this agent (e.g. "Claude").
+        #[arg(long)]
+        name: String,
+        /// Where to save `agent.json`. Defaults to `$XDG_CONFIG_HOME/mast/agent`.
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+    /// Show the paired agent's client id, grant summary and readable streams.
+    Status {
+        /// Directory holding `agent.json`. Defaults to `$XDG_CONFIG_HOME/mast/agent`.
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UnlockCommand {
+    /// Ask the rule's approver for a temporary unlock.
+    Request {
+        /// The rule id (`r_…`).
+        rule: String,
+        /// Optional short note for the approver (at most 500 characters).
+        #[arg(long)]
+        note: Option<String>,
+        /// How long the request stays open (e.g. `30m`, `1h`). Default 1h.
+        #[arg(long)]
+        expires_in: Option<String>,
+    },
+    /// List unlock requests visible on this device.
+    List {
+        /// Filter by status (`open`, `pending_sync`, `granted`, `declined`, `expired`).
+        #[arg(long)]
+        status: Option<String>,
+        /// Only show requests this device/person is permitted to answer.
+        #[arg(long)]
+        for_me: bool,
+        /// Only show requests for this rule (`r_…`).
+        #[arg(long)]
+        rule: Option<String>,
+    },
+    /// Grant an open unlock request (`core/unlock_answer`).
+    Grant {
+        /// The unlock request event id (`e_…`).
+        event: String,
+        /// Optional short note for the requester.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Decline an open unlock request (`core/unlock_answer`).
+    Decline {
+        /// The unlock request event id (`e_…`).
+        event: String,
+        /// Optional short note explaining why.
+        #[arg(long)]
+        note: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

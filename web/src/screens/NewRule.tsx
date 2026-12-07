@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import { ApiError } from '../api/client';
-import type { Action, Matcher, RetireTerms, Source, Target, Template, TemplateName } from '../api/types';
+import type { Action, Approver, Matcher, RetireTerms, Source, Target, Template, TemplateName, WayCap } from '../api/types';
 import { item, type Item } from '../lib/builder';
 import { retireText, ruleParagraph, ruleSentence } from '../lib/describe';
 import { durationWords } from '../lib/format';
@@ -183,6 +183,12 @@ export function TemplateForm({ name }: { name: TemplateName }) {
   const [earnFrom, setEarnFrom] = useState('');
   const [atLeast, setAtLeast] = useState(50);
   const [grantsMs, setGrantsMs] = useState(30 * 60_000);
+  const [approverKey, setApproverKey] = useState('');
+  const [condition, setCondition] = useState('');
+  const [opensMinutes, setOpensMinutes] = useState(15);
+  const [capEnabled, setCapEnabled] = useState(true);
+  const [capCount, setCapCount] = useState(2);
+  const [capPer, setCapPer] = useState<'day' | 'week'>('day');
   const [terms, setTerms] = useState<TermsState>({ delayMs: name === 'focus_session' || name === 'lock_now' ? 0 : 24 * 3600_000, zone: 'device', dayResets: 240 });
   const [review, setReview] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -193,6 +199,27 @@ export function TemplateForm({ name }: { name: TemplateName }) {
   const retire: RetireTerms = { delay_ms: terms.delayMs };
   const time = { zone: terms.zone, day_resets: terms.dayResets };
   const earned: Source = { events: { type: earnType.trim(), ...(earnField.trim() ? { field: earnField.trim() } : {}), ...(earnFrom ? { from: earnFrom } : {}) } };
+
+  const validApprovers: Array<{ key: string; label: string; approver: Approver }> = (() => {
+    const out: Array<{ key: string; label: string; approver: Approver }> = [];
+    const seenPeople = new Set<string>();
+    for (const d of devices.value ?? []) {
+      if (!d.valid) continue;
+      if (d.kind === 'agent' || d.kind === 'app') {
+        out.push({ key: `client:${d.id}`, label: `${d.name || d.id} (${d.kind})`, approver: { kind: 'client', client: d.id } });
+      } else if (d.kind === 'device' && c.person && d.person !== c.person && !seenPeople.has(d.person)) {
+        seenPeople.add(d.person);
+        out.push({
+          key: `person:${d.person}`,
+          label: c.people?.[d.person] ?? `Person ${d.person.slice(0, 10)}…`,
+          approver: { kind: 'person', person: d.person },
+        });
+      }
+    }
+    return out;
+  })();
+  const selectedApprover = validApprovers.find((a) => a.key === approverKey) ?? validApprovers[0];
+  const approvalCap: WayCap | undefined = capEnabled ? { count: Math.max(1, capCount), per: capPer } : undefined;
 
   const template: Template = (() => {
     switch (name) {
@@ -208,6 +235,20 @@ export function TemplateForm({ name }: { name: TemplateName }) {
         return { template: name, params: { target, limit_seconds: Math.round(limitMs / 1000), earned, at_least: atLeast, grants_ms: grantsMs, time, retire } };
       case 'lock_now':
         return { template: name, params: { duration_ms: durationMs, allow: allow.map((a) => a.value), time, retire } };
+      case 'ask_someone':
+        return {
+          template: name,
+          params: {
+            target,
+            approver: selectedApprover?.approver ?? { kind: 'client', client: 'c_aaaaaaaaaaaaaaaaaaaaaaaaaa' },
+            ...(condition.trim() ? { condition: condition.trim() } : {}),
+            opens_minutes: Math.max(1, opensMinutes),
+            ...(approvalCap ? { cap: approvalCap } : {}),
+            action: actions.map((a) => a.value),
+            time,
+            retire,
+          },
+        };
     }
   })();
 
@@ -219,6 +260,8 @@ export function TemplateForm({ name }: { name: TemplateName }) {
   if (name === 'break_the_loop' && (opens < 1 || withinMs <= 0)) problems.push('Give a number of opens and a window longer than zero.');
   if ((name === 'daily_limit' || name === 'break_the_loop') && actions.length === 0) problems.push('Add at least one action.');
   if (name === 'earn_it' && !earnType.trim()) problems.push('Name the event that earns the exit.');
+  if (name === 'ask_someone' && !selectedApprover) problems.push('Admit an agent/app or invite another person first so there is someone to approve unlocks.');
+  if (name === 'ask_someone' && opensMinutes < 1) problems.push('Unlock duration must be at least 1 minute.');
   const offline = connection.value === 'offline';
 
   const save = async () => {
@@ -352,6 +395,71 @@ export function TemplateForm({ name }: { name: TemplateName }) {
               </Field>
               <Field label="Then lift it for">
                 <DurationInput label="Lift for" value={grantsMs} onChange={setGrantsMs} />
+              </Field>
+            </div>
+          </Step>
+        )}
+
+        {name === 'ask_someone' && (
+          <Step
+            title="Who approves"
+            help="When blocked, you send a request. The approver checks your condition and grants a temporary unlock for the duration you set here."
+          >
+            <div class="fields">
+              <Field label="Approver">
+                {validApprovers.length === 0 ? (
+                  <p class="muted small">No admitted agents, apps, or other people on this account yet.</p>
+                ) : (
+                  <select value={selectedApprover?.key ?? ''} onChange={(e) => setApproverKey(e.currentTarget.value)}>
+                    {validApprovers.map((a) => (
+                      <option key={a.key} value={a.key}>
+                        {a.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </Field>
+              <Field label="Condition" help="Plain text stored in the rule. Shown to the approver when you ask.">
+                <input
+                  type="text"
+                  maxLength={500}
+                  placeholder="e.g. Show 500 words written today"
+                  value={condition}
+                  onInput={(e) => setCondition(e.currentTarget.value)}
+                />
+              </Field>
+              <Field label="Each approval opens it for (minutes)">
+                <input
+                  type="number"
+                  min={1}
+                  max={240}
+                  value={opensMinutes}
+                  onInput={(e) => setOpensMinutes(Math.max(1, Math.round(Number(e.currentTarget.value))))}
+                />
+              </Field>
+              <Field label="Cap">
+                <div class="row">
+                  <label class="check">
+                    <input type="checkbox" checked={capEnabled} onChange={(e) => setCapEnabled(e.currentTarget.checked)} />
+                    Limit to
+                  </label>
+                  {capEnabled && (
+                    <>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        style={{ width: '72px' }}
+                        value={capCount}
+                        onInput={(e) => setCapCount(Math.max(1, Math.round(Number(e.currentTarget.value))))}
+                      />
+                      <select value={capPer} onChange={(e) => setCapPer(e.currentTarget.value as 'day' | 'week')}>
+                        <option value="day">per day</option>
+                        <option value="week">per week</option>
+                      </select>
+                    </>
+                  )}
+                </div>
               </Field>
             </div>
           </Step>

@@ -12,6 +12,7 @@ import type {
   AccountLinkStarted,
   AccountLinkState,
   AccountSignInStatus,
+  AnswerUnlock,
   ClockStatus,
   CreateAccount,
   Decision,
@@ -34,6 +35,7 @@ import type {
   ProposalAccepted,
   Proposals,
   Recorded,
+  RequestUnlock,
   RetireStarted,
   RuleAccepted,
   WayUse,
@@ -48,6 +50,10 @@ import type {
   StreamClass,
   Template,
   TimeMs,
+  UnlockAnswered,
+  UnlockRequestCreated,
+  UnlockRequests,
+  UnlockRequestsQuery,
   UsageDetail,
   UsageSummary,
   GroupBy,
@@ -234,6 +240,19 @@ export class Api {
   acceptRule = (id: string) => this.post<RuleAccepted>(`/rules/${encodeURIComponent(id)}/accept`);
   /** Uses a block's way through; the device checks it first. */
   useWay = (id: string, use: WayUse) => this.post<WayUsed>(`/rules/${encodeURIComponent(id)}/way`, { use });
+  /** Requests a temporary approval unlock on a block. */
+  requestUnlock = (id: string, body: RequestUnlock = {}) =>
+    this.post<UnlockRequestCreated>(`/rules/${encodeURIComponent(id)}/unlock-requests`, body);
+  /** Lists unlock requests visible to this device. */
+  unlockRequests = (q: UnlockRequestsQuery = {}) =>
+    this.get<UnlockRequests>('/unlock-requests', {
+      ...(q.status ? { status: q.status } : {}),
+      ...(q.for_me ? { for_me: 'true' } : {}),
+      ...(q.rule ? { rule: q.rule } : {}),
+    });
+  /** Grants or declines an open unlock request. */
+  answerUnlockRequest = (event: string, body: AnswerUnlock) =>
+    this.post<UnlockAnswered>(`/unlock-requests/${encodeURIComponent(event)}/answer`, body);
   cancelRetirement = (event: string) => this.post<Recorded>(`/retirements/${encodeURIComponent(event)}/cancel`);
   changeMapping = (mapping: Mapping) => this.post<Recorded>('/mappings', mapping);
   decide = (q: { app?: string; domain?: string }) => this.get<Decision>('/decide', q);

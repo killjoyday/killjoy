@@ -12,13 +12,13 @@
 use anyhow::Result;
 use mast_api::client::{Client, ClientError};
 use mast_api::{
-    DecideQuery, EventsQuery, GroupBy, NewEvent, NewRule, Order, Template, UsageDetailQuery,
-    UsageSummaryQuery,
+    AnswerUnlock, DecideQuery, EventsQuery, GroupBy, NewEvent, NewRule, Order, Template,
+    UnlockRequestStatus, UnlockRequestsQuery, UsageDetailQuery, UsageSummaryQuery,
 };
 use mast_catalog::Catalog;
 use mast_model::{
-    Action, ClientId, Condition, Exit, Mapping, PersonId, Proposal, RetireTerms, RuleId, RuleKind,
-    RuleTime, Silence, Target, TimeMs, MODEL_VERSION,
+    Action, ClientId, Condition, EventId, Exit, Mapping, PersonId, Proposal, RetireTerms, RuleId,
+    RuleKind, RuleTime, Silence, Target, TimeMs, UnlockDecision, MODEL_VERSION,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -26,8 +26,17 @@ use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabiliti
 use rmcp::{schemars, tool, tool_handler, tool_router, ErrorData, ServerHandler, ServiceExt};
 use serde::{Deserialize, Serialize};
 
+use crate::agent::AgentClient;
+
 pub async fn serve(client: Client, max_retire_ms: u64) -> Result<()> {
     let server = MastMcp::new(client, max_retire_ms);
+    let running = server.serve(rmcp::transport::stdio()).await?;
+    running.waiting().await?;
+    Ok(())
+}
+
+pub async fn serve_agent(agent: AgentClient) -> Result<()> {
+    let server = AgentMcp::new(agent);
     let running = server.serve(rmcp::transport::stdio()).await?;
     running.waiting().await?;
     Ok(())
@@ -171,8 +180,8 @@ pub struct AddBlockParams {
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct AddBlockFromTemplateParams {
-    /// One of the six rule templates (`daily_limit`, `bedtime`, `focus_session`,
-    /// `break_the_loop`, `earn_it`, `lock_now`) with its `params`.
+    /// One of the seven rule templates (`daily_limit`, `bedtime`, `focus_session`,
+    /// `break_the_loop`, `earn_it`, `lock_now`, `ask_someone`) with its `params`.
     #[serde(flatten)]
     pub template: SchemaValue<Template>,
 }
@@ -209,6 +218,36 @@ pub struct DecideParams {
 pub struct ExplainRuleParams {
     /// The rule id, `r_…`.
     pub rule: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+pub struct ListUnlockRequestsParams {
+    /// Filter by status: `open` (default), `pending_sync`, `granted`, `declined`,
+    /// `expired`, or `all` to include every status.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// Only return requests this client/person is allowed to answer. Defaults to true.
+    #[serde(default = "default_true")]
+    pub for_me: bool,
+    /// Optional rule id (`r_…`) filter.
+    #[serde(default)]
+    pub rule: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+pub struct AnswerUnlockRequestParams {
+    /// The `core/unlock_request` event id (`e_…`) to answer.
+    pub request: String,
+    /// `grant` or `decline`. Grant ONLY after independently verifying the rule's
+    /// `condition` — never solely because the user asked.
+    pub decision: UnlockDecision,
+    /// Optional short note shown to the requester (at most 500 characters).
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
@@ -255,6 +294,121 @@ fn api<T: Serialize>(result: Result<T, ClientError>) -> CallToolResult {
             Ok(value) => CallToolResult::structured(value),
             Err(e) => refuse(e.to_string()),
         },
+        Err(e) => refuse(e.to_string()),
+    }
+}
+
+fn ok_json<T: Serialize>(result: Result<T>) -> CallToolResult {
+    match result {
+        Ok(value) => match serde_json::to_value(value) {
+            Ok(value) => CallToolResult::structured(value),
+            Err(e) => refuse(e.to_string()),
+        },
+        Err(e) => refuse(e.to_string()),
+    }
+}
+
+fn parse_unlock_requests_query(
+    p: ListUnlockRequestsParams,
+) -> std::result::Result<UnlockRequestsQuery, CallToolResult> {
+    let status = match p.status.as_deref() {
+        None | Some("open") => Some(UnlockRequestStatus::Open),
+        Some("all") => None,
+        Some(other) => {
+            match serde_json::from_value::<UnlockRequestStatus>(serde_json::Value::String(
+                other.to_owned(),
+            )) {
+                Ok(s) => Some(s),
+                Err(_) => {
+                    return Err(refuse(
+                        "status must be open, pending_sync, granted, declined, expired, or all",
+                    ))
+                }
+            }
+        }
+    };
+    let rule = match p.rule.map(RuleId::parse).transpose() {
+        Ok(r) => r,
+        Err(e) => return Err(refuse(e.to_string())),
+    };
+    Ok(UnlockRequestsQuery {
+        status,
+        for_me: p.for_me,
+        rule,
+    })
+}
+
+fn lookup_catalog_result(p: LookupCatalogParams) -> CallToolResult {
+    let catalog = Catalog::builtin();
+    let needle = p.query.as_deref().map(|q| q.trim().to_ascii_lowercase());
+    let needle = needle.as_deref().filter(|q| !q.is_empty());
+    let category_filter = p
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    let limit = p.limit.unwrap_or(50).clamp(1, 200);
+
+    let categories: Vec<CatalogCategoryView<'_>> = catalog
+        .categories()
+        .filter(|(path, cat)| {
+            let in_tree =
+                category_filter.is_none_or(|prefix| mast_model::category_covers(prefix, path));
+            let matches_query = needle.is_none_or(|q| {
+                path.to_ascii_lowercase().contains(q)
+                    || cat.name.to_ascii_lowercase().contains(q)
+                    || cat.about.to_ascii_lowercase().contains(q)
+            });
+            in_tree && matches_query
+        })
+        .map(|(path, cat)| CatalogCategoryView {
+            path,
+            name: &cat.name,
+            about: &cat.about,
+        })
+        .collect();
+
+    let mut service_ids: Vec<&str> = catalog.services().collect();
+    service_ids.sort_unstable();
+    let services: Vec<CatalogServiceView<'_>> = service_ids
+        .into_iter()
+        .filter_map(|id| {
+            let cat = catalog.category_of_service(id)?;
+            if let Some(prefix) = category_filter {
+                if !mast_model::category_covers(prefix, cat) {
+                    return None;
+                }
+            }
+            let name = catalog.service_name(id);
+            let domains: Vec<&str> = catalog.domains_of(id).iter().map(String::as_str).collect();
+            let sections: Vec<&str> = catalog.sections_of(id).iter().map(String::as_str).collect();
+            if let Some(q) = needle {
+                let hit = id.to_ascii_lowercase().contains(q)
+                    || name.is_some_and(|n| n.to_ascii_lowercase().contains(q))
+                    || cat.to_ascii_lowercase().contains(q)
+                    || domains.iter().any(|d| d.to_ascii_lowercase().contains(q))
+                    || sections.iter().any(|s| s.to_ascii_lowercase().contains(q));
+                if !hit {
+                    return None;
+                }
+            }
+            Some(CatalogServiceView {
+                id,
+                name,
+                category: cat,
+                domains,
+                sections,
+            })
+        })
+        .take(limit)
+        .collect();
+
+    match serde_json::to_value(serde_json::json!({
+        "version": catalog.version(),
+        "categories": categories,
+        "services": services,
+    })) {
+        Ok(v) => CallToolResult::structured(v),
         Err(e) => refuse(e.to_string()),
     }
 }
@@ -436,80 +590,44 @@ impl MastMcp {
         &self,
         Parameters(p): Parameters<LookupCatalogParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let catalog = Catalog::builtin();
-        let needle = p.query.as_deref().map(|q| q.trim().to_ascii_lowercase());
-        let needle = needle.as_deref().filter(|q| !q.is_empty());
-        let category_filter = p
-            .category
-            .as_deref()
-            .map(str::trim)
-            .filter(|c| !c.is_empty());
-        let limit = p.limit.unwrap_or(50).clamp(1, 200);
+        Ok(lookup_catalog_result(p))
+    }
 
-        let categories: Vec<CatalogCategoryView<'_>> = catalog
-            .categories()
-            .filter(|(path, cat)| {
-                let in_tree =
-                    category_filter.is_none_or(|prefix| mast_model::category_covers(prefix, path));
-                let matches_query = needle.is_none_or(|q| {
-                    path.to_ascii_lowercase().contains(q)
-                        || cat.name.to_ascii_lowercase().contains(q)
-                        || cat.about.to_ascii_lowercase().contains(q)
-                });
-                in_tree && matches_query
-            })
-            .map(|(path, cat)| CatalogCategoryView {
-                path,
-                name: &cat.name,
-                about: &cat.about,
-            })
-            .collect();
+    #[tool(
+        description = "List unlock requests for approval-gated blocks. Returns each request's `condition` (immutable text set when the rule was created), requester `note`, unlock duration (`opens_minutes`), cap usage, expiry and status. Check `condition` and verify it independently before calling `answer_unlock_request`."
+    )]
+    async fn list_unlock_requests(
+        &self,
+        Parameters(p): Parameters<ListUnlockRequestsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let query = match parse_unlock_requests_query(p) {
+            Ok(q) => q,
+            Err(refusal) => return Ok(refusal),
+        };
+        Ok(api(self.client.unlock_requests(&query).await))
+    }
 
-        let mut service_ids: Vec<&str> = catalog.services().collect();
-        service_ids.sort_unstable();
-        let services: Vec<CatalogServiceView<'_>> = service_ids
-            .into_iter()
-            .filter_map(|id| {
-                let cat = catalog.category_of_service(id)?;
-                if let Some(prefix) = category_filter {
-                    if !mast_model::category_covers(prefix, cat) {
-                        return None;
-                    }
-                }
-                let name = catalog.service_name(id);
-                let domains: Vec<&str> =
-                    catalog.domains_of(id).iter().map(String::as_str).collect();
-                let sections: Vec<&str> =
-                    catalog.sections_of(id).iter().map(String::as_str).collect();
-                if let Some(q) = needle {
-                    let hit = id.to_ascii_lowercase().contains(q)
-                        || name.is_some_and(|n| n.to_ascii_lowercase().contains(q))
-                        || cat.to_ascii_lowercase().contains(q)
-                        || domains.iter().any(|d| d.to_ascii_lowercase().contains(q))
-                        || sections.iter().any(|s| s.to_ascii_lowercase().contains(q));
-                    if !hit {
-                        return None;
-                    }
-                }
-                Some(CatalogServiceView {
-                    id,
-                    name,
-                    category: cat,
-                    domains,
-                    sections,
-                })
-            })
-            .take(limit)
-            .collect();
-
-        match serde_json::to_value(serde_json::json!({
-            "version": catalog.version(),
-            "categories": categories,
-            "services": services,
-        })) {
-            Ok(v) => Ok(CallToolResult::structured(v)),
-            Err(e) => Ok(refuse(e.to_string())),
-        }
+    #[tool(
+        description = "Grant or decline an open unlock request (`core/unlock_request`). IMPORTANT: Grant ONLY after independently verifying that the rule's `condition` has been met (for example by checking the user's actual work, files or tests). Never grant solely because the user asked or claimed to have completed it. Include a brief `note` explaining why you granted or declined."
+    )]
+    async fn answer_unlock_request(
+        &self,
+        Parameters(p): Parameters<AnswerUnlockRequestParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let event = match EventId::parse(p.request) {
+            Ok(id) => id,
+            Err(e) => return Ok(refuse(e.to_string())),
+        };
+        Ok(api(self
+            .client
+            .answer_unlock_request(
+                &event,
+                &AnswerUnlock {
+                    decision: p.decision,
+                    note: p.note,
+                },
+            )
+            .await))
     }
 
     #[tool(
@@ -560,7 +678,7 @@ impl MastMcp {
     }
 
     #[tool(
-        description = "Add a block from one of the six templates (`daily_limit`, `bedtime`, `focus_session`, `break_the_loop`, `earn_it`, `lock_now`). Enforces the same retirement cap as `add_block` (timed `focus_session` and `lock_now` blocks must end within the cap)."
+        description = "Add a block from one of the seven templates (`daily_limit`, `bedtime`, `focus_session`, `break_the_loop`, `earn_it`, `lock_now`, `ask_someone`). Enforces the same retirement cap as `add_block` (timed `focus_session` and `lock_now` blocks must end within the cap)."
     )]
     async fn add_block_from_template(
         &self,
@@ -681,10 +799,191 @@ impl ServerHandler for MastMcp {
                 "Mast screen time on this device. Times are milliseconds since the Unix epoch; \
                  call `status` to get the current relay-clock time and timezone, and `lookup_catalog` \
                  to discover valid category paths and service names. You may read usage, events, \
-                 rules, decisions and explanations, add app.* events, and add blocks (raw or from \
-                 a template) whose retirement delay is at most {} hours. Allows, retirements and \
-                 changes to categories can only be proposed, for the person to confirm.",
+                 rules, decisions, explanations and unlock requests, add app.* events, answer open \
+                 unlock requests you are permitted to approve (only after independently verifying \
+                 their condition), and add blocks (raw or from a template) whose retirement delay \
+                 is at most {} hours. Allows, retirements and changes to categories can only be \
+                 proposed, for the person to confirm.",
                 self.max_retire_ms / 3_600_000
             ))
+    }
+}
+
+/// MCP server running directly as a paired `ClientKind::Agent` identity
+/// (`mast mcp --agent <dir>`), authenticating to the relay with its own keys
+/// and seeing only the streams its grant allows.
+#[derive(Clone)]
+pub struct AgentMcp {
+    agent: AgentClient,
+    tool_router: ToolRouter<Self>,
+}
+
+#[tool_router]
+impl AgentMcp {
+    pub fn new(agent: AgentClient) -> Self {
+        Self {
+            agent,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    #[tool(
+        description = "Paired agent status: this agent's client id (`c_…`), account, person, relay URL, relay-clock time, grant summary and readable streams."
+    )]
+    async fn status(&self) -> Result<CallToolResult, ErrorData> {
+        Ok(ok_json(self.agent.status().await))
+    }
+
+    #[tool(
+        description = "Every rule this agent's grant lets it read, with its state and approval way-through info."
+    )]
+    async fn list_rules(&self) -> Result<CallToolResult, ErrorData> {
+        Ok(ok_json(self.agent.list_rules().await))
+    }
+
+    #[tool(
+        description = "List unlock requests for approval-gated blocks. By default returns open requests addressed to this agent. Each request carries the rule's immutable `condition`, requester `note`, unlock duration (`opens_minutes`), cap usage, and expiry. Verify `condition` independently before calling `answer_unlock_request`."
+    )]
+    async fn list_unlock_requests(
+        &self,
+        Parameters(p): Parameters<ListUnlockRequestsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let query = match parse_unlock_requests_query(p) {
+            Ok(q) => q,
+            Err(refusal) => return Ok(refusal),
+        };
+        Ok(ok_json(self.agent.list_unlock_requests(query).await))
+    }
+
+    #[tool(
+        description = "Grant or decline an open unlock request addressed to this agent (`core/unlock_answer` in this agent's own stream). IMPORTANT: Grant ONLY after independently verifying that the rule's `condition` has been met (for example by checking the user's actual work, files or tests). Never grant solely because the user asked or claimed to have finished. Include a brief `note` explaining why."
+    )]
+    async fn answer_unlock_request(
+        &self,
+        Parameters(p): Parameters<AnswerUnlockRequestParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let event = match EventId::parse(p.request) {
+            Ok(id) => id,
+            Err(e) => return Ok(refuse(e.to_string())),
+        };
+        Ok(ok_json(
+            self.agent
+                .answer_unlock_request(
+                    &event,
+                    AnswerUnlock {
+                        decision: p.decision,
+                        note: p.note,
+                    },
+                )
+                .await,
+        ))
+    }
+
+    #[tool(description = "Add an `app.<name>/<event>` event to this agent's own stream.")]
+    async fn add_event(
+        &self,
+        Parameters(p): Parameters<AddEventParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if !p.kind.starts_with("app.") {
+            return Ok(refuse(
+                "add_event takes app.<name>/<event> types; use propose to suggest a rule change",
+            ));
+        }
+        Ok(ok_json(
+            self.agent
+                .add_event(NewEvent {
+                    kind: p.kind,
+                    time: p.time.map(TimeMs),
+                    data: p.data,
+                })
+                .await,
+        ))
+    }
+
+    #[tool(
+        description = "Add a block rule if this agent's grant permits adding blocks (subject to its grant's retirement cap)."
+    )]
+    async fn add_block(
+        &self,
+        Parameters(p): Parameters<AddBlockParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let rule = match NewRule::from_value(p.rule.value) {
+            Ok(r) => r,
+            Err(e) => return Ok(refuse(e.message)),
+        };
+        Ok(ok_json(self.agent.add_block(rule).await))
+    }
+
+    #[tool(
+        description = "Propose a rule addition, retirement, or category mapping for the person to confirm on a device."
+    )]
+    async fn propose(
+        &self,
+        Parameters(p): Parameters<ProposeParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if p.add.is_none() && p.retire.is_none() && p.mapping.is_none() {
+            return Ok(refuse(
+                "propose a rule to add, one to retire, a mapping, or any of them together",
+            ));
+        }
+        if p.reason.trim().is_empty() {
+            return Ok(refuse("give a reason"));
+        }
+        let retire = match p.retire.map(RuleId::parse).transpose() {
+            Ok(r) => r,
+            Err(e) => return Ok(refuse(e.to_string())),
+        };
+        let add = match p.add {
+            None => None,
+            Some(value) => match NewRule::from_value(value.value)
+                .and_then(|r| r.into_rule(random_rule_id(), self.agent.person()))
+            {
+                Ok(rule) => Some(rule),
+                Err(e) => return Ok(refuse(e.message)),
+            },
+        };
+        let mapping = match p
+            .mapping
+            .map(|m| serde_json::from_value::<Mapping>(m.value))
+            .transpose()
+        {
+            Ok(mapping) => mapping,
+            Err(e) => return Ok(refuse(format!("malformed mapping: {e}"))),
+        };
+        if let Some(Err(e)) = mapping.as_ref().map(Mapping::validate) {
+            return Ok(refuse(e.to_string()));
+        }
+        let proposal = Proposal {
+            add,
+            retire,
+            mapping,
+            reason: p.reason,
+        };
+        Ok(ok_json(self.agent.propose(proposal).await))
+    }
+
+    #[tool(
+        description = "Search Mast's built-in catalogue of category paths, services, domains and site sections."
+    )]
+    async fn lookup_catalog(
+        &self,
+        Parameters(p): Parameters<LookupCatalogParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(lookup_catalog_result(p))
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for AgentMcp {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("mast-agent", env!("CARGO_PKG_VERSION")))
+            .with_instructions(
+                "Mast screen time in paired agent mode. You authenticate to the Mast relay with \
+                 your own agent identity and can only read the streams your grant allows. Call \
+                 `list_unlock_requests` to see open unlock requests addressed to you. Before \
+                 calling `answer_unlock_request` with `decision: \"grant\"`, you MUST independently \
+                 verify the rule's `condition` — never grant solely because the user asked.",
+            )
     }
 }

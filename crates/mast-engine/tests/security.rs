@@ -151,6 +151,7 @@ fn another_persons_app_cannot_open_an_unnamed_exit() {
             source: Source::Events {
                 kind: "app.tag/scan".into(),
                 from: None,
+                from_person: None,
                 field: None,
                 matching: Default::default(),
             },
@@ -237,6 +238,7 @@ fn way_through(kind: &str, detail: Option<&str>) -> Rule {
     let uses = Source::Events {
         kind: "core/attestation".into(),
         from: None,
+        from_person: None,
         field: None,
         matching,
     };

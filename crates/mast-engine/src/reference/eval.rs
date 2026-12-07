@@ -8,8 +8,9 @@ use std::cell::Cell;
 
 use chrono_tz::Tz;
 use mast_model::{
-    category_covers, Aggregate, ClientId, ClientKind, Cmp, Condition, Label, MappingOp, Matcher,
-    PersonId, Rule, RuleKind, Scope, SilencePolicy, Source, Target, TimeMs, Window,
+    category_covers, Aggregate, ClientId, ClientKind, Cmp, Condition, EventId, Label, MappingOp,
+    Matcher, PersonId, Rule, RuleId, RuleKind, Scope, SilencePolicy, Source, Target, TimeMs,
+    Window,
 };
 
 use super::index::{Act, Index, MappingEntry, RuleEntry, UsageEntry};
@@ -332,16 +333,73 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// When a granted exit that lifts the rule now ends. `None` if the rule
-    /// isn't lifted by a granted exit at the moment.
+    /// When a granted exit (or rolling `core/unlock_answer` exit) that lifts
+    /// the rule now ends. `None` if the rule isn't lifted that way at the moment.
     pub fn lifted_until(&self, r: &RuleEntry) -> Option<TimeMs> {
-        let grants = r.rule.unless.as_ref()?.grants_ms?;
-        self.exit_receipts(r)
-            .flatten()
-            .map(|start| (start, start.plus(ms(grants))))
-            .filter(|(start, end)| *start <= self.now && self.now < *end)
-            .map(|(_, end)| end)
-            .max()
+        let exit = r.rule.unless.as_ref()?;
+        match exit.grants_ms {
+            Some(grants) => self
+                .exit_receipts(r)
+                .flatten()
+                .map(|start| (start, start.plus(ms(grants))))
+                .filter(|(start, end)| *start <= self.now && self.now < *end)
+                .map(|(_, end)| end)
+                .max(),
+            None => self.rolling_exit_lifted_until(r, &exit.when),
+        }
+    }
+
+    fn rolling_exit_lifted_until(&self, r: &RuleEntry, cond: &Condition) -> Option<TimeMs> {
+        let parts: Vec<&Condition> = match cond {
+            Condition::All(parts) => parts.iter().collect(),
+            other => vec![other],
+        };
+        let mut until: Option<TimeMs> = None;
+        for part in parts {
+            let Condition::Aggregate(Aggregate {
+                source:
+                    Source::Events {
+                        kind,
+                        from,
+                        from_person,
+                        field: None,
+                        matching,
+                    },
+                window: Window::RollingMs(length),
+                cmp: Cmp::AtLeast,
+                value,
+                ..
+            }) = part
+            else {
+                continue;
+            };
+            if kind != mast_model::UNLOCK_ANSWER || (*value - 1.0).abs() > f64::EPSILON {
+                continue;
+            }
+            let length_ms = ms(*length);
+            let start = self.now.minus(length_ms);
+            let earliest = self.earliest_unlock_answers(r, from.as_ref(), from_person.as_ref());
+            let max_end = self
+                .ix
+                .countable
+                .iter()
+                .filter(|e| {
+                    e.kind == mast_model::UNLOCK_ANSWER
+                        && self.may_count(r, from.as_ref(), from_person.as_ref(), e.sender)
+                        && self.unlock_answer_counts(e, &earliest)
+                        && start <= e.time
+                        && e.time <= self.now
+                        && matching
+                            .iter()
+                            .all(|(key, val)| e.data.get(key).and_then(|v| v.as_str()) == Some(val))
+                })
+                .map(|e| e.time.plus(length_ms).plus(1))
+                .max();
+            if let Some(end) = max_end {
+                until = Some(until.map_or(end, |prev| prev.min(end)));
+            }
+        }
+        until
     }
 
     /// `received` of each `exit_used` receipt for the rule from a device of its subject.
@@ -765,16 +823,90 @@ impl<'a> Ctx<'a> {
     }
 
     /// Whether an event from `sender` feeds an `events` source of rule `r`:
-    /// the named sender if there is one, otherwise any client of the rule's
-    /// owner or subject. A third person's app can't satisfy, or count
-    /// towards, a rule about someone else.
-    fn may_count(&self, r: &RuleEntry, from: Option<&ClientId>, sender: &ClientId) -> bool {
-        match from {
-            Some(from) => from == sender,
-            None => self
-                .facts
+    /// the named client if `from` is set, any valid device of `from_person` if
+    /// set, otherwise any client of the rule's owner or subject.
+    fn may_count(
+        &self,
+        r: &RuleEntry,
+        from: Option<&ClientId>,
+        from_person: Option<&PersonId>,
+        sender: &ClientId,
+    ) -> bool {
+        if let Some(from) = from {
+            from == sender
+        } else if let Some(person) = from_person {
+            self.facts
+                .clients
+                .get(sender)
+                .is_some_and(|c| c.kind == ClientKind::Device && &c.person == person)
+        } else {
+            self.facts
                 .person(sender)
-                .is_some_and(|p| *p == r.rule.owner || *p == r.rule.subject),
+                .is_some_and(|p| *p == r.rule.owner || *p == r.rule.subject)
+        }
+    }
+
+    fn earliest_unlock_answers(
+        &self,
+        r: &RuleEntry,
+        from: Option<&ClientId>,
+        from_person: Option<&PersonId>,
+    ) -> std::collections::BTreeMap<(&'a RuleId, &'a EventId), (TimeMs, &'a EventId)> {
+        let mut earliest: std::collections::BTreeMap<
+            (&'a RuleId, &'a EventId),
+            (TimeMs, &'a EventId),
+        > = std::collections::BTreeMap::new();
+        for e in &self.ix.countable {
+            if e.kind != mast_model::UNLOCK_ANSWER
+                || e.unsent
+                || !self.may_count(r, from, from_person, e.sender)
+            {
+                continue;
+            }
+            let Some(ans) = e.unlock_answer else {
+                continue;
+            };
+            let Some(req_id) = &ans.request else {
+                continue;
+            };
+            let Some(req) = self.ix.unlock_requests.get(req_id) else {
+                continue;
+            };
+            if *req.person != r.rule.subject
+                || *req.rule != ans.rule
+                || e.time < req.received
+                || e.time > req.expires_at
+            {
+                continue;
+            }
+            let key = (&ans.rule, req_id);
+            let order = (e.time, e.id);
+            match earliest.get(&key) {
+                Some(&prev) if prev <= order => {}
+                _ => {
+                    earliest.insert(key, order);
+                }
+            }
+        }
+        earliest
+    }
+
+    fn unlock_answer_counts(
+        &self,
+        e: &super::index::Countable<'a>,
+        earliest: &std::collections::BTreeMap<(&'a RuleId, &'a EventId), (TimeMs, &'a EventId)>,
+    ) -> bool {
+        if e.unsent {
+            return false;
+        }
+        let Some(ans) = e.unlock_answer else {
+            return false;
+        };
+        match &ans.request {
+            None => true,
+            Some(req_id) => earliest
+                .get(&(&ans.rule, req_id))
+                .is_some_and(|&(t, id)| t == e.time && id == e.id),
         }
     }
 
@@ -810,18 +942,27 @@ impl<'a> Ctx<'a> {
         let Source::Events {
             kind,
             from,
+            from_person,
             field,
             matching,
         } = source
         else {
             return 0.0;
         };
+        let earliest_answers = (kind == mast_model::UNLOCK_ANSWER)
+            .then(|| self.earliest_unlock_answers(r, from.as_ref(), from_person.as_ref()));
         self.ix
             .countable
             .iter()
-            .filter(|e| e.kind == kind && self.may_count(r, from.as_ref(), e.sender))
+            .filter(|e| {
+                e.kind == kind && self.may_count(r, from.as_ref(), from_person.as_ref(), e.sender)
+            })
             // An attestation is a person's own act: only theirs counts.
             .filter(|e| e.kind != "core/attestation" || e.act_of == Some(&r.rule.subject))
+            .filter(|e| match &earliest_answers {
+                Some(earliest) => self.unlock_answer_counts(e, earliest),
+                None => true,
+            })
             .filter(|e| start <= e.time && end.is_none_or(|end| e.time < end))
             .filter(|e| {
                 matching

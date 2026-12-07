@@ -15,8 +15,10 @@ use mast_model::{
 };
 use serde::Serialize;
 
-use crate::{format, parse, AccountCommand, Cli, Command, DeviceCommand, EventCommand};
-use crate::{EventsArgs, PairAcceptArgs, ProposalCommand, UsageCommand};
+use crate::{
+    format, parse, AccountCommand, AgentCommand, Cli, Command, DeviceCommand, EventCommand,
+};
+use crate::{EventsArgs, PairAcceptArgs, ProposalCommand, UnlockCommand, UsageCommand};
 use crate::{MapArgs, MapCommand};
 use crate::{
     PairCommand, PersonCommand, Range, ReleaseCommand, RetirementCommand, RuleCommand, TargetArgs,
@@ -29,6 +31,17 @@ pub async fn run(cli: Cli) -> Result<()> {
     }
     if let Command::Guard { command } = cli.command {
         return crate::guard::run(command, cli.socket, cli.json).await;
+    }
+    if let Command::Agent { command } = cli.command {
+        let out = Out { json: cli.json };
+        return run_agent_command(command, out).await;
+    }
+    if let Command::Mcp {
+        agent: Some(dir), ..
+    } = cli.command
+    {
+        let agent = crate::agent::AgentClient::open(&dir)?;
+        return crate::mcp::serve_agent(agent).await;
     }
     let client = match cli.socket {
         Some(path) => Ok(Client::new(path)),
@@ -464,6 +477,7 @@ pub async fn run(cli: Cli) -> Result<()> {
                 earned: Source::Events {
                     kind: args.earned_type,
                     from: args.earned_from.map(ClientId::parse).transpose()?,
+                    from_person: None,
                     field: args.earned_field,
                     matching: Default::default(),
                 },
@@ -519,12 +533,16 @@ pub async fn run(cli: Cli) -> Result<()> {
             out.emit(&recorded, |r| println!("Recorded attestation {}.", r.event))
         }
         Command::Open { print } => crate::open::open(client.socket(), print),
-        Command::Mcp { max_retire_hours } => {
+        Command::Mcp {
+            max_retire_hours,
+            agent: None,
+        } => {
             let max_retire_ms = max_retire_hours
                 .checked_mul(3_600_000)
                 .ok_or_else(|| anyhow!("--max-retire-hours is too large"))?;
             crate::mcp::serve(client, max_retire_ms).await
         }
+        Command::Unlock { command } => run_unlock_command(&client, out, command).await,
         Command::NativeHost { browser, .. } => crate::native_host::serve(client, browser).await,
         Command::Proposals => proposals(&client, out).await,
         Command::Proposal {
@@ -533,9 +551,173 @@ pub async fn run(cli: Cli) -> Result<()> {
         Command::Proposal {
             command: ProposalCommand::Decline { event, reason },
         } => proposal_decline(&client, out, event, reason).await,
+        Command::Mcp { agent: Some(_), .. } => unreachable!("handled above"),
+        Command::Agent { .. } => unreachable!("handled above"),
         Command::Browser { .. } => unreachable!("handled above"),
         Command::Service { .. } => unreachable!("handled above"),
         Command::Guard { .. } => unreachable!("handled above"),
+    }
+}
+
+async fn run_agent_command(command: AgentCommand, out: Out) -> Result<()> {
+    match command {
+        AgentCommand::Pair { relay, name, dir } => {
+            let dir = match dir {
+                Some(d) => d,
+                None => crate::agent::default_agent_dir()?,
+            };
+            let status = crate::agent::pair_agent(&relay, &name, &dir).await?;
+            out.emit(&status, |s| {
+                println!("Paired agent {} ({}).", s.name, s.client);
+                println!("Saved to {}", dir.join("agent.json").display());
+                if let Some(grant) = &s.grant {
+                    println!("Grant: {}", grant.describe_capabilities(ClientKind::Agent));
+                }
+            })
+        }
+        AgentCommand::Status { dir } => {
+            let dir = match dir {
+                Some(d) => d,
+                None => crate::agent::default_agent_dir()?,
+            };
+            let agent = crate::agent::AgentClient::open(&dir)?;
+            let status = agent.status().await?;
+            out.emit(&status, |s| {
+                println!("Agent:   {} ({})", s.name, s.client);
+                println!("Account: {} on {}", s.account, s.relay);
+                println!("Valid:   {}", if s.valid { "yes" } else { "no" });
+                if let Some(grant) = &s.grant {
+                    println!(
+                        "Grant:   {}",
+                        grant.describe_capabilities(ClientKind::Agent)
+                    );
+                }
+                println!("Streams: {} readable", s.readable_streams.len());
+            })
+        }
+    }
+}
+
+async fn run_unlock_command(client: &Client, out: Out, command: UnlockCommand) -> Result<()> {
+    match command {
+        UnlockCommand::Request {
+            rule,
+            note,
+            expires_in,
+        } => {
+            let rule_id = RuleId::parse(rule)?;
+            let expires_in_ms = expires_in
+                .as_deref()
+                .map(|s| parse::duration_seconds(s).map(|sec| u64::from(sec) * 1000))
+                .transpose()?;
+            let created = client
+                .request_unlock(
+                    &rule_id,
+                    &RequestUnlock {
+                        note,
+                        expires_in_ms,
+                    },
+                )
+                .await?;
+            out.emit(&created, |c| {
+                println!(
+                    "Requested unlock {} (expires at {}).",
+                    c.event,
+                    format::time(c.expires_at)
+                );
+            })
+        }
+        UnlockCommand::List {
+            status,
+            for_me,
+            rule,
+        } => {
+            let status = match status {
+                None => None,
+                Some(s) => Some(
+                    serde_json::from_value::<UnlockRequestStatus>(serde_json::Value::String(s))
+                        .map_err(|_| {
+                            anyhow!("--status is open, pending_sync, granted, declined or expired")
+                        })?,
+                ),
+            };
+            let rule = rule.map(RuleId::parse).transpose()?;
+            let list = client
+                .unlock_requests(&UnlockRequestsQuery {
+                    status,
+                    for_me,
+                    rule,
+                })
+                .await?;
+            out.emit(&list, |l| {
+                if l.requests.is_empty() {
+                    println!("No unlock requests.");
+                    return;
+                }
+                for req in &l.requests {
+                    let rule_label = if req.rule_name.is_empty() {
+                        req.rule.as_str()
+                    } else {
+                        req.rule_name.as_str()
+                    };
+                    println!(
+                        "{}  {:?}  {} ({} min)  expires {}",
+                        req.event,
+                        req.status,
+                        rule_label,
+                        req.opens_minutes,
+                        format::time(req.expires_at)
+                    );
+                    if let Some(cond) = &req.condition {
+                        println!("  condition: {cond}");
+                    }
+                    if let Some(note) = &req.note {
+                        println!("  note:      {note}");
+                    }
+                    if let Some(ans) = &req.answer {
+                        let note_str = ans
+                            .note
+                            .as_deref()
+                            .map(|n| format!(" — {n}"))
+                            .unwrap_or_default();
+                        println!("  answer:    {:?}{note_str}", ans.decision);
+                    }
+                }
+            })
+        }
+        UnlockCommand::Grant { event, note } => {
+            let event_id = EventId::parse(event)?;
+            let ans = client
+                .answer_unlock_request(
+                    &event_id,
+                    &AnswerUnlock {
+                        decision: mast_model::UnlockDecision::Grant,
+                        note,
+                    },
+                )
+                .await?;
+            out.emit(&ans, |a| match a.lifted_until {
+                Some(until) => println!(
+                    "Granted unlock {} (lifted until {}).",
+                    a.request,
+                    format::time(until)
+                ),
+                None => println!("Granted unlock {}.", a.request),
+            })
+        }
+        UnlockCommand::Decline { event, note } => {
+            let event_id = EventId::parse(event)?;
+            let ans = client
+                .answer_unlock_request(
+                    &event_id,
+                    &AnswerUnlock {
+                        decision: mast_model::UnlockDecision::Decline,
+                        note,
+                    },
+                )
+                .await?;
+            out.emit(&ans, |a| println!("Declined unlock {}.", a.request))
+        }
     }
 }
 

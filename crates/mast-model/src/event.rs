@@ -75,6 +75,8 @@ core_events! {
     Heartbeat(Heartbeat) => "core/heartbeat",
     Capabilities(Capabilities) => "core/capabilities",
     Attestation(Attestation) => "core/attestation",
+    UnlockRequest(UnlockRequest) => "core/unlock_request",
+    UnlockAnswer(UnlockAnswer) => "core/unlock_answer",
     Proposal(Proposal) => "core/proposal",
     Snapshot(Snapshot) => "core/snapshot",
     Directory(Directory) => "core/directory",
@@ -676,6 +678,65 @@ impl Attestation {
     }
 }
 
+/// Wire type name of [`UnlockRequest`].
+pub const UNLOCK_REQUEST: &str = "core/unlock_request";
+/// Wire type name of [`UnlockAnswer`].
+pub const UNLOCK_ANSWER: &str = "core/unlock_answer";
+/// Maximum character length of a note on an unlock request or answer.
+pub const MAX_UNLOCK_NOTE_CHARS: usize = 500;
+
+/// A bound person's request for a temporary unlock of a block whose exit
+/// names an approver (`docs/protocol.md`, "Unlock grants"). Goes in the
+/// account's `rules` stream (outside `RULES_LOG_TYPES`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UnlockRequest {
+    pub rule: RuleId,
+    /// Optional short message for the approver (plain text, at most 500 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// When the request stops being open to answer (ms since Unix epoch).
+    pub expires_at: TimeMs,
+}
+
+/// Whether an approver granted or declined an unlock request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum UnlockDecision {
+    Grant,
+    Decline,
+}
+
+impl UnlockDecision {
+    pub const GRANT: &'static str = "grant";
+    pub const DECLINE: &'static str = "decline";
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Grant => Self::GRANT,
+            Self::Decline => Self::DECLINE,
+        }
+    }
+}
+
+/// A named approver's signed answer to an unlock request (`docs/protocol.md`,
+/// "Unlock grants"). Goes in the approver's own `ext` stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UnlockAnswer {
+    pub rule: RuleId,
+    /// The `core/unlock_request` event being answered. Optional on the wire
+    /// to leave room for unsolicited grants (e.g. paid exits), and required
+    /// by the node/SDK/MCP answer APIs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<EventId>,
+    pub decision: UnlockDecision,
+    /// Optional short explanation for the requester (plain text, at most 500 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// A change an agent suggests. It does nothing until a device acts on it:
 /// adding a rule, retiring one, putting something under a label or taking
 /// it out, or any of these together. An accepted mapping is the accepting
@@ -824,11 +885,38 @@ mod tests {
             "core/floating",
             "core/presence",
             "core/attestation",
+            "core/unlock_request",
+            "core/unlock_answer",
             "core/something-newer",
         ] {
             assert!(!may_have_slot(kind), "{kind}");
         }
+        assert!(!RULES_LOG_TYPES.contains(&UNLOCK_REQUEST));
+        assert!(!RULES_LOG_TYPES.contains(&UNLOCK_ANSWER));
         assert!(may_have_slot("app.strava/run"));
+    }
+
+    #[test]
+    fn unlock_request_and_answer_round_trip() {
+        let req = CoreEvent::UnlockRequest(UnlockRequest {
+            rule: RuleId::new_unchecked("r_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            note: Some("Finished 500 words".into()),
+            expires_at: TimeMs(1_796_503_600_000),
+        });
+        let body = req.to_body(TimeMs(1_796_500_000_000));
+        assert_eq!(body.kind, UNLOCK_REQUEST);
+        assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(req));
+
+        let ans = CoreEvent::UnlockAnswer(UnlockAnswer {
+            rule: RuleId::new_unchecked("r_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            request: Some(EventId::new_unchecked("01JEF3K8Q2ZZZZZZZZZZZZZZZZ")),
+            decision: UnlockDecision::Grant,
+            note: Some("Verified in Notion".into()),
+        });
+        let body = ans.to_body(TimeMs(1_796_500_100_000));
+        assert_eq!(body.kind, UNLOCK_ANSWER);
+        assert_eq!(body.data["decision"], "grant");
+        assert_eq!(CoreEvent::from_body(&body).unwrap(), Some(ans));
     }
 
     #[test]

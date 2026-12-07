@@ -28,6 +28,8 @@ import type {
   StreamClass,
   Template,
   TimeMs,
+  UnlockRequests,
+  UnlockRequestsQuery,
   UsageDetail,
   UsageSummary,
   GroupBy,
@@ -158,6 +160,8 @@ export class AccountApi extends Api {
     core(() => this.session.core.usage_detail(query({ ...q, active: flag(q.active), flood: flag(q.flood) })));
   /** Those no device has answered, as far as this browser can read. */
   override proposals = async (): Promise<Proposals> => core(() => this.session.core.proposals(this.#now()));
+  override unlockRequests = async (q: UnlockRequestsQuery = {}): Promise<UnlockRequests> =>
+    core(() => this.session.core.unlock_requests(JSON.stringify(q), this.#now()));
   override events = async (q: {
     type?: string;
     stream_class?: StreamClass;
@@ -283,6 +287,8 @@ export class AccountApi extends Api {
   override acceptRule = onlyDevices;
   // So does a use of a way through: the web app shows them and can't use one.
   override useWay = onlyDevices;
+  override requestUnlock = onlyDevices;
+  override answerUnlockRequest = onlyDevices;
   override createAccount = onlyDevices;
   override accountSignInStatus = onlyDevices;
   override startAccountLink = onlyDevices;

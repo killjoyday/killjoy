@@ -305,6 +305,10 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
                 val by = joined(items(how.apps, how.categories), last = "or").ifEmpty { "selected apps" }
                 "${spoken(how.minutes.toLong() * 60_000).replaceFirstChar(Char::uppercase)} of $by earns $opens of $them, once a day."
             }
+            is ExitHow.Approval -> {
+                val cond = how.condition?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                "Approval opens $them for $opens$capped$cond."
+            }
         }
     }
 
@@ -325,6 +329,7 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
             }
             is ExitHow.Tag -> "Tag scanned. Opens for $opens $reach."
             is ExitHow.Earn -> "Earned time requested. Opens for $opens $reach."
+            is ExitHow.Approval -> "Unlock request recorded. Waiting to sync with the relay."
         }
     }
 

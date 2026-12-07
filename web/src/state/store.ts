@@ -3,7 +3,17 @@
 
 import { computed, signal } from '@preact/signals';
 import { Api, ApiError, takeToken } from '../api/client';
-import type { Decision, Activity, DeviceInfo, ProposalItem, RuleState, Status, WatchMessage, TimeMs } from '../api/types';
+import type {
+  Decision,
+  Activity,
+  DeviceInfo,
+  ProposalItem,
+  RuleState,
+  Status,
+  UnlockRequestView,
+  WatchMessage,
+  TimeMs,
+} from '../api/types';
 import { watch } from '../api/watch';
 import type { Context } from '../lib/describe';
 import { list } from '../lib/format';
@@ -26,6 +36,7 @@ export const devices = signal<DeviceInfo[] | null>(null);
 export const devicesError = signal<string | null>(null);
 export const proposals = signal<ProposalItem[] | null>(null);
 export const proposalsError = signal<string | null>(null);
+export const unlockRequests = signal<UnlockRequestView[] | null>(null);
 /** The latest decision about what is in front, from /watch. */
 export const current = signal<{ activity: Activity; decision: Decision; at: TimeMs } | null>(null);
 /** Goes up on every (re)connection, so screens fetch afresh. */
@@ -122,9 +133,18 @@ export async function refreshProposals(): Promise<void> {
   }
 }
 
+export async function refreshUnlockRequests(): Promise<void> {
+  try {
+    unlockRequests.value = (await api.unlockRequests({ status: 'open', for_me: true })).requests;
+  } catch {
+    // Ignore when an older daemon doesn't implement /unlock-requests yet.
+  }
+}
+
 const devicesSoon = debounce(() => void refreshDevices(), 1500);
 const statusSoon = debounce(() => void refreshStatus(), 1500);
 const proposalsSoon = debounce(() => void refreshProposals(), 500);
+const unlocksSoon = debounce(() => void refreshUnlockRequests(), 500);
 
 let started = false;
 
@@ -156,18 +176,23 @@ export function start(): void {
       void refreshRules();
       void refreshDevices();
       void refreshProposals();
+      void refreshUnlockRequests();
     },
     onDown: (reason) => {
       connection.value = reason;
     },
     onMessage: (message) => {
-      if (message.kind === 'rules') void refreshRules();
+      if (message.kind === 'rules') {
+        void refreshRules();
+        unlocksSoon();
+      }
       if (message.kind === 'decision') current.value = { activity: message.activity, decision: message.decision, at: currentNow() };
       if (message.kind === 'event') {
         const type = message.event.type;
         if (type === 'core/heartbeat' || type === 'core/capabilities') devicesSoon();
         if (type === 'core/rule' || type === 'core/retire' || type === 'core/cancel') void refreshRules();
         if (type === 'core/proposal' || type === 'core/attestation') proposalsSoon();
+        if (type === 'core/unlock_request' || type === 'core/unlock_answer') unlocksSoon();
         statusSoon();
       }
       for (const l of listeners) l(message);

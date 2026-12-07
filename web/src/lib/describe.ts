@@ -126,7 +126,11 @@ function sourceAmount(source: Source, value: number, ctx: Context): string {
   if (source === 'target_opens') return `${number(value)} ${value === 1 ? 'open' : 'opens'}`;
   if (source === 'target_items') return `${number(value)} ${value === 1 ? 'item' : 'items'} scrolled`;
   const e = source.events;
-  const from = e.from ? ` from ${clientName(e.from, ctx)}` : '';
+  const from = e.from
+    ? ` from ${clientName(e.from, ctx)}`
+    : e.from_person
+      ? ` from ${personName(e.from_person, ctx)}`
+      : '';
   const matching = Object.entries(e.matching ?? {})
     .map(([k, v]) => `${k} ${v}`)
     .join(', ');

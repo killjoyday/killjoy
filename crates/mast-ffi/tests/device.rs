@@ -720,7 +720,10 @@ fn a_pass_opens_a_block_for_a_while_and_runs_out() {
         device.decide(Some(VIDEO.into()), None, NOON + MINUTE).len(),
         1
     );
-    assert_eq!(device.rules(NOON + MINUTE)[0].exit.unwrap().used, Some(0));
+    assert_eq!(
+        device.rules(NOON + MINUTE)[0].exit.as_ref().unwrap().used,
+        Some(0)
+    );
 
     device.ask_exit(id.clone(), NOON + MINUTE).unwrap();
     let at = NOON + MINUTE + 1_000;
@@ -733,7 +736,7 @@ fn a_pass_opens_a_block_for_a_while_and_runs_out() {
     assert!(rule.lifted);
     let until = rule.lifted_until.unwrap();
     assert!((NOON + 16 * MINUTE..=NOON + 16 * MINUTE + 1_000).contains(&until));
-    assert_eq!(rule.exit.unwrap().used, Some(1));
+    assert_eq!(rule.exit.as_ref().unwrap().used, Some(1));
 
     wait_until(&device, &clock, until + MINUTE);
     assert_eq!(
@@ -766,7 +769,10 @@ fn a_pass_opens_a_block_for_a_while_and_runs_out() {
     // The next day there are two again.
     let tomorrow = NOON + 17 * HOUR;
     wait_until(&device, &clock, tomorrow);
-    assert_eq!(device.rules(tomorrow)[0].exit.unwrap().used, Some(0));
+    assert_eq!(
+        device.rules(tomorrow)[0].exit.as_ref().unwrap().used,
+        Some(0)
+    );
     device.ask_exit(id, tomorrow).unwrap();
     wait_until(&device, &clock, tomorrow + MINUTE);
     assert!(device
@@ -789,7 +795,12 @@ fn an_ask_with_a_wait_opens_only_after_the_wait() {
         1,
         "still waiting"
     );
-    let opens = device.rules(soon)[0].exit.unwrap().opens_at.unwrap();
+    let opens = device.rules(soon)[0]
+        .exit
+        .as_ref()
+        .unwrap()
+        .opens_at
+        .unwrap();
     // The ask is stamped when the node next sends, within a tick of asking.
     assert!((NOON + 21 * MINUTE..=NOON + 21 * MINUTE + 30_000).contains(&opens));
     assert!(matches!(
@@ -806,7 +817,7 @@ fn an_ask_with_a_wait_opens_only_after_the_wait() {
     );
     let rule = &device.rules(opens + MINUTE)[0];
     assert!(rule.lifted);
-    assert_eq!(rule.exit.unwrap().opens_at, None);
+    assert_eq!(rule.exit.as_ref().unwrap().opens_at, None);
 
     wait_until(&device, &clock, opens + 12 * MINUTE);
     assert_eq!(
@@ -878,7 +889,10 @@ fn time_in_another_app_earns_a_way_through_to_ask_for() {
     device.unlocked(NOON);
     let end = use_app(&device, &clock, NOTES, NOON, 3);
     assert_eq!(device.decide(Some(VIDEO.into()), None, end).len(), 1);
-    assert_eq!(device.rules(end)[0].exit.unwrap().earned_seconds, Some(180));
+    assert_eq!(
+        device.rules(end)[0].exit.as_ref().unwrap().earned_seconds,
+        Some(180)
+    );
     assert!(
         matches!(
             device.ask_exit(id.clone(), end),
@@ -896,7 +910,7 @@ fn time_in_another_app_earns_a_way_through_to_ask_for() {
         1,
         "not asked for"
     );
-    assert_eq!(device.rules(at)[0].exit.unwrap().used, Some(0));
+    assert_eq!(device.rules(at)[0].exit.as_ref().unwrap().used, Some(0));
 
     device.ask_exit(id.clone(), at).unwrap();
     wait_until(&device, &clock, at + MINUTE);
@@ -916,7 +930,10 @@ fn time_in_another_app_earns_a_way_through_to_ask_for() {
         device.decide(Some(VIDEO.into()), None, end + MINUTE).len(),
         1
     );
-    assert_eq!(device.rules(end + MINUTE)[0].exit.unwrap().used, Some(1));
+    assert_eq!(
+        device.rules(end + MINUTE)[0].exit.as_ref().unwrap().used,
+        Some(1)
+    );
     assert!(matches!(
         device.ask_exit(id, end + MINUTE),
         Err(DeviceError::Conflict(_))
@@ -992,7 +1009,7 @@ fn time_in_a_category_earns_with_the_categories_beneath_it() {
     let end = use_app(&device, &clock, "com.whatsapp", NOON, 6);
     wait_until(&device, &clock, end + MINUTE);
     let at = end + MINUTE;
-    assert!(device.rules(at)[0].exit.unwrap().earned_seconds >= Some(300));
+    assert!(device.rules(at)[0].exit.as_ref().unwrap().earned_seconds >= Some(300));
     assert_eq!(
         device.decide(Some(VIDEO.into()), None, at).len(),
         1,

@@ -1118,6 +1118,7 @@ impl Reader<'_> {
             Source::Events {
                 kind,
                 from,
+                from_person,
                 field,
                 matching,
             } => {
@@ -1133,8 +1134,13 @@ impl Reader<'_> {
                     if received < win_start || received >= win_end {
                         continue;
                     }
-                    if !self.facts.clients.contains_key(&event.sender) {
+                    let Some(client) = self.facts.clients.get(&event.sender) else {
                         continue;
+                    };
+                    if let Some(person) = from_person {
+                        if client.kind != ClientKind::Device || &client.person != person {
+                            continue;
+                        }
                     }
                     if kind == "core/attestation" && !self.is_own_act(&event, &rule.subject) {
                         continue;

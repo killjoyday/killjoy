@@ -5,7 +5,9 @@ import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,7 +19,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import dev.mast.app.core.Mast
 import dev.mast.app.platform.Tags
+import uniffi.mast_ffi.ApproverView
 import uniffi.mast_ffi.CapPer
 import uniffi.mast_ffi.DraftExit
 import uniffi.mast_ffi.ExitCap
@@ -28,14 +32,37 @@ import uniffi.mast_ffi.ExitHow
  * in the rule, an ask on the block screen: a pass opens at once and is
  * counted, a wait opens later.
  */
-private enum class Way { None, Passes, Wait, Tag, Earn }
+private enum class Way { None, Passes, Wait, Tag, Earn, Approval }
 
 private fun wayOf(exit: DraftExit?): Way = when (val how = exit?.how) {
     null -> Way.None
     is ExitHow.Ask -> if (how.waitMinutes == 0u) Way.Passes else Way.Wait
     is ExitHow.Tag -> Way.Tag
     is ExitHow.Earn -> Way.Earn
+    is ExitHow.Approval -> Way.Approval
 }
+
+private data class ApproverChoice(val label: String, val approver: ApproverView)
+
+private fun availableApprovers(): List<ApproverChoice> = runCatching {
+    val myPerson = Mast.device.status().personId
+    val names = Names.read()
+    val out = mutableListOf<ApproverChoice>()
+    val seenPeople = mutableSetOf<String>()
+    for (d in Mast.device.devices()) {
+        if (!d.valid) continue
+        when {
+            d.kind == "agent" || d.kind == "app" -> {
+                val label = d.name.ifBlank { d.id.take(10) }
+                out += ApproverChoice("$label (${d.kind})", ApproverView.Client(d.id))
+            }
+            d.kind == "device" && d.personId != myPerson && seenPeople.add(d.personId) -> {
+                out += ApproverChoice(names.of(d.personId), ApproverView.Person(d.personId))
+            }
+        }
+    }
+    out
+}.getOrDefault(emptyList())
 
 private val defaultCap = ExitCap(3u, CapPer.WEEK)
 
@@ -124,6 +151,41 @@ fun ExitControls(exit: DraftExit?, onPickEarners: () -> Unit, onChange: (DraftEx
             ) { onChange(exit.copy(how = how.copy(minutes = it.toUInt()))) }
             OpensFor(exit, onChange)
             Quiet("Once per day. Reaching the target in any selected app earns the unlock.")
+        }
+    }
+    val approvers = remember { availableApprovers() }
+    Option("Ask someone first", "An agent, app, or another person approves a temporary unlock.", way == Way.Approval, {
+        val first = approvers.firstOrNull()?.approver ?: ApproverView.Client("")
+        choose(Way.Approval) { DraftExit(ExitHow.Approval(first, null), opens, ExitCap(2u, CapPer.DAY)) }
+    }) {
+        Controls {
+            val how = exit?.how as? ExitHow.Approval ?: return@Controls
+            Quiet("Who approves")
+            if (approvers.isEmpty()) {
+                Quiet("Admit an agent/app or invite another person on your account first.")
+            } else {
+                ChipRow {
+                    for (choice in approvers) {
+                        Chip(choice.label, how.approver == choice.approver) {
+                            onChange(exit.copy(how = how.copy(approver = choice.approver)))
+                        }
+                    }
+                }
+            }
+            Quiet("Condition (optional, shown to the approver)")
+            OutlinedTextField(
+                value = how.condition.orEmpty(),
+                onValueChange = { text ->
+                    val trimmed = text.take(500)
+                    onChange(exit.copy(how = how.copy(condition = trimmed.ifEmpty { null })))
+                },
+                placeholder = { Text("e.g. Show 500 words written today", style = MastType.small, color = colors.fog) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = false,
+                maxLines = 3,
+            )
+            OpensFor(exit, onChange)
+            CapControls(exit, onChange)
         }
     }
 }

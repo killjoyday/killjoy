@@ -10,6 +10,7 @@ const pairs: [Template, Rule][] = [
   [fx.breakTheLoop, fx.breakTheLoopRule],
   [fx.earnIt, fx.earnItRule],
   [fx.lockNow, fx.lockNowRule],
+  [fx.askSomeone, fx.askSomeoneRule],
 ];
 
 /** Drops fields whose value is the serde default, which Rust may leave out. */

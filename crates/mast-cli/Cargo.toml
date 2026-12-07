@@ -15,6 +15,10 @@ path = "src/main.rs"
 mast-model = { workspace = true, features = ["schema"] }
 mast-api = { workspace = true, features = ["client", "schema"] }
 mast-catalog.workspace = true
+mast-crypto.workspace = true
+mast-engine.workspace = true
+mast-sync.workspace = true
+mast-view.workspace = true
 anyhow = "1"
 clap.workspace = true
 chrono = { workspace = true, features = ["clock"] }

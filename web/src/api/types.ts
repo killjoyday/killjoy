@@ -40,6 +40,7 @@ export type Source =
       events: {
         type: string;
         from?: ClientId;
+        from_person?: PersonId;
         field?: string;
         matching?: Record<string, string>;
       };
@@ -637,11 +638,87 @@ export interface RuleState {
 // ---------------------------------------------------------------------------
 // Ways through
 
+/** Who approves an unlock request: one named client, or any device of another person. */
+export type Approver =
+  | { kind: 'client'; client: ClientId }
+  | { kind: 'person'; person: PersonId };
+
+export type UnlockDecision = 'grant' | 'decline';
+
+export type UnlockRequestStatus = 'pending_sync' | 'open' | 'granted' | 'declined' | 'expired';
+
+export interface UnlockAnswerSummary {
+  event: EventId;
+  by: ClientId;
+  by_name?: string;
+  decision: UnlockDecision;
+  note?: string;
+  received?: TimeMs;
+}
+
+export interface UnlockRequestView {
+  event: EventId;
+  rule: RuleId;
+  rule_name: string;
+  target_summary: string;
+  requester: PersonId;
+  requester_device: ClientId;
+  requester_device_name?: string;
+  approver: Approver;
+  approver_name?: string;
+  approver_valid: boolean;
+  condition?: string;
+  opens_minutes: number;
+  cap?: WayCap;
+  used?: number;
+  note?: string;
+  requested_at: TimeMs;
+  received?: TimeMs;
+  expires_at: TimeMs;
+  status: UnlockRequestStatus;
+  answer?: UnlockAnswerSummary;
+  can_answer?: boolean;
+}
+
+export interface RequestUnlock {
+  note?: string;
+  expires_in_ms?: number;
+}
+
+export interface UnlockRequestCreated {
+  event: EventId;
+  expires_at: TimeMs;
+  way: WayState;
+}
+
+export interface UnlockRequestsQuery {
+  status?: UnlockRequestStatus;
+  for_me?: boolean;
+  rule?: RuleId;
+}
+
+export interface UnlockRequests {
+  requests: UnlockRequestView[];
+}
+
+export interface AnswerUnlock {
+  decision: UnlockDecision;
+  note?: string;
+}
+
+export interface UnlockAnswered {
+  event: EventId;
+  request: EventId;
+  decision: UnlockDecision;
+  lifted_until?: TimeMs;
+}
+
 /** How a block's way through is used. */
 export type WayHow =
   | { kind: 'ask'; wait_minutes: number }
   | { kind: 'tag'; id: string }
-  | { kind: 'earn'; apps?: string[]; categories?: string[]; minutes: number };
+  | { kind: 'earn'; apps?: string[]; categories?: string[]; minutes: number }
+  | { kind: 'approval'; approver: Approver; condition?: string };
 
 export interface WayCap {
   count: number;
@@ -669,6 +746,14 @@ export interface WayState {
   waiting_for_relay?: 'ask' | 'use';
   /** Earned time: a claim reached the relay today after the day it was earned for, so it opened nothing. */
   arrived_late?: boolean;
+  /** Approval way through: currently open or pending-sync request, if any. */
+  open_request?: UnlockRequestView;
+  /** Approval way through: most recent answer on this rule, if any. */
+  last_answer?: UnlockAnswerSummary;
+  /** Approval way through: whether the named approver still holds a valid grant. */
+  approver_valid?: boolean;
+  /** Approval way through: earliest time another request can be sent after a decline or expiry. */
+  retry_after?: TimeMs;
 }
 
 export type WayUse = 'pass' | 'ask' | 'claim';
@@ -800,13 +885,23 @@ export interface LockNow extends Terms {
   allow?: Matcher[];
 }
 
+export interface AskSomeone extends Terms {
+  target: Target;
+  approver: Approver;
+  condition?: string;
+  opens_minutes: number;
+  cap?: WayCap;
+  action?: Action[];
+}
+
 export type Template =
   | { template: 'daily_limit'; params: DailyLimit }
   | { template: 'bedtime'; params: Bedtime }
   | { template: 'focus_session'; params: FocusSession }
   | { template: 'break_the_loop'; params: BreakTheLoop }
   | { template: 'earn_it'; params: EarnIt }
-  | { template: 'lock_now'; params: LockNow };
+  | { template: 'lock_now'; params: LockNow }
+  | { template: 'ask_someone'; params: AskSomeone };
 
 export type TemplateName = Template['template'];
 

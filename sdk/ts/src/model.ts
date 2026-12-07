@@ -35,7 +35,7 @@ import {
 } from "./schema.ts";
 
 /** Version of the rule model this SDK writes and understands. */
-export const MODEL_VERSION = 2;
+export const MODEL_VERSION = 3;
 
 const clientId = () => pattern(CLIENT_ID, "a client id");
 const personId = () => pattern(PERSON_ID, "a person id");
@@ -84,6 +84,8 @@ export const Source = variants("Source", ["target_seconds", "target_opens", "tar
     type: string(),
     /** Only events signed by this client count. */
     from: optional(clientId()),
+    /** Only events signed by a valid device of this person count. Requires `min_version >= 3`. */
+    from_person: optional(personId()),
     /** Sum this field of `data`. Counts events when absent. */
     field: optional(string()),
     /** Only events whose `data` has these string values count. */
@@ -267,19 +269,27 @@ function invalidRule(detail: string): MastError {
   return new MastError("invalid_argument", `invalid rule: ${detail}`);
 }
 
-function conditionUsesAggregateTarget(condition: Condition): boolean {
-  if (condition === "always") return false;
-  if ("all" in condition) return condition.all.some(conditionUsesAggregateTarget);
-  if ("any" in condition) return condition.any.some(conditionUsesAggregateTarget);
-  if ("not" in condition) return conditionUsesAggregateTarget(condition.not);
-  if ("aggregate" in condition) return condition.aggregate.target !== undefined;
-  return false;
+function conditionRequiredVersion(condition: Condition): number {
+  if (condition === "always") return 1;
+  if ("all" in condition) return condition.all.reduce((max, c) => Math.max(max, conditionRequiredVersion(c)), 1);
+  if ("any" in condition) return condition.any.reduce((max, c) => Math.max(max, conditionRequiredVersion(c)), 1);
+  if ("not" in condition) return conditionRequiredVersion(condition.not);
+  if ("aggregate" in condition) {
+    const { source, target } = condition.aggregate;
+    if (typeof source === "object" && (source.events.from_person !== undefined || source.events.type === UNLOCK_ANSWER)) {
+      return 3;
+    }
+    if (target !== undefined) return 2;
+  }
+  return 1;
 }
 
 /** The lowest model version needed to evaluate `rule`. */
 export function requiredRuleVersion(rule: Pick<Rule, "when" | "unless">): number {
-  const needsV2 = conditionUsesAggregateTarget(rule.when) || (rule.unless !== undefined && conditionUsesAggregateTarget(rule.unless.when));
-  return needsV2 ? 2 : 1;
+  return Math.max(
+    conditionRequiredVersion(rule.when),
+    rule.unless !== undefined ? conditionRequiredVersion(rule.unless.when) : 1,
+  );
 }
 
 function validateCondition(condition: Condition): void {
@@ -290,6 +300,13 @@ function validateCondition(condition: Condition): void {
   else if ("aggregate" in condition) {
     if (condition.aggregate.target !== undefined && typeof condition.aggregate.source === "object") {
       throw invalidRule("an events aggregate cannot set target");
+    }
+    if (
+      typeof condition.aggregate.source === "object" &&
+      condition.aggregate.source.events.from !== undefined &&
+      condition.aggregate.source.events.from_person !== undefined
+    ) {
+      throw invalidRule("an events source cannot set both from and from_person");
     }
   } else if ("schedule" in condition) {
     const { start, end, days } = condition.schedule;
@@ -574,6 +591,31 @@ export const Attestation = object("Attestation", {
 });
 export type Attestation = Infer<typeof Attestation>;
 
+/** Maximum length (in Unicode scalar values) of an unlock condition or note. */
+export const MAX_UNLOCK_NOTE_CHARS = 500;
+export const UNLOCK_REQUEST = "core/unlock_request";
+export const UNLOCK_ANSWER = "core/unlock_answer";
+
+export const UnlockDecision = enumOf("UnlockDecision", ["grant", "decline"]);
+export type UnlockDecision = Infer<typeof UnlockDecision>;
+
+/** A request from a device of `rule.subject` asking the rule's approver to lift it temporarily. */
+export const UnlockRequest = object("UnlockRequest", {
+  rule: ruleId(),
+  note: optional(string()),
+  expires_at: timeMs(),
+});
+export type UnlockRequest = Infer<typeof UnlockRequest>;
+
+/** An approver's answer to a `core/unlock_request` (or an unsolicited grant when `request` is absent). */
+export const UnlockAnswer = object("UnlockAnswer", {
+  rule: ruleId(),
+  request: optional(eventId()),
+  decision: UnlockDecision,
+  note: optional(string()),
+});
+export type UnlockAnswer = Infer<typeof UnlockAnswer>;
+
 /**
  * A change an agent suggests: a rule to add, one to retire, something to put
  * under a label or take out of one, or several of these. It does nothing
@@ -629,6 +671,8 @@ export const CORE_EVENTS = {
   "core/heartbeat": Heartbeat,
   "core/capabilities": Capabilities,
   "core/attestation": Attestation,
+  "core/unlock_request": UnlockRequest,
+  "core/unlock_answer": UnlockAnswer,
   "core/proposal": Proposal,
   "core/snapshot": Snapshot,
   "core/directory": Directory,

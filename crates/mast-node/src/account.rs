@@ -544,8 +544,12 @@ impl Account {
             }
         };
 
-        // Every app/agent may append to its own `ext` stream.
+        // Every app/agent may append to and read its own `ext` stream, so it
+        // can stay stateless across restarts (for example, reading its own
+        // prior `core/unlock_answer` events) without seeing other clients'
+        // `ext` streams.
         add_op(ext_stream.clone(), StreamOp::Append);
+        add_op(ext_stream.clone(), StreamOp::Read);
 
         for class in &spec.write {
             match class {

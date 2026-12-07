@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 
 use mast_model::{
-    Action, Aggregate, ClientId, Cmp, Condition, Matcher, PersonId, RetireTerms, Rule, RuleId,
-    RuleKind, RuleTime, Schedule, Scope, Silence, Source, Target, TimeMs, Window, Zone,
+    Action, Aggregate, Approver, ClientId, Cmp, Condition, Matcher, PersonId, RetireTerms, Rule,
+    RuleId, RuleKind, RuleTime, Schedule, Scope, Silence, Source, Target, TimeMs, Window, Zone,
 };
 use mast_node::api::{WayCap, WayHow, WayPer, WayThrough};
 use mast_view::ways::{exit_of, way_of};
@@ -121,6 +121,27 @@ pub struct DraftExit {
     pub cap: Option<ExitCap>,
 }
 
+/// Who approves an unlock request: one named client (`app`/`agent`), or any
+/// device belonging to another person on the account.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ApproverView {
+    Client { client_id: String },
+    Person { person_id: String },
+}
+
+impl From<Approver> for ApproverView {
+    fn from(a: Approver) -> Self {
+        match a {
+            Approver::Client { client } => Self::Client {
+                client_id: client.to_string(),
+            },
+            Approver::Person { person } => Self::Person {
+                person_id: person.to_string(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ExitHow {
     /// Asking on the block screen. The rule opens `wait_minutes` later. An
@@ -142,6 +163,12 @@ pub enum ExitHow {
         apps: Vec<String>,
         categories: Vec<String>,
         minutes: u32,
+    },
+    /// Someone else (a named agent/app client or another person on the account)
+    /// approves a temporary unlock after checking `condition`.
+    Approval {
+        approver: ApproverView,
+        condition: Option<String>,
     },
 }
 
@@ -274,10 +301,13 @@ pub fn rule_from_draft(
         {
             return Err("Only a block or a lock can have a way through.".into())
         }
-        Some(exit) => Some(exit_of(&exit.into(), &id, Some(device))?),
+        Some(exit) => {
+            let way = way_from_draft(exit, person)?;
+            Some(exit_of(&way, &id, Some(device))?)
+        }
     };
 
-    let rule = Rule {
+    let mut rule = Rule {
         id,
         kind: if draft.allow {
             RuleKind::Allow
@@ -307,6 +337,7 @@ pub fn rule_from_draft(
             }
         },
     };
+    rule.min_version = rule.required_version();
     rule.validate().map_err(|error| error.to_string())?;
     Ok(rule)
 }
@@ -322,6 +353,7 @@ fn aggregate(limit: Limit, here_only: bool, device: &ClientId) -> Result<Aggrega
             let unlocks = Source::Events {
                 kind: "core/session".into(),
                 from: Some(device.clone()),
+                from_person: None,
                 field: None,
                 matching: BTreeMap::from([("kind".into(), "unlock".into())]),
             };
@@ -367,6 +399,13 @@ impl From<WayThrough> for DraftExit {
                     categories,
                     minutes,
                 },
+                WayHow::Approval {
+                    approver,
+                    condition,
+                } => ExitHow::Approval {
+                    approver: approver.into(),
+                    condition,
+                },
             },
             opens_minutes: way.opens_minutes,
             cap: way.cap.map(|cap| ExitCap {
@@ -380,34 +419,56 @@ impl From<WayThrough> for DraftExit {
     }
 }
 
-impl From<&DraftExit> for WayThrough {
-    fn from(exit: &DraftExit) -> Self {
-        Self {
-            how: match &exit.how {
-                ExitHow::Ask { wait_minutes } => WayHow::Ask {
-                    wait_minutes: *wait_minutes,
+fn way_from_draft(exit: &DraftExit, subject: &PersonId) -> Result<WayThrough, String> {
+    let how = match &exit.how {
+        ExitHow::Ask { wait_minutes } => WayHow::Ask {
+            wait_minutes: *wait_minutes,
+        },
+        ExitHow::Tag { id } => WayHow::Tag { id: id.clone() },
+        ExitHow::Earn {
+            apps,
+            categories,
+            minutes,
+        } => WayHow::Earn {
+            apps: apps.clone(),
+            categories: categories.clone(),
+            minutes: *minutes,
+        },
+        ExitHow::Approval {
+            approver,
+            condition,
+        } => {
+            let approver = match approver {
+                ApproverView::Client { client_id } => Approver::Client {
+                    client: ClientId::parse(client_id)
+                        .map_err(|e| format!("Invalid approver client id: {e}"))?,
                 },
-                ExitHow::Tag { id } => WayHow::Tag { id: id.clone() },
-                ExitHow::Earn {
-                    apps,
-                    categories,
-                    minutes,
-                } => WayHow::Earn {
-                    apps: apps.clone(),
-                    categories: categories.clone(),
-                    minutes: *minutes,
-                },
-            },
-            opens_minutes: exit.opens_minutes,
-            cap: exit.cap.map(|cap| WayCap {
-                count: cap.count,
-                per: match cap.per {
-                    CapPer::Day => WayPer::Day,
-                    CapPer::Week => WayPer::Week,
-                },
-            }),
+                ApproverView::Person { person_id } => {
+                    let parsed = PersonId::parse(person_id)
+                        .map_err(|e| format!("Invalid approver person id: {e}"))?;
+                    if &parsed == subject {
+                        return Err("You can't be the approver on your own unlock rule.".into());
+                    }
+                    Approver::Person { person: parsed }
+                }
+            };
+            WayHow::Approval {
+                approver,
+                condition: condition.clone(),
+            }
         }
-    }
+    };
+    Ok(WayThrough {
+        how,
+        opens_minutes: exit.opens_minutes,
+        cap: exit.cap.map(|cap| WayCap {
+            count: cap.count,
+            per: match cap.per {
+                CapPer::Day => WayPer::Day,
+                CapPer::Week => WayPer::Week,
+            },
+        }),
+    })
 }
 
 /// Reads a rule as a draft. The flag is true when the rule holds something
@@ -423,11 +484,18 @@ pub fn draft_from_rule(rule: &Rule) -> (RuleDraft, bool) {
         || rule.on_silence != Silence::default();
 
     let exit = way_of(rule).map(DraftExit::from);
+    let is_approval = matches!(
+        exit,
+        Some(DraftExit {
+            how: ExitHow::Approval { .. },
+            ..
+        })
+    );
     custom |= rule.unless.is_some() && exit.is_none();
     custom |= rule
         .unless
         .as_ref()
-        .is_some_and(|u| u.label.is_some() || u.url.is_some());
+        .is_some_and(|u| u.url.is_some() || (!is_approval && u.label.is_some()));
 
     let (matchers, everything_except) = match &rule.target {
         Target::Any(matchers) => (matchers, false),
@@ -577,6 +645,7 @@ fn read_limit(aggregate: &Aggregate) -> Option<(Limit, bool)> {
         Source::Events {
             kind,
             from: Some(_),
+            from_person: None,
             field: None,
             matching,
         } if kind == "core/session"
@@ -886,5 +955,42 @@ mod tests {
         let (read, custom) = draft_from_rule(&with_buyout);
         assert!(custom);
         assert_eq!(read.exit, passes.exit);
+    }
+
+    #[test]
+    fn approval_exit_round_trips_as_v3_without_custom_flag() {
+        let mut draft = blocked();
+        draft.exit = Some(DraftExit {
+            how: ExitHow::Approval {
+                approver: ApproverView::Client {
+                    client_id: "c_bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                },
+                condition: Some("Show two finished paragraphs".into()),
+            },
+            opens_minutes: 20,
+            cap: Some(ExitCap {
+                count: 2,
+                per: CapPer::Day,
+            }),
+        });
+        let rule = build(&draft).unwrap();
+        assert_eq!(rule.min_version, 3);
+        let (read, custom) = draft_from_rule(&rule);
+        assert!(!custom);
+        assert_eq!(read.exit, draft.exit);
+
+        // Self-approval by person is refused.
+        let mut self_person = blocked();
+        self_person.exit = Some(DraftExit {
+            how: ExitHow::Approval {
+                approver: ApproverView::Person {
+                    person_id: person().to_string(),
+                },
+                condition: None,
+            },
+            opens_minutes: 15,
+            cap: None,
+        });
+        assert!(build(&self_person).is_err());
     }
 }

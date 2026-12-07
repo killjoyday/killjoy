@@ -3090,8 +3090,8 @@ impl Node {
                     let streams = st.account.build_limited_streams(&spec, &ext_stream, now)?;
                     let ext_key = st.account.make_key(ext_stream.clone(), 1, now);
                     // Wrap the new ext stream key to every valid device (and any
-                    // existing reader with `*` read), plus the new client if its
-                    // grant allows reading its own ext stream.
+                    // existing reader with `*` read), plus the new client so it
+                    // can read its own `ext` stream across restarts.
                     let mut extra = Vec::new();
                     for (reader, reader_key) in st.account.readers(&ext_stream, now) {
                         let wrapped = wrap_stream_key(
@@ -3103,21 +3103,19 @@ impl Node {
                         )?;
                         extra.push((ext_stream.clone(), ext_key.epoch, reader, wrapped));
                     }
-                    if spec.read.contains(&StreamClass::Ext) {
-                        let wrapped = wrap_stream_key(
-                            &ext_key.pair,
-                            &ext_stream,
-                            ext_key.epoch,
-                            &new_client,
-                            &enc_key,
-                        )?;
-                        extra.push((
-                            ext_stream.clone(),
-                            ext_key.epoch,
-                            new_client.clone(),
-                            wrapped,
-                        ));
-                    }
+                    let wrapped = wrap_stream_key(
+                        &ext_key.pair,
+                        &ext_stream,
+                        ext_key.epoch,
+                        &new_client,
+                        &enc_key,
+                    )?;
+                    extra.push((
+                        ext_stream.clone(),
+                        ext_key.epoch,
+                        new_client.clone(),
+                        wrapped,
+                    ));
                     (
                         streams,
                         spec.rules,
@@ -4334,6 +4332,9 @@ mod account_link;
 
 #[path = "retention.rs"]
 mod retention;
+
+#[path = "unlock.rs"]
+mod unlock;
 
 #[path = "ways.rs"]
 mod ways;

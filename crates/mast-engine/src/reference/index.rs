@@ -275,6 +275,7 @@ pub(crate) struct OpenEntry<'a> {
 /// An event that may feed an `events` aggregate source.
 #[derive(Debug)]
 pub(crate) struct Countable<'a> {
+    pub id: &'a EventId,
     pub sender: &'a ClientId,
     pub kind: &'a str,
     /// The relay's time, or now for this device's unsent events.
@@ -286,6 +287,16 @@ pub(crate) struct Countable<'a> {
     /// The person whose own act this is, if it is one: a device's event in
     /// the `rules` or `state` stream. Only such attestations count.
     pub act_of: Option<&'a PersonId>,
+    /// Parsed unlock answer, when `kind == "core/unlock_answer"`.
+    pub unlock_answer: Option<&'a mast_model::UnlockAnswer>,
+}
+
+#[derive(Debug)]
+pub(crate) struct UnlockRequestEntry<'a> {
+    pub rule: &'a RuleId,
+    pub person: &'a PersonId,
+    pub received: TimeMs,
+    pub expires_at: TimeMs,
 }
 
 /// Sort key for "latest": received time, with unsent events at now, then id.
@@ -299,6 +310,8 @@ pub(crate) struct Index<'a> {
     pub releases: Vec<ReleaseEntry<'a>>,
     pub approvals: Vec<Approval<'a>>,
     pub accepts: Vec<Acceptance<'a>>,
+    /// Stamped `core/unlock_request` events by their event id.
+    pub unlock_requests: BTreeMap<&'a EventId, UnlockRequestEntry<'a>>,
     /// Every rule event its sender could add, before acceptance is looked
     /// at, with the relay's `received` (`None` while unsent).
     candidates: Vec<(RuleEntry, Option<TimeMs>)>,
@@ -400,7 +413,12 @@ impl<'a> Index<'a> {
         let in_state = class == Some(StreamClass::State) && client.kind == ClientKind::Device;
         let at_now = e.received.unwrap_or(now);
 
+        let unlock_answer = match &e.parsed {
+            Parsed::Core(CoreEvent::UnlockAnswer(ans)) => Some(ans),
+            _ => None,
+        };
         self.countable.push(Countable {
+            id: &e.id,
             sender: &e.sender,
             kind: &e.body.kind,
             time: at_now,
@@ -409,6 +427,7 @@ impl<'a> Index<'a> {
             act_of: (client.kind == ClientKind::Device
                 && matches!(class, Some(StreamClass::Rules | StreamClass::State)))
             .then_some(&client.person),
+            unlock_answer,
         });
 
         let event = match &e.parsed {
@@ -482,6 +501,19 @@ impl<'a> Index<'a> {
                         received: e.received,
                         rights: caps,
                     });
+                }
+            }
+            CoreEvent::UnlockRequest(req) if in_rules && client.kind == ClientKind::Device => {
+                if let Some(received) = e.received {
+                    self.unlock_requests.insert(
+                        &e.id,
+                        UnlockRequestEntry {
+                            rule: &req.rule,
+                            person: &client.person,
+                            received,
+                            expires_at: req.expires_at,
+                        },
+                    );
                 }
             }
             CoreEvent::Receipt(receipt) if own_detail && receipt.kind == ReceiptKind::ExitUsed => {

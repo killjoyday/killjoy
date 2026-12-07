@@ -255,6 +255,22 @@ pub fn check_rules_stream_capability(
             }
             Ok(())
         }
+        "core/unlock_request" => {
+            if grant.kind != ClientKind::Device {
+                return Err("only a device may request an unlock");
+            }
+            let Ok(Some(CoreEvent::UnlockRequest(req))) = CoreEvent::from_body(body) else {
+                return Err("malformed core/unlock_request");
+            };
+            if req
+                .note
+                .as_deref()
+                .is_some_and(|n| n.chars().count() > mast_model::MAX_UNLOCK_NOTE_CHARS)
+            {
+                return Err("unlock request note is too long");
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }

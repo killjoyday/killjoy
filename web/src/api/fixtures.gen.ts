@@ -1143,7 +1143,7 @@ export const rules: T.Rules = {
         ],
         "id": "r_futureruleaaaaaaaaaaaaaaaa",
         "kind": "block",
-        "min_version": 3,
+        "min_version": 4,
         "name": "Shared with a newer phone app",
         "on_silence": {
           "after_ms": 900000,
@@ -2609,6 +2609,94 @@ export const lockNow: T.Template = {
   "template": "lock_now"
 };
 
+export const askSomeone: T.Template = {
+  "params": {
+    "action": [
+      {
+        "close": true,
+        "do": "block"
+      }
+    ],
+    "approver": {
+      "client": "c_cccccccccccccccccccccccccc",
+      "kind": "client"
+    },
+    "cap": {
+      "count": 2,
+      "per": "day"
+    },
+    "condition": "Show 500 words written today",
+    "opens_minutes": 15,
+    "retire": {
+      "approver": "p_partneraaaaaaaaaaaaaaaaaa",
+      "delay_ms": 86400000,
+      "not_before": 1796500000000
+    },
+    "target": {
+      "any": [
+        {
+          "category": "video"
+        }
+      ]
+    },
+    "time": {
+      "day_resets": 0,
+      "zone": "device"
+    }
+  },
+  "template": "ask_someone"
+};
+
+export const requestUnlock: T.RequestUnlock = {
+  "expires_in_ms": 1800000,
+  "note": "Draft done"
+};
+
+export const answerUnlock: T.AnswerUnlock = {
+  "decision": "grant",
+  "note": "Verified"
+};
+
+export const unlockAnswered: T.UnlockAnswered = {
+  "decision": "grant",
+  "event": "e_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  "lifted_until": 1796500900000,
+  "request": "e_01ARZ3NDEKTSV4RRFFQ69G5FAW"
+};
+
+export const unlockRequests: T.UnlockRequests = {
+  "requests": [
+    {
+      "approver": {
+        "client": "c_cccccccccccccccccccccccccc",
+        "kind": "client"
+      },
+      "approver_name": "Coach",
+      "approver_valid": true,
+      "can_answer": true,
+      "cap": {
+        "count": 2,
+        "per": "day"
+      },
+      "condition": "Show 500 words written today",
+      "event": "e_01ARZ3NDEKTSV4RRFFQ69G5FAW",
+      "expires_at": 1796503600000,
+      "note": "Draft done",
+      "opens_minutes": 15,
+      "received": 1796500000000,
+      "requested_at": 1796500000000,
+      "requester": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "requester_device": "c_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "requester_device_name": "laptop",
+      "rule": "r_templateaaaaaaaaaaaaaaaaaa",
+      "rule_name": "Ask someone first",
+      "status": "open",
+      "target_summary": "video",
+      "used": 0
+    }
+  ]
+};
+
 /** `now` for the template rules below. */
 export const templateNow: TimeMs = 1796500000000;
 
@@ -2906,6 +2994,87 @@ export const lockNowRule: T.Rule = {
       "to": 1796507200000
     }
   }
+};
+
+export const askSomeoneRule: T.Rule = {
+  "action": [
+    {
+      "close": true,
+      "do": "block"
+    }
+  ],
+  "id": "r_templateaaaaaaaaaaaaaaaaaa",
+  "kind": "block",
+  "min_version": 3,
+  "name": "Ask someone first",
+  "on_silence": {
+    "after_ms": 900000,
+    "policy": "ignore"
+  },
+  "owner": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "retire": {
+    "approver": "p_partneraaaaaaaaaaaaaaaaaa",
+    "delay_ms": 86400000,
+    "not_before": 1796500000000
+  },
+  "subject": "p_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "target": {
+    "any": [
+      {
+        "category": "video"
+      }
+    ]
+  },
+  "time": {
+    "day_resets": 0,
+    "zone": "device"
+  },
+  "unless": {
+    "label": "Show 500 words written today",
+    "when": {
+      "all": [
+        {
+          "aggregate": {
+            "cmp": "at_least",
+            "scope": "local",
+            "source": {
+              "events": {
+                "from": "c_cccccccccccccccccccccccccc",
+                "matching": {
+                  "decision": "grant",
+                  "rule": "r_templateaaaaaaaaaaaaaaaaaa"
+                },
+                "type": "core/unlock_answer"
+              }
+            },
+            "value": 1.0,
+            "window": {
+              "rolling_ms": 900000
+            }
+          }
+        },
+        {
+          "aggregate": {
+            "cmp": "under",
+            "scope": "local",
+            "source": {
+              "events": {
+                "from": "c_cccccccccccccccccccccccccc",
+                "matching": {
+                  "decision": "grant",
+                  "rule": "r_templateaaaaaaaaaaaaaaaaaa"
+                },
+                "type": "core/unlock_answer"
+              }
+            },
+            "value": 3.0,
+            "window": "day"
+          }
+        }
+      ]
+    }
+  },
+  "when": "always"
 };
 
 /** Plain-language grant readings from Rust, for parity tests. */

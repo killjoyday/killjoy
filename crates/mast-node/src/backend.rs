@@ -133,6 +133,29 @@ impl Backend for Node {
         Ok(Node::use_way(self, rule, use_).await?)
     }
 
+    async fn request_unlock(
+        &self,
+        rule: RuleId,
+        request: RequestUnlock,
+    ) -> Result<UnlockRequestCreated, ApiError> {
+        Ok(Node::request_unlock(self, rule, request).await?)
+    }
+
+    async fn unlock_requests(
+        &self,
+        query: UnlockRequestsQuery,
+    ) -> Result<UnlockRequests, ApiError> {
+        Ok(Node::unlock_requests(self, query).await?)
+    }
+
+    async fn answer_unlock_request(
+        &self,
+        event: EventId,
+        answer: AnswerUnlock,
+    ) -> Result<UnlockAnswered, ApiError> {
+        Ok(Node::answer_unlock_request(self, event, answer).await?)
+    }
+
     async fn retire_rule(&self, rule: RuleId) -> Result<RetireStarted, ApiError> {
         Ok(Node::retire_rule(self, rule).await?)
     }

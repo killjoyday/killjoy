@@ -34,6 +34,9 @@ import kotlinx.coroutines.withContext
 import uniffi.mast_ffi.ProposalView
 import uniffi.mast_ffi.ProposedRule
 import uniffi.mast_ffi.RuleView
+import uniffi.mast_ffi.UnlockDecisionView
+import uniffi.mast_ffi.UnlockRequestStatusView
+import uniffi.mast_ffi.UnlockRequestView
 
 /** What a proposal asks for, as a heading: "Add a block", "Remove a rule". */
 fun proposalKind(item: ProposalView): String {
@@ -60,16 +63,27 @@ fun proposalSender(item: ProposalView): String {
     return item.senderKind?.let { "$name (${Grants.kindName(it).lowercase()})" } ?: name
 }
 
-/** What the inbox holds: rules about this person waiting for them, and open proposals. */
-private class Inbox(val waiting: List<RuleView>, val proposals: Result<List<ProposalView>>, val names: Names)
+/** What the inbox holds: incoming unlock requests, rules waiting for acceptance, and open proposals. */
+private class Inbox(
+    val unlocks: List<UnlockRequestView>,
+    val waiting: List<RuleView>,
+    val proposals: Result<List<ProposalView>>,
+    val names: Names,
+)
 
 /** The rules someone else made about this phone's person that wait for them to accept, oldest first. */
 fun rulesAwaitingYou(now: Long): List<RuleView> =
     Mast.device.rules(now).filter { it.awaitingAcceptance && it.awaitingYou }.sortedBy { it.addedAt }
 
+/** Open unlock requests this device is permitted to answer. */
+fun unlockRequestsForYou(): List<UnlockRequestView> =
+    runCatching { Mast.device.unlockRequests(UnlockRequestStatusView.OPEN, true, null) }
+        .getOrDefault(emptyList())
+        .filter { it.canAnswer }
+
 /**
- * The inbox: rules about you that wait for you to accept them, then the open
- * proposals from apps and agents, newest first.
+ * The inbox: incoming unlock requests, rules about you that wait for you to accept them,
+ * then the open proposals from apps and agents, newest first.
  */
 @Composable
 fun ProposalsScreen(nav: Nav) {
@@ -77,12 +91,36 @@ fun ProposalsScreen(nav: Nav) {
     val words = remember { RuleWords { Apps.label(context, it) } }
     val revision by Mast.revision.collectAsState()
     val inbox = rememberPolled(5_000, revision) { now ->
-        Inbox(rulesAwaitingYou(now), runCatching { Mast.device.proposals() }, Names.read())
+        Inbox(unlockRequestsForYou(), rulesAwaitingYou(now), runCatching { Mast.device.proposals() }, Names.read())
     }
+    var unlockError by remember { mutableStateOf<String?>(null) }
     val now = rememberNow(30_000)
     Page(title = "Inbox") {
         val read = inbox ?: return@Page
+        val unlocks = read.unlocks
         val waiting = read.waiting
+        if (unlocks.isNotEmpty()) {
+            Heading("Unlock requests", Modifier.semantics { heading() })
+            Text(
+                "Check the condition before approving a temporary unlock.",
+                style = MastType.body,
+                color = colors.fog,
+            )
+            unlockError?.let {
+                Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(top = 6.dp))
+            }
+            for (req in unlocks) {
+                UnlockRequestRow(req, read.names, now) { decision, note ->
+                    runCatching {
+                        Mast.device.answerUnlockRequest(req.eventId, decision, note)
+                        unlockError = null
+                        Mast.rulesChanged()
+                    }.onFailure { err ->
+                        unlockError = AccountWords.friendlyError(err.message)
+                    }
+                }
+            }
+        }
         if (waiting.isNotEmpty()) {
             Text(
                 if (waiting.size == 1) {
@@ -97,21 +135,21 @@ fun ProposalsScreen(nav: Nav) {
             for (rule in waiting) WaitingRuleRow(rule, words, read.names, now) { nav.go(Route.Rule(rule.id)) }
         }
         val items = read.proposals.getOrElse { problem ->
-            if (waiting.isNotEmpty()) Heading("Proposals", Modifier.semantics { heading() })
+            if (waiting.isNotEmpty() || unlocks.isNotEmpty()) Heading("Proposals", Modifier.semantics { heading() })
             Text("Couldn't load proposals", style = MastType.strong, color = colors.flare)
             Quiet(AccountWords.friendlyError(problem.message))
             return@Page
         }.sortedByDescending { it.received ?: it.time }
         if (items.isEmpty()) {
-            if (waiting.isNotEmpty()) return@Page
+            if (waiting.isNotEmpty() || unlocks.isNotEmpty()) return@Page
             Text(
-                "Nothing pending. Rules created for you and suggestions from apps or agents appear here for review.",
+                "Nothing pending. Unlock requests, rules created for you, and suggestions from apps or agents appear here for review.",
                 style = MastType.body,
                 color = colors.fog,
             )
             return@Page
         }
-        if (waiting.isNotEmpty()) Heading("Proposals", Modifier.semantics { heading() })
+        if (waiting.isNotEmpty() || unlocks.isNotEmpty()) Heading("Proposals", Modifier.semantics { heading() })
         Text(
             "${if (items.size == 1) "1 pending proposal" else "${items.size} pending proposals"}. Nothing changes until you accept.",
             style = MastType.body,
@@ -119,6 +157,48 @@ fun ProposalsScreen(nav: Nav) {
         )
         Gap(12.dp)
         for (item in items) ProposalRow(item, now) { nav.go(Route.Proposal(item.eventId)) }
+    }
+}
+
+@Composable
+private fun UnlockRequestRow(
+    req: UnlockRequestView,
+    names: Names,
+    now: Long,
+    onAnswer: (UnlockDecisionView, String?) -> Unit,
+) {
+    var note by remember(req.eventId) { mutableStateOf("") }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(req.ruleName.ifBlank { req.ruleId }, style = MastType.strong, color = colors.ink)
+        val fromName = req.requesterDeviceName?.takeIf { it.isNotBlank() } ?: names.of(req.requesterId)
+        Quiet("From $fromName · ${req.opensMinutes} min · expires ${atTime(req.expiresAt, now)}")
+        Quiet("Covers: ${req.targetSummary}")
+        req.condition?.takeIf { it.isNotBlank() }?.let { cond ->
+            Text("Condition: $cond", style = MastType.body, color = colors.ink)
+        }
+        req.note?.takeIf { it.isNotBlank() }?.let { msg ->
+            Text("“$msg”", style = MastType.body, color = colors.fog)
+        }
+        OutlinedTextField(
+            value = note,
+            onValueChange = { note = it.take(500) },
+            placeholder = { Text("Optional reply note", style = MastType.small, color = colors.fog) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+        )
+        ChipRow {
+            TextAction("Approve (${req.opensMinutes}m)") {
+                onAnswer(UnlockDecisionView.GRANT, note.trim().ifEmpty { null })
+            }
+            TextAction("Decline") {
+                onAnswer(UnlockDecisionView.DECLINE, note.trim().ifEmpty { null })
+            }
+        }
     }
 }
 

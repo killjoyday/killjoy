@@ -30,14 +30,15 @@ use tokio::sync::watch;
 
 use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
-    AccountLinkState, AccountSignInStatus, AdmitPerson, ApiError, Backend, BrowserDecision,
-    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount,
-    DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery,
-    InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled,
-    PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded,
-    ReleaseStarted, Releases, RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules,
-    SetTimeRelay, StartAccountLink, StartPairing, Status, Template, UsageDetail, UsageDetailQuery,
-    UsageSummary, UsageSummaryQuery, UseWay, WatchQuery, WayUsed, PREFIX,
+    AccountLinkState, AccountSignInStatus, AdmitPerson, AnswerUnlock, ApiError, Backend,
+    BrowserDecision, BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus,
+    CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody,
+    Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted,
+    PairingCancelled, PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals,
+    Recorded, ReleaseStarted, Releases, RequestUnlock, RetireStarted, RuleAccepted, RuleAdded,
+    RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing, Status, Template,
+    UnlockAnswered, UnlockRequestCreated, UnlockRequests, UnlockRequestsQuery, UsageDetail,
+    UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay, WatchQuery, WayUsed, PREFIX,
 };
 
 impl IntoResponse for ApiError {
@@ -99,7 +100,13 @@ pub(crate) fn router_with_shutdown(
         .route("/rules/{id}/retire", post(retire_rule))
         .route("/rules/{id}/accept", post(accept_rule))
         .route("/rules/{id}/way", post(use_way))
+        .route("/rules/{id}/unlock-requests", post(request_unlock))
         .route("/rules/{id}/explain", get(explain_rule))
+        .route("/unlock-requests", get(unlock_requests))
+        .route(
+            "/unlock-requests/{event}/answer",
+            post(answer_unlock_request),
+        )
         .route("/retirements/{event}/cancel", post(cancel_retirement))
         .route("/mappings", post(change_mapping))
         .route("/decide", get(decide))
@@ -410,6 +417,41 @@ async fn use_way(
 ) -> ApiResult<WayUsed> {
     let id = rule_param(id)?;
     s.backend.use_way(id, body(input)?.use_).await.map(Json)
+}
+
+async fn request_unlock(
+    State(s): State<AppState>,
+    id: Result<UrlPath<String>, PathRejection>,
+    raw: axum::body::Bytes,
+) -> ApiResult<UnlockRequestCreated> {
+    let id = rule_param(id)?;
+    let request = if raw.iter().all(|b| b.is_ascii_whitespace()) {
+        RequestUnlock::default()
+    } else {
+        serde_json::from_slice(&raw)
+            .map_err(|e| ApiError::bad_request(format!("malformed unlock request: {e}")))?
+    };
+    s.backend.request_unlock(id, request).await.map(Json)
+}
+
+async fn unlock_requests(
+    State(s): State<AppState>,
+    input: Result<Query<UnlockRequestsQuery>, QueryRejection>,
+) -> ApiResult<UnlockRequests> {
+    s.backend.unlock_requests(query(input)?).await.map(Json)
+}
+
+async fn answer_unlock_request(
+    State(s): State<AppState>,
+    event: Result<UrlPath<String>, PathRejection>,
+    input: Result<Json<AnswerUnlock>, JsonRejection>,
+) -> ApiResult<UnlockAnswered> {
+    let event =
+        EventId::parse(path_param(event)?).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    s.backend
+        .answer_unlock_request(event, body(input)?)
+        .await
+        .map(Json)
 }
 
 async fn retire_rule(

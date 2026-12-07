@@ -649,6 +649,69 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
                 ),
             )),
         ),
+        (
+            "askSomeone",
+            "Template",
+            parse::<Template>(template(
+                "ask_someone",
+                with_terms(json!({
+                    "target": video,
+                    "approver": { "kind": "client", "client": testing::AGENT_CLIENT },
+                    "condition": "Show 500 words written today",
+                    "opens_minutes": 15,
+                    "cap": { "count": 2, "per": "day" },
+                    "action": [{ "do": "block", "close": true }]
+                })),
+            )),
+        ),
+        (
+            "requestUnlock",
+            "RequestUnlock",
+            parse::<RequestUnlock>(json!({ "note": "Draft done", "expires_in_ms": 1_800_000 })),
+        ),
+        (
+            "answerUnlock",
+            "AnswerUnlock",
+            parse::<AnswerUnlock>(json!({ "decision": "grant", "note": "Verified" })),
+        ),
+        (
+            "unlockAnswered",
+            "UnlockAnswered",
+            parse::<UnlockAnswered>(json!({
+                "event": "e_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "request": "e_01ARZ3NDEKTSV4RRFFQ69G5FAW",
+                "decision": "grant",
+                "lifted_until": NOW.0 + 900_000
+            })),
+        ),
+        (
+            "unlockRequests",
+            "UnlockRequests",
+            parse::<UnlockRequests>(json!({
+                "requests": [{
+                    "event": "e_01ARZ3NDEKTSV4RRFFQ69G5FAW",
+                    "rule": "r_templateaaaaaaaaaaaaaaaaaa",
+                    "rule_name": "Ask someone first",
+                    "target_summary": "video",
+                    "requester": testing::PERSON,
+                    "requester_device": testing::DEVICE,
+                    "requester_device_name": "laptop",
+                    "approver": { "kind": "client", "client": testing::AGENT_CLIENT },
+                    "approver_name": "Coach",
+                    "approver_valid": true,
+                    "condition": "Show 500 words written today",
+                    "opens_minutes": 15,
+                    "cap": { "count": 2, "per": "day" },
+                    "used": 0,
+                    "note": "Draft done",
+                    "requested_at": NOW.0,
+                    "received": NOW.0,
+                    "expires_at": NOW.0 + 3_600_000,
+                    "status": "open",
+                    "can_answer": true
+                }]
+            })),
+        ),
     ]
 }
 

@@ -5,8 +5,8 @@
 //! named array, so fields can be added later without breaking clients.
 
 use mast_model::{
-    Body, Capabilities, ClientId, ClientKind, Decoded, EventId, LinkPurpose, PersonId, Proposal,
-    Rule, RuleCaps, RuleId, StreamClass, StreamId, TimeMs, Usage,
+    Approver, Body, Capabilities, ClientId, ClientKind, Decoded, EventId, LinkPurpose, PersonId,
+    Proposal, Rule, RuleCaps, RuleId, StreamClass, StreamId, TimeMs, UnlockDecision, Usage,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1110,15 +1110,25 @@ pub enum WayHow {
         categories: Vec<String>,
         minutes: u32,
     },
+    /// Someone else — a named agent/app client or another person's device —
+    /// approves an unlock request after checking `condition`.
+    Approval {
+        approver: mast_model::Approver,
+        /// Plain-text condition for the approver to check (stored in `unless.label`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        condition: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct WayCap {
     pub count: u32,
     pub per: WayPer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum WayPer {
     Day,
@@ -1150,6 +1160,22 @@ pub struct WayState {
     /// earned today can still be claimed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub arrived_late: bool,
+    /// Approval way through only: the currently open (or pending-sync) request
+    /// for this rule, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_request: Option<UnlockRequestView>,
+    /// Approval way through only: the most recent answer (grant or decline) on
+    /// this rule, so the block screen can show a decline note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_answer: Option<UnlockAnswerSummary>,
+    /// Approval way through only: whether the named approver still holds a
+    /// valid grant (or, for a person, at least one valid device).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_valid: Option<bool>,
+    /// Approval way through only: earliest time another request can be sent
+    /// after a recent decline or expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<TimeMs>,
 }
 
 /// What a way through waits on the relay for.
@@ -1190,7 +1216,7 @@ impl WayUse {
             WayHow::Ask { wait_minutes: 0 } => Some(Self::Pass),
             WayHow::Ask { .. } => Some(Self::Ask),
             WayHow::Earn { .. } => Some(Self::Claim),
-            WayHow::Tag { .. } => None,
+            WayHow::Tag { .. } | WayHow::Approval { .. } => None,
         }
     }
 }
@@ -1202,6 +1228,162 @@ pub struct WayUsed {
     pub event: EventId,
     /// The way through after the use.
     pub way: WayState,
+}
+
+// ---------------------------------------------------------------------------
+// Unlock grants
+
+/// Default lifetime of a `core/unlock_request` (1 hour).
+pub const DEFAULT_UNLOCK_REQUEST_TTL_MS: u64 = 60 * 60 * 1000;
+/// Shortest allowed lifetime of a `core/unlock_request` (1 minute).
+pub const MIN_UNLOCK_REQUEST_TTL_MS: u64 = 60 * 1000;
+/// Longest allowed lifetime of a `core/unlock_request` (24 hours).
+pub const MAX_UNLOCK_REQUEST_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+/// Cooldown after a decline or expiry before the requester may send another
+/// unlock request on the same rule (5 minutes).
+pub const UNLOCK_REQUEST_COOLDOWN_MS: i64 = 5 * 60 * 1000;
+
+/// Lifecycle state of a `core/unlock_request`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum UnlockRequestStatus {
+    /// Recorded locally and not yet stamped by the relay.
+    PendingSync,
+    /// Stamped by the relay, unanswered, and not yet expired.
+    Open,
+    /// Answered with `grant` by a permitted approver before expiry.
+    Granted,
+    /// Answered with `decline` by a permitted approver before expiry.
+    Declined,
+    /// Passed `expires_at` without a valid answer.
+    Expired,
+}
+
+/// Summary of the valid `core/unlock_answer` that resolved a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnlockAnswerSummary {
+    pub event: EventId,
+    pub by: ClientId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_name: Option<String>,
+    pub decision: UnlockDecision,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<TimeMs>,
+}
+
+/// One `core/unlock_request` as shown to the requester or an approver.
+/// Carries no usage data so an approver with `read: [rules]` sees only what
+/// is needed to decide.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnlockRequestView {
+    pub event: EventId,
+    pub rule: RuleId,
+    pub rule_name: String,
+    /// Plain-text summary of what the rule blocks.
+    pub target_summary: String,
+    pub requester: PersonId,
+    pub requester_device: ClientId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester_device_name: Option<String>,
+    pub approver: Approver,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_name: Option<String>,
+    /// Whether the named approver still holds a valid grant (or, for a person,
+    /// at least one valid device).
+    pub approver_valid: bool,
+    /// The plain-text condition from the rule's `unless.label`, set when the
+    /// rule was created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    /// How long a grant opens the rule.
+    pub opens_minutes: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<WayCap>,
+    /// Valid grants counted against `cap` in the current day or week.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<u32>,
+    /// Optional note the requester attached to this request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// When the request was created (body `time`).
+    pub requested_at: TimeMs,
+    /// When the relay accepted the request. `None` while unsent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received: Option<TimeMs>,
+    /// When the request stops accepting answers.
+    pub expires_at: TimeMs,
+    pub status: UnlockRequestStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<UnlockAnswerSummary>,
+    /// True when the reader is an allowed approver for this rule and the
+    /// request is currently `Open`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_answer: bool,
+}
+
+/// `POST /rules/{id}/unlock-requests`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestUnlock {
+    /// Optional short message for the approver (at most 500 characters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// How long the request stays open, in milliseconds (1 min to 24 h;
+    /// defaults to 1 hour).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_ms: Option<u64>,
+}
+
+/// Response to `POST /rules/{id}/unlock-requests`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnlockRequestCreated {
+    /// The `core/unlock_request` event.
+    pub event: EventId,
+    pub expires_at: TimeMs,
+    /// The rule's way through after the request.
+    pub way: WayState,
+}
+
+/// `GET /unlock-requests`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnlockRequestsQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<UnlockRequestStatus>,
+    /// Only requests this client/person is permitted to answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub for_me: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<RuleId>,
+}
+
+/// Response to `GET /unlock-requests`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnlockRequests {
+    pub requests: Vec<UnlockRequestView>,
+}
+
+/// `POST /unlock-requests/{event}/answer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerUnlock {
+    pub decision: UnlockDecision,
+    /// Optional short note for the requester (at most 500 characters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Response to `POST /unlock-requests/{event}/answer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnlockAnswered {
+    /// The `core/unlock_answer` event.
+    pub event: EventId,
+    /// The `core/unlock_request` event it answered.
+    pub request: EventId,
+    pub decision: UnlockDecision,
+    /// Estimated time the rule's temporary lift ends if `decision` was `Grant`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifted_until: Option<TimeMs>,
 }
 
 /// Current progress toward a rule's first aggregate condition in its current window.

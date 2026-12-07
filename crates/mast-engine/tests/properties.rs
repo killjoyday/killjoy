@@ -480,6 +480,7 @@ fn source() -> impl Strategy<Value = Source> {
         .prop_map(|(kind, from, field, matching, who)| Source::Events {
             kind: KINDS[kind].into(),
             from: from.then(|| sender(who)),
+            from_person: None,
             field: match field {
                 0 => None,
                 1 => Some("minutes".into()),
@@ -597,6 +598,7 @@ fn exit_condition() -> impl Strategy<Value = Condition> {
         source: Source::Events {
             kind: KINDS[0].into(),
             from: None,
+            from_person: None,
             field: None,
             matching: BTreeMap::new(),
         },

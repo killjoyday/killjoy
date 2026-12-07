@@ -16,14 +16,16 @@ use thiserror::Error;
 
 use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
-    AccountLinkState, AccountSignInStatus, AdmitPerson, ApiError, BrowserDecision,
+    AccountLinkState, AccountSignInStatus, AdmitPerson, AnswerUnlock, ApiError, BrowserDecision,
     BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, CreateAccount,
     DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody, Events, EventsQuery,
     InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted, PairingCancelled,
     PairingPreview, PairingStarted, PairingState, ProposalAccepted, Proposals, Recorded,
-    ReleaseStarted, Releases, RetireStarted, RuleAccepted, RuleAdded, RuleExplanation, Rules,
-    SetTimeRelay, StartAccountLink, StartPairing, Status, Template, UsageDetail, UsageDetailQuery,
-    UsageSummary, UsageSummaryQuery, UseWay, WatchMessage, WatchQuery, WayUse, WayUsed, PREFIX,
+    ReleaseStarted, Releases, RequestUnlock, RetireStarted, RuleAccepted, RuleAdded,
+    RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing, Status, Template,
+    UnlockAnswered, UnlockRequestCreated, UnlockRequests, UnlockRequestsQuery, UsageDetail,
+    UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay, WatchMessage, WatchQuery, WayUse,
+    WayUsed, PREFIX,
 };
 
 /// Environment variable that overrides the default socket path.
@@ -347,6 +349,31 @@ impl Client {
 
     pub async fn use_way(&self, rule: &RuleId, use_: WayUse) -> Result<WayUsed, ClientError> {
         self.post(&format!("/rules/{rule}/way"), &UseWay { use_ })
+            .await
+    }
+
+    pub async fn request_unlock(
+        &self,
+        rule: &RuleId,
+        request: &RequestUnlock,
+    ) -> Result<UnlockRequestCreated, ClientError> {
+        self.post(&format!("/rules/{rule}/unlock-requests"), request)
+            .await
+    }
+
+    pub async fn unlock_requests(
+        &self,
+        query: &UnlockRequestsQuery,
+    ) -> Result<UnlockRequests, ClientError> {
+        self.get_query("/unlock-requests", query).await
+    }
+
+    pub async fn answer_unlock_request(
+        &self,
+        event: &EventId,
+        answer: &AnswerUnlock,
+    ) -> Result<UnlockAnswered, ClientError> {
+        self.post(&format!("/unlock-requests/{event}/answer"), answer)
             .await
     }
 

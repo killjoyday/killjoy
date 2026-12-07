@@ -355,6 +355,13 @@ pub fn way(way: &mast_api::WayThrough) -> String {
                 capitalize(&spoken(i64::from(*minutes) * TimeMs::MINUTE))
             )
         }
+        WayHow::Approval { condition, .. } => {
+            let cond = condition
+                .as_deref()
+                .map(|c| format!(" ({c})"))
+                .unwrap_or_default();
+            format!("Approval opens it for {opens}{capped}{cond}.")
+        }
     }
 }
 
@@ -394,6 +401,9 @@ pub fn way_state(
             }
             (WayHow::Earn { .. }, _) => {
                 format!("You've asked for your earned time. It opens for {opens} {reach}.")
+            }
+            (WayHow::Approval { .. }, _) => {
+                "Unlock request recorded. Waiting to reach the relay.".to_owned()
             }
         }];
     }
@@ -463,6 +473,44 @@ pub fn way_state(
             if state.arrived_late {
                 lines.push("This claim arrived too late to count: it reached the relay after the day it was earned for.".into());
             }
+            lines
+        }
+        WayHow::Approval { condition, .. } => {
+            let mut lines = Vec::new();
+            if let Some(cond) = condition {
+                lines.push(format!("Condition: {cond}"));
+            }
+            if state.approver_valid == Some(false) {
+                lines.push("The approver on this rule no longer has access.".into());
+                return lines;
+            }
+            if let Some(open) = &state.open_request {
+                lines.push(format!(
+                    "Request {} is waiting for approval (expires at {}).",
+                    open.event,
+                    time(open.expires_at)
+                ));
+                return lines;
+            }
+            if let Some(ans) = &state.last_answer {
+                if ans.decision == mast_model::UnlockDecision::Decline {
+                    let note = ans
+                        .note
+                        .as_deref()
+                        .map(|n| format!(": {n}"))
+                        .unwrap_or_default();
+                    lines.push(format!("Last request was declined{note}."));
+                }
+            }
+            if let Some(retry) = state.retry_after.filter(|t| *t > now) {
+                lines.push(format!("You can ask again at {}.", time(retry)));
+                return lines;
+            }
+            if left == Some(0) {
+                lines.push(format!("No unlocks left {window}."));
+                return lines;
+            }
+            lines.push(format!("Ask with: mast unlock request {rule}"));
             lines
         }
     }
