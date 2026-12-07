@@ -425,6 +425,7 @@ impl Reader<'_> {
     /// Seconds of the most-used of `apps` and `categories` on this device in
     /// `rule`'s day so far, from the derived usage the day's figures show.
     /// Categories are paths: `education` takes in `education/languages`.
+    /// They are the catalogue's, without the account's mappings.
     /// `None` when this client isn't a device of the rule's subject, since
     /// only such a device can claim earned time.
     fn earned_today(
@@ -465,11 +466,17 @@ impl Reader<'_> {
         let furthest = apps
             .iter()
             .map(|app| seconds(&|u| u.app.as_deref() == Some(app.as_str())))
+            // By the catalogue's own category, not the one the account's
+            // mappings give: for blocks a mapping that adds to a category
+            // counts at once, being the stricter side, but here it would
+            // earn time with use from before it was made (third review,
+            // finding 4).
             .chain(categories.iter().map(|wanted| {
                 seconds(&|u| {
-                    u.category
-                        .as_deref()
-                        .is_some_and(|c| in_category(c, wanted))
+                    self.labeler
+                        .own(u.app.as_deref(), u.domain.as_deref())
+                        .category
+                        .is_some_and(|c| in_category(&c, wanted))
                 })
             }))
             .max()

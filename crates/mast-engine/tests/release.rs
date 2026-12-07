@@ -342,3 +342,19 @@ fn an_event_type_this_build_does_not_define_lifts_nothing() {
     assert!(w.blocked(t().plus(2 * WEEK), &youtube()));
     assert_eq!(missing_state(&w, t()).retiring_at, None);
 }
+
+/// Third review, finding 6: the rule standing for a device's missing rules takes an id
+/// (`missing_rule_id`) that a real rule may also carry, since both are
+/// `r_` and base32. A block this device holds under that id must still
+/// apply once a release retires the missing rules.
+#[test]
+#[ignore = "third review, finding 6: a real rule can carry the missing rules' id, and the release retires it too"]
+fn a_release_never_takes_away_a_held_rule_that_shares_the_missing_rules_id() {
+    let mut w = lost_laptop();
+    let mut held = block("held", me(), video(), Condition::Always, 30 * DAY);
+    held.id = missing_rule_id(&laptop());
+    w.rule(&phone(), Some(t().plus(-HOUR)), &held);
+    w.release(&phone(), Some(t()), &laptop(), true);
+    assert!(!w.blocked(t().plus(WEEK), &dialer()));
+    assert!(w.blocked(t().plus(WEEK), &youtube()));
+}

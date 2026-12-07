@@ -63,6 +63,13 @@ fn set_meta_i64(conn: &Connection, key: &str, value: i64) -> Result<(), StoreErr
 /// event after the sync cursor can't have been received before the events
 /// this device has already processed. Without this check a relay could stamp
 /// an allow or a retirement as long past, and its delay would count as served.
+///
+/// An event at or below the cursor arrives late: the relay held it back, and
+/// the node's catch-up read of the `rules` stream fetched it. Its stamp must
+/// lie between those of the events this device holds just before and just
+/// after it in `seq` order, since the relay's `received` never decreases
+/// with `seq`. Otherwise a relay could hold back an allow or a retirement and
+/// hand it over later stamped as long past (third review, finding 3).
 pub(crate) fn check_received_floor(
     conn: &Connection,
     seq: i64,
@@ -70,6 +77,24 @@ pub(crate) fn check_received_floor(
 ) -> Result<(), StoreError> {
     let cursor = meta_i64(conn, META_SYNC_CURSOR)?.unwrap_or(0);
     if seq <= cursor {
+        let base = meta_i64(conn, META_FLOOR_BASE)?.unwrap_or(0);
+        let (before, after): (Option<i64>, Option<i64>) = conn.query_row(
+            "SELECT
+               (SELECT MAX(received) FROM events
+                 WHERE seq < ?1 AND received IS NOT NULL AND rowid > ?2),
+               (SELECT MIN(received) FROM events
+                 WHERE seq > ?1 AND received IS NOT NULL AND rowid > ?2)",
+            params![seq, base],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if before.is_some_and(|before| received < before)
+            || after.is_some_and(|after| received > after)
+        {
+            return Err(StoreError::InvalidInput(format!(
+                "event {seq} is stamped as received at {received}, outside the events \
+                 around it (received from {before:?} to {after:?})"
+            )));
+        }
         return Ok(());
     }
     match meta_i64(conn, META_RECEIVED_FLOOR)? {
@@ -667,9 +692,9 @@ mod tests {
             .unwrap();
 
         // An honest stamp is at or after the floor. Events at or below the
-        // cursor (a redelivery) aren't judged.
+        // cursor are judged by their neighbours (see the next test).
         store.put_event(&event("0005", 5, 5000), None).unwrap();
-        store.put_event(&event("0006", 2, 1000), None).unwrap();
+        store.put_event(&event("0006", 2, 5000), None).unwrap();
 
         // The floor follows the cursor.
         store.put_event(&event("0007", 7, 9000), None).unwrap();
@@ -684,6 +709,40 @@ mod tests {
         store.set_sync_cursor(1).unwrap();
         assert!(store.put_event(&event("000A", 2, 99), None).is_err());
         store.put_event(&event("000A", 2, 100), None).unwrap();
+    }
+
+    /// Third review, finding 3: an event the relay held back sits below
+    /// the sync cursor once it arrives, through the node's catch-up read of
+    /// the `rules` stream. Its `received` must still lie between the stamps
+    /// of the events around it, or a relay could hand over a withheld
+    /// retirement or allow stamped as long past and its delay would count
+    /// as served.
+    #[test]
+    fn an_event_below_the_cursor_cannot_be_stamped_outside_its_neighbours() {
+        let store = Store::open_in_memory().unwrap();
+        let (s, c) = (stream_id('a'), client_id('a'));
+        let event = |suffix: &str, seq: u64, received: i64| {
+            sample_decoded(
+                event_id(suffix),
+                s.clone(),
+                c.clone(),
+                "core/retire",
+                received,
+                Some(seq),
+                Some(received),
+            )
+        };
+        store.put_event(&event("0001", 1, 4000), None).unwrap();
+        store.put_event(&event("0003", 3, 6000), None).unwrap();
+        store.set_sync_cursor(3).unwrap();
+        // Seq 2 was held back; the catch-up read hands it over a day early,
+        // or later than the event after it.
+        assert!(store
+            .put_event(&event("0002", 2, 4000 - 86_400_000), None)
+            .is_err());
+        assert!(store.put_event(&event("0002", 2, 6001), None).is_err());
+        assert!(store.get_event(&event_id("0002")).unwrap().is_none());
+        store.put_event(&event("0002", 2, 5000), None).unwrap();
     }
 
     #[test]

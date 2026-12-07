@@ -160,3 +160,16 @@ describe('the catalogue as the service reads it', () => {
     }
   });
 });
+
+// Third review: a category name is whatever a mapping says, and an admitted
+// agent can map into one named after an Object property. Looking it up in a
+// plain object returned a function and the screen threw while rendering.
+describe('categories named after Object properties', () => {
+  it('are read as themselves', () => {
+    for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(categoryCovers(name, name)).toBe(true);
+      expect(categoryCovers(name, `${name}/x`)).toBe(true);
+      expect(categoryCovers('games', name)).toBe(false);
+    }
+  });
+});

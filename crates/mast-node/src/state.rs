@@ -592,6 +592,22 @@ impl State {
 
     /// Stamps a batch as the loopback: `seq` from a local counter, `received`
     /// from the loopback clock, never going backwards.
+    /// Takes the next `seq` the loopback would give, for a test that
+    /// delivers another client's event as a relay would: the relay numbers
+    /// every event of the account in one sequence, and the store checks the
+    /// stamps of events that arrive below the sync cursor against it.
+    #[cfg(test)]
+    pub fn take_loopback_seq(&mut self) -> u64 {
+        let seq: u64 = self
+            .store
+            .kv_get_json(LOOPBACK_SEQ_KEY)
+            .unwrap()
+            .unwrap_or(0)
+            + 1;
+        self.store.kv_set_json(LOOPBACK_SEQ_KEY, &seq).unwrap();
+        seq
+    }
+
     pub fn loopback_stamp(&mut self, envelopes: &[Envelope]) -> Result<Vec<DeliveredEvent>> {
         let mut seq: u64 = self.store.kv_get_json(LOOPBACK_SEQ_KEY)?.unwrap_or(0);
         let high: Option<TimeMs> = self.store.kv_get_json(HIGH_WATER_KEY)?;

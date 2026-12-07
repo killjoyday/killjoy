@@ -85,9 +85,11 @@ impl State {
     /// counts if it verifies under a device grant with `issue` that its
     /// signer held when the relay registered it. One for the signer's own
     /// events that names anything but its own `detail` stream, or one
-    /// clearing another client's events that names anything but a revoked
-    /// app's or agent's own `ext` stream, is kept, and makes this device
-    /// treat the signer as missing rules. Returns whether that set grew.
+    /// clearing another client's events that names anything but an app's or
+    /// agent's own `ext` stream, is kept, and makes this device treat the
+    /// signer as missing rules. A clearing record whose client isn't listed
+    /// as revoked by the record's registration is left for a later listing.
+    /// Returns whether that set grew.
     pub(crate) fn note_prunes(&mut self, listed: &[RegisteredPrune]) -> Result<bool> {
         if listed.is_empty() {
             return Ok(false);
@@ -115,6 +117,19 @@ impl State {
                     record.registered_at,
                 ) {
                     self.note_cleared(&prune.client)?;
+                    continue;
+                }
+                // When the client was revoked is the relay's word, and a
+                // relay can list the revocation late or withhold it. Only
+                // what the issuer signed makes the record misuse; otherwise
+                // it waits for a listing that shows the revocation (third
+                // review, finding 5).
+                if !self
+                    .account
+                    .roster
+                    .grants
+                    .never_clearable(&prune.client, &prune.stream)
+                {
                     continue;
                 }
             } else if prune.stream

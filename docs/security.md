@@ -421,3 +421,109 @@ Tests: `mast-crypto` `a_relay_cannot_cut_off_version_1_grants_by_backdating_a_ve
 - **The local API.** Loopback checks `Host`, `Origin`, `Sec-Fetch-Site` and a bearer token compared in constant time, never takes a token in the query, and sends no CORS headers; the token file is mode 600 in a mode 700 directory and replaced if readable by others. Every endpoint that loosens (`/rules/{id}/retire`, allows through `/rules`, removal mappings) goes through the engine's terms; `/rules/{id}/accept` only tightens; `/clock/relay` gains only what a relay of the person's own already can; `/pairing/cancel` changes nothing about the device. The exception was `/attestations`, finding 1, which now refuses the kinds ways through use; `/rules/{id}/way` checks a use before recording it.
 - **Sound.** A paused stream doesn't count, a muted running one does, a stream that isn't the window in front's is ignored, and the hold counts at most 30 seconds after sound stops, so sound can't be used to make time count less than presence would. Muting a video in the browser no longer escapes counting (question B); muting a native player still does.
 - **Secrets in the repository.** None found: the only token-like strings are test values (`justfile`'s local e2e token, the dashboard e2e's demo token).
+
+# Third review (2026-12-07)
+
+A review of what landed after the second one, made on 2026-12-07 from commit `b82fdf1` to `fb5e913`, against the same threat model: the person a rule binds first (their own devices, local API, apps, agents and browser, and a relay they may run), then a dishonest relay, another member of the account, and a removed client. It covers ways through a block in the node and earned time from earlier Android rules; storage shares and clearing a revoked app's stream; the pinned version 1 cut-off and the cut-off in the pairing answer; giving up a revoked device's missing rules (`core/release`), hardest; opens with `from`, the tracker's site hold and browser reachability; muted video; proposals from removed clients, the 30-second catch-up read and the withholding proxy; old category names and mappings in the Android editor. The first review's nine findings and the second's four were checked again.
+
+Every finding below has a test that failed before its fix. Six are fixed here, because their fixes leave the protocol, the grant rules and every recorded decision alone. One is left with its test ignored and a recommended fix.
+
+## Findings
+
+### 1. A mapping on where opens came from lifts an opens limit at once (high, fixed)
+
+A limit on opens (`target_opens`) counts an open when what it opened matches the target and what was in front before it (`from`) doesn't. Both engines matched `from` with a block's view of mappings, in which an add is the stricter side and counts at once (`crates/mast-engine/src/eval.rs`, `opened`; the reference engine's `own_value`). On the `from` side an add is the looser one: putting the place opens came from into the target makes those opens stop counting.
+
+**What the person does.** With a limit of three opens of YouTube a day, reached by opening it from `example.org`, add a mapping `example.org → service youtube` from their phone, the dashboard or `POST /mappings`. Every open from there, past and future, stops counting and the block lifts at once. It works against a partner's rule about them too, since mappings apply to every rule, and from any client that may add blocks within its cap (decision F). The cost is that `example.org` is now covered by the block, so they pick a throwaway domain.
+
+**Shown by** `mast-engine` `aggregates` `mapping_where_opens_came_from_into_the_target_waits_like_an_allow`.
+
+**Fixed.** Both engines match `from` with the view an allow's target gets (`View::allow`): an add waits out the block's terms, a removal counts at once. The optimized engine keeps a second memo for it (`Memo::by_from`). `docs/engine.md` says so under "Which operation is stricter" and `target_opens`. `mast-view`'s explanation of what another device counted still matches `from` with the block's view; that is display only.
+
+### 2. A page that keeps changing its title is never reported (medium, fixed; older than this range)
+
+The extension's debouncer restarted its 250 ms timer on every update, and the background page sends one on every title change, every SPA navigation and every change of video state (`extension/src/debouncer.ts`).
+
+**What the person does.** A userscript on youtube.com (or the devtools console) changes `document.title` every 100 ms. Load YouTube once, switch to a neutral tab and back: from then on YouTube is never reported. Its time counts towards the site in front before it, and a block on it doesn't start unless an earlier visit left a cached restriction (the immediate path). It ends when the person goes idle or the node sends `recheck`.
+
+**Shown by** `extension/tests/debouncer.test.ts` "emits a changed site even while its title keeps changing".
+
+**Fixed.** The delay runs from the first change, not the last: an update while a timer is pending replaces what will be sent and keeps the timer.
+
+**Left over.** A page that alternates its own URL between a section that was reported and one that wasn't (with `pushState` every 100 ms) still keeps the second from being reported reliably, since returning to what was last reported cancels the pending change. That page shows each section half the time; a section rule doesn't see it.
+
+### 3. A relay can hand over a held-back event stamped as long past (medium, fixed)
+
+The store refuses a relay stamp below the newest `received` it has processed, but only for events above the sync cursor (`crates/mast-store/src/lib.rs`, `check_received_floor`). An event the relay held back arrives below the cursor, through the node's catch-up read of the `rules` stream (decision D), and wasn't checked at all. The rules log covers `received`, but only for what the sender's latest heartbeat counts.
+
+**What a relay does** (including one the bound person runs). Hold back a retirement or an allow from a device X, and the sender's heartbeats after it. Wait until some device's heartbeat makes X catch up (every 30 seconds since `lane/e2e-gaps`), and hand it over in the catch-up read with a `seq` below X's cursor and a `received` days back, restamping its neighbours on that page to keep the page in order.
+
+**What it gains.** On X the retirement or allow has already waited out its delay. If the sender's heartbeat later reaches X, X sees the copy doesn't match and blocks everything, so the relay has to keep withholding them.
+
+**Shown by** `mast-store` `an_event_below_the_cursor_cannot_be_stamped_outside_its_neighbours`.
+
+**Fixed.** An event below the cursor must be stamped no earlier than the event stored just before it in `seq` and no later than the one just after (the relay numbers every event of an account in one sequence, and its stamps never fall with `seq`). Events stored before the cursor was last reset don't count, as for the floor. `docs/protocol.md`, "Events", says so. Node tests that delivered another client's events used their own `seq` numbers beside the loopback's; they now take them from the loopback (`State::take_loopback_seq`, test only).
+
+### 4. A mapping earns time (medium-low, fixed)
+
+The node checks a claim of earned time against this device's use today in the earning apps or categories (`mast-view` `ways.rs`, `earned_today`). Use was labelled with the account's mappings as they stand now, and a mapping that adds to a category counts at once.
+
+**What the person does.** For a rule whose way through is earned by 30 minutes of `education`: use anything for half an hour, then `POST /mappings {"op":"add","member":{"app":"<it>"},"label":{"category":"education"}}` and `POST /rules/{id}/way {"use":"claim"}`. The block opens on every device. The mapping is in the `rules` stream for others to see. Rules made on Android before December 2026 and read by `earlier_earned_exit` are affected the same way.
+
+**Shown by** `mast-node` `a_mapping_does_not_earn_time`.
+
+**Fixed.** Earning counts categories by the catalogue's own label (`Labeler::own`), without the account's mappings. That is stricter: a mapping made in good faith no longer earns either. Counting only mappings that have waited out the rule's terms would be the generous alternative.
+
+### 5. A relay can mark an honest device as missing rules for good through a clearing record (low, fails closed, fixed)
+
+A device counted the issuer of a listed record clearing a revoked app's stream as missing rules, for good, if the client wasn't listed as revoked by the record's `registered_at` (`crates/mast-node/src/retention.rs`, `note_prunes`). The issuer signs only the client and the stream; both registration times are the relay's.
+
+**What a relay does.** List the app's revocation after the record, or withhold it from a device. **What it gains.** Every such device blocks everything because of an honest device, until that device is revoked and released, a week later. A relay can always refuse service, but this outlasts it.
+
+**Shown by** `mast-node` `a_relay_cannot_blame_an_issuer_by_listing_its_clear_before_the_revocation`.
+
+**Fixed.** Only what the issuer signed makes a record misuse: a stream other than the client's derived `ext` stream, or a client holding a device grant (`GrantSet::never_clearable`). One that fails only on time is set aside and judged again on the next listing. `docs/protocol.md` ("Clearing a revoked client's stream") and `docs/node.md` say so. A dishonest device gains nothing from this: an honest relay refuses such a record, and a dishonest one could withhold the app's events anyway.
+
+### 6. A real rule can share the id of the rule standing for missing rules, and a release retires it (low, shown, not fixed)
+
+The block that stands for a device's missing rules takes the id `missing_rule_id(X)`, `"r_" +` the client id's base32 part, which is also a valid rule id. It wins its id in both engines, being received first; once a release retires it, a real rule with that id that the device holds is gone too, against "a release never takes away a rule the device holds".
+
+**Who can use it.** Only whoever chooses the real rule's id: the node and the apps give rules random ids, and nobody can choose a device's client id. So the bound person can't aim this at a rule someone else made. A client that may add blocks can make a block of its own that a later release of a chosen device takes away, which gains it nothing it couldn't do by not adding the block.
+
+**Shown by** `mast-engine` `release` `a_release_never_takes_away_a_held_rule_that_shares_the_missing_rules_id` (ignored).
+
+**Recommended fix.** Give the rules standing for missing rules ids that no event can carry, or keep them out of the rule-id map (a separate entry list in both engines), so a rule event never competes with one. Both touch the engines' rule tables and the id shown by `GET /releases`, the CLI, the dashboard and Android, which is why it wasn't done here. Refusing rule events whose id equals some device's `missing_rule_id` would be smaller but would hand any client that may add blocks an unreleasable block on everything, so it is not recommended.
+
+### 7. A category named after an Object property breaks a dashboard screen (low, display only, fixed)
+
+`web/src/lib/catalog.ts` looked up moved categories in a plain object, so a mapping into a category called `constructor` or `toString` (any client that may add blocks can make one) returned a function and the screen threw while rendering. **Shown by** `web/src/lib/catalog.test.ts` "categories named after Object properties". **Fixed** with a `Map`.
+
+## Design questions for the owner
+
+**A. Clearing a revoked app's stream drops inputs to `events` sources on devices that join later.** `docs/protocol.md` ("Why no age floor") says what an app's own stream holds "can change nothing once the client is revoked". A rule whose `events` source counts that app's events (for example, "block X for 30 days after app R reports a relapse", made by a partner and accepted) is the exception: a device that joins after the clearing never sees them, so the block is off there for the rest of the window while older devices keep it. Second review finding 3 decided on no age floor; options are a floor of the longest `events` window any rule names, choosing `before` per stream as the node already does for its own `detail` stream, or treating such a source on a device that joined after a clearing as missing input (stricter).
+
+**B. Kind and person still change on the relay.** The first review's finding 4 left this over: the relay and `mast-crypto` accept a grant that changes a client's kind or person, which nodes then refuse. Since quota shares, it matters more: another member's issuing device can register an `app` grant naming one of this person's device keys under its own person; the relay then counts that device as an app (8 MiB, the apps' share) and treats the newest grant as the one in force. The SDK's `GrantSet` keeps such grants too, so its `first_v2` could differ from Rust's for a recast version 2 grant listed first. Recommendation: the relay refuses a grant whose kind or person differs from the client's earlier grants (`docs/protocol.md`, `mast-crypto`, relay together).
+
+**C. Earned time claimed offline counts on the day the relay stamps it.** Earning is checked on the day of the claim, but the rule counts the attestation by `received`, so a claim made offline yesterday opens the block the day it reaches the relay. Still at most once a day. Not tested.
+
+**D. Exits over other attestation kinds.** Since second review finding 2, an `events` source over `core/attestation` counts only the rule subject's own devices, and `POST /attestations` refuses only `pass`, `scan` and `earned`. A rule whose exit counts another kind (say `task`, attested by a partner) can now be met by its subject with `mast attest task`, and no longer by the partner. Nothing builds such rules today; if one is wanted, the exit should name the sender in `from`.
+
+## Checked and found sound
+
+- **Releases (`core/release`).** Tried: a release that takes effect early (the week is `received` plus the constant, the cancellation must be received before then, and backdating it below the store's floor is refused, now below the cursor too, finding 3); one for a device not yet revoked, revoked after the release, or not a device (`Facts::release_signer`); one from an app, an agent, a revoked device or a revoked root; one covering a device it shouldn't (only the released device's person or a root for everyone, anyone else for their own devices, checked against this device's person); one surviving its cancellation (both engines drop it when any counting cancellation was received before its effect; an unsent own one holds only until then); a cancellation from someone who shouldn't (an app, or a root or the released device's person on the signer's own devices); one cutting off a rule a device holds (the engines read a release only as the retirement of the missing-rules block; every held event of the device keeps counting, later ones too; the exception is finding 6); a device holding less than the prefix (it keeps blocking), more (it keeps all), or a different event in a gap (the prefix's hash differs, so it keeps blocking); the bound person alone, with a second device, with an app or agent (can't sign or cancel), with a root (releases for everyone but still only what nobody holds, after a week), and with a relay of their own (sheds only what it withheld from every device, after a week, as question A accepted). The released device can't sign: its revocation is in force at the release's `received`. The debug-only wait: `NodeConfig::with_release_delay` is `#[cfg(debug_assertions)]`; release profiles don't enable debug assertions; packaging builds only `mast` and `mastd` with `--release`; the Android core is always built `--release`, debug app included; `Facts::release_delay_ms` is set only from the node's config, and nothing the API, CLI, config file or environment reads sets it. An older build ignores `core/release` and stays blocked (`an_event_type_this_build_does_not_define_lifts_nothing`, `an_older_build_holds_less_than_a_releasing_devices_log`).
+- **Ways through in the node.** The generic path refuses `pass`, `scan` and `earned` exactly; case or whitespace variants pass it but the engine matches kinds exactly, so they open nothing. Another person's rule, a use of the wrong kind, a tag from another phone, beyond the cap (one lock, unsent uses count as now; two devices each under the cap still meet the engine's cap by `received`), an ask opening early or repeated: all refused. `earlier_earned_exit` reads only the exact old shape with the rule's id and keeps its day cap. Apps, agents and the web app can't use a way through in any stream.
+- **Storage shares and clearing.** Only a revoked client with only app or agent grants, only its derived stream, only its own events; a device written into an app's stream keeps what it wrote; nothing in `rules` is reachable; quota counters fall by what was deleted; the node's check of a listed record matches the relay's (and, after finding 5, doesn't let the relay's timing blame the issuer).
+- **The cut-off.** The pin is set before any listing on load, saved only after the exact-agreement check on every join path (device pairing, a new person, the SDK, `handoff`), never moved by a later listing, and replaced only on switching accounts. The Rust and SDK checks use the same boundaries and skip grants that don't parse.
+- **Opens, the site hold and reachability.** A site-to-site change is immediate; the 3-second hold applies only from a site to no site in the same app, can't be stretched, and keeps the old site counting (stricter). Non-web pages give no domain. Extension messages carry no `from`. "Reachable" turns on counting and silence enforcement, so unknown services and categories are reachable; nothing found makes a reachable target unreachable.
+- **Muted video.** `watch.ts` runs in the isolated world (no `world: "MAIN"`), reads only `<video>` properties, and never reads page messages. Tab and frame come from the browser; only the top frame's viewport is used; only one boolean reaches the native host, which caps frames at 16 MiB and answers bad JSON with an error. An iframe can make only its own tab's top-level site count. A page script can still hide a video (set `loop`, stop the `play` events in the capture phase); that only restores what happened before the feature, and is added to question B's remainder.
+- **Proposals from removed clients.** Listing, accepting and declining all go through the sender's grant now; a device that hasn't heard of the revocation can accept, but the result is its own event with its own rights and delays.
+- **The catch-up read** applies the signature, grant at `received`, capability and slot checks of the normal path, and since finding 3 the stamp check too. A relay that keeps answering `more` keeps the loop busy, which fails closed.
+- **The withholding proxy** is in the `mast-node-e2e` binary only, which no packaging builds. `pub mod testing` ships in the library and `testing::another_persons_rule_about_me` writes straight into a store; it is unreachable from the API, the CLI and Kotlin, but could be put behind a feature.
+- **Old category names.** Rules and mappings normalise moved names when read and both engines compare normalised paths; every move is to a deeper path, so an old name covers the same apps. The dashboard does the same (and finding 7).
+- **Android mappings.** The app makes no mapping of its own; only accepting a proposal does, through `Node::change_mapping` and the engine's terms. The rule editor's "By kind" marks come from labels that include capped clients' adds, so an app may look covered by a long block that doesn't count that add (display only).
+- **The first review's nine findings and the second's four** are still fixed: every named test exists, none is ignored, and all pass in `rcargo test --workspace` at `fb5e913` and on this branch (relay and SDK tests in their suites).
+- **The engines agree.** The property tests generate releases (held and not), their cancellations, `video` on foreground intervals and opens with `from`, and passed at 20,000 cases each in release mode on the build VM, before and after finding 1's fix (46 s, against 0.9 s at the default 96, so the count took effect) (`rcargo test --release -p mast-engine --test properties --config 'env.MAST_PROPTEST_CASES="20000"'`: `rcargo` doesn't forward the environment, but cargo's `[env]` reaches the test).
+
+## Not looked at
+
+Kotlin beyond the editor's mappings and `MissingRules.kt` (read, not run); the SDK's and web app's handling of stamps below what they have read (they keep no floor like the store's); an actual older build beside a new one; the relay's rate limits again; iframe embeds and wrapper pages (YouTube in an embed on another site counts as that site, by design, and isn't listed among muted video's gaps either); and anything on a real phone.
