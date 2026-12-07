@@ -53,7 +53,7 @@ class AccountFormatTest {
 
     @Test
     fun lastSeenFormatsRelativeTimes() {
-        assertEquals("Not heard from yet", AccountWords.lastSeen(null, now))
+        assertEquals("Never", AccountWords.lastSeen(null, now))
         assertEquals("Just now", AccountWords.lastSeen(now - 20_000L, now))
         assertEquals("5 min ago", AccountWords.lastSeen(now - 5 * 60_000L, now))
         assertEquals("1 hour ago", AccountWords.lastSeen(now - 3_600_000L, now))
@@ -82,22 +82,22 @@ class AccountFormatTest {
 
     @Test
     fun syncStateCoversStandaloneConnectedPendingOfflineAndRemoved() {
-        assertEquals("On this phone only" to SyncTone.Quiet, AccountWords.syncState(status(), now))
+        assertEquals("Local only" to SyncTone.Quiet, AccountWords.syncState(status(), now))
 
         val connected = AccountStatusView("a_1", "https://relay.example", connected = true, lastHeard = now)
         assertEquals("Connected" to SyncTone.Quiet, AccountWords.syncState(status(account = connected), now))
         assertEquals(
-            "Syncing 2 pending" to SyncTone.Active,
+            "Syncing (2 pending)" to SyncTone.Active,
             AccountWords.syncState(status(account = connected, outbox = 2uL), now),
         )
         assertEquals(
-            "Removed from account" to SyncTone.Alert,
+            "Removed" to SyncTone.Alert,
             AccountWords.syncState(status(account = connected, removed = true), now),
         )
 
         val offline = AccountStatusView("a_1", "https://relay.example", connected = false, lastHeard = now - 120_000L)
         assertEquals(
-            "Offline · last heard 2 min ago" to SyncTone.Warn,
+            "Offline · last synced 2 min ago" to SyncTone.Warn,
             AccountWords.syncState(status(account = offline, relayError = "transport error"), now),
         )
     }
@@ -114,14 +114,14 @@ class AccountFormatTest {
     @Test
     fun friendlyErrorsMapRelayAndNodeMessages() {
         assertTrue(AccountWords.friendlyError("signup token does not match").contains("signup token"))
-        assertTrue(AccountWords.friendlyError("standalone blocks that haven't retired").contains("standalone"))
+        assertTrue(AccountWords.friendlyError("standalone blocks that haven't retired").contains("local rules"))
         // As the node words it when the relay's listing moves the root grant.
         val cutOff = "the relay's grant listing contradicts the cut-off 1796600811978 the admitting device handed over, " +
             "so this device didn't join: the earliest version 2 grant it lists was registered at 1796600811979"
-        assertTrue(AccountWords.friendlyError(cutOff).startsWith("This phone didn't join, and nothing on it changed."))
+        assertTrue(AccountWords.friendlyError(cutOff).startsWith("Didn't join; nothing changed."))
         assertTrue(AccountWords.friendlyError(cutOff).contains("new code"))
         assertEquals(
-            "That code has already been used. Ask for a new one.",
+            "That code has already been used. Request a new one.",
             AccountWords.friendlyError("relay: relay error (Conflict, HTTP 409): the response has already been written"),
         )
         assertTrue(AccountWords.friendlyError("no device is waiting with that code").contains("waiting"))
@@ -137,7 +137,7 @@ class AccountFormatTest {
 
     @Test
     fun cancellingSaysWhetherTheCodeWasClosed() {
-        assertTrue(AccountWords.cancelledWords(true).contains("no longer works"))
-        assertTrue(AccountWords.cancelledWords(false).contains("couldn't be reached"))
+        assertTrue(AccountWords.cancelledWords(true).contains("no longer valid"))
+        assertTrue(AccountWords.cancelledWords(false).contains("Couldn't reach"))
     }
 }

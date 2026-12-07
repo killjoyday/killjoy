@@ -21,7 +21,7 @@ import uniffi.mast_ffi.catalogSites
 val knownSites: Map<String, String> by lazy { catalogSites().associate { it.domain to it.name } }
 
 /** What a site is, under its address: "YouTube, in a browser". */
-fun siteNote(site: String): String = knownSites[site]?.let { "$it, in a browser" } ?: "Website, in a browser"
+fun siteNote(site: String): String = knownSites[site]?.let { "$it (browser)" } ?: "Website"
 
 /**
  * A site and the time on it, leading to the site's own page. [quiet] is for

@@ -192,15 +192,15 @@ private fun BlockScreen(
                 null -> {
                     AppIcon(app, 56.dp)
                     Gap(20.dp)
-                    Text("$name is open again", style = MastType.headline, color = colors.ink)
+                    Text("$name is open", style = MastType.headline, color = colors.ink)
                     Gap(12.dp)
                     val until = rule?.liftedUntil
                     if (until != null) {
                         Text("Until ${dayAndClock(until, now)}.", style = MastType.strong, color = colors.brass)
                         Gap(8.dp)
-                        Text("Then the rule holds again.", style = MastType.body, color = colors.fog)
+                        Text("Then the rule resumes.", style = MastType.body, color = colors.fog)
                     } else {
-                        Text("Nothing is holding it now.", style = MastType.body, color = colors.fog)
+                        Text("No active rules apply.", style = MastType.body, color = colors.fog)
                     }
                 }
 
@@ -225,7 +225,7 @@ private fun BlockScreen(
                             .filter { MastApp.enforcer.stopFor(it, at) == null }
                     }
                     if (open.isNotEmpty()) {
-                        Heading("Still open")
+                        Heading("Allowed apps")
                         for (allowed in open) AppRow(allowed, onClick = { onOpen(allowed) })
                     }
                     if (rule != null) WayThrough(rule, words, now) { used++ }
@@ -263,13 +263,13 @@ private fun BlockScreen(
                     TextAction("Go home", color = colors.fog, onClick = onHome)
                 }
                 is Stop.Friction -> when (site) {
-                    null -> TextAction("Not now, go home", color = colors.fog, onClick = onHome)
-                    else -> TextAction("Not now, leave $name", color = colors.fog, onClick = onLeaveSite)
+                    null -> TextAction("Go home", color = colors.fog, onClick = onHome)
+                    else -> TextAction("Leave $name", color = colors.fog, onClick = onLeaveSite)
                 }
                 else -> {
                     PrimaryButton("Go home", onClick = onHome)
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        TextAction("See this rule", color = colors.fog) { onRule(stop.restriction.ruleId) }
+                        TextAction("View rule", color = colors.fog) { onRule(stop.restriction.ruleId) }
                     }
                 }
             }
@@ -301,29 +301,29 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
         }
     }
 
-    Heading("A way through")
+    Heading("Temporary access")
     val relayWait = state.waitingForRelay
     if (relayWait != null) {
         // Asking again now would only start a wait over, so nothing is offered.
         Text(words.waitingForRelay(exit, relayWait), style = MastType.body, color = colors.ink)
-        Quiet("The relay stamps the time, so a phone can't open a rule early by changing its clock.", Modifier.padding(top = 4.dp))
+        Quiet("The relay timestamps requests so changing the phone's clock can't bypass the wait.", Modifier.padding(top = 4.dp))
     } else when (val how = exit.how) {
         is ExitHow.Ask -> {
             val asked = state.opensAt
             val passes = how.waitMinutes == 0u
             when {
                 asked != null -> {
-                    Text("You asked. It opens ${atTime(asked, now)}, for $opens.", style = MastType.body, color = colors.ink)
-                    Quiet("${timeLeft(asked - now).replaceFirstChar(Char::uppercase)} to go.", Modifier.padding(top = 4.dp))
+                    Text("Requested. Opens ${atTime(asked, now)} for $opens.", style = MastType.body, color = colors.ink)
+                    Quiet("${timeLeft(asked - now).replaceFirstChar(Char::uppercase)} remaining.", Modifier.padding(top = 4.dp))
                 }
                 left == 0 -> Text(
-                    if (passes) "No passes left $window." else "You've asked as often as this rule allows $window.",
+                    if (passes) "No passes left $window." else "Request limit reached for $window.",
                     style = MastType.body,
                     color = colors.fog,
                 )
                 passes -> {
                     Text(
-                        "$left of ${cap?.count} ${if (cap?.count == 1u) "pass" else "passes"} left $window. A pass opens it for $opens.",
+                        "$left of ${cap?.count} ${if (cap?.count == 1u) "pass" else "passes"} left $window. Opens for $opens.",
                         style = MastType.body,
                         color = colors.ink,
                     )
@@ -332,24 +332,24 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
                 }
                 else -> {
                     val wait = how.waitMinutes.toLong() * 60_000
-                    val leftNote = left?.let { " You can ask ${if (it == 1) "once" else "$it times"} more $window." }.orEmpty()
-                    Text("Ask now and it opens ${atTime(now + wait, now)}, for $opens.$leftNote", style = MastType.body, color = colors.ink)
-                    TextAction("Ask to open it") { attempt { Mast.device.askExit(rule.id, it) } }
+                    val leftNote = left?.let { " ($it left $window)" }.orEmpty()
+                    Text("Opens ${atTime(now + wait, now)} for $opens.$leftNote", style = MastType.body, color = colors.ink)
+                    TextAction("Request access") { attempt { Mast.device.askExit(rule.id, it) } }
                 }
             }
         }
 
         is ExitHow.Tag -> when {
-            !Tags.available(context) -> Text("This rule opens with an NFC tag, which this phone can't read.", style = MastType.body, color = colors.fog)
-            left == 0 -> Text("The tag has been used as often as this rule allows $window.", style = MastType.body, color = colors.fog)
+            !Tags.available(context) -> Text("This rule unlocks with an NFC tag, which this phone doesn't support.", style = MastType.body, color = colors.fog)
+            left == 0 -> Text("NFC tag limit reached for $window.", style = MastType.body, color = colors.fog)
             !Tags.enabled(context) -> {
-                Text("Your tag opens it for $opens, but NFC is off.", style = MastType.body, color = colors.ink)
-                TextAction("Turn it on") { context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS)) }
+                Text("Turn on NFC to unlock for $opens with your tag.", style = MastType.body, color = colors.ink)
+                TextAction("Enable NFC") { context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS)) }
             }
             else -> {
                 TagReader { read -> attempt { Mast.device.scanTag(rule.id, read, it) } }
-                val leftNote = left?.let { " ${if (it == 1) "Once" else "$it times"} more $window." }.orEmpty()
-                Text("Hold this phone to your tag to open it for $opens.$leftNote", style = MastType.body, color = colors.ink)
+                val leftNote = left?.let { " ($it left $window)" }.orEmpty()
+                Text("Hold this phone to your NFC tag to unlock for $opens.$leftNote", style = MastType.body, color = colors.ink)
             }
         }
 
@@ -357,22 +357,22 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
             val needed = how.minutes.toLong() * 60
             val earned = (state.earnedSeconds ?: 0u).toLong()
             when {
-                (state.used ?: 0u) > 0u -> Text("Today's earned time has been used.", style = MastType.body, color = colors.fog)
+                (state.used ?: 0u) > 0u -> Text("Today's earned time has already been used.", style = MastType.body, color = colors.fog)
                 earned >= needed -> {
                     // Earned time waits here until it's wanted; it doesn't start by itself.
-                    Text("You've earned $opens of it today. It starts when you say.", style = MastType.body, color = colors.ink)
+                    Text("You've earned $opens of access today.", style = MastType.body, color = colors.ink)
                     Gap(16.dp)
-                    HoldButton("Hold to use it now") { attempt { Mast.device.askExit(rule.id, it) } }
+                    HoldButton("Hold to use earned time") { attempt { Mast.device.askExit(rule.id, it) } }
                 }
                 else -> {
                     Text(words.exit(exit), style = MastType.body, color = colors.ink)
                     Gap(8.dp)
                     Meter((earned.toFloat() / needed).coerceIn(0f, 1f))
-                    Quiet("${duration(earned / 60 * 60)} so far today.", Modifier.padding(top = 6.dp))
+                    Quiet("${duration(earned / 60 * 60)} earned today.", Modifier.padding(top = 6.dp))
                 }
             }
             if (state.arrivedLate) {
-                Quiet("This claim arrived too late to count: it reached the relay after the day it was earned for.", Modifier.padding(top = 6.dp))
+                Quiet("This claim reached the relay too late to count for the day it was earned.", Modifier.padding(top = 6.dp))
             }
         }
     }
@@ -381,20 +381,20 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
 
 /** Why a block is holding, with its numbers: the limit used, and when it lifts. */
 private fun blockReason(stop: Stop.Block, rule: RuleView?, multiDevice: Boolean, now: Long): String {
-    rule?.missingFrom?.let { return "This phone is missing rules from ${ReleaseWords.name(it)}." }
+    rule?.missingFrom?.let { return "Missing rules from ${ReleaseWords.name(it)}." }
     val until = stop.restriction.until
-    val lifts = until?.let { "Opens again ${atTime(it, now)}." }
+    val lifts = until?.let { "Opens ${atTime(it, now)}." }
     val progress = rule?.progress
     val across = if (rule?.shared == true && (multiDevice || rule.contributions.size > 1)) " across your devices" else ""
     val used = when (val limit = rule?.draft?.limit) {
         null -> null
-        is Limit.Time -> progress?.let { "You've used ${duration(it.value.toLong())} of ${duration(it.limit.toLong())}$across." }
+        is Limit.Time -> progress?.let { "Used ${duration(it.value.toLong())} of ${duration(it.limit.toLong())}$across." }
         // The count includes the open this screen stopped, as the rule list and the day's figures do.
-        is Limit.Opens -> progress?.let { "You've opened it ${it.value.toLong()} times$across, more than ${limit.count}." }
-            ?: "You've opened it more than ${limit.count} times$across."
-        is Limit.Unlocks -> "You've picked up this phone more than ${limit.count} times."
+        is Limit.Opens -> progress?.let { "Opened ${it.value.toLong()} of ${limit.count} times$across." }
+            ?: "Exceeded ${limit.count} opens$across."
+        is Limit.Unlocks -> "Exceeded ${limit.count} phone pickups."
     }
-    return listOfNotNull(used, lifts).joinToString(" ").ifEmpty { "A rule you set is holding it." }
+    return listOfNotNull(used, lifts).joinToString(" ").ifEmpty { "Blocked by an active rule." }
 }
 
 /** Time left, large: hours and minutes, minutes and seconds near the end, then seconds alone. */
@@ -437,7 +437,7 @@ private fun Friction(app: String, site: String?, name: String, stop: Stop.Fricti
             Gap(12.dp)
         }
     } else {
-        Text("What are you opening $name for?", style = MastType.headline, color = colors.ink)
+        Text("Why are you opening $name?", style = MastType.headline, color = colors.ink)
         Gap(12.dp)
     }
     // With only the question, the heading has already said everything the rule does.
@@ -445,13 +445,13 @@ private fun Friction(app: String, site: String?, name: String, stop: Stop.Fricti
     if (stop.askWhy) {
         Gap(20.dp)
         if (stop.seconds > 0) {
-            Text("What are you opening it for?", style = MastType.strong, color = colors.ink, modifier = Modifier.padding(bottom = 8.dp))
+            Text("Why are you opening this?", style = MastType.strong, color = colors.ink, modifier = Modifier.padding(bottom = 8.dp))
         }
         OutlinedTextField(
             value = reason,
             onValueChange = { reason = it.take(200) },
-            label = { Text("What it's for") },
-            placeholder = { Text("A few words", color = colors.fog) },
+            label = { Text("Reason") },
+            placeholder = { Text("Enter a brief reason", color = colors.fog) },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier.fillMaxWidth(),
         )

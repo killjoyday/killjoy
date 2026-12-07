@@ -22,10 +22,10 @@ class MappingWordsTest {
 
     @Test
     fun aMappingReadsAsTheChangeItMakes() {
-        assertEquals("Add to a category", words.kind(toGames))
-        assertEquals("Put the app Chess.com under Games.", words.sentence(toGames))
+        assertEquals("Add to category", words.kind(toGames))
+        assertEquals("Add the app Chess.com to Games.", words.sentence(toGames))
         val out = ProposedMapping(add = false, member = MemberView.Section("youtube", "shorts"), label = LabelView.Category("games/launchers"))
-        assertEquals("Take YouTube Shorts out of Launchers and stores (Games).", words.sentence(out))
+        assertEquals("Remove YouTube Shorts from Launchers and stores (Games).", words.sentence(out))
     }
 
     @Test
@@ -38,17 +38,17 @@ class MappingWordsTest {
         )
         assertEquals(
             listOf(
-                "It now counts as Social.",
-                "It would come under “No games” as soon as you accept.",
-                "It would stop counting towards “an unnamed block” 1 day after you accept, that block's removal delay.",
+                "Currently in Social.",
+                "Will be covered by “No games” immediately.",
+                "Will leave “an unnamed block” after 1 day (the rule's removal delay).",
             ),
             words.effect(toGames, effect),
         )
         val none = MappingEffectView(service = null, category = null, bringsUnder = emptyList(), takesOutOf = emptyList())
         assertEquals(
             listOf(
-                "It is in no category now.",
-                "None of your blocks would change for the app Chess.com: none of them covers Games without already covering it.",
+                "Currently uncategorized.",
+                "No existing blocks are affected for the app Chess.com.",
             ),
             words.effect(toGames, none),
         )

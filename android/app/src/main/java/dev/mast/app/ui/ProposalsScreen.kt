@@ -40,23 +40,23 @@ fun proposalKind(item: ProposalView): String {
     val add = item.add
     val adds = when {
         add == null -> null
-        add.allow -> "Add an allow"
-        else -> "Add a block"
+        add.allow -> "Add allow rule"
+        else -> "Add block rule"
     }
     val mapping = item.mapping
     return when {
-        mapping != null && (adds != null || item.retireId != null) -> "Change rules and categories"
+        mapping != null && (adds != null || item.retireId != null) -> "Update rules and categories"
         mapping != null -> MappingWords { it }.kind(mapping)
-        adds != null && item.retireId != null -> "$adds and remove a rule"
+        adds != null && item.retireId != null -> "$adds and remove rule"
         adds != null -> adds
-        item.retireId != null -> "Remove a rule"
-        else -> "Change nothing"
+        item.retireId != null -> "Remove rule"
+        else -> "No changes"
     }
 }
 
 /** Who sent it: "Coach (agent)". */
 fun proposalSender(item: ProposalView): String {
-    val name = item.senderName?.takeIf { it.isNotBlank() } ?: "An unnamed client"
+    val name = item.senderName?.takeIf { it.isNotBlank() } ?: "Unnamed client"
     return item.senderKind?.let { "$name (${Grants.kindName(it).lowercase()})" } ?: name
 }
 
@@ -86,26 +86,26 @@ fun ProposalsScreen(nav: Nav) {
         if (waiting.isNotEmpty()) {
             Text(
                 if (waiting.size == 1) {
-                    "Someone else made a rule about you. It doesn't count until you accept it."
+                    "Someone created a rule for you. It won't apply until you accept it."
                 } else {
-                    "Someone else made these rules about you. None of them counts until you accept it."
+                    "Someone created these rules for you. They won't apply until you accept them."
                 },
                 style = MastType.body,
                 color = colors.fog,
             )
-            Heading("Rules waiting for you", Modifier.semantics { heading() })
+            Heading("Rules awaiting acceptance", Modifier.semantics { heading() })
             for (rule in waiting) WaitingRuleRow(rule, words, read.names, now) { nav.go(Route.Rule(rule.id)) }
         }
         val items = read.proposals.getOrElse { problem ->
             if (waiting.isNotEmpty()) Heading("Proposals", Modifier.semantics { heading() })
-            Text("Can't read proposals", style = MastType.strong, color = colors.flare)
+            Text("Couldn't load proposals", style = MastType.strong, color = colors.flare)
             Quiet(AccountWords.friendlyError(problem.message))
             return@Page
         }.sortedByDescending { it.received ?: it.time }
         if (items.isEmpty()) {
             if (waiting.isNotEmpty()) return@Page
             Text(
-                "Nothing is waiting. When someone makes a rule about you, or an app or agent suggests adding a rule, removing one, or what something counts as, it appears here, and nothing changes until you accept it.",
+                "Nothing pending. Rules created for you and suggestions from apps or agents appear here for review.",
                 style = MastType.body,
                 color = colors.fog,
             )
@@ -113,7 +113,7 @@ fun ProposalsScreen(nav: Nav) {
         }
         if (waiting.isNotEmpty()) Heading("Proposals", Modifier.semantics { heading() })
         Text(
-            "${if (items.size == 1) "1 suggestion from an app or agent is" else "${items.size} suggestions from apps and agents are"} waiting. Nothing changes until you accept it.",
+            "${if (items.size == 1) "1 pending proposal" else "${items.size} pending proposals"}. Nothing changes until you accept.",
             style = MastType.body,
             color = colors.fog,
         )
@@ -136,11 +136,11 @@ private fun WaitingRuleRow(rule: RuleView, words: RuleWords, names: Names, now: 
         Text(words.title(rule.draft, now), style = MastType.strong, color = colors.ink)
         Quiet("From ${names.of(rule.ownerId)}, ${AccountWords.lastSeen(rule.addedAt, now).lowercase()}")
         Text(
-            if (rule.custom) "It says more than these screens can show. Its page has the whole rule." else words.sentence(rule.draft, now),
+            if (rule.custom) "Uses options not shown here. Open the rule to see the full JSON." else words.sentence(rule.draft, now),
             style = MastType.body,
             color = colors.ink,
         )
-        Quiet("Only ${names.of(rule.ownerId)} can remove it once you accept.")
+        Quiet("Once accepted, only ${names.of(rule.ownerId)} can remove it.")
     }
 }
 
@@ -182,7 +182,7 @@ fun ProposalScreen(nav: Nav, eventId: String) {
     var outcome by rememberSaveable { mutableStateOf<String?>(null) }
 
     outcome?.let { said ->
-        Page(title = "Done", footer = { PrimaryButton("Back to proposals") { nav.back() } }) {
+        Page(title = "Done", footer = { PrimaryButton("Back to inbox") { nav.back() } }) {
             Text(said, style = MastType.sentence, color = colors.ink)
         }
         return
@@ -191,8 +191,8 @@ fun ProposalScreen(nav: Nav, eventId: String) {
     val items = list ?: run { Page(onBack = nav::back) {}; return }
     val item = items.firstOrNull { it.eventId == eventId }
     if (item == null) {
-        Page(title = "Already answered", onBack = nav::back) {
-            Quiet("This proposal isn't open any more. It may have been answered on another device.")
+        Page(title = "Already handled", onBack = nav::back) {
+            Quiet("This proposal is no longer open. It may have been answered on another device.")
         }
         return
     }
@@ -217,26 +217,26 @@ fun ProposalScreen(nav: Nav, eventId: String) {
             error?.let { Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
             when (step) {
                 Step.Read -> {
-                    PrimaryButton("Accept…", enabled = !busy) { step = Step.Accept }
-                    TextAction("Decline…", color = colors.fog) { step = Step.Decline }
+                    PrimaryButton("Accept", enabled = !busy) { step = Step.Accept }
+                    TextAction("Decline", color = colors.fog) { step = Step.Decline }
                 }
                 Step.Accept -> {
-                    PrimaryButton(if (busy) "Accepting…" else "Accept", enabled = !busy) {
+                    PrimaryButton(if (busy) "Accepting…" else "Confirm accept", enabled = !busy) {
                         act {
                             val done = Mast.device.acceptProposal(item.eventId)
                             acceptedWords(item, done.retiringAt, done.retiringNeedsApproval, done.mapped, words, mappingWords)
                         }
                     }
-                    TextAction("Not now", color = colors.fog) { step = Step.Read }
+                    TextAction("Cancel", color = colors.fog) { step = Step.Read }
                 }
                 Step.Decline -> {
-                    PrimaryButton(if (busy) "Declining…" else "Decline", enabled = !busy) {
+                    PrimaryButton(if (busy) "Declining…" else "Confirm decline", enabled = !busy) {
                         act {
                             Mast.device.declineProposal(item.eventId, reason.trim().ifBlank { null })
-                            "Declined. No rules were changed, and the proposal leaves the inbox on all your devices."
+                            "Declined. No rules were changed."
                         }
                     }
-                    TextAction("Not now", color = colors.fog) { step = Step.Read }
+                    TextAction("Cancel", color = colors.fog) { step = Step.Read }
                 }
             }
         },
@@ -248,19 +248,19 @@ fun ProposalScreen(nav: Nav, eventId: String) {
         }
 
         item.add?.let { rule ->
-            Heading(if (rule.allow) "The allow it would add" else "The block it would add", Modifier.semantics { heading() })
+            Heading(if (rule.allow) "Allow rule to add" else "Block rule to add", Modifier.semantics { heading() })
             RuleReading(rule, words, now)
             Gap(6.dp)
             Quiet(removalWords(rule, words))
         }
         item.retireId?.let { id ->
-            Heading("The rule it would remove", Modifier.semantics { heading() })
+            Heading("Rule to remove", Modifier.semantics { heading() })
             val rule = item.retireRule
             if (rule == null) {
-                Quiet("This phone doesn't hold that rule any more ($id).")
+                Quiet("This rule is no longer on this phone ($id).")
             } else {
                 RuleReading(rule, words, now)
-                // Once accepting, the same words appear under "If you accept".
+                // Once accepting, the same words appear under "Confirm acceptance".
                 if (step != Step.Accept) {
                     Gap(6.dp)
                     Text(retireTiming(rule.allow, rule.retire, now, rule.retiringAt), style = MastType.body, color = colors.ink)
@@ -269,9 +269,9 @@ fun ProposalScreen(nav: Nav, eventId: String) {
         }
 
         item.mapping?.let { mapping ->
-            Heading("The change it would make", Modifier.semantics { heading() })
+            Heading("Category change", Modifier.semantics { heading() })
             Text(mappingWords.sentence(mapping), style = MastType.body, color = colors.ink)
-            // Once accepting, the same lines appear under "If you accept".
+            // Once accepting, the same lines appear under "Confirm acceptance".
             if (step != Step.Accept) {
                 for (line in mappingWords.effect(mapping, item.mappingEffect)) {
                     Gap(4.dp)
@@ -284,7 +284,7 @@ fun ProposalScreen(nav: Nav, eventId: String) {
             Step.Accept -> {
                 Gap(20.dp)
                 Divider()
-                Heading("If you accept")
+                Heading("Confirm acceptance")
                 Text(acceptWords(item, words, now, mappingWords), style = MastType.body, color = colors.ink)
                 item.mapping?.let { mapping ->
                     for (line in mappingWords.effect(mapping, item.mappingEffect)) {
@@ -296,8 +296,8 @@ fun ProposalScreen(nav: Nav, eventId: String) {
             Step.Decline -> {
                 Gap(20.dp)
                 Divider()
-                Heading("If you decline")
-                Text("No rules or categories change. Your answer is recorded so the proposal leaves the inbox on all your devices.", style = MastType.body, color = colors.ink)
+                Heading("Confirm decline")
+                Text("No rules or categories will change. This removes the proposal from all your devices.", style = MastType.body, color = colors.ink)
                 Gap(12.dp)
                 OutlinedTextField(
                     value = reason,
@@ -306,7 +306,7 @@ fun ProposalScreen(nav: Nav, eventId: String) {
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Quiet("Recorded with your answer, so the sender can see why.", Modifier.padding(top = 6.dp))
+                Quiet("Shared with the sender.", Modifier.padding(top = 6.dp))
             }
             Step.Read -> {}
         }
@@ -322,14 +322,14 @@ private fun RuleReading(rule: ProposedRule, words: RuleWords, now: Long) {
     Text(words.sentence(rule.draft, now), style = MastType.body, color = colors.ink)
     if (rule.custom) {
         Gap(4.dp)
-        Quiet("It also has parts this phone can't put into words. Its page shows the whole rule once it is added.")
+        Quiet("Includes options not shown here. Full JSON will be visible on the rule page after adding.")
     }
 }
 
 private fun removalWords(rule: ProposedRule, words: RuleWords): String {
     if (rule.custom) {
         val delay = rule.retire.delayMs.toLong()
-        return if (delay == 0L) "Removing it takes effect at once." else "Removing it takes ${spoken(delay)}."
+        return if (delay == 0L) "Can be removed immediately." else "${spoken(delay).replaceFirstChar(Char::uppercase)} removal delay."
     }
     return words.removal(rule.draft)
 }
@@ -339,17 +339,17 @@ fun acceptWords(item: ProposalView, words: RuleWords, now: Long, mappingWords: M
     val parts = mutableListOf<String>()
     item.add?.let { rule ->
         parts += if (rule.allow) {
-            "${words.title(rule.draft, now)} is added as an allow. It wins against an existing block only once it has stood for that block's removal time."
+            "Adds “${words.title(rule.draft, now)}” as an allow rule. It overrides existing blocks only after waiting out their removal delay."
         } else {
-            "${words.title(rule.draft, now)} is added and applies at once."
+            "Adds “${words.title(rule.draft, now)}” and activates it immediately."
         }
     }
     if (item.retireId != null) {
         val rule = item.retireRule
         parts += if (rule == null) {
-            "Removal of the rule starts on its own terms."
+            "Starts removal of the rule according to its delay."
         } else {
-            "Removal of ${words.title(rule.draft, now)} starts. ${retireTiming(rule.allow, rule.retire, now, rule.retiringAt)}"
+            "Starts removal of “${words.title(rule.draft, now)}”. ${retireTiming(rule.allow, rule.retire, now, rule.retiringAt)}"
         }
     }
     item.mapping?.let { parts += mappingWords.beforeAccepting(it) }
@@ -366,13 +366,13 @@ private fun acceptedWords(
 ): String {
     val now = System.currentTimeMillis()
     val parts = mutableListOf("Accepted.")
-    item.add?.let { parts += "${words.title(it.draft, now)} is added." }
+    item.add?.let { parts += "Added “${words.title(it.draft, now)}”." }
     if (item.retireId != null) {
         val name = item.retireRule?.let { words.title(it.draft, now) } ?: "The rule"
         parts += when {
-            needsApproval -> "$name keeps holding until its approval arrives and its delay has passed."
-            retiringAt != null && retiringAt > now -> "$name keeps holding until about ${dayAndClock(retiringAt, now)}."
-            else -> "$name stops as soon as the relay receives your answer."
+            needsApproval -> "“$name” stays active until approved and its delay passes."
+            retiringAt != null && retiringAt > now -> "“$name” stays active until about ${dayAndClock(retiringAt, now)}."
+            else -> "“$name” ends once synced with the relay."
         }
     }
     item.mapping?.takeIf { mapped }?.let { parts += mappingWords.accepted(it) }

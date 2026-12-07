@@ -53,15 +53,15 @@ fun ExitControls(exit: DraftExit?, onPickEarners: () -> Unit, onChange: (DraftEx
         if (way != to) onChange(make())
     }
 
-    Heading("A way through")
+    Heading("Temporary access")
     Text(
-        "A block holds until it's removed. A way through opens it for a short while without removing it, on terms you set now and can't change later.",
+        "Optional ways to unlock a blocked rule temporarily without removing it. Can't be changed after the rule starts.",
         style = MastType.small,
         color = colors.fog,
     )
     Gap(4.dp)
-    Option("None", "It holds, whatever you want in the moment.", way == Way.None, { choose(Way.None) { null } })
-    Option("Passes", "A few times a day or a week, it opens when you ask.", way == Way.Passes, {
+    Option("None", "Stays blocked until the rule ends or is removed.", way == Way.None, { choose(Way.None) { null } })
+    Option("Passes", "Unlock immediately a set number of times per day or week.", way == Way.Passes, {
         choose(Way.Passes) { DraftExit(ExitHow.Ask(0u), opens, defaultCap) }
     }) {
         Controls {
@@ -70,18 +70,18 @@ fun ExitControls(exit: DraftExit?, onPickEarners: () -> Unit, onChange: (DraftEx
                 onChange(exit?.copy(cap = cap.copy(count = it.toUInt())))
             }
             ChipRow {
-                Chip("a day", cap.per == CapPer.DAY) { onChange(exit?.copy(cap = cap.copy(per = CapPer.DAY))) }
-                Chip("a week", cap.per == CapPer.WEEK) { onChange(exit?.copy(cap = cap.copy(per = CapPer.WEEK))) }
+                Chip("per day", cap.per == CapPer.DAY) { onChange(exit?.copy(cap = cap.copy(per = CapPer.DAY))) }
+                Chip("per week", cap.per == CapPer.WEEK) { onChange(exit?.copy(cap = cap.copy(per = CapPer.WEEK))) }
             }
             OpensFor(exit, onChange)
         }
     }
-    Option("Ask, then wait", "It opens a while after you ask, so there's time to change your mind.", way == Way.Wait, {
+    Option("Delayed unlock", "Request access, then wait before it opens.", way == Way.Wait, {
         choose(Way.Wait) { DraftExit(ExitHow.Ask(20u), opens, null) }
     }) {
         Controls {
             val wait = (exit?.how as? ExitHow.Ask)?.waitMinutes?.toInt() ?: 20
-            Quiet("The wait")
+            Quiet("Wait time")
             ChipRow {
                 for (minutes in listOf(5, 10, 20, 30, 60, 120)) {
                     Chip(duration(minutes * 60L), wait == minutes) { onChange(exit?.copy(how = ExitHow.Ask(minutes.toUInt()))) }
@@ -91,17 +91,17 @@ fun ExitControls(exit: DraftExit?, onPickEarners: () -> Unit, onChange: (DraftEx
             CapControls(exit, onChange)
         }
     }
-    Option("Scan a tag", "It opens when you hold the phone to an NFC tag or card you keep somewhere out of the way.", way == Way.Tag, {
+    Option("NFC tag", "Unlock by scanning an NFC tag or card.", way == Way.Tag, {
         choose(Way.Tag) { DraftExit(ExitHow.Tag(""), opens, null) }
     }) {
         Controls {
             TagSetup((exit?.how as? ExitHow.Tag)?.id.orEmpty()) { onChange(exit?.copy(how = ExitHow.Tag(it))) }
-            Quiet("A tag slows you down; it doesn't lock you out. Anyone can copy it onto a writable tag, so what it adds is the walk to where you keep it.")
+            Quiet("An NFC tag adds physical friction, not security—tag IDs can be cloned to writable tags.")
             OpensFor(exit, onChange)
             CapControls(exit, onChange)
         }
     }
-    Option("Earn it", "Time in an app you choose, such as a reading app, earns time here, to use when you want it.", way == Way.Earn, {
+    Option("Earn time", "Unlock after spending time in another app.", way == Way.Earn, {
         choose(Way.Earn) { DraftExit(ExitHow.Earn(emptyList(), emptyList(), 30u), opens, null) }
     }) {
         Controls {
@@ -112,10 +112,10 @@ fun ExitControls(exit: DraftExit?, onPickEarners: () -> Unit, onChange: (DraftEx
                 }
                 for (app in how.apps) AppRow(app)
                 val empty = how.apps.isEmpty() && how.categories.isEmpty()
-                if (empty) Quiet("Nothing chosen yet.", Modifier.padding(vertical = 6.dp))
-                TextAction(if (empty) "Choose what earns it" else "Change", onClick = onPickEarners)
+                if (empty) Quiet("None selected.", Modifier.padding(vertical = 6.dp))
+                TextAction(if (empty) "Select earning apps" else "Edit", onClick = onPickEarners)
             }
-            Quiet("Time it takes")
+            Quiet("Required time")
             Stepper(
                 value = how.minutes.toInt(),
                 range = 5..600,
@@ -123,7 +123,7 @@ fun ExitControls(exit: DraftExit?, onPickEarners: () -> Unit, onChange: (DraftEx
                 label = { duration(it * 60L) },
             ) { onChange(exit.copy(how = how.copy(minutes = it.toUInt()))) }
             OpensFor(exit, onChange)
-            Quiet("Once a day. With more than one chosen, any one of them reaching the time earns it.")
+            Quiet("Once per day. Reaching the target in any selected app earns the unlock.")
         }
     }
 }
@@ -136,7 +136,7 @@ private fun Controls(content: @Composable () -> Unit) {
 /** How long each use opens the rule for. */
 @Composable
 private fun OpensFor(exit: DraftExit?, onChange: (DraftExit?) -> Unit) {
-    Quiet("Opens for")
+    Quiet("Unlock duration")
     ChipRow {
         for (minutes in listOf(5, 10, 15, 30, 60)) {
             Chip(duration(minutes * 60L), exit?.opensMinutes?.toInt() == minutes) { onChange(exit?.copy(opensMinutes = minutes.toUInt())) }
@@ -148,18 +148,18 @@ private fun OpensFor(exit: DraftExit?, onChange: (DraftExit?) -> Unit) {
 @Composable
 private fun CapControls(exit: DraftExit?, onChange: (DraftExit?) -> Unit) {
     val cap = exit?.cap
-    Quiet("How often")
+    Quiet("Usage limit")
     ChipRow {
-        Chip("As often as you like", cap == null) { onChange(exit?.copy(cap = null)) }
-        Chip("Capped", cap != null) { if (cap == null) onChange(exit?.copy(cap = defaultCap)) }
+        Chip("Unlimited", cap == null) { onChange(exit?.copy(cap = null)) }
+        Chip("Limited", cap != null) { if (cap == null) onChange(exit?.copy(cap = defaultCap)) }
     }
     if (cap != null) {
         Stepper(cap.count.toInt(), 1..20, label = { if (it == 1) "Once" else "$it times" }) {
             onChange(exit.copy(cap = cap.copy(count = it.toUInt())))
         }
         ChipRow {
-            Chip("a day", cap.per == CapPer.DAY) { onChange(exit.copy(cap = cap.copy(per = CapPer.DAY))) }
-            Chip("a week", cap.per == CapPer.WEEK) { onChange(exit.copy(cap = cap.copy(per = CapPer.WEEK))) }
+            Chip("per day", cap.per == CapPer.DAY) { onChange(exit.copy(cap = cap.copy(per = CapPer.DAY))) }
+            Chip("per week", cap.per == CapPer.WEEK) { onChange(exit.copy(cap = cap.copy(per = CapPer.WEEK))) }
         }
     }
 }
@@ -186,17 +186,17 @@ private fun TagSetup(id: String, onId: (String) -> Unit) {
     var first by remember { mutableStateOf<String?>(null) }
     var changed by remember { mutableStateOf(false) }
     when {
-        !Tags.available(context) -> Quiet("This phone can't read NFC tags.")
+        !Tags.available(context) -> Quiet("This phone doesn't support NFC.")
         id.isNotEmpty() -> {
-            Text("Tag saved.", style = MastType.body, color = colors.ink)
-            TextAction("Use a different tag") {
+            Text("NFC tag saved.", style = MastType.body, color = colors.ink)
+            TextAction("Change tag") {
                 first = null
                 onId("")
             }
         }
         !Tags.enabled(context) -> {
-            Quiet("NFC is off.")
-            TextAction("Turn it on") { context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS)) }
+            Quiet("NFC is turned off.")
+            TextAction("Enable NFC") { context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS)) }
         }
         else -> {
             TagReader { read ->
@@ -215,9 +215,9 @@ private fun TagSetup(id: String, onId: (String) -> Unit) {
             }
             Text(
                 when {
-                    first != null -> "Got it. Take it away, then hold it there once more to check."
-                    changed -> "That gave a different answer the second time, so it can't be used: some cards change theirs every time. Try another tag."
-                    else -> "Hold the phone to the tag now. Any NFC tag or card will do."
+                    first != null -> "Tag detected. Move it away, then tap it once more to verify."
+                    changed -> "Tag ID changed between scans, so it can't be used. Some cards randomize their ID—try a different tag."
+                    else -> "Hold this phone to an NFC tag or card."
                 },
                 style = MastType.body,
                 color = if (changed && first == null) colors.flare else colors.ink,

@@ -57,8 +57,8 @@ fun RuleDetail(nav: Nav, id: String) {
         if (found == null) return@Page
         val rule: RuleView? = found.firstOrNull()
         if (rule == null) {
-            Text("This rule has ended", style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
-            Text("It no longer applies to anything.", style = MastType.body, color = colors.fog)
+            Text("Rule ended", style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+            Text("This rule is no longer active.", style = MastType.body, color = colors.fog)
             return@Page
         }
         val missingFrom = rule.missingFrom
@@ -70,12 +70,12 @@ fun RuleDetail(nav: Nav, id: String) {
         val (status, holding) = ruleStatus(rule, now, names)
         Text(words.title(draft, now), style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
         Text(
-            if (rule.custom) "This rule says more than these screens can show. Its JSON below is the whole of it." else words.sentence(draft, now),
+            if (rule.custom) "This rule uses options not shown in the visual editor. See the JSON below for the full definition." else words.sentence(draft, now),
             style = MastType.sentence,
             color = colors.ink,
         )
         Gap(20.dp)
-        Text(status.ifEmpty { "Always open" }, style = MastType.strong, color = if (holding) colors.brass else colors.fog)
+        Text(status.ifEmpty { "Always allowed" }, style = MastType.strong, color = if (holding) colors.brass else colors.fog)
         rule.progress?.let { progress ->
             Meter((progress.value / progress.limit).toFloat(), Modifier.padding(top = 10.dp), color = if (rule.inForce) colors.brass else colors.tide)
         }
@@ -83,30 +83,30 @@ fun RuleDetail(nav: Nav, id: String) {
         Gap(20.dp)
         Divider()
         Gap(8.dp)
-        Fact(if (rule.awaitingAcceptance) "Made" else "Started", dayAndDate(rule.addedAt, now))
-        if (rule.ownerId != null) Fact("Made by", names.start(rule.ownerId))
-        if (rule.subjectId != null) Fact("About", names.start(rule.subjectId))
+        Fact(if (rule.awaitingAcceptance) "Created" else "Started", dayAndDate(rule.addedAt, now))
+        if (rule.ownerId != null) Fact("Created by", names.start(rule.ownerId))
+        if (rule.subjectId != null) Fact("Applies to", names.start(rule.subjectId))
         if (!rule.fromThisDevice || rule.senderName != null) {
-            Fact("Added on", if (rule.fromThisDevice) "This phone" else rule.senderName ?: "Another device")
+            Fact("Added from", if (rule.fromThisDevice) "This phone" else rule.senderName ?: "Another device")
         }
         if (rule.pendingSync) {
-            Fact("Sync", "Waiting to reach the relay", colors.tide)
+            Fact("Sync", "Waiting to sync", colors.tide)
         }
         if (rule.shared && rule.contributions.size > 1) {
-            Fact("Counted across", AccountWords.deviceBreakdown(rule.contributions))
+            Fact("Shared across", AccountWords.deviceBreakdown(rule.contributions))
         }
         if (!draft.allow) {
             Fact(
-                "To remove it",
+                "Removal",
                 when {
-                    draft.until != null -> "Ends by itself"
-                    draft.retireDelayMs == 0uL -> "At once"
-                    Acceptance.mine(rule) -> "${spoken(draft.retireDelayMs.toLong())} after asking"
-                    else -> "${spoken(draft.retireDelayMs.toLong())} after ${names.of(rule.ownerId)} asks"
+                    draft.until != null -> "Ends automatically"
+                    draft.retireDelayMs == 0uL -> "Immediate"
+                    Acceptance.mine(rule) -> "${spoken(draft.retireDelayMs.toLong())} delay"
+                    else -> "${spoken(draft.retireDelayMs.toLong())} after ${names.of(rule.ownerId)} requests removal"
                 },
             )
-            draft.keepUntil?.let { Fact("Not before", dayOfYear(it, now)) }
-            if (draft.dayStarts.toInt() != DAY_STARTS) Fact("Its day starts", minuteOfDay(draft.dayStarts.toInt()))
+            draft.keepUntil?.let { Fact("Earliest removal", dayOfYear(it, now)) }
+            if (draft.dayStarts.toInt() != DAY_STARTS) Fact("Day resets at", minuteOfDay(draft.dayStarts.toInt()))
             val exit = draft.exit
             val cap = exit?.cap
             val used = rule.exit?.used
@@ -123,7 +123,7 @@ fun RuleDetail(nav: Nav, id: String) {
                     "Earned today",
                     when {
                         (used ?: 0u) > 0u -> "Used"
-                        earned.toLong() >= needed * 60 -> "Yes, not used yet"
+                        earned.toLong() >= needed * 60 -> "Ready to use"
                         else -> "${duration(earned.toLong() / 60 * 60)} of ${duration(needed * 60)}"
                     },
                 )
@@ -133,25 +133,25 @@ fun RuleDetail(nav: Nav, id: String) {
         Divider()
 
         if (rule.awaitingAcceptance) {
-            Heading(if (rule.awaitingYou) "Waiting for you" else "Not accepted yet")
+            Heading(if (rule.awaitingYou) "Awaiting your acceptance" else "Awaiting acceptance")
             Text(Acceptance.explain(rule, names), style = MastType.body, color = colors.ink)
             if (rule.awaitingYou && !accepting) {
                 Gap(16.dp)
-                PrimaryButton("Accept…") {
+                PrimaryButton("Review and accept") {
                     error = null
                     accepting = true
                 }
             } else if (rule.awaitingYou) {
-                Heading("If you accept")
+                Heading("Before you accept")
                 for (line in Acceptance.ifAccepted(rule, names)) {
                     Text(line, style = MastType.body, color = colors.ink, modifier = Modifier.padding(bottom = 8.dp))
                 }
                 Gap(8.dp)
-                PrimaryButton("Accept this rule") {
+                PrimaryButton("Accept rule") {
                     change { Mast.device.acceptRule(id) }
                     if (error == null) accepting = false
                 }
-                TextAction("Not now", color = colors.fog) { accepting = false }
+                TextAction("Cancel", color = colors.fog) { accepting = false }
             }
             Gap(8.dp)
         }
@@ -171,73 +171,73 @@ fun RuleDetail(nav: Nav, id: String) {
                 )
             }
             retiring != null -> {
-                Heading("Being removed")
+                Heading("Removal scheduled")
                 Text(
-                    "It keeps holding until ${dayAndClock(retiring, now)}, ${timeLeft(retiring - now)} from now. Until then you can change your mind.",
+                    "Stays active until ${dayAndClock(retiring, now)} (${timeLeft(retiring - now)} left). You can cancel removal before then.",
                     style = MastType.body,
                     color = colors.ink,
                 )
                 Gap(16.dp)
-                PrimaryButton("Keep this rule") { change { Mast.device.keepRule(id, it) } }
+                PrimaryButton("Cancel removal") { change { Mast.device.keepRule(id, it) } }
             }
             rule.retiringPendingSync || rule.retiringNeedsApproval -> {
-                Heading("Being removed")
+                Heading("Removal pending")
                 Text(
                     if (rule.retiringNeedsApproval) {
-                        "Removal has been asked for and is waiting for approval. Until then it keeps holding."
+                        "Removal requested and waiting for approval. The rule stays active until then."
                     } else {
-                        "Removal has been asked for and is waiting to reach the relay. The delay starts once the relay receives it."
+                        "Removal requested and waiting to sync with the relay. The delay starts once the relay receives it."
                     },
                     style = MastType.body,
                     color = colors.ink,
                 )
                 Gap(16.dp)
-                PrimaryButton("Keep this rule") { change { Mast.device.keepRule(id, it) } }
+                PrimaryButton("Cancel removal") { change { Mast.device.keepRule(id, it) } }
             }
             until != null && !draft.allow -> {
                 Gap(20.dp)
                 Text(
-                    "It ends by itself and can't be ended early. That is what you chose when you started it.",
+                    "Ends automatically at ${dayAndClock(until, now)} and can't be removed early.",
                     style = MastType.body,
                     color = colors.fog,
                 )
             }
             !removing -> {
                 Gap(12.dp)
-                TextAction("Remove this rule", color = colors.flare) { removing = true }
+                TextAction("Remove rule", color = colors.flare) { removing = true }
             }
             else -> {
                 val delay = draft.retireDelayMs.toLong()
                 Heading("Remove this rule?")
                 if (draft.allow || delay == 0L) {
-                    Text("It stops applying at once.", style = MastType.body, color = colors.ink)
+                    Text("Stops applying immediately.", style = MastType.body, color = colors.ink)
                     Gap(16.dp)
-                    PrimaryButton("Remove now") {
+                    PrimaryButton("Remove rule") {
                         change { Mast.device.retireRule(id, it) }
                         // It is gone; there is nothing left here to look at.
                         if (error == null) nav.back()
                     }
                 } else {
                     Text(
-                        "It keeps holding for ${spoken(delay)}, until ${dayAndClock(now + delay, now)}. That wait is the point of the rule. You can change your mind at any time before then.",
+                        "Stays active for ${spoken(delay)}, until ${dayAndClock(now + delay, now)}. You can cancel removal before then.",
                         style = MastType.body,
                         color = colors.ink,
                     )
                     Gap(16.dp)
-                    HoldButton("Hold to ask for removal") {
+                    HoldButton("Hold to request removal") {
                         change { Mast.device.retireRule(id, it) }
                         removing = false
                     }
                 }
-                TextAction("Keep it", color = colors.fog) { removing = false }
+                TextAction("Cancel", color = colors.fog) { removing = false }
             }
         }
         error?.let { Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(top = 8.dp)) }
 
         Gap(20.dp)
-        Quiet("A rule can't be changed once it has started. To change this one, start a new rule from it, then remove this one.")
+        Quiet("Rules can't be edited once active. Duplicate it to make changes, then remove this one.")
         if (!rule.custom) {
-            TextAction("Start a new rule from this") {
+            TextAction("Duplicate rule") {
                 // A one-off rule's copy starts again with the same length.
                 val length = draft.until?.let { ((it - rule.addedAt) / 60_000L).toInt().coerceAtLeast(5) }
                 // A date that has gone by can't be the new rule's earliest removal.
@@ -245,7 +245,7 @@ fun RuleDetail(nav: Nav, id: String) {
                 nav.go(Route.Editor("New rule", draft.copy(until = null, keepUntil = keep), forMinutes = length))
             }
         }
-        TextAction(if (showJson) "Hide the JSON" else "See it as JSON") { showJson = !showJson }
+        TextAction(if (showJson) "Hide JSON" else "Show JSON") { showJson = !showJson }
         if (showJson) {
             Column {
                 Text(
@@ -268,11 +268,11 @@ private fun MissingRulesBlock(nav: Nav, device: String) {
     Text(ReleaseWords.title(device), style = MastType.headline, color = colors.ink, modifier = Modifier.semantics { heading() }.padding(top = 4.dp, bottom = 12.dp))
     Text(ReleaseWords.SENTENCE, style = MastType.sentence, color = colors.ink)
     Gap(20.dp)
-    Text("Holding", style = MastType.strong, color = colors.brass)
+    Text("Active", style = MastType.strong, color = colors.brass)
     Gap(20.dp)
     Divider()
     Gap(12.dp)
     Text(ReleaseWords.standsFor(device), style = MastType.body, color = colors.ink)
     Gap(8.dp)
-    TextAction("Why, and what you can do") { nav.go(Route.MissingRules) }
+    TextAction("View details") { nav.go(Route.MissingRules) }
 }

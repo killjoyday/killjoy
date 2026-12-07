@@ -78,10 +78,10 @@ object Grants {
 
     /** The sentence about when access ends, to follow the core's description. */
     fun expiryWords(expiresAt: Long?, now: Long): String = when {
-        expiresAt == null -> "Its access lasts until you remove it."
-        expiresAt <= now -> "Its access ended ${dayAndDate(expiresAt, now).replaceFirstChar(Char::lowercase)}."
-        expiresAt - now < 6 * DAY_MS -> "Its access ends ${atTime(expiresAt, now)}, in ${timeLeft(expiresAt - now)}."
-        else -> "Its access ends on ${longDate(dateOf(expiresAt))}, in ${timeLeft(expiresAt - now)}."
+        expiresAt == null -> "Does not expire."
+        expiresAt <= now -> "Expired ${dayAndDate(expiresAt, now).replaceFirstChar(Char::lowercase)}."
+        expiresAt - now < 6 * DAY_MS -> "Expires ${atTime(expiresAt, now)} (in ${timeLeft(expiresAt - now)})."
+        else -> "Expires ${longDate(dateOf(expiresAt))} (in ${timeLeft(expiresAt - now)})."
     }
 
     /** "app" → "App"; an unknown kind reads as a client. */
@@ -100,23 +100,23 @@ object Grants {
  */
 fun retireTiming(allow: Boolean, terms: RetireTermsView, now: Long, retiringAt: Long? = null): String {
     if (retiringAt != null) {
-        return "Its removal has already been asked for: it stops holding about ${dayAndClock(retiringAt, now)}. Accepting doesn't make that sooner."
+        return "Removal is already scheduled for about ${dayAndClock(retiringAt, now)}. Accepting won't make it faster."
     }
-    if (allow) return "The allow stops as soon as the relay receives your answer."
+    if (allow) return "The allow rule ends once synced with the relay."
     val notBefore = terms.notBefore
     val delay = terms.delayMs.toLong()
     val parts = mutableListOf<String>()
     if (delay == 0L && (notBefore == null || notBefore <= now)) {
-        parts += "The rule stops as soon as the relay receives your answer."
+        parts += "The rule ends once synced with the relay."
     } else {
         val at = maxOf(now + delay, notBefore ?: 0L)
         parts += if (delay > 0L) {
-            "The rule keeps holding for ${spoken(delay)} after you accept, until about ${dayAndClock(at, now)}."
+            "The rule stays active for ${spoken(delay)} after you accept, until about ${dayAndClock(at, now)}."
         } else {
-            "The rule keeps holding until ${dayAndClock(at, now)}."
+            "The rule stays active until ${dayAndClock(at, now)}."
         }
     }
-    if (terms.needsApproval) parts += "It also waits for the approval its rule asks for."
-    parts += "Until then you can take the removal back on the rule's page."
+    if (terms.needsApproval) parts += "Also requires approval as configured by the rule."
+    parts += "You can cancel removal from the rule's page before then."
     return parts.joinToString(" ")
 }

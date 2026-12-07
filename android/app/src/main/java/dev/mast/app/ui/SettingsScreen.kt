@@ -71,18 +71,18 @@ fun SettingsScreen(nav: Nav) {
             status == null -> Quiet("Loading…")
             account == null -> {
                 Text(
-                    "This phone is running on its own. Link an account so rules and daily limits work across your phone and computers.",
+                    "This phone isn't linked to an account. Link one to sync rules and limits across your devices.",
                     style = MastType.body,
                     color = colors.fog,
                 )
                 if (accountData.hasBlocks) {
                     Gap(8.dp)
-                    Quiet("Remove active standalone rules before linking an account, so none are left behind.")
+                    Quiet("Remove active local rules before linking an account.")
                 }
                 Gap(8.dp)
-                TextAction("Join an existing account") { nav.go(Route.JoinAccount) }
-                TextAction("Create a new account") { nav.go(Route.CreateAccount) }
-                TextAction("Join someone's account as a new person") { nav.go(Route.JoinAsPerson) }
+                TextAction("Join existing account") { nav.go(Route.JoinAccount) }
+                TextAction("Create account") { nav.go(Route.CreateAccount) }
+                TextAction("Join as a new person") { nav.go(Route.JoinAsPerson) }
             }
             status.removed -> {
                 RemovedDeviceNotice(onRejoin = { nav.go(Route.JoinAccount) }, onJoinAsPerson = { nav.go(Route.JoinAsPerson) })
@@ -110,8 +110,8 @@ fun SettingsScreen(nav: Nav) {
                     Quiet(AccountWords.friendlyError(status.relayError))
                 }
                 Gap(4.dp)
-                TextAction("Devices, apps and agents") { nav.go(Route.Devices) }
-                TextAction("Link a device, app or agent") { nav.go(Route.AdmitDevice) }
+                TextAction("Devices, apps, and agents") { nav.go(Route.Devices) }
+                TextAction("Link device, app, or agent") { nav.go(Route.AdmitDevice) }
                 if (accountData.canInvite) TextAction("Add a person") { nav.go(Route.InvitePerson) }
             }
         }
@@ -138,10 +138,10 @@ fun SettingsScreen(nav: Nav) {
         Heading("This phone")
         status?.let { Fact("Name", it.deviceName) }
         val enforcing = MastApp.enforcer.enforceable.isNotEmpty()
-        Fact("Enforcing rules", if (enforcing) "Yes" else "No", if (enforcing) colors.fog else colors.flare)
-        Fact("Counting usage", if (ServiceState.foregroundServiceRunning) "Yes" else "No")
-        Fact("The day starts at", minuteOfDay(DAY_STARTS))
-        MastApp.enforcer.dialer?.let { Fact("Always open", Apps.label(context, it)) }
+        Fact("Rule enforcement", if (enforcing) "Active" else "Off", if (enforcing) colors.fog else colors.flare)
+        Fact("Usage tracking", if (ServiceState.foregroundServiceRunning) "Active" else "Off")
+        Fact("Day resets at", minuteOfDay(DAY_STARTS))
+        MastApp.enforcer.dialer?.let { Fact("Always allowed", Apps.label(context, it)) }
 
         if (accountData != null) ClockSection(accountData.clock, hasAccount = accountData.status.account != null, now) { Mast.rulesChanged() }
 
@@ -151,7 +151,7 @@ fun SettingsScreen(nav: Nav) {
         Fact("Rule model", "Version ${Mast.modelVersion}")
         ServiceState.lastTamper?.let { Fact("Last interference", it, colors.flare) }
         Gap(8.dp)
-        TextAction("Go through setup again") { nav.go(Route.Onboarding) }
+        TextAction("Run setup again") { nav.go(Route.Onboarding) }
     }
 }
 
@@ -198,11 +198,11 @@ private fun ClockSection(clock: ClockStatusView, hasAccount: Boolean, now: Long,
     val asking = clock.timeRelay
     if (asking != null) {
         Quiet(ClockWords.lastAnswer(clock, now))
-        TextAction("Stop keeping time with a relay", color = colors.fog) { if (!busy) set(null) }
+        TextAction("Stop syncing time with relay", color = colors.fog) { if (!busy) set(null) }
     } else {
         Gap(4.dp)
-        Text("Keep time with a relay", style = MastType.strong, color = colors.ink)
-        Quiet("Off. A relay can tell Mast the time, so time this phone is off isn't lost.")
+        Text("Time relay", style = MastType.strong, color = colors.ink)
+        Quiet("Off. Sync time with a relay so time spent powered off doesn't cause drift.")
         Gap(4.dp)
         Quiet(ClockWords.WHAT_IT_SENDS)
         Gap(10.dp)
@@ -214,7 +214,7 @@ private fun ClockSection(clock: ClockStatusView, hasAccount: Boolean, now: Long,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
             modifier = Modifier.fillMaxWidth(),
         )
-        TextAction(if (busy) "Turning it on…" else "Keep time with this relay") {
+        TextAction(if (busy) "Enabling…" else "Use this time relay") {
             if (!busy && relay.isNotBlank()) set(relay.trim())
         }
     }

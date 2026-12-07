@@ -34,44 +34,44 @@ object ReleaseWords {
 
     /** What that block is, on its own page. */
     fun standsFor(device: String): String =
-        "Nobody made this rule. It stands for rules ${name(device)} set that haven't reached this phone, so it can't be removed like a rule."
+        "Automatic fail-safe block because rules created on ${name(device)} haven't reached this phone. It can't be removed like a normal rule."
 
     /** What that block does, in place of a rule's sentence. */
-    const val SENTENCE = "Everything is blocked until they reach this phone or are given up."
+    const val SENTENCE = "Everything is blocked until missing rules arrive or are abandoned."
 
     fun why(m: MissingRulesView): String =
         if (m.pruned) {
-            "${name(m.name).replaceFirstChar(Char::uppercase)} asked the relay to delete rules it may not, so they can't be read back."
+            "${name(m.name).replaceFirstChar(Char::uppercase)} asked the relay to delete rules it wasn't allowed to remove, so they can't be recovered."
         } else if (m.unreadable) {
-            "Rules from ${name(m.name)} reached this phone locked with a key it was never given, so it can't read them. It asks for the key again each time it syncs."
+            "Rules from ${name(m.name)} arrived encrypted with a key this phone doesn't have. Mast requests the key again each time it syncs."
         } else {
-            "${name(m.name).replaceFirstChar(Char::uppercase)} says it set rules that haven't reached this phone."
+            "${name(m.name).replaceFirstChar(Char::uppercase)} reported rules that haven't synced to this phone yet."
         }
 
     fun state(m: MissingRulesView, now: Long): String {
         val at = m.releasedAt
         return when {
-            at != null -> "Its missing rules are given up ${atTime(at, now)}. Until then everything stays blocked."
-            !m.canGiveUp -> "Everything stays blocked until they arrive. ${name(m.name).replaceFirstChar(Char::uppercase)} made this account, so this phone can't remove it or give up its missing rules."
-            else -> "Everything stays blocked until they arrive. If ${name(m.name)} is lost for good, its missing rules can be given up instead, which takes seven days."
+            at != null -> "Missing rules will be abandoned ${atTime(at, now)}. Everything stays blocked until then."
+            !m.canGiveUp -> "Everything stays blocked until the rules arrive. ${name(m.name).replaceFirstChar(Char::uppercase)} created this account, so it can't be removed from this phone."
+            else -> "Everything stays blocked until the rules arrive. If ${name(m.name)} is permanently lost, you can abandon its missing rules after a 7-day wait."
         }
     }
 
     /** What the confirmation says before giving them up. */
     fun confirm(m: MissingRulesView): List<String> = listOfNotNull(
-        if (m.revoked) null else "${name(m.name).replaceFirstChar(Char::uppercase)} is removed from the account first.",
-        "This takes seven days from when the relay receives it. Until then everything stays blocked, and any of your devices can cancel it.",
-        "Rules from ${name(m.name)} that haven't reached any of your devices by then are lost for good: a block it set that never arrived won't apply. Rules from it that did arrive keep applying.",
+        if (m.revoked) null else "${name(m.name).replaceFirstChar(Char::uppercase)} will be removed from the account.",
+        "Takes 7 days from when the relay receives the request. Everything stays blocked until then, and any of your devices can cancel it.",
+        "Any unsynced rules from ${name(m.name)} will be permanently skipped. Rules that already synced will remain active.",
     )
 
     fun pending(r: ReleaseView, now: Long): String {
         val who = if (r.byThisDevice) "This phone" else r.byName.ifBlank { "A device" }
-        val whenText = r.at?.let { "It takes effect ${atTime(it, now)}." } ?: "It takes effect seven days after it reaches the relay."
+        val whenText = r.at?.let { "Takes effect ${atTime(it, now)}." } ?: "Takes effect 7 days after syncing with the relay."
         // Another device's release counts here only if this phone holds as
         // much of the lost device's rules as it does, and the release covers
         // this phone; this phone's own always can.
-        val here = if (r.countsHere) "" else " It doesn't lift the block on this phone, so this phone has to give them up itself."
-        return "$who asked to give up the missing rules of ${name(r.deviceName)}. $whenText$here"
+        val here = if (r.countsHere) "" else " Doesn't lift the block on this phone—you must request it from here as well."
+        return "$who requested abandoning missing rules from ${name(r.deviceName)}. $whenText$here"
     }
 
     /** The releases still waiting out their week. */
@@ -112,7 +112,7 @@ fun MissingRulesScreen(nav: Nav) {
         val target = confirming
         if (target != null) {
             Text(
-                "Give up the missing rules of ${ReleaseWords.name(target.name)}?",
+                "Abandon missing rules from ${ReleaseWords.name(target.name)}?",
                 style = MastType.sentence,
                 color = colors.ink,
             )
@@ -125,16 +125,16 @@ fun MissingRulesScreen(nav: Nav) {
                 Text(it, style = MastType.small, color = colors.flare)
             }
             Gap(16.dp)
-            HoldButton(text = if (busy) "Giving them up…" else "Hold to give them up", enabled = !busy) {
+            HoldButton(text = if (busy) "Submitting…" else "Hold to abandon rules", enabled = !busy) {
                 run { Mast.device.releaseDevice(target.deviceId) }
             }
-            TextAction("Keep waiting for them") { confirming = null }
+            TextAction("Keep waiting") { confirming = null }
             return@Page
         }
 
         val blocking = releases.missing.filter { it.blocking }
         if (blocking.isEmpty()) {
-            Quiet("This phone isn't missing rules from any device.")
+            Quiet("No missing rules.")
         }
         for (m in blocking) {
             Text(
@@ -148,7 +148,7 @@ fun MissingRulesScreen(nav: Nav) {
             Text(ReleaseWords.state(m, now), style = MastType.body, color = colors.fog)
             if (canAct && m.releasedAt == null && m.canGiveUp) {
                 Gap(12.dp)
-                PrimaryButton("Give up its missing rules") {
+                PrimaryButton("Abandon missing rules") {
                     error = null
                     confirming = m
                 }
@@ -156,11 +156,11 @@ fun MissingRulesScreen(nav: Nav) {
             Gap(20.dp)
         }
         val waiting = ReleaseWords.waiting(releases, now)
-        if (waiting.isNotEmpty()) Heading("Waiting")
+        if (waiting.isNotEmpty()) Heading("Pending")
         for (r in waiting) {
             Text(ReleaseWords.pending(r, now), style = MastType.body, color = colors.ink, modifier = Modifier.padding(top = 8.dp))
             if (canAct && r.canCancel) {
-                TextAction(if (busy) "Cancelling…" else "Cancel it") {
+                TextAction(if (busy) "Cancelling…" else "Cancel request") {
                     if (!busy) run { Mast.device.cancelRelease(r.eventId) }
                 }
             }

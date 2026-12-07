@@ -294,15 +294,15 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
                 val cap = exit.cap
                 when {
                     how.waitMinutes > 0u ->
-                        "Asking opens $them for $opens once you've waited ${spoken(how.waitMinutes.toLong() * 60_000)}$capped."
-                    cap == null -> "Asking opens $them for $opens."
+                        "Requesting access opens $them for $opens after a ${spoken(how.waitMinutes.toLong() * 60_000)} wait$capped."
+                    cap == null -> "Requesting access opens $them for $opens."
                     cap.count == 1u -> "1 pass ${capPer(cap.per)} opens $them for $opens."
                     else -> "${cap.count} passes ${capPer(cap.per)} open $them for $opens each."
                 }
             }
-            is ExitHow.Tag -> "Scanning your tag opens $them for $opens$capped."
+            is ExitHow.Tag -> "Scanning your NFC tag opens $them for $opens$capped."
             is ExitHow.Earn -> {
-                val by = joined(items(how.apps, how.categories), last = "or").ifEmpty { "something you choose" }
+                val by = joined(items(how.apps, how.categories), last = "or").ifEmpty { "selected apps" }
                 "${spoken(how.minutes.toLong() * 60_000).replaceFirstChar(Char::uppercase)} of $by earns $opens of $them, once a day."
             }
         }
@@ -314,17 +314,17 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
      */
     fun waitingForRelay(exit: DraftExit, wait: RelayWait): String {
         val opens = spoken(exit.opensMinutes.toLong() * 60_000)
-        val reach = "once this phone reaches the relay"
+        val reach = "once synced with the relay"
         val how = exit.how
         return when (how) {
             is ExitHow.Ask -> when {
-                how.waitMinutes == 0u -> "You've used a pass. It opens for $opens $reach."
+                how.waitMinutes == 0u -> "Pass used. Opens for $opens $reach."
                 wait == RelayWait.ASK ->
-                    "You've asked. The ${spoken(how.waitMinutes.toLong() * 60_000)} wait starts $reach, and then it opens for $opens."
-                else -> "You've asked and the wait is over. It opens for $opens $reach."
+                    "Access requested. The ${spoken(how.waitMinutes.toLong() * 60_000)} wait starts $reach, then opens for $opens."
+                else -> "Wait finished. Opens for $opens $reach."
             }
-            is ExitHow.Tag -> "Your tag has been read. It opens for $opens $reach."
-            is ExitHow.Earn -> "You've asked for your earned time. It opens for $opens $reach."
+            is ExitHow.Tag -> "Tag scanned. Opens for $opens $reach."
+            is ExitHow.Earn -> "Earned time requested. Opens for $opens $reach."
         }
     }
 
@@ -332,45 +332,45 @@ class RuleWords(private val category: (String) -> String = ::categoryName, priva
     fun sentence(draft: RuleDraft, now: Long = System.currentTimeMillis()): String {
         val what = target(draft)
         val many = plural(draft)
-        if (!draft.everythingExcept && items(draft).isEmpty()) return "Nothing chosen yet."
+        if (!draft.everythingExcept && items(draft).isEmpty()) return "Nothing selected yet."
         if (draft.allow) {
             val hours = if (draft.schedules.isEmpty()) "" else ", ${condition(draft.copy(limit = null, until = null), now)}"
-            return "${what.opening(draft)} ${if (many) "stay" else "stays"} open whatever else is blocked$hours."
+            return "${what.opening(draft)} ${if (many) "are" else "is"} always allowed$hours."
         }
         val condition = condition(draft, now)
         val action = draft.action
         val clause = when (action) {
             is DraftAction.Block -> "$what ${if (many) "are" else "is"} blocked"
-            is DraftAction.Wait -> "$what ${if (many) "make" else "makes"} you wait ${spoken(action.seconds.toLong() * 1000)} first"
-            is DraftAction.Intent -> "$what ${if (many) "ask" else "asks"} what you're opening ${if (many) "them" else "it"} for"
-            is DraftAction.Inform -> "Mast tells you, and $what ${if (many) "stay" else "stays"} open"
+            is DraftAction.Wait -> "$what ${if (many) "require" else "requires"} a ${spoken(action.seconds.toLong() * 1000)} pause first"
+            is DraftAction.Intent -> "$what ${if (many) "ask" else "asks"} for a reason before opening"
+            is DraftAction.Inform -> "Mast notifies you without blocking $what"
             is DraftAction.LockOut -> "this phone is locked"
             is DraftAction.Other -> "$what: ${action.name.replace('_', ' ')}"
         }
         val main = when {
             condition != null -> "$condition, $clause."
             action is DraftAction.Block -> "$what ${if (many) "are" else "is"} always blocked."
-            action is DraftAction.Wait -> "before $what ${if (many) "open" else "opens"}, you wait ${spoken(action.seconds.toLong() * 1000)}."
-            action is DraftAction.Intent -> "before $what ${if (many) "open" else "opens"}, you say what for."
-            action is DraftAction.Inform -> "Mast tells you when you open $what, and stops nothing."
+            action is DraftAction.Wait -> "pause ${spoken(action.seconds.toLong() * 1000)} before opening $what."
+            action is DraftAction.Intent -> "ask for a reason before opening $what."
+            action is DraftAction.Inform -> "notify when opening $what."
             else -> "$clause."
         }.opening(draft)
         val open = (action as? DraftAction.LockOut)?.allow.orEmpty().map(label)
         return listOfNotNull(
             main,
-            open.takeIf { it.isNotEmpty() }?.let { "${joined(it)} still ${if (it.size > 1) "open" else "opens"}." },
+            open.takeIf { it.isNotEmpty() }?.let { "${joined(it)} ${if (it.size > 1) "stay" else "stays"} allowed." },
             draft.exit?.let { exit(it, many && action !is DraftAction.LockOut) },
         ).joinToString(" ")
     }
 
     /** What it takes to remove the rule. */
     fun removal(draft: RuleDraft, now: Long = System.currentTimeMillis()): String {
-        val keep = draft.keepUntil?.let { "it holds until at least ${dayOfYear(it, now)}" }
+        val keep = draft.keepUntil?.let { "can't be removed before ${dayOfYear(it, now)}" }
         return when {
-            draft.allow -> "You can remove it at any time."
-            draft.until != null -> "It ends by itself and can't be ended early."
-            draft.retireDelayMs == 0uL -> keep?.let { "${it.replaceFirstChar(Char::uppercase)}." } ?: "You can remove it at any time."
-            else -> "Removing it takes ${spoken(draft.retireDelayMs.toLong())}${keep?.let { ", and $it" }.orEmpty()}."
+            draft.allow -> "Can be removed immediately."
+            draft.until != null -> "Ends automatically and can't be removed early."
+            draft.retireDelayMs == 0uL -> keep?.let { "${it.replaceFirstChar(Char::uppercase)}." } ?: "Can be removed immediately."
+            else -> "${spoken(draft.retireDelayMs.toLong()).replaceFirstChar(Char::uppercase)} removal delay${keep?.let { "; $it" }.orEmpty()}."
         }
     }
 }

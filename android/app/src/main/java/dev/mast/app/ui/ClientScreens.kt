@@ -63,10 +63,10 @@ fun DevicesScreen(nav: Nav) {
     val now = rememberNow(15_000)
 
     Page(
-        title = "Devices, apps and agents",
+        title = "Devices, apps, and agents",
         onBack = nav::back,
         footer = data?.takeIf { it.status.account != null && !it.status.removed }?.let {
-            { PrimaryButton("Link a device, app or agent") { nav.go(Route.AdmitDevice) } }
+            { PrimaryButton("Link device, app, or agent") { nav.go(Route.AdmitDevice) } }
         },
     ) {
         if (data == null) return@Page
@@ -75,15 +75,15 @@ fun DevicesScreen(nav: Nav) {
 
         if (account == null) {
             Text(
-                "Only this phone is here. Link an account so your rules and daily limits count across all of your devices.",
+                "Only this phone is set up. Link an account to sync rules and limits across devices.",
                 style = MastType.body,
                 color = colors.fog,
             )
             Gap(20.dp)
-            PrimaryButton("Join an existing account") { nav.go(Route.JoinAccount) }
+            PrimaryButton("Join existing account") { nav.go(Route.JoinAccount) }
             Gap(6.dp)
-            TextAction("Create a new account") { nav.go(Route.CreateAccount) }
-            TextAction("Join someone's account as a new person") { nav.go(Route.JoinAsPerson) }
+            TextAction("Create account") { nav.go(Route.CreateAccount) }
+            TextAction("Join as a new person") { nav.go(Route.JoinAsPerson) }
             return@Page
         }
 
@@ -128,7 +128,7 @@ fun DevicesScreen(nav: Nav) {
         }
         if (current.none { it.kind != "device" }) {
             Gap(12.dp)
-            Quiet("Apps and agents you link appear here with what each may do. An agent can only suggest changes unless you let it do more.")
+            Quiet("Linked apps and agents appear here with their permissions. Agents can only propose changes unless granted more access.")
         }
     }
 }
@@ -175,8 +175,8 @@ private fun ClientRow(client: DeviceInfoView, now: Long, whose: String?, onClick
             )
         }
         when {
-            ended == "Expired" -> Quiet("Its access ended ${dayAndDate(client.expiresAt ?: now, now).replaceFirstChar(Char::lowercase)}.")
-            ended != null -> Quiet("It can no longer read or change anything on your account.")
+            ended == "Expired" -> Quiet("Access ended ${dayAndDate(client.expiresAt ?: now, now).replaceFirstChar(Char::lowercase)}.")
+            ended != null -> Quiet("Access revoked.")
             client.kind == "device" -> {
                 Quiet(AccountWords.capabilitiesLine(client.capabilities))
                 if (!client.thisDevice) Quiet("Last seen ${AccountWords.lastSeen(client.lastHeartbeat, now).lowercase()}")
@@ -204,8 +204,8 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
         if (data == null) return@Page
         val client = data.clients.firstOrNull { it.id == deviceId }
         if (client == null) {
-            Text("Not found", style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
-            Quiet("Nothing with this id is on the account.")
+            Text("Device not found", style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+            Quiet("This ID isn't on the account.")
             return@Page
         }
         val status = data.status
@@ -215,20 +215,20 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
         Text(client.name.ifBlank { client.id }, style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp))
         Text(
             when {
-                ended == "Expired" -> "An $kind whose access has ended."
-                ended != null -> "Removed from this account."
+                ended == "Expired" -> "Expired $kind."
+                ended != null -> "Removed from account."
                 client.thisDevice -> "This phone."
-                client.kind == "device" && !mine -> "${People.owner(status.personId, client, data.clients)} device on your account."
-                client.kind == "device" -> "A device on your account."
-                else -> "An $kind on your account."
-            }.replace("An device", "A device"),
+                client.kind == "device" && !mine -> "${People.owner(status.personId, client, data.clients)} device."
+                client.kind == "device" -> "Linked device."
+                else -> "Linked $kind."
+            },
             style = MastType.body,
             color = if (ended != null) colors.flare else colors.fog,
         )
 
-        Heading("What it may do")
+        Heading("Permissions")
         Text(
-            client.access ?: if (client.kind == "device") "Full device access." else "Its access isn't known on this phone yet.",
+            client.access ?: if (client.kind == "device") "Full device access." else "Permissions not synced yet.",
             style = MastType.body,
             color = if (ended == null) colors.ink else colors.fog,
         )
@@ -238,38 +238,38 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
         }
         if (client.kind == "device" && ended == null && !mine) {
             Gap(6.dp)
-            Quiet("It acts for another person on the account: their rules and usage are their own, and it can't speak for you.")
+            Quiet("Belongs to another person on this account. Their rules and usage are separate from yours.")
         } else if (client.kind == "device" && ended == null) {
             Gap(6.dp)
-            Quiet("Every device on your account is an equal: it can read your usage and rules, add rules, ask to remove them on their own terms, and link or remove other devices.")
+            Quiet("Full account access: can read usage and rules, add or request removal of rules, and link or remove devices.")
         }
 
         Gap(16.dp)
         Divider()
         Gap(8.dp)
         Fact("Status", ended ?: "Active", if (ended == null) colors.fog else colors.flare)
-        Fact("Whose", People.owner(status.personId, client, data.clients))
+        Fact("Owner", People.owner(status.personId, client, data.clients))
         if (client.kind == "device") Fact("Last seen", AccountWords.lastSeen(client.lastHeartbeat, now))
         client.capabilities?.let { caps ->
             Fact("Platform", AccountWords.platformName(caps.platform))
             Fact("Observes", if (caps.observe.isEmpty()) "Nothing" else AccountWords.observeWords(caps.observe).replaceFirstChar(Char::uppercase))
             Fact("Enforces", if (caps.enforce.isEmpty()) "Nothing" else AccountWords.actionWords(caps.enforce).replaceFirstChar(Char::uppercase))
         }
-        Fact("Id", client.id.take(12) + "…")
+        Fact("ID", client.id.take(12) + "…")
         Gap(8.dp)
         Divider()
 
         val canRemove = !client.thisDevice && client.valid && status.account != null && !status.removed
         if (canRemove && !client.canRemove) {
             Gap(20.dp)
-            Quiet("${client.name.ifBlank { "This device" }} made this account, so this phone can't remove it.")
+            Quiet("${client.name.ifBlank { "This device" }} created the account and can't be removed from this phone.")
         } else if (canRemove) {
-            Heading(if (client.kind == "device") "Remove this device" else "Remove this $kind")
+            Heading("Remove $kind")
             Text(
                 if (client.kind == "device") {
-                    "Removing ${client.name} revokes its access at once. The relay stops accepting its events, stream keys are rotated for your remaining devices, and it will stop syncing."
+                    "Revokes access immediately. The relay stops accepting events from ${client.name}, encryption keys rotate for remaining devices, and syncing stops."
                 } else {
-                    "Removing ${client.name} revokes its access at once. It can no longer read anything new or send events, and rules it already added stay until they are removed on their own terms."
+                    "Revokes access immediately. ${client.name} can no longer read data or send events. Rules it already added remain until removed."
                 },
                 style = MastType.body,
                 color = colors.ink,
@@ -293,7 +293,7 @@ fun DeviceDetailScreen(nav: Nav, deviceId: String) {
             }
         } else if (client.thisDevice && client.valid && status.account != null && !status.removed) {
             Gap(20.dp)
-            Quiet("A device can't remove itself. To remove this phone from the account, remove it from another linked device.")
+            Quiet("A device can't remove itself. Remove this phone from another linked device.")
         }
     }
 }
@@ -316,13 +316,13 @@ fun AdmitScreen(nav: Nav) {
 
     linked?.let { (name, kind) ->
         Page(title = "Linked", footer = { PrimaryButton("Done") { nav.back() } }) {
-            Text("$name is now on your account.", style = MastType.sentence, color = colors.ink)
+            Text("$name is linked to your account.", style = MastType.sentence, color = colors.ink)
             Gap(12.dp)
             Text(
                 if (kind == "device") {
-                    "Keys have been shared with it. Its rules and usage will appear here as soon as it finishes syncing."
+                    "Encryption keys have been shared. Its rules and usage will appear once synced."
                 } else {
-                    "It can do what you allowed and nothing more. You can see or remove its access at any time under Devices, apps and agents."
+                    "Access is limited to the permissions you granted. You can review or revoke it anytime under Devices, apps, and agents."
                 },
                 style = MastType.body,
                 color = colors.fog,
@@ -335,11 +335,11 @@ fun AdmitScreen(nav: Nav) {
     val found = preview
     if (found == null) {
         Page(
-            title = "Link a device, app or agent",
+            title = "Link device, app, or agent",
             onBack = nav::back,
             footer = {
                 error?.let { Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
-                PrimaryButton(if (busy) "Looking up the code…" else "Continue", enabled = !busy && AccountWords.isCompletePairingCode(cleaned)) {
+                PrimaryButton(if (busy) "Checking code…" else "Continue", enabled = !busy && AccountWords.isCompletePairingCode(cleaned)) {
                     busy = true
                     error = null
                     scope.launch {
@@ -350,7 +350,7 @@ fun AdmitScreen(nav: Nav) {
                 }
             },
         ) {
-            Text("Enter the code it shows. You'll see what it is before anything is allowed.", style = MastType.body, color = colors.fog)
+            Text("Enter the pairing code. You'll review what it is before granting access.", style = MastType.body, color = colors.fog)
             Gap(16.dp)
             OutlinedTextField(
                 value = code,
@@ -372,7 +372,7 @@ fun AdmitScreen(nav: Nav) {
             onBack = { preview = null },
             footer = {
                 error?.let { Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
-                PrimaryButton(if (busy) "Linking…" else "Link this device", enabled = !busy) {
+                PrimaryButton(if (busy) "Linking…" else "Link device", enabled = !busy) {
                     busy = true
                     error = null
                     scope.launch {
@@ -386,10 +386,10 @@ fun AdmitScreen(nav: Nav) {
                 }
             },
         ) {
-            Quiet("A device · ${found.clientId.take(12)}…")
-            Heading("What this device will be able to do")
+            Quiet("Device · ${found.clientId.take(12)}…")
+            Heading("Permissions")
             Text(
-                "Every device on your account is an equal. Once linked, it will be able to read your usage and rules, add new rules, ask to remove rules on their own terms, and link or remove other devices.",
+                "Full account access: can read usage and rules, add or request removal of rules, and link or remove other devices.",
                 style = MastType.body,
                 color = colors.ink,
             )
@@ -441,16 +441,16 @@ private fun GrantScreen(
         onBack = onBack,
         footer = {
             error?.let { Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
-            PrimaryButton(if (busy) "Linking…" else "Allow this ${kind}", enabled = !busy) { onAllow(draft) }
+            PrimaryButton(if (busy) "Linking…" else "Allow $kind", enabled = !busy) { onAllow(draft) }
         },
     ) {
-        Quiet("${if (kind == "agent") "An agent" else "An app"} · ${found.clientId.take(12)}…")
+        Quiet("${if (kind == "agent") "Agent" else "App"} · ${found.clientId.take(12)}…")
         Gap(8.dp)
         Text(
             if (kind == "agent") {
-                "An agent can read what you let it and suggest changes for you to accept. Give it more only if you want it to act without asking."
+                "Agents can read permitted data and propose rule changes for you to review. Only grant direct rule changes if you want it to act without asking."
             } else {
-                "An app can send its own events and suggest changes. Give it more only if it needs it."
+                "Apps can send their own events and propose changes. Only grant extra permissions if needed."
             },
             style = MastType.body,
             color = colors.fog,
@@ -459,34 +459,34 @@ private fun GrantScreen(
         Heading("Access", Modifier.semantics { heading() })
         for (preset in presets) {
             val words = remember(preset, kind) { runCatching { describeGrant(kind, preset.draft.choice(now)) }.getOrDefault("") }
-            val ends = preset.draft.expiry.ms?.let { " Ends after ${preset.draft.expiry.label}." }.orEmpty()
+            val ends = preset.draft.expiry.ms?.let { " Expires after ${preset.draft.expiry.label}." }.orEmpty()
             Option(preset.label, words + ends, selected = matched == preset, onClick = { draft = preset.draft })
         }
-        if (matched == null) Option("Your own choice", "Set in the details below.", selected = true, onClick = { details = true })
+        if (matched == null) Option("Custom", "Configured below.", selected = true, onClick = { details = true })
 
-        TextAction(if (details) "Hide details" else "Details") { details = !details }
+        TextAction(if (details) "Hide permissions" else "Customize permissions") { details = !details }
         if (details) {
-            Text("It may read", style = MastType.strong, color = colors.ink, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+            Text("Read access", style = MastType.strong, color = colors.ink, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
             for (data in dataKinds) {
                 val label = remember(data) { runCatching { dataWords(data) }.getOrDefault(data) }
                 Check(label.replaceFirstChar(Char::uppercase), data in draft.read) { on ->
                     draft = draft.copy(read = if (on) draft.read + data else draft.read - data)
                 }
             }
-            Text("It may change", style = MastType.strong, color = colors.ink, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+            Text("Write access", style = MastType.strong, color = colors.ink, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
             Check("Add blocks", draft.addBlock) { draft = draft.copy(addBlock = it) }
             if (draft.addBlock) {
-                Quiet("The longest its blocks may take to remove", Modifier.padding(start = 32.dp, top = 2.dp, bottom = 8.dp))
+                Quiet("Maximum removal delay for blocks it adds", Modifier.padding(start = 32.dp, top = 2.dp, bottom = 8.dp))
                 ChipRow(Modifier.padding(start = 32.dp, bottom = 8.dp)) {
                     for (cap in BlockCap.entries) Chip(cap.label, draft.blockCap == cap) { draft = draft.copy(blockCap = cap) }
                 }
             }
             Check("Add allows", draft.addAllow) { draft = draft.copy(addAllow = it) }
-            Check("Start removing rules", draft.retire) { draft = draft.copy(retire = it) }
-            Quiet("Rules still take their own time to remove, whoever asks.", Modifier.padding(top = 4.dp))
+            Check("Request rule removal", draft.retire) { draft = draft.copy(retire = it) }
+            Quiet("Rules still follow their own removal delay.", Modifier.padding(top = 4.dp))
         }
 
-        Heading("Access ends")
+        Heading("Expiration")
         ChipRow {
             for (expiry in Expiry.entries) {
                 Chip(if (expiry == Expiry.Never) "Never" else "After ${expiry.label}", draft.expiry == expiry) { draft = draft.copy(expiry = expiry) }
@@ -495,12 +495,12 @@ private fun GrantScreen(
 
         Gap(20.dp)
         Divider()
-        Heading("What $name may do")
+        Heading("Summary")
         Text(statement, style = MastType.sentence, color = colors.ink)
         Gap(8.dp)
         Text(Grants.expiryWords(draft.expiry.ms?.let { now + it }, now), style = MastType.body, color = colors.ink)
         Gap(8.dp)
-        Quiet("Nothing is allowed until you tap Allow. You can remove its access later from Devices, apps and agents.")
+        Quiet("Nothing is granted until you tap Allow. You can revoke access anytime under Devices, apps, and agents.")
     }
 }
 

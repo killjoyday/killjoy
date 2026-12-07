@@ -211,7 +211,7 @@ class MastService : Service() {
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("Mast is holding your rules")
+            .setContentTitle("Mast is active")
             .setSmallIcon(R.drawable.ic_stat_mast)
             .setContentIntent(open)
             .setOngoing(true)

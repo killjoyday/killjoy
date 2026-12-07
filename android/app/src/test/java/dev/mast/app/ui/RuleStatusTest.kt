@@ -90,40 +90,40 @@ class RuleStatusTest {
         val words = RuleWords(label = { it })
         val rule = view(draft = draft(), missingFrom = "Work laptop")
         assertEquals("Missing rules from Work laptop", words.title(rule, now))
-        assertEquals("Everything is blocked until they reach this phone or are given up.", words.sentence(rule, now))
+        assertEquals("Everything is blocked until missing rules arrive or are abandoned.", words.sentence(rule, now))
         assertEquals("Missing rules from an unnamed device", words.title(view(draft = draft(), missingFrom = ""), now))
     }
 
     @Test
     fun aRuleWaitingForYouSaysSoWhateverElseIsTrue() {
         val rule = view(draft = draft(), inForce = false, awaitingAcceptance = true, awaitingYou = true, ownerId = "p_partner")
-        assertEquals("Waiting for you to accept" to false, ruleStatus(rule, now, names))
-        assertEquals("Made by another person", Acceptance.origin(rule, names))
+        assertEquals("Awaiting your acceptance" to false, ruleStatus(rule, now, names))
+        assertEquals("From another person", Acceptance.origin(rule, names))
         assertFalse(Acceptance.mine(rule))
         assertEquals(
-            "Another person made this rule about you. It doesn't count until you accept it on one of your devices.",
+            "Another person created this rule for you. It won't apply until you accept it.",
             Acceptance.explain(rule, names),
         )
         val ifAccepted = Acceptance.ifAccepted(rule, names)
-        assertTrue(ifAccepted[1], ifAccepted[1].startsWith("An acceptance can't be withdrawn. Only another person can remove the rule"))
-        assertTrue(ifAccepted[1], ifAccepted[1].contains("keeps holding for 1 day after they ask"))
+        assertTrue(ifAccepted[1], ifAccepted[1].startsWith("Acceptance can't be undone. Only another person can remove it"))
+        assertTrue(ifAccepted[1], ifAccepted[1].contains("after a 1 day delay"))
     }
 
     @Test
     fun aRuleYouMadeAboutSomeoneElseWaitsForThem() {
         val rule = view(draft = draft(), awaitingAcceptance = true, subjectId = "p_partner")
-        assertEquals("Waiting for another person to accept" to false, ruleStatus(rule, now, names))
-        assertEquals("About another person", Acceptance.origin(rule, names))
+        assertEquals("Awaiting acceptance from another person" to false, ruleStatus(rule, now, names))
+        assertEquals("For another person", Acceptance.origin(rule, names))
         assertTrue(Acceptance.mine(rule))
         // Without the account's devices, the other person is still named plainly.
-        assertEquals("Waiting for another person to accept", ruleStatus(rule, now).first)
+        assertEquals("Awaiting acceptance from another person", ruleStatus(rule, now).first)
     }
 
     @Test
     fun anAcceptedRuleSaysWhoMadeItAndNothingAboutWaiting() {
         val rule = view(draft = draft(), inForce = true, ownerId = "p_partner")
-        assertEquals("Holding", ruleStatus(rule, now, names).first)
-        assertEquals("Made by another person", Acceptance.origin(rule, names))
+        assertEquals("Active", ruleStatus(rule, now, names).first)
+        assertEquals("From another person", Acceptance.origin(rule, names))
         assertEquals(null, Acceptance.origin(view(draft = draft()), names))
     }
 
@@ -179,7 +179,7 @@ class RuleStatusTest {
             words.sentence(draft().copy(sites = listOf("reddit.com")), now),
         )
         assertEquals(
-            "reddit.com stays open whatever else is blocked.",
+            "reddit.com is always allowed.",
             words.sentence(site.copy(allow = true), now),
         )
         assertEquals("everything except reddit.com", words.target(site.copy(everythingExcept = true)))

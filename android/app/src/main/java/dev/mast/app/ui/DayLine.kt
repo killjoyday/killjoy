@@ -99,7 +99,7 @@ fun DayLine(day: DayStats, bands: List<Band>, now: Long?, modifier: Modifier = M
     val brass = colors.brass
     val tickStyle = MastType.tick.copy(color = fog)
     val firstHour = remember(day.start) { Instant.ofEpochMilli(day.start).atZone(ZoneId.systemDefault()).hour }
-    val summary = "Usage through the day, ${duration(day.totalSeconds.toLong())} in all."
+    val summary = "Daily usage chart, ${duration(day.totalSeconds.toLong())} total."
     // The strip for rule hours is only given room when there is something to draw in it.
     Canvas(modifier.fillMaxWidth().height(if (bands.isEmpty()) 124.dp else 142.dp).semantics { contentDescription = summary }) {
         val barsHeight = 96.dp.toPx()

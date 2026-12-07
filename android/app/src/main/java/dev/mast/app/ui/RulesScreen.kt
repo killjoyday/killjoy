@@ -55,7 +55,7 @@ fun RulesScreen(nav: Nav) {
         if (list == null) return@Page
         if (list.isEmpty()) {
             Text(
-                "Nothing is limited yet. A rule starts the moment you add it, and is deliberately slower to take away.",
+                "No rules yet. Rules take effect immediately and wait out your chosen delay before they can be removed.",
                 style = MastType.body,
                 color = colors.fog,
             )
@@ -69,12 +69,12 @@ fun RulesScreen(nav: Nav) {
         val leaving = counted.filter { it.retiringAt != null || it.retiringPendingSync || it.retiringNeedsApproval }
         val staying = counted.filter { it.retiringAt == null && !it.retiringPendingSync && !it.retiringNeedsApproval }
         val groups = listOf(
-            "Waiting to be accepted" to accepting,
-            "Holding now" to staying.filter { !it.draft.allow && it.inForce },
-            "Not holding now" to staying.filter { !it.draft.allow && !it.inForce },
-            "Always open" to staying.filter { it.draft.allow },
-            "Being removed" to leaving,
-            "About someone else" to others,
+            "Awaiting acceptance" to accepting,
+            "Active" to staying.filter { !it.draft.allow && it.inForce },
+            "Inactive" to staying.filter { !it.draft.allow && !it.inForce },
+            "Always allowed" to staying.filter { it.draft.allow },
+            "Removing" to leaving,
+            "For someone else" to others,
         )
         var first = true
         for ((name, group) in groups) {
@@ -106,13 +106,13 @@ private class Template(val title: String, val detail: String, val route: () -> R
 private val distractions = listOf("social", "video", "games", "news", "shopping")
 
 private val templates = listOf(
-    Template("Daily limit", "So much time a day on some apps, then they're blocked until tomorrow.") {
+    Template("Daily limit", "Limit daily time for selected apps or sites.") {
         Route.Editor(
             "Daily limit",
             blankDraft().copy(categories = listOf("social", "video"), limit = Limit.Time(45u, Per.Day), retireDelayMs = DAY_MS),
         )
     },
-    Template("Bedtime", "The phone locks overnight, apart from the apps you pick.") {
+    Template("Bedtime", "Lock the phone overnight except allowed apps.") {
         Route.Editor(
             "Bedtime",
             blankDraft().copy(
@@ -121,17 +121,17 @@ private val templates = listOf(
             ),
         )
     },
-    Template("Focus session", "Distractions off for the next while. It can't be ended early.") {
+    Template("Focus session", "Block distractions for a set duration. Can't be ended early.") {
         Route.Editor("Focus session", blankDraft().copy(name = "Focus", categories = distractions), forMinutes = 50)
     },
-    Template("Lock this phone", "Everything off until a time you choose.") {
+    Template("Lock phone", "Lock the phone until a chosen time.") {
         Route.Editor(
-            "Lock this phone",
+            "Lock phone",
             blankDraft().copy(everythingExcept = true, action = DraftAction.LockOut(allow = emptyList(), screenOff = true)),
             forMinutes = 60,
         )
     },
-    Template("Work hours", "Some apps blocked during set hours on set days.") {
+    Template("Work hours", "Block selected apps during scheduled hours.") {
         Route.Editor(
             "Work hours",
             blankDraft().copy(
@@ -140,22 +140,22 @@ private val templates = listOf(
             ),
         )
     },
-    Template("Fewer opens", "Only so many opens an hour or a day, to break the checking habit.") {
-        Route.Editor("Fewer opens", blankDraft().copy(categories = listOf("social"), limit = Limit.Opens(5u, Per.Day), retireDelayMs = DAY_MS))
+    Template("Limit opens", "Cap how many times selected apps can be opened per hour or day.") {
+        Route.Editor("Limit opens", blankDraft().copy(categories = listOf("social"), limit = Limit.Opens(5u, Per.Day), retireDelayMs = DAY_MS))
     },
-    Template("Fewer pickups", "After so many pickups of this phone in a day, distractions are blocked.") {
-        Route.Editor("Fewer pickups", blankDraft().copy(categories = distractions, limit = Limit.Unlocks(60u, Per.Day), retireDelayMs = DAY_MS))
+    Template("Limit pickups", "Block distractions after a set number of phone unlocks per day.") {
+        Route.Editor("Limit pickups", blankDraft().copy(categories = distractions, limit = Limit.Unlocks(60u, Per.Day), retireDelayMs = DAY_MS))
     },
-    Template("Earn it", "Blocked until you've spent time in an app you choose, such as a reading app.") {
+    Template("Earn time", "Unlock blocked apps after spending time in another app.") {
         Route.Editor(
-            "Earn it",
+            "Earn time",
             blankDraft().copy(
                 categories = listOf("social", "video"), retireDelayMs = DAY_MS,
                 exit = DraftExit(ExitHow.Earn(apps = emptyList(), categories = emptyList(), minutes = 30u), opensMinutes = 30u, cap = null),
             ),
         )
     },
-    Template("Block with passes", "Off all the time, with a few short passes a week for when you need it.") {
+    Template("Block with passes", "Block apps with a few short passes per week.") {
         Route.Editor(
             "Block with passes",
             blankDraft().copy(
@@ -164,26 +164,26 @@ private val templates = listOf(
             ),
         )
     },
-    Template("Pause before opening", "A short wait every time, long enough to change your mind.") {
+    Template("Pause before opening", "Add a short wait before selected apps open.") {
         Route.Editor("Pause before opening", blankDraft().copy(categories = listOf("social"), action = DraftAction.Wait(15u), retireDelayMs = HOUR_MS))
     },
-    Template("Ask what for", "You say why you're opening an app before it opens.") {
-        Route.Editor("Ask what for", blankDraft().copy(categories = listOf("social"), action = DraftAction.Intent, retireDelayMs = HOUR_MS))
+    Template("Ask for a reason", "Prompt for a reason before opening selected apps.") {
+        Route.Editor("Ask for a reason", blankDraft().copy(categories = listOf("social"), action = DraftAction.Intent, retireDelayMs = HOUR_MS))
     },
-    Template("Block", "Apps that are simply off, all the time.") {
-        Route.Editor("Block", blankDraft().copy(retireDelayMs = DAY_MS))
+    Template("Always block", "Block selected apps and sites all the time.") {
+        Route.Editor("Always block", blankDraft().copy(retireDelayMs = DAY_MS))
     },
-    Template("Always open", "Apps that stay open whatever else is blocked.") {
-        Route.Editor("Always open", blankDraft().copy(allow = true))
+    Template("Always allowed", "Keep selected apps open regardless of other rules.") {
+        Route.Editor("Always allowed", blankDraft().copy(allow = true))
     },
-    Template("Start from nothing", "Every choice, set by you.") { Route.Editor("New rule", blankDraft()) },
-    Template("Write it as JSON", "Anything the rule model can say, for rules these screens can't make.") { Route.Json },
+    Template("Custom rule", "Configure every option yourself.") { Route.Editor("New rule", blankDraft()) },
+    Template("JSON rule", "Write a rule directly in JSON for options not in the editor.") { Route.Json },
 )
 
 @Composable
 fun NewRuleScreen(nav: Nav) {
     Page(title = "New rule", onBack = nav::back) {
-        Text("Start from one of these. Everything in it can be changed before the rule starts.", style = MastType.body, color = colors.fog)
+        Text("Choose a template. You can customize every setting before saving.", style = MastType.body, color = colors.fog)
         Gap(12.dp)
         for (template in templates) {
             Column(
@@ -223,7 +223,7 @@ fun JsonRuleScreen(nav: Nav) {
     var text by rememberSaveable { mutableStateOf(starterJson()) }
     var error by remember { mutableStateOf<String?>(null) }
     Page(
-        title = "Rule as JSON",
+        title = "JSON rule",
         onBack = nav::back,
         footer = {
             error?.let { Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
@@ -240,7 +240,7 @@ fun JsonRuleScreen(nav: Nav) {
         },
     ) {
         Text(
-            "The format is in docs/protocol.md. The id and owner are filled in for you. Once started, a rule can't be edited, only removed on its own terms.",
+            "See docs/protocol.md for the schema. The id and owner fields are filled in automatically. Rules can't be edited after they start.",
             style = MastType.small,
             color = colors.fog,
         )
@@ -251,7 +251,7 @@ fun JsonRuleScreen(nav: Nav) {
                 text = it
                 error = null
             },
-            label = { Text("The rule as JSON") },
+            label = { Text("Rule JSON") },
             textStyle = MastType.small.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
             modifier = Modifier.fillMaxWidth().heightIn(min = 280.dp),

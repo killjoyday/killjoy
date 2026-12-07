@@ -103,11 +103,11 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
     picking?.let { which ->
         AppPicker(
             title = when {
-                which == Picking.StillOpen -> "Still open during the lock"
-                which == Picking.Earners -> "What earns it"
+                which == Picking.StillOpen -> "Allowed during lock"
+                which == Picking.Earners -> "Earning apps"
                 draft.everythingExcept -> "Everything except"
-                allow -> "Always open"
-                else -> "What it covers"
+                allow -> "Always allowed"
+                else -> "Apps and sites"
             },
             apps = when (which) {
                 Picking.Covered -> draft.apps
@@ -177,28 +177,28 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
         },
     ) {
         if (lock != null) {
-            Text("Still open during the lock", style = MastType.title, color = colors.ink, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
-            Chosen(lock.allow, emptyList(), "Only calls, and anything you've made always open.") { picking = Picking.StillOpen }
-            Toggle("Turn the screen off", "When the lock begins.", lock.screenOff) { on ->
+            Text("Allowed during lock", style = MastType.title, color = colors.ink, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
+            Chosen(lock.allow, emptyList(), "Calls and always-allowed apps only.") { picking = Picking.StillOpen }
+            Toggle("Turn screen off", "Lock the screen when the rule starts.", lock.screenOff) { on ->
                 draft = draft.copy(action = lock.copy(screenOff = on))
             }
         } else {
-            Text(if (allow) "What stays open" else "What it covers", style = MastType.title, color = colors.ink, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
+            Text(if (allow) "Always allowed" else "Apps and sites", style = MastType.title, color = colors.ink, modifier = Modifier.padding(top = 20.dp, bottom = 10.dp))
             if (!allow) {
                 ChipRow {
-                    Chip("These", !draft.everythingExcept) { draft = draft.copy(everythingExcept = false) }
+                    Chip("Selected", !draft.everythingExcept) { draft = draft.copy(everythingExcept = false) }
                     Chip("Everything except", draft.everythingExcept) { draft = draft.copy(everythingExcept = true) }
                 }
                 Gap(8.dp)
             }
-            Chosen(draft.apps, draft.categories, if (draft.everythingExcept) "Nothing left out." else "Nothing chosen yet.", draft.sites) {
+            Chosen(draft.apps, draft.categories, if (draft.everythingExcept) "No exceptions." else "None selected.", draft.sites) {
                 picking = Picking.Covered
             }
         }
 
         Heading("When")
         if (!allow) {
-            Toggle("After a limit", "Free until it's used up, then held until the limit starts again.", draft.limit != null) { on ->
+            Toggle("Usage limit", "Block once a time, open, or pickup limit is reached.", draft.limit != null) { on ->
                 draft = draft.copy(limit = if (on) Limit.Time(45u, Per.Day) else null)
             }
             draft.limit?.let { limit ->
@@ -208,45 +208,45 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
                 ) { draft = draft.copy(limit = it) }
             }
         }
-        Toggle("During set hours", "Only at certain times, on certain days.", draft.schedules.isNotEmpty()) { on ->
+        Toggle("Schedule", "Active during specific times and days.", draft.schedules.isNotEmpty()) { on ->
             draft = draft.copy(schedules = if (on) listOf(everyDay(9 * 60, 17 * 60)) else emptyList())
         }
         draft.schedules.forEachIndexed { index, schedule ->
             key(index) {
-                if (index > 0) Quiet("And also", Modifier.padding(top = 4.dp))
+                if (index > 0) Quiet("Additional schedule", Modifier.padding(top = 4.dp))
                 ScheduleControls(schedule) { changed ->
                     draft = draft.copy(schedules = draft.schedules.toMutableList().also { it[index] = changed })
                 }
                 if (draft.schedules.size > 1) {
-                    TextAction("Remove these hours", color = colors.fog) {
+                    TextAction("Remove schedule", color = colors.fog) {
                         draft = draft.copy(schedules = draft.schedules.filterIndexed { at, _ -> at != index })
                     }
                 }
             }
         }
         if (draft.schedules.isNotEmpty() && draft.schedules.size < 6) {
-            TextAction("Add more hours") { draft = draft.copy(schedules = draft.schedules + everyDay(18 * 60, 22 * 60)) }
+            TextAction("Add schedule") { draft = draft.copy(schedules = draft.schedules + everyDay(18 * 60, 22 * 60)) }
         }
         if (!allow) {
-            Toggle("For a while, then gone", "Starts now, ends by itself, and can't be ended early.", forMinutes != null) { on ->
+            Toggle("Fixed duration", "Starts now and ends automatically. Can't be removed early.", forMinutes != null) { on ->
                 forMinutes = if (on) 50 else null
             }
             forMinutes?.let { minutes -> LengthControls(minutes, now) { forMinutes = it } }
         }
         if (draft.limit == null && draft.schedules.isEmpty() && forMinutes == null) {
-            Quiet("With none of these it holds all the time.", Modifier.padding(top = 6.dp))
+            Quiet("With no conditions, this rule applies all the time.", Modifier.padding(top = 6.dp))
         }
         if (countsByDay(draft)) {
             DayStart(draft.dayStarts.toInt()) { draft = draft.copy(dayStarts = it.toUShort()) }
         }
 
         if (!allow) {
-            Heading("Then")
+            Heading("Action")
             val action = draft.action
-            Option("Block", "Sends you back to the home screen.", action is DraftAction.Block, {
+            Option("Block", "Block access and return to the home screen.", action is DraftAction.Block, {
                 draft = draft.copy(action = DraftAction.Block(close = false))
             })
-            Option("Wait first", "A pause before it opens, every time.", action is DraftAction.Wait, {
+            Option("Pause first", "Show a short countdown before opening.", action is DraftAction.Wait, {
                 if (action !is DraftAction.Wait) draft = draft.copy(action = DraftAction.Wait(15u), exit = null)
             }) {
                 val seconds = (action as? DraftAction.Wait)?.seconds?.toInt() ?: 15
@@ -256,16 +256,16 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
                     }
                 }
             }
-            Option("Ask what for", "You type why you're opening it before it opens.", action is DraftAction.Intent, {
+            Option("Ask for a reason", "Prompt for a reason before opening.", action is DraftAction.Intent, {
                 draft = draft.copy(action = DraftAction.Intent, exit = null)
             })
-            Option("Just tell me", "A notification says the rule is in force. Nothing is stopped.", action is DraftAction.Inform, {
+            Option("Notify only", "Show a notification without blocking.", action is DraftAction.Inform, {
                 draft = draft.copy(action = DraftAction.Inform, exit = null)
             })
-            Option("Lock the phone", "Everything is off, apart from calls and the apps you leave open.", action is DraftAction.LockOut, {
+            Option("Lock phone", "Block everything except calls and allowed apps.", action is DraftAction.LockOut, {
                 draft = draft.copy(action = DraftAction.LockOut(emptyList(), true), everythingExcept = true, apps = emptyList(), categories = emptyList(), sites = emptyList())
             })
-            if (action is DraftAction.Other) Quiet("This rule uses \"${action.name}\", which this phone can't do.")
+            if (action is DraftAction.Other) Quiet("This rule uses \"${action.name}\", which isn't supported on Android.")
 
             // Something that already lets you through has no use for a way through.
             if (action is DraftAction.Block || action is DraftAction.LockOut) {
@@ -273,9 +273,9 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
             }
 
             if (forMinutes == null) {
-                Heading("To remove it")
+                Heading("Removal delay")
                 Text(
-                    "A rule is easy to add and slow to remove. Ask to remove it and it keeps holding for this long, which is what makes it hold when you want out.",
+                    "Once you request removal, the rule stays active for this long before ending.",
                     style = MastType.small,
                     color = colors.fog,
                 )
@@ -286,7 +286,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
                     }
                 }
                 Gap(8.dp)
-                Toggle("Not before a date", "However long removing takes, it holds until at least this day.", draft.keepUntil != null) { on ->
+                Toggle("Minimum end date", "Can't be removed before this date.", draft.keepUntil != null) { on ->
                     draft = draft.copy(keepUntil = if (on) startOfDayIn(30, now) else null)
                 }
                 draft.keepUntil?.let { keep -> KeepUntilControls(keep, now) { draft = draft.copy(keepUntil = it) } }
@@ -304,7 +304,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
             modifier = Modifier.fillMaxWidth(),
         )
         Gap(8.dp)
-        TextAction(if (showJson) "Hide the JSON" else "See it as JSON") { showJson = !showJson }
+        TextAction(if (showJson) "Hide JSON" else "Show JSON") { showJson = !showJson }
         if (showJson) {
             Text(
                 checked.getOrNull() ?: problem.orEmpty(),
@@ -316,7 +316,7 @@ fun RuleEditor(nav: Nav, start: Route.Editor) {
 }
 
 private val removalChoices = listOf(
-    0uL to "At once", 900_000uL to "15 min", 3_600_000uL to "1 hour", 86_400_000uL to "1 day",
+    0uL to "Immediate", 900_000uL to "15 min", 3_600_000uL to "1 hour", 86_400_000uL to "1 day",
     259_200_000uL to "3 days", 604_800_000uL to "7 days",
 )
 
@@ -365,9 +365,9 @@ private fun Chosen(apps: List<String>, categories: List<String>, empty: String, 
         if (nothing) Quiet(empty, Modifier.padding(vertical = 6.dp))
         TextAction(
             when {
-                !nothing -> "Change"
-                sites != null -> "Choose apps and sites"
-                else -> "Choose apps"
+                !nothing -> "Edit"
+                sites != null -> "Select apps and sites"
+                else -> "Select apps"
             },
             onClick = onChange,
         )
@@ -395,7 +395,7 @@ private fun startOfDayIn(days: Long, now: Long): Long =
 private fun DayStart(minute: Int, onChange: (Int) -> Unit) {
     var choosing by remember { mutableStateOf(false) }
     Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Quiet("For this rule, a day starts at ${minuteOfDay(minute)}.", Modifier.weight(1f, fill = false))
+        Quiet("Day resets at ${minuteOfDay(minute)}.", Modifier.weight(1f, fill = false))
         TextAction("Change") { choosing = true }
     }
     if (choosing) {
@@ -417,14 +417,14 @@ private fun KeepUntilControls(keep: Long, now: Long, onChange: (Long) -> Unit) {
     var choosing by remember { mutableStateOf(false) }
     Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ChipRow {
-            for ((days, name) in listOf(7L to "A week", 30L to "A month", 90L to "3 months", 365L to "A year")) {
+            for ((days, name) in listOf(7L to "1 week", 30L to "1 month", 90L to "3 months", 365L to "1 year")) {
                 val day = startOfDayIn(days, now)
                 Chip(name, keep == day) { onChange(day) }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Until ${dayOfYear(keep, now)}", style = MastType.body, color = colors.ink)
-            TextAction("Pick the date") { choosing = true }
+            TextAction("Choose date") { choosing = true }
         }
     }
     if (choosing) {
@@ -498,18 +498,18 @@ private fun LimitControls(
                 label = { if (it == 1) "1 pickup" else "$it pickups" },
             ) { onChange(Limit.Unlocks(it.toUInt(), per)) }
         }
-        if (limit is Limit.Unlocks) Quiet("Every time this phone is unlocked counts, whatever you open.")
+        if (limit is Limit.Unlocks) Quiet("Counts every time this phone is unlocked.")
         fun with(per: Per) = when (limit) {
             is Limit.Time -> Limit.Time(limit.minutes, per)
             is Limit.Opens -> Limit.Opens(limit.count, per)
             is Limit.Unlocks -> Limit.Unlocks(limit.count, per)
         }
         ChipRow {
-            Chip("a day", per is Per.Day) { onChange(with(Per.Day)) }
-            Chip("a week", per is Per.Week) { onChange(with(Per.Week)) }
-            Chip("an hour", per is Per.Hour) { onChange(with(Per.Hour)) }
-            Chip("in any…", per is Per.Rolling) { onChange(with(Per.Rolling(120u))) }
-            if (limit !is Limit.Unlocks) Chip("in one sitting", per is Per.Sitting) { onChange(with(Per.Sitting)) }
+            Chip("per day", per is Per.Day) { onChange(with(Per.Day)) }
+            Chip("per week", per is Per.Week) { onChange(with(Per.Week)) }
+            Chip("per hour", per is Per.Hour) { onChange(with(Per.Hour)) }
+            Chip("rolling", per is Per.Rolling) { onChange(with(Per.Rolling(120u))) }
+            if (limit !is Limit.Unlocks) Chip("per session", per is Per.Sitting) { onChange(with(Per.Sitting)) }
         }
         if (per is Per.Rolling) {
             ChipRow {
@@ -517,20 +517,20 @@ private fun LimitControls(
                     Chip(duration(minutes * 60L), per.minutes.toInt() == minutes) { onChange(with(Per.Rolling(minutes.toUInt()))) }
                 }
             }
-            Quiet("Counted over the time just gone, so it frees up gradually instead of all at once.")
+            Quiet("Counts usage over a sliding window instead of resetting at a fixed time.")
         } else {
             Quiet(
                 when (per) {
-                    Per.Day -> "Starts again each day at ${minuteOfDay(dayStarts)}."
-                    Per.Week -> "Starts again on Monday at ${minuteOfDay(dayStarts)}."
-                    Per.Sitting -> "A sitting runs from when you unlock the phone until you lock it."
-                    else -> "Starts again on the hour."
+                    Per.Day -> "Resets daily at ${minuteOfDay(dayStarts)}."
+                    Per.Week -> "Resets Mondays at ${minuteOfDay(dayStarts)}."
+                    Per.Sitting -> "One session runs from unlock until the screen locks."
+                    else -> "Resets every hour."
                 },
             )
         }
         if (severalDevices && limit !is Limit.Unlocks && (per == Per.Day || per == Per.Week || per == Per.Hour)) {
             ChipRow {
-                Chip("Count all my devices", !hereOnly) { onHereOnly(false) }
+                Chip("All devices", !hereOnly) { onHereOnly(false) }
                 Chip("This phone only", hereOnly) { onHereOnly(true) }
             }
         }
@@ -564,7 +564,7 @@ private fun ScheduleControls(schedule: DraftSchedule, onChange: (DraftSchedule) 
             TimeField("From", schedule.start.toInt(), Modifier.weight(1f)) { editing = true }
             TimeField("To", schedule.end.toInt(), Modifier.weight(1f)) { editing = false }
         }
-        if (schedule.end <= schedule.start) Quiet("Runs past midnight into the next day.")
+        if (schedule.end <= schedule.start) Quiet("Continues past midnight into the next day.")
     }
     editing?.let { start ->
         TimeDialog(
@@ -613,7 +613,7 @@ private fun LengthControls(minutes: Int, now: Long, onChange: (Int) -> Unit) {
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Ends ${dayAndClock(now + minutes * 60_000L, now)}", style = MastType.body, color = colors.ink)
-            TextAction("Pick the time") { choosingEnd = true }
+            TextAction("Choose end time") { choosingEnd = true }
         }
     }
     if (choosingEnd) {
@@ -718,7 +718,7 @@ fun AppPicker(
         scroll = false,
         footer = {
             val count = chosen.size + kinds.size + places.size
-            PrimaryButton(if (count == 0) done else "$done, $count chosen") { onDone(chosen.toList(), kinds.toList(), places) }
+            PrimaryButton(if (count == 0) done else "$done ($count)") { onDone(chosen.toList(), kinds.toList(), places) }
         },
     ) {
         Text(title, style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = if (onBack != null) 4.dp else 20.dp, bottom = 12.dp))
@@ -729,8 +729,8 @@ fun AppPicker(
             label = {
                 Text(
                     when {
-                        sites != null -> "Search, or type a site's address"
-                        categories != null -> "Search apps and kinds"
+                        sites != null -> "Search apps or enter a domain"
+                        categories != null -> "Search apps and categories"
                         else -> "Search apps"
                     },
                 )
@@ -777,9 +777,9 @@ fun AppPicker(
             if (categories != null && search.isBlank()) {
                 item {
                     Column {
-                        Heading("Kinds of app")
+                        Heading("Categories")
                         Quiet(
-                            "A kind covers every app of that sort, including ones you install later, and the kinds under it.",
+                            "Matches all apps in a category, including subcategories and future installs.",
                             Modifier.padding(bottom = 4.dp),
                         )
                     }
@@ -788,7 +788,7 @@ fun AppPicker(
                     items(kinds.sorted(), key = { "chosen:$it" }) { path ->
                         KindRow(catalogue.name(path), catalogue.about(path), chosen = true) { toggle(path) }
                     }
-                    item { TextAction(if (kinds.isEmpty()) "Choose kinds of app" else "Choose more kinds") { showKinds = true } }
+                    item { TextAction(if (kinds.isEmpty()) "Browse categories" else "Edit categories") { showKinds = true } }
                 } else {
                     items(ownKinds, key = { "own:$it" }) { path ->
                         KindRow(catalogue.name(path), null, chosen = path in kinds) { toggle(path) }
@@ -821,9 +821,9 @@ fun AppPicker(
                 if (sites != null) {
                     item {
                         Column {
-                            Heading("Sites")
+                            Heading("Websites")
                             Quiet(
-                                "A site is covered in the browsers Mast can read the address of. Type an address above to add one.",
+                                "Enforced in supported browsers. Type a domain above to add one.",
                                 Modifier.padding(bottom = 4.dp),
                             )
                         }
@@ -862,7 +862,7 @@ fun AppPicker(
                 val spoken = listOfNotNull(
                     Apps.label(LocalContext.current, app.app),
                     detail,
-                    "Covered by a kind you chose".takeIf { covered && !selected },
+                    "Included via category".takeIf { covered && !selected },
                 ).joinToString(", ")
                 Box(
                     Modifier
@@ -875,8 +875,8 @@ fun AppPicker(
                     AppRow(app.app, detail = detail) {
                         Text(
                             when {
-                                selected -> "Chosen"
-                                covered -> "By kind"
+                                selected -> "Selected"
+                                covered -> "Category"
                                 else -> ""
                             },
                             style = MastType.label,
@@ -890,7 +890,7 @@ fun AppPicker(
             if (installed != null && shown.isEmpty() && wantedSites.isEmpty()) {
                 item {
                     Quiet(
-                        if (sites != null) "No app called \"${search.trim()}\". For a site, type its address, like example.com." else "No app called \"${search.trim()}\".",
+                        if (sites != null) "No app matches \"${search.trim()}\". Enter a domain like example.com to add a site." else "No app matches \"${search.trim()}\".",
                         Modifier.padding(vertical = 16.dp),
                     )
                 }
@@ -938,7 +938,7 @@ private fun KindRow(
             Text(
                 when {
                     included -> "Included"
-                    chosen -> "Chosen"
+                    chosen -> "Selected"
                     else -> ""
                 },
                 style = MastType.label,
@@ -946,9 +946,9 @@ private fun KindRow(
             )
         }
         if (more != null) {
-            val spoken = if (more == 1) "Show the kind under $name" else "Show the $more kinds under $name"
+            val spoken = if (more == 1) "Show 1 subcategory under $name" else "Show $more subcategories under $name"
             Text(
-                if (more == 1) "1 under it" else "$more under it",
+                if (more == 1) "1 subcategory" else "$more subcategories",
                 style = MastType.label,
                 color = colors.tide,
                 modifier = Modifier

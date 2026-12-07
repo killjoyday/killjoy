@@ -59,9 +59,9 @@ fun InvitePersonScreen(nav: Nav) {
             result.onSuccess {
                 code = null
                 notice = if (it.withdrawn) {
-                    "Withdrawn. The code no longer works, and nobody joins with it."
+                    "Invitation withdrawn. The code is no longer valid."
                 } else {
-                    "Withdrawn on this phone. The relay couldn't be reached to close the code, but nobody is admitted without you."
+                    "Withdrawn locally. Couldn't reach the relay to close the code, but nobody can join without your approval."
                 }
             }.onFailure { error = AccountWords.friendlyError(it.message) }
         }
@@ -81,11 +81,11 @@ fun InvitePersonScreen(nav: Nav) {
     }
 
     admitted?.let { name ->
-        Page(title = "Added", footer = { PrimaryButton("Done") { nav.back() } }) {
-            Text("$name is on your account, as a new person's first device.", style = MastType.sentence, color = colors.ink)
+        Page(title = "Person added", footer = { PrimaryButton("Done") { nav.back() } }) {
+            Text("$name is now on your account as a new person's device.", style = MastType.sentence, color = colors.ink)
             Gap(12.dp)
             Text(
-                "Their rules and usage are their own. Their device appears under Devices, apps and agents, listed apart from yours.",
+                "Their rules and usage stay separate from yours. You can see their device under Devices, apps, and agents.",
                 style = MastType.body,
                 color = colors.fog,
             )
@@ -100,16 +100,16 @@ fun InvitePersonScreen(nav: Nav) {
             onBack = nav::back,
             footer = {
                 error?.let { Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
-                PrimaryButton(if (busy) "Making a code…" else "Get an invitation code", enabled = !busy, onClick = ::invite)
+                PrimaryButton(if (busy) "Creating code…" else "Get invitation code", enabled = !busy, onClick = ::invite)
             },
         ) {
             Text(
-                "Adds someone else to this account, such as a partner or a child, with their own rules and usage. You'll get a code to give them; they enter it on their phone, and then you admit them here.",
+                "Add someone else (such as a partner or child) to this account with their own rules and usage. Share the code with them, then admit their device here.",
                 style = MastType.body,
                 color = colors.fog,
             )
             Gap(12.dp)
-            Quiet("To link another device of your own, use \"Link a device, app or agent\" instead.")
+            Quiet("To add another device of your own, use \"Link device, app, or agent\" instead.")
             notice?.let {
                 Gap(16.dp)
                 Text(it, style = MastType.body, color = colors.ink)
@@ -120,20 +120,20 @@ fun InvitePersonScreen(nav: Nav) {
 
     val left = (expiresAt - now).coerceAtLeast(0L)
     Page(
-        title = "Give them this code",
+        title = "Invitation code",
         onBack = nav::back,
         footer = {
             error?.let { Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
             if (left > 0L) {
-                PrimaryButton(if (busy) "Admitting…" else "Admit them", enabled = !busy) { admit(invitation) }
-                TextAction("Withdraw this invitation", color = colors.fog) { if (!busy) withdraw(invitation) }
+                PrimaryButton(if (busy) "Admitting…" else "Admit person", enabled = !busy) { admit(invitation) }
+                TextAction("Withdraw invitation", color = colors.fog) { if (!busy) withdraw(invitation) }
             } else {
-                PrimaryButton(if (busy) "Making a code…" else "Get a new code", enabled = !busy, onClick = ::invite)
+                PrimaryButton(if (busy) "Creating code…" else "Get new code", enabled = !busy, onClick = ::invite)
             }
         },
     ) {
         Text(
-            "On their phone, they open Mast and choose \"Join as a new person\" (on a computer, mast pair join) and enter this code:",
+            "Have them open Mast, choose \"Join as a new person\" (or run mast pair join), and enter this code:",
             style = MastType.body,
             color = colors.fog,
         )
@@ -148,11 +148,11 @@ fun InvitePersonScreen(nav: Nav) {
         )
         Gap(16.dp)
         Text(
-            if (left > 0L) "Expires in ${timeLeft(left)}." else "This code has expired.",
+            if (left > 0L) "Expires in ${timeLeft(left)}." else "Code expired.",
             style = MastType.strong,
             color = if (left > 0L) colors.tide else colors.flare,
         )
         Gap(12.dp)
-        Quiet("Once their phone says it's waiting to be admitted, choose Admit them. The code lets whoever has it ask to join, so give it only to them. If it went to the wrong person, withdraw it.")
+        Quiet("Tap \"Admit person\" once their device is waiting. Only share this code with the person you're inviting—withdraw it if shared by mistake.")
     }
 }

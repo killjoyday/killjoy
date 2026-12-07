@@ -29,45 +29,45 @@ private class Ask(val requirement: Requirement, val title: String, val body: Str
 private val asks = listOf(
     Ask(
         Requirement.Accessibility,
-        "Let Mast see which app is open",
-        "This is how Mast counts your time and steps in when a rule says to. It sees which app is in front, or playing in a floating mini viewer, and which site a browser is showing. Nothing else that is on the screen.",
-        "On the next screen, open Mast and turn it on.",
-        "Without it, rules can't be enforced.",
+        "See which app is open",
+        "Mast uses Android's accessibility service to track active apps, picture-in-picture windows, and browser URLs so it can enforce your rules. Nothing else on screen is read.",
+        "Select Mast on the next screen and turn it on.",
+        "Required to enforce rules.",
     ),
     Ask(
         Requirement.UsageAccess,
-        "Bring in your last week",
-        "Android keeps its own record of which apps you used. With this, Mast starts with the past week filled in and covers any time its own tracking wasn't running.",
-        "On the next screen, allow usage access for Mast.",
-        "Without it, your history starts today.",
+        "Import usage history",
+        "Lets Mast load the past week of usage from Android and fill gaps if background tracking stops.",
+        "Allow usage access for Mast on the next screen.",
+        "Optional. Without it, history starts today.",
     ),
     Ask(
         Requirement.NotificationAccess,
         "Count notifications",
-        "Mast counts how many notifications each app sends and notices when one pulls you in. It doesn't keep what they say.",
-        "On the next screen, allow notification access for Mast.",
-        "Without it, notifications aren't counted.",
+        "Counts notifications per app and sees when tapping one opens an app. Notification text isn't stored.",
+        "Allow notification access for Mast on the next screen.",
+        "Optional. Without it, notifications aren't counted.",
     ),
     Ask(
         Requirement.Notifications,
-        "Keep Mast running",
-        "Android only lets an app keep working in the background if it shows a notification. Mast's is silent and stays out of the way.",
-        "Allow notifications when Android asks.",
-        "Without it, Android may stop Mast without telling you.",
+        "Allow notifications",
+        "Required by Android to keep Mast running in the background with a silent notification, and to alert you to inbox items.",
+        "Allow notifications when prompted.",
+        "Without it, Android may stop Mast in the background.",
     ),
     Ask(
         Requirement.Battery,
-        "Don't let Android put it to sleep",
-        "Battery saving stops apps that work in the background, which would quietly switch your rules off.",
-        "Allow Mast to run without battery restrictions.",
-        "Without it, rules can stop working after the phone has been idle.",
+        "Disable battery restrictions",
+        "Battery optimization can pause background apps and interrupt active rules.",
+        "Allow unrestricted battery use for Mast.",
+        "Without it, rules may stop working when the phone is idle.",
     ),
     Ask(
         Requirement.DeviceAdmin,
-        "Make it hard to get rid of",
-        "A rule you can delete in two taps doesn't hold. As a device admin, Mast can't be uninstalled until that is turned off again, and it can lock the screen.",
+        "Prevent easy uninstall",
+        "Prevents Mast from being uninstalled without turning off device admin first, and allows rules to lock the screen.",
         "Activate Mast as a device admin on the next screen.",
-        "Without it, uninstalling Mast removes every rule at once.",
+        "Optional. Without it, Mast can be uninstalled at any time.",
     ),
 )
 
@@ -113,13 +113,13 @@ fun Onboarding(nav: Nav) {
             Text("Mast", style = MastType.figure, color = colors.ink)
             Gap(16.dp)
             Text(
-                "Decide how you want to use your phone while you're thinking clearly. Mast holds you to it when you're not.",
+                "Set screen time limits and schedules you can't impulsively bypass.",
                 style = MastType.sentence,
                 color = colors.ink,
             )
             Gap(20.dp)
             Text(
-                "A rule starts the moment you add it, and takes as long to remove as you said it should. Everything stays on this phone until you link your other devices.",
+                "Rules take effect immediately and wait out your chosen delay before they can be removed. All data stays on this phone unless you link an account.",
                 style = MastType.body,
                 color = colors.fog,
             )
@@ -154,7 +154,7 @@ fun Onboarding(nav: Nav) {
                 Text(ask.body, style = MastType.body, color = colors.ink)
                 Gap(20.dp)
                 if (granted) {
-                    Text("Done. This is on.", style = MastType.strong, color = colors.tide)
+                    Text("Enabled", style = MastType.strong, color = colors.tide)
                 } else {
                     Text(ask.how, style = MastType.body, color = colors.fog)
                     Gap(8.dp)
@@ -164,9 +164,8 @@ fun Onboarding(nav: Nav) {
         }
 
         else -> AppPicker(
-            title = "What must always work?",
-            note = "Calls always work. Pick anything else you need to be able to reach whatever you block later: maps, your bank, the app your family messages you on. " +
-                "Apps you choose now stay open through every rule you add afterwards.",
+            title = "Always allowed apps",
+            note = "Phone calls are always allowed. Choose any other apps that should stay open regardless of future rules, such as maps, banking, or family messaging.",
             apps = emptyList(),
             categories = null,
             done = "Finish",

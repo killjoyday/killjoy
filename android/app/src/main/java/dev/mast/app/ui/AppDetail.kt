@@ -102,9 +102,9 @@ private fun UsagePage(nav: Nav, subject: String, site: Boolean) {
         Gap(20.dp)
         Text(
             when {
-                exempt -> "Always open. Mast never blocks this."
-                holding.isNotEmpty() -> "Held now by ${joined(holding)}."
-                else -> "Open now."
+                exempt -> "Always allowed. Mast never blocks this app."
+                holding.isNotEmpty() -> "Active rules: ${joined(holding)}."
+                else -> "Not restricted."
             },
             style = MastType.strong,
             color = if (holding.isNotEmpty() && !exempt) colors.brass else colors.fog,
@@ -139,7 +139,7 @@ private fun UsagePage(nav: Nav, subject: String, site: Boolean) {
         }
 
         if (data.rules.isNotEmpty()) {
-            Heading("Rules that cover it")
+            Heading("Matching rules")
             for (rule in data.rules) RuleRow(rule, words, now, showSentence = true) { nav.go(Route.Rule(rule.id)) }
         }
 
@@ -156,11 +156,11 @@ private fun UsagePage(nav: Nav, subject: String, site: Boolean) {
             QuickRule("Limit to ${duration(suggested * 60L)} a day") {
                 nav.go(Route.Editor("Daily limit", base.copy(limit = Limit.Time(suggested.toUInt(), Per.Day), retireDelayMs = 86_400_000uL)))
             }
-            QuickRule("Pause before it opens") {
+            QuickRule("Pause before opening") {
                 nav.go(Route.Editor("Pause before opening", base.copy(action = DraftAction.Wait(15u), retireDelayMs = 3_600_000uL)))
             }
-            QuickRule("Block it for the next hour") { nav.go(Route.Editor("Focus session", base, forMinutes = 60)) }
-            QuickRule("Keep it always open") { nav.go(Route.Editor("Always open", base.copy(allow = true))) }
+            QuickRule("Block for 1 hour") { nav.go(Route.Editor("Focus session", base, forMinutes = 60)) }
+            QuickRule("Always allow") { nav.go(Route.Editor("Always allowed", base.copy(allow = true))) }
         }
     }
 }

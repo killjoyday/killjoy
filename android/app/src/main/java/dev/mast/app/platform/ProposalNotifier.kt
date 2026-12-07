@@ -56,15 +56,15 @@ object ProposalNotifier {
 
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "Inbox", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "When someone makes a rule about you, or an app or agent suggests a change to your rules"
+                description = "New rules for you and suggestions from apps or agents"
             },
         )
         val newest = fresh.maxBy { it.at }
         val title = when {
             open.size == 1 -> newest.title
-            open.all { !it.key.startsWith(RULE) } -> "${open.size} proposals are waiting"
-            open.all { it.key.startsWith(RULE) } -> "${open.size} rules about you are waiting"
-            else -> "${open.size} things are waiting in your inbox"
+            open.all { !it.key.startsWith(RULE) } -> "${open.size} pending proposals"
+            open.all { it.key.startsWith(RULE) } -> "${open.size} rules awaiting your acceptance"
+            else -> "${open.size} items in your inbox"
         }
         val tap = PendingIntent.getActivity(
             context, 1, MainActivity.showProposals(context),
@@ -90,8 +90,8 @@ object ProposalNotifier {
             Waiting(
                 key = RULE + rule.id,
                 at = rule.addedAt,
-                title = "A rule about you is waiting",
-                text = "${names.start(rule.ownerId)} made it: ${words.title(rule.draft, now)}. It doesn't count until you accept it.",
+                title = "Rule awaiting acceptance",
+                text = "${names.start(rule.ownerId)} created “${words.title(rule.draft, now)}”. It won't apply until you accept it.",
             )
         }
         val proposals = Mast.device.proposals().map { item ->

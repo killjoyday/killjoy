@@ -11,13 +11,13 @@ import uniffi.mast_ffi.RuleView
 object Acceptance {
     /** The rule's status while it waits: "Waiting for you to accept". */
     fun waiting(rule: RuleView, names: Names): String =
-        if (rule.awaitingYou) "Waiting for you to accept" else "Waiting for ${names.of(rule.subjectId)} to accept"
+        if (rule.awaitingYou) "Awaiting your acceptance" else "Awaiting acceptance from ${names.of(rule.subjectId)}"
 
     /** Why it doesn't count yet, said on the rule's page. */
     fun explain(rule: RuleView, names: Names): String = if (rule.awaitingYou) {
-        "${names.start(rule.ownerId)} made this rule about you. It doesn't count until you accept it on one of your devices."
+        "${names.start(rule.ownerId)} created this rule for you. It won't apply until you accept it."
     } else {
-        "This rule is about ${names.of(rule.subjectId)}. It doesn't count until they accept it on one of their devices."
+        "Created for ${names.of(rule.subjectId)}. It won't apply until they accept it."
     }
 
     /** What accepting means, said before the person confirms. */
@@ -26,26 +26,26 @@ object Acceptance {
         val draft = rule.draft
         val delay = draft.retireDelayMs.toLong()
         val how = when {
-            draft.allow -> ", and it stops at once when they do"
-            draft.until != null -> ". It also ends by itself at the time it was set to"
-            delay > 0 -> ", and it keeps holding for ${spoken(delay)} after they ask"
-            else -> ", and it stops as soon as they ask"
+            draft.allow -> ", and it ends immediately when they do"
+            draft.until != null -> ". It also ends automatically at its scheduled time"
+            delay > 0 -> ", after a ${spoken(delay)} delay"
+            else -> ", and it ends immediately when they do"
         }
         return listOf(
-            "Once you accept, it counts from then on, on all your devices, as if you had added it yourself.",
-            "An acceptance can't be withdrawn. Only $owner can remove the rule$how.",
+            "Once accepted, this rule applies on all your devices.",
+            "Acceptance can't be undone. Only $owner can remove it$how.",
         )
     }
 
-    /** Who made the rule or whom it is about, when that isn't simply you: "Made by another person". */
+    /** Who made the rule or whom it is about, when that isn't simply you: "From another person". */
     fun origin(rule: RuleView, names: Names): String? {
         val owner = rule.ownerId
         val subject = rule.subjectId
         return when {
-            owner != null && owner == subject -> "${names.start(owner)}'s own rule"
-            owner != null && subject != null -> "Made by ${names.of(owner)} about ${names.of(subject)}"
-            owner != null -> "Made by ${names.of(owner)}"
-            subject != null -> "About ${names.of(subject)}"
+            owner != null && owner == subject -> "${names.start(owner)}'s rule"
+            owner != null && subject != null -> "From ${names.of(owner)} for ${names.of(subject)}"
+            owner != null -> "From ${names.of(owner)}"
+            subject != null -> "For ${names.of(subject)}"
             else -> null
         }
     }

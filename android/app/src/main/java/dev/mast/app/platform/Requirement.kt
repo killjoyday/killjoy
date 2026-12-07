@@ -18,27 +18,27 @@ import androidx.core.app.NotificationManagerCompat
 enum class Requirement(val title: String, val why: String) {
     Accessibility(
         "Accessibility service",
-        "Sees which app is in front, and sends you home or locks the screen when a rule says to.",
+        "Detects the open app and blocks it or locks the screen when a rule is active.",
     ),
     UsageAccess(
         "Usage access",
-        "Fills in your usage from Android's own records for times the accessibility service wasn't running.",
+        "Imports Android's usage history and fills gaps if the accessibility service stops.",
     ),
     NotificationAccess(
         "Notification access",
-        "Counts notifications per app and notices when tapping one opens an app.",
+        "Counts notifications per app and tracks notification-triggered opens.",
     ),
     DeviceAdmin(
         "Device admin",
-        "Stops Mast being uninstalled while your rules are in force, and locks the screen if nothing else can.",
+        "Prevents uninstalling Mast while rules are active and allows locking the screen.",
     ),
     Notifications(
         "Notifications",
-        "Tells you when someone makes a rule about you or an app or agent suggests a change, and shows the quiet notification that keeps Mast running.",
+        "Alerts you to new rules or proposals, and keeps Mast's background service running.",
     ),
     Battery(
-        "Unrestricted battery use",
-        "Keeps Android from stopping Mast in the background.",
+        "Unrestricted battery",
+        "Prevents Android from stopping Mast in the background.",
     );
 
     fun isGranted(context: Context): Boolean = when (this) {

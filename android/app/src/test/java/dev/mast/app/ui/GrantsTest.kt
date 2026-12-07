@@ -57,25 +57,25 @@ class GrantsTest {
 
     @Test
     fun expiry_words() {
-        assertEquals("Its access lasts until you remove it.", Grants.expiryWords(null, now))
-        assertTrue(Grants.expiryWords(now + 2 * day, now).startsWith("Its access ends "))
+        assertEquals("Does not expire.", Grants.expiryWords(null, now))
+        assertTrue(Grants.expiryWords(now + 2 * day, now).startsWith("Expires "))
         // Far off, a date rather than a weekday.
         val month = Grants.expiryWords(now + 30 * day, now)
-        assertTrue(month, month.startsWith("Its access ends on ") && month.endsWith("in 30 days."))
-        assertTrue(Grants.expiryWords(now - day, now).startsWith("Its access ended "))
+        assertTrue(month, month.startsWith("Expires ") && month.endsWith("(in 30 days)."))
+        assertTrue(Grants.expiryWords(now - day, now).startsWith("Expired "))
     }
 
     @Test
     fun removal_waits_out_the_rules_delay() {
         val terms = RetireTermsView(delayMs = day.toULong(), notBefore = null, needsApproval = false)
         val words = retireTiming(allow = false, terms = terms, now = now)
-        assertTrue(words, words.startsWith("The rule keeps holding for 1 day after you accept, until about "))
+        assertTrue(words, words.startsWith("The rule stays active for 1 day after you accept, until about "))
         val none = retireTiming(allow = false, terms = terms.copy(delayMs = 0uL), now = now)
-        assertTrue(none, none.startsWith("The rule stops as soon as the relay receives your answer."))
+        assertTrue(none, none.startsWith("The rule ends once synced with the relay."))
         val approved = retireTiming(allow = false, terms = terms.copy(needsApproval = true), now = now)
         assertTrue(approved, approved.contains("approval"))
         assertEquals(
-            "The allow stops as soon as the relay receives your answer.",
+            "The allow rule ends once synced with the relay.",
             retireTiming(allow = true, terms = terms, now = now),
         )
     }
@@ -122,24 +122,24 @@ class GrantsTest {
 
     @Test
     fun proposals_say_what_they_ask_for_and_who_asks() {
-        assertEquals("Add a block", proposalKind(proposal(add = rule(false))))
-        assertEquals("Add an allow", proposalKind(proposal(add = rule(true))))
-        assertEquals("Remove a rule", proposalKind(proposal(retire = rule(false))))
-        assertEquals("Add a block and remove a rule", proposalKind(proposal(add = rule(false), retire = rule(false))))
+        assertEquals("Add block rule", proposalKind(proposal(add = rule(false))))
+        assertEquals("Add allow rule", proposalKind(proposal(add = rule(true))))
+        assertEquals("Remove rule", proposalKind(proposal(retire = rule(false))))
+        assertEquals("Add block rule and remove rule", proposalKind(proposal(add = rule(false), retire = rule(false))))
         assertEquals("Coach (agent)", proposalSender(proposal()))
-        assertEquals("An unnamed client", proposalSender(proposal().copy(senderName = null, senderKind = null)))
+        assertEquals("Unnamed client", proposalSender(proposal().copy(senderName = null, senderKind = null)))
     }
 
     @Test
     fun a_removal_already_asked_for_says_when_it_ends() {
         val said = acceptWords(proposal(retire = rule(false).copy(retiringAt = now + 3_600_000L)), RuleWords { it }, now)
-        assertTrue(said, said.contains("already been asked for"))
+        assertTrue(said, said.contains("already scheduled"))
     }
 
     @Test
     fun accepting_a_removal_says_it_still_waits() {
         val words = RuleWords { it }
         val said = acceptWords(proposal(retire = rule(false)), words, now)
-        assertTrue(said, said.startsWith("Removal of Evening block starts. The rule keeps holding for 1 day"))
+        assertTrue(said, said.startsWith("Starts removal of “Evening block”. The rule stays active for 1 day"))
     }
 }

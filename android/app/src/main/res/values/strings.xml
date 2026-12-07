@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Mast</string>
-    <string name="accessibility_description">Mast sees which app is in front, or playing in a floating mini viewer, and which site a browser is showing, so it can count your screen time and keep the limits you set. It reads the address in a browser\'s address bar and nothing else that is on the screen.</string>
-    <string name="device_admin_description">Keeps Mast from being uninstalled while your limits are in force, and locks the screen when a limit says to.</string>
+    <string name="accessibility_description">Reads which app, picture-in-picture window, or browser URL is open to track screen time and enforce your rules. Nothing else on screen is read.</string>
+    <string name="device_admin_description">Prevents Mast from being uninstalled while rules are active, and locks the screen when required by a rule.</string>
 </resources>

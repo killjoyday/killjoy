@@ -13,23 +13,23 @@ class ClockWordsTest {
     @Test
     fun aClockBehindWithNothingCorrectingItSaysSoAndAdvises() {
         val behind = clock(3 * 3_600_000L + 12 * 60_000L)
-        assertEquals("3 hours 12 minutes behind this phone's clock; nothing corrects it.", ClockWords.compared(behind, hasAccount = false))
+        assertEquals("3 hours 12 minutes behind phone clock; not synced.", ClockWords.compared(behind, hasAccount = false))
         assertTrue(ClockWords.needsAdvice(behind))
     }
 
     @Test
     fun aRelayKeepingTimeIsNamed() {
         val kept = clock(500, corrected = true, relay = "https://relay.example")
-        assertEquals("Agrees with this phone's clock; kept right by asking relay.example the time.", ClockWords.compared(kept, hasAccount = false))
+        assertEquals("Matches phone clock; synced with relay.example.", ClockWords.compared(kept, hasAccount = false))
         assertFalse(ClockWords.needsAdvice(kept))
-        assertEquals("Agrees with this phone's clock; the account's relay keeps it right.", ClockWords.compared(clock(0, corrected = true), hasAccount = true))
+        assertEquals("Matches phone clock; synced with account relay.", ClockWords.compared(clock(0, corrected = true), hasAccount = true))
     }
 
     @Test
     fun thePhonesNetworkTimeKeepingTimeIsNamed() {
         val kept = clock(-40_000, corrected = true)
         assertEquals(
-            "40 seconds ahead of this phone's clock; kept right by the time this phone gets from the network.",
+            "40 seconds ahead of phone clock; synced with Android network time.",
             ClockWords.compared(kept, hasAccount = false),
         )
         assertTrue(ClockWords.keptByNetworkTime(kept, hasAccount = false))
@@ -41,7 +41,7 @@ class ClockWordsTest {
     @Test
     fun aClockAheadIsDescribedButNeverAdvisedOn() {
         val ahead = clock(-5 * 60_000L)
-        assertEquals("5 minutes ahead of this phone's clock; nothing corrects it.", ClockWords.compared(ahead, hasAccount = false))
+        assertEquals("5 minutes ahead of phone clock; not synced.", ClockWords.compared(ahead, hasAccount = false))
         assertFalse(ClockWords.needsAdvice(ahead))
     }
 }

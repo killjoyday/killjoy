@@ -25,9 +25,9 @@ object AccountWords {
 
     /** What cancelling a waiting pairing did, for the line shown after it. */
     fun cancelledWords(withdrawn: Boolean): String = if (withdrawn) {
-        "Cancelled. The code no longer works, and this phone is as it was."
+        "Cancelled. The code is no longer valid."
     } else {
-        "Cancelled. The relay couldn't be reached to close the code, but this phone won't take up any answer to it."
+        "Cancelled locally. Couldn't reach the relay to close the code, but this phone won't accept responses to it."
     }
 
     /** Hostname of a relay URL for compact display, or the raw string if unparseable. */
@@ -39,7 +39,7 @@ object AccountWords {
 
     /** Relative "last seen" wording: "just now", "4 min ago", "2 hours ago", or date. */
     fun lastSeen(at: Long?, now: Long): String {
-        if (at == null) return "Not heard from yet"
+        if (at == null) return "Never"
         val ago = (now - at).coerceAtLeast(0L)
         return when {
             ago < 60_000L -> "Just now"
@@ -101,15 +101,15 @@ object AccountWords {
 
     /** Concise sync state for Settings and Devices. */
     fun syncState(status: DeviceStatus, now: Long): Pair<String, SyncTone> {
-        val account = status.account ?: return "On this phone only" to SyncTone.Quiet
-        if (status.removed) return "Removed from account" to SyncTone.Alert
+        val account = status.account ?: return "Local only" to SyncTone.Quiet
+        if (status.removed) return "Removed" to SyncTone.Alert
         if (account.connected) {
             return when {
-                status.outbox > 0uL -> "Syncing ${status.outbox} pending" to SyncTone.Active
+                status.outbox > 0uL -> "Syncing (${status.outbox} pending)" to SyncTone.Active
                 else -> "Connected" to SyncTone.Quiet
             }
         }
-        val heard = account.lastHeard?.let { " · last heard ${lastSeen(it, now).lowercase()}" }.orEmpty()
+        val heard = account.lastHeard?.let { " · last synced ${lastSeen(it, now).lowercase()}" }.orEmpty()
         return if (status.relayError != null) {
             "Offline$heard" to SyncTone.Warn
         } else {
@@ -130,38 +130,38 @@ object AccountWords {
             raw.contains("signup token", ignoreCase = true) ->
                 "The signup token wasn't accepted by the relay."
             raw.contains("standalone blocks", ignoreCase = true) ->
-                "Remove your active standalone rules first, so linking an account doesn't leave them behind."
+                "Remove active local rules before linking an account."
             raw.contains("no device is waiting", ignoreCase = true) ->
-                "No device is waiting with that code. Check the letters or ask for a new code."
+                "No device is waiting with that code. Check the code or request a new one."
             raw.contains("not a pairing code", ignoreCase = true) ->
-                "That doesn't look like a pairing code."
+                "Invalid pairing code."
             raw.contains("already has an account", ignoreCase = true) ->
                 "This phone is already linked to an account."
             raw.contains("no invitation is waiting", ignoreCase = true) ->
-                "No invitation is waiting with that code. Check the letters and the relay address, or ask for a new code."
+                "No invitation found for that code. Check the code and relay address, or request a new one."
             raw.contains("nobody has answered that invitation", ignoreCase = true) ->
-                "Their phone hasn't answered yet. Once they've entered the code there, try again."
+                "Their device hasn't answered yet. Try again once they enter the code."
             raw.contains("not an invitation code", ignoreCase = true) ->
-                "That doesn't look like an invitation code."
+                "Invalid invitation code."
             raw.contains("invitation was withdrawn", ignoreCase = true) ->
-                "The invitation was withdrawn. Ask them for a new code."
+                "Invitation was withdrawn. Ask for a new code."
             raw.contains("already been admitted", ignoreCase = true) ->
-                "They've already been admitted, so there's nothing to withdraw."
+                "Already admitted—nothing to withdraw."
             raw.contains("new device cancelled", ignoreCase = true) ->
-                "The other device cancelled. Ask for a new code."
+                "The other device cancelled pairing. Request a new code."
             // The relay's pairing mailbox refuses a second answer to the
             // same code, which is what retrying a used code looks like.
             raw.contains("already been answered", ignoreCase = true) ||
                 raw.contains("has already been written", ignoreCase = true) ->
-                "That code has already been used. Ask for a new one."
+                "That code has already been used. Request a new one."
             raw.contains("this device is joining", ignoreCase = true) ->
-                "Too late to cancel: the other device has already answered, and this phone is joining."
+                "Too late to cancel—the other device has already accepted."
             // The pairing answer's cut-off for version 1 grants and the
             // relay's grant listing disagree (docs/security.md, question F).
             raw.contains("contradicts the cut-off", ignoreCase = true) ->
-                "This phone didn't join, and nothing on it changed. The relay's list of the account's devices didn't match what the device that admitted it sent, which a relay could use to loosen rules. Start again with a new code, and if it keeps happening, don't use this relay."
+                "Didn't join; nothing changed. The relay's device list didn't match the admitting device's, which could be used to weaken rules. Try again with a new code, and stop using this relay if it repeats."
             raw.contains("only a root may revoke a root", ignoreCase = true) ->
-                "That device made this account, so it can only be removed from another device that did."
+                "This device created the account and can only be removed from another root device."
             raw.contains("transport error", ignoreCase = true) || raw.contains("dns", ignoreCase = true) ->
                 "Couldn't reach the relay. Check your connection and relay address."
             else -> raw

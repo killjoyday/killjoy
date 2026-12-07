@@ -20,17 +20,17 @@ object ClockWords {
         val ahead = clock.aheadMs
         val gap = spoken(kotlin.math.abs(ahead))
         val compared = when {
-            kotlin.math.abs(ahead) < AGREE_MS -> "Agrees with this phone's clock"
-            ahead > 0 -> "$gap behind this phone's clock"
-            else -> "$gap ahead of this phone's clock"
+            kotlin.math.abs(ahead) < AGREE_MS -> "Matches phone clock"
+            ahead > 0 -> "$gap behind phone clock"
+            else -> "$gap ahead of phone clock"
         }
         val relay = clock.timeRelay
         val kept = when {
-            hasAccount && clock.corrected -> "the account's relay keeps it right"
-            !hasAccount && relay != null -> "kept right by asking ${AccountWords.relayHost(relay)} the time"
-            !hasAccount && clock.corrected -> "kept right by the time this phone gets from the network"
-            hasAccount -> "it catches up once this phone reaches the account's relay"
-            else -> "nothing corrects it"
+            hasAccount && clock.corrected -> "synced with account relay"
+            !hasAccount && relay != null -> "synced with ${AccountWords.relayHost(relay)}"
+            !hasAccount && clock.corrected -> "synced with Android network time"
+            hasAccount -> "will sync when connected to the relay"
+            else -> "not synced"
         }
         return "$compared; $kept."
     }
@@ -50,7 +50,7 @@ object ClockWords {
 
     /** "Schedules and the daily reset come 12 minutes late." Whole minutes, since it grows no faster. */
     fun warning(clock: ClockStatusView): String =
-        "Schedules and the daily reset come ${spoken(clock.aheadMs / 60_000 * 60_000)} late, because Mast counts only the time this phone is on."
+        "Schedules and daily resets are running ${spoken(clock.aheadMs / 60_000 * 60_000)} late because Mast only counts time while this phone is on."
 
     /**
      * Whether the phone's own network time is what keeps Mast's clock right:
@@ -61,7 +61,7 @@ object ClockWords {
 
     /** What reading the phone's network time involves, for someone wondering what is sent. */
     const val NETWORK_TIME =
-        "Android fetches the time for itself and Mast reads it from this phone, so nothing is sent. Setting this phone's clock doesn't change it."
+        "Read locally from Android's network time—nothing is sent externally, and changing the phone's clock doesn't affect it."
 
     /**
      * Why the clock falls behind, and what to do about it. [networkTime] is
@@ -70,19 +70,19 @@ object ClockWords {
      */
     fun advice(hasAccount: Boolean, networkTime: Boolean): String = when {
         hasAccount ->
-            "Mast counts only the time this phone is on, so after it has been off its clock runs behind until it reaches the relay. Until then, schedules and the daily reset come late."
+            "Mast only counts time while this phone is on, so the clock falls behind after powering off until it reaches the relay. Until then, schedules and daily resets run late."
         networkTime ->
-            "Mast counts only the time this phone is on, so after it has been off its clock runs behind until this phone has been online and Android has fetched the time. Until then, schedules and the daily reset come late."
+            "Mast only counts time while this phone is on, so the clock falls behind after powering off until Android updates network time online. Until then, schedules and daily resets run late."
         else ->
-            "Mast counts only the time this phone is on, so after it has been off its clock runs behind, and schedules and the daily reset come late. To keep it right, keep time with a relay below, or link an account."
+            "Mast only counts time while this phone is on, so the clock falls behind after powering off and schedules run late. Enable a time relay below or link an account to keep it accurate."
     }
 
     /** What keeping time with a relay sends, said before it is turned on. */
     const val WHAT_IT_SENDS =
-        "This phone then asks the relay for the time, at start and every hour. The request comes from this phone's internet address and carries nothing else: no rules, no usage, nothing that says which phone it is."
+        "Checks the relay on startup and every hour. Only the time request is sent—no rules, usage data, or device identifiers."
 
     /** Whether the relay has answered, for a phone that keeps time with one. */
     fun lastAnswer(clock: ClockStatusView, now: Long): String = clock.measuredAt?.let {
-        "Last answered ${AccountWords.lastSeen(it, now).replaceFirstChar(Char::lowercase)}."
-    } ?: "No answer yet."
+        "Last synced ${AccountWords.lastSeen(it, now).replaceFirstChar(Char::lowercase)}."
+    } ?: "Not synced yet."
 }

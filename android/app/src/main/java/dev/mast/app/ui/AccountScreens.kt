@@ -56,7 +56,7 @@ fun CreateAccountScreen(nav: Nav) {
     val canSubmit = !busy && deviceName.isNotBlank() && relay.isNotBlank()
 
     Page(
-        title = "Create an account",
+        title = "Create account",
         onBack = nav::back,
         footer = {
             error?.let {
@@ -83,7 +83,7 @@ fun CreateAccountScreen(nav: Nav) {
         },
     ) {
         Text(
-            "Starts a new account on a relay with this phone as its first device. Everything sent to the relay is encrypted on this phone first.",
+            "Creates a new account on a relay with this phone as the first device. All synced data is encrypted on this phone first.",
             style = MastType.body,
             color = colors.fog,
         )
@@ -91,7 +91,7 @@ fun CreateAccountScreen(nav: Nav) {
         OutlinedTextField(
             value = deviceName,
             onValueChange = { deviceName = it.take(48); error = null },
-            label = { Text("This phone's name") },
+            label = { Text("Device name") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
             modifier = Modifier.fillMaxWidth(),
@@ -114,7 +114,7 @@ fun CreateAccountScreen(nav: Nav) {
             singleLine = true,
             label = { Text("Signup token") },
             placeholder = { Text("Token from your relay", color = colors.fog) },
-            supportingText = { Text("Needed on relays that require an invite token to create a new account.") },
+            supportingText = { Text("Required if your relay uses invite-only signups.") },
             visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
             modifier = Modifier.fillMaxWidth(),
@@ -210,14 +210,14 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
 
     when (val state = pairing) {
         is PairingStateView.Done -> Page(
-            title = "This phone is linked",
+            title = "Phone linked",
             footer = {
-                PrimaryButton("See devices") { nav.reset(Route.Settings, Route.Devices) }
+                PrimaryButton("View devices") { nav.reset(Route.Settings, Route.Devices) }
                 TextAction("Go to Today", color = colors.fog) { nav.reset(Route.Today) }
             },
         ) {
             Text(
-                "Your rules, limits and usage are syncing with your account now.",
+                "Rules, limits, and usage are now syncing with your account.",
                 style = MastType.sentence,
                 color = colors.ink,
             )
@@ -226,31 +226,31 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
         }
 
         is PairingStateView.Waiting -> Page(
-            title = if (asPerson) "Waiting to be admitted" else "Enter this code",
+            title = if (asPerson) "Waiting for admission" else "Pairing code",
             onBack = nav::back,
             footer = {
                 error?.let {
                     Text(it, style = MastType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp))
                 }
-                TextAction(if (asPerson) "Cancel joining" else "Cancel pairing", color = colors.fog) { if (!busy) cancel() }
+                TextAction(if (asPerson) "Cancel" else "Cancel pairing", color = colors.fog) { if (!busy) cancel() }
             },
         ) {
             val left = (state.expiresAt - now).coerceAtLeast(0L)
             if (asPerson) {
                 Text(
-                    "This phone has answered the invitation. Ask the person who gave you the code to admit you: on their device, they choose \"Add a person\" and then \"Admit them\" (or run mast person admit).",
+                    "Invitation sent. Ask the person who invited you to open \"Add a person\" and tap \"Admit person\" (or run mast person admit).",
                     style = MastType.body,
                     color = colors.fog,
                 )
                 Gap(16.dp)
                 Text(
-                    if (left > 0L) "Waiting to be admitted… the invitation expires in ${timeLeft(left)}." else "This invitation has expired.",
+                    if (left > 0L) "Waiting to be admitted. Expires in ${timeLeft(left)}." else "Invitation expired.",
                     style = MastType.strong,
                     color = if (left > 0L) colors.tide else colors.flare,
                 )
             } else {
                 Text(
-                    "On a device already on your account, choose \"Link another device\" (or run mast pair accept) and enter this code:",
+                    "On a device already on your account, open \"Link device, app, or agent\" (or run mast pair accept) and enter this code:",
                     style = MastType.body,
                     color = colors.fog,
                 )
@@ -262,7 +262,7 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
                 )
                 Gap(16.dp)
                 Text(
-                    if (left > 0L) "Waiting for the other device… expires in ${timeLeft(left)}." else "This code has expired.",
+                    if (left > 0L) "Waiting for the other device. Expires in ${timeLeft(left)}." else "Code expired.",
                     style = MastType.strong,
                     color = if (left > 0L) colors.tide else colors.flare,
                 )
@@ -271,12 +271,12 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
             Quiet("Relay: ${AccountWords.relayHost(relay)}")
             if (left == 0L && !asPerson) {
                 Gap(16.dp)
-                PrimaryButton("Get a new code", enabled = !busy, onClick = ::start)
+                PrimaryButton("Get new code", enabled = !busy, onClick = ::start)
             }
         }
 
         else -> Page(
-            title = if (asPerson) "Join as a new person" else "Join an account",
+            title = if (asPerson) "Join as a new person" else "Join account",
             onBack = nav::back,
             footer = {
                 val failure = error ?: (state as? PairingStateView.Failed)?.reason?.let(AccountWords::friendlyError)
@@ -287,7 +287,7 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
                     (!asPerson || AccountWords.isCompletePairingCode(invitation))
                 PrimaryButton(
                     when {
-                        busy && asPerson -> "Answering…"
+                        busy && asPerson -> "Joining…"
                         busy -> "Requesting code…"
                         asPerson -> "Join"
                         else -> "Get pairing code"
@@ -299,9 +299,9 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
         ) {
             Text(
                 if (asPerson) {
-                    "Joins someone's account as a new person, with this phone as your first device. They show an invitation code on their device; enter it here, then they admit you. Your rules and usage are your own."
+                    "Join someone's account as a separate person with your own rules and usage. Enter their invitation code below, then they'll admit this phone."
                 } else {
-                    "Links this phone to an account you already set up on another device. You'll get a short code to enter there."
+                    "Link this phone to an existing Mast account. You'll get a code to enter on another linked device."
                 },
                 style = MastType.body,
                 color = colors.fog,
@@ -326,7 +326,7 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
             OutlinedTextField(
                 value = deviceName,
                 onValueChange = { deviceName = it.take(48); error = null },
-                label = { Text("This phone's name") },
+                label = { Text("Device name") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next),
                 modifier = Modifier.fillMaxWidth(),
@@ -340,7 +340,7 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (asPerson) Quiet("The same relay as the account you're joining.", Modifier.padding(top = 6.dp))
+            if (asPerson) Quiet("Must match the relay of the account you're joining.", Modifier.padding(top = 6.dp))
         }
     }
 }
@@ -356,21 +356,21 @@ fun RemovedDeviceNotice(onRejoin: (() -> Unit)? = null, onJoinAsPerson: (() -> U
     Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("This phone was removed from your account", style = MastType.strong, color = colors.flare)
         Text(
-            "Another device took this phone off your account. The rules it already had still apply here, and its usage still counts on this phone, but nothing syncs with your other devices.",
+            "Existing rules still apply and usage is still tracked locally, but syncing is stopped.",
             style = MastType.small,
             color = colors.ink,
         )
         Text(
-            "To rejoin, get a pairing code on this phone and enter it on a device that is still on the account. This phone joins as a new device and keeps its rules.",
+            "To rejoin, generate a pairing code here and enter it on another device on the account.",
             style = MastType.small,
             color = colors.fog,
         )
         if (onRejoin != null) {
-            TextAction("Rejoin the account", onClick = onRejoin)
+            TextAction("Rejoin account", onClick = onRejoin)
         }
         if (onJoinAsPerson != null) {
             Text(
-                "If this phone was your only device on the account, no device of yours is left to let it back in. Ask the person who runs the account for an invitation and join as a new person.",
+                "If this was your only device, ask the account admin for a new invitation to join as a new person.",
                 style = MastType.small,
                 color = colors.fog,
             )
@@ -384,12 +384,12 @@ fun RemovedDeviceNotice(onRejoin: (() -> Unit)? = null, onJoinAsPerson: (() -> U
 fun RemovedBanner(onOpen: () -> Unit) {
     Column {
         Text(
-            "Removed from your account. Rules still apply. Tap to rejoin.",
+            "Removed from account. Rules still apply. Tap to rejoin.",
             style = MastType.small,
             color = colors.flare,
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClickLabel = "Rejoin the account", role = Role.Button, onClick = onOpen)
+                .clickable(onClickLabel = "Rejoin account", role = Role.Button, onClick = onOpen)
                 .padding(horizontal = Gutter, vertical = 12.dp),
         )
         Divider()

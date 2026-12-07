@@ -120,30 +120,30 @@ fun TodayScreen(nav: Nav) {
             // A removed phone says so in the banner every screen carries.
             if (!data.status.removed && account != null && !account.connected && data.status.relayError != null) {
                 Notice(
-                    "Not syncing right now",
+                    "Not syncing",
                     AccountWords.friendlyError(data.status.relayError),
-                    "See devices",
+                    "View devices",
                     color = colors.brass,
                 ) { nav.go(Route.Devices) }
             }
             data.clock?.takeIf(ClockWords::needsWarning)?.let { clock ->
-                Notice("Mast's clock is behind", ClockWords.warning(clock), "Put it right", color = colors.brass) {
+                Notice("Mast's clock is behind", ClockWords.warning(clock), "Fix clock", color = colors.brass) {
                     nav.go(Route.Settings)
                 }
             }
             for (m in data.missing) {
                 Notice(
                     "Everything is blocked",
-                    "This phone is missing rules from ${ReleaseWords.name(m.name)}.",
-                    "Why, and what you can do",
+                    "Missing rules from ${ReleaseWords.name(m.name)}.",
+                    "View details",
                 ) { nav.go(Route.MissingRules) }
             }
             val missing = remember(now) { Requirement.missing(context) }
             if (Requirement.Accessibility in missing) {
                 Notice(
-                    "Rules aren't being enforced",
-                    "The accessibility service is off, so Mast can't see which app is open or step in.",
-                    "Turn it on",
+                    "Rules aren't active",
+                    "Turn on the accessibility service so Mast can detect open apps and enforce rules.",
+                    "Turn on",
                 ) { context.startActivity(Requirement.Accessibility.settingsIntent(context)) }
             }
             TodayRules(nav, data.rules, words, now)
@@ -215,14 +215,14 @@ fun TodayScreen(nav: Nav) {
             }
             if (day.apps.size > 5 && !all) TextAction("All ${day.apps.size} apps") { all = true }
         } else if (data.isToday) {
-            Heading("Nothing counted yet")
+            Heading("No usage yet")
             Text(
                 if (filteredInfo != null && !filteredInfo.thisDevice) {
-                    "No usage recorded from ${filteredInfo.name} yet today."
+                    "No usage from ${filteredInfo.name} today."
                 } else if (Requirement.UsageAccess.isGranted(context)) {
-                    "Usage shows here as you use the phone. Earlier days are filled in from Android's own records within a minute."
+                    "Usage appears here as you use your phone. Earlier days import from Android within a minute."
                 } else {
-                    "Usage shows here as you use the phone."
+                    "Usage appears here as you use your phone."
                 },
                 style = MastType.body,
                 color = colors.fog,
@@ -292,8 +292,8 @@ private fun daySentence(
         return if (phonePart != null) "$across $phonePart" else across
     }
     return phonePart ?: when {
-        day.totalSeconds == 0u && today -> "On the phone today, so far."
-        else -> "On the phone${if (today) " today, so far" else ""}."
+        day.totalSeconds == 0u && today -> "No screen time yet today."
+        else -> "Screen time${if (today) " today" else ""}."
     }
 }
 
@@ -304,22 +304,22 @@ private fun TodayRules(nav: Nav, rules: List<RuleView>, words: RuleWords, now: L
     if (blocks.isEmpty()) {
         Heading("No rules yet")
         Text(
-            "A rule is a decision you make now and Mast holds you to later: a daily limit, a bedtime, an hour of focus.",
+            "Add a daily limit, schedule, or focus session to get started.",
             style = MastType.body,
             color = colors.fog,
         )
         Gap(16.dp)
-        PrimaryButton("Add your first rule") { nav.go(Route.NewRule) }
+        PrimaryButton("Add a rule") { nav.go(Route.NewRule) }
         return
     }
     val holding = blocks.filter { it.inForce }
     val waiting = blocks.filter { !it.inForce }
     if (holding.isNotEmpty()) {
-        Heading("Holding now")
+        Heading("Active now")
         for (rule in holding) RuleRow(rule, words, now) { nav.go(Route.Rule(rule.id)) }
     }
     if (waiting.isNotEmpty()) {
-        Heading(if (holding.isEmpty()) "Your rules" else "Not holding")
+        Heading(if (holding.isEmpty()) "Rules" else "Inactive")
         for (rule in waiting) RuleRow(rule, words, now) { nav.go(Route.Rule(rule.id)) }
     }
 }
@@ -330,7 +330,7 @@ fun ruleStatus(rule: RuleView, now: Long, names: Names = Names.nobody): Pair<Str
     if (rule.awaitingAcceptance) return Acceptance.waiting(rule, names) to false
     // This phone doesn't see the other person's use or hours, so it says no more than whether it holds for them.
     rule.subjectId?.let { subject ->
-        return (if (rule.inForce) "Holding for ${names.of(subject)}" else "Not holding for ${names.of(subject)} now") to false
+        return (if (rule.inForce) "Active for ${names.of(subject)}" else "Inactive for ${names.of(subject)}") to false
     }
     val retiring = rule.retiringAt
     if (rule.draft.allow) {
@@ -360,21 +360,21 @@ fun ruleStatus(rule: RuleView, now: Long, names: Names = Names.nobody): Pair<Str
         rule.inForce && ends != null -> "${timeLeft(ends - now)} left"
         rule.retiringNeedsApproval -> "waiting for approval to remove"
         rule.retiringPendingSync -> "removal waiting to sync"
-        retiring != null && rule.inForce -> "holding until it's removed ${atTime(retiring, now)}"
+        retiring != null && rule.inForce -> "active until removed ${atTime(retiring, now)}"
         retiring != null -> "removed ${atTime(retiring, now)}"
         rule.lifted && liftedUntil != null -> "open until ${dayAndClock(liftedUntil, now)}"
         rule.lifted -> "open for now"
-        rule.inForce && rule.exit?.waitingForRelay != null -> "asked, opens once this phone reaches the relay"
-        rule.inForce && asked != null -> "you asked, opens ${atTime(asked, now)}"
-        rule.inForce && earnedReady -> "earned, ready when you want it"
+        rule.inForce && rule.exit?.waitingForRelay != null -> "requested, opens once synced with the relay"
+        rule.inForce && asked != null -> "requested, opens ${atTime(asked, now)}"
+        rule.inForce && earnedReady -> "earned time ready"
         rule.inForce && until != null -> "until ${dayAndClock(until, now)}"
         rule.inForce && used != null -> "limit reached"
-        // A rule that only tells you holds nothing.
-        rule.inForce && rule.draft.action is DraftAction.Inform -> "telling you"
-        rule.inForce -> "holding"
+        // A rule that only notifies doesn't block anything.
+        rule.inForce && rule.draft.action is DraftAction.Inform -> "notifying"
+        rule.inForce -> "active"
         used != null -> null
         next != null -> "starts ${dayAndClock(next, now)}"
-        else -> "not holding now"
+        else -> "inactive"
     }
     val syncNote = if (rule.pendingSync) "waiting to sync" else null
     return listOfNotNull(used, state, syncNote).joinToString(", ").replaceFirstChar(Char::uppercase) to rule.inForce

@@ -29,15 +29,15 @@ class MappingWords(given: Catalogue? = null, private val label: (String) -> Stri
         is LabelView.Service -> catalogue.service(label.service)
     }
 
-    /** A heading for the change: "Add to a category". */
+    /** A heading for the change: "Add to category". */
     fun kind(mapping: ProposedMapping): String {
         val what = if (mapping.label is LabelView.Category) "category" else "service"
-        return if (mapping.add) "Add to a $what" else "Take out of a $what"
+        return if (mapping.add) "Add to $what" else "Remove from $what"
     }
 
-    /** "Put the app Chess.com under Games." */
+    /** "Add the app Chess.com to Games." */
     fun sentence(mapping: ProposedMapping): String =
-        if (mapping.add) "Put ${member(mapping.member)} under ${label(mapping.label)}." else "Take ${member(mapping.member)} out of ${label(mapping.label)}."
+        if (mapping.add) "Add ${member(mapping.member)} to ${label(mapping.label)}." else "Remove ${member(mapping.member)} from ${label(mapping.label)}."
 
     private fun named(name: String) = "“${name.ifBlank { "an unnamed block" }}”"
 
@@ -47,37 +47,33 @@ class MappingWords(given: Catalogue? = null, private val label: (String) -> Stri
         val member = member(mapping.member)
         if (mapping.member is MemberView.App || mapping.member is MemberView.Domain) {
             val now = listOfNotNull(effect?.category?.let(catalogue::name), effect?.service?.let(catalogue::service))
-            lines += if (now.isNotEmpty()) "It now counts as ${joined(now)}." else "It is in no category now."
+            lines += if (now.isNotEmpty()) "Currently in ${joined(now)}." else "Currently uncategorized."
         }
         if (effect == null) return lines
         if (effect.bringsUnder.isNotEmpty()) {
-            lines += "It would come under ${joined(effect.bringsUnder.map { named(it.name) }, limit = 4)} as soon as you accept."
+            lines += "Will be covered by ${joined(effect.bringsUnder.map { named(it.name) }, limit = 4)} immediately."
         }
         for (rule in effect.takesOutOf) {
             lines += if (rule.delayMs > 0uL) {
-                "It would stop counting towards ${named(rule.name)} ${spoken(rule.delayMs.toLong())} after you accept, that block's removal delay."
+                "Will leave ${named(rule.name)} after ${spoken(rule.delayMs.toLong())} (the rule's removal delay)."
             } else {
-                "It would stop counting towards ${named(rule.name)} as soon as you accept."
+                "Will leave ${named(rule.name)} immediately."
             }
         }
         if (effect.bringsUnder.isEmpty() && effect.takesOutOf.isEmpty()) {
-            lines += if (mapping.add) {
-                "None of your blocks would change for $member: none of them covers ${label(mapping.label)} without already covering it."
-            } else {
-                "None of your blocks would change for $member."
-            }
+            lines += "No existing blocks are affected for $member."
         }
         return lines
     }
 
     /** Said before confirming. */
     fun beforeAccepting(mapping: ProposedMapping): String =
-        "${sentence(mapping)} This changes it for everyone on the account, as a change you made here."
+        "${sentence(mapping)} Applies to everyone on the account."
 
     /** Said once accepted. */
     fun accepted(mapping: ProposedMapping): String = if (mapping.add) {
-        "Put ${member(mapping.member)} under ${label(mapping.label)}. Blocks that now cover it apply at once."
+        "Added ${member(mapping.member)} to ${label(mapping.label)}. Matching blocks apply immediately."
     } else {
-        "Took ${member(mapping.member)} out of ${label(mapping.label)}. It leaves each block once that block's removal delay has passed."
+        "Removed ${member(mapping.member)} from ${label(mapping.label)}. Matching blocks update after their removal delays."
     }
 }
