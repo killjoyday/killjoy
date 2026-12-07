@@ -157,11 +157,21 @@ describe("ext-api", () => {
     });
   });
 
-  it("reads extension mode and handles legacy background absence", async () => {
-    responder = () => ({ mode: "service", service_dashboard: "http://127.0.0.1:4173/#token=abc" });
+  it("reads extension mode including service_dashboard and replaced_device", async () => {
+    const notice = {
+      device: "c_browser_1",
+      device_name: "Chrome",
+      message: "Remove Chrome from Devices.",
+    };
+    responder = () => ({
+      mode: "service",
+      service_dashboard: "http://127.0.0.1:4173/#/account",
+      replaced_device: notice,
+    });
     expect(await getExtensionMode()).toEqual({
       mode: "service",
-      service_dashboard: "http://127.0.0.1:4173/#token=abc",
+      service_dashboard: "http://127.0.0.1:4173/#/account",
+      replaced_device: notice,
     });
 
     responder = () => ({ mode: "device" });
@@ -174,17 +184,24 @@ describe("ext-api", () => {
     expect(await getExtensionMode()).toBeNull();
   });
 
-  it("records standalone choice and sends mast/use_standalone", async () => {
+  it("activates standalone mode through mast/standalone without duplicating storage state", async () => {
     responder = (msg) => {
-      if ((msg as { type?: string }).type === "mast/use_standalone") {
-        return { mode: "device" };
+      if ((msg as { type?: string }).type === "mast/standalone") {
+        return { ok: true, mode: "device" };
       }
       return { mode: "none" };
     };
     const next = await enterStandaloneMode();
-    expect(next).toEqual({ mode: "device" });
-    expect(storage.get("mast_ext_standalone_v1")).toBe(true);
-    expect(sentMessages[0]).toEqual({ type: "mast/use_standalone" });
+    expect(next).toEqual({ ok: true, mode: "device" });
+    expect(storage.size).toBe(0);
+    expect(sentMessages[0]).toEqual({ type: "mast/standalone" });
+
+    responder = () => ({
+      ok: false,
+      mode: "service",
+      error: "Desktop Mast service is active on this machine.",
+    });
+    await expect(enterStandaloneMode()).rejects.toThrow("Desktop Mast service is active");
   });
 
   it("connects mast/watch, delivers events, and reconnects after disconnect", async () => {

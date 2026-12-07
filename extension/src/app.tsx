@@ -8,6 +8,7 @@ import { useEffect, useState } from "preact/hooks";
 import { App, type Shell } from "../../web/src/app";
 import { count, relative } from "../../web/src/lib/format";
 import { go, href, route } from "../../web/src/lib/route";
+import { Mark } from "../../web/src/mark.gen";
 import { Settings } from "../../web/src/screens/Settings";
 import { connection, now, start, status, useBackend } from "../../web/src/state/store";
 import { isAllowedIncognitoAccess } from "./browser-api";
@@ -15,25 +16,89 @@ import {
   ExtensionApi,
   extensionWatch,
   getExtensionMode,
-  isStandaloneChosen,
+  isEmbeddedInFrame,
+  openServiceDashboard,
   type MastModeResponse,
 } from "./ext-api";
 import { FirstRun } from "./first-run";
 
 const extApi = new ExtensionApi();
 
-function ExtensionFoot({ mode }: { mode: MastModeResponse }) {
+function ServiceModePage({ mode }: { mode: MastModeResponse }) {
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState<string | null>(null);
+
+  const openDashboard = async () => {
+    setOpening(true);
+    setOpenError(null);
+    const opened = await openServiceDashboard(mode.service_dashboard);
+    setOpening(false);
+    if (!opened) {
+      setOpenError("Could not open the desktop dashboard. Run `mast open` from a terminal.");
+    }
+  };
+
+  return (
+    <main class="onboarding" id="main" data-mode="service">
+      <div class="stack">
+        <div class="onboarding-wordmark">
+          <Mark />
+          <span class="title">Mast</span>
+        </div>
+        <h1>Managed by Mast on this computer</h1>
+        <p class="sentence-lead">
+          The Mast desktop service is running on this computer and tracking this browser, so rules and usage live in the
+          desktop dashboard.
+        </p>
+        {mode.replaced_device && (
+          <div class="banner" role="alert" data-testid="replaced-device-notice">
+            <strong>This browser stopped running as its own device.</strong>{" "}
+            {mode.replaced_device.message}
+          </div>
+        )}
+        {mode.service_dashboard ? (
+          <p class="small muted">
+            Desktop dashboard:{" "}
+            <a
+              href={mode.service_dashboard}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="service-dashboard-link"
+            >
+              {mode.service_dashboard}
+            </a>
+          </p>
+        ) : (
+          <p class="small muted">
+            Run <code>mast open</code> in a terminal to open the desktop dashboard.
+          </p>
+        )}
+        {openError && (
+          <p class="error-text" role="alert">
+            {openError}
+          </p>
+        )}
+      </div>
+
+      <footer class="onboarding-footer">
+        <button
+          type="button"
+          class="button primary full"
+          disabled={opening}
+          onClick={() => void openDashboard()}
+        >
+          {opening ? "Opening dashboard…" : "Open desktop dashboard"}
+        </button>
+      </footer>
+    </main>
+  );
+}
+
+function ExtensionFoot() {
   const s = status.value;
   const c = connection.value;
   const live = c === "ok";
-  const label =
-    mode.mode === "service"
-      ? live
-        ? "Desktop service"
-        : "Service not running"
-      : live
-        ? "This browser"
-        : "Not answering";
+  const label = live ? "This browser" : "Not answering";
 
   return (
     <div class="foot" aria-live="polite">
@@ -116,11 +181,10 @@ function ExtensionApp() {
     void (async () => {
       const detected = await getExtensionMode();
       const resolved: MastModeResponse = detected ?? { mode: "none" };
-      const standalone = await isStandaloneChosen();
       setMode(resolved);
-      if (resolved.mode === "none" && !standalone) {
-        setShowSetup(true);
-      } else if (route.value.parts[0] === "onboarding") {
+      if (resolved.mode === "service") {
+        // Desktop service owns this device; ServiceModePage points the person to it.
+      } else if (resolved.mode === "none" || route.value.parts[0] === "onboarding") {
         setShowSetup(true);
       } else {
         bootBackend();
@@ -139,6 +203,10 @@ function ExtensionApp() {
     );
   }
 
+  if (mode?.mode === "service") {
+    return <ServiceModePage mode={mode} />;
+  }
+
   if (showSetup || mode?.mode === "none") {
     const canCancel = mode !== null && mode.mode !== "none";
     return (
@@ -147,17 +215,18 @@ function ExtensionApp() {
         onCancel={canCancel ? () => setShowSetup(false) : undefined}
         onComplete={(target) => {
           void getExtensionMode().then((next) => {
-            setMode(next && next.mode !== "none" ? next : { mode: "device" });
+            const resolved = next ?? { mode: "device" as const };
+            setMode(resolved);
             setShowSetup(false);
-            bootBackend();
-            go(target);
+            if (resolved.mode === "device") {
+              bootBackend();
+              go(target);
+            }
           });
         }}
       />
     );
   }
-
-  const activeMode = mode ?? { mode: "device" };
 
   const shell: Shell = {
     screens: DESKTOP_SCREENS,
@@ -171,35 +240,31 @@ function ExtensionApp() {
           onRunSetup={() => setShowSetup(true)}
         />
       ) : null,
-    foot: () => <ExtensionFoot mode={activeMode} />,
-    offline:
-      activeMode.mode === "service"
-        ? {
-            title: "The Mast service isn’t running",
-            body: "This extension is connected to the Mast service on this computer, and it isn’t answering. Start mastd and this page reconnects by itself.",
-            banner: (
-              <>
-                <strong>The Mast service isn’t running.</strong> What you see may be out of date, and changes can’t be
-                made. This page reconnects automatically when <code>mastd</code> starts again.
-              </>
-            ),
-          }
-        : {
-            title: "Mast isn’t answering",
-            body: "The extension background isn’t answering right now. Reload this tab if it doesn’t reconnect in a moment.",
-            banner: (
-              <>
-                <strong>Mast isn’t answering.</strong> What you see may be out of date, and changes can’t be made until it
-                reconnects.
-              </>
-            ),
-          },
+    foot: () => <ExtensionFoot />,
+    notice: mode?.replaced_device
+      ? () => (
+          <div class="banner" role="alert" data-testid="replaced-device-notice">
+            <strong>This browser stopped running as its own device.</strong>{" "}
+            {mode.replaced_device!.message}
+          </div>
+        )
+      : undefined,
+    offline: {
+      title: "Mast isn’t answering",
+      body: "The extension background isn’t answering right now. Reload this tab if it doesn’t reconnect in a moment.",
+      banner: (
+        <>
+          <strong>Mast isn’t answering.</strong> What you see may be out of date, and changes can’t be made until it
+          reconnects.
+        </>
+      ),
+    },
   };
 
   return <App shell={shell} />;
 }
 
 const root = document.getElementById("app");
-if (root) {
+if (root && !isEmbeddedInFrame()) {
   render(<ExtensionApp />, root);
 }

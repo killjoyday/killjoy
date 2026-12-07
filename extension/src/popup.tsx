@@ -17,8 +17,8 @@ import { isAllowedIncognitoAccess, queryTabs } from "./browser-api";
 import {
   ExtensionApi,
   getExtensionMode,
-  isStandaloneChosen,
   openMastApp,
+  openServiceDashboard,
   sendRuntimeMessage,
   type MastModeResponse,
 } from "./ext-api";
@@ -56,10 +56,9 @@ function formatShortDuration(seconds: number): string {
 
 function PopupRoot() {
   const [loading, setLoading] = useState(true);
-  const [mode, setMode] = useState<MastModeResponse | null>(null);
-  const [standaloneChosen, setStandaloneChosen] = useState(false);
+  const [mode, setMode] = useState<MastModeResponse>({ mode: "none" });
   const [live, setLive] = useState<LivePopupData | null>(null);
-  const [legacy, setLegacy] = useState<PopupStateResponse | null>(null);
+  const [serviceState, setServiceState] = useState<PopupStateResponse | null>(null);
 
   const loadLive = async (resolvedMode: MastModeResponse) => {
     const [tabs, incognitoAllowed] = await Promise.all([
@@ -99,12 +98,7 @@ function PopupRoot() {
         offlineMessage: null,
       });
     } catch (err) {
-      const msg =
-        err instanceof ApiError
-          ? err.message
-          : resolvedMode.mode === "service"
-            ? "Mast service isn’t running."
-            : "Mast isn’t answering.";
+      const msg = err instanceof ApiError ? err.message : "Mast isn’t answering.";
       setLive({
         mode: resolvedMode,
         status: null,
@@ -123,23 +117,33 @@ function PopupRoot() {
 
   useEffect(() => {
     void (async () => {
-      const [detected, chosen] = await Promise.all([getExtensionMode(), isStandaloneChosen()]);
-      setStandaloneChosen(chosen);
-      if (detected) {
-        setMode(detected);
-        if (detected.mode === "device" || detected.mode === "service" || chosen) {
-          await loadLive(detected.mode === "none" ? { mode: "device" } : detected);
+      const detected = (await getExtensionMode()) ?? { mode: "none" as const };
+      setMode(detected);
+      if (detected.mode === "device") {
+        await loadLive(detected);
+      } else if (detected.mode === "service") {
+        // In service mode `mast/api` is intentionally disabled and `get_popup_state`
+        // reads summary state from `mast native-host`.
+        const resp = await sendRuntimeMessage<PopupStateResponse>({ type: "get_popup_state" });
+        if (resp && typeof resp === "object" && "connection" in resp) {
+          setServiceState(resp);
+        } else {
+          setServiceState({
+            connection: "service_unavailable",
+            connectionMessage: "Mast service isn’t running.",
+            browser: null,
+            incognitoAllowed: await isAllowedIncognitoAccess(),
+            currentDomain: null,
+            currentService: null,
+            currentSection: null,
+            todaySeconds: null,
+            serviceVersion: null,
+            deviceName: null,
+            signedIn: null,
+            accountUrl: detected.service_dashboard ?? null,
+            rules: [],
+          });
         }
-        setLoading(false);
-        return;
-      }
-
-      // Legacy fallback: background.ts before lane/extension-node merges.
-      const resp = await sendRuntimeMessage<PopupStateResponse>({ type: "get_popup_state" });
-      if (resp && typeof resp === "object" && "connection" in resp) {
-        setLegacy(resp);
-      } else {
-        setMode({ mode: "none" });
       }
       setLoading(false);
     })();
@@ -161,15 +165,11 @@ function PopupRoot() {
     );
   }
 
-  if (legacy) {
-    return <LegacyPopup state={legacy} />;
+  if (mode.mode === "service" && serviceState) {
+    return <ServicePopup mode={mode} state={serviceState} />;
   }
 
-  if (mode?.mode === "none" && !standaloneChosen) {
-    return <FirstRunPopup />;
-  }
-
-  if (!live) {
+  if (mode.mode === "none" || !live) {
     return <FirstRunPopup />;
   }
 
@@ -230,7 +230,7 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
   let statusText = "Connected";
   let statusTone: "tide" | "brass" | "flare" | "muted" = "tide";
   if (offlineMessage) {
-    statusText = mode.mode === "service" ? "Service not running" : "Not answering";
+    statusText = "Not answering";
     statusTone = "flare";
   } else if (status?.account?.revoked) {
     statusText = "Removed";
@@ -247,7 +247,7 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
   const warnings: { title: string; detail: string; tone: "flare" | "brass" }[] = [];
   if (offlineMessage) {
     warnings.push({
-      title: mode.mode === "service" ? "Mast service not running" : "Mast isn’t answering",
+      title: "Mast isn’t answering",
       detail: offlineMessage,
       tone: "flare",
     });
@@ -350,9 +350,7 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
   };
 
   const openApp = (hash = "#/today") => {
-    const dashboardUrl =
-      mode.mode === "service" && hash === "#/today" ? mode.service_dashboard : undefined;
-    void openMastApp(hash, dashboardUrl);
+    void openMastApp(hash);
     window.close();
   };
 
@@ -577,9 +575,15 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
   );
 }
 
-// ---------------------------------------- Legacy fallback (native host only)
+// ---------------------------------------------- Mode "service" (desktop mastd)
 
-function LegacyPopup({ state }: { state: PopupStateResponse }) {
+function ServicePopup({
+  mode,
+  state,
+}: {
+  mode: MastModeResponse;
+  state: PopupStateResponse;
+}) {
   const statusLabel =
     state.connection === "connected"
       ? "Connected"
@@ -596,22 +600,19 @@ function LegacyPopup({ state }: { state: PopupStateResponse }) {
         ? "muted"
         : "flare";
 
+  const dashboardUrl = mode.service_dashboard ?? state.accountUrl ?? undefined;
+
   const openDashboard = () => {
-    if (state.accountUrl) {
-      void sendRuntimeMessage<{ ok?: boolean }>({ type: "open_account" }).then((resp) => {
-        if (!resp?.ok && state.accountUrl) {
-          void openMastApp("#/today", state.accountUrl);
-        }
-        window.close();
-      });
-    } else {
-      void openMastApp("#/today");
+    void openServiceDashboard(dashboardUrl).then((opened) => {
+      if (!opened) {
+        void openMastApp("#/today");
+      }
       window.close();
-    }
+    });
   };
 
   return (
-    <div class="popup" data-mode="legacy-service">
+    <div class="popup" data-mode="service">
       <header class="popup-head">
         <div class="popup-brand">
           <Mark />
@@ -621,6 +622,13 @@ function LegacyPopup({ state }: { state: PopupStateResponse }) {
           {statusLabel}
         </span>
       </header>
+
+      {mode.replaced_device && (
+        <div class="popup-notice" role="alert" data-testid="replaced-device-notice">
+          <div class="popup-notice-title brass">Desktop service took over</div>
+          <div class="popup-notice-detail">{mode.replaced_device.message}</div>
+        </div>
+      )}
 
       {state.connection !== "connected" && (
         <div class="popup-notice" role="status">
