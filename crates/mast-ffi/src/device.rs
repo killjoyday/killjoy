@@ -1156,6 +1156,15 @@ impl Device {
         let devices: Vec<DeviceInfo> = node.devices().await.map(|d| d.devices).unwrap_or_default();
         let device_names: HashMap<ClientId, String> =
             devices.into_iter().map(|d| (d.id, d.name)).collect();
+        // The rules that stand for what this phone is missing, by their ids.
+        let missing_from: HashMap<RuleId, String> = node
+            .releases()
+            .await
+            .map(|r| r.missing)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| (mast_engine::missing_rule_id(&m.device), m.name))
+            .collect();
 
         let mut views = Vec::new();
         for state in rules.rules {
@@ -1239,6 +1248,7 @@ impl Device {
                     && my_person.as_ref() == Some(&state.rule.subject),
                 owner_id: other_than_me(&state.rule.owner),
                 subject_id: other_than_me(&state.rule.subject),
+                missing_from: missing_from.get(&state.rule.id).cloned(),
             });
         }
         views.sort_by_key(|view| std::cmp::Reverse(view.added_at));

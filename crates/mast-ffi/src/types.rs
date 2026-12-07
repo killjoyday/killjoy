@@ -134,6 +134,13 @@ pub struct RuleView {
     /// The person the rule is about, when that isn't this device's person.
     #[uniffi(default = None)]
     pub subject_id: Option<String>,
+    /// This isn't a rule anyone made: it is the block on everything that
+    /// stands for the rules this phone is missing from another device. The
+    /// device's name (empty if nobody named it). Only giving up that
+    /// device's missing rules, or their arrival, ends it; it can't be
+    /// removed or copied like a rule.
+    #[uniffi(default = None)]
+    pub missing_from: Option<String>,
 }
 
 /// The numbers behind a rule's way through, for a person to read.

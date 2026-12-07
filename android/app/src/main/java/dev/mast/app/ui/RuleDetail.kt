@@ -30,8 +30,6 @@ fun RuleDetail(nav: Nav, id: String) {
     val revision by Mast.revision.collectAsState()
     // An empty list means the rule has gone; null means not read yet.
     val read = rememberPolled(2_000, revision, id) { now -> Mast.device.rules(now).filter { it.id == id } to Names.read() }
-    // The block on everything that stands for another device's missing rules.
-    val missing = rememberPolled(5_000, revision, id) { Mast.device.releases().missing.any { it.ruleId == id } }
     val found = read?.first
     val names = read?.second ?: Names.nobody
     val now = rememberNow(1_000)
@@ -61,13 +59,10 @@ fun RuleDetail(nav: Nav, id: String) {
             Text("It no longer applies to anything.", style = MastType.body, color = colors.fog)
             return@Page
         }
-        if (missing == true) {
-            Notice(
-                "Everything is blocked",
-                "This block stands for rules another device set that haven't reached this phone.",
-                "Why, and what you can do",
-            ) { nav.go(Route.MissingRules) }
-            Gap(12.dp)
+        val missingFrom = rule.missingFrom
+        if (missingFrom != null) {
+            MissingRulesBlock(nav, missingFrom)
+            return@Page
         }
         val draft = rule.draft
         val (status, holding) = ruleStatus(rule, now, names)
@@ -259,4 +254,23 @@ fun RuleDetail(nav: Nav, id: String) {
             }
         }
     }
+}
+
+/**
+ * The page of the block that stands for another device's missing rules. Nobody
+ * made it, so it has no dates, removal or copy: only what it is and the way to
+ * the screen that can end it.
+ */
+@Composable
+private fun MissingRulesBlock(nav: Nav, device: String) {
+    Text(ReleaseWords.title(device), style = MastType.headline, color = colors.ink, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+    Text(ReleaseWords.SENTENCE, style = MastType.sentence, color = colors.ink)
+    Gap(20.dp)
+    Text("Holding", style = MastType.strong, color = colors.brass)
+    Gap(20.dp)
+    Divider()
+    Gap(12.dp)
+    Text(ReleaseWords.standsFor(device), style = MastType.body, color = colors.ink)
+    Gap(8.dp)
+    TextAction("Why, and what you can do") { nav.go(Route.MissingRules) }
 }

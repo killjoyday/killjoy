@@ -368,8 +368,8 @@ fun RuleRow(rule: RuleView, words: RuleWords, now: Long, showSentence: Boolean =
             .padding(vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Text(words.title(rule.draft, now), style = MastType.strong, color = colors.ink)
-        if (showSentence) Quiet(words.sentence(rule.draft, now))
+        Text(words.title(rule, now), style = MastType.strong, color = colors.ink)
+        if (showSentence) Quiet(words.sentence(rule, now))
         val line = listOfNotNull(status.takeIf { it.isNotEmpty() }, origin).joinToString(" · ")
         if (line.isNotEmpty()) {
             Text(line, style = MastType.small, color = if (holding) colors.brass else colors.fog)

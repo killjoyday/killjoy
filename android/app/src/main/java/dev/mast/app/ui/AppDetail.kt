@@ -70,7 +70,7 @@ fun AppDetail(nav: Nav, app: String) {
         val exempt = dev.mast.app.MastApp.enforcer.isExempt(app)
         // The rules holding it now, by the names the rows below use.
         val holding = data.stopping.map { stop ->
-            data.rules.firstOrNull { it.id == stop.ruleId }?.let { words.title(it.draft, now) } ?: stop.ruleName.ifBlank { "a rule" }
+            data.rules.firstOrNull { it.id == stop.ruleId }?.let { words.title(it, now) } ?: stop.ruleName.ifBlank { "a rule" }
         }
         Gap(20.dp)
         Text(

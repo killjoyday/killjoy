@@ -29,6 +29,16 @@ import uniffi.mast_ffi.ReleasesView
 object ReleaseWords {
     fun name(name: String): String = name.ifBlank { "an unnamed device" }
 
+    /** The name of the block that stands for a device's missing rules. */
+    fun title(device: String): String = "Missing rules from ${name(device)}"
+
+    /** What that block is, on its own page. */
+    fun standsFor(device: String): String =
+        "Nobody made this rule. It stands for rules ${name(device)} set that haven't reached this phone, so it can't be removed like a rule."
+
+    /** What that block does, in place of a rule's sentence. */
+    const val SENTENCE = "Everything is blocked until they reach this phone or are given up."
+
     fun why(m: MissingRulesView): String =
         if (m.pruned) {
             "${name(m.name).replaceFirstChar(Char::uppercase)} asked the relay to delete rules it may not, so they can't be read back."
