@@ -307,7 +307,7 @@ footer.foot a {
 
 .notice.warn {
   background: var(--fill);
-  border-left: 3px solid var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
 }
 
 .notice.danger {
@@ -444,7 +444,8 @@ label.field > span:first-child {
 
 .radio-group {
   border: 0;
-  margin: 0;
+  margin-inline: 0;
+  margin-bottom: 0;
   padding: 0;
 }
 

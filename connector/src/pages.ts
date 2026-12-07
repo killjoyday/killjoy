@@ -83,7 +83,7 @@ footer.foot a { color: var(--text-2); }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .code { font-family: var(--mono); font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: 0.08em; padding: 14px 0; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
 .notice { padding: 10px 14px; border-radius: var(--radius); background: var(--fill); font-size: 14px; }
-.notice.warn { border-left: 3px solid var(--warn); }
+.notice.warn { border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); }
 .notice.danger { background: var(--danger-soft); }
 .hidden { display: none; }
 .divider { border: 0; border-top: 1px solid var(--rule); margin: 20px 0; }

@@ -3,8 +3,30 @@
 
 import { equalBytes, utf8 } from "../../sdk/ts/src/encoding.ts";
 
-export const STRICT_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+/**
+ * The page policy. `formTargets` are the other places a form on the page may
+ * end up: Chromium applies `form-action` to the redirects that follow a
+ * submission, and the authorize forms redirect to the accounts service and to
+ * the AI app's redirect address.
+ */
+export function pageCsp(formTargets: readonly string[] = []): string {
+  const targets = ["'self'", ...formTargets].join(" ");
+  return `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action ${targets}; frame-ancestors 'none'; base-uri 'none'`;
+}
+
+export const STRICT_CSP = pageCsp();
+
+/** A `form-action` source for an address: its origin for http(s), its scheme otherwise. */
+export function formTarget(address: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol === "http:" || url.protocol === "https:") return url.origin;
+  return /^[a-z][a-z0-9+.-]*:$/.test(url.protocol) ? url.protocol : undefined;
+}
 
 export const SECURITY_HEADERS: Record<string, string> = {
   "content-security-policy": STRICT_CSP,

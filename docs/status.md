@@ -80,7 +80,7 @@ Updated as work lands. Newest first.
 
 ## In progress
 
-- **The hosted connector** (`docs/connector.md`): an MCP server at `mcp.mast.day` that Claude, ChatGPT and other AI apps sign in to through `accounts.mast.day`. Design written 2026-12-08. Both halves are built and merged: the connector Worker (`connector/`) and the accounts side (the agent link, the consent page, Connections on the account page, names on devices). Not yet deployed.
+- **The hosted connector** (`docs/connector.md`): an MCP server at `mcp.mast.day` that Claude, ChatGPT and other AI apps sign in to through `accounts.mast.day`. Deployed 2026-12-08 and run end to end against the deployed relay and accounts service with a scripted OAuth client: registration, sign-in and consent, token and refresh, the tool list, reading rules and usage, a block naming the connection as approver, granting its unlock request, a block over the grant's limit being refused, and Disconnect on the account page. Not yet run: a real Claude or ChatGPT client, consent on a passkey-locked account, connecting by a code on a device, and Renew access. Known gap: after Disconnect the connector is refused at once, but a device keeps listing the connection until its next account refresh, up to 15 minutes.
 
 ## Next
 

@@ -18,9 +18,11 @@ import {
   checkSameOrigin,
   clearAuthCookie,
   constantTimeEqual,
+  formTarget,
   htmlResponse,
   isValidRelayUrl,
   makeAuthCookie,
+  pageCsp,
   parseCookies,
   readFormBody,
   redirectResponse,
@@ -75,6 +77,14 @@ function newBindToken(): string {
 
 function hashBindToken(token: string): string {
   return b64(sha256(utf8(token)));
+}
+
+/** A page with the authorize forms, which may redirect to the accounts service or back to the AI app. */
+function formPage(env: Env, tx: AuthTx, html: string, status = 200, headers: Record<string, string> = {}): Response {
+  const targets = [formTarget(env.ACCOUNTS_URL), formTarget(tx.authRequest.redirectUri)].filter(
+    (t): t is string => t !== undefined,
+  );
+  return htmlResponse(html, status, { ...headers, "content-security-policy": pageCsp(targets) });
 }
 
 async function saveTx(kv: KVNamespace, tx: AuthTx): Promise<void> {
@@ -254,7 +264,7 @@ async function handleDefaultRoutes(request: Request, env: Env, oauthApi: OAuthHe
     };
     await saveTx(env.OAUTH_KV, tx);
 
-    return htmlResponse(
+    return formPage(env, tx,
       renderAuthorizePage({
         txId,
         appName: tx.appName,
@@ -282,7 +292,7 @@ async function handleDefaultRoutes(request: Request, env: Env, oauthApi: OAuthHe
       );
     }
     if (!env.ACCOUNTS) {
-      return htmlResponse(
+      return formPage(env, tx,
         renderAuthorizePage({
           txId: tx.txId,
           appName: tx.appName,
@@ -430,7 +440,7 @@ async function handleDefaultRoutes(request: Request, env: Env, oauthApi: OAuthHe
 
     const relay = (form.get("relay") ?? env.DEFAULT_RELAY_URL).trim();
     if (!isValidRelayUrl(relay)) {
-      return htmlResponse(
+      return formPage(env, tx,
         renderAuthorizePage({
           txId: tx.txId,
           appName: tx.appName,
@@ -458,7 +468,7 @@ async function handleDefaultRoutes(request: Request, env: Env, oauthApi: OAuthHe
     tx.clientId = pairing.clientId;
     await saveTx(env.OAUTH_KV, tx);
 
-    return htmlResponse(
+    return formPage(env, tx,
       renderPairingPage({
         txId: tx.txId,
         appName: tx.appName,
@@ -543,7 +553,7 @@ async function handleDefaultRoutes(request: Request, env: Env, oauthApi: OAuthHe
     if (wantsJson) {
       return withSecurityHeaders(Response.json({ status: "waiting" }));
     }
-    return htmlResponse(
+    return formPage(env, tx,
       renderPairingPage({
         txId: tx.txId,
         appName: tx.appName,

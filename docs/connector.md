@@ -122,6 +122,10 @@ Devices list a connection under its app's name, with its access in words, like a
 
 Workers rate limiting per network address on `/register`, `/authorize` and `/token`, and per connection on `/mcp`. The relay's quotas for apps and agents apply to what a connection writes (`docs/relay.md`).
 
+Disconnecting takes effect at the relay at once: the connection's next call is refused. A device re-reads the account's clients every 15 minutes, so it can go on listing the connection for that long.
+
+The pages that post a form (`/authorize`, `/authorize/pair`) send a `form-action` that names the accounts service and the AI app's redirect address as well as the connector, because Chromium applies `form-action` to the redirect that follows a form post.
+
 ## Tests
 
 - `connector/test`: the OAuth flow with a scripted AI app; each tool against a local relay and a real `mastd` (as `web/e2e-app` does), comparing answers with `mast` on the device; the grant's limits shown in the tool list and enforced by the device; a revoked connection deleting itself; sealed storage unreadable without the key.

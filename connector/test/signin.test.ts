@@ -148,6 +148,14 @@ async function startSignInAuth(appName = "Claude") {
 
   const authRes = await SELF.fetch(authUrl.toString());
   expect(authRes.status).toBe(200);
+  // Chromium applies form-action to the redirects after a form is sent, so
+  // the page must name the accounts service and the AI app's redirect origin.
+  const formAction = /form-action ([^;]*)/.exec(authRes.headers.get("content-security-policy") ?? "")?.[1] ?? "";
+  const targets = formAction.split(" ");
+  expect(targets).toHaveLength(3);
+  expect(targets[0]).toBe("'self'");
+  expect(targets[1]).toMatch(/^https?:\/\/[^/]+$/);
+  expect(targets[2]).toBe(new URL(redirectUri).origin);
   const cookie = extractCookie(authRes);
   const html = await authRes.text();
   expect(html).toContain("Sign in with Mast");
