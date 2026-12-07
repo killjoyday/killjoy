@@ -80,6 +80,14 @@ A record is checked one way for encrypting and another for reading.
 
 **Rotation.** The device that revokes another announces a new epoch of every stream at once, above every epoch listed for it, and wraps it to the remaining readers. Its record's `issued_at` is after every revocation it knows of. Any device that may issue also checks, whenever it refreshes the account, that the epoch it encrypts to wasn't announced (by `issued_at`) at or before the revocation of a client that could read the stream; if it was, it rotates that stream. So a rotation cut off half way, or never made by an older build, is made by the next device to refresh, and no device keeps encrypting to a key a removed client holds. An announcement refused because the epoch is taken is left to that check: if the record that took it is one to encrypt to, nothing more is needed; if it isn't (its issuer was revoked), the check finds the stream still stale and rotates above it.
 
+**Asking for a key.** A device lists in its `core/heartbeat` the stream epochs it may read, whose records pass the reading check, but that it holds no key for:
+
+```json
+{ "wants_keys": [{ "stream": "s_…", "epoch": 3 }] }
+```
+
+The field is left out when the list is empty. A device that holds one of those keys wraps it to the asker, if the asker's grant lets it read the stream now, as it would for a device it admits. While its list isn't empty a device refreshes the account every 30 seconds, so it takes the key soon after it is wrapped. This is how a device admitted by a device that never gave it a key (an older build that refused a revoked device's keys, or one whose wraps didn't reach the relay) gets it from another. It gives the relay nothing it couldn't already see from which wrapped keys exist. Older builds ignore the field, as any unknown one: they neither ask nor answer.
+
 `docs/security.md`, "Stream keys of a revoked device", says why these rules and what a relay can do with them.
 
 The private key is wrapped to each reader with HPKE: `info = "mast/keywrap/v1"`, `aad = stream + "\n" + epoch + "\n" + reader client id`, plaintext = the 32-byte X25519 private key in its clamped form (RFC 7748: the low three bits of the first byte cleared, the top bit of the last byte cleared and the bit below it set). Clamping doesn't change the key, but it fixes its bytes, so every implementation wraps the same plaintext; `testdata/vectors/stream_key.json` has an example.

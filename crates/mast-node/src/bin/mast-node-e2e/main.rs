@@ -1043,11 +1043,12 @@ async fn holds_every_block(device: &Device) -> Result<bool> {
 /// - N2 joins and must hold every device's rules: before the fix it refused
 ///   K's keys, because K is revoked now, dropped K's block and counted K as
 ///   missing rules, blocking everything.
-/// - N joins through a proxy that won't hand over K's keys: N blocks
+/// - R admits N through a proxy that drops K's keys: N blocks
 ///   everything and says which device's rules it can't read and why. Its
 ///   store is then put in the state a device on an older build was left in
-///   (no note of why), and once the keys are handed over, N recovers by
-///   itself when it starts again.
+///   (no note of why). Its admitter's wraps of K's keys never reached the
+///   relay, so N asks for them in its heartbeat, a device that holds them
+///   wraps them to N, and N recovers by itself.
 async fn revoked_keys_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
     let proxy = Proxy::start(relay).await?;
     let k = Device::open(dir, "keymaker")?;
@@ -1119,6 +1120,9 @@ async fn revoked_keys_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()
     {
         bail!("R doesn't list K as revoked");
     }
+    // R lists the stream keys through the proxy, which learns who announced
+    // which epoch from it.
+    r.node.refresh_account().await?;
     let k_epochs: Vec<u64> = proxy
         .issuers()
         .into_iter()
@@ -1174,19 +1178,19 @@ async fn revoked_keys_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()
     .await?;
     ok("N2 reads what was sealed to K's keys and blocks only what the rules name");
 
+    // R admits N, both through the proxy, which drops R's wraps of K's keys
+    // to N and won't hand N any wrap of them.
     proxy.hold(Hold::WrappedKeys {
         issuer: k_id.clone(),
     });
     let n = Device::open(dir, "keyless")?;
-    pair(proxy.url(), a, &n).await?;
+    pair(proxy.url(), &r, &n).await?;
     wait_for(
         "N, with none of K's keys, blocks everything and says it can't read K's rules",
         SYNC,
         || async {
-            let unreadable = n
-                .node
-                .releases()
-                .await?
+            let releases = n.node.releases().await?;
+            let unreadable = releases
                 .missing
                 .iter()
                 .any(|m| m.device == k_id && m.unreadable && m.blocking);
@@ -1200,14 +1204,15 @@ async fn revoked_keys_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()
     ok("N blocks everything and names K as the device whose rules it can't read");
 
     // What a device on an older build was left with: K's keys refused, K's
-    // events dropped, and no note of why.
+    // events dropped, and no note of why. No wrap of K's keys to N is on the
+    // relay: N's heartbeat asks for them, and A or R wraps them to N.
     n.stop().await?;
     mast_store::Store::open(dir.join("keyless").join("node.db"))?.kv_delete("node/unreadable")?;
     proxy.release();
     let n = Device::open(dir, "keyless")?;
     wait_for(
-        "N, started again with K's keys on offer, takes them, reads K's rules and lifts the block on everything",
-        SYNC,
+        "N, started again, asks for K's keys, is given them, reads K's rules and lifts the block on everything",
+        Duration::from_secs(90),
         || holds_every_block(&n),
     )
     .await?;

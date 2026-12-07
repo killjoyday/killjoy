@@ -38,10 +38,11 @@ pub enum Hold {
     /// Not a hold: `client`'s grants listed as registered `by_ms` later
     /// (earlier, if negative) than the relay registered them.
     Restamp { client: ClientId, by_ms: i64 },
-    /// The keys `issuer` announced, wrapped to whoever asks: `GET` answers
-    /// `not_found`, as if nobody had wrapped them to it. The proxy learns
-    /// who announced which stream epoch from the `GET /streams` answers
-    /// that pass through it.
+    /// The keys `issuer` announced, wrapped to anyone: `GET` answers
+    /// `not_found`, as if nobody had wrapped them, and a `PUT` of one is
+    /// answered as if the relay took it but never reaches the relay. The
+    /// proxy learns who announced which stream epoch from the
+    /// `GET /streams` answers that pass through it.
     WrappedKeys { issuer: ClientId },
     /// Every announcement of a stream key (`PUT .../keys/{epoch}`) fails
     /// before it reaches the relay.
@@ -193,9 +194,10 @@ fn key_path(path: &str) -> Option<(String, u64, Option<String>)> {
     }
 }
 
-/// Whether to refuse a request for a stream key instead of passing it on,
-/// and how: a wrapped key held back is `not_found`, an announcement held
-/// back fails as an unavailable relay would.
+/// Whether to answer a request for a stream key instead of passing it on,
+/// and how: a wrapped key held back is `not_found`, one sent is taken and
+/// dropped, and an announcement held back fails as an unavailable relay
+/// would.
 fn refuse_key(
     shared: &Mutex<Shared>,
     method: &str,
@@ -203,7 +205,7 @@ fn refuse_key(
 ) -> Option<(u16, &'static str, &'static str)> {
     let mut shared = lock(shared);
     match (method, reader) {
-        ("GET", Some(_)) => {
+        ("GET" | "PUT", Some(_)) => {
             let issuer = shared.issuers.get(&(stream.clone(), epoch)).cloned()?;
             let held = shared.holds.iter().any(
                 |hold| matches!(hold, Hold::WrappedKeys { issuer: i } if i.as_str() == issuer),
@@ -215,7 +217,11 @@ fn refuse_key(
             if !shared.withheld.contains(&id) {
                 shared.withheld.push(id);
             }
-            Some((404, "not_found", "no wrapped key"))
+            if method == "PUT" {
+                Some((200, "", ""))
+            } else {
+                Some((404, "not_found", "no wrapped key"))
+            }
         }
         ("PUT", None) if shared.holds.contains(&Hold::KeyAnnouncements) => {
             Some((503, "unavailable", "held by the proxy"))
@@ -224,9 +230,14 @@ fn refuse_key(
     }
 }
 
-/// An answer the proxy makes up instead of asking the relay.
+/// An answer the proxy makes up instead of asking the relay: an error, or
+/// for status 200 the relay's answer to a `PUT` it took.
 async fn answer(stream: &mut TcpStream, status: u16, code: &str, message: &str) -> Result<()> {
-    let body = serde_json::json!({ "error": { "code": code, "message": message } }).to_string();
+    let body = if status == 200 {
+        serde_json::json!({ "registered_at": 0 }).to_string()
+    } else {
+        serde_json::json!({ "error": { "code": code, "message": message } }).to_string()
+    };
     let head = format!(
         "HTTP/1.1 {status} Proxy\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         body.len()

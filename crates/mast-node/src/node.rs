@@ -16,7 +16,7 @@ use mast_model::{
     AccountId, Attestation, Body, Cancel, ClientId, ClientKind, CoreEvent, Decoded, EventId,
     GrantPayload, Mapping, PairingRequest, PairingResponse, PersonAdmitted, PersonAnswer,
     PersonInvite, Receipt, ReceiptKind, Release, Report, Retire, RevocationPayload, Rule, RuleId,
-    RuleKind, SilencePolicy, StreamClass, StreamId, TimeMs, GRANT_VERSION, MODEL_VERSION,
+    RuleKind, SilencePolicy, StreamClass, StreamId, StreamOp, TimeMs, GRANT_VERSION, MODEL_VERSION,
 };
 use mast_platform::{Observation, ObservationKind, ObservationStream, Outcome, Platform};
 use mast_store::{
@@ -334,6 +334,8 @@ impl Node {
             revoked,
             relay_error: revoked.then(|| REVOKED_MESSAGE.to_owned()),
             dropped: 0,
+            key_requests: false,
+            keys_answered: BTreeSet::new(),
             published: Published::default(),
             desktop_foreground: None,
             desktop_active: true,
@@ -1576,6 +1578,9 @@ impl Node {
                 st.store.set_sync_cursor(max)?;
             }
         }
+        if let Err(error) = self.answer_key_requests().await {
+            self.note_error(&error);
+        }
         self.evaluate().await
     }
 
@@ -1693,6 +1698,9 @@ impl Node {
             let mut st = self.state()?;
             let now = st.now();
             st.account.refresh_public(&records, now);
+            // Notes of keys that have arrived go before working out who is
+            // missing rules; reading again notes again what still fails.
+            st.forget_readable()?;
             st.refresh_facts();
             !st.facts.rules_missing.is_empty()
         };
@@ -1708,20 +1716,114 @@ impl Node {
                 self.evaluate().await?;
             }
         }
-        self.state()?.forget_readable()
+        // Ask for the keys this device still lacks at once, rather than at
+        // the next heartbeat, when what it asks for has changed.
+        let mut st = self.state()?;
+        if st.wanted_keys()? != st.published.wants_keys {
+            st.publish_heartbeat()?;
+        }
+        Ok(())
+    }
+
+    /// Wraps the stream keys other clients ask for in their heartbeats
+    /// (`Heartbeat::wants_keys`) to them, if this device holds them and the
+    /// client's grant lets it read the stream now. Each key goes to each
+    /// client once per run of the node. The client fetches it at its next
+    /// refresh, which it makes every 30 seconds while it is missing rules.
+    pub(crate) async fn answer_key_requests(&self) -> Result<()> {
+        let (client, account) = self.require_relay()?;
+        let wraps = {
+            let mut st = self.state()?;
+            if !std::mem::take(&mut st.key_requests) {
+                return Ok(());
+            }
+            let now = st.now();
+            let at = st.account.roster.check_time(now);
+            let heartbeats = st.store.query_events(
+                &EventQuery::new()
+                    .kind("core/heartbeat")
+                    .stream(st.account.stream(StreamClass::State, None)),
+            )?;
+            let mut wraps = Vec::new();
+            for event in heartbeats {
+                let Ok(Some(CoreEvent::Heartbeat(heartbeat))) = CoreEvent::from_body(&event.body)
+                else {
+                    continue;
+                };
+                if event.sender == *st.me() || heartbeat.wants_keys.is_empty() {
+                    continue;
+                }
+                let Some(grant) = st
+                    .account
+                    .roster
+                    .grants
+                    .grant_at(&event.sender, at)
+                    .cloned()
+                else {
+                    continue;
+                };
+                let Ok(reader_key) = EncPublicKey::from_b64(&grant.enc_key) else {
+                    continue;
+                };
+                for wanted in heartbeat.wants_keys {
+                    let asked = (event.sender.clone(), wanted.stream.clone(), wanted.epoch);
+                    if st.keys_answered.contains(&asked)
+                        || !grant.allows(&wanted.stream, StreamOp::Read)
+                    {
+                        continue;
+                    }
+                    let Some(pair) = st
+                        .account
+                        .private
+                        .get(&(wanted.stream.clone(), wanted.epoch))
+                    else {
+                        continue;
+                    };
+                    let wrapped = wrap_stream_key(
+                        pair,
+                        &wanted.stream,
+                        wanted.epoch,
+                        &event.sender,
+                        &reader_key,
+                    )?;
+                    wraps.push((asked, wrapped));
+                }
+            }
+            wraps
+        };
+        for ((reader, stream, epoch), wrapped) in wraps {
+            client
+                .put_wrapped_key(&account, &stream, epoch, &reader, &wrapped)
+                .await?;
+            self.state()?.keys_answered.insert((reader, stream, epoch));
+        }
+        Ok(())
     }
 
     /// Refreshes the account, then rotates any stream whose key a removed
     /// client could hold ([`Node::rotate_stale_keys`]).
     async fn refresh_and_rotate(&self) -> Result<()> {
         self.refresh_account().await?;
-        self.rotate_stale_keys().await
+        self.rotate_stale_keys().await?;
+        self.answer_key_requests().await
     }
 
     /// Catches up if this device is missing another device's `rules`
     /// events, and evaluates if that changed anything.
     async fn catch_up_if_behind(&self, client: &RelayClient, account: &AccountId) -> Result<()> {
-        let missing = self.state()?.facts.rules_missing.clone();
+        let (missing, lacks_keys) = {
+            let st = self.state()?;
+            (
+                st.facts.rules_missing.clone(),
+                !st.published.wants_keys.is_empty(),
+            )
+        };
+        if lacks_keys {
+            // Another device may have wrapped a key this device asked for:
+            // a refresh fetches it, reads again what was sealed to it, and
+            // catches up on the `rules` stream if still behind.
+            return self.refresh_account().await;
+        }
         if missing.is_empty() {
             return Ok(());
         }

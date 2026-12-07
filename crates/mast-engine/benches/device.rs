@@ -785,6 +785,7 @@ fn day<F: FnMut(Decoded)>(h: &mut History<F>, dice: &mut Dice, day: i64, until: 
                         at,
                         at,
                         CoreEvent::Heartbeat(Heartbeat {
+                            wants_keys: Vec::new(),
                             version: MODEL_VERSION,
                             clock: at,
                             platform: "bench".into(),

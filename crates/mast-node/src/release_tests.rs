@@ -182,6 +182,7 @@ impl Fixture {
             StreamClass::State,
             received,
             CoreEvent::Heartbeat(Heartbeat {
+                wants_keys: Vec::new(),
                 version: MODEL_VERSION,
                 clock: received,
                 platform: "test".into(),

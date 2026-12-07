@@ -127,6 +127,7 @@ fn event() -> Value {
     );
     // A valid heartbeat, so a reader that checks core bodies accepts it.
     let body = CoreEvent::Heartbeat(Heartbeat {
+        wants_keys: Vec::new(),
         version: 1,
         clock: TimeMs(T0 - 2_000),
         platform: "linux".into(),
@@ -1829,13 +1830,19 @@ fn model() -> Value {
             value: 1234.5,
         }),
         CoreEvent::Heartbeat(Heartbeat {
+            wants_keys: Vec::new(),
             version: 1,
             clock: TimeMs(T0 - 2_000),
             platform: "linux".into(),
             rules: None,
         }),
-        // A heartbeat that also carries its sender's rules log.
+        // A heartbeat that also carries its sender's rules log and asks for
+        // a stream key.
         CoreEvent::Heartbeat(Heartbeat {
+            wants_keys: vec![mast_model::WantedKey {
+                stream: id(StreamId::new_unchecked, "s_", "app stream"),
+                epoch: 2,
+            }],
             version: 1,
             clock: TimeMs(T0 - 1_000),
             platform: "android".into(),

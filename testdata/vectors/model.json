@@ -566,7 +566,13 @@
           "count": 3,
           "hash": "fwETyzIbweztBUWF1YbXE3F1AVL1wU2pxBsvxnz0jUw"
         },
-        "version": 1
+        "version": 1,
+        "wants_keys": [
+          {
+            "epoch": 2,
+            "stream": "s_evtmvkytnqmb4ptyrag4vianme"
+          }
+        ]
       },
       "time": 1796100031000,
       "type": "core/heartbeat"

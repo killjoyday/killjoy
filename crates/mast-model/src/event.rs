@@ -502,6 +502,19 @@ pub struct Heartbeat {
     /// that holds fewer knows it is missing some. See [`RulesLog`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<RulesLog>,
+    /// Stream epochs this device may read but holds no key for: listed,
+    /// announced by a device that could, and never wrapped to it (or the
+    /// wrap was wrong). A device that holds one of them wraps it to this
+    /// device (`docs/protocol.md`, "Stream keys").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wants_keys: Vec<WantedKey>,
+}
+
+/// A stream epoch a device asks for the key of in its heartbeat.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct WantedKey {
+    pub stream: StreamId,
+    pub epoch: u32,
 }
 
 /// How many `core/rule`, `core/retire`, `core/cancel`, `core/mapping`,
