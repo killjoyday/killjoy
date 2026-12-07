@@ -37,6 +37,10 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; tracked for mast-linux zbus upgrade" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; tracked for mast-linux zbus upgrade" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; tracked for mast-linux zbus upgrade" },
+    # basic-toml is archived. It reaches the tree only through askama_derive,
+    # which UniFFI's binding generator uses at build time to read its own
+    # configuration; nothing a device runs parses TOML with it.
+    { id = "RUSTSEC-2026-0374", reason = "basic-toml unmaintained; build-time only, through askama_derive (UniFFI bindgen)" },
 ]
 
 [licenses]
