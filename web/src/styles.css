@@ -2463,6 +2463,14 @@ pre.command.wrap {
   gap: 28px;
 }
 
+@media (min-width: 720px) {
+  .onboarding {
+    justify-content: center;
+    gap: 52px;
+    padding: 56px 24px;
+  }
+}
+
 .onboarding-wordmark {
   display: flex;
   align-items: center;

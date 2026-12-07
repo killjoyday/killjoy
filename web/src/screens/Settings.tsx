@@ -138,13 +138,15 @@ export function Settings({ incognitoAllowed, onRunSetup }: SettingsProps = {}) {
         <Fact
           label="Saved places"
           value={
-            inside.length > 0
-              ? `${placesCount} (at ${list(inside.slice(0, 2))})`
-              : placesCount === 0
-                ? 'None yet'
-                : placesCount === 1
-                  ? '1 place'
-                  : `${placesCount} places`
+            extra.loading && !extra.data
+              ? 'Loading…'
+              : inside.length > 0
+                ? `${placesCount} (at ${list(inside.slice(0, 2))})`
+                : placesCount === 0
+                  ? 'None yet'
+                  : placesCount === 1
+                    ? '1 place'
+                    : `${placesCount} places`
           }
           tone={inside.length > 0 ? 'tide' : undefined}
         />

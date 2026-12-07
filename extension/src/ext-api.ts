@@ -112,10 +112,12 @@ export class ExtensionApi extends Api {
   }
 
   override async request<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+    const normalized = path.startsWith("/") ? path : `/${path}`;
+    const fullPath = normalized.startsWith("/v1/") || normalized === "/v1" ? normalized : `/v1${normalized}`;
     const payload =
       body !== undefined
-        ? { type: "mast/api", method, path, body }
-        : { type: "mast/api", method, path };
+        ? { type: "mast/api", method, path: fullPath, body }
+        : { type: "mast/api", method, path: fullPath };
 
     const resp = await sendRuntimeMessage<MastApiResponse>(payload);
     if (!resp || typeof resp !== "object" || typeof resp.status !== "number") {

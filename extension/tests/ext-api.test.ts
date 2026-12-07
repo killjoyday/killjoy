@@ -90,10 +90,10 @@ describe("ext-api", () => {
   it("sends GET and POST requests over mast/api and unwraps responses", async () => {
     responder = (msg) => {
       const m = msg as { method: string; path: string; body?: unknown };
-      if (m.method === "GET" && m.path === "/v1/state") {
-        return { status: 200, body: { now: 1234, rules: [] } };
+      if (m.method === "GET" && m.path === "/v1/status") {
+        return { status: 200, body: { version: "0.1.0", now: 1234 } };
       }
-      if (m.method === "POST" && m.path === "/v1/pass") {
+      if (m.method === "POST" && m.path === "/v1/rules/r1/way") {
         return { status: 200, body: { ok: true, echo: m.body } };
       }
       return { status: 404, body: { error: { code: "not_found", message: "No route" } } };
@@ -103,19 +103,19 @@ describe("ext-api", () => {
     const reach: string[] = [];
     api.onReachability((r) => reach.push(r));
 
-    const state = await api.request<{ now: number }>("GET", "/v1/state");
-    expect(state.now).toBe(1234);
-    expect(sentMessages[0]).toEqual({ type: "mast/api", method: "GET", path: "/v1/state" });
+    const status = await api.status();
+    expect(status.now).toBe(1234);
+    expect(sentMessages[0]).toEqual({ type: "mast/api", method: "GET", path: "/v1/status" });
 
-    const res = await api.request<{ ok: boolean; echo: unknown }>("POST", "/v1/pass", {
-      rule: "r1",
+    const res = await api.request<{ ok: boolean; echo: unknown }>("POST", "/rules/r1/way", {
+      use: { kind: "pass" },
     });
-    expect(res).toEqual({ ok: true, echo: { rule: "r1" } });
+    expect(res).toEqual({ ok: true, echo: { use: { kind: "pass" } } });
     expect(sentMessages[1]).toEqual({
       type: "mast/api",
       method: "POST",
-      path: "/v1/pass",
-      body: { rule: "r1" },
+      path: "/v1/rules/r1/way",
+      body: { use: { kind: "pass" } },
     });
     expect(reach).toEqual(["ok", "ok"]);
   });
