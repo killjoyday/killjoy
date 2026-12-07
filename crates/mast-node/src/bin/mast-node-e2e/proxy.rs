@@ -47,6 +47,9 @@ pub enum Hold {
     /// Every announcement of a stream key (`PUT .../keys/{epoch}`) fails
     /// before it reaches the relay.
     KeyAnnouncements,
+    /// Drops every frame on open WebSockets without closing them, and accepts
+    /// new connections without answering or closing them until released.
+    Silence,
 }
 
 #[derive(Default)]
@@ -57,6 +60,8 @@ struct Shared {
     withheld: Vec<String>,
     /// Who announced each stream epoch, as listed so far.
     issuers: std::collections::HashMap<(String, u64), String>,
+    /// Wakes connections parked by [`Hold::Silence`] when `release` runs.
+    unblocked: Arc<tokio::sync::Notify>,
 }
 
 pub struct Proxy {
@@ -74,6 +79,8 @@ impl Proxy {
         let upstream = upstream.trim_end_matches('/').to_owned();
         let http = reqwest::Client::builder()
             .no_proxy()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .read_timeout(std::time::Duration::from_secs(30))
             .build()
             .context("an HTTP client for the proxy")?;
         let task = tokio::spawn({
@@ -103,7 +110,9 @@ impl Proxy {
 
     /// Stops holding anything back.
     pub fn release(&self) {
-        lock(&self.shared).holds.clear();
+        let mut shared = lock(&self.shared);
+        shared.holds.clear();
+        shared.unblocked.notify_waiters();
     }
 
     /// What has been left out of an answer so far.
@@ -282,12 +291,34 @@ fn filter_grants(shared: &Mutex<Shared>, listed: &mut Value) {
     }
 }
 
+fn is_silent(shared: &Mutex<Shared>) -> bool {
+    lock(shared).holds.contains(&Hold::Silence)
+}
+
 async fn serve(
-    stream: TcpStream,
+    mut stream: TcpStream,
     upstream: &str,
     http: &reqwest::Client,
     shared: &Mutex<Shared>,
 ) -> Result<()> {
+    if is_silent(shared) {
+        let notify = lock(shared).unblocked.clone();
+        let mut buf = [0u8; 1024];
+        loop {
+            let notified = notify.notified();
+            if !is_silent(shared) {
+                return Ok(());
+            }
+            tokio::select! {
+                _ = notified => return Ok(()),
+                res = stream.read(&mut buf) => {
+                    if matches!(res, Ok(0) | Err(_)) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
     // Look at the request's head without taking it, to tell a WebSocket
     // upgrade (which tungstenite reads itself) from plain HTTP.
     let mut peeked = vec![0u8; 16 * 1024];
@@ -474,15 +505,24 @@ async fn subscription(stream: TcpStream, upstream: &str, shared: &Mutex<Shared>)
             message = from_device.next() => match message {
                 Some(Ok(message)) => {
                     let close = message.is_close();
-                    to_relay.send(message).await?;
                     if close {
+                        if !is_silent(shared) {
+                            let _ = to_relay.send(message).await;
+                        }
                         return Ok(());
                     }
+                    if is_silent(shared) {
+                        continue;
+                    }
+                    to_relay.send(message).await?;
                 }
                 _ => return Ok(()),
             },
             message = from_relay.next() => match message {
                 Some(Ok(Message::Text(text))) => {
+                    if is_silent(shared) {
+                        continue;
+                    }
                     let mut parsed: Value = serde_json::from_str(text.as_str())?;
                     if parsed["t"] == "events" {
                         if let Some(events) = parsed["events"].as_array_mut() {
@@ -498,6 +538,9 @@ async fn subscription(stream: TcpStream, upstream: &str, shared: &Mutex<Shared>)
                     to_device.send(Message::Text(text)).await?;
                 }
                 Some(Ok(message)) => {
+                    if is_silent(shared) {
+                        continue;
+                    }
                     let close = message.is_close();
                     to_device.send(message).await?;
                     if close {
@@ -505,7 +548,9 @@ async fn subscription(stream: TcpStream, upstream: &str, shared: &Mutex<Shared>)
                     }
                 }
                 _ => {
-                    let _ = to_device.close().await;
+                    if !is_silent(shared) {
+                        let _ = to_device.close().await;
+                    }
                     return Ok(());
                 }
             },

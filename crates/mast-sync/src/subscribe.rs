@@ -69,8 +69,9 @@ pub(crate) async fn connect_subscription(
     signer: &dyn Signer,
     account: &AccountId,
     after: u64,
-    ping_interval: Duration,
+    config: SubscribeConfig,
 ) -> Result<Subscription, SyncError> {
+    let ws_path = format!("/v1/accounts/{account}/subscribe");
     let ws_url = build_signed_ws_url(
         base_url,
         signer,
@@ -79,12 +80,18 @@ pub(crate) async fn connect_subscription(
         local_now_ms(),
     )?;
 
-    let (ws_stream, _response) = connect_async(ws_url.as_str())
-        .await
-        .map_err(map_connect_error)?;
+    let connect_timeout = config.connect_timeout.max(Duration::from_millis(10));
+    let (ws_stream, _response) =
+        tokio::time::timeout(connect_timeout, connect_async(ws_url.as_str()))
+            .await
+            .map_err(|_| {
+                SyncError::Transport(format!("GET {ws_path}: websocket connect timed out"))
+            })?
+            .map_err(map_connect_error)?;
 
     let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
-    let ping_interval = ping_interval.max(Duration::from_millis(10));
+    let ping_interval = config.ping_interval.max(Duration::from_millis(10));
+    let pong_timeout = config.pong_timeout.max(Duration::from_millis(10));
 
     tokio::spawn(async move {
         let (mut sink, mut stream) = ws_stream.split();
@@ -94,22 +101,56 @@ pub(crate) async fn connect_subscription(
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // Skip the immediate first tick so we wait one full interval before pinging.
         ticker.tick().await;
+        // Set when a ping is sent and cleared when any frame arrives from the
+        // relay. An already-armed deadline is kept so a later ping cannot push
+        // back an earlier unanswered one.
+        let mut pong_deadline: Option<tokio::time::Instant> = None;
 
         loop {
             tokio::select! {
                 _ = tx.closed() => {
-                    let _ = sink.send(Message::Close(None)).await;
+                    let close_wait = pong_timeout.min(Duration::from_secs(1));
+                    let _ = tokio::time::timeout(close_wait, sink.send(Message::Close(None))).await;
+                    break;
+                }
+                _ = async {
+                    match pong_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let _ = tx.send(Err(SyncError::Transport(
+                        "relay did not answer ping within deadline".into(),
+                    ))).await;
                     break;
                 }
                 _ = ticker.tick() => {
-                    if let Err(err) = sink.send(Message::Text(PING_FRAME.into())).await {
-                        let _ = tx.send(Err(SyncError::Transport(err.to_string()))).await;
-                        break;
+                    match tokio::time::timeout(
+                        pong_timeout,
+                        sink.send(Message::Text(PING_FRAME.into())),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => {
+                            pong_deadline
+                                .get_or_insert_with(|| tokio::time::Instant::now() + pong_timeout);
+                        }
+                        Ok(Err(err)) => {
+                            let _ = tx.send(Err(SyncError::Transport(err.to_string()))).await;
+                            break;
+                        }
+                        Err(_) => {
+                            let _ = tx.send(Err(SyncError::Transport(
+                                "websocket ping send timed out".into(),
+                            ))).await;
+                            break;
+                        }
                     }
                 }
                 maybe_msg = stream.next() => {
                     match maybe_msg {
                         Some(Ok(Message::Text(text))) => {
+                            pong_deadline = None;
                             match serde_json::from_str::<WireServerMessage>(text.as_str()) {
                                 Ok(WireServerMessage::Hello { now, head }) => {
                                     if tx.send(Ok(SubscribeMessage::Hello { now, head })).await.is_err() {
@@ -136,19 +177,38 @@ pub(crate) async fn connect_subscription(
                             }
                         }
                         Some(Ok(Message::Ping(payload))) => {
-                            if let Err(err) = sink.send(Message::Pong(payload)).await {
-                                let _ = tx.send(Err(SyncError::Transport(err.to_string()))).await;
-                                break;
+                            pong_deadline = None;
+                            match tokio::time::timeout(
+                                pong_timeout,
+                                sink.send(Message::Pong(payload)),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {}
+                                Ok(Err(err)) => {
+                                    let _ = tx.send(Err(SyncError::Transport(err.to_string()))).await;
+                                    break;
+                                }
+                                Err(_) => {
+                                    let _ = tx.send(Err(SyncError::Transport(
+                                        "websocket pong send timed out".into(),
+                                    ))).await;
+                                    break;
+                                }
                             }
                         }
-                        Some(Ok(Message::Pong(_))) => {}
+                        Some(Ok(Message::Pong(_))) => {
+                            pong_deadline = None;
+                        }
                         Some(Ok(Message::Binary(_))) => {
                             let _ = tx.send(Err(SyncError::InvalidResponse(
                                 "unexpected binary websocket frame".into(),
                             ))).await;
                             break;
                         }
-                        Some(Ok(Message::Frame(_))) => {}
+                        Some(Ok(Message::Frame(_))) => {
+                            pong_deadline = None;
+                        }
                         Some(Ok(Message::Close(frame))) => {
                             let reason = frame
                                 .map(|f| format!("{} ({})", f.code, f.reason))
@@ -239,10 +299,7 @@ impl ResumingSubscription {
                 }
 
                 let resume_from = shared_seq.load(Ordering::Relaxed);
-                let sub = match client
-                    .subscribe(&account, resume_from, config.ping_interval)
-                    .await
-                {
+                let sub = match client.subscribe(&account, resume_from, config).await {
                     Ok(sub) => sub,
                     Err(err) => {
                         if !err.is_retryable() {
@@ -255,6 +312,15 @@ impl ResumingSubscription {
                             config.max_backoff,
                         );
                         let delay = err.retry_after().map_or(backoff, |ra| backoff.max(ra));
+                        if tx
+                            .send(Ok(SubscribeMessage::Disconnected {
+                                reason: err.to_string(),
+                            }))
+                            .await
+                            .is_err()
+                        {
+                            break 'reconnect;
+                        }
                         attempt = attempt.saturating_add(1);
                         tokio::select! {
                             _ = tx.closed() => break 'reconnect,
@@ -281,6 +347,7 @@ impl ResumingSubscription {
                                                 shared_seq.fetch_max(max_seq, Ordering::Relaxed);
                                             }
                                         }
+                                        SubscribeMessage::Disconnected { .. } => {}
                                     }
                                     if tx.send(Ok(msg)).await.is_err() {
                                         break 'reconnect;
@@ -291,9 +358,29 @@ impl ResumingSubscription {
                                         let _ = tx.send(Err(err)).await;
                                         break 'reconnect;
                                     }
+                                    if tx
+                                        .send(Ok(SubscribeMessage::Disconnected {
+                                            reason: err.to_string(),
+                                        }))
+                                        .await
+                                        .is_err()
+                                    {
+                                        break 'reconnect;
+                                    }
                                     break;
                                 }
-                                None => break,
+                                None => {
+                                    if tx
+                                        .send(Ok(SubscribeMessage::Disconnected {
+                                            reason: "websocket stream ended".into(),
+                                        }))
+                                        .await
+                                        .is_err()
+                                    {
+                                        break 'reconnect;
+                                    }
+                                    break;
+                                }
                             }
                         }
                     }

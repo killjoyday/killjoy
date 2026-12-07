@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use futures_util::{stream, StreamExt, TryStreamExt};
 use mast_api::*;
 use mast_crypto::{
     countersign_grant, encode_payload, ext_stream_for, new_rule_id, rules_log, sign_payload,
@@ -67,6 +68,11 @@ const TIME_CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// The first and longest waits before measuring a time relay that failed.
 const TIME_RETRY_MIN: Duration = Duration::from_secs(5);
 const TIME_RETRY_MAX: Duration = Duration::from_secs(10 * 60);
+
+/// Maximum number of concurrent HTTP requests for stream-key announcements,
+/// key wraps, and wrapped-key fetches so large accounts don't serialize
+/// hundreds of round-trips one by one.
+const KEY_CONCURRENCY: usize = 16;
 
 /// The relay a device with no account keeps time with until the person
 /// chooses (`NodeConfig::time_relay`, `POST /clock/relay`). `None` keeps
@@ -1513,6 +1519,12 @@ impl Node {
                                 self.note_error(&error);
                             }
                         }
+                        Some(Ok(SubscribeMessage::Disconnected { reason })) => {
+                            if let Ok(mut st) = self.state() {
+                                st.connected = false;
+                                st.relay_error = Some(reason);
+                            }
+                        }
                         Some(Err(error)) => {
                             if let Ok(mut st) = self.state() {
                                 st.connected = false;
@@ -1674,26 +1686,44 @@ impl Node {
         // Streams to read again from the start because a key for one of
         // their epochs arrived late: a device that joined before this build,
         // which refused the keys of a revoked device, recovers this way.
-        let mut reread = BTreeSet::new();
-        for (record, known) in missing {
-            let (stream, epoch) = (&record.stream, record.epoch);
-            match client.get_wrapped_key(&account, stream, epoch, &me).await {
-                Ok(wrapped) => {
-                    let mut st = self.state()?;
-                    // A key that doesn't unwrap or isn't the one announced is
-                    // asked for again at the next refresh. Until then what
-                    // was sealed to it is dropped and noted as unreadable,
-                    // which `GET /releases` tells the person.
-                    if let Ok(pair) = st.account.unwrap_key(&record, &wrapped.wrapped) {
-                        st.store
-                            .set_stream_private_key(stream, epoch, pair.to_bytes().as_ref())?;
-                        if known {
-                            reread.insert(stream.clone());
-                        }
+        let fetched: Vec<(StoredStreamKey, bool, Option<String>)> = stream::iter(missing)
+            .map(|(record, known)| {
+                let client = client.clone();
+                let account = account.clone();
+                let me = me.clone();
+                async move {
+                    match client
+                        .get_wrapped_key(&account, &record.stream, record.epoch, &me)
+                        .await
+                    {
+                        Ok(wrapped) => Ok((record, known, Some(wrapped.wrapped))),
+                        Err(error) if not_found(&error) => Ok((record, known, None)),
+                        Err(error) => Err(NodeError::from(error)),
                     }
                 }
-                Err(error) if not_found(&error) => {}
-                Err(error) => return Err(error.into()),
+            })
+            .buffer_unordered(KEY_CONCURRENCY)
+            .try_collect()
+            .await?;
+        let mut reread = BTreeSet::new();
+        for (record, known, wrapped) in fetched {
+            let Some(wrapped) = wrapped else {
+                continue;
+            };
+            let mut st = self.state()?;
+            // A key that doesn't unwrap or isn't the one announced is
+            // asked for again at the next refresh. Until then what
+            // was sealed to it is dropped and noted as unreadable,
+            // which `GET /releases` tells the person.
+            if let Ok(pair) = st.account.unwrap_key(&record, &wrapped) {
+                st.store.set_stream_private_key(
+                    &record.stream,
+                    record.epoch,
+                    pair.to_bytes().as_ref(),
+                )?;
+                if known {
+                    reread.insert(record.stream);
+                }
             }
         }
         let behind = {
@@ -1794,9 +1824,17 @@ impl Node {
             wraps
         };
         for ((reader, stream, epoch), wrapped) in wraps {
-            client
+            if let Err(error) = client
                 .put_wrapped_key(&account, &stream, epoch, &reader, &wrapped)
-                .await?;
+                .await
+            {
+                // Leave the flag set so the next refresh or receive retries
+                // any wraps that didn't reach the relay.
+                if let Ok(mut st) = self.state() {
+                    st.key_requests = true;
+                }
+                return Err(error.into());
+            }
             self.state()?.keys_answered.insert((reader, stream, epoch));
         }
         Ok(())
@@ -2384,10 +2422,13 @@ impl Node {
             Err(error) => return Err(error.into()),
         };
         // A root that withdrew the invitation closed the side it would admit in.
-        if let Ok(boxed) = client.get_pairing_request(&secret.invite_grant_id()).await {
-            if secret.is_withdrawn_admission(&boxed.data) {
+        match client.get_pairing_request(&secret.invite_grant_id()).await {
+            Ok(boxed) if secret.is_withdrawn_admission(&boxed.data) => {
                 return Err(withdrawn_invitation());
             }
+            Ok(_) => {}
+            Err(error) if not_found(&error) => {}
+            Err(error) => return Err(error.into()),
         }
         let now = client.get_time().await?.now;
         let payload_b64 = {
@@ -2552,11 +2593,10 @@ impl Node {
             Err(error) if error.relay_code() == Some(RelayErrorCode::Conflict) => {
                 // Written already: by the new device cancelling, which is as
                 // good, or by this root admitting them.
-                let closed = client
+                let boxed = client
                     .get_pairing_request(&secret.invite_grant_id())
-                    .await
-                    .is_ok_and(|boxed| secret.is_withdrawn_admission(&boxed.data));
-                if !closed {
+                    .await?;
+                if !secret.is_withdrawn_admission(&boxed.data) {
                     return Err(NodeError::Conflict(
                         "that person has already been admitted".into(),
                     ));
@@ -2635,11 +2675,11 @@ impl Node {
             (signed.to_wire(), new_client, client_wraps, summary)
         };
         client.register_grant(&account, &grant).await?;
-        for (stream, epoch, wrapped) in client_wraps {
-            client
-                .put_wrapped_key(&account, &stream, epoch, &new_client, &wrapped)
-                .await?;
-        }
+        let wraps: Vec<_> = client_wraps
+            .into_iter()
+            .map(|(stream, epoch, wrapped)| (stream, epoch, new_client.clone(), wrapped))
+            .collect();
+        put_wrapped_keys(&client, &account, wraps).await?;
         let first_v2 = self.cut_off_to_hand_over().await?;
         if let Err(error) = client
             .put_pairing_request(
@@ -2803,21 +2843,33 @@ impl Node {
             })
             .collect();
         let me = account.me().clone();
-        for record in &records {
-            match client
-                .get_wrapped_key(&account.id, &record.stream, record.epoch, &me)
-                .await
-            {
-                Ok(wrapped) => {
-                    // A key this device can't use doesn't stop it joining:
-                    // it asks again at every refresh, drops what was sealed
-                    // to the key until then (blocking everything if that
-                    // includes a device's rules), and notes which device's
-                    // events it couldn't read, which `GET /releases` shows.
-                    let _ = account.unwrap_key(record, &wrapped.wrapped);
+        let fetched: Vec<(StoredStreamKey, Option<String>)> = stream::iter(records.clone())
+            .map(|record| {
+                let client = client.clone();
+                let account_id = account.id.clone();
+                let me = me.clone();
+                async move {
+                    match client
+                        .get_wrapped_key(&account_id, &record.stream, record.epoch, &me)
+                        .await
+                    {
+                        Ok(wrapped) => Ok((record, Some(wrapped.wrapped))),
+                        Err(error) if not_found(&error) => Ok((record, None)),
+                        Err(error) => Err(NodeError::from(error)),
+                    }
                 }
-                Err(error) if not_found(&error) => {}
-                Err(error) => return Err(error.into()),
+            })
+            .buffer_unordered(KEY_CONCURRENCY)
+            .try_collect()
+            .await?;
+        for (record, wrapped) in fetched {
+            if let Some(wrapped) = wrapped {
+                // A key this device can't use doesn't stop it joining:
+                // it asks again at every refresh, drops what was sealed
+                // to the key until then (blocking everything if that
+                // includes a device's rules), and notes which device's
+                // events it couldn't read, which `GET /releases` shows.
+                let _ = account.unwrap_key(&record, &wrapped);
             }
         }
         account.refresh_public(&records, now);
@@ -2828,12 +2880,15 @@ impl Node {
             client
                 .put_stream_key(&account.id, &stream, epoch, &key.record)
                 .await?;
-            for (reader, reader_key) in account.readers(&stream, now) {
-                let wrapped = wrap_stream_key(&key.pair, &stream, epoch, &reader, &reader_key)?;
-                client
-                    .put_wrapped_key(&account.id, &stream, epoch, &reader, &wrapped)
-                    .await?;
-            }
+            let wraps: Vec<_> = account
+                .readers(&stream, now)
+                .into_iter()
+                .map(|(reader, reader_key)| {
+                    let wrapped = wrap_stream_key(&key.pair, &stream, epoch, &reader, &reader_key)?;
+                    Ok((stream.clone(), epoch, reader, wrapped))
+                })
+                .collect::<Result<_>>()?;
+            put_wrapped_keys(&client, &account.id, wraps).await?;
             keys.push(key);
         }
         {
@@ -3052,16 +3107,11 @@ impl Node {
             Account::save_key(&st.store, &ext_key)?;
             st.account.keep_key(&ext_key);
         }
-        for (stream, epoch, reader, wrapped) in extra_wraps {
-            client
-                .put_wrapped_key(&account, &stream, epoch, &reader, &wrapped)
-                .await?;
-        }
+        let mut wraps = extra_wraps;
         for (stream, epoch, wrapped) in client_wraps {
-            client
-                .put_wrapped_key(&account, &stream, epoch, &new_client, &wrapped)
-                .await?;
+            wraps.push((stream, epoch, new_client.clone(), wrapped));
         }
+        put_wrapped_keys(&client, &account, wraps).await?;
         let response = PairingResponse {
             first_v2: self.cut_off_to_hand_over().await?,
             ..response
@@ -3130,7 +3180,7 @@ impl Node {
         };
         client.register_revocation(&account, &revocation).await?;
         self.refresh_account().await?;
-        self.rotate_keys().await?;
+        self.rotate_keys_for(&device).await?;
         self.state()?.publish_heartbeat()?;
         self.evaluate().await?;
         // What a revoked app or agent stored in its own stream stops counting
@@ -3140,10 +3190,32 @@ impl Node {
         Ok(DeviceRevoked { device, revoked_at })
     }
 
-    /// Announces a new epoch for every stream this device seals to and wraps
-    /// it to every client that may still read the stream.
-    async fn rotate_keys(&self) -> Result<()> {
-        let streams: Vec<StreamId> = self.state()?.account.public.keys().cloned().collect();
+    /// Announces a new epoch for every active stream the revoked `client`
+    /// could read (plus any stream left stale by an earlier unfinished
+    /// rotation) and wraps it to every client that may still read the stream.
+    /// Dead per-client streams whose sole owner is already revoked are skipped.
+    async fn rotate_keys_for(&self, client: &ClientId) -> Result<()> {
+        let streams: Vec<StreamId> = {
+            let st = self.state()?;
+            let mut set: BTreeSet<StreamId> = st.stale_streams()?.into_iter().collect();
+            let now = st.now();
+            let revoked_grant = st.account.clients(now).remove(client).map(|(g, _)| g);
+            for stream in st.account.public.keys() {
+                if st.is_revoked_clients_stream(stream) {
+                    continue;
+                }
+                if revoked_grant
+                    .as_ref()
+                    .is_none_or(|g| g.allows(stream, StreamOp::Read))
+                {
+                    set.insert(stream.clone());
+                }
+            }
+            set.into_iter().collect()
+        };
+        if streams.is_empty() {
+            return Ok(());
+        }
         self.rotate(&streams).await
     }
 
@@ -3163,9 +3235,11 @@ impl Node {
     }
 
     /// Announces a new epoch for each of `streams` above every epoch listed
-    /// for it, and wraps it to every client that may still read the stream.
-    /// If another device announced that epoch first, its key is left to
-    /// [`Node::rotate_stale_keys`] to judge at the next refresh.
+    /// for it, and wraps it to every client that may still read the stream,
+    /// using bounded concurrency ([`KEY_CONCURRENCY`]) so large accounts don't
+    /// serialize hundreds of round-trips. If another device announced that
+    /// epoch first, its key is left to [`Node::rotate_stale_keys`] to judge at
+    /// the next refresh.
     async fn rotate(&self, streams: &[StreamId]) -> Result<()> {
         let (client, account) = self.require_relay()?;
         let plan: Vec<_> = {
@@ -3189,27 +3263,72 @@ impl Node {
                 })
                 .collect()
         };
-        for (key, readers) in plan {
-            match client
-                .put_stream_key(&account, &key.stream, key.epoch, &key.record)
-                .await
-            {
-                Ok(()) => {}
-                // Another device announced this epoch first.
-                Err(error) if error.relay_code() == Some(RelayErrorCode::Conflict) => continue,
-                Err(error) => return Err(error.into()),
-            }
-            for (reader, reader_key) in readers {
-                let wrapped =
-                    wrap_stream_key(&key.pair, &key.stream, key.epoch, &reader, &reader_key)?;
-                client
-                    .put_wrapped_key(&account, &key.stream, key.epoch, &reader, &wrapped)
-                    .await?;
-            }
-            let mut st = self.state()?;
-            Account::save_key(&st.store, &key)?;
-            st.account.keep_key(&key);
-        }
+        let permits = Arc::new(tokio::sync::Semaphore::new(KEY_CONCURRENCY));
+        stream::iter(plan)
+            .map(|(key, readers)| {
+                let client = client.clone();
+                let account = account.clone();
+                let permits = Arc::clone(&permits);
+                async move {
+                    let announced = {
+                        let _permit = permits
+                            .acquire()
+                            .await
+                            .map_err(|_| NodeError::Internal("key semaphore closed".into()))?;
+                        client
+                            .put_stream_key(&account, &key.stream, key.epoch, &key.record)
+                            .await
+                    };
+                    match announced {
+                        Ok(()) => {}
+                        // Another device announced this epoch first.
+                        Err(error) if error.relay_code() == Some(RelayErrorCode::Conflict) => {
+                            return Ok(());
+                        }
+                        Err(error) => return Err(NodeError::from(error)),
+                    }
+                    let wraps: Vec<(ClientId, String)> = readers
+                        .into_iter()
+                        .map(|(reader, reader_key)| {
+                            let wrapped = wrap_stream_key(
+                                &key.pair,
+                                &key.stream,
+                                key.epoch,
+                                &reader,
+                                &reader_key,
+                            )?;
+                            Ok((reader, wrapped))
+                        })
+                        .collect::<Result<_>>()?;
+                    stream::iter(wraps)
+                        .map(|(reader, wrapped)| {
+                            let client = client.clone();
+                            let account = account.clone();
+                            let stream_id = key.stream.clone();
+                            let epoch = key.epoch;
+                            let permits = Arc::clone(&permits);
+                            async move {
+                                let _permit = permits.acquire().await.map_err(|_| {
+                                    NodeError::Internal("key semaphore closed".into())
+                                })?;
+                                client
+                                    .put_wrapped_key(&account, &stream_id, epoch, &reader, &wrapped)
+                                    .await
+                                    .map_err(NodeError::from)
+                            }
+                        })
+                        .buffer_unordered(KEY_CONCURRENCY)
+                        .try_collect::<Vec<()>>()
+                        .await?;
+                    let mut st = self.state()?;
+                    Account::save_key(&st.store, &key)?;
+                    st.account.keep_key(&key);
+                    Ok(())
+                }
+            })
+            .buffer_unordered(KEY_CONCURRENCY)
+            .try_collect::<Vec<()>>()
+            .await?;
         self.refresh_account().await
     }
 
@@ -4013,6 +4132,25 @@ impl Node {
     pub fn facts(&self) -> Result<Facts> {
         Ok(self.state()?.facts.clone())
     }
+}
+
+/// Uploads a batch of wrapped stream keys with bounded concurrency.
+async fn put_wrapped_keys(
+    client: &RelayClient,
+    account: &AccountId,
+    wraps: Vec<(StreamId, u32, ClientId, String)>,
+) -> Result<()> {
+    stream::iter(wraps)
+        .map(|(stream, epoch, reader, wrapped)| async move {
+            client
+                .put_wrapped_key(account, &stream, epoch, &reader, &wrapped)
+                .await
+                .map_err(NodeError::from)
+        })
+        .buffer_unordered(KEY_CONCURRENCY)
+        .try_collect::<Vec<()>>()
+        .await?;
+    Ok(())
 }
 
 /// What a platform says is in the floating mini viewer, for the tracker.

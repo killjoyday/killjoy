@@ -11,14 +11,17 @@ mod subscribe;
 mod types;
 
 pub use auth::{HEADER_CLIENT, HEADER_SIGNATURE, HEADER_TIME};
-pub use client::{compute_clock_offset, RelayClient};
+pub use client::{
+    compute_clock_offset, RelayClient, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT,
+};
 pub use error::{RelayErrorCode, SyncError};
 pub use subscribe::{ResumingSubscription, Subscription};
 pub use types::{
     AcceptedEvent, AccountResponse, AppendResponse, ClockOffset, FetchEventsParams,
     FetchEventsResponse, GrantsResponse, PairingBoxResponse, PruneResponse, RegisteredGrant,
     RegisteredPrune, RegisteredRevocation, RejectedEvent, StreamKeyRecord, StreamsResponse,
-    SubscribeConfig, SubscribeMessage, TimeResponse, WrappedKeyResponse,
+    SubscribeConfig, SubscribeMessage, TimeResponse, WrappedKeyResponse, DEFAULT_PING_INTERVAL,
+    DEFAULT_PONG_TIMEOUT, DEFAULT_WS_CONNECT_TIMEOUT,
 };
 
 #[cfg(test)]

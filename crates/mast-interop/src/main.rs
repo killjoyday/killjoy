@@ -1157,7 +1157,15 @@ async fn run() -> Result<()> {
         "subscribe: WebSocket hello, backlog, live event, ping/pong, and resume",
         || async {
             let mut sub = device2_client
-                .subscribe(&account, 2, Duration::from_millis(250))
+                .subscribe(
+                    &account,
+                    2,
+                    SubscribeConfig {
+                        ping_interval: Duration::from_millis(250),
+                        pong_timeout: Duration::from_millis(500),
+                        ..SubscribeConfig::default()
+                    },
+                )
                 .await?;
 
             // Expect Hello
@@ -1193,8 +1201,9 @@ async fn run() -> Result<()> {
                 "unexpected backlog seqs: {backlog_seqs:?}"
             );
 
-            // Wait past one ping interval so a JSON ping/pong cycle runs.
-            tokio::time::sleep(Duration::from_millis(350)).await;
+            // Wait past two ping intervals so JSON ping/pong cycles run and
+            // confirm the relay answers pings within pong_timeout.
+            tokio::time::sleep(Duration::from_millis(650)).await;
 
             // Append a live event and verify delivery over the WebSocket.
             let live_ev = seal_event(
@@ -1236,6 +1245,7 @@ async fn run() -> Result<()> {
                     ping_interval: Duration::from_secs(10),
                     initial_backoff: Duration::from_millis(50),
                     max_backoff: Duration::from_millis(200),
+                    ..SubscribeConfig::default()
                 },
             );
             let mut seen = Vec::new();
@@ -1313,13 +1323,19 @@ async fn run() -> Result<()> {
                 other => bail!("expected Disconnected containing 4003, got {other:?}"),
             }
 
-            // ResumingSubscription reconnects once, hits 401 Unauthenticated, and terminates.
-            let resume_err = tokio::time::timeout(Duration::from_secs(5), resuming_sub_d2.next())
-                .await
-                .context("timeout waiting for resuming sub to stop on revocation")?
-                .ok_or_else(|| anyhow!("resuming sub ended without error"))?
-                .err()
-                .ok_or_else(|| anyhow!("expected Unauthenticated error from resuming sub"))?;
+            // ResumingSubscription notifies of the 4003 disconnect, reconnects
+            // once, hits 401 Unauthenticated, and terminates.
+            let resume_err = loop {
+                match tokio::time::timeout(Duration::from_secs(5), resuming_sub_d2.next())
+                    .await
+                    .context("timeout waiting for resuming sub to stop on revocation")?
+                    .ok_or_else(|| anyhow!("resuming sub ended without error"))?
+                {
+                    Ok(SubscribeMessage::Disconnected { .. }) => continue,
+                    Ok(other) => bail!("expected Disconnected or Unauthenticated, got {other:?}"),
+                    Err(err) => break err,
+                }
+            };
             ensure!(
                 resume_err.relay_code() == Some(RelayErrorCode::Unauthenticated),
                 "expected Unauthenticated from resuming sub, got {resume_err:?}"
@@ -1333,7 +1349,14 @@ async fn run() -> Result<()> {
             )?;
             expect_relay_code(
                 device2_client
-                    .subscribe(&account, head_after_ws, Duration::from_secs(10))
+                    .subscribe(
+                        &account,
+                        head_after_ws,
+                        SubscribeConfig {
+                            ping_interval: Duration::from_secs(10),
+                            ..SubscribeConfig::default()
+                        },
+                    )
                     .await
                     .map(|_| ()),
                 RelayErrorCode::Unauthenticated,

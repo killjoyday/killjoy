@@ -1263,7 +1263,14 @@ async fn subscribe_streams_hello_backlog_live_pings_and_disconnect() {
         .unwrap();
 
     let mut sub = client
-        .subscribe(&account, 0, Duration::from_millis(40))
+        .subscribe(
+            &account,
+            0,
+            SubscribeConfig {
+                ping_interval: Duration::from_millis(40),
+                ..SubscribeConfig::default()
+            },
+        )
         .await
         .unwrap();
 
@@ -1357,6 +1364,7 @@ async fn subscribe_resuming_reconnects_and_resumes_from_last_seq() {
             ping_interval: Duration::from_secs(10),
             initial_backoff: Duration::from_millis(20),
             max_backoff: Duration::from_millis(100),
+            ..SubscribeConfig::default()
         },
     );
 
@@ -1387,7 +1395,8 @@ async fn subscribe_resuming_reconnects_and_resumes_from_last_seq() {
     let e3 = make_envelope(make_event_id(3), &s1, signer.client_id());
     client.append_events(&account, &[e3]).await.unwrap();
 
-    // Wait for reconnected Hello and e3 (seq 3).
+    // Wait for Disconnected notice, reconnected Hello and e3 (seq 3).
+    let mut saw_disconnect = false;
     let mut saw_second_hello = false;
     while seen_seqs.len() < 3 {
         let msg = tokio::time::timeout(Duration::from_secs(3), sub.next())
@@ -1396,12 +1405,17 @@ async fn subscribe_resuming_reconnects_and_resumes_from_last_seq() {
             .unwrap()
             .unwrap();
         match msg {
+            SubscribeMessage::Disconnected { .. } => saw_disconnect = true,
             SubscribeMessage::Hello { .. } => saw_second_hello = true,
             SubscribeMessage::Events(events) => {
                 seen_seqs.extend(events.into_iter().filter_map(|e| e.seq));
             }
         }
     }
+    assert!(
+        saw_disconnect,
+        "expected Disconnected notice before reconnect"
+    );
     assert!(saw_second_hello, "expected a second Hello after reconnect");
     assert_eq!(seen_seqs, vec![1, 2, 3]);
     assert_eq!(sub.last_seq(), 3);
@@ -1461,7 +1475,14 @@ async fn a_relay_that_stamps_an_event_in_the_future_is_refused() {
         .unwrap_err();
     assert!(matches!(err, SyncError::InvalidResponse(_)), "{err:?}");
     let mut sub = client
-        .subscribe(&account, 0, Duration::from_secs(10))
+        .subscribe(
+            &account,
+            0,
+            SubscribeConfig {
+                ping_interval: Duration::from_secs(10),
+                ..SubscribeConfig::default()
+            },
+        )
         .await
         .unwrap();
     let hello = sub.next().await.unwrap().unwrap();
@@ -1506,7 +1527,14 @@ async fn a_relay_that_stamps_events_out_of_order_is_refused() {
     assert!(matches!(err, SyncError::InvalidResponse(_)), "{err:?}");
 
     let mut sub = client
-        .subscribe(&account, 0, Duration::from_secs(10))
+        .subscribe(
+            &account,
+            0,
+            SubscribeConfig {
+                ping_interval: Duration::from_secs(10),
+                ..SubscribeConfig::default()
+            },
+        )
         .await
         .unwrap();
     let hello = sub.next().await.unwrap().unwrap();
@@ -1551,6 +1579,7 @@ async fn subscribe_resuming_stops_on_non_retryable_relay_error() {
             ping_interval: Duration::from_secs(10),
             initial_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
+            ..SubscribeConfig::default()
         },
     );
 
@@ -1594,14 +1623,24 @@ async fn subscribe_resuming_honours_retry_after_on_429() {
             ping_interval: Duration::from_secs(10),
             initial_backoff: Duration::from_millis(10),
             max_backoff: Duration::from_millis(50),
+            ..SubscribeConfig::default()
         },
     );
 
-    let msg = tokio::time::timeout(Duration::from_secs(5), sub.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    let mut saw_disconnect = false;
+    let msg = loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), sub.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if matches!(msg, SubscribeMessage::Disconnected { .. }) {
+            saw_disconnect = true;
+            continue;
+        }
+        break msg;
+    };
+    assert!(saw_disconnect, "expected Disconnected notice on 429 retry");
     assert!(matches!(msg, SubscribeMessage::Hello { .. }));
     assert!(
         started.elapsed() >= Duration::from_millis(900),
