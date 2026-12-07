@@ -93,16 +93,31 @@ function makeManifest(target) {
 }
 
 // The icons and mark.svg are written by scripts/icons.mjs at the top of the
-// repository.
+// repository. CSS for app, popup, and blocked is emitted by esbuild from the
+// entry points' imports so shared styles and the local font travel together.
 const ICON_SIZES = [16, 32, 48, 128];
 const STATIC_FILES = [
+  "app.html",
   "popup.html",
-  "popup.css",
   "blocked.html",
-  "blocked.css",
   "mark.svg",
   ...ICON_SIZES.map((size) => `icon-${size}.png`),
 ];
+
+// Files imported from ../web/src would otherwise resolve preact and
+// @preact/signals out of web/node_modules, bundling two runtimes.
+const dedupePreactPlugin = {
+  name: "dedupe-preact",
+  setup(build) {
+    build.onResolve({ filter: /^(preact(\/.*)?|@preact\/signals)$/ }, (args) => {
+      if (args.resolveDir === extRoot) return null;
+      return build.resolve(args.path, {
+        kind: args.kind,
+        resolveDir: extRoot,
+      });
+    });
+  },
+};
 
 async function buildTarget(target) {
   const outDir = path.join(distRoot, target);
@@ -112,15 +127,20 @@ async function buildTarget(target) {
   await esbuild.build({
     entryPoints: {
       background: path.join(extRoot, "src", "background.ts"),
-      content: path.join(extRoot, "src", "content.ts"),
-      popup: path.join(extRoot, "src", "popup.ts"),
-      blocked: path.join(extRoot, "src", "blocked.ts"),
+      app: path.join(extRoot, "src", "app.tsx"),
+      popup: path.join(extRoot, "src", "popup.tsx"),
+      blocked: path.join(extRoot, "src", "blocked.tsx"),
     },
     outdir: outDir,
     bundle: true,
     format: "esm",
     platform: "browser",
     target: target === "firefox" ? ["firefox128"] : ["chrome120"],
+    jsx: "automatic",
+    jsxImportSource: "preact",
+    loader: { ".woff2": "file" },
+    assetNames: "[name]",
+    plugins: [dedupePreactPlugin],
     sourcemap: false,
     minify: false,
     define: {
