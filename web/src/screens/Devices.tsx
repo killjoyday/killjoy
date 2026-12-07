@@ -93,6 +93,7 @@ export function Devices() {
             ) : (
               <>
                 <AdmitClient />
+                <InvitePerson />
                 <DeviceList />
               </>
             )
@@ -189,6 +190,10 @@ function ThisDevice() {
             </dd>
           </>
         )}
+        <dt>Places</dt>
+        <dd>
+          <a href={href('places')}>Manage saved places</a>
+        </dd>
         <dt>Software</dt>
         <dd>
           Mast {s.version}, rule model {s.model_version}
@@ -505,6 +510,103 @@ function Join({ initialRelay = '', rejoin = false }: { initialRelay?: string; re
         </button>
       </div>
     </form>
+  );
+}
+
+function InvitePerson() {
+  const [invite, setInvite] = useState<{ code: string; expires_at: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [admitted, setAdmitted] = useState<string | null>(null);
+  const offline = connection.value === 'offline';
+
+  const startInvite = async () => {
+    setBusy(true);
+    setError(null);
+    setAdmitted(null);
+    try {
+      const started = await api.invitePerson();
+      setInvite(started);
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const admit = async () => {
+    if (!invite) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const done = await api.admitPerson({ code: invite.code });
+      setAdmitted(`${done.name || 'Their device'} is now on your account as a new person’s device.`);
+      setInvite(null);
+      await refreshDevices();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section class="section" aria-labelledby="add-person">
+      <div class="section-head">
+        <h2 id="add-person">Add a person</h2>
+      </div>
+      <p class="muted measure">
+        Add someone else (such as a partner or child) to this account with their own rules and usage. Share the
+        invitation code with them, then admit their device here.
+      </p>
+      {admitted && (
+        <p class="small" role="status" style={{ marginTop: '10px' }}>
+          {admitted}
+        </p>
+      )}
+      {error && (
+        <p class="error-text" role="alert" style={{ marginTop: '10px' }}>
+          {error}
+        </p>
+      )}
+      {!invite ? (
+        <div class="row" style={{ marginTop: '12px' }}>
+          <button type="button" class="button" disabled={busy || offline} onClick={() => void startInvite()}>
+            {busy ? 'Creating code…' : 'Get invitation code'}
+          </button>
+        </div>
+      ) : (
+        <div class="pairing measure" style={{ marginTop: '12px' }} aria-live="polite">
+          <p class="small muted">
+            Have them choose “Join as a new person” (or run <code>mast pair join</code>) and enter this code:
+          </p>
+          <p class="pairing-code" aria-label={`Invitation code ${invite.code.split('').join(' ')}`}>
+            {invite.code}
+          </p>
+          <p class="small muted">
+            {invite.expires_at <= now.value
+              ? 'Code expired.'
+              : `Expires at ${clock(invite.expires_at, zone.value)} (${relative(invite.expires_at, now.value)}).`}
+          </p>
+          <div class="row" style={{ marginTop: '12px' }}>
+            {invite.expires_at > now.value ? (
+              <>
+                <button type="button" class="button primary" disabled={busy || offline} onClick={() => void admit()}>
+                  {busy ? 'Admitting…' : 'Admit person'}
+                </button>
+                <button type="button" class="button quiet fog" disabled={busy} onClick={() => setInvite(null)}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button type="button" class="button" disabled={busy || offline} onClick={() => void startInvite()}>
+                Get new code
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

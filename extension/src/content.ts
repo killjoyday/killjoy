@@ -63,17 +63,19 @@ function showWaitOverlay(
   const style = document.createElement("style");
   style.textContent = `
     .backdrop {
-      position: fixed; inset: 0; background: #0f172a; color: #f8fafc;
+      position: fixed; inset: 0; background: #0E2128; color: #E3ECEA;
       display: flex; align-items: center; justify-content: center;
-      font-family: system-ui, -apple-system, sans-serif; padding: 24px;
+      font-family: system-ui, -apple-system, sans-serif; padding: 28px;
     }
     .card {
-      max-width: 440px; width: 100%; background: #1e293b; border: 1px solid #334155;
-      border-radius: 12px; padding: 28px; text-align: center;
+      max-width: 440px; width: 100%; text-align: left;
     }
-    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
-    p { margin: 0 0 20px; color: #cbd5e1; font-size: 14px; }
-    .count { font-size: 48px; font-weight: 700; font-variant-numeric: tabular-nums; color: #38bdf8; }
+    h1 { margin: 0 0 8px; font-size: 28px; font-weight: 500; letter-spacing: -0.02em; }
+    p { margin: 0 0 24px; color: #8DA2A6; font-size: 14px; line-height: 1.5; }
+    .count {
+      font-size: 56px; font-weight: 300; font-variant-numeric: tabular-nums;
+      letter-spacing: -0.04em; color: #E3B556;
+    }
   `;
   const backdrop = document.createElement("div");
   backdrop.className = "backdrop";
@@ -116,26 +118,26 @@ function showIntentOverlay(
   const style = document.createElement("style");
   style.textContent = `
     .backdrop {
-      position: fixed; inset: 0; background: #0f172a; color: #f8fafc;
+      position: fixed; inset: 0; background: #0E2128; color: #E3ECEA;
       display: flex; align-items: center; justify-content: center;
-      font-family: system-ui, -apple-system, sans-serif; padding: 24px;
+      font-family: system-ui, -apple-system, sans-serif; padding: 28px;
     }
     .card {
-      max-width: 460px; width: 100%; background: #1e293b; border: 1px solid #334155;
-      border-radius: 12px; padding: 28px;
+      max-width: 440px; width: 100%;
     }
-    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
-    p { margin: 0 0 16px; color: #cbd5e1; font-size: 14px; }
+    h1 { margin: 0 0 8px; font-size: 28px; font-weight: 500; letter-spacing: -0.02em; }
+    p { margin: 0 0 20px; color: #8DA2A6; font-size: 14px; line-height: 1.5; }
     input {
-      width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px;
-      border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 14px;
-      margin-bottom: 14px;
+      width: 100%; box-sizing: border-box; padding: 11px 12px; border-radius: 4px;
+      border: 1px solid #24393F; background: #0E2128; color: #E3ECEA; font-size: 15px;
+      margin-bottom: 16px; outline: none;
     }
+    input:focus { border-color: #5CC3CB; }
     button {
-      width: 100%; padding: 10px 14px; border-radius: 8px; border: none;
-      background: #0284c7; color: #ffffff; font-size: 14px; font-weight: 600; cursor: pointer;
+      width: 100%; padding: 11px 16px; border-radius: 4px; border: none;
+      background: #E3ECEA; color: #0E2128; font-size: 15px; font-weight: 500; cursor: pointer;
     }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
   `;
 
   const backdrop = document.createElement("div");
@@ -201,15 +203,15 @@ function showInformBanner(items: { rule: string; name: string; reason: string }[
   style.textContent = `
     .banner {
       position: fixed; top: 12px; right: 12px; max-width: 320px;
-      background: #1e293b; color: #f8fafc; border: 1px solid #38bdf8;
-      border-radius: 10px; padding: 12px 14px; font-family: system-ui, sans-serif;
-      font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+      background: #0E2128; color: #E3ECEA; border: 1px solid #24393F;
+      border-radius: 4px; padding: 12px 14px; font-family: system-ui, sans-serif;
+      font-size: 13px;
       display: flex; align-items: start; gap: 10px;
     }
-    .title { font-weight: 600; margin-bottom: 2px; }
-    .reason { color: #cbd5e1; font-size: 12px; }
+    .title { font-weight: 600; margin-bottom: 2px; color: #E3ECEA; }
+    .reason { color: #8DA2A6; font-size: 12px; }
     button {
-      background: transparent; border: none; color: #94a3b8; cursor: pointer;
+      background: transparent; border: none; color: #8DA2A6; cursor: pointer;
       font-size: 16px; line-height: 1; padding: 0 2px;
     }
   `;

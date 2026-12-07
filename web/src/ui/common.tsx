@@ -307,3 +307,155 @@ export function focusPoint(e: { currentTarget: EventTarget | null }): { clientX:
   const r = el?.getBoundingClientRect();
   return { clientX: r ? r.left : 0, clientY: r ? r.bottom : 0 };
 }
+
+// ------------------------------------------------ Android-matched primitives
+
+/**
+ * The day's total, set large and condensed like the draught marks on a hull:
+ * "2 h 14 min" (matching Android `TotalFigure`).
+ */
+export function TotalFigure({
+  seconds,
+  compact = false,
+  tone,
+}: {
+  seconds: number;
+  compact?: boolean;
+  tone?: 'brass';
+}) {
+  const whole = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor((whole % 3600) / 60);
+  const aria = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
+  return (
+    <div
+      class={`hero-figure${compact ? ' compact' : ''}${tone ? ` ${tone}` : ''}`}
+      aria-label={aria}
+    >
+      {hours > 0 && (
+        <>
+          <span class="hero-num">{hours}</span>
+          <span class="hero-unit">h</span>
+        </>
+      )}
+      <span class="hero-num">{minutes}</span>
+      <span class="hero-unit">min</span>
+    </div>
+  );
+}
+
+/** A thin 4px pill showing how much of a limit is used (matching Android `Meter`). */
+export function Meter({ fraction, holding = false }: { fraction: number; holding?: boolean }) {
+  const pct = Math.min(100, Math.max(0, fraction * 100));
+  return (
+    <div class="progress-track" aria-hidden="true">
+      <div class={`progress-fill${holding ? ' over' : ''}`} style={{ width: `${pct}%` }} />
+    </div>
+  );
+}
+
+/** A label and right-aligned tabular value on one line (matching Android `Fact`). */
+export function Fact({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: ComponentChildren;
+  tone?: 'tide' | 'brass' | 'flare';
+}) {
+  return (
+    <div class="fact-row">
+      <span class="fact-label">{label}</span>
+      <span class={`fact-value${tone ? ` ${tone}` : ''}`}>{value}</span>
+    </div>
+  );
+}
+
+const HOLD_MS = 1100;
+
+/**
+ * A button that has to be held down for 1.1 s to fire, matching Android's
+ * `HoldButton`. A brass fill sweeps across the ink background while held.
+ * Keyboard users hold Space or Enter (or activate directly via double-click / Enter release fallback if assistive tech clicks).
+ */
+export function HoldButton({
+  text,
+  disabled = false,
+  holdMs = HOLD_MS,
+  onDone,
+}: {
+  text: string;
+  disabled?: boolean;
+  holdMs?: number;
+  onDone: () => void;
+}) {
+  const [pct, setPct] = useState(0);
+  const rafRef = useRef<number | null>(null);
+  const startRef = useRef<number | null>(null);
+  const doneRef = useRef(onDone);
+  const firedRef = useRef(false);
+  doneRef.current = onDone;
+
+  const stop = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    startRef.current = null;
+    setPct(0);
+  };
+
+  useEffect(() => () => stop(), []);
+
+  const begin = () => {
+    if (disabled || startRef.current !== null) return;
+    firedRef.current = false;
+    startRef.current = performance.now();
+    const tick = (now: number) => {
+      if (startRef.current === null) return;
+      const frac = Math.min(1, (now - startRef.current) / holdMs);
+      setPct(frac * 100);
+      if (frac >= 1) {
+        firedRef.current = true;
+        stop();
+        doneRef.current();
+        return;
+      }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+  };
+
+  return (
+    <button
+      type="button"
+      class="hold-button"
+      disabled={disabled}
+      aria-label={text}
+      onPointerDown={(e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        begin();
+      }}
+      onPointerUp={() => stop()}
+      onPointerCancel={() => stop()}
+      onKeyDown={(e) => {
+        if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+          e.preventDefault();
+          begin();
+        }
+      }}
+      onKeyUp={(e) => {
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          stop();
+        }
+      }}
+      onBlur={() => stop()}
+    >
+      <span class="hold-fill" style={{ width: `${pct}%` }} aria-hidden="true" />
+      <span class="hold-label">{text}</span>
+    </button>
+  );
+}

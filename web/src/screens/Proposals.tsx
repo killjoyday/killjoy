@@ -275,67 +275,7 @@ export function Proposals() {
         </section>
       )}
 
-      {incomingUnlocks.length > 0 && (
-        <section class="section">
-          <div class="section-head">
-            <h2>Unlock requests</h2>
-            <p>Someone is asking you to temporarily open a block. Check their condition before granting.</p>
-          </div>
-          <ul class="list">
-            {incomingUnlocks.map((req) => (
-              <li key={req.event} class="row-item">
-                <div class="row-main">
-                  <div class="spread">
-                    <strong>{req.rule_name || req.rule}</strong>
-                    <span class="muted small">
-                      {req.opens_minutes} min · expires {clock(req.expires_at, zone.value)}
-                    </span>
-                  </div>
-                  <p class="small">
-                    Covers: {req.target_summary} · from {req.requester_device_name ?? personName(req.requester, c)}
-                  </p>
-                  {req.condition && (
-                    <p class="small">
-                      <strong>Condition:</strong> {req.condition}
-                    </p>
-                  )}
-                  {req.note && <p class="muted small">Note: “{req.note}”</p>}
-                  {!webApp.value && (
-                    <div class="controls" style={{ marginTop: '8px' }}>
-                      <button
-                        type="button"
-                        class="button primary small"
-                        disabled={connection.value === 'offline'}
-                        onClick={() => {
-                          setError(null);
-                          setUnlockNote('');
-                          setAnsweringUnlock({ req, decision: 'grant' });
-                        }}
-                      >
-                        Approve ({req.opens_minutes} min)
-                      </button>
-                      <button
-                        type="button"
-                        class="button small"
-                        disabled={connection.value === 'offline'}
-                        onClick={() => {
-                          setError(null);
-                          setUnlockNote('');
-                          setAnsweringUnlock({ req, decision: 'decline' });
-                        }}
-                      >
-                        Decline
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {waiting.length > 0 && (
+      {(waiting.length > 0 || incomingUnlocks.length > 0) && (
         <div class="section section-head">
           <h2>Proposals</h2>
           <p>Changes suggested by apps and agents</p>

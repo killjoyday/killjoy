@@ -12,6 +12,7 @@ import type {
   AccountLinkStarted,
   AccountLinkState,
   AccountSignInStatus,
+  AdmitPerson,
   AnswerUnlock,
   ClockStatus,
   ContextResponse,
@@ -19,6 +20,8 @@ import type {
   Decision,
   DeclineProposal,
   DeviceRevoked,
+  JoinAsPerson,
+  NewEvent,
   ReleaseStarted,
   Releases,
   Devices,
@@ -217,11 +220,15 @@ export class Api {
   cancelAccountLink = () => this.post<AccountLinkCancelled>('/account/link/cancel', {});
   detachAccount = () => this.post<AccountDetached>('/account/detach', {});
   startPairing = (body: StartPairing) => this.post<PairingStarted>('/pairing/start', body);
+  joinAsPerson = (body: JoinAsPerson) => this.post<PairingStarted>('/pairing/join', body);
   pairing = () => this.get<PairingState>('/pairing');
   cancelPairing = () => this.post<PairingCancelled>('/pairing/cancel', {});
+  invitePerson = () => this.post<PairingStarted>('/persons/invite', {});
+  admitPerson = (body: AdmitPerson) => this.post<PairingAccepted>('/persons/admit', body);
   setTimeRelay = (body: SetTimeRelay) => this.post<ClockStatus>('/clock/relay', body);
   inspectPairing = (body: InspectPairing) => this.post<PairingPreview>('/pairing/inspect', body);
   acceptPairing = (body: AcceptPairing) => this.post<PairingAccepted>('/pairing/accept', body);
+  addEvent = (body: NewEvent) => this.post<Recorded>('/events', body);
   devices = () => this.get<Devices>('/devices');
   revokeDevice = (id: ClientId) => this.post<DeviceRevoked>(`/devices/${encodeURIComponent(id)}/revoke`);
   releases = () => this.get<Releases>('/releases');

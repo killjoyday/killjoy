@@ -13,6 +13,8 @@
     "lint:firefox": "pnpm run build && web-ext lint --source-dir dist/firefox"
   },
   "dependencies": {
+    "@preact/signals": "2.11.4",
+    "preact": "10.29.8",
     "tldts": "^7.0.19"
   },
   "devDependencies": {

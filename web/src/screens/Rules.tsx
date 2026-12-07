@@ -19,7 +19,7 @@ import { href } from '../lib/route';
 import { USAGE_TYPES } from '../lib/usage';
 import { useDebounced, useLoad, useWatch } from '../state/hooks';
 import { api, clientName, connection, ctx, currentNow, now, refreshRules, rules, rulesError, status, webApp } from '../state/store';
-import { Confirm, Empty, Loading } from '../ui/common';
+import { Confirm, Empty, Loading, Meter } from '../ui/common';
 import { proposals, retireProblem } from '../state/rights';
 import { RulesNote, perDeviceGap } from '../ui/rights';
 import { wayNow, wayText, wayUse } from '../lib/ways';
@@ -183,6 +183,11 @@ function RuleRow({ state }: { state: RuleState }) {
         {prog && ` · ${prog.inline}`}
         {!prog && perDeviceGap(state, true) && ` · ${perDeviceGap(state, true)}`}
       </p>
+      {!retired && state.progress && state.progress.limit > 0 && (
+        <div class="rule-meter">
+          <Meter fraction={state.progress.value / state.progress.limit} holding={state.in_force || state.progress.value >= state.progress.limit} />
+        </div>
+      )}
       {!retired && state.way_through && (state.in_force || state.lifted) && <WayThrough state={state} compact />}
       {awaitsMe(state, c) ? (
         <div class="controls">

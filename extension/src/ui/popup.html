@@ -7,43 +7,7 @@
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
-    <header class="status-bar">
-      <span id="status-dot" class="dot dot-connecting"></span>
-      <div class="status-text">
-        <div id="status-label" class="status-label">Connecting…</div>
-        <div id="status-detail" class="status-detail">Talking to Mast service</div>
-      </div>
-    </header>
-
-    <div id="account-bar" class="account-bar" hidden>
-      <span id="account-status" class="account-status"></span>
-      <a id="account-link" class="account-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Account</a>
-    </div>
-
-    <div id="incognito-warning" class="warning" hidden>
-      Not allowed in private windows. Enable private window access in browser extension settings so Mast stays in sync.
-    </div>
-
-    <section class="site-section">
-      <div class="site-row">
-        <div>
-          <div id="site-name" class="site-name">—</div>
-          <div id="site-meta" class="site-meta"></div>
-        </div>
-        <div class="time-box">
-          <div class="time-label">Today</div>
-          <div id="today-time" class="time-value">—</div>
-        </div>
-      </div>
-    </section>
-
-    <section class="rules-section">
-      <h2>Rules for this site</h2>
-      <ul id="rules-list" class="rules-list">
-        <li class="empty">Loading…</li>
-      </ul>
-    </section>
-
+    <div id="popup"></div>
     <script type="module" src="popup.js"></script>
   </body>
 </html>

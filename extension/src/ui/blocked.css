@@ -1,106 +1,116 @@
-* {
-  box-sizing: border-box;
-}
+/* Mast block page — always night sea-colours (Android BlockActivity.kt).
+   No cards, no shadows, calm typography and deliberate ways through. */
 
+html,
 body {
-  margin: 0;
   min-height: 100vh;
-  background: #0f172a;
-  color: #f8fafc;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: var(--page);
+  color: var(--ink);
+}
+
+.block-page {
+  min-height: 100vh;
+  max-width: 540px;
+  margin: 0 auto;
+  padding: 56px 28px 32px;
   display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 32px;
+}
+
+.block-brand {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  padding: 24px;
-}
-
-.container {
-  width: 100%;
-  max-width: 520px;
-}
-
-.card {
-  background: #1e293b;
-  border: 1px solid #334155;
-  border-radius: 14px;
-  padding: 32px;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4);
-}
-
-.badge {
-  display: inline-block;
-  font-size: 11px;
+  gap: 8px;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  padding: 4px 9px;
-  border-radius: 999px;
-  background: #7f1d1d;
-  color: #fecaca;
-  margin-bottom: 14px;
+  font-size: 16px;
+  font-variation-settings: 'wght' 700, 'wdth' 84, 'opsz' 36;
+  color: var(--fog);
+  margin-bottom: 24px;
 }
 
-/* The Mast mark in the badge's colour. mark.svg is only the shape. */
-.mark {
-  display: inline-block;
-  width: 14px;
-  height: 14px;
-  margin-right: 4px;
-  vertical-align: -3px;
-  background: currentColor;
-  -webkit-mask: url("mark.svg") center / contain no-repeat;
-  mask: url("mark.svg") center / contain no-repeat;
+.block-brand .mark {
+  width: 22px;
+  height: 22px;
 }
 
-h1 {
-  margin: 0 0 8px;
-  font-size: 24px;
-  font-weight: 700;
-  color: #f8fafc;
-}
-
-.target {
-  margin: 0 0 12px;
+.block-meta {
   font-size: 15px;
   font-weight: 600;
-  color: #38bdf8;
+  color: var(--ink);
+  margin-top: 8px;
 }
 
-.reason {
-  margin: 0 0 18px;
+.block-target {
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--fog);
+  margin-top: 6px;
+}
+
+.block-reason {
+  font-size: 17px;
+  line-height: 25px;
+  font-weight: 600;
+  color: var(--brass);
+  margin-top: 16px;
+}
+
+.block-ends {
   font-size: 15px;
-  line-height: 1.5;
-  color: #cbd5e1;
+  color: var(--ink);
+  margin-top: 8px;
 }
 
-.ends {
-  padding: 12px 14px;
-  border-radius: 8px;
-  background: #0f172a;
-  border: 1px solid #334155;
-  font-size: 14px;
-  color: #e2e8f0;
-  margin-bottom: 20px;
-  font-variant-numeric: tabular-nums;
+.block-sentence {
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--fog);
+  margin-top: 12px;
 }
 
-.url-box {
+.block-way {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+
+.block-way h2 {
+  margin-bottom: 10px;
+}
+
+.block-way-text {
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--ink);
+}
+
+.block-url {
+  margin-top: 32px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.url-label {
-  font-size: 12px;
-  color: #94a3b8;
+.block-url-label {
+  font-size: 13px;
+  color: var(--fog);
 }
 
-code {
+.block-url code {
   display: block;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #0b1120;
-  color: #94a3b8;
+  font-family: var(--mono);
   font-size: 12px;
+  line-height: 18px;
+  color: var(--fog);
   word-break: break-all;
+}
+
+.block-footer {
+  padding-top: 16px;
+  display: flex;
+  gap: 16px;
 }
