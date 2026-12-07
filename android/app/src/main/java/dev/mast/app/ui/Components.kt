@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -168,8 +169,9 @@ fun TextAction(text: String, modifier: Modifier = Modifier, color: Color = color
 
 /**
  * A button that has to be held down to work, for commitments that can't be
- * undone at once. The fill shows how far through the hold is. An
- * accessibility service can still activate it with a plain click.
+ * undone at once. The fill shows how far through the hold is. A screen
+ * reader activates it with a plain double-tap. [text] starts "Hold to …";
+ * the rest is the action TalkBack names.
  */
 @Composable
 fun HoldButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onDone: () -> Unit) {
@@ -186,9 +188,18 @@ fun HoldButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = t
             .clip(Corner)
             .background(base)
             .drawBehind { drawRect(fill, size = Size(size.width * progress.value, size.height)) }
-            .semantics {
+            // One node, so TalkBack reads it as a button with its words. A
+            // double-tap does what the hold does ("Double-tap to give them
+            // up"): the screen before it already asked, and a held gesture
+            // is hard to make through a screen reader.
+            .clearAndSetSemantics {
                 role = Role.Button
-                onClick(label = text) { done(); true }
+                contentDescription = text
+                if (enabled) {
+                    onClick(label = text.removePrefix("Hold to ")) { done(); true }
+                } else {
+                    disabled()
+                }
             }
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
