@@ -212,8 +212,14 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
         is PairingStateView.Done -> Page(
             title = "Phone linked",
             footer = {
-                PrimaryButton("View devices") { nav.reset(Route.Settings, Route.Devices) }
-                TextAction("Go to Today", color = colors.fog) { nav.reset(Route.Today) }
+                PrimaryButton("View devices") {
+                    Setup.finish(context)
+                    nav.reset(Route.Settings, Route.Devices)
+                }
+                TextAction("Go to Today", color = colors.fog) {
+                    Setup.finish(context)
+                    nav.reset(Route.Today)
+                }
             },
         ) {
             Text(
@@ -352,7 +358,11 @@ fun JoinAccountScreen(nav: Nav, asPerson: Boolean = false) {
  * only device and so has no device of its own person to let it back in.
  */
 @Composable
-fun RemovedDeviceNotice(onRejoin: (() -> Unit)? = null, onJoinAsPerson: (() -> Unit)? = null) {
+fun RemovedDeviceNotice(
+    onSignIn: (() -> Unit)? = null,
+    onRejoin: (() -> Unit)? = null,
+    onJoinAsPerson: (() -> Unit)? = null,
+) {
     Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("This phone was removed from your account", style = MastType.strong, color = colors.flare)
         Text(
@@ -361,12 +371,20 @@ fun RemovedDeviceNotice(onRejoin: (() -> Unit)? = null, onJoinAsPerson: (() -> U
             color = colors.ink,
         )
         Text(
-            "To rejoin, generate a pairing code here and enter it on another device on the account.",
+            if (onSignIn != null) {
+                "To rejoin, sign in or generate a pairing code here and enter it on another device on the account."
+            } else {
+                "To rejoin, generate a pairing code here and enter it on another device on the account."
+            },
             style = MastType.small,
             color = colors.fog,
         )
+        if (onSignIn != null) {
+            TextAction("Sign in to rejoin", onClick = onSignIn)
+            SignInPrivacyNote()
+        }
         if (onRejoin != null) {
-            TextAction("Rejoin account", onClick = onRejoin)
+            TextAction("Rejoin with pairing code", onClick = onRejoin)
         }
         if (onJoinAsPerson != null) {
             Text(

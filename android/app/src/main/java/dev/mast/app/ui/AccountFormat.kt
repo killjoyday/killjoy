@@ -129,8 +129,25 @@ object AccountWords {
         return when {
             raw.contains("signup token", ignoreCase = true) ->
                 "The signup token wasn't accepted by the relay."
-            raw.contains("standalone blocks", ignoreCase = true) ->
+            raw.contains("standalone blocks", ignoreCase = true) ||
+                raw.contains("blocks that haven't retired", ignoreCase = true) ->
                 "Remove active local rules before linking an account."
+            raw.contains("sign-in link is already waiting", ignoreCase = true) ->
+                "A sign-in is already waiting. Cancel it or finish it before starting another."
+            raw.contains("sign-in link timed out", ignoreCase = true) ->
+                "This sign-in link expired after 10 minutes. Start again to get a new code."
+            raw.contains("link expired or was not found", ignoreCase = true) ->
+                "This sign-in link expired. Start again to get a new code."
+            raw.contains("could not open the answer", ignoreCase = true) ->
+                "Couldn't verify the response from accounts.mast.day. Check that the codes match and try again."
+            raw.contains("already has a Mast account", ignoreCase = true) ->
+                "That sign-in already has a Mast account. Detach it first or use a different sign-in."
+            raw.contains("did not include a signup ticket", ignoreCase = true) ->
+                "That sign-in didn't allow creating a new account. Choose Sign in if you already have one."
+            raw.contains("too many requests to the accounts service", ignoreCase = true) ->
+                "Too many requests to accounts.mast.day. Try again in a moment."
+            raw.contains("could not reach the accounts service", ignoreCase = true) ->
+                "Couldn't reach accounts.mast.day. Check your internet connection and try again."
             raw.contains("no device is waiting", ignoreCase = true) ->
                 "No device is waiting with that code. Check the code or request a new one."
             raw.contains("not a pairing code", ignoreCase = true) ->

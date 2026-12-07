@@ -59,6 +59,8 @@ sealed interface Route {
     data class Site(val site: String) : Route
     data object Devices : Route
     data class DeviceDetail(val id: String) : Route
+    data object Account : Route
+    data class AccountLink(val mode: AccountLinkMode, val attempt: Long = System.nanoTime()) : Route
     data object CreateAccount : Route
     data object JoinAccount : Route
     data object JoinAsPerson : Route
@@ -163,9 +165,9 @@ private fun Screens(nav: Nav) {
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         // Settings and the devices list explain the removal at length, so the banner would say it twice.
-        val explained = setOf(Route.JoinAccount, Route.Onboarding, Route.Settings, Route.Devices)
-        if (frame?.removed == true && nav.top !in explained) {
-            RemovedBanner { nav.go(Route.JoinAccount) }
+        val explained = setOf(Route.Account, Route.JoinAccount, Route.Onboarding, Route.Settings, Route.Devices)
+        if (frame?.removed == true && nav.top !in explained && nav.top !is Route.AccountLink) {
+            RemovedBanner { nav.go(Route.Account) }
         }
         AnimatedContent(
             targetState = nav.stack.size to nav.top,
@@ -189,6 +191,8 @@ private fun Screens(nav: Nav) {
                         is Route.Site -> SiteDetail(nav, route.site)
                         Route.Devices -> DevicesScreen(nav)
                         is Route.DeviceDetail -> DeviceDetailScreen(nav, route.id)
+                        Route.Account -> AccountScreen(nav)
+                        is Route.AccountLink -> AccountLinkScreen(nav, route.mode)
                         Route.CreateAccount -> CreateAccountScreen(nav)
                         Route.JoinAccount -> JoinAccountScreen(nav)
                         Route.JoinAsPerson -> JoinAccountScreen(nav, asPerson = true)
