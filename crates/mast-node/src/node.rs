@@ -865,10 +865,14 @@ impl Node {
 
             // When a browser window is in front on the desktop, coordinate
             // between the browser extension and the desktop platform enforcer.
+            // A platform that names the site itself (a phone reading the
+            // address bar) needs no extension, so there is none to be silent
+            // or to hand a block to.
             if st.desktop_active {
                 if let Some(desktop_app) = st
                     .desktop_foreground
                     .as_ref()
+                    .filter(|fg| fg.domain.is_none())
                     .and_then(|fg| fg.app.clone())
                     .filter(|a| browser::is_browser(State::catalog(), a))
                 {

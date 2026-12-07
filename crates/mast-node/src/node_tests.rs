@@ -1668,6 +1668,40 @@ async fn browser_silence_enforces_fallback_and_counts_as_usage() {
 }
 
 #[tokio::test]
+async fn a_platform_that_names_the_site_is_not_a_silent_browser() {
+    let f = fixture();
+    f.node
+        .add_rule(rule(serde_json::json!({
+            "kind": "block",
+            "name": "Strict Reddit",
+            "target": { "any": [{ "domain": "reddit.com" }] },
+            "action": [{ "do": "block", "close": true }],
+            "on_silence": { "policy": "enforce", "after_ms": 120_000 },
+        })))
+        .await
+        .unwrap();
+    // A phone reads the address bar, so it says which site the browser
+    // shows and no extension reports.
+    let showing = |at: TimeMs, site: &str| {
+        Observation::new(
+            at,
+            ObservationKind::Foreground(Some(mast_platform::Foreground {
+                app: "com.android.chrome".into(),
+                domain: Some(site.into()),
+                ..Default::default()
+            })),
+        )
+    };
+    let now = f.node.status().await.unwrap().now;
+    f.node.observe(showing(now, "example.com")).await.unwrap();
+    assert!(f.blocked_apps().is_empty());
+
+    // The rule still holds on its own site.
+    f.node.observe(showing(now, "reddit.com")).await.unwrap();
+    assert_eq!(f.blocked_apps(), vec!["com.android.chrome".to_string()]);
+}
+
+#[tokio::test]
 async fn browser_silence_count_as_usage_drains_daily_limit() {
     let f = fixture();
     // Daily limit of 2 minutes on youtube.com with on_silence = count_as_usage.

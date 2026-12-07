@@ -88,6 +88,14 @@ The desktop platform observer (`mast-linux`) remains the source of truth for **w
 - **When `obs.domain` is `None`** (new tab page, `about:`/`chrome:` settings, or browser reported locked/unfocused):
   - Clear `domain` and `section` in `BrowserState`. If that browser is currently in front, feed `Foreground { app: Some(desktop_app), domain: None, section: None, title: obs.title }` to `Tracker`.
 
+**A platform that names the site itself.** A phone has no extension: the
+Android app reads the browser's address bar and reports the site with the
+foreground (`mast_platform::Foreground::domain`). The node takes that site
+as it is and looks for no extension while one is given: there is none to be
+silent (section 4) and none to hand a block to, so a block on the site goes
+to the platform as a directive for the browser. A report with no site, from
+a browser whose address bar couldn't be read, is treated as on a desktop.
+
 ### 3. Build the `BrowserDecision` response
 
 For every `POST /v1/browser/observation`, return a `BrowserDecision` in the same HTTP response:
