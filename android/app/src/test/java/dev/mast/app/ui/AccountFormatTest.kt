@@ -133,6 +133,10 @@ class AccountFormatTest {
                 .contains("Too late to cancel"),
         )
         assertTrue(AccountWords.friendlyError("the new device cancelled this pairing").contains("cancelled"))
+        assertTrue(AccountWords.friendlyError("this device has blocks that haven't retired").contains("local rules"))
+        assertTrue(AccountWords.friendlyError("sign-in link timed out before the browser confirmed it").contains("10 minutes"))
+        assertTrue(AccountWords.friendlyError("could not reach the accounts service (dns error)").contains("accounts.mast.day"))
+        assertTrue(AccountWords.friendlyError("that sign-in already has a Mast account").contains("already has a Mast account"))
     }
 
     @Test

@@ -23,6 +23,8 @@ import uniffi.mast_ffi.modelVersion
  */
 object Mast {
     const val DEFAULT_RELAY = "https://relay.mast.day"
+    const val DEFAULT_ACCOUNTS_URL = "https://accounts.mast.day"
+    const val PRIVACY_URL = "https://mast.day/privacy"
 
     lateinit var device: Device
         private set
