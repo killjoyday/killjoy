@@ -58,6 +58,8 @@ const SKETCH: &str = "org.example.sketchpad";
 const PUZZLE: &str = "org.example.puzzle";
 const CHESS: &str = "org.example.chess";
 const DICE: &str = "org.example.dice";
+/// Blocked while a device's connection is silent, to check recovery after reconnect.
+const SILENT_APP: &str = "org.example.silentapp";
 
 struct Device {
     name: &'static str,
@@ -822,6 +824,9 @@ async fn scenarios(relay: &str, token: &str, dir: &Path) -> Result<()> {
 
     step("a fourth device of A's fills its detail stream, prunes 100 days later, and the relay's storage goes down");
     prune_scenario(relay, dir, &a, &b).await?;
+
+    step("a device whose connection goes silent stops reporting connected within the pong deadline, and recovers once the relay answers again");
+    silent_connection_scenario(relay, dir, &a).await?;
 
     step("shut down");
     for device in [a, b, c] {
@@ -1658,6 +1663,70 @@ async fn prune_scenario(relay: &str, dir: &Path, a: &Device, b: &Device) -> Resu
         }
     }
     ok("A and B checked D's prune record and still hold every device's rules");
+    Ok(())
+}
+
+/// A device connected through the proxy whose socket goes completely silent
+/// (simulating a half-open network or NAT drop): the proxy swallows all frames
+/// without closing the socket and stalls any reconnect attempt. Within the
+/// subscription's ping interval plus pong timeout (40 s default), the node
+/// must stop reporting `connected: true` and surface a transport error. Once
+/// the proxy stops silencing traffic, the node must reconnect by itself and
+/// enforce a rule added while it was cut off.
+async fn silent_connection_scenario(relay: &str, dir: &Path, a: &Device) -> Result<()> {
+    let proxy = Proxy::start(relay).await?;
+    let s = Device::open(dir, "silent")?;
+    pair(proxy.url(), a, &s).await?;
+    wait_for("silent device connects through proxy", SYNC, || async {
+        let status = s.node.status().await?;
+        Ok(status.account.is_some_and(|acct| acct.connected) && status.relay_error.is_none())
+    })
+    .await?;
+
+    let silenced_at = Instant::now();
+    proxy.hold(Hold::Silence);
+    wait_for(
+        "silent device drops connected status within pong deadline",
+        Duration::from_secs(55),
+        || async {
+            let status = s.node.status().await?;
+            Ok(status.account.is_some_and(|acct| !acct.connected) && status.relay_error.is_some())
+        },
+    )
+    .await?;
+    let detected_in = silenced_at.elapsed();
+    let status = s.node.status().await?;
+    let err_msg = status.relay_error.as_deref().unwrap_or_default();
+    ok(format!(
+        "silent device reported disconnected in {:.1} s ({err_msg})",
+        detected_in.as_secs_f64()
+    ));
+
+    // A adds a block while the silent device is disconnected.
+    a.node
+        .add_rule(NewRule::from_value(serde_json::json!({
+            "kind": "block",
+            "name": "No silent app",
+            "target": { "any": [{ "app": SILENT_APP }] },
+            "action": [{ "do": "block" }],
+            "retire": { "delay_ms": 3_600_000 },
+        }))?)
+        .await?;
+
+    proxy.release();
+    wait_for(
+        "silent device reconnects and enforces the rule added while silent",
+        SYNC,
+        || async {
+            let status = s.node.status().await?;
+            let connected =
+                status.account.is_some_and(|acct| acct.connected) && status.relay_error.is_none();
+            Ok(connected && !s.allowed(SILENT_APP).await?)
+        },
+    )
+    .await?;
+    ok("silent device reconnected by itself and enforced the rule added while silent");
+    s.stop().await?;
     Ok(())
 }
 
