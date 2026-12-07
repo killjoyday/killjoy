@@ -27,7 +27,15 @@ import { accountsUrl } from 'virtual:mast-build';
 import type { StoredEvent, WatchMessage } from '../api/types';
 import { type Rights, rights } from '../state/rights';
 import { browserZone } from '../lib/time';
-import { EventCache } from './cache';
+import {
+  EventCache,
+  type GrantOrderDispute,
+  buildCoreSetup,
+  persistVerifiedBatch,
+  readableStreamIds,
+  syncAccountCore,
+  verifiedCoreEvent,
+} from './cache';
 import { Account, loadCore } from './core';
 
 export type Phase =
@@ -51,17 +59,7 @@ export const online = signal(true);
 /** When the relay last answered. */
 export const lastHeard = signal<number | null>(null);
 
-/**
- * A listing of the relay's that contradicted the order in which this browser
- * saw devices and apps let in on an earlier visit (crates/mast-web,
- * `Dispute`). The core kept what it saw first and didn't follow it.
- */
-export interface GrantOrderDispute {
-  kind: 'earlier_version2' | 'late_version1';
-  client: string;
-  listed_at: number;
-  cut_off: number;
-}
+export type { GrantOrderDispute };
 
 /** Every such listing seen on this visit. */
 export const grantOrderDisputes = signal<GrantOrderDispute[]>([]);
@@ -251,68 +249,26 @@ export class Session {
   async #join(): Promise<void> {
     phase.value = { kind: 'joined', ready: false };
     try {
-      const access = await this.client.refresh();
+      await this.client.refresh();
       online.value = true;
       lastHeard.value = Date.now();
-      const records = this.client.accountRecords();
       this.#core?.free();
-      this.#core = new Account(
-        JSON.stringify({
-          account: records.account,
-          me: this.client.clientId,
-          person: records.person,
-          roots: records.roots,
-          secret: records.accountSecret,
-          own_ext: records.ownStream ?? undefined,
-          name: access.name,
-          zone: browserZone(),
-          // The cut-off for version 1 grants this browser saved with its
-          // stored account, so the relay can't move it between visits.
-          first_v2: records.firstV2 ?? undefined,
-          keepers: records.keepers,
-        }),
-      );
-      this.#noteGrants();
-      const streams = this.#readableStreams();
-      this.#cachedStreams = streams.join(',');
+      this.#core = new Account(buildCoreSetup(this.client, { zone: browserZone() }));
       this.#liveSkippedAt = null;
-      const scope = { account: records.account, client: this.client.clientId, streams };
-      const cached = await this.#cache.load(scope);
-      let after = 0;
-      if (cached) {
-        for (let i = 0; i < cached.events.length; i += BATCH) {
-          this.#ingest(cached.events.slice(i, i + BATCH), false);
-        }
-        after = cached.cursor;
-      } else {
-        await this.#cache.reset(scope);
-      }
-
-      // Fetch only events after the cached cursor (or from 0 on a cold/invalid cache).
-      let skippedAt = Infinity;
-      let maxSeq = after;
-      let batch: MastEvent[] = [];
-      for await (const event of this.client.events({
-        after,
-        onSkip: (skipped) => {
-          if ((skipped.reason === 'no_key' || skipped.reason === 'not_authorized') && skipped.seq !== undefined) {
-            skippedAt = Math.min(skippedAt, skipped.seq);
-          }
+      rights.value = toRights(this.client.access());
+      const synced = await syncAccountCore({
+        client: this.client,
+        core: this.#core,
+        cache: this.#cache,
+        batchSize: BATCH,
+        onGrants: (disputes) => {
+          grantOrderDisputes.value = disputes;
         },
-      })) {
-        maxSeq = Math.max(maxSeq, event.seq);
-        batch.push(event);
-        if (batch.length >= BATCH) {
-          this.#ingest(batch, false);
-          await this.#persist(batch, maxSeq, skippedAt);
-          batch = [];
-        }
-      }
-      if (batch.length > 0) {
-        this.#ingest(batch, false);
-        await this.#persist(batch, maxSeq, skippedAt);
-      }
-      this.#follow(Math.max(this.core.cursor(), after));
+      });
+      this.#grantsSeen = JSON.stringify(this.client.accountRecords().grants);
+      this.#cachedStreams = synced.streams.join(',');
+      rights.value = toRights(this.client.access());
+      this.#follow(synced.after);
       phase.value = { kind: 'joined', ready: true };
       this.#emit({ kind: 'rules' });
     } catch (error) {
@@ -376,23 +332,11 @@ export class Session {
   }
 
   #readableStreams(): string[] {
-    return this.client
-      .access()
-      .streams.filter((s) => s.read)
-      .map((s) => s.stream)
-      .sort();
+    return readableStreamIds(this.client);
   }
 
   async #persist(events: readonly MastEvent[], maxSeq: number, skippedAt: number): Promise<void> {
-    if (skippedAt < Infinity) {
-      const safe = events.filter((e) => e.seq < skippedAt);
-      const safeCursor = Math.min(maxSeq, Math.max(0, skippedAt - 1));
-      if (safe.length > 0 || safeCursor > 0) {
-        await this.#cache.append(safe, safeCursor);
-      }
-      return;
-    }
-    await this.#cache.append(events, maxSeq);
+    await persistVerifiedBatch(this.#cache, events, maxSeq, skippedAt);
   }
 
   #stop(): void {
@@ -444,7 +388,7 @@ export class Session {
     if (events.length === 0) return;
     // A new sender or a revocation shows up in the grants first.
     const grantsChanged = this.#noteGrants();
-    const result = JSON.parse(this.core.ingest(JSON.stringify(events.map(verified)))) as {
+    const result = JSON.parse(this.core.ingest(JSON.stringify(events.map(verifiedCoreEvent)))) as {
       stored: number;
       dropped: { id: string; reason: string }[];
       rules_changed: boolean;
@@ -470,21 +414,6 @@ export class Session {
   #emit(message: WatchMessage): void {
     for (const listener of this.#listeners) listener(message);
   }
-}
-
-/** An event as the core takes it. */
-function verified(event: MastEvent) {
-  return {
-    id: event.id,
-    stream: event.stream,
-    sender: event.sender,
-    seq: event.seq,
-    received: event.received,
-    slot: event.slot,
-    type: event.type,
-    time: event.time,
-    data: event.data,
-  };
 }
 
 /** An event as the local API's /watch shows it. */

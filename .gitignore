@@ -24,3 +24,4 @@ __screenshots__/
 sdk/ts/.scratch*/
 web/src/core/generated/
 web/build-app/
+connector/src/core/generated/

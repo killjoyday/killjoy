@@ -80,7 +80,7 @@ Updated as work lands. Newest first.
 
 ## In progress
 
-- **The hosted connector** (`docs/connector.md`): an MCP server at `mcp.mast.day` that Claude, ChatGPT and other AI apps sign in to through `accounts.mast.day`. Design written 2026-12-08. Accounts and SDK side built (`admitWithBundle`, `renewWithBundle`, `revokeWithBundle`, `MastClient.joinFromAdmission`, `admitted` link answer & test vector, `accounts/` `WorkerEntrypoint.createAgentLink` RPC, consent page, `/account` Connections with Renew access and Disconnect, and keeper `core/directory` naming verified against a real `mastd` with unlock approvals). Connector Worker in progress.
+- **The hosted connector** (`docs/connector.md`): an MCP server at `mcp.mast.day` that Claude, ChatGPT and other AI apps sign in to through `accounts.mast.day`. Design written 2026-12-08. Both halves are built and merged: the connector Worker (`connector/`) and the accounts side (the agent link, the consent page, Connections on the account page, names on devices). Not yet deployed.
 
 ## Next
 

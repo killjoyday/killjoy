@@ -191,6 +191,9 @@ const app = defineConfig({
 });
 
 const dashboard = defineConfig({
+  resolve: {
+    alias: { '@mast/client': here('../sdk/ts/src/index.ts') },
+  },
   build: {
     // Not `dist`: the build VM's sync skips directories named dist, and the
     // Rust build embeds this directory (see crates/mast-api/build.rs).

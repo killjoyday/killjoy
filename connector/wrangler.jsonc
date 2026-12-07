@@ -1,0 +1,137 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mast-connector",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "mcp.mast.day", "custom_domain": true }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "CONNECTION", "class_name": "Connection" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["Connection"]
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "OAUTH_KV",
+      "id": "REPLACE_WITH_KV_NAMESPACE_ID"
+    }
+  ],
+  "services": [
+    {
+      "binding": "ACCOUNTS",
+      "service": "mast-accounts"
+    }
+  ],
+  // Per-address limits on OAuth routes and per-connection limit on /mcp.
+  // Namespace ids are distinct from mast-relay (473101-473203) and mast-accounts (473301-473404).
+  "ratelimits": [
+    {
+      "name": "RL_REGISTER",
+      "namespace_id": "473501",
+      "simple": { "limit": 20, "period": 60 }
+    },
+    {
+      "name": "RL_AUTHORIZE",
+      "namespace_id": "473502",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RL_TOKEN",
+      "namespace_id": "473503",
+      "simple": { "limit": 60, "period": 60 }
+    },
+    {
+      "name": "RL_MCP",
+      "namespace_id": "473504",
+      "simple": { "limit": 120, "period": 60 }
+    }
+  ],
+  "vars": {
+    "DEFAULT_RELAY_URL": "https://relay.mast.day",
+    "ACCOUNTS_URL": "https://accounts.mast.day",
+    "RL_REGISTER_PERIOD_S": "60",
+    "RL_AUTHORIZE_PERIOD_S": "60",
+    "RL_TOKEN_PERIOD_S": "60",
+    "RL_MCP_PERIOD_S": "60"
+  },
+  // Required Worker secret:
+  //   STORE_KEY - 32-byte key (base64url, no padding) for sealing Durable Object storage with AES-256-GCM
+  "secrets": { "required": ["STORE_KEY"] },
+  // Never log query strings (OAuth redirects carry authorization codes and state) or invocation details.
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    },
+    "traces": { "enabled": true }
+  },
+  "env": {
+    "test": {
+      "routes": [],
+      "durable_objects": {
+        "bindings": [
+          { "name": "CONNECTION", "class_name": "Connection" }
+        ]
+      },
+      "migrations": [
+        {
+          "tag": "v1",
+          "new_sqlite_classes": ["Connection"]
+        }
+      ],
+      "kv_namespaces": [
+        {
+          "binding": "OAUTH_KV",
+          "id": "REPLACE_WITH_TEST_KV_NAMESPACE_ID"
+        }
+      ],
+      "services": [
+        {
+          "binding": "ACCOUNTS",
+          "service": "mast-accounts-stub"
+        }
+      ],
+      "ratelimits": [
+        {
+          "name": "RL_REGISTER",
+          "namespace_id": "473601",
+          "simple": { "limit": 100000, "period": 60 }
+        },
+        {
+          "name": "RL_AUTHORIZE",
+          "namespace_id": "473602",
+          "simple": { "limit": 100000, "period": 60 }
+        },
+        {
+          "name": "RL_TOKEN",
+          "namespace_id": "473603",
+          "simple": { "limit": 100000, "period": 60 }
+        },
+        {
+          "name": "RL_MCP",
+          "namespace_id": "473604",
+          "simple": { "limit": 100000, "period": 60 }
+        }
+      ],
+      "vars": {
+        "DEFAULT_RELAY_URL": "http://127.0.0.1:8791",
+        "ACCOUNTS_URL": "http://127.0.0.1:8792",
+        "RL_REGISTER_PERIOD_S": "60",
+        "RL_AUTHORIZE_PERIOD_S": "60",
+        "RL_TOKEN_PERIOD_S": "60",
+        "RL_MCP_PERIOD_S": "60"
+      },
+      "secrets": { "required": ["STORE_KEY"] }
+    }
+  }
+}

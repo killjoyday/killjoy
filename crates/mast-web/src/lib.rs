@@ -658,6 +658,114 @@ impl Core {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct LookupCatalogQuery {
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct CatalogCategoryView<'a> {
+    path: &'a str,
+    name: &'a str,
+    about: &'a str,
+}
+
+#[derive(Serialize)]
+struct CatalogServiceView<'a> {
+    id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    category: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    domains: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sections: Vec<&'a str>,
+}
+
+/// Search Mast's built-in catalogue of category paths, services, domains and
+/// site sections, matching `mast mcp`'s `lookup_catalog` tool.
+pub fn lookup_catalog(query: &str) -> Result<String, Fail> {
+    let p: LookupCatalogQuery = if query.trim().is_empty() {
+        LookupCatalogQuery::default()
+    } else {
+        parse(query)?
+    };
+    let catalog = mast_catalog::Catalog::builtin();
+    let needle = p.query.as_deref().map(|q| q.trim().to_ascii_lowercase());
+    let needle = needle.as_deref().filter(|q| !q.is_empty());
+    let category_filter = p
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    let limit = p.limit.unwrap_or(50).clamp(1, 200);
+
+    let categories: Vec<CatalogCategoryView<'_>> = catalog
+        .categories()
+        .filter(|(path, cat)| {
+            let in_tree =
+                category_filter.is_none_or(|prefix| mast_model::category_covers(prefix, path));
+            let matches_query = needle.is_none_or(|q| {
+                path.to_ascii_lowercase().contains(q)
+                    || cat.name.to_ascii_lowercase().contains(q)
+                    || cat.about.to_ascii_lowercase().contains(q)
+            });
+            in_tree && matches_query
+        })
+        .map(|(path, cat)| CatalogCategoryView {
+            path,
+            name: &cat.name,
+            about: &cat.about,
+        })
+        .collect();
+
+    let mut service_ids: Vec<&str> = catalog.services().collect();
+    service_ids.sort_unstable();
+    let services: Vec<CatalogServiceView<'_>> = service_ids
+        .into_iter()
+        .filter_map(|id| {
+            let cat = catalog.category_of_service(id)?;
+            if let Some(prefix) = category_filter {
+                if !mast_model::category_covers(prefix, cat) {
+                    return None;
+                }
+            }
+            let name = catalog.service_name(id);
+            let domains: Vec<&str> = catalog.domains_of(id).iter().map(String::as_str).collect();
+            let sections: Vec<&str> = catalog.sections_of(id).iter().map(String::as_str).collect();
+            if let Some(q) = needle {
+                let hit = id.to_ascii_lowercase().contains(q)
+                    || name.is_some_and(|n| n.to_ascii_lowercase().contains(q))
+                    || cat.to_ascii_lowercase().contains(q)
+                    || domains.iter().any(|d| d.to_ascii_lowercase().contains(q))
+                    || sections.iter().any(|s| s.to_ascii_lowercase().contains(q));
+                if !hit {
+                    return None;
+                }
+            }
+            Some(CatalogServiceView {
+                id,
+                name,
+                category: cat,
+                domains,
+                sections,
+            })
+        })
+        .take(limit)
+        .collect();
+
+    json(&serde_json::json!({
+        "version": catalog.version(),
+        "categories": categories,
+        "services": services,
+    }))
+}
+
 impl Core {
     fn reader(&self) -> Reader<'_> {
         Reader {

@@ -112,3 +112,8 @@ impl Account {
         self.0.releases(at).map_err(thrown)
     }
 }
+
+#[wasm_bindgen]
+pub fn lookup_catalog(query: &str) -> Result<String, JsError> {
+    crate::lookup_catalog(query).map_err(thrown)
+}

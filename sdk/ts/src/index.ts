@@ -4,6 +4,7 @@
 // (keys, grants, sealing, the relay endpoints) is exported too, for tools
 // that need it; `@mast/client/protocol` has it without the client.
 
+export * from "./cache.ts";
 export * from "./client.ts";
 export * from "./protocol.ts";
 export * from "./relay.ts";

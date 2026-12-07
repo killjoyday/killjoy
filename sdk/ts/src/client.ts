@@ -414,6 +414,8 @@ export interface ProposalInput {
   retire?: string;
   /** Something the person could put under a category or service, or take out of one. */
   mapping?: Mapping;
+  /** A place zone to add or remove. */
+  place?: Place;
   /** Why, in words the person will read when deciding. */
   reason?: string;
 }
@@ -596,6 +598,33 @@ export class MastClient {
   }
 
   /**
+   * Checks once whether a device has answered the pending pairing. Returns
+   * `null` if no answer has arrived yet, or the new `Access` once admitted
+   * and stored. Throws `pairing_expired` once the mailbox has expired.
+   */
+  async checkAdmission(): Promise<Access | null> {
+    const pairing = this.#pairing;
+    if (!pairing) throw new MastError("invalid_argument", "no pairing was started");
+    const secret = PairingSecret.fromCode(pairing.code);
+    const relay = this.#relayFor(pairing.relay);
+    const expiresAt = Number(pairing.started_at) + PAIRING_TTL_MS;
+    let box: string;
+    try {
+      box = await relay.getPairingResponse(secret.id());
+    } catch (error) {
+      if (error instanceof RelayError && error.relayCode === "not_found") {
+        if (this.#now() >= expiresAt) {
+          await this.cancelPairing();
+          throw new MastError("pairing_expired", "no device answered before the pairing code expired");
+        }
+        return null;
+      }
+      throw error;
+    }
+    return this.#completePairing(pairing, secret, relay, box);
+  }
+
+  /**
    * Waits for a device to answer the pairing, then checks and stores what it
    * sent and loads the account. Fails with code `pairing_expired` if no
    * device answers before the mailbox expires, and `aborted` on `signal`.
@@ -624,6 +653,10 @@ export class MastClient {
         await sleep(waitMs, options.signal);
       }
     }
+    return this.#completePairing(pairing, secret, relay, box);
+  }
+
+  async #completePairing(pairing: StoredPairing, secret: PairingSecret, relay: RelayClient, box: string): Promise<Access> {
     // Only someone who knows the code could have sealed this, so what it
     // says about the account (above all, the root keys) is the person's word.
     const response = secret.openResponse(box);
@@ -1397,16 +1430,23 @@ export class MastClient {
    * its grant doesn't allow.
    */
   async propose(proposal: ProposalInput, options: PublishOptions = {}): Promise<Published> {
-    if (proposal.add === undefined && proposal.retire === undefined && proposal.mapping === undefined) {
-      throw new MastError("invalid_argument", "a proposal needs a rule to add, the id of one to retire, or a mapping");
+    if (
+      proposal.add === undefined &&
+      proposal.retire === undefined &&
+      proposal.mapping === undefined &&
+      proposal.place === undefined
+    ) {
+      throw new MastError("invalid_argument", "a proposal needs a rule to add, the id of one to retire, a mapping, or a place");
     }
     const mapping = proposal.mapping === undefined ? undefined : parseMapping(proposal.mapping);
+    const place = proposal.place === undefined ? undefined : parsePlace(proposal.place);
     const joined = await this.#fresh();
     const data = Proposal.parse(
       {
         ...(proposal.add === undefined ? {} : { add: this.#rule(joined, proposal.add) }),
         ...(proposal.retire === undefined ? {} : { retire: proposal.retire }),
         ...(mapping === undefined ? {} : { mapping }),
+        ...(place === undefined ? {} : { place }),
         ...(proposal.reason === undefined ? {} : { reason: proposal.reason }),
       },
       "proposal",
@@ -1522,21 +1562,7 @@ export class MastClient {
    * Mirrors `changeMapping` capability rules.
    */
   async changePlace(place: Place, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<Published> {
-    const parsed = Place.parse(place);
-    if (!parsed.name.trim() || parsed.name !== parsed.name.trim()) {
-      throw new MastError("invalid_argument", "place name must be non-empty with no surrounding whitespace");
-    }
-    if (parsed.zone.kind === "circle") {
-      const { lat, lon, radius_m } = parsed.zone;
-      if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) {
-        throw new MastError("invalid_argument", "circle latitude/longitude out of range");
-      }
-      if (!Number.isFinite(radius_m) || radius_m <= 0 || radius_m > 100_000) {
-        throw new MastError("invalid_argument", "circle radius_m must be between 0 and 100000");
-      }
-    } else if (!parsed.zone.ssid.trim()) {
-      throw new MastError("invalid_argument", "Wi-Fi SSID must not be empty");
-    }
+    const parsed = parsePlace(place);
     const joined = await this.#fresh();
     const has = this.#has(joined);
     const rules = joined.grant.rules;
@@ -1732,6 +1758,36 @@ export class MastClient {
     return this.#append(joined, this.#target(joined, options), UNLOCK_ANSWER, data, options);
   }
 
+  /**
+   * Grants a temporary unlock directly (with no prior `core/unlock_request`)
+   * on an approval-gated block rule naming this client, by appending a
+   * `core/unlock_answer` (`decision: "grant"`, no `request`) to this client's
+   * own `ext` stream. Devices count it only when this client is the rule's
+   * named approver and the rule's cap has room (`docs/protocol.md`, "Unlock grants").
+   */
+  async grantUnlock(
+    ruleId: string,
+    options: Omit<PublishOptions, "stream" | "slot"> & { note?: string } = {},
+  ): Promise<Published> {
+    if (!RULE_ID.test(ruleId)) {
+      throw new MastError("invalid_argument", `not a rule id: ${ruleId}`);
+    }
+    const note = options.note?.trim() || undefined;
+    if (note !== undefined && [...note].length > MAX_UNLOCK_NOTE_CHARS) {
+      throw new MastError("invalid_argument", `note must be at most ${MAX_UNLOCK_NOTE_CHARS} characters`);
+    }
+    const joined = await this.#fresh();
+    const data = UnlockAnswer.parse(
+      {
+        rule: ruleId,
+        decision: "grant",
+        ...(note === undefined ? {} : { note }),
+      },
+      "unlock_answer",
+    );
+    return this.#append(joined, this.#target(joined, options), UNLOCK_ANSWER, data, options);
+  }
+
   /** The rules stream, which adding or retiring a rule needs append on. */
   #rulesStream(joined: Joined, has: string): string {
     const stream = joined.secret.streamId("rules");
@@ -1807,6 +1863,30 @@ function parseMapping(mapping: Mapping): Mapping {
   const label = "category" in parsed.label ? parsed.label.category : parsed.label.service;
   if ([...names, label].some((n) => n.trim() === "")) {
     throw new MastError("invalid_argument", "invalid mapping: a name is empty");
+  }
+  return parsed;
+}
+
+function parsePlace(place: Place): Place {
+  let parsed: Place;
+  try {
+    parsed = Place.parse(place, "place");
+  } catch (error) {
+    throw new MastError("invalid_argument", `invalid place: ${message(error)}`, { cause: error });
+  }
+  if (!parsed.name.trim() || parsed.name !== parsed.name.trim()) {
+    throw new MastError("invalid_argument", "place name must be non-empty with no surrounding whitespace");
+  }
+  if (parsed.zone.kind === "circle") {
+    const { lat, lon, radius_m } = parsed.zone;
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) {
+      throw new MastError("invalid_argument", "circle latitude/longitude out of range");
+    }
+    if (!Number.isFinite(radius_m) || radius_m <= 0 || radius_m > 100_000) {
+      throw new MastError("invalid_argument", "circle radius_m must be between 0 and 100000");
+    }
+  } else if (!parsed.zone.ssid.trim()) {
+    throw new MastError("invalid_argument", "Wi-Fi SSID must not be empty");
   }
   return parsed;
 }
