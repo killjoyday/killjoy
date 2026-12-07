@@ -280,6 +280,9 @@ export class RelayClient {
   createAccount(account: string, rootGrant: string, signupToken?: string) {
     return this.call("POST", "/v1/accounts", { account, root_grant: rootGrant, signup_token: signupToken });
   }
+  createAccountWithTicket(account: string, rootGrant: string, signupTicket: string) {
+    return this.call("POST", "/v1/accounts", { account, root_grant: rootGrant, signup_ticket: signupTicket });
+  }
   getAccount(account: string) {
     return this.call("GET", `/v1/accounts/${account}`);
   }

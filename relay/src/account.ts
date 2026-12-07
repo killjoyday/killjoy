@@ -19,6 +19,7 @@ import {
   MAX_EVENTS_PER_APPEND,
   MAX_READ_LIMIT,
   STREAM_ID,
+  type SignupTicketPayload,
   type StreamOp,
   canIssue,
   extStreamFor,
@@ -31,6 +32,8 @@ import {
   parseGrant,
   parsePrune,
   parseRevocation,
+  parseSignupTicket,
+  parseSignupTicketKeys,
   parseStreamKey,
   requestSigningInput,
   stripAuthQuery,
@@ -505,12 +508,39 @@ export class Account extends DurableObject<Env> {
     if (this.meta) throw new HttpError("conflict", "account exists");
 
     const required = this.env.SIGNUP_TOKEN;
-    if (required) {
-      const given = typeof body.signup_token === "string" ? body.signup_token : "";
-      const a = utf8.encode(given);
-      const b = utf8.encode(required);
-      if (a.byteLength !== b.byteLength || !crypto.subtle.timingSafeEqual(a, b)) {
-        throw new HttpError("forbidden", "signup token does not match");
+    const ticketKeys = parseSignupTicketKeys(this.env.SIGNUP_TICKET_KEYS);
+    let verifiedTicket: SignupTicketPayload | null = null;
+    if (required || ticketKeys.length > 0) {
+      let tokenMatches = false;
+      if (required && typeof body.signup_token === "string") {
+        const a = utf8.encode(body.signup_token);
+        const b = utf8.encode(required);
+        tokenMatches = a.byteLength === b.byteLength && crypto.subtle.timingSafeEqual(a, b);
+      }
+      if (!tokenMatches) {
+        if (body.signup_ticket !== undefined && ticketKeys.length > 0) {
+          const ticket = parseSignupTicket(body.signup_ticket);
+          const ticketNow = Date.now();
+          if (ticket.payload.relay !== url.origin) {
+            throw new HttpError("forbidden", "signup ticket is for another relay");
+          }
+          if (ticket.payload.exp <= ticketNow) {
+            throw new HttpError("forbidden", "signup ticket has expired");
+          }
+          let sigOk = false;
+          for (const key of ticketKeys) {
+            if (await ticket.verify(key)) {
+              sigOk = true;
+              break;
+            }
+          }
+          if (!sigOk) {
+            throw new HttpError("forbidden", "signup ticket signature does not verify");
+          }
+          verifiedTicket = ticket.payload;
+        } else {
+          throw new HttpError("forbidden", "signup token does not match");
+        }
       }
     }
 
@@ -538,6 +568,14 @@ export class Account extends DurableObject<Env> {
     }
     // Two creations for one id can race across the awaits above.
     if (this.meta) throw new HttpError("conflict", "account exists");
+
+    // Mark the signup ticket spent only after the request and grant passed,
+    // so a malformed request or existing account id does not burn it.
+    if (verifiedTicket) {
+      const fresh = await this.env.PAIRING.getByName(`ticket:${verifiedTicket.jti}`).consumeTicket(verifiedTicket.exp);
+      if (!fresh) throw new HttpError("forbidden", "signup ticket has already been used");
+      if (this.meta) throw new HttpError("conflict", "account exists");
+    }
 
     this.ctx.storage.transactionSync(() => {
       for (const statement of SCHEMA.split(";").map((s) => s.trim()).filter(Boolean)) this.sql.exec(statement);
