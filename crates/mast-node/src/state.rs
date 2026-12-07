@@ -521,6 +521,11 @@ impl State {
         let listed = self.store.list_stream_keys(None)?;
         let mut stale = Vec::new();
         for (stream, (epoch, _)) in &self.account.public {
+            // Nobody will ever seal another event to a revoked client's own
+            // `detail` or `ext` stream; rotating it only grows the key table.
+            if self.is_revoked_clients_stream(stream) {
+                continue;
+            }
             let Some(last_removed) = removed
                 .iter()
                 .filter(|(grant, _)| grant.allows(stream, StreamOp::Read))
@@ -541,6 +546,16 @@ impl State {
             }
         }
         Ok(stale)
+    }
+
+    /// Whether `stream` is a per-client stream (`detail` or `ext`) whose sole
+    /// owner has been revoked. No valid client will ever append to it again.
+    pub fn is_revoked_clients_stream(&self, stream: &StreamId) -> bool {
+        self.facts
+            .streams
+            .get(stream)
+            .and_then(|meta| meta.owner.as_ref())
+            .is_some_and(|owner| self.account.roster.grants.revoked_at(owner).is_some())
     }
 
     /// The stream epochs this device dropped events of for want of a key.
