@@ -1,5 +1,6 @@
 import { env, exports } from "cloudflare:workers";
-import migrationSql from "../migrations/0001_initial.sql?raw";
+import migration0001 from "../migrations/0001_initial.sql?raw";
+import migration0002 from "../migrations/0002_agent_links_and_connections.sql?raw";
 import { b64, base32, randomBytes, sha256, utf8 } from "../src/encoding";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { EncKeyPair, Identity } from "../../sdk/ts/src/keys.ts";
@@ -10,12 +11,14 @@ let migrated = false;
 
 export async function ensureMigrated(): Promise<void> {
   if (migrated) return;
-  const statements = migrationSql
-    .split(";")
-    .map((s) => s.replace(/--[^\n]*/g, "").trim())
-    .filter(Boolean);
-  for (const stmt of statements) {
-    await env.DB.prepare(stmt).run();
+  for (const sql of [migration0001, migration0002]) {
+    const statements = sql
+      .split(";")
+      .map((s) => s.replace(/--[^\n]*/g, "").trim())
+      .filter(Boolean);
+    for (const stmt of statements) {
+      await env.DB.prepare(stmt).run();
+    }
   }
   migrated = true;
 }
@@ -23,6 +26,7 @@ export async function ensureMigrated(): Promise<void> {
 export async function resetDb(): Promise<void> {
   await ensureMigrated();
   const tables = [
+    "connections",
     "bundles",
     "sessions",
     "passkeys",

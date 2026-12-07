@@ -24,6 +24,8 @@ interface AccountLinkVector {
     join_box: string;
     attach_plain: string;
     attach_box: string;
+    admitted_plain?: string;
+    admitted_box?: string;
     page_sk: string;
     page_pk: string;
     bundle_plain: string;
@@ -78,6 +80,28 @@ describe("account_link shared test vectors", () => {
         expect(openedAttach).toBe(vec.link.attach_plain);
         const attachObj = JSON.parse(openedAttach) as { attach?: { key?: string; signup_ticket?: string } };
         expect(attachObj.attach?.key).toBe(vec.link.page_pk);
+
+        // admitted box (agent link answer, present in account_link.ts.json)
+        if (vec.link.admitted_box !== undefined && vec.link.admitted_plain !== undefined) {
+          const openedAdmitted = fromUtf8(
+            hpkeOpen(deviceSk, LINK_CHECK_CONTEXT, idBytes, fromB64(vec.link.admitted_box)),
+          );
+          expect(openedAdmitted).toBe(vec.link.admitted_plain);
+          const admittedObj = JSON.parse(openedAdmitted) as {
+            admitted?: {
+              relay?: string;
+              account?: string;
+              person?: string;
+              roots?: string[];
+              account_secret?: string;
+              ext_stream?: string;
+              keepers?: string[];
+            };
+          };
+          expect(admittedObj.admitted?.account).toMatch(/^a_[a-z2-7]{26}$/);
+          expect(admittedObj.admitted?.ext_stream).toMatch(/^s_[a-z2-7]{26}$/);
+          expect(admittedObj.admitted?.keepers?.length).toBeGreaterThanOrEqual(1);
+        }
 
         // page keys & bundle box: page opens with page_sk, info = mast/account/bundle/v1, aad = link id bytes
         const pageSk = fromB64(vec.link.page_sk);

@@ -49,6 +49,7 @@
   ],
   "vars": {
     "RELAY_URL": "https://relay.mast.day",
+    "CONNECTOR_ORIGINS": "https://mcp.mast.day",
     "WEBAUTHN_RP_ID": "mast.day",
     "EMAIL_FROM_ADDRESS": "sign-in@mast.day",
     "EMAIL_FROM_NAME": "Mast",
@@ -115,6 +116,7 @@
       ],
       "vars": {
         "RELAY_URL": "https://relay.mast.day",
+        "CONNECTOR_ORIGINS": "https://mcp.mast.day",
         // Empty RP ID falls back to the request hostname for local dev and tests.
         "WEBAUTHN_RP_ID": "",
         "EMAIL_FROM_ADDRESS": "sign-in@mast.day",

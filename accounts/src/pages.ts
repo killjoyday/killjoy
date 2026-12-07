@@ -7,7 +7,7 @@
 // Zero inline scripts or styles (strict CSP). Dynamic data passes to
 // /assets/app.js via escaped data-* attributes on <main>.
 
-import type { BundleRow, IdentityRow, LinkRow, PasskeyRow, SessionRow, UserRow } from "./db";
+import type { BundleRow, ConnectionRow, IdentityRow, LinkRow, PasskeyRow, SessionRow, UserRow } from "./db";
 import type { AccountsConfig } from "./env";
 import { escapeHtml } from "./http";
 
@@ -206,6 +206,7 @@ export function renderAccountPage(opts: {
   sessions: SessionRow[];
   currentSessionId: string;
   bundle: BundleRow | null;
+  connections: ConnectionRow[];
   notice?: string | undefined;
   error?: string | undefined;
 }): string {
@@ -318,6 +319,34 @@ export function renderAccountPage(opts: {
     `;
   }
 
+  const connectionItems = opts.connections.map((conn) => {
+    const renewBtn = opts.bundle
+      ? `<button type="button" class="button small" data-renew-connection="${escapeHtml(conn.client_id)}" data-connection-name="${escapeHtml(conn.app_name)}">Renew access</button>`
+      : "";
+    const disconnectBtn = `<button type="button" class="button small danger" data-disconnect-connection="${escapeHtml(conn.client_id)}" data-connection-name="${escapeHtml(conn.app_name)}">Disconnect</button>`;
+    return `
+      <li class="spread" data-connection-row="${escapeHtml(conn.client_id)}">
+        <div>
+          <strong>${escapeHtml(conn.app_name)}</strong> <span class="muted small mono">${escapeHtml(conn.app_host)}</span>
+          <div class="faint small">Connected ${formatDate(conn.created_at)} · <span class="mono">${escapeHtml(conn.client_id)}</span></div>
+        </div>
+        <div class="row">
+          ${renewBtn}
+          ${disconnectBtn}
+        </div>
+      </li>`;
+  });
+
+  const connectionsSection =
+    opts.connections.length > 0
+      ? `<div class="stack">
+           <p class="muted small">Renew access after adding a new device so the connection can read it. Disconnecting revokes its grant in your browser.</p>
+           <ul class="list">
+             ${connectionItems.join("\n")}
+           </ul>
+         </div>`
+      : `<p class="muted">No AI apps connected through sign-in. Connections approved with a code on a device appear on your devices only.</p>`;
+
   const sessionItems = opts.sessions.map((s) => {
     const isCurrent = s.id === opts.currentSessionId;
     return `
@@ -422,6 +451,14 @@ export function renderAccountPage(opts: {
       ${bundleSection}
     </section>
 
+    <section class="section" id="connections-section">
+      <div class="section-head">
+        <h2>Connections</h2>
+        <p>AI apps connected through sign-in</p>
+      </div>
+      ${connectionsSection}
+    </section>
+
     <section class="section">
       <div class="section-head">
         <h2>Sessions</h2>
@@ -456,6 +493,138 @@ export function renderAccountPage(opts: {
   });
 }
 
+function withQueryParams(rawUrl: string, params: Record<string, string>): string {
+  const url = new URL(rawUrl);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  return url.toString();
+}
+
+function renderAgentLinkPage(opts: {
+  link: LinkRow;
+  user: UserRow;
+  bundle: BundleRow | null;
+}): string {
+  const appName = opts.link.name || "AI app";
+  const appHost = opts.link.app_host || "";
+  const returnTo = opts.link.return_to || "";
+  const clientId = opts.link.client_id || "";
+  const signKey = opts.link.sign_key || "";
+  const encKey = opts.link.enc_key || "";
+  const cancelUrl = returnTo ? withQueryParams(returnTo, { link: opts.link.id, result: "denied" }) : "/account";
+  const hasBundle = opts.bundle !== null;
+  const alreadyAnswered = opts.link.answer_box !== null;
+
+  let actionArea = "";
+  if (alreadyAnswered) {
+    actionArea = `
+      <div class="notice">This connection request has already been answered.</div>
+      <p><a class="button" href="/account">Go to account</a></p>
+    `;
+  } else if (!hasBundle) {
+    actionArea = `
+      <div class="notice warn">
+        This sign-in has no Mast account yet. Set up Mast on a phone or computer first, then try connecting ${escapeHtml(appName)} again.
+      </div>
+      <div class="row">
+        <a class="button" id="agent-cancel-btn" href="${escapeHtml(cancelUrl)}">Cancel</a>
+        <a class="button" href="/account">Go to account</a>
+      </div>
+    `;
+  } else {
+    const passkeyNote =
+      opts.bundle!.mode === "passkey"
+        ? " Your passkey-locked recovery bundle stays locked, but this connection’s own keys are held by the connector."
+        : "";
+    const approveText =
+      opts.bundle!.mode === "passkey" ? "Unlock with passkey and approve" : "Approve";
+
+    actionArea = `
+      <div class="stack-lg">
+        <div class="notice">
+          The hosted connector (mcp.mast.day) holds this connection’s keys so ${escapeHtml(appName)} can reach your account when your devices are off. Whoever runs the connector can read everything this connection’s access allows — your rules, usage on each device, and other apps’ events — until you disconnect it on your Account page or from a device.${passkeyNote}
+        </div>
+
+        <fieldset class="radio-group">
+          <legend>What ${escapeHtml(appName)} may do</legend>
+          <label class="radio-option">
+            <input type="radio" name="agent_access" value="everything" checked>
+            <span>
+              <strong>Everything</strong>
+              <span class="desc">Read your rules, daily totals, detailed usage on each device, and other apps’ events. Add blocks that can be retired within 30 days, file proposals, record its own events, and answer unlock requests on rules that name it.</span>
+            </span>
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="agent_access" value="coach">
+            <span>
+              <strong>Coach</strong>
+              <span class="desc">Read your rules, daily totals, detailed usage on each device, and other apps’ events. Add blocks that can be retired within 1 day, file proposals, record its own events, and answer unlock requests on rules that name it.</span>
+            </span>
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="agent_access" value="read">
+            <span>
+              <strong>Read and ask</strong>
+              <span class="desc">Read your rules, daily totals, detailed usage on each device, and other apps’ events. File proposals for you to confirm on a device, record its own events, and answer unlock requests on rules that name it. Cannot change rules directly.</span>
+            </span>
+          </label>
+        </fieldset>
+
+        <label class="radio-option">
+          <input type="checkbox" id="agent-loosen-switch" name="loosen">
+          <span>
+            <strong>Let it loosen rules itself</strong>
+            <span class="desc">Also allow it to add allows and start retirements. Allows and retirements still wait out each rule’s own delay and can be cancelled on a device. Off by default: without this, it asks with a proposal.</span>
+          </span>
+        </label>
+
+        <div class="row">
+          <button type="button" id="agent-approve-btn" class="button primary">${escapeHtml(approveText)}</button>
+          <a class="button" id="agent-cancel-btn" href="${escapeHtml(cancelUrl)}">Cancel</a>
+        </div>
+      </div>
+    `;
+  }
+
+  const body = `
+    <div class="page-head">
+      <h1>Connect ${escapeHtml(appName)}</h1>
+      <p>Signed in as ${escapeHtml(opts.user.email ?? opts.user.id)}</p>
+    </div>
+
+    <div class="stack-lg">
+      <div class="redirect-banner">
+        <p class="small muted">After you choose, you will be sent back to</p>
+        <p class="redirect-host mono" id="agent-app-host">${escapeHtml(appHost)}</p>
+      </div>
+
+      <div id="link-status" class="notice hidden" role="status" aria-live="polite"></div>
+      <div id="link-error" class="notice danger hidden" role="alert" aria-live="polite"></div>
+
+      <div id="link-actions">
+        ${actionArea}
+      </div>
+    </div>
+  `;
+
+  return layout({
+    title: `Connect ${appName}`,
+    page: "agent-link",
+    signedIn: true,
+    body,
+    mainAttrs: {
+      "link-id": opts.link.id,
+      "device-key": opts.link.device_key,
+      "client-id": clientId,
+      "sign-key": signKey,
+      "enc-key": encKey,
+      "app-name": appName,
+      "return-to": returnTo,
+      "bundle-mode": opts.bundle?.mode ?? "none",
+      "user-id": opts.user.id,
+    },
+  });
+}
+
 export function renderLinkPage(opts: {
   link: LinkRow | null;
   checkCode: string | null;
@@ -463,7 +632,31 @@ export function renderLinkPage(opts: {
   bundle: BundleRow | null;
   prfPasskeys: PasskeyRow[];
 }): string {
-  if (!opts.link || !opts.checkCode) {
+  if (!opts.link) {
+    return layout({
+      title: "Link expired",
+      page: "link-expired",
+      signedIn: true,
+      includeScript: false,
+      body: `
+        <div class="page-head">
+          <h1>Link expired</h1>
+          <p>This link has expired or does not exist. Start again from your device or app.</p>
+        </div>
+        <p><a class="button" href="/account">Go to account</a></p>
+      `,
+    });
+  }
+
+  if (opts.link.kind === "agent") {
+    return renderAgentLinkPage({
+      link: opts.link,
+      user: opts.user,
+      bundle: opts.bundle,
+    });
+  }
+
+  if (!opts.checkCode) {
     return layout({
       title: "Link expired",
       page: "link-expired",

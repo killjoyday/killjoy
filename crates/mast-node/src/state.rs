@@ -181,6 +181,9 @@ pub(crate) struct State {
     /// Another client's heartbeat asking for stream keys arrived since the
     /// node last answered (`Node::answer_key_requests`).
     pub key_requests: bool,
+    /// A `core/directory` event named an `ext` stream owner whose grant is not
+    /// in the roster yet, so the node should refresh grants and keys.
+    pub directory_refresh: bool,
     /// Keys this device has wrapped to a client that asked for them, so it
     /// doesn't wrap them again on every heartbeat while the ask stands.
     pub keys_answered: BTreeSet<(ClientId, StreamId, u32)>,
@@ -338,6 +341,20 @@ impl State {
                     self.key_requests = true;
                 }
                 CoreEvent::Directory(directory) if class == Some(StreamClass::State) => {
+                    let has_unknown_owner = directory.streams.iter().any(|entry| {
+                        entry.class == StreamClass::Ext
+                            && entry.owner.as_ref().is_some_and(|owner| {
+                                !self
+                                    .account
+                                    .roster
+                                    .grant_list
+                                    .iter()
+                                    .any(|(g, _)| &g.client == owner)
+                            })
+                    });
+                    if has_unknown_owner {
+                        self.directory_refresh = true;
+                    }
                     if self.account.note_directory(&event.sender, &directory) {
                         self.refresh_facts();
                     }

@@ -1,8 +1,11 @@
 // Environment helpers for mast-accounts.
 // Reads optional OAuth secrets and runtime settings without leaking secrets.
 
+export const DEFAULT_CONNECTOR_ORIGIN = "https://mcp.mast.day";
+
 export interface AccountsConfig {
   relayUrl: string;
+  connectorOrigins: string[];
   webauthnRpId: string;
   emailFromAddress: string;
   emailFromName: string;
@@ -16,6 +19,26 @@ function strVar(env: Env, key: string): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+export function getConnectorOrigins(env: Env): string[] {
+  const raw = strVar(env, "CONNECTOR_ORIGINS");
+  const entries = (raw || DEFAULT_CONNECTOR_ORIGIN)
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const origins: string[] = [];
+  for (const entry of entries) {
+    try {
+      const parsed = new URL(entry);
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && !origins.includes(parsed.origin)) {
+        origins.push(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed origin entries.
+    }
+  }
+  return origins.length > 0 ? origins : [DEFAULT_CONNECTOR_ORIGIN];
+}
+
 export function getConfig(env: Env, requestUrl: URL): AccountsConfig {
   const googleClientId = strVar(env, "GOOGLE_CLIENT_ID");
   const googleClientSecret = strVar(env, "GOOGLE_CLIENT_SECRET");
@@ -26,6 +49,7 @@ export function getConfig(env: Env, requestUrl: URL): AccountsConfig {
 
   return {
     relayUrl: relayUrl.replace(/\/+$/, ""),
+    connectorOrigins: getConnectorOrigins(env),
     webauthnRpId: configuredRpId || requestUrl.hostname,
     emailFromAddress: strVar(env, "EMAIL_FROM_ADDRESS") || "sign-in@mast.day",
     emailFromName: strVar(env, "EMAIL_FROM_NAME") || "Mast",

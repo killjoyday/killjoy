@@ -2,13 +2,18 @@
 // Serves sign-in (Google, GitHub, email code, passkey), account management,
 // device linking (/v1/links, /link/{id}), bundle storage and signup tickets.
 
+import { WorkerEntrypoint } from "cloudflare:workers";
 import { deleteSignIn, readUserBundle, storeUserBundle } from "./bundles";
 import { CLIENT_JS } from "./client-bundle.gen";
+import { CLIENT_ID_RE } from "./crypto";
 import {
+  type BundleRow,
   countSignInMethods,
+  deleteConnection,
   getBundle,
   getLink,
   getUserById,
+  listConnections,
   listIdentities,
   listPasskeys,
 } from "./db";
@@ -21,11 +26,12 @@ import {
   verifyEmailChangeCode,
   verifyEmailSignInCode,
 } from "./email-auth";
-import { getConfig } from "./env";
+import { type AccountsConfig, getConfig, getConnectorOrigins } from "./env";
 import {
   HttpError,
   LINK_CORS_HEADERS,
   applySecurityHeaders,
+  buildCsp,
   handleErrors,
   htmlResponse,
   jsonResponse,
@@ -38,7 +44,9 @@ import {
 import { clientAddress, enforceRateLimit, limitPeriods } from "./limits";
 import { purgeExpired } from "./purge";
 import {
+  type CreateAgentLinkInput,
   checkCodeForLink,
+  createAgentLink,
   createLink,
   getLinkAnswer,
   getLinkBundle,
@@ -91,6 +99,39 @@ function isPublicLinkEndpoint(method: string, parts: string[]): boolean {
   return false;
 }
 
+/**
+ * Origins the browser script may connect to for relay calls (admitting,
+ * renewing or disconnecting an agent connection in the browser).
+ */
+async function relayConnectOrigins(
+  env: Env,
+  config: AccountsConfig,
+  userId: string,
+  bundle: BundleRow | null,
+): Promise<string[]> {
+  const origins: string[] = [];
+  const add = (raw: string) => {
+    try {
+      const parsed = new URL(raw);
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && !origins.includes(parsed.origin)) {
+        origins.push(parsed.origin);
+      }
+    } catch {
+      // Ignore malformed URL.
+    }
+  };
+  add(config.relayUrl);
+  if (bundle?.mode === "service") {
+    try {
+      const view = await readUserBundle(env, userId);
+      if (view?.mode === "service") add(view.bundle.relay);
+    } catch {
+      // Fall back to configured relay origin if bundle cannot be read.
+    }
+  }
+  return origins;
+}
+
 async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const method = request.method;
@@ -132,6 +173,21 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (method === "DELETE") {
       await clearDevOutbox(env.DB);
       return jsonResponse({ ok: true });
+    }
+    throw new HttpError("not_found", "no such route");
+  }
+
+  // Dev/test-only HTTP bridge for creating agent links in browser E2E tests
+  // (in production agent links are created only via WorkerEntrypoint RPC).
+  if (url.pathname === "/__dev/agent-links") {
+    if (!config.devEmailOutbox) throw new HttpError("not_found", "no such route");
+    if (method === "POST") {
+      const body = await readJsonObject(request, 8 * 1024);
+      const created = await createAgentLink(env.DB, body, config.connectorOrigins);
+      return jsonResponse(
+        { id: created.id, url: `${url.origin}/link/${created.id}`, expires_at: created.expires_at },
+        created.status,
+      );
     }
     throw new HttpError("not_found", "no such route");
   }
@@ -204,12 +260,17 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (!active) return redirectResponse("/");
     const user = await getUserById(env.DB, active.session.user_id);
     if (!user) return redirectResponse("/", 302, [clearSessionCookie()]);
-    const [identities, passkeys, sessions, bundle] = await Promise.all([
+    const [identities, passkeys, sessions, bundle, connections] = await Promise.all([
       listIdentities(env.DB, user.id),
       listPasskeys(env.DB, user.id),
       listUserSessions(env.DB, user.id),
       getBundle(env.DB, user.id),
+      listConnections(env.DB, user.id),
     ]);
+    const connectOrigins =
+      connections.length > 0 ? await relayConnectOrigins(env, config, user.id, bundle) : [];
+    const cspHeader =
+      connectOrigins.length > 0 ? { "content-security-policy": buildCsp(connectOrigins) } : undefined;
     return attachRefreshedCookie(
       htmlResponse(
         renderAccountPage({
@@ -220,7 +281,10 @@ async function route(request: Request, env: Env): Promise<Response> {
           sessions,
           currentSessionId: active.session.id,
           bundle,
+          connections,
         }),
+        200,
+        cspHeader,
       ),
       active.refreshedCookie,
     );
@@ -248,17 +312,22 @@ async function route(request: Request, env: Env): Promise<Response> {
       listPasskeys(env.DB, user.id),
     ]);
     const prfPasskeys = passkeys.filter((p) => p.prf_supported === 1);
+    const cspHeader =
+      link?.kind === "agent"
+        ? { "content-security-policy": buildCsp(await relayConnectOrigins(env, config, user.id, bundle)) }
+        : undefined;
 
     return attachRefreshedCookie(
       htmlResponse(
         renderLinkPage({
           link,
-          checkCode: link ? checkCodeForLink(link) : null,
+          checkCode: link && link.kind !== "agent" ? checkCodeForLink(link) : null,
           user,
           bundle,
           prfPasskeys,
         }),
         link ? 200 : 404,
+        cspHeader,
       ),
       active.refreshedCookie,
     );
@@ -507,11 +576,12 @@ async function route(request: Request, env: Env): Promise<Response> {
     const active = await requireSession(request, env.DB);
     const user = await getUserById(env.DB, active.session.user_id);
     if (!user) throw new HttpError("unauthenticated", "sign in required");
-    const [identities, passkeys, sessions, bundle] = await Promise.all([
+    const [identities, passkeys, sessions, bundle, connections] = await Promise.all([
       listIdentities(env.DB, user.id),
       listPasskeys(env.DB, user.id),
       listUserSessions(env.DB, user.id),
       getBundle(env.DB, user.id),
+      listConnections(env.DB, user.id),
     ]);
     return attachRefreshedCookie(
       jsonResponse({
@@ -537,6 +607,12 @@ async function route(request: Request, env: Env): Promise<Response> {
           last_seen_at: s.last_seen_at,
           expires_at: s.expires_at,
         })),
+        connections: connections.map((c) => ({
+          client_id: c.client_id,
+          app_name: c.app_name,
+          app_host: c.app_host,
+          created_at: c.created_at,
+        })),
         bundle: bundle
           ? {
               mode: bundle.mode,
@@ -552,6 +628,18 @@ async function route(request: Request, env: Env): Promise<Response> {
       }),
       active.refreshedCookie,
     );
+  }
+
+  if (method === "DELETE" && parts.length === 3 && parts[0] === "api" && parts[1] === "connections") {
+    requireSameOrigin(request, url);
+    const active = await requireSession(request, env.DB);
+    const clientId = decodeURIComponent(parts[2]!);
+    if (!CLIENT_ID_RE.test(clientId)) {
+      throw new HttpError("bad_request", "invalid client id");
+    }
+    const deleted = await deleteConnection(env.DB, active.session.user_id, clientId);
+    if (!deleted) throw new HttpError("not_found", "connection not found");
+    return attachRefreshedCookie(jsonResponse({ ok: true }), active.refreshedCookie);
   }
 
   if (method === "DELETE" && parts.length === 3 && parts[0] === "api" && parts[1] === "identities") {
@@ -679,9 +767,21 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
   return publicLink ? withCors(response) : response;
 }
 
-export default {
-  fetch: handleRequest,
-  async scheduled(_controller, env) {
-    await purgeExpired(env.DB);
-  },
-} satisfies ExportedHandler<Env>;
+export default class AccountsService extends WorkerEntrypoint<Env> {
+  override async fetch(request: Request): Promise<Response> {
+    return handleRequest(request, this.env);
+  }
+
+  override async scheduled(_controller: ScheduledController): Promise<void> {
+    await purgeExpired(this.env.DB);
+  }
+
+  /**
+   * RPC entrypoint called only by the hosted connector over a Cloudflare
+   * service binding (`ACCOUNTS`). Public HTTP routes refuse `kind: "agent"`.
+   */
+  async createAgentLink(input: CreateAgentLinkInput): Promise<{ id: string; expires_at: number }> {
+    const created = await createAgentLink(this.env.DB, input, getConnectorOrigins(this.env));
+    return { id: created.id, expires_at: created.expires_at };
+  }
+}

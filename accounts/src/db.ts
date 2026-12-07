@@ -54,13 +54,26 @@ export interface LinkRow {
   id: string;
   device_key: string;
   name: string;
-  kind: "device" | "app";
+  kind: "device" | "app" | "agent";
   purpose: "join" | "attach";
   user_id: string | null;
   answer_box: string | null;
   bundle_box: string | null;
+  client_id: string | null;
+  sign_key: string | null;
+  enc_key: string | null;
+  app_host: string | null;
+  return_to: string | null;
   created_at: number;
   expires_at: number;
+}
+
+export interface ConnectionRow {
+  user_id: string;
+  client_id: string;
+  app_name: string;
+  app_host: string;
+  created_at: number;
 }
 
 export function normalizeEmail(raw: string): string | null {
@@ -137,4 +150,20 @@ export async function getLink(db: D1Database, id: string, now = Date.now()): Pro
   const row = await db.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
   if (!row || row.expires_at <= now) return null;
   return row;
+}
+
+export async function listConnections(db: D1Database, userId: string): Promise<ConnectionRow[]> {
+  const res = await db
+    .prepare("SELECT * FROM connections WHERE user_id = ? ORDER BY created_at DESC")
+    .bind(userId)
+    .all<ConnectionRow>();
+  return res.results;
+}
+
+export async function deleteConnection(db: D1Database, userId: string, clientId: string): Promise<boolean> {
+  const res = await db
+    .prepare("DELETE FROM connections WHERE user_id = ? AND client_id = ?")
+    .bind(userId, clientId)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
 }

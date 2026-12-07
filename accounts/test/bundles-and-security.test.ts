@@ -148,8 +148,13 @@ describe("bundle encryption at rest, deletion and security controls", () => {
     expect(limited.status).toBe(429);
     expect(limited.headers.get("retry-after")).toBe("60");
 
-    // Dev outbox returns 404 when DEV_EMAIL_OUTBOX is not "1"
+    // Dev outbox and dev agent-link bridge return 404 when DEV_EMAIL_OUTBOX is not "1"
     const prodOutbox = await handleRequest(new Request(`${ORIGIN}/__dev/outbox`), tightEnv);
     expect(prodOutbox.status).toBe(404);
+    const prodAgentBridge = await handleRequest(
+      new Request(`${ORIGIN}/__dev/agent-links`, { method: "POST", body: "{}" }),
+      tightEnv,
+    );
+    expect(prodAgentBridge.status).toBe(404);
   });
 });

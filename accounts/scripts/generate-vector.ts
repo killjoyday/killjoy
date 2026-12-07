@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { b64, base32, sha256, utf8 } from "../../sdk/ts/src/encoding.ts";
 import { hpkeSeal } from "../../sdk/ts/src/hpke.ts";
+import { extStreamFor } from "../../sdk/ts/src/ids.ts";
 import { EncKeyPair, Identity } from "../../sdk/ts/src/keys.ts";
 import { computeCheckCode, ed25519PublicKeyFromSeed, signSignupTicket } from "../src/crypto.ts";
 
@@ -122,6 +123,29 @@ const bundleBox = b64(
   ),
 );
 
+const agentId = Identity.fromSeeds(seed("account link agent sign"), seed("account link agent enc"));
+const admittedPlain = JSON.stringify({
+  admitted: {
+    relay: "https://relay.mast.day",
+    account: accountId,
+    person: personId,
+    roots: [rootId.signKeyB64],
+    account_secret: b64(accountSecret),
+    ext_stream: extStreamFor(accountId, agentId.client),
+    first_v2: 1796500000000,
+    keepers: [keeperId.client],
+  },
+});
+const admittedBox = b64(
+  hpkeSeal(
+    deviceKey.publicKey,
+    "mast/account/link/v1",
+    idBytes,
+    utf8(admittedPlain),
+    seed("account link admitted ikm_e"),
+  ),
+);
+
 const vector = {
   link: {
     id: linkId,
@@ -132,6 +156,8 @@ const vector = {
     join_box: joinBox,
     attach_plain: attachPlain,
     attach_box: attachBox,
+    admitted_plain: admittedPlain,
+    admitted_box: admittedBox,
     page_sk: b64(pageKey.toBytes()),
     page_pk: pageKey.publicKeyB64,
     bundle_plain: bundlePlain,

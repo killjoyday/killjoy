@@ -2,14 +2,18 @@
 // Dispatches by <main data-page="..."> with zero inline scripts.
 
 import {
+  type AdmitAccess,
   type BundleShape,
   EncKeyPair,
+  admitWithBundle,
   b64,
   buildSignedKeeperRevocation,
   fromB64,
   openAttachedBundle,
   openPasskeyBox,
   randomBytes,
+  renewWithBundle,
+  revokeWithBundle,
   sealLinkAnswer,
   sealPasskeyBox,
 } from "./crypto.ts";
@@ -122,8 +126,45 @@ type BundleApiResponse =
       updated_at: number;
     };
 
+async function loadUserBundle(onStatus?: (msg: string) => void): Promise<BundleShape> {
+  const stored = await apiJson<BundleApiResponse>("/api/bundle");
+  if (stored.mode === "service") {
+    return stored.bundle;
+  }
+  onStatus?.("Waiting for your passkey…");
+  const prfOutput = await evalPasskeyPrf(stored.passkey_credential_id, fromB64(stored.prf_salt));
+  return JSON.parse(openPasskeyBox(prfOutput, stored.user_id, stored.box)) as BundleShape;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const THIRTY_DAYS_MS = 30 * DAY_MS;
+
+function buildAgentAccess(choice: string, loosen: boolean): AdmitAccess {
+  const read = ["summary", "rules", "state", "detail", "ext"] as const;
+  if (choice === "coach") {
+    return {
+      read,
+      rules: { add_block: { max_retire_ms: DAY_MS }, add_allow: loosen, retire: loosen },
+      expiresInMs: null,
+    };
+  }
+  if (choice === "read") {
+    return {
+      read,
+      ...(loosen ? { rules: { add_allow: true, retire: true } } : {}),
+      expiresInMs: null,
+    };
+  }
+  return {
+    read,
+    rules: { add_block: { max_retire_ms: THIRTY_DAYS_MS }, add_allow: loosen, retire: loosen },
+    expiresInMs: null,
+  };
+}
+
 function initAccountPage(main: HTMLElement): void {
   const userId = main.dataset.userId ?? "";
+  const bundleMode = main.dataset.bundleMode ?? "none";
 
   const clearMessages = () => {
     showText("account-status", null);
@@ -339,6 +380,53 @@ function initAccountPage(main: HTMLElement): void {
       showText("account-error", err instanceof Error ? err.message : "Could not switch to sign-in mode.");
       toServiceBtn.disabled = false;
     }
+  });
+
+  // Connections: Renew access and Disconnect
+  document.querySelectorAll<HTMLButtonElement>("[data-renew-connection]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      clearMessages();
+      const clientId = btn.dataset.renewConnection;
+      const appName = btn.dataset.connectionName || "connection";
+      if (!clientId) return;
+      btn.disabled = true;
+      try {
+        showText("account-status", `Renewing access for ${appName}…`);
+        const bundle = await loadUserBundle((msg) => showText("account-status", msg));
+        showText("account-status", `Updating grant and stream keys for ${appName}…`);
+        await renewWithBundle(bundle, clientId, { name: appName, includeExt: true });
+        showText("account-status", `Renewed access for ${appName}. It can now read all of your current devices.`);
+      } catch (err) {
+        showText("account-status", null);
+        showText("account-error", err instanceof Error ? err.message : "Could not renew access.");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-disconnect-connection]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      clearMessages();
+      const clientId = btn.dataset.disconnectConnection;
+      const appName = btn.dataset.connectionName || "connection";
+      if (!clientId) return;
+      btn.disabled = true;
+      try {
+        if (bundleMode !== "none") {
+          showText("account-status", `Revoking ${appName}…`);
+          const bundle = await loadUserBundle((msg) => showText("account-status", msg));
+          showText("account-status", `Revoking ${appName} on the relay…`);
+          await revokeWithBundle(bundle, clientId);
+        }
+        await apiJson(`/api/connections/${encodeURIComponent(clientId)}`, { method: "DELETE" });
+        window.location.reload();
+      } catch (err) {
+        showText("account-status", null);
+        showText("account-error", err instanceof Error ? err.message : "Could not disconnect.");
+        btn.disabled = false;
+      }
+    });
   });
 
   // Delete sign-in (service mode or no bundle)
@@ -558,6 +646,65 @@ function initLinkPage(main: HTMLElement): void {
   });
 }
 
+// --- Agent link consent page (/link/{id} for kind="agent") ------------------
+
+function initAgentLinkPage(main: HTMLElement): void {
+  const linkId = main.dataset.linkId ?? "";
+  const deviceKey = main.dataset.deviceKey ?? "";
+  const clientId = main.dataset.clientId ?? "";
+  const signKey = main.dataset.signKey ?? "";
+  const encKey = main.dataset.encKey ?? "";
+  const appName = main.dataset.appName ?? "";
+  const returnTo = main.dataset.returnTo ?? "";
+
+  const approveBtn = document.getElementById("agent-approve-btn") as HTMLButtonElement | null;
+  if (!approveBtn || !linkId || !deviceKey || !clientId || !signKey || !encKey || !returnTo) return;
+
+  approveBtn.addEventListener("click", async () => {
+    showText("link-error", null);
+    approveBtn.disabled = true;
+
+    try {
+      const choice =
+        document.querySelector<HTMLInputElement>('input[name="agent_access"]:checked')?.value ?? "everything";
+      const loosen =
+        (document.getElementById("agent-loosen-switch") as HTMLInputElement | null)?.checked ?? false;
+      const access = buildAgentAccess(choice, loosen);
+
+      showText("link-status", "Preparing your account…");
+      const bundle = await loadUserBundle((msg) => showText("link-status", msg));
+
+      showText("link-status", `Admitting ${appName || "connection"} on your Mast relay…`);
+      const admitted = await admitWithBundle(bundle, {
+        target: {
+          client: clientId,
+          sign_key: signKey,
+          enc_key: encKey,
+          kind: "agent",
+          name: appName,
+        },
+        access,
+      });
+
+      showText("link-status", "Finishing connection…");
+      const box = sealLinkAnswer(deviceKey, linkId, JSON.stringify({ admitted }));
+      await apiJson(`/v1/links/${encodeURIComponent(linkId)}/answer`, {
+        method: "PUT",
+        body: JSON.stringify({ box }),
+      });
+
+      const dest = new URL(returnTo);
+      dest.searchParams.set("link", linkId);
+      dest.searchParams.set("result", "approved");
+      window.location.assign(dest.toString());
+    } catch (err) {
+      showText("link-status", null);
+      showText("link-error", err instanceof Error ? err.message : "Could not approve connection.");
+      approveBtn.disabled = false;
+    }
+  });
+}
+
 // --- Boot -------------------------------------------------------------------
 
 const main = document.getElementById("main");
@@ -566,4 +713,5 @@ if (main) {
   if (page === "signin") initSignInPage(main);
   else if (page === "account") initAccountPage(main);
   else if (page === "link") initLinkPage(main);
+  else if (page === "agent-link") initAgentLinkPage(main);
 }

@@ -33,8 +33,12 @@ export class HttpError extends Error {
   }
 }
 
-export const STRICT_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+export function buildCsp(extraConnectOrigins?: readonly string[]): string {
+  const connect = ["'self'", ...new Set((extraConnectOrigins ?? []).filter(Boolean))];
+  return `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ${connect.join(" ")}; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`;
+}
+
+export const STRICT_CSP = buildCsp();
 
 export const SECURITY_HEADERS: Record<string, string> = {
   "content-security-policy": STRICT_CSP,
