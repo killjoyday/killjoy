@@ -22,7 +22,7 @@ class ReleaseWordsTest {
         canGiveUp = canGiveUp,
     )
 
-    private fun release(at: Long?, cancelled: Boolean = false, countsHere: Boolean = true) = ReleaseView(
+    private fun release(at: Long?, cancelled: Boolean = false, countsHere: Boolean = true, mine: Boolean = false) = ReleaseView(
         eventId = "01JREL0000000000000000000A",
         deviceId = "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
         deviceName = "old phone",
@@ -31,6 +31,7 @@ class ReleaseWordsTest {
         countsHere = countsHere,
         cancelled = cancelled,
         canCancel = !cancelled,
+        byThisDevice = mine,
     )
 
     @Test
@@ -69,6 +70,11 @@ class ReleaseWordsTest {
             releases = listOf(release(now + week), release(now - 1), release(now + week, cancelled = true), release(null)),
         )
         assertEquals(2, ReleaseWords.waiting(all, now).size)
-        assertTrue(ReleaseWords.pending(release(null, countsHere = false), now).endsWith("It doesn't lift anything on this phone."))
+        assertTrue(
+            ReleaseWords.pending(release(null, countsHere = false), now)
+                .endsWith("It doesn't lift the block on this phone, so this phone has to give them up itself."),
+        )
+        assertTrue(ReleaseWords.pending(release(null), now).startsWith("Laptop asked to give up"))
+        assertTrue(ReleaseWords.pending(release(null, mine = true), now).startsWith("This phone asked to give up"))
     }
 }

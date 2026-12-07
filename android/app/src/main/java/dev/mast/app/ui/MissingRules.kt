@@ -63,9 +63,12 @@ object ReleaseWords {
     )
 
     fun pending(r: ReleaseView, now: Long): String {
-        val who = r.byName.ifBlank { "A device" }
+        val who = if (r.byThisDevice) "This phone" else r.byName.ifBlank { "A device" }
         val whenText = r.at?.let { "It takes effect ${atTime(it, now)}." } ?: "It takes effect seven days after it reaches the relay."
-        val here = if (r.countsHere) "" else " It doesn't lift anything on this phone."
+        // Another device's release counts here only if this phone holds as
+        // much of the lost device's rules as it does, and the release covers
+        // this phone; this phone's own always can.
+        val here = if (r.countsHere) "" else " It doesn't lift the block on this phone, so this phone has to give them up itself."
         return "$who asked to give up the missing rules of ${name(r.deviceName)}. $whenText$here"
     }
 
@@ -79,7 +82,9 @@ fun MissingRulesScreen(nav: Nav) {
     val revision by Mast.revision.collectAsState()
     val scope = rememberCoroutineScope()
     val data = rememberPolled(5_000, revision) { Mast.device.releases() to Mast.device.status() }
-    val now = rememberNow(30_000)
+    // As often as the data, so a release that has taken effect leaves
+    // "Waiting" when the block lifts.
+    val now = rememberNow(5_000)
     // The device whose missing rules the person is about to give up.
     var confirming by remember { mutableStateOf<MissingRulesView?>(null) }
     var busy by remember { mutableStateOf(false) }

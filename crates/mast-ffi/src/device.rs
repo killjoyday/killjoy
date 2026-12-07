@@ -909,6 +909,7 @@ impl Device {
     pub fn releases(&self) -> Result<ReleasesView, DeviceError> {
         let node = self.node();
         let listed = self.runtime.block_on(node.releases())?;
+        let me = node.device()?;
         Ok(ReleasesView {
             missing: listed
                 .missing
@@ -928,6 +929,7 @@ impl Device {
                 .releases
                 .into_iter()
                 .map(|r| ReleaseView {
+                    by_this_device: r.by == me,
                     event_id: r.event.to_string(),
                     device_id: r.device.to_string(),
                     device_name: r.device_name,

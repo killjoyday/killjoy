@@ -409,6 +409,9 @@ pub struct ReleaseView {
     pub counts_here: bool,
     pub cancelled: bool,
     pub can_cancel: bool,
+    /// This phone made it.
+    #[uniffi(default = false)]
+    pub by_this_device: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
