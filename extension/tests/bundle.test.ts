@@ -23,7 +23,7 @@ describe("extension manifest and store invariants", () => {
     const ff = makeManifest("firefox", { store: true });
     expect("key" in ff).toBe(false);
     expect("web_accessible_resources" in ff).toBe(false);
-    const required = ff.browser_specific_settings.gecko.data_collection_permissions.required;
+    const required = ff.browser_specific_settings?.gecko?.data_collection_permissions.required ?? [];
     expect(required).toContain("browsingActivity");
     expect(required).toContain("websiteActivity");
     expect(required).not.toContain("none");

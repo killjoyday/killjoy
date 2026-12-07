@@ -531,9 +531,7 @@ mod tests {
         );
         assert_eq!(
             cr["allowed_origins"],
-            serde_json::json!([format!(
-                "chrome-extension://{DEV_CHROMIUM_EXTENSION_ID}/"
-            )])
+            serde_json::json!([format!("chrome-extension://{DEV_CHROMIUM_EXTENSION_ID}/")])
         );
         assert!(cr.get("allowed_extensions").is_none());
 
@@ -541,7 +539,10 @@ mod tests {
         let both = build_manifest_json(
             BrowserKind::Chromium,
             Path::new("/opt/mast/native-host.sh"),
-            &["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", DEV_CHROMIUM_EXTENSION_ID],
+            &[
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                DEV_CHROMIUM_EXTENSION_ID,
+            ],
             FIREFOX_EXTENSION_ID,
         );
         assert_eq!(
