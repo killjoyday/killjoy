@@ -133,7 +133,21 @@ jobs:
               - '.github/workflows/ci.yml'
             extension:
               - 'extension/**'
+              - 'crates/mast-extension/**'
+              - 'crates/mast-node/**'
+              - 'crates/mast-store/**'
+              - 'crates/mast-sync/**'
+              - 'crates/mast-api/**'
+              - 'crates/mast-platform/**'
+              - 'crates/mast-view/**'
+              - 'crates/mast-engine/**'
+              - 'crates/mast-model/**'
+              - 'crates/mast-crypto/**'
               - 'crates/mast-catalog/**'
+              - 'scripts/extension-build-core.sh'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
               - '.github/workflows/ci.yml'
             sdk_ts:
               - 'sdk/ts/**'
@@ -208,7 +222,9 @@ jobs:
         run: cargo test --workspace
 
       - name: Check wasm32-unknown-unknown crates
-        run: cargo check --target wasm32-unknown-unknown -p mast-model -p mast-crypto -p mast-engine -p mast-view -p mast-web
+        run: |
+          cargo check --target wasm32-unknown-unknown --lib -p mast-model -p mast-crypto -p mast-engine -p mast-view -p mast-web -p mast-store -p mast-platform -p mast-sync -p mast-node -p mast-extension
+          cargo check --target wasm32-unknown-unknown --lib -p mast-api --features router
 
   windows:
     name: Rust (Windows, experimental)
@@ -595,13 +611,44 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: extension
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           persist-credentials: false
+
+      - name: Set up Rust toolchain and wasm32 target
+        shell: bash
+        run: |
+          rustup toolchain install "$MAST_RUST" --profile minimal --component clippy --component rustfmt
+          rustup override set "$MAST_RUST"
+          rustup show active-toolchain
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: extension
+
+      - name: Cache wasm-bindgen-cli 0.2.130
+        id: wasm-bindgen-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.wasm-bindgen-0.2.130
+          key: wasm-bindgen-0.2.130-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install wasm-bindgen-cli 0.2.130
+        if: steps.wasm-bindgen-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo install --locked --root "$HOME/.wasm-bindgen-0.2.130" wasm-bindgen-cli --version 0.2.130
+
+      - name: Add wasm-bindgen to PATH
+        shell: bash
+        run: |
+          echo "$HOME/.wasm-bindgen-0.2.130/bin" >> "$GITHUB_PATH"
+          "$HOME/.wasm-bindgen-0.2.130/bin/wasm-bindgen" --version
+
+      - name: Build extension WebAssembly core
+        shell: bash
+        run: bash scripts/extension-build-core.sh
 
       - uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v4
         with:
@@ -614,16 +661,24 @@ jobs:
           cache-dependency-path: extension/pnpm-lock.yaml
 
       - name: Install dependencies
+        working-directory: extension
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck
+        working-directory: extension
         run: pnpm run --if-present typecheck
 
       - name: Tests
+        working-directory: extension
         run: pnpm run --if-present test
 
       - name: Build
+        working-directory: extension
         run: pnpm run --if-present build
+
+      - name: Lint Firefox bundle
+        working-directory: extension
+        run: pnpm run --if-present lint:firefox
 
   sdk-ts:
     name: TypeScript SDK

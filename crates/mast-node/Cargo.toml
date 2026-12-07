@@ -24,6 +24,9 @@ mast-view.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio = { version = "1", default-features = false, features = ["macros", "sync"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 # For the relay proxy in `mast-node-e2e` only. `mast-sync` already depends on
 # both, so they add nothing to what a device builds.

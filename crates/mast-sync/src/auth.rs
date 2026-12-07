@@ -1,5 +1,3 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use mast_crypto::{sign_request, CLIENT_HEADER, SIGNATURE_HEADER, TIME_HEADER};
 use mast_model::{Signer, TimeMs};
 use url::Url;
@@ -11,13 +9,7 @@ pub const HEADER_TIME: &str = TIME_HEADER;
 pub const HEADER_SIGNATURE: &str = SIGNATURE_HEADER;
 
 pub(crate) fn local_now_ms() -> TimeMs {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(d) => TimeMs(i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
-        Err(err) => {
-            let ms = i64::try_from(err.duration().as_millis()).unwrap_or(i64::MAX);
-            TimeMs(ms.saturating_neg())
-        }
-    }
+    crate::runtime::local_now_ms()
 }
 
 pub(crate) fn path_and_query(url: &Url) -> String {

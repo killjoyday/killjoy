@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -116,6 +116,7 @@ pub(crate) fn error_from_http(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn code_from_status(status: u16) -> Option<RelayErrorCode> {
     match status {
         400 => Some(RelayErrorCode::BadRequest),
@@ -141,7 +142,7 @@ pub(crate) fn parse_retry_after(raw: Option<&str>) -> Option<Duration> {
         return Some(Duration::from_secs(secs).min(MAX_RETRY_AFTER));
     }
     let target_secs = parse_imf_fixdate(value)?;
-    let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let now_secs = u64::try_from(crate::runtime::local_now_ms().0 / 1_000).ok()?;
     let delta = target_secs.saturating_sub(now_secs);
     Some(Duration::from_secs(delta).min(MAX_RETRY_AFTER))
 }

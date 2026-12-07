@@ -33,7 +33,7 @@ function makeManifest(target) {
     name: "Mast Screen Time",
     version: pkg.version,
     description:
-      "Reports the active website to the local Mast service and enforces screen time rules.",
+      "Cross-device screen time: runs as a Mast device in this browser or reports to the local Mast desktop service.",
     permissions: COMMON_PERMISSIONS,
     icons: Object.fromEntries(ICON_SIZES.map((size) => [size, `icon-${size}.png`])),
     action: {
@@ -58,7 +58,7 @@ function makeManifest(target) {
       },
     ],
     content_security_policy: {
-      extension_pages: "script-src 'self'; object-src 'self'",
+      extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
     },
   };
 
@@ -150,6 +150,14 @@ async function buildTarget(target) {
   for (const file of STATIC_FILES) {
     fs.copyFileSync(path.join(extRoot, "src", "ui", file), path.join(outDir, file));
   }
+
+  const wasmSrc = path.join(extRoot, "src", "core", "generated", "mast_extension_bg.wasm");
+  if (!fs.existsSync(wasmSrc)) {
+    throw new Error(
+      `Missing ${path.relative(extRoot, wasmSrc)}. Run \`pnpm run build:core\` (or \`bash scripts/extension-build-core.sh\`) first.`
+    );
+  }
+  fs.copyFileSync(wasmSrc, path.join(outDir, "mast_extension_bg.wasm"));
 
   const manifest = makeManifest(target);
   fs.writeFileSync(

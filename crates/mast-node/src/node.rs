@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::{stream, StreamExt, TryStreamExt};
 use mast_api::*;
@@ -25,8 +25,11 @@ use mast_store::{
     DeliveredEvent, EventQuery, RejectedEvent, SecretStore, Store, StoredGrant, StoredRevocation,
     StoredStreamKey,
 };
+use mast_sync::runtime::{self, Interval, MonotonicInstant};
 use mast_sync::{
-    FetchEventsParams, RelayClient, RelayErrorCode, SubscribeConfig, SubscribeMessage, SyncError,
+    default_transport, AccountsClient, FetchEventsParams, RelayClient, RelayErrorCode,
+    SubscribeConfig, SubscribeMessage, SyncError, Transport, DEFAULT_CONNECT_TIMEOUT,
+    DEFAULT_READ_TIMEOUT,
 };
 use tokio::sync::{broadcast, watch, Notify};
 
@@ -98,6 +101,10 @@ pub struct NodeConfig {
     /// secret, stream private keys). When `None`, keys are kept in the SQLite
     /// store's `secrets` table.
     pub secrets: Option<Arc<dyn SecretStore>>,
+    /// Optional HTTP/WebSocket transport for relay and accounts calls. When
+    /// `None`, uses the platform default (`NativeTransport` natively,
+    /// `BrowserTransport` on `wasm32`).
+    pub transport: Option<Arc<dyn Transport>>,
     /// The relay a device with no account asks for the time, until the
     /// person chooses otherwise. Defaults to [`DEFAULT_TIME_RELAY`].
     pub time_relay: Option<String>,
@@ -124,6 +131,7 @@ impl NodeConfig {
             platform,
             clock: Arc::new(SystemClock::new()),
             secrets: None,
+            transport: None,
             time_relay: DEFAULT_TIME_RELAY.map(str::to_owned),
             accounts_url: mast_sync::DEFAULT_ACCOUNTS_URL.to_owned(),
             release_delay_ms: mast_model::RELEASE_DELAY_MS,
@@ -168,6 +176,13 @@ impl NodeConfig {
         self.secrets = Some(secrets);
         self
     }
+
+    /// Uses a caller-supplied [`Transport`] for relay and accounts HTTP/WebSocket
+    /// calls instead of the platform default.
+    pub fn with_transport(mut self, transport: Arc<dyn Transport>) -> Self {
+        self.transport = Some(transport);
+        self
+    }
 }
 
 /// The device node. Cloning gives another handle to the same node.
@@ -179,6 +194,7 @@ pub struct Node {
 struct Inner {
     platform: Arc<dyn Platform>,
     clock: Arc<dyn Clock>,
+    transport: Arc<dyn Transport>,
     state: Mutex<State>,
     /// The relay client and account, when there is an account.
     relay: Mutex<Option<(RelayClient, AccountId)>>,
@@ -283,9 +299,9 @@ async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
 /// A client for asking a relay the time and nothing else. It holds a key
 /// made for it and thrown away, not this device's, so even a mistake can't
 /// sign a request as this device; `GET /v1/time` isn't signed anyway.
-fn time_relay_client(url: String) -> Result<(String, RelayClient)> {
+fn time_relay_client(url: String, transport: Arc<dyn Transport>) -> Result<(String, RelayClient)> {
     let url = url.trim().to_owned();
-    let client = RelayClient::new(&url, Arc::new(Identity::generate()))
+    let client = RelayClient::with_transport(&url, transport, Arc::new(Identity::generate()))
         .map_err(|e| NodeError::BadRequest(format!("not a relay address: {e}")))?;
     Ok((url, client))
 }
@@ -297,13 +313,24 @@ impl Node {
     pub fn open(config: NodeConfig) -> Result<Node> {
         std::fs::create_dir_all(&config.data_dir)?;
         let db_path = config.data_dir.join("node.db");
-        let store = match config.secrets {
+        let store = match &config.secrets {
             Some(secrets) => {
-                let store = Store::open_with_secrets(db_path, secrets)?;
+                let store = Store::open_with_secrets(db_path, Arc::clone(secrets))?;
                 store.migrate_sqlite_secrets()?;
                 store
             }
             None => Store::open(db_path)?,
+        };
+        Self::open_with_store(config, store)
+    }
+
+    /// Opens the node over an already-opened [`Store`] (for example an
+    /// in-memory SQLite database restored from a serialized snapshot in
+    /// WebAssembly, or a test store).
+    pub fn open_with_store(config: NodeConfig, store: Store) -> Result<Node> {
+        let transport = match config.transport {
+            Some(transport) => transport,
+            None => default_transport(DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT)?,
         };
         let clock = config.clock.clone();
         let saved: Option<SavedTime> = store.kv_get_json(CLOCK_KEY)?;
@@ -331,14 +358,18 @@ impl Node {
         let capabilities = config.platform.capabilities();
         let relay = match &account.settings.relay {
             Some(url) => Some((
-                RelayClient::new(url, Arc::new(account.identity.clone()))?,
+                RelayClient::with_transport(
+                    url,
+                    Arc::clone(&transport),
+                    Arc::new(account.identity.clone()),
+                )?,
                 account.id.clone(),
             )),
             None => None,
         };
         let chosen: Option<Option<String>> = store.kv_get_json(TIME_RELAY_KEY)?;
         let time_relay = match chosen.unwrap_or(config.time_relay) {
-            Some(url) => Some(time_relay_client(url)?),
+            Some(url) => Some(time_relay_client(url, Arc::clone(&transport))?),
             None => None,
         };
         let revoked: bool =
@@ -389,6 +420,7 @@ impl Node {
             inner: Arc::new(Inner {
                 platform: config.platform,
                 clock,
+                transport,
                 state: Mutex::new(state),
                 relay: Mutex::new(relay),
                 time_relay: Mutex::new(time_relay),
@@ -412,6 +444,47 @@ impl Node {
                 setup_lock: tokio::sync::Mutex::new(()),
             }),
         })
+    }
+
+    /// Serializes the underlying SQLite store together with its cumulative
+    /// change count so hosts without a local filesystem (such as the browser
+    /// extension) can persist snapshots atomically.
+    pub fn snapshot_store(&self) -> Result<(u64, Vec<u8>)> {
+        let st = self.state()?;
+        let changes = st.store.change_count()?;
+        let bytes = st.store.to_bytes()?;
+        Ok((changes, bytes))
+    }
+
+    /// Returns the cumulative number of row modifications on the underlying
+    /// SQLite store since it was opened.
+    pub fn store_change_count(&self) -> Result<u64> {
+        Ok(self.state()?.store.change_count()?)
+    }
+
+    /// Returns `true` when this node has joined or created a synced account
+    /// (as opposed to running standalone with no relay).
+    pub fn has_account(&self) -> Result<bool> {
+        Ok(!self.state()?.account.standalone())
+    }
+
+    pub(crate) fn relay_client(
+        &self,
+        url: &str,
+        signer: Arc<dyn mast_model::Signer>,
+    ) -> Result<RelayClient> {
+        Ok(RelayClient::with_transport(
+            url,
+            Arc::clone(&self.inner.transport),
+            signer,
+        )?)
+    }
+
+    pub(crate) fn accounts_client(
+        &self,
+        url: &str,
+    ) -> std::result::Result<AccountsClient, SyncError> {
+        AccountsClient::with_transport(url, Arc::clone(&self.inner.transport))
     }
 
     pub(crate) fn state(&self) -> Result<MutexGuard<'_, State>> {
@@ -462,18 +535,20 @@ impl Node {
             st.publish_heartbeat()?;
             st.publish_totals()?;
         }
-        let sender = tokio::spawn({
+        let sender = runtime::spawn({
             let node = self.clone();
             async move { node.send_loop().await }
         });
-        let sync = tokio::spawn({
+        let sync = runtime::spawn({
             let node = self.clone();
             async move { node.sync_loop().await }
         });
         self.evaluate().await?;
 
         let mut next_change = self.inner.next_change.subscribe();
-        let mut tick_due = tokio::time::Instant::now() + TICK;
+        let mut tick_due = MonotonicInstant::now()
+            .checked_add(TICK)
+            .unwrap_or_else(MonotonicInstant::now);
         loop {
             // Copied out first: the borrow holds the channel's lock, which
             // `evaluate` takes to plan while it holds the state.
@@ -492,9 +567,11 @@ impl Node {
                     Some(observation) => self.observe(observation).await?,
                     None => observations = None,
                 },
-                _ = tokio::time::sleep(pause) => {
+                _ = runtime::sleep(pause) => {
                     self.tick().await?;
-                    tick_due = tokio::time::Instant::now() + TICK;
+                    tick_due = MonotonicInstant::now()
+                        .checked_add(TICK)
+                        .unwrap_or_else(MonotonicInstant::now);
                 }
                 _ = self.inner.wake.notified() => self.evaluate().await?,
             }
@@ -510,7 +587,7 @@ impl Node {
             st.record_tracked(events)?;
             st.save_exit_memory()?;
         }
-        let _ = tokio::time::timeout(Duration::from_secs(5), self.flush_outbox()).await;
+        let _ = runtime::timeout(Duration::from_secs(5), self.flush_outbox()).await;
         sender.abort();
         sync.abort();
         Ok(())
@@ -616,10 +693,10 @@ impl Node {
                     Signal::Foreground(fg.map(|fg| tracker::Foreground {
                         app: (!fg.app.is_empty()).then_some(fg.app),
                         domain: fg.domain,
-                        section: None,
+                        section: fg.section,
                         title: fg.title,
                         audible: fg.audible,
-                        video: false,
+                        video: fg.video,
                     }))
                 }
                 ObservationKind::Floating(viewer) => Signal::Floating(viewer.map(in_viewer)),
@@ -666,9 +743,9 @@ impl Node {
 
     /// How long the run loop may sleep: until the tick that is due or the
     /// planned wake-up `next`, whichever is sooner.
-    fn pause(&self, next: Option<TimeMs>, tick_due: tokio::time::Instant) -> Result<Duration> {
+    fn pause(&self, next: Option<TimeMs>, tick_due: MonotonicInstant) -> Result<Duration> {
         let now = self.state()?.now();
-        let tick = tick_due.saturating_duration_since(tokio::time::Instant::now());
+        let tick = tick_due.saturating_duration_since(MonotonicInstant::now());
         let tick = i64::try_from(tick.as_millis()).unwrap_or(i64::MAX);
         let until = next.map_or(tick, |t| t.since(now).clamp(0, tick));
         Ok(Duration::from_millis(u64::try_from(until).unwrap_or(0) + 1))
@@ -764,10 +841,10 @@ impl Node {
                         let desktop_fg = fg.map(|fg| tracker::Foreground {
                             app: (!fg.app.is_empty()).then_some(fg.app),
                             domain: fg.domain,
-                            section: None,
+                            section: fg.section,
                             title: fg.title,
                             audible: fg.audible,
-                            video: false,
+                            video: fg.video,
                         });
                         let next_browser = desktop_fg
                             .as_ref()
@@ -832,7 +909,10 @@ impl Node {
             // If a focused browser's extension stopped heartbeating or was
             // disabled, clear its stale domain/section so subsequent time is
             // tracked under the browser app (and triggers on_silence policies).
-            if st.foreground.as_ref().is_some_and(|f| f.domain.is_some()) {
+            // Skip when this node *is* a browser device (`platform == "browser"`).
+            if st.capabilities.platform != "browser"
+                && st.foreground.as_ref().is_some_and(|f| f.domain.is_some())
+            {
                 if let Some(desktop_fg) = st.desktop_foreground.clone() {
                     if desktop_fg.domain.is_none() {
                         if let Some(app) = desktop_fg.app.as_deref() {
@@ -981,9 +1061,10 @@ impl Node {
             // When a browser window is in front on the desktop, coordinate
             // between the browser extension and the desktop platform enforcer.
             // A platform that names the site itself (a phone reading the
-            // address bar) needs no extension, so there is none to be silent
-            // or to hand a block to.
-            if st.desktop_active {
+            // address bar, or the browser extension running as its own device)
+            // needs no separate extension, so there is none to be silent or to
+            // hand a block to.
+            if st.desktop_active && st.capabilities.platform != "browser" {
                 if let Some(desktop_app) = st
                     .desktop_foreground
                     .as_ref()
@@ -1411,14 +1492,14 @@ impl Node {
                 tokio::select! {
                     _ = wait_shutdown(&mut shutdown) => return,
                     _ = account_changed.changed() => {}
-                    _ = tokio::time::sleep(wait) => {}
+                    _ = runtime::sleep(wait) => {}
                 }
             } else {
                 tokio::select! {
                     _ = wait_shutdown(&mut shutdown) => return,
                     _ = account_changed.changed() => {}
                     _ = self.inner.outbox.notified() => {}
-                    _ = tokio::time::sleep(wait) => {}
+                    _ = runtime::sleep(wait) => {}
                 }
             }
         }
@@ -1565,7 +1646,7 @@ impl Node {
                     tokio::select! {
                         _ = wait_shutdown(&mut shutdown) => return,
                         _ = account_changed.changed() => continue,
-                        _ = tokio::time::sleep(wait) => {}
+                        _ = runtime::sleep(wait) => {}
                     }
                 }
             }
@@ -1576,12 +1657,20 @@ impl Node {
             let Ok(Ok(cursor)) = cursor else {
                 return;
             };
-            let mut subscription =
-                client.subscribe_resuming(account.clone(), cursor, SubscribeConfig::default());
+            #[cfg(target_arch = "wasm32")]
+            let sub_config = SubscribeConfig {
+                // Keep MV3 service workers alive while connected by pinging
+                // below Chrome's 30-second idle termination timeout.
+                ping_interval: Duration::from_secs(20),
+                ..SubscribeConfig::default()
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let sub_config = SubscribeConfig::default();
+            let mut subscription = client.subscribe_resuming(account.clone(), cursor, sub_config);
             let mut first = true;
-            let mut refresh = tokio::time::interval(REFRESH_EVERY);
+            let mut refresh = Interval::new(REFRESH_EVERY);
             refresh.tick().await;
-            let mut catch_up = tokio::time::interval(CATCH_UP_EVERY);
+            let mut catch_up = Interval::new(CATCH_UP_EVERY);
             catch_up.tick().await;
             loop {
                 tokio::select! {
@@ -1635,6 +1724,15 @@ impl Node {
                                 st.connected = false;
                                 st.relay_error = Some(reason);
                             }
+                            // Browser WebSockets hide HTTP 401/403 handshake
+                            // rejections behind a generic close event; probe
+                            // grants over HTTP so revocation is caught promptly.
+                            #[cfg(target_arch = "wasm32")]
+                            if let Err(NodeError::Sync(sync_err)) = self.refresh_account().await {
+                                if self.confirm_revocation(&sync_err).await {
+                                    break;
+                                }
+                            }
                         }
                         Some(Err(error)) => {
                             if let Ok(mut st) = self.state() {
@@ -1647,7 +1745,7 @@ impl Node {
                             tokio::select! {
                                 _ = wait_shutdown(&mut shutdown) => return,
                                 _ = account_changed.changed() => break,
-                                _ = tokio::time::sleep(Duration::from_secs(60)) => break,
+                                _ = runtime::sleep(Duration::from_secs(60)) => break,
                             }
                         }
                         None => {
@@ -2046,7 +2144,7 @@ impl Node {
     /// Measures the relay's clock. See [`Node::take_measurement`] for what
     /// the estimate does with it.
     async fn estimate_clock(&self, client: &RelayClient) -> Result<()> {
-        let started = Instant::now();
+        let started = MonotonicInstant::now();
         let relay = client.get_time().await?.now;
         let rtt = i64::try_from(started.elapsed().as_millis()).unwrap_or(0);
         self.take_measurement(relay.plus(rtt / 2), "the relay's clock")
@@ -2164,7 +2262,7 @@ impl Node {
             tokio::select! {
                 _ = wait_shutdown(shutdown) => return true,
                 _ = account_changed.changed() => return false,
-                _ = tokio::time::sleep(wait) => {}
+                _ = runtime::sleep(wait) => {}
             }
         }
     }
@@ -2176,7 +2274,9 @@ impl Node {
     /// ignores this until it has none.
     pub async fn set_time_relay(&self, relay: Option<String>) -> Result<ClockStatus> {
         let relay = relay.filter(|url| !url.trim().is_empty());
-        let client = relay.map(time_relay_client).transpose()?;
+        let client = relay
+            .map(|url| time_relay_client(url, Arc::clone(&self.inner.transport)))
+            .transpose()?;
         {
             let st = self.state()?;
             let chosen = client.as_ref().map(|(url, _)| url.clone());
@@ -2263,7 +2363,7 @@ impl Node {
         let _setup = self.inner.setup_lock.lock().await;
         self.check_can_create_account()?;
         let (identity, name) = self.identity_and_name(&request.device_name)?;
-        let client = RelayClient::new(&request.relay, Arc::new(identity.clone()))?;
+        let client = self.relay_client(&request.relay, Arc::new(identity.clone()))?;
         let now = client.get_time().await?.now;
         let (mut account, keys) =
             Account::generate(identity, name, Some(request.relay.clone()), now)?;
@@ -2407,7 +2507,7 @@ impl Node {
         } else {
             existing_identity
         };
-        let client = RelayClient::new(&request.relay, Arc::new(identity.clone()))?;
+        let client = self.relay_client(&request.relay, Arc::new(identity.clone()))?;
         let secret = PairingSecret::generate();
         let pairing = PairingRequest {
             sign_key: identity.sign_key().to_b64(),
@@ -2507,7 +2607,7 @@ impl Node {
         waiting: impl std::future::Future<Output = Result<()>> + Send + 'static,
     ) {
         let node = self.clone();
-        tokio::spawn(async move {
+        runtime::spawn(async move {
             let result = waiting.await;
             // A cancelled pairing leaves no state behind: `cancel_pairing`
             // cleared it, and another pairing may have started since.
@@ -2560,7 +2660,7 @@ impl Node {
         // admitted it, as one refused on the cut-off does, a retry with the
         // same key would join as a person the account doesn't hold it as.
         let identity = Identity::generate();
-        let client = RelayClient::new(&request.relay, Arc::new(identity.clone()))?;
+        let client = self.relay_client(&request.relay, Arc::new(identity.clone()))?;
         let secret = PairingSecret::from_code(&request.code)
             .map_err(|_| NodeError::bad("that is not an invitation code"))?;
         let invite = match client.get_pairing_request(&secret.invite_id()).await {
@@ -2644,7 +2744,9 @@ impl Node {
         relay: String,
         mut stop: watch::Receiver<bool>,
     ) -> Result<()> {
-        let deadline = Instant::now() + PAIRING_LIFETIME;
+        let deadline = MonotonicInstant::now()
+            .checked_add(PAIRING_LIFETIME)
+            .unwrap_or_else(MonotonicInstant::now);
         let mut shutdown = self.inner.shutdown.subscribe();
         let admitted = loop {
             match client.get_pairing_request(&secret.invite_grant_id()).await {
@@ -2655,7 +2757,7 @@ impl Node {
                 Err(error) if not_found(&error) || error.is_retryable() => {}
                 Err(error) => return Err(error.into()),
             }
-            if Instant::now() >= deadline {
+            if MonotonicInstant::now() >= deadline {
                 return Err(NodeError::Conflict(
                     "the root didn't admit this device in time".into(),
                 ));
@@ -2663,7 +2765,7 @@ impl Node {
             tokio::select! {
                 _ = wait_shutdown(&mut shutdown) => return Err(NodeError::Internal("shutting down".into())),
                 _ = stop.wait_for(|stop| *stop) => return Err(cancelled()),
-                _ = tokio::time::sleep(PAIRING_POLL) => {}
+                _ = runtime::sleep(PAIRING_POLL) => {}
             }
         };
         // The grant must be the payload this device built and its person
@@ -2898,7 +3000,9 @@ impl Node {
         relay: String,
         mut stop: watch::Receiver<bool>,
     ) -> Result<()> {
-        let deadline = Instant::now() + PAIRING_LIFETIME;
+        let deadline = MonotonicInstant::now()
+            .checked_add(PAIRING_LIFETIME)
+            .unwrap_or_else(MonotonicInstant::now);
         let mut shutdown = self.inner.shutdown.subscribe();
         let response = loop {
             let wait = match client.get_pairing_response(&secret.id()).await {
@@ -2908,7 +3012,7 @@ impl Node {
                     .map_or(PAIRING_POLL, |ra| PAIRING_POLL.max(ra)),
                 Err(error) => return Err(error.into()),
             };
-            let now = Instant::now();
+            let now = MonotonicInstant::now();
             if now >= deadline {
                 return Err(NodeError::Conflict(
                     "no device answered the pairing in time".into(),
@@ -2918,7 +3022,7 @@ impl Node {
             tokio::select! {
                 _ = wait_shutdown(&mut shutdown) => return Err(NodeError::Internal("shutting down".into())),
                 _ = stop.wait_for(|stop| *stop) => return Err(cancelled()),
-                _ = tokio::time::sleep(sleep_for) => {}
+                _ = runtime::sleep(sleep_for) => {}
             }
         };
         let _setup = self.inner.setup_lock.lock().await;
@@ -4199,6 +4303,28 @@ impl Node {
     }
 
     // ---- browser extension ------------------------------------------------
+
+    /// Computes the [`BrowserDecision`] (active restrictions with names,
+    /// reasons, end times, and hidden sections) for a browser tab without
+    /// mutating desktop-extension sensor state. Used when the browser
+    /// extension runs `Node` itself as a standalone device.
+    pub async fn browser_decide(
+        &self,
+        observation: &BrowserObservation,
+    ) -> Result<BrowserDecision> {
+        observation.check()?;
+        let st = self.state()?;
+        let engine_now = st.engine_now();
+        let facts = st.facts.clone();
+        Ok(browser::build_decision(
+            &st.engine,
+            &facts,
+            &engine_now,
+            &st.labeler,
+            observation,
+            |rule| st.block_ends(rule, &facts, &engine_now),
+        ))
+    }
 
     /// `POST /browser/observation`: records the active site/section inside a
     /// browser, enriches the tracker while that browser is focused on the

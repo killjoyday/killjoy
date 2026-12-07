@@ -13,7 +13,9 @@ local.properties
 *.iml
 .DS_Store
 extension/src/generated/
+extension/src/core/generated/
 .e2e/
+.e2e-device/
 web/test-results/
 web/playwright-report/
 target-windows/

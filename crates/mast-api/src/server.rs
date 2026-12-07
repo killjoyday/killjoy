@@ -2,31 +2,37 @@
 //! (or, on Windows, [`serve_pipe`]) to run it on the local socket.
 
 use std::convert::Infallible;
-#[cfg(unix)]
+#[cfg(all(feature = "server", unix))]
 use std::future::Future;
-#[cfg(unix)]
+#[cfg(all(feature = "server", unix))]
 use std::io;
-#[cfg(unix)]
+#[cfg(all(feature = "server", unix))]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
-#[cfg(unix)]
+#[cfg(all(feature = "server", unix))]
 use std::path::Path;
 use std::sync::Arc;
 
-#[cfg(windows)]
+#[cfg(all(feature = "server", windows))]
 mod pipe;
-#[cfg(windows)]
+#[cfg(all(feature = "server", windows))]
 pub use pipe::{bind_pipe, plain_instances, serve_pipe, serve_pipe_listener, PipeListener};
 
+use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path as UrlPath, Query, State};
-use axum::http::StatusCode;
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::http::{header, Method, Request, StatusCode};
+#[cfg(feature = "server")]
+use axum::response::sse::KeepAlive;
+use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::Json;
+pub use axum::Router;
 use futures_util::{Stream, StreamExt};
+use http_body_util::BodyExt;
 use mast_model::{Attestation, ClientId, EventId, Mapping, Place, RuleId};
 use tokio::sync::watch;
+use tower_service::Service;
 
 use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
@@ -64,6 +70,66 @@ struct AppState {
 pub fn router(backend: Arc<dyn Backend>) -> Router {
     let (sender, shutdown) = watch::channel(false);
     router_with_shutdown(backend, Arc::new(sender), shutdown)
+}
+
+/// Dispatches one HTTP request directly through an in-process [`Router`]
+/// without a network socket (used by the browser extension in WebAssembly and
+/// in-process callers).
+///
+/// Paths with or without the `/v1` prefix are accepted: `"/status"` and
+/// `"/v1/status"` both route to `/v1/status`. Returns `(http_status, body_bytes)`.
+pub async fn dispatch(
+    router: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Vec<u8>>,
+) -> (u16, Vec<u8>) {
+    let Ok(method) = Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes()) else {
+        let err = ErrorBody {
+            error: ApiError::bad_request("invalid HTTP method"),
+        };
+        return (400, serde_json::to_vec(&err).unwrap_or_default());
+    };
+    let normalized = if path == PREFIX
+        || path.starts_with(&format!("{PREFIX}/"))
+        || path.starts_with(&format!("{PREFIX}?"))
+    {
+        path.to_owned()
+    } else if path.starts_with('/') {
+        format!("{PREFIX}{path}")
+    } else {
+        format!("{PREFIX}/{path}")
+    };
+    let mut builder = Request::builder().method(method).uri(normalized);
+    let payload = match body {
+        Some(bytes) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(bytes)
+        }
+        None => Body::empty(),
+    };
+    let request = match builder.body(payload) {
+        Ok(req) => req,
+        Err(err) => {
+            let body = ErrorBody {
+                error: ApiError::bad_request(format!("invalid request URI: {err}")),
+            };
+            return (400, serde_json::to_vec(&body).unwrap_or_default());
+        }
+    };
+    let mut svc = router.clone();
+    let response = match svc.call(request).await {
+        Ok(resp) => resp,
+        Err(never) => match never {},
+    };
+    let status = response.status().as_u16();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .map(|collected| collected.to_bytes().to_vec())
+        .unwrap_or_default();
+    (status, bytes)
 }
 
 pub(crate) fn router_with_shutdown(
@@ -139,7 +205,7 @@ pub(crate) fn router_with_shutdown(
 /// stale socket left by a previous run, and refuses to start if another
 /// server answers on it or something other than a socket is there. The
 /// socket gets mode 600 and is removed on a clean shutdown.
-#[cfg(unix)]
+#[cfg(all(feature = "server", unix))]
 pub async fn serve_unix(
     path: impl AsRef<Path>,
     backend: Arc<dyn Backend>,
@@ -152,7 +218,7 @@ pub async fn serve_unix(
 
 /// Serves the API on an already-bound Unix socket listener until `shutdown`
 /// completes, then removes `path`.
-#[cfg(unix)]
+#[cfg(all(feature = "server", unix))]
 pub async fn serve_unix_listener(
     listener: tokio::net::UnixListener,
     path: impl AsRef<Path>,
@@ -174,7 +240,7 @@ pub async fn serve_unix_listener(
 }
 
 /// Prepares the directory and binds the socket with mode 600.
-#[cfg(unix)]
+#[cfg(all(feature = "server", unix))]
 pub async fn bind_unix(path: &Path) -> io::Result<tokio::net::UnixListener> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::DirBuilder::new()
@@ -383,7 +449,10 @@ async fn watch_events(
         .take_until(async move {
             let _ = shutdown.wait_for(|stopping| *stopping).await;
         });
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    let sse = Sse::new(stream);
+    #[cfg(feature = "server")]
+    let sse = sse.keep_alive(KeepAlive::default());
+    Ok(sse)
 }
 
 async fn rules(State(s): State<AppState>) -> ApiResult<Rules> {
@@ -601,4 +670,30 @@ async fn decline_proposal(
             .map_err(|e| ApiError::bad_request(format!("malformed decline request: {e}")))?
     };
     s.backend.decline_proposal(event, request).await.map(Json)
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod dispatch_tests {
+    use super::*;
+    use crate::testing::FakeBackend;
+
+    #[tokio::test]
+    async fn dispatch_serves_routes_with_or_without_v1_prefix() {
+        let backend = Arc::new(FakeBackend::new());
+        let app = router(backend);
+
+        let (status, bytes) = dispatch(&app, "GET", "/status", None).await;
+        assert_eq!(status, 200);
+        let parsed: Status = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed.device_name, "laptop");
+
+        let (status_v1, bytes_v1) = dispatch(&app, "GET", "/v1/status", None).await;
+        assert_eq!(status_v1, 200);
+        assert_eq!(bytes, bytes_v1);
+
+        let (not_found, err_bytes) = dispatch(&app, "GET", "/no-such-route", None).await;
+        assert_eq!(not_found, 404);
+        let err: ErrorBody = serde_json::from_slice(&err_bytes).unwrap();
+        assert_eq!(err.error.code, crate::ErrorCode::NotFound);
+    }
 }

@@ -8,16 +8,38 @@ publish.workspace = true
 
 [dependencies]
 futures-util.workspace = true
+getrandom.workspace = true
 mast-crypto.workspace = true
 mast-model.workspace = true
-rand.workspace = true
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
-tokio-tungstenite.workspace = true
+tokio = { version = "1", default-features = false, features = ["macros", "sync"] }
 url.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest.workspace = true
+tokio = { workspace = true, features = ["rt", "time", "sync", "macros"] }
+tokio-tungstenite.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+js-sys = "0.3"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "AbortController",
+    "AbortSignal",
+    "CloseEvent",
+    "ErrorEvent",
+    "Headers",
+    "MessageEvent",
+    "Request",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+    "WebSocket",
+] }
 
 [dev-dependencies]
 axum = { version = "0.8", features = ["ws"] }

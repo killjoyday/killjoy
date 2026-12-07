@@ -5,6 +5,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mast_model::{Action, Capabilities, Matcher, Receipt, ReceiptKind, RuleId, TimeMs};
@@ -40,10 +41,22 @@ pub enum PlatformError {
 }
 
 /// Current wall-clock time as [`TimeMs`].
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub fn now_ms() -> TimeMs {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(d) => TimeMs(i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
         Err(_) => TimeMs(0),
+    }
+}
+
+/// Current wall-clock time as [`TimeMs`] from JavaScript's `Date.now()`.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub fn now_ms() -> TimeMs {
+    let ms = js_sys::Date::now();
+    if ms.is_finite() && ms >= 0.0 {
+        TimeMs(ms as i64)
+    } else {
+        TimeMs(0)
     }
 }
 
@@ -107,6 +120,11 @@ pub struct Foreground {
     /// Registrable domain, when known (supplied by browser integrations).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
+    /// Site section (e.g. `"shorts"`, `"reels"`), when the platform itself
+    /// observes browser sections (such as the browser extension acting as a
+    /// standalone device).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
     /// The process that owns the window, when the platform knows it. The
     /// platform uses it to tell whether the app in front is playing sound
     /// ([`sound::front_is_playing`]); the node ignores it.
@@ -116,6 +134,10 @@ pub struct Foreground {
     /// platform that can't tell always reports `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audible: bool,
+    /// The active tab is playing a plainly visible video (muted or not), when
+    /// reported directly by a browser device platform.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video: bool,
 }
 
 /// Running stream of [`Observation`] values from an [`Observer`].

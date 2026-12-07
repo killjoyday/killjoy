@@ -8,8 +8,21 @@ publish.workspace = true
 
 [features]
 default = []
-# The axum server over a `Backend`, and `serve_unix` (`serve_pipe` on Windows).
-server = ["dep:axum", "dep:tokio", "dep:getrandom", "tokio/net", "tokio/fs", "tokio/rt"]
+# The axum router over a `Backend`, runnable in-process (including on wasm32)
+# without any socket or TCP listener.
+router = ["dep:axum", "dep:tokio", "dep:http-body-util", "dep:tower-service", "tokio/sync"]
+# The full HTTP server over a `Backend`, including `serve_unix` / `serve_pipe`
+# and the loopback dashboard server.
+server = [
+    "router",
+    "dep:getrandom",
+    "axum/http1",
+    "axum/tokio",
+    "tokio/net",
+    "tokio/fs",
+    "tokio/rt",
+    "tokio/time",
+]
 # The client over the Unix socket (the named pipe on Windows).
 client = [
     "dep:hyper",
@@ -34,6 +47,7 @@ thiserror.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 axum = { workspace = true, optional = true }
+tower-service = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }

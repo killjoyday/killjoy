@@ -26,7 +26,7 @@ pub mod client;
 pub mod demo;
 #[cfg(any(feature = "client", feature = "server"))]
 pub mod loopback;
-#[cfg(feature = "server")]
+#[cfg(feature = "router")]
 pub mod server;
 #[cfg(feature = "server")]
 pub mod tcp;

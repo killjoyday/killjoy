@@ -158,17 +158,17 @@ impl CallbackPlatform {
     }
 
     /// Sends an observation into the active [`ObservationStream`], if
-    /// [`mast_node::Node::run`] is currently observing. Returns `Err(obs)` if
+    /// [`mast_node::Node::run`] is currently observing. Returns `Some(obs)` if
     /// no run loop is active, so the caller can feed it directly to the node.
-    pub fn push_observation(&self, observation: Observation) -> Result<(), Observation> {
+    pub fn push_observation(&self, observation: Observation) -> Option<Observation> {
         let sender = self.tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match sender {
             Some(tx) => match tx.try_send(observation) {
-                Ok(()) => Ok(()),
-                Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
-                Err(mpsc::error::TrySendError::Closed(obs)) => Err(obs),
+                Ok(()) => None,
+                Err(mpsc::error::TrySendError::Full(_)) => None,
+                Err(mpsc::error::TrySendError::Closed(obs)) => Some(obs),
             },
-            None => Err(observation),
+            None => Some(observation),
         }
     }
 

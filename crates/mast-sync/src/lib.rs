@@ -8,7 +8,9 @@ mod accounts;
 mod auth;
 mod client;
 mod error;
+pub mod runtime;
 mod subscribe;
+pub mod transport;
 mod types;
 
 pub use accounts::{AccountsClient, DEFAULT_ACCOUNTS_URL};
@@ -18,6 +20,14 @@ pub use client::{
 };
 pub use error::{RelayErrorCode, SyncError};
 pub use subscribe::{ResumingSubscription, Subscription};
+#[cfg(target_arch = "wasm32")]
+pub use transport::BrowserTransport;
+#[cfg(not(target_arch = "wasm32"))]
+pub use transport::NativeTransport;
+pub use transport::{
+    default_transport, HttpMethod, HttpRequest, HttpResponse, Transport, TransportFuture,
+    WsConnection, WsIncoming, WsOutgoing,
+};
 pub use types::{
     AcceptedEvent, AccountResponse, AppendResponse, ClockOffset, FetchEventsParams,
     FetchEventsResponse, GrantsResponse, PairingBoxResponse, PruneResponse, RegisteredGrant,
