@@ -80,6 +80,7 @@ Updated as work lands. Newest first.
 
 ## In progress
 
+- **The browser extension as a device** (`docs/browser.md`, "The extension as a device"): the extension now compiles and runs the real Rust `mast-node` (with `mast-store` on `sqlite-wasm-rs`, `mast-sync` on browser `fetch`/`WebSocket`, and `mast-api`'s router) in WebAssembly (`crates/mast-extension`) with sealed AES-256-GCM IndexedDB persistence whenever no desktop `mastd` service is installed, while remaining strictly a sensor when `mastd` is present so usage is never double-counted. Supports sign-in via `accounts.mast.day`, pairing with another device, standalone browser-only mode, live enforcement and ways through, shared limits, restart persistence, prompt revocation detection, and clean takeover if `mastd` is installed later. Exposes `mast/mode`, `mast/standalone`, `mast/api`, and `mast/watch` to extension pages (`extension/scripts/e2e-device.mjs` passes in Chromium against local `relay`, `accounts`, and `mastd`). The extension UI screens for onboarding, dashboard, and ways through are being built separately (`lane/extension-ui`).
 - **The hosted connector** (`docs/connector.md`): an MCP server at `mcp.mast.day` that Claude, ChatGPT and other AI apps sign in to through `accounts.mast.day`. Design written 2026-12-08. Both halves are built and merged: the connector Worker (`connector/`) and the accounts side (the agent link, the consent page, Connections on the account page, names on devices). Not yet deployed.
 
 ## Next

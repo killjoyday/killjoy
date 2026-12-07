@@ -149,6 +149,8 @@ function attending(): boolean {
 let nextRequestId = 1;
 let reconnectBackoffMs = 1_000;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingApiCalls = 0;
+let deferredRecheck = false;
 
 const pendingRequests = new Map<number, PendingRequest>();
 const tabActions = new Map<number, PageActionPayload>();
@@ -162,15 +164,26 @@ const tabVideos = new TabVideos();
 let activeTabId: number | null = null;
 let activeTabUrl: string | null = null;
 
+function scheduleDeviceRecheck(): void {
+  setTimeout(() => {
+    if (extensionMode !== "device") return;
+    debouncer.resetHistory();
+    void observeCurrentActiveTab({ immediate: true, force: true });
+    void recheckBlockedTabs();
+  }, 50);
+}
+
 const deviceRuntime = new DeviceRuntime({
   onWatchMessage: (msg) => {
     broadcastWatchMessage(msg);
   },
   onRulesOrDecision: () => {
     if (extensionMode !== "device") return;
-    debouncer.resetHistory();
-    void observeCurrentActiveTab({ immediate: true, force: true });
-    void recheckBlockedTabs();
+    if (pendingApiCalls > 0) {
+      deferredRecheck = true;
+      return;
+    }
+    scheduleDeviceRecheck();
   },
   onAccountJoined: () => {
     if (extensionMode === "none") {
@@ -992,34 +1005,37 @@ async function handleMastApi(
   method: string,
   path: string,
   body: unknown
-): Promise<ApiResult> {
+): Promise<{ result: ApiResult; shouldRecheck: boolean }> {
   await modeReady;
   if (extensionMode === "service") {
     return {
-      status: 503,
-      body: {
-        error: "unavailable",
-        message: "Mast desktop service owns this device.",
-        ...(serviceDashboardUrl ? { service_dashboard: serviceDashboardUrl } : {}),
+      result: {
+        status: 503,
+        body: {
+          error: "unavailable",
+          message: "Mast desktop service owns this device.",
+          ...(serviceDashboardUrl ? { service_dashboard: serviceDashboardUrl } : {}),
+        },
       },
+      shouldRecheck: false,
     };
   }
 
   const normalizedMethod = method.trim().toUpperCase();
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  const res = await deviceRuntime.callApi(normalizedMethod, normalizedPath, body);
-
-  if (
-    extensionMode === "device" &&
-    normalizedMethod !== "GET" &&
-    normalizedMethod !== "HEAD"
-  ) {
-    debouncer.resetHistory();
-    void recheckBlockedTabs();
-    void observeCurrentActiveTab({ immediate: true, force: true });
+  pendingApiCalls += 1;
+  try {
+    const result = await deviceRuntime.callApi(normalizedMethod, normalizedPath, body);
+    const shouldRecheck =
+      extensionMode === "device" &&
+      (deferredRecheck || (normalizedMethod !== "GET" && normalizedMethod !== "HEAD"));
+    return { result, shouldRecheck };
+  } finally {
+    pendingApiCalls -= 1;
+    if (pendingApiCalls === 0) {
+      deferredRecheck = false;
+    }
   }
-
-  return res;
 }
 
 async function buildPopupState(): Promise<PopupStateResponse> {
@@ -1097,10 +1113,12 @@ async function buildPopupState(): Promise<PopupStateResponse> {
           summaryRes.body &&
           typeof summaryRes.body === "object"
         ) {
-          const rows = (summaryRes.body as { rows?: { key?: string; ms?: number }[] }).rows;
-          if (Array.isArray(rows)) {
-            const match = rows.find((r) => r.key === classified.domain);
-            todaySeconds = match && typeof match.ms === "number" ? Math.round(match.ms / 1_000) : 0;
+          const groups = (
+            summaryRes.body as { groups?: { key?: string | null; seconds?: number }[] }
+          ).groups;
+          if (Array.isArray(groups)) {
+            const match = groups.find((g) => g.key === classified.domain);
+            todaySeconds = match && typeof match.seconds === "number" ? match.seconds : 0;
           }
         }
       }
@@ -1330,7 +1348,12 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
         return false;
       }
       void handleMastApi(method, path, msg.body)
-        .then(sendResponse)
+        .then(({ result, shouldRecheck }) => {
+          sendResponse(result);
+          if (shouldRecheck) {
+            scheduleDeviceRecheck();
+          }
+        })
         .catch((err) => {
           sendResponse({
             status: 500,
