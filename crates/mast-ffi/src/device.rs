@@ -921,6 +921,7 @@ impl Device {
                     name: m.name,
                     revoked: m.revoked,
                     pruned: m.pruned,
+                    unreadable: m.unreadable,
                     blocking: m.blocking,
                     released_at: m.released_at.map(|t| t.0),
                 })

@@ -419,6 +419,7 @@ impl FakeBackend {
             person: device.person.clone(),
             revoked: !device.valid,
             pruned,
+            unreadable: false,
             blocking: true,
             released_at: None,
         };

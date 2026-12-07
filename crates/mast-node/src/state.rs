@@ -10,8 +10,8 @@ use mast_crypto::{new_event_id, open_event, rules_log, seal_event, CryptoError, 
 use mast_engine::{Activity, Engine, Explanation, Facts, Now, Retention, RuleState};
 use mast_model::{
     Body, Capabilities, ClientId, ClientKind, Contribution, CoreEvent, Decoded, Envelope, EventId,
-    Heartbeat, MappingOp, PersonId, RuleId, RuleKind, RuleTime, SilencePolicy, Source, StreamClass,
-    StreamId, TimeMs, Total, Zone, MODEL_VERSION, RULES_LOG_TYPES,
+    GrantPayload, Heartbeat, MappingOp, PersonId, RuleId, RuleKind, RuleTime, SilencePolicy,
+    Source, StreamClass, StreamId, StreamOp, TimeMs, Total, Zone, MODEL_VERSION, RULES_LOG_TYPES,
 };
 use mast_store::{DeliveredEvent, EventMeta, EventQuery, RejectedEvent, Store};
 use tokio::sync::{broadcast, Notify};
@@ -47,6 +47,19 @@ pub(crate) const OPEN_INTERVALS_KEY: &str = "node/open_intervals";
 const SILENT_STEP_MS: i64 = 60_000;
 
 pub(crate) const PRUNED_AT_KEY: &str = "node/pruned_at";
+/// Stream epochs this device dropped events of because it holds no key for
+/// them (see [`Unreadable`]).
+pub(crate) const UNREADABLE_KEY: &str = "node/unreadable";
+
+/// A stream epoch this device has no key for, and a sender whose events in
+/// it were dropped for that reason. Kept so the person can be told why a
+/// device's rules are missing, and forgotten once the key arrives.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Unreadable {
+    pub stream: StreamId,
+    pub epoch: u32,
+    pub sender: ClientId,
+}
 pub(crate) const REVOKED_MESSAGE: &str = "this device was removed from the account";
 
 /// How long detailed history (`core/usage`, `core/session`, `core/receipt`,
@@ -453,6 +466,120 @@ impl State {
         Ok(refused.iter().any(|r| &r.id == id))
     }
 
+    /// The time to put in a stream key record this device makes: its
+    /// estimate of the relay's clock, but after every revocation it knows
+    /// of, so that [`State::stale_streams`] never takes a key made since a
+    /// revocation for one made before it.
+    pub fn key_time(&self) -> TimeMs {
+        let at = self.account.roster.check_time(self.now());
+        let grants = &self.account.roster.grants;
+        self.account
+            .clients(at)
+            .keys()
+            .filter_map(|client| grants.revoked_at(client))
+            .map(|revoked| revoked.plus(1))
+            .fold(at, TimeMs::max)
+    }
+
+    /// The streams this device seals to whose current key a removed client
+    /// could hold: the record of the epoch it seals to was made no later
+    /// than the revocation of a client whose grant let it read the stream.
+    /// Empty if this device may not announce keys.
+    pub fn stale_streams(&self) -> Result<Vec<StreamId>> {
+        let now = self.now();
+        let grants = &self.account.roster.grants;
+        let at = self.account.roster.check_time(now);
+        if !grants.grant_at(self.me(), at).is_some_and(|g| g.issue) {
+            return Ok(Vec::new());
+        }
+        let removed: Vec<(GrantPayload, TimeMs)> = self
+            .account
+            .clients(now)
+            .into_iter()
+            .filter_map(|(client, (grant, _))| grants.revoked_at(&client).map(|at| (grant, at)))
+            .collect();
+        if removed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let listed = self.store.list_stream_keys(None)?;
+        let mut stale = Vec::new();
+        for (stream, (epoch, _)) in &self.account.public {
+            let Some(last_removed) = removed
+                .iter()
+                .filter(|(grant, _)| grant.allows(stream, StreamOp::Read))
+                .map(|(_, at)| *at)
+                .max()
+            else {
+                continue;
+            };
+            let issued = listed
+                .iter()
+                .find(|k| &k.stream == stream && k.epoch == *epoch)
+                .and_then(|k| grants.verify_stream_key_to_read(&k.record).ok())
+                .map(|record| record.issued_at);
+            // A key whose record this device can't find is taken as made
+            // before: rotating it costs one epoch.
+            if issued.is_none_or(|issued| issued <= last_removed) {
+                stale.push(stream.clone());
+            }
+        }
+        Ok(stale)
+    }
+
+    /// The stream epochs this device dropped events of for want of a key.
+    /// A store error reads as none: what it is for is only an explanation.
+    pub fn unreadable(&self) -> Vec<Unreadable> {
+        self.store
+            .kv_get_json(UNREADABLE_KEY)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// The devices whose `rules` events this device dropped because it has
+    /// no key for the stream epoch they were sealed to.
+    pub fn unreadable_rules_senders(&self) -> BTreeSet<ClientId> {
+        let rules = self.account.stream(StreamClass::Rules, None);
+        self.unreadable()
+            .into_iter()
+            .filter(|u| u.stream == rules)
+            .map(|u| u.sender)
+            .collect()
+    }
+
+    fn note_unreadable(&mut self, envelope: &Envelope) {
+        let note = Unreadable {
+            stream: envelope.stream.clone(),
+            epoch: envelope.epoch,
+            sender: envelope.sender.clone(),
+        };
+        let mut notes = self.unreadable();
+        if !notes.contains(&note) {
+            notes.push(note);
+            // If this fails, the person is told less about why; nothing else.
+            let _ = self.store.kv_set_json(UNREADABLE_KEY, &notes);
+        }
+    }
+
+    /// Forgets the notes for stream epochs this device now holds a key for.
+    pub fn forget_readable(&mut self) -> Result<()> {
+        let notes = self.unreadable();
+        let left: Vec<Unreadable> = notes
+            .iter()
+            .filter(|u| {
+                !self
+                    .account
+                    .private
+                    .contains_key(&(u.stream.clone(), u.epoch))
+            })
+            .cloned()
+            .collect();
+        if left.len() != notes.len() {
+            self.store.kv_set_json(UNREADABLE_KEY, &left)?;
+        }
+        Ok(())
+    }
+
     /// Notes a `rules` event read and refused, if a rules log counts it.
     fn note_refused(&mut self, envelope: &Envelope, kind: &str, received: TimeMs) {
         let Some(seq) = envelope.seq else {
@@ -526,6 +653,9 @@ impl State {
             .private
             .get(&(envelope.stream.clone(), envelope.epoch))
         else {
+            if last_try {
+                self.note_unreadable(envelope);
+            }
             return retry_or_drop("no key for that stream epoch");
         };
         let body = match open_event(envelope, key) {

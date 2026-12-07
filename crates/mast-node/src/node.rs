@@ -16,7 +16,7 @@ use mast_model::{
     AccountId, Attestation, Body, Cancel, ClientId, ClientKind, CoreEvent, Decoded, EventId,
     GrantPayload, Mapping, PairingRequest, PairingResponse, PersonAdmitted, PersonAnswer,
     PersonInvite, Receipt, ReceiptKind, Release, Report, Retire, RevocationPayload, Rule, RuleId,
-    RuleKind, SilencePolicy, StreamClass, TimeMs, GRANT_VERSION, MODEL_VERSION,
+    RuleKind, SilencePolicy, StreamClass, StreamId, TimeMs, GRANT_VERSION, MODEL_VERSION,
 };
 use mast_platform::{Observation, ObservationKind, ObservationStream, Outcome, Platform};
 use mast_store::{
@@ -35,7 +35,7 @@ use crate::enforce::{self, Enforcement};
 use crate::error::{NodeError, Result};
 use crate::state::{
     Accept, PruneReport, Published, State, StoreHistory, To, CLOCK_KEY, PRUNED_AT_KEY, REVOKED_KEY,
-    REVOKED_MESSAGE,
+    REVOKED_MESSAGE, UNREADABLE_KEY,
 };
 use crate::tracker::{self, Signal, Tracker};
 use mast_view::Labeler;
@@ -1432,7 +1432,7 @@ impl Node {
                 continue;
             };
             let _ = self.estimate_clock(&client).await;
-            if let Err(error) = self.refresh_account().await {
+            if let Err(error) = self.refresh_and_rotate().await {
                 if let NodeError::Sync(ref sync_err) = error {
                     if self.confirm_revocation(sync_err).await {
                         continue;
@@ -1474,7 +1474,7 @@ impl Node {
                         }
                     }
                     _ = refresh.tick() => {
-                        if let Err(error) = self.refresh_account().await {
+                        if let Err(error) = self.refresh_and_rotate().await {
                             if let NodeError::Sync(ref sync_err) = error {
                                 if self.confirm_revocation(sync_err).await {
                                     break;
@@ -1493,7 +1493,7 @@ impl Node {
                             if !first {
                                 // A reconnect: check the clock and the grants again.
                                 let _ = self.estimate_clock(&client).await;
-                                if let Err(error) = self.refresh_account().await {
+                                if let Err(error) = self.refresh_and_rotate().await {
                                     if let NodeError::Sync(ref sync_err) = error {
                                         if self.confirm_revocation(sync_err).await {
                                             break;
@@ -1644,27 +1644,45 @@ impl Node {
             .collect();
         let (missing, me) = {
             let st = self.state()?;
+            // Records this device listed before: events sealed to one of
+            // them may have come and been dropped while it had no key.
+            let known: BTreeSet<(StreamId, u32)> = st
+                .store
+                .list_stream_keys(None)?
+                .into_iter()
+                .map(|k| (k.stream, k.epoch))
+                .collect();
             st.store.put_stream_keys(&records)?;
-            let missing: Vec<StoredStreamKey> = records
+            let missing: Vec<(StoredStreamKey, bool)> = records
                 .iter()
                 .filter(|r| {
                     !st.account
                         .private
                         .contains_key(&(r.stream.clone(), r.epoch))
                 })
-                .cloned()
+                .map(|r| (r.clone(), known.contains(&(r.stream.clone(), r.epoch))))
                 .collect();
             (missing, st.me().clone())
         };
-        for record in missing {
+        // Streams to read again from the start because a key for one of
+        // their epochs arrived late: a device that joined before this build,
+        // which refused the keys of a revoked device, recovers this way.
+        let mut reread = BTreeSet::new();
+        for (record, known) in missing {
             let (stream, epoch) = (&record.stream, record.epoch);
             match client.get_wrapped_key(&account, stream, epoch, &me).await {
                 Ok(wrapped) => {
                     let mut st = self.state()?;
-                    let now = st.now();
-                    if let Ok(pair) = st.account.unwrap_key(&record, &wrapped.wrapped, now) {
+                    // A key that doesn't unwrap or isn't the one announced is
+                    // asked for again at the next refresh. Until then what
+                    // was sealed to it is dropped and noted as unreadable,
+                    // which `GET /releases` tells the person.
+                    if let Ok(pair) = st.account.unwrap_key(&record, &wrapped.wrapped) {
                         st.store
                             .set_stream_private_key(stream, epoch, pair.to_bytes().as_ref())?;
+                        if known {
+                            reread.insert(stream.clone());
+                        }
                     }
                 }
                 Err(error) if not_found(&error) => {}
@@ -1678,10 +1696,26 @@ impl Node {
             st.refresh_facts();
             !st.facts.rules_missing.is_empty()
         };
+        let rules = self.state()?.account.stream(StreamClass::Rules, None);
         if behind {
-            self.catch_up_rules(&client, &account).await?;
+            reread.insert(rules);
         }
-        Ok(())
+        if !reread.is_empty() {
+            let before = self.state()?.facts.rules_missing.clone();
+            self.catch_up(&client, &account, &reread).await?;
+            if self.state()?.facts.rules_missing != before {
+                let _ = self.inner.events.send(WatchMessage::Rules);
+                self.evaluate().await?;
+            }
+        }
+        self.state()?.forget_readable()
+    }
+
+    /// Refreshes the account, then rotates any stream whose key a removed
+    /// client could hold ([`Node::rotate_stale_keys`]).
+    async fn refresh_and_rotate(&self) -> Result<()> {
+        self.refresh_account().await?;
+        self.rotate_stale_keys().await
     }
 
     /// Catches up if this device is missing another device's `rules`
@@ -1691,7 +1725,9 @@ impl Node {
         if missing.is_empty() {
             return Ok(());
         }
-        self.catch_up_rules(client, account).await?;
+        let rules = self.state()?.account.stream(StreamClass::Rules, None);
+        self.catch_up(client, account, &BTreeSet::from([rules]))
+            .await?;
         if self.state()?.facts.rules_missing != missing {
             let _ = self.inner.events.send(WatchMessage::Rules);
             self.evaluate().await?;
@@ -1699,14 +1735,20 @@ impl Node {
         Ok(())
     }
 
-    /// Reads the `rules` stream again from the start and takes in what this
-    /// device doesn't hold. A device missing another's rules events
-    /// (decision D) may be missing them because the relay held them back, or
-    /// because their key arrived late; this is how it catches up. A relay
-    /// that hands over a backdated copy gains nothing: the sender's rules log
-    /// covers `received`, so the device stays behind.
-    async fn catch_up_rules(&self, client: &RelayClient, account: &AccountId) -> Result<()> {
-        let rules = self.state()?.account.stream(StreamClass::Rules, None);
+    /// Reads `streams` again from the start and takes in what this device
+    /// doesn't hold. A device missing another's rules events (decision D)
+    /// may be missing them because the relay held them back, or because
+    /// their key arrived late; this is how it catches up. A relay that hands
+    /// over a backdated copy gains nothing: the sender's rules log covers
+    /// `received`, so the device stays behind, and the store refuses a
+    /// late event stamped outside the events around it.
+    async fn catch_up(
+        &self,
+        client: &RelayClient,
+        account: &AccountId,
+        streams: &BTreeSet<StreamId>,
+    ) -> Result<()> {
+        let streams: Vec<StreamId> = streams.iter().cloned().collect();
         let mut after = 0;
         loop {
             let page = client
@@ -1715,7 +1757,7 @@ impl Node {
                     &FetchEventsParams {
                         after,
                         limit: Some(1000),
-                        streams: vec![rules.clone()],
+                        streams: streams.clone(),
                     },
                 )
                 .await?;
@@ -2032,6 +2074,7 @@ impl Node {
             st.pruned_since_open = false;
             st.opened_at = st.now();
             st.store.kv_delete(PRUNED_AT_KEY)?;
+            st.store.kv_delete(UNREADABLE_KEY)?;
             st.refresh_facts();
             st.rebuild_engine()?;
             st.connected = false;
@@ -2662,7 +2705,12 @@ impl Node {
                 .await
             {
                 Ok(wrapped) => {
-                    let _ = account.unwrap_key(record, &wrapped.wrapped, now);
+                    // A key this device can't use doesn't stop it joining:
+                    // it asks again at every refresh, drops what was sealed
+                    // to the key until then (blocking everything if that
+                    // includes a device's rules), and notes which device's
+                    // events it couldn't read, which `GET /releases` shows.
+                    let _ = account.unwrap_key(record, &wrapped.wrapped);
                 }
                 Err(error) if not_found(&error) => {}
                 Err(error) => return Err(error.into()),
@@ -2991,17 +3039,48 @@ impl Node {
     /// Announces a new epoch for every stream this device seals to and wraps
     /// it to every client that may still read the stream.
     async fn rotate_keys(&self) -> Result<()> {
+        let streams: Vec<StreamId> = self.state()?.account.public.keys().cloned().collect();
+        self.rotate(&streams).await
+    }
+
+    /// Rotates every stream whose key a removed reader could hold: the
+    /// epoch this device seals to was announced no later than the
+    /// revocation of a client that could read the stream. The device that
+    /// revokes rotates at once (`revoke_device`); this catches what that
+    /// missed, because it was cut off half way or ran an older build, so
+    /// that no device keeps sealing to a key a removed device has. Only a
+    /// device that may issue can announce a key.
+    async fn rotate_stale_keys(&self) -> Result<()> {
+        let stale = self.state()?.stale_streams()?;
+        if stale.is_empty() {
+            return Ok(());
+        }
+        self.rotate(&stale).await
+    }
+
+    /// Announces a new epoch for each of `streams` above every epoch listed
+    /// for it, and wraps it to every client that may still read the stream.
+    /// If another device announced that epoch first, its key is left to
+    /// [`Node::rotate_stale_keys`] to judge at the next refresh.
+    async fn rotate(&self, streams: &[StreamId]) -> Result<()> {
         let (client, account) = self.require_relay()?;
         let plan: Vec<_> = {
             let st = self.state()?;
-            let now = st.now();
-            st.account
-                .public
+            let at = st.key_time();
+            let listed = st.store.list_stream_keys(None)?;
+            streams
                 .iter()
-                .map(|(stream, (epoch, _))| {
+                .map(|stream| {
+                    let newest = listed
+                        .iter()
+                        .filter(|k| &k.stream == stream)
+                        .map(|k| k.epoch)
+                        .chain(st.account.public.get(stream).map(|(e, _)| *e))
+                        .max()
+                        .unwrap_or(0);
                     (
-                        st.account.make_key(stream.clone(), epoch + 1, now),
-                        st.account.readers(stream, now),
+                        st.account.make_key(stream.clone(), newest + 1, at),
+                        st.account.readers(stream, at),
                     )
                 })
                 .collect()
@@ -3012,7 +3091,7 @@ impl Node {
                 .await
             {
                 Ok(()) => {}
-                // Another device rotated this stream first.
+                // Another device announced this epoch first.
                 Err(error) if error.relay_code() == Some(RelayErrorCode::Conflict) => continue,
                 Err(error) => return Err(error.into()),
             }
@@ -3344,6 +3423,7 @@ impl Node {
         let st = self.state()?;
         let now = st.engine_now();
         let pruned = st.misused_prune_clients();
+        let unreadable = st.unreadable_rules_senders();
         let history = StoreHistory(&st.store);
         let reader = Reader {
             history: &history,
@@ -3354,7 +3434,7 @@ impl Node {
             name: &st.account.settings.device_name,
             open: st.open_events(),
         };
-        Ok(reader.releases(&st.engine, &now, &pruned)?)
+        Ok(reader.releases(&st.engine, &now, &pruned, &unreadable)?)
     }
 
     /// `POST /devices/{id}/release`: gives up the `rules` events of another

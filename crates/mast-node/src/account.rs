@@ -479,17 +479,19 @@ impl Account {
     /// ever reading the epoch (it wouldn't ask again) and would be wrapped on
     /// to every client it admits. Refused, the right one is fetched at the
     /// next refresh.
-    pub fn unwrap_key(
-        &mut self,
-        record: &StoredStreamKey,
-        wrapped: &str,
-        now: TimeMs,
-    ) -> Result<EncKeyPair> {
+    ///
+    /// The record is checked for reading, not for encrypting: its issuer
+    /// must have been a device that may issue, not still be one. A key a
+    /// device made before it was revoked still opens what was sealed to it
+    /// then; refusing it made a device that joined later drop those events
+    /// and count their senders as missing rules (`docs/security.md`, "Stream
+    /// keys of a revoked device").
+    pub fn unwrap_key(&mut self, record: &StoredStreamKey, wrapped: &str) -> Result<EncKeyPair> {
         let (stream, epoch) = (&record.stream, record.epoch);
         let announced = self
             .roster
             .grants
-            .verify_stream_key(&record.record, self.check_time(now))?;
+            .verify_stream_key_to_read(&record.record)?;
         if announced.stream != *stream || announced.epoch != epoch {
             return Err(NodeError::Conflict(
                 "a stream key record names another stream or epoch".into(),
@@ -830,15 +832,104 @@ mod security_tests {
         };
 
         let planted = wrap(&EncKeyPair::generate());
-        assert!(account
-            .unwrap_key(&record, &planted, TimeMs(2_000))
-            .is_err());
+        assert!(account.unwrap_key(&record, &planted).is_err());
         assert!(account.private.is_empty());
 
         let right = wrap(&key.pair);
-        assert!(account.unwrap_key(&record, &right, TimeMs(2_000)).is_ok());
+        assert!(account.unwrap_key(&record, &right).is_ok());
         assert!(account
             .private
             .contains_key(&(key.stream.clone(), key.epoch)));
+    }
+
+    /// Found on an emulator (2026-12-07): device B rotates the `rules`
+    /// stream's key while it is valid, and is later revoked. A device that
+    /// loads B's key afterwards must still be able to read what was sealed to
+    /// it, or it drops B's events and counts their sender as missing rules.
+    /// Encrypting to B's key is another matter: that is judged now.
+    #[test]
+    fn a_revoked_devices_key_still_reads_what_was_sealed_to_it() {
+        let root = Identity::generate();
+        let (mut account, _) =
+            Account::generate(root.clone(), "root".into(), None, TimeMs(1_000)).unwrap();
+        let b = Identity::generate();
+        let payload = GrantPayload {
+            v: GRANT_VERSION,
+            account: account.id.clone(),
+            client: b.client_id().clone(),
+            sign_key: b.sign_key().to_b64(),
+            enc_key: b.enc_key().to_b64(),
+            kind: ClientKind::Device,
+            person: account.person.clone(),
+            person_key: account.person_key().unwrap(),
+            streams: device_streams(),
+            rules: Some(device_rule_caps()),
+            issue: true,
+            issued_at: TimeMs(2_000),
+            expires_at: None,
+            issuer: root.client_id().clone(),
+        };
+        account
+            .add_grants(&[StoredGrant {
+                grant: sign_payload(&root, &payload),
+                registered_at: TimeMs(2_000),
+            }])
+            .unwrap();
+
+        // B announces epoch 2 of the rules stream and wraps it to the root.
+        let stream = account.stream(StreamClass::Rules, None);
+        let pair = EncKeyPair::generate();
+        let record = StoredStreamKey {
+            stream: stream.clone(),
+            epoch: 2,
+            record: sign_payload(
+                &b,
+                &StreamKeyPayload {
+                    v: 1,
+                    account: account.id.clone(),
+                    stream: stream.clone(),
+                    epoch: 2,
+                    enc_key: pair.public_key().to_b64(),
+                    issued_at: TimeMs(3_000),
+                    issuer: b.client_id().clone(),
+                },
+            ),
+        };
+        let wrapped = wrap_stream_key(
+            &pair,
+            &stream,
+            2,
+            account.me(),
+            &account.identity.enc_key().clone(),
+        )
+        .unwrap();
+
+        // The root revokes B at 4 000.
+        let revocation = sign_payload(
+            &root,
+            &mast_model::RevocationPayload {
+                v: 1,
+                account: account.id.clone(),
+                client: b.client_id().clone(),
+                revoked_at: TimeMs(4_000),
+                issuer: root.client_id().clone(),
+            },
+        );
+        account
+            .add_revocations(&[StoredRevocation {
+                revocation,
+                registered_at: TimeMs(4_000),
+            }])
+            .unwrap();
+
+        // Later, the key is still B's word for epoch 2, and reads it.
+        account
+            .unwrap_key(&record, &wrapped)
+            .expect("a key a revoked device made while valid still reads");
+        assert!(account.private.contains_key(&(stream.clone(), 2)));
+        // But nothing is sealed to it.
+        account.public.remove(&stream);
+        account.refresh_public(std::slice::from_ref(&record), TimeMs(5_000));
+        assert!(!account.public.contains_key(&stream));
     }
 }

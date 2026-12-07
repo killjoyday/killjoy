@@ -15,12 +15,14 @@ use crate::ViewError;
 impl Reader<'_> {
     /// `GET /releases`. `pruned` are the devices this client counts as
     /// missing rules because they asked the relay to delete what they may
-    /// not. `engine` must hold the same events as the history.
+    /// not; `unreadable` those some of whose `rules` events it dropped for
+    /// want of a key. `engine` must hold the same events as the history.
     pub fn releases(
         &self,
         engine: &Engine,
         now: &Now,
         pruned: &BTreeSet<ClientId>,
+        unreadable: &BTreeSet<ClientId>,
     ) -> Result<Releases, ViewError> {
         let facts = self.facts;
         let rules_stream = self.roster.stream(StreamClass::Rules, None);
@@ -113,6 +115,7 @@ impl Reader<'_> {
                         .unwrap_or_else(|| PersonId::new_unchecked(String::new())),
                     revoked: client.is_some_and(|c| c.revoked.is_some()),
                     pruned: pruned.contains(device),
+                    unreadable: unreadable.contains(device),
                     blocking,
                     released_at,
                 }

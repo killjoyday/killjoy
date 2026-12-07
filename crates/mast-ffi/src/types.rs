@@ -387,6 +387,8 @@ pub struct MissingRulesView {
     pub revoked: bool,
     /// It asked the relay to delete events it may not have.
     pub pruned: bool,
+    /// Some of its rules reached this phone sealed to a key it doesn't hold.
+    pub unreadable: bool,
     /// Everything is blocked here because of it now.
     pub blocking: bool,
     /// When a release lifts the block here.

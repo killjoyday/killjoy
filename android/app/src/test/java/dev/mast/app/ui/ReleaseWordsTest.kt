@@ -11,12 +11,13 @@ class ReleaseWordsTest {
     private val now = 1_796_644_800_000L
     private val week = 7L * 24 * 60 * 60 * 1000
 
-    private fun missing(revoked: Boolean = true, pruned: Boolean = false, releasedAt: Long? = null, canGiveUp: Boolean = true) = MissingRulesView(
+    private fun missing(revoked: Boolean = true, pruned: Boolean = false, unreadable: Boolean = false, releasedAt: Long? = null, canGiveUp: Boolean = true) = MissingRulesView(
         deviceId = "c_bbbbbbbbbbbbbbbbbbbbbbbbbb",
         ruleId = "r_bbbbbbbbbbbbbbbbbbbbbbbbbb",
         name = "old phone",
         revoked = revoked,
         pruned = pruned,
+        unreadable = unreadable,
         blocking = releasedAt == null || releasedAt > now,
         releasedAt = releasedAt,
         canGiveUp = canGiveUp,
@@ -38,6 +39,10 @@ class ReleaseWordsTest {
     fun sayWhyEverythingIsBlocked() {
         assertEquals("Old phone says it set rules that haven't reached this phone.", ReleaseWords.why(missing()))
         assertTrue(ReleaseWords.why(missing(pruned = true)).contains("asked the relay to delete rules"))
+        assertEquals(
+            "Rules from old phone reached this phone locked with a key it was never given, so it can't read them. It asks for the key again each time it syncs.",
+            ReleaseWords.why(missing(unreadable = true)),
+        )
         assertTrue(ReleaseWords.state(missing(), now).contains("seven days"))
         assertTrue(ReleaseWords.state(missing(releasedAt = now + week), now).startsWith("Its missing rules are given up "))
     }

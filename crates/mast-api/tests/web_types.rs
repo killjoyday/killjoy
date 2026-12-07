@@ -309,7 +309,7 @@ fn fixtures() -> Vec<(&'static str, &'static str, Value)> {
                     },
                     {
                         "device": "c_tabletaaaaaaaaaaaaaaaaaaa", "name": "", "person": testing::PERSON,
-                        "revoked": false, "blocking": false
+                        "revoked": false, "unreadable": true, "blocking": false
                     }
                 ],
                 "releases": [

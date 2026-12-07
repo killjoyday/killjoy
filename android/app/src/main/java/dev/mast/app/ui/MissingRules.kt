@@ -42,6 +42,8 @@ object ReleaseWords {
     fun why(m: MissingRulesView): String =
         if (m.pruned) {
             "${name(m.name).replaceFirstChar(Char::uppercase)} asked the relay to delete rules it may not, so they can't be read back."
+        } else if (m.unreadable) {
+            "Rules from ${name(m.name)} reached this phone locked with a key it was never given, so it can't read them. It asks for the key again each time it syncs."
         } else {
             "${name(m.name).replaceFirstChar(Char::uppercase)} says it set rules that haven't reached this phone."
         }

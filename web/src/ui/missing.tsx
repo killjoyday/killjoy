@@ -61,7 +61,9 @@ export function MissingRulesNotice() {
             <strong>Everything is blocked</strong> because this device is missing rules from {named(m.name)}.{' '}
             {m.pruned
               ? `${named(m.name)} asked the relay to delete rules it may not, so they can’t be read back.`
-              : `${named(m.name)} says it set rules that haven’t reached this device.`}
+              : m.unreadable
+                ? `Rules from ${named(m.name)} reached this device locked with a key it was never given, so it can’t read them. It asks for the key again each time it syncs.`
+                : `${named(m.name)} says it set rules that haven’t reached this device.`}
           </p>
           {m.released_at !== undefined ? (
             <p>Its missing rules are given up on {when(m.released_at)}. Until then everything stays blocked.</p>
