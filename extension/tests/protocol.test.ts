@@ -3,6 +3,7 @@ import { DecisionCache } from "../src/cache";
 import {
   buildHeartbeatRequest,
   buildObservationRequest,
+  buildOpenAccountRequest,
   buildPopupInfoRequest,
   buildRecordIntentRequest,
   parseHostResponse,
@@ -82,9 +83,40 @@ describe("message protocol helpers", () => {
       intent: "Studying",
       at: 3000,
     });
+    expect(buildOpenAccountRequest(5)).toEqual({
+      id: 5,
+      type: "open_account",
+    });
   });
 
   it("parses valid host responses and rejects malformed payloads", () => {
+    expect(
+      parseHostResponse({
+        id: 3,
+        type: "popup_info",
+        browser: "firefox",
+        service_version: "0.1.0",
+        device_name: "laptop",
+        today_seconds: 120,
+        rules: [],
+        signed_in: true,
+        account_url: "http://127.0.0.1:47310/#/account",
+      })
+    ).toEqual({
+      id: 3,
+      type: "popup_info",
+      browser: "firefox",
+      service_version: "0.1.0",
+      device_name: "laptop",
+      today_seconds: 120,
+      rules: [],
+      signed_in: true,
+      account_url: "http://127.0.0.1:47310/#/account",
+    });
+    expect(parseHostResponse({ id: 5, type: "account_opened" })).toEqual({
+      id: 5,
+      type: "account_opened",
+    });
     expect(parseHostResponse({ type: "recheck", reason: "rules" })).toEqual({
       type: "recheck",
       reason: "rules",

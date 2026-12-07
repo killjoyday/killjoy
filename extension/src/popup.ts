@@ -18,6 +18,9 @@ function render(state: PopupStateResponse): void {
   const statusDot = document.getElementById("status-dot");
   const statusLabel = document.getElementById("status-label");
   const statusDetail = document.getElementById("status-detail");
+  const accountBar = document.getElementById("account-bar");
+  const accountStatus = document.getElementById("account-status");
+  const accountLink = document.getElementById("account-link") as HTMLAnchorElement | null;
   const incognitoBanner = document.getElementById("incognito-warning");
   const siteName = document.getElementById("site-name");
   const siteMeta = document.getElementById("site-meta");
@@ -57,6 +60,31 @@ function render(state: PopupStateResponse): void {
 
   if (incognitoBanner) {
     incognitoBanner.hidden = state.incognitoAllowed;
+  }
+
+  if (accountBar && accountStatus && accountLink) {
+    if (state.connection === "connected" && state.signedIn !== null) {
+      accountBar.hidden = false;
+      accountStatus.textContent = state.signedIn ? "Signed in" : "Not signed in";
+      if (state.accountUrl) {
+        accountLink.hidden = false;
+        accountLink.href = state.accountUrl;
+        accountLink.onclick = (event) => {
+          event.preventDefault();
+          api.runtime.sendMessage({ type: "open_account" }, (resp: unknown) => {
+            void api.runtime.lastError;
+            const ok = Boolean(resp && typeof resp === "object" && (resp as { ok?: unknown }).ok);
+            if (!ok && state.accountUrl) {
+              api.tabs.create({ url: state.accountUrl });
+            }
+          });
+        };
+      } else {
+        accountLink.hidden = true;
+      }
+    } else {
+      accountBar.hidden = true;
+    }
   }
 
   if (siteName) {

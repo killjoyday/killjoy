@@ -19,6 +19,7 @@ import {
   NATIVE_HOST_NAME,
   buildHeartbeatRequest,
   buildObservationRequest,
+  buildOpenAccountRequest,
   buildPopupInfoRequest,
   buildRecordIntentRequest,
   parseHostResponse,
@@ -68,6 +69,8 @@ export interface PopupStateResponse {
   todaySeconds: number | null;
   serviceVersion: string | null;
   deviceName: string | null;
+  signedIn: boolean | null;
+  accountUrl: string | null;
   rules: PopupRule[];
 }
 
@@ -619,6 +622,8 @@ async function buildPopupState(): Promise<PopupStateResponse> {
   let todaySeconds: number | null = null;
   let serviceVersion: string | null = null;
   let deviceName: string | null = null;
+  let signedIn: boolean | null = null;
+  let accountUrl: string | null = null;
   let rules: PopupRule[] = [];
 
   try {
@@ -637,6 +642,8 @@ async function buildPopupState(): Promise<PopupStateResponse> {
       todaySeconds = resp.today_seconds;
       serviceVersion = resp.service_version;
       deviceName = resp.device_name;
+      signedIn = typeof resp.signed_in === "boolean" ? resp.signed_in : null;
+      accountUrl = typeof resp.account_url === "string" ? resp.account_url : null;
       rules = resp.rules;
     } else if (resp.type === "service_unavailable") {
       setConnection("service_unavailable", resp.message);
@@ -656,6 +663,8 @@ async function buildPopupState(): Promise<PopupStateResponse> {
     todaySeconds,
     serviceVersion,
     deviceName,
+    signedIn,
+    accountUrl,
     rules,
   };
 }
@@ -763,6 +772,12 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
   switch (msg.type) {
     case "get_popup_state":
       void buildPopupState().then(sendResponse);
+      return true;
+
+    case "open_account":
+      void sendHostRequest(buildOpenAccountRequest(nextRequestId++), 3_000)
+        .then((resp) => sendResponse({ ok: resp.type === "account_opened" }))
+        .catch(() => sendResponse({ ok: false }));
       return true;
 
     case "recheck_blocked_tab": {

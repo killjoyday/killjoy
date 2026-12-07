@@ -81,6 +81,12 @@ pub enum HostRequest {
         #[serde(default)]
         id: Option<u64>,
     },
+    /// Open the local dashboard's Account screen in the user's browser on the
+    /// host side (keeps the loopback token out of the extension).
+    OpenAccount {
+        #[serde(default)]
+        id: Option<u64>,
+    },
 }
 
 fn default_true() -> bool {
@@ -122,6 +128,16 @@ pub enum HostResponse {
         device_name: String,
         today_seconds: u64,
         rules: Vec<PopupRule>,
+        /// Whether this machine's account currently has a sign-in attached.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signed_in: Option<bool>,
+        /// Dashboard Account screen URL (without any bearer token or keys).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_url: Option<String>,
+    },
+    AccountOpened {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
     },
     IntentRecorded {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -476,6 +492,24 @@ async fn handle_request(
             },
             Err(err) => map_client_error(id, err),
         },
+        HostRequest::OpenAccount { id } => {
+            match mast_api::loopback::dashboard_url(client.socket()) {
+                Ok(base) => {
+                    let url = format!("{base}#/account");
+                    match crate::open::open_url(&url) {
+                        Ok(()) => HostResponse::AccountOpened { id },
+                        Err(err) => HostResponse::Error {
+                            id,
+                            message: err.to_string(),
+                        },
+                    }
+                }
+                Err(err) => HostResponse::Error {
+                    id,
+                    message: format!("dashboard is not available: {err}"),
+                },
+            }
+        }
     }
 }
 
@@ -573,6 +607,17 @@ async fn handle_popup_info(
         Err(_) => Vec::new(),
     };
 
+    let signed_in = client
+        .account_sign_in_status()
+        .await
+        .ok()
+        .map(|s| s.signed_in);
+    let account_url = std::fs::read_to_string(mast_api::loopback::address_path(client.socket()))
+        .ok()
+        .map(|addr| addr.trim().to_owned())
+        .filter(|addr| !addr.is_empty())
+        .map(|addr| format!("http://{addr}/#/account"));
+
     HostResponse::PopupInfo {
         id,
         browser: browser.to_owned(),
@@ -580,6 +625,8 @@ async fn handle_popup_info(
         device_name: status.device_name,
         today_seconds,
         rules,
+        signed_in,
+        account_url,
     }
 }
 
