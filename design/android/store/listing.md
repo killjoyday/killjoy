@@ -59,7 +59,7 @@ Consistent with `https://killjoy.day/privacy`. In standalone mode ("Use on this 
 - **Is all of the user data collected by your app encrypted in transit?** **Yes** (HTTPS/TLS, plus client-side encryption before records leave the phone).
 - **Do you provide a way for users to request that their data is deleted?**
   - **Account creation:** Yes — users can create an account via email, Google, GitHub, or passkey (`accounts.killjoy.day`), and signing in is optional.
-  - **Delete account URL:** `https://accounts.killjoy.day/account` (deletes sign-in email, OAuth ID, passkeys, sessions, AI connections, and saved keys immediately; note: `accounts.killjoy.day/account` currently redirects signed-out visitors to sign in first, and deleting encrypted relay records currently requires emailing `privacy@killjoy.day` — see `docs/android-play.md` under "Before submitting").
+  - **Delete account URL:** `https://killjoy.day/delete-account` (readable signed out; it names the app, gives the steps for deleting the sign-in at `accounts.killjoy.day/account` and for having the relay's encrypted records deleted by writing to `privacy@killjoy.day`, and says what stays in Cloudflare's restore points for up to 30 days).
   - **In-app deletion path:** `Settings → Account → Delete account`.
 - **Data shared with third parties:** **None.** (Cloudflare hosts infrastructure as a service provider; Google or GitHub are involved only if the user chooses to sign in with them.)
 

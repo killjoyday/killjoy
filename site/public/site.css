@@ -96,11 +96,13 @@ h3 {
 }
 
 p,
+ol,
 ul,
 table {
   margin: 0 0 14px;
 }
 
+ol,
 ul {
   padding-left: 20px;
 }
