@@ -7,16 +7,16 @@ How Killjoy is listed in Anthropic's Claude directory (as an MCP connector and a
 
 ## Layout
 
-`plugins/killjoy` uses the [Agent Plugins](https://agent-plugins.org) layout, with Claude's files beside OpenAI's:
+The plugin is in two folders. `plugins/killjoy` is Claude's plugin, the folder Anthropic's directory reads; `plugins/killjoy-openai` holds OpenAI's two files in the [Agent Plugins](https://agent-plugins.org) format, and `scripts/plugin-package.sh` adds the shared skill and the icons to them. They are apart because Anthropic's directory refuses a plugin folder holding another tool's MCP file with OAuth settings in it unless the organization is Verified, and OpenAI's `mcp.json` is one (blocking check "Files outside the allowed list accepted only from Verified organizations", 9 December 2026).
 
 | Path | For | What |
 | --- | --- | --- |
-| `plugin.json` | OpenAI | Manifest, with the listing, review cases and release notes under `extensions.com.openai` |
-| `mcp.json` | OpenAI | The connector at `https://mcp.killjoy.day/mcp` (`streamable-http`), with its OAuth endpoints and `client.mode: "dcr"` |
-| `.claude-plugin/plugin.json` | Claude | Manifest and the listing's links. No `icon`: see below |
-| `.mcp.json` | Claude | The same connector, with Claude's transport name `http` |
-| `README.md` | Claude | Shown as the listing description in Anthropic's directory. It names Claude, so the OpenAI ZIP leaves it out |
-| `skills/killjoy-rules/SKILL.md` | both | How to work with the tools: `status` first, `lookup_catalog` before writing, tightening at once and loosening after a delay, refusals and `propose`, judging an unlock condition as written |
+| `killjoy-openai/plugin.json` | OpenAI | Manifest, with the listing, review cases and release notes under `extensions.com.openai` |
+| `killjoy-openai/mcp.json` | OpenAI | The connector at `https://mcp.killjoy.day/mcp` (`streamable-http`), with its OAuth endpoints and `client.mode: "dcr"` |
+| `killjoy/.claude-plugin/plugin.json` | Claude | Manifest and the listing's links. No `icon`: see below |
+| `killjoy/.mcp.json` | Claude | The same connector, with Claude's transport name `http` |
+| `killjoy/README.md` | Claude | Shown as the listing description in Anthropic's directory. It names Claude, so the OpenAI ZIP leaves it out |
+| `killjoy/skills/killjoy-rules/SKILL.md` | both | How to work with the tools: `status` first, `lookup_catalog` before writing, tightening at once and loosening after a delay, refusals and `propose`, judging an unlock condition as written |
 
 Both manifests carry the same `name`, `version`, `license` (`MIT`, as the repository's `LICENSE`) and `repository` (`https://github.com/killjoyday/killjoy`, public since 8 December 2026); bump `version` in both for every upload. OpenAI's `plugin.json` points at `./assets/logo.png` and `./assets/composer-icon.png`, which `scripts/plugin-package.sh` copies into the ZIP from `design/icons/export/` (`plugin-logo-512.png` and `plugin-composer-128.png`, written by `scripts/icons.mjs`).
 
@@ -47,9 +47,9 @@ Then run `claude plugin validate --profile directory ./plugins/killjoy`. It pass
 scripts/plugin-package.sh            # writes target/plugins/
 ```
 
-It writes `target/plugins/killjoy-openai.zip`, everything but dotfiles and the README, for OpenAI's portal, and `target/plugins/killjoy-claude/`, only `.claude-plugin/`, `.mcp.json`, `README.md` and `skills/`, and fails if that tree holds an image or a font. Run `claude plugin validate target/plugins/killjoy-claude` on the result.
+It writes `target/plugins/killjoy-openai.zip`, `plugins/killjoy-openai` with the skills and icons added, for OpenAI's portal, and `target/plugins/killjoy-claude/`, only `.claude-plugin/`, `.mcp.json`, `README.md` and `skills/`, and fails if that tree holds an image or a font. Run `claude plugin validate target/plugins/killjoy-claude` on the result.
 
-Anthropic's directory reads a plugin from a public GitHub repository, a path in it and a branch or tag. Submit this repository, `killjoyday/killjoy`, path `plugins/killjoy`, branch `main`: that directory is exactly the Claude tree plus OpenAI's two JSON files, which Claude ignores, and the repository's archive (35 MB) is under the 50 MiB limit. The packaged `target/plugins/killjoy-claude/` is for uploading a ZIP by hand on claude.ai and for `claude plugin validate`.
+Anthropic's directory reads a plugin from a public GitHub repository, a path in it and a branch or tag. Submit this repository, `killjoyday/killjoy`, path `plugins/killjoy`, branch `main`: that directory is exactly the Claude tree, and the repository's archive (35 MB) is under the 50 MiB limit. The packaged `target/plugins/killjoy-claude/` is for uploading a ZIP by hand on claude.ai and for `claude plugin validate`.
 
 ## Test before submitting
 
@@ -81,7 +81,7 @@ Use a test account, not your own (see "Reviewer account" for the data the cases 
    ```
 
    It names the packaged tree, after `scripts/plugin-package.sh`, because `plugins/killjoy` has no icons.
-3. Run every review case with the reviewer account and record, for each, the tool calls, their arguments and the result. The cases in `plugin.json` are expectations; the record is the evidence.
+3. Run every review case with the reviewer account and record, for each, the tool calls, their arguments and the result. The cases in OpenAI's `plugin.json` are expectations; the record is the evidence.
 
 ## Submit to Anthropic
 
@@ -198,7 +198,7 @@ Each stretch is `core/foreground` and `core/presence` (`active`) intervals of an
 
 ## Review cases
 
-Declared in `plugin.json` under `extensions.com.openai.review.test_cases`, against the data above.
+Declared in `plugins/killjoy-openai/plugin.json` under `extensions.com.openai.review.test_cases`, against the data above.
 
 Positive:
 

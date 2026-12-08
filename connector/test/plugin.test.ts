@@ -1,15 +1,15 @@
-// The plugin in plugins/killjoy (docs/plugins.md) against the connector it
-// wraps: the two manifests and the two MCP files agree, the skill covers
-// exactly the tools the connector registers, and the listing and tools meet the
-// directories' rules.
+// The plugin (plugins/killjoy for Claude, plus plugins/killjoy-openai for
+// OpenAI; docs/plugins.md) against the connector it wraps: the two manifests
+// and the two MCP files agree, the skill covers exactly the tools the connector
+// registers, and the listing and tools meet the directories' rules.
 
 import { describe, expect, it } from "vitest";
 import type { Access } from "../../sdk/ts/src/client.ts";
 import claudeManifest from "../../plugins/killjoy/.claude-plugin/plugin.json";
 import claudeMcp from "../../plugins/killjoy/.mcp.json";
 import readme from "../../plugins/killjoy/README.md?raw";
-import openaiMcp from "../../plugins/killjoy/mcp.json";
-import manifest from "../../plugins/killjoy/plugin.json";
+import openaiMcp from "../../plugins/killjoy-openai/mcp.json";
+import manifest from "../../plugins/killjoy-openai/plugin.json";
 import { listToolsForGrant } from "../src/mcp.ts";
 
 const MCP_URL = "https://mcp.killjoy.day/mcp";
@@ -19,6 +19,11 @@ const MCP_URL = "https://mcp.killjoy.day/mcp";
 const images = import.meta.glob("../../plugins/killjoy/**/*.{png,jpg,jpeg,gif,webp,svg,ico,woff,woff2,ttf,otf}", {
   eager: false,
 });
+
+// It also refuses another tool's MCP file with OAuth settings from an
+// unverified organization, so OpenAI's files live in plugins/killjoy-openai.
+// Apart from dotfiles and folders, it holds only the README.
+const claudeTopLevel = import.meta.glob("../../plugins/killjoy/*", { eager: false });
 
 const skills = import.meta.glob<string>("../../plugins/killjoy/skills/**/*.md", {
   query: "?raw",
@@ -130,5 +135,9 @@ describe("Killjoy plugin", () => {
       expect(new URL(claudeManifest[field]).protocol).toBe("https:");
     }
     expect(readme.split(/\s+/).filter(Boolean).length).toBeGreaterThanOrEqual(40);
+  });
+
+  it("keeps OpenAI's files out of the folder Anthropic's directory reads", () => {
+    expect(Object.keys(claudeTopLevel)).toEqual(["../../plugins/killjoy/README.md"]);
   });
 });

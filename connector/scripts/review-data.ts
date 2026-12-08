@@ -1,7 +1,7 @@
 // The sample account the app directories' reviewers use (docs/plugins.md,
 // "Reviewer account"): two devices of one person, two daily limits, and a
 // week of the same day's use on both devices, ending yesterday. The review
-// cases in plugins/killjoy/plugin.json assume exactly this.
+// cases in plugins/killjoy-openai/plugin.json assume exactly this.
 //
 // `review-seed.ts` writes it for the live review sign-in, and
 // `test/review-data.test.ts` checks the connector's answers against it.

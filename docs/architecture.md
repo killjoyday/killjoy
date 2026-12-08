@@ -47,7 +47,7 @@
 | `web/` | The dashboard a device serves, and the same screens built as the web app (`build:app`), which reads the account through the relay with `killjoy-web` and the SDK. See [web-app.md](web-app.md). |
 | `sdk/ts/` | The TypeScript SDK for apps and agents. See [sdk.md](sdk.md). |
 | `packaging/` | Files for packagers, such as the systemd user unit for `killjoyd`. |
-| `plugins/killjoy/` | The plugin that lists the hosted connector in Anthropic's and OpenAI's AI app directories. See [plugins.md](plugins.md). |
+| `plugins/killjoy/` | The plugin that lists the hosted connector in Anthropic's and OpenAI's AI app directories; OpenAI's manifest and MCP file are in `plugins/killjoy-openai/`. See [plugins.md](plugins.md). |
 | `android/` | The Android app, in Kotlin. It observes and enforces; everything else is the core through `killjoy-ffi`. |
 | `testdata/vectors/` | Test vectors for signatures, sealing and grants, shared by Rust and the relay. |
 | `tests/` | End-to-end tests across crates and the relay. |

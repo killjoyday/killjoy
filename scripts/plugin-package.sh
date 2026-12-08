@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Packages plugins/killjoy for the two AI app directories (docs/plugins.md):
+# Packages the plugin for the two AI app directories (docs/plugins.md):
 #
-#   <out>/killjoy-openai/      OpenAI's package as a folder: the manifest, the
-#   <out>/killjoy-openai.zip   MCP file, the skills, and the icons from
-#                              design/icons/export, which plugins/killjoy
-#                              doesn't carry; no dotfiles and no README (it
-#                              names Claude). Upload the ZIP; point a local
-#                              marketplace at the folder to test.
+#   <out>/killjoy-openai/      OpenAI's package as a folder: the manifest and
+#   <out>/killjoy-openai.zip   MCP file from plugins/killjoy-openai, the skills
+#                              from plugins/killjoy, and the icons from
+#                              design/icons/export. Upload the ZIP; point a
+#                              local marketplace at the folder to test.
 #   <out>/killjoy-claude/      only the files Claude reads, with no images, as
 #                              Anthropic's directory reads plugins/killjoy.
 #
@@ -15,6 +14,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 src="$root/plugins/killjoy"
+openai="$root/plugins/killjoy-openai"
 out="$(mkdir -p "${1:-$root/target/plugins}" && cd "${1:-$root/target/plugins}" && pwd)"
 
 rm -rf "$out/killjoy-claude" "$out/killjoy-openai" "$out/killjoy-openai.zip"
@@ -30,7 +30,7 @@ if [[ -n "$images" ]]; then
 fi
 
 mkdir -p "$out/killjoy-openai/assets"
-cp -R "$src/plugin.json" "$src/mcp.json" "$src/skills" "$out/killjoy-openai/"
+cp -R "$openai/plugin.json" "$openai/mcp.json" "$src/skills" "$out/killjoy-openai/"
 cp "$root/design/icons/export/plugin-logo-512.png" "$out/killjoy-openai/assets/logo.png"
 cp "$root/design/icons/export/plugin-composer-128.png" "$out/killjoy-openai/assets/composer-icon.png"
 (cd "$out/killjoy-openai" && zip -q -r -X "$out/killjoy-openai.zip" . -x '.*' -x '*/.*')
