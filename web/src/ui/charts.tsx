@@ -1,5 +1,5 @@
-// Charts drawn with plain elements and inline SVG. One neutral hue for data,
-// the accent for what is chosen, labels written next to the marks.
+// Charts drawn with plain elements and inline SVG. Ink on the page for data,
+// sun for what is highlighted, pink for now on the day line.
 
 import type { ComponentChildren, RefObject } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -34,7 +34,7 @@ export function Bars({
 }) {
   const max = Math.max(1, ...rows.map((r) => Math.max(r.seconds, r.mark ?? 0)));
   return (
-    <ul class="bars" aria-label={label}>
+    <ul class={`bars${selected !== null && selected !== undefined ? ' has-selection' : ''}`} aria-label={label}>
       {rows.map((r) => {
         const on = selected === r.key;
         const markText = r.mark !== undefined && markLabel ? `, ${markLabel.toLowerCase()} ${duration(r.mark)}` : '';
@@ -196,7 +196,7 @@ export function DayTimeline({
             </g>
           );
         })}
-        {now > from && now < to && <line class="now" x1={x(now)} x2={x(now)} y1={top - 6} y2={height} />}
+        {now > from && now < to && <line class="now-quiet" x1={x(now)} x2={x(now)} y1={top - 6} y2={height} />}
       </svg>
       {tip}
     </div>
@@ -218,7 +218,7 @@ export interface Column {
   /** Full label for the tooltip. */
   title: string;
   total: number;
-  /** The part belonging to the chosen group, drawn in the accent. */
+  /** The part belonging to the chosen group, drawn on top of the day total. */
   part?: number;
 }
 
@@ -272,9 +272,9 @@ export function Columns({ columns, label, onPick }: { columns: Column[]; label: 
                 onClick={() => onPick?.(c.key)}
                 onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onPick?.(c.key))}
               />
-              <rect class="bar" x={cx - barW / 2} y={y(c.total)} width={barW} height={Math.max(0, y(0) - y(c.total))} rx={2} pointer-events="none" />
+              <rect class={`bar${c.part !== undefined ? ' muted-bar' : ''}`} x={cx - barW / 2} y={y(c.total)} width={barW} height={Math.max(0, y(0) - y(c.total))} rx={2} pointer-events="none" />
               {c.part !== undefined && c.part > 0 && (
-                <rect class="bar on" x={cx - barW / 2} y={y(c.part)} width={barW} height={Math.max(0, y(0) - y(c.part))} rx={2} pointer-events="none" />
+                <rect class="bar" x={cx - barW / 2} y={y(c.part)} width={barW} height={Math.max(0, y(0) - y(c.part))} rx={2} pointer-events="none" />
               )}
               {i % every === 0 && (
                 <text x={cx} y={height - 6} text-anchor="middle">
@@ -386,9 +386,9 @@ export function scheduleBands(rules: RuleState[], dayStartMs: TimeMs, dayEndMs: 
 }
 
 /**
- * The Android DayLine: 24 hourly bars from day reset (default 04:00) to next
+ * The DayLine: 24 hourly bars from day reset (default 04:00) to next
  * reset, a 30 min guide, ruler ticks every hour with labels every 4 hours,
- * brass bands under the ruler for scheduled/timed blocks, and an ink `now` line.
+ * sun bands under the ruler for scheduled/timed blocks, and a pink `now` line.
  */
 export function DayLine({
   hours,
@@ -470,7 +470,7 @@ export function DayLine({
           );
         })}
 
-        {/* Brass strip for scheduled / timed blocks */}
+        {/* Sun strip for scheduled / timed blocks */}
         {bands.map((b, i) => (
           <rect
             key={i}

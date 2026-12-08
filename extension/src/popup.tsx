@@ -1,5 +1,5 @@
 // Killjoy toolbar popup (`popup.html`).
-// Small and fast, matched to the Android app's sea-colour palette and voice.
+// Small and fast, using the shared Killjoy tokens and voice.
 
 import "../../web/src/styles.css";
 import "./ui/popup.css";
@@ -192,7 +192,7 @@ function FirstRunPopup() {
       </header>
       <div class="popup-section">
         <p class="popup-lead">
-          Set screen time limits and schedules you can’t impulsively bypass.
+          You tell it when to stop you, and it does, however you feel about that at the time.
         </p>
       </div>
       <div class="popup-footer">
@@ -226,36 +226,37 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
   const now = status?.now ?? Date.now();
   const ctx = { zone: tz, now, person: status?.person };
 
-  // Status label for header
+  // Status label for header (keep pink on the notice below when a warning is shown,
+  // so at most one thing in the popup is pink).
   let statusText = "Connected";
-  let statusTone: "tide" | "brass" | "flare" | "muted" = "tide";
+  let statusTone: "ink" | "sun" | "pink" | "muted" = "ink";
   if (offlineMessage) {
     statusText = "Not answering";
-    statusTone = "flare";
+    statusTone = "muted";
   } else if (status?.account?.revoked) {
     statusText = "Removed";
-    statusTone = "flare";
+    statusTone = "muted";
   } else if (status?.account && !status.account.connected) {
     statusText = "Not syncing";
-    statusTone = "brass";
+    statusTone = "sun";
   } else if (!status?.account) {
     statusText = "This browser";
     statusTone = "muted";
   }
 
   // Honest warning lines when something is wrong
-  const warnings: { title: string; detail: string; tone: "flare" | "brass" }[] = [];
+  const warnings: { title: string; detail: string; tone: "pink" | "sun" }[] = [];
   if (offlineMessage) {
     warnings.push({
       title: "Killjoy isn’t answering",
       detail: offlineMessage,
-      tone: "flare",
+      tone: "pink",
     });
   } else if (status?.account?.revoked) {
     warnings.push({
       title: "Removed from account",
-      detail: "Existing rules still apply locally, but syncing is stopped.",
-      tone: "flare",
+      detail: "Existing rules still apply locally, and syncing is stopped.",
+      tone: "pink",
     });
   } else if (status?.account && !status.account.connected) {
     warnings.push({
@@ -265,13 +266,13 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
         : status.account.last_heard
           ? `Relay unreachable · last heard ${relative(status.account.last_heard, now)}`
           : "Relay unreachable.",
-      tone: "brass",
+      tone: "sun",
     });
   } else if (!status?.account) {
     warnings.push({
       title: "Not signed in",
       detail: "Rules apply in this browser only until you sign in or pair.",
-      tone: "brass",
+      tone: "sun",
     });
   }
 
@@ -440,7 +441,7 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
                       >
                         <div class="popup-limit-top">
                           <span class="popup-limit-name">{r.rule.name || "Daily limit"}</span>
-                          <span class={`popup-limit-val num${holding ? " brass" : ""}`}>
+                          <span class={`popup-limit-val num${holding ? " holding" : ""}`}>
                             {prog.summary.replace(/ used$/, "")}
                           </span>
                         </div>
@@ -495,7 +496,7 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
             {quick === "focus" && (
               <div class="popup-quick-panel">
                 <p class="popup-quiet">
-                  Block distractions immediately. Can’t be ended early.
+                  Blocks distractions immediately and can’t be ended early.
                 </p>
                 <div class="popup-chips">
                   {[25, 50, 90].map((m) => (
@@ -523,7 +524,7 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
             {quick === "lock" && (
               <div class="popup-quick-panel">
                 <p class="popup-quiet">
-                  Block every website until the timer ends. Can’t be ended early.
+                  Blocks every website until the timer ends and can’t be ended early.
                 </p>
                 <div class="popup-chips">
                   {[30, 60, 120].map((m) => (
@@ -593,12 +594,7 @@ function ServicePopup({
           ? "Native host unavailable"
           : "Connecting…";
 
-  const statusTone =
-    state.connection === "connected"
-      ? "tide"
-      : state.connection === "connecting"
-        ? "muted"
-        : "flare";
+  const statusTone = state.connection === "connected" ? "ink" : "muted";
 
   const dashboardUrl = mode.service_dashboard ?? state.accountUrl ?? undefined;
 
@@ -625,14 +621,14 @@ function ServicePopup({
 
       {mode.replaced_device && (
         <div class="popup-notice" role="alert" data-testid="replaced-device-notice">
-          <div class="popup-notice-title brass">Desktop service took over</div>
+          <div class="popup-notice-title sun">Desktop service took over</div>
           <div class="popup-notice-detail">{mode.replaced_device.message}</div>
         </div>
       )}
 
       {state.connection !== "connected" && (
         <div class="popup-notice" role="status">
-          <div class="popup-notice-title flare">{statusLabel}</div>
+          <div class="popup-notice-title pink">{statusLabel}</div>
           <div class="popup-notice-detail" id="status-detail">
             {state.connectionMessage} (retrying)
           </div>

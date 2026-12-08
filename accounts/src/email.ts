@@ -34,11 +34,11 @@ export function renderCodeEmail(params: {
   const html = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:32px 16px;background:#faf9f6;color:#1d1c1a;font-family:system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;line-height:1.5;">
+<body style="margin:0;padding:32px 16px;background:#f3ead3;color:#17102b;font-family:system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;line-height:1.5;">
 <div style="max-width:440px;margin:0 auto;padding:24px 0;">
-<div style="font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:36px;font-weight:600;letter-spacing:0.18em;font-variant-numeric:tabular-nums;color:#1d1c1a;margin:0 0 20px 0;">${safeCode}</div>
-<p style="margin:0 0 20px 0;font-size:15px;"><a href="${safeLink}" style="color:#24478f;text-decoration:underline;word-break:break-all;">${isChange ? "Confirm email address" : "Sign in to Killjoy"}</a></p>
-<p style="margin:0;font-size:14px;color:#57534c;">${safeExplanation}</p>
+<div style="font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:36px;font-weight:600;letter-spacing:0.18em;font-variant-numeric:tabular-nums;color:#17102b;margin:0 0 20px 0;">${safeCode}</div>
+<p style="margin:0 0 20px 0;font-size:15px;"><a href="${safeLink}" style="color:#17102b;text-decoration:underline;word-break:break-all;">${isChange ? "Confirm email address" : "Sign in to Killjoy"}</a></p>
+<p style="margin:0;font-size:14px;color:#6f6650;">${safeExplanation}</p>
 </div>
 </body>
 </html>`;

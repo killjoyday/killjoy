@@ -58,9 +58,9 @@ export function makeManifest(target, { store = false } = {}) {
     manifest_version: 3,
     name: "Killjoy Screen Time",
     version: pkg.version,
-    // 130 characters (Chrome Web Store limit is 132), matching design/extension/store/listing.md.
+    // 123 characters (Chrome Web Store limit is 132), matching design/extension/store/listing.md.
     description:
-      "Set screen time limits, schedules, and website rules you can't impulsively bypass, on this browser alone or synced across devices.",
+      "Blocks the sites you choose on the limits you set, here or across your devices, and waits out your delay before coming off.",
     homepage_url: "https://killjoy.day",
     permissions: COMMON_PERMISSIONS,
     icons: Object.fromEntries(ICON_SIZES.map((size) => [size, `icon-${size}.png`])),

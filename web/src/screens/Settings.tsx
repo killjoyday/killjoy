@@ -114,14 +114,14 @@ export function Settings({ incognitoAllowed, onRunSetup }: SettingsProps = {}) {
               <Fact
                 label="Sign-in"
                 value={extra.data.signIn.signed_in ? 'Attached' : 'Not attached'}
-                tone={extra.data.signIn.signed_in ? 'tide' : undefined}
+                tone={extra.data.signIn.signed_in ? 'ink' : undefined}
               />
             )}
             <Fact label="Devices" value={activeDevices === 1 ? '1 device' : `${activeDevices} linked`} />
             <Fact
               label="Sync"
               value={s.account.connected ? 'Connected' : s.account.last_heard ? `Offline (${relative(s.account.last_heard, t)})` : 'Offline'}
-              tone={s.account.connected ? 'tide' : 'brass'}
+              tone={s.account.connected ? 'ink' : 'sun'}
             />
             <Fact label="Relay" value={relayHost(s.account.relay)} />
             {!s.account.connected && s.relay_error && <p class="small warn">{s.relay_error}</p>}
@@ -148,7 +148,7 @@ export function Settings({ incognitoAllowed, onRunSetup }: SettingsProps = {}) {
                     ? '1 place'
                     : `${placesCount} places`
           }
-          tone={inside.length > 0 ? 'tide' : undefined}
+          tone={inside.length > 0 ? 'ink' : undefined}
         />
         <div class="action-links">
           <a href={href('places')}>Manage places</a>
@@ -172,7 +172,7 @@ export function Settings({ incognitoAllowed, onRunSetup }: SettingsProps = {}) {
           <Fact
             label="Private windows"
             value={incognitoAllowed ? 'Allowed' : 'Not allowed'}
-            tone={incognitoAllowed ? undefined : 'brass'}
+            tone={incognitoAllowed ? undefined : 'sun'}
           />
         )}
         <Fact label="Day resets at" value="04:00" />
@@ -204,7 +204,7 @@ export function Settings({ incognitoAllowed, onRunSetup }: SettingsProps = {}) {
                 <div class="action-links">
                   <button
                     type="button"
-                    class="link-button fog"
+                    class="link-button soft"
                     disabled={busy || connection.value === 'offline'}
                     onClick={() => void updateTimeRelay(null)}
                   >

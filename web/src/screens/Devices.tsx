@@ -123,7 +123,7 @@ function ThisDevice() {
           {s.account ? (
             s.account.revoked ? (
               <>
-                <span class="danger-text">Removed from the account</span> on <code>{s.account.relay}</code>
+                <strong>Removed from the account</strong> on <code>{s.account.relay}</code>
                 {s.account.last_heard && `, last heard ${relative(s.account.last_heard, now.value)}`}. Existing rules
                 still apply here, but nothing syncs until this device rejoins.
               </>
@@ -594,7 +594,7 @@ function InvitePerson() {
                 <button type="button" class="button primary" disabled={busy || offline} onClick={() => void admit()}>
                   {busy ? 'Admitting…' : 'Admit person'}
                 </button>
-                <button type="button" class="button quiet fog" disabled={busy} onClick={() => setInvite(null)}>
+                <button type="button" class="button quiet soft" disabled={busy} onClick={() => setInvite(null)}>
                   Cancel
                 </button>
               </>
@@ -1082,7 +1082,7 @@ function ClientRow({ d, readOnly = false, onRevoke }: { d: DeviceInfo; readOnly?
       {(d.kind === 'device' || d.last_heartbeat !== undefined) && (
         <p class="meta">
           {d.kind === 'device' && (
-            <span class={quiet ? 'warn' : ''}>
+            <span>
               {d.this_device ? (
                 'Last heard now'
               ) : d.last_heartbeat !== undefined ? (

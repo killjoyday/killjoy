@@ -161,7 +161,7 @@ function JsonRuleForm() {
         <button type="button" class="button primary" disabled={busy || offline} onClick={() => void submit()}>
           {busy ? 'Starting…' : 'Start rule'}
         </button>
-        <a class="button quiet fog" href={href('rules/new')}>
+        <a class="button quiet soft" href={href('rules/new')}>
           Back
         </a>
       </div>

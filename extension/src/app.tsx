@@ -54,16 +54,12 @@ function ServiceModePage({ mode }: { mode: KilljoyModeResponse }) {
           <div
             role="alert"
             data-testid="replaced-device-notice"
-            style={{
-              borderTop: "1px solid var(--hairline)",
-              borderBottom: "1px solid var(--hairline)",
-              padding: "14px 0",
-            }}
+            class="today-notice"
           >
-            <div style={{ color: "var(--brass)", fontWeight: 600, marginBottom: "4px" }}>
+            <div class="today-notice-title" style={{ marginBottom: "4px" }}>
               This browser stopped running as its own device
             </div>
-            <p class="small muted">{mode.replaced_device.message}</p>
+            <p class="small">{mode.replaced_device.message}</p>
           </div>
         )}
         {mode.service_dashboard ? (

@@ -1,7 +1,7 @@
-/* Killjoy shared design system — matched to the Android app (design/extension/README.md).
-   Sea colours: sailcloth page, deep ink, fog secondary text, tide usage/actions,
-   brass holding rules & active tab mark, flare errors/removals.
-   Hierarchy comes from typography and spacing; no cards, no shadows, no external resources. */
+/* Killjoy shared design system (docs/brand.md, design/extension/README.md).
+   Ink on paper by day, paper on night after dark; sun as a fill for holding rules,
+   pink for now and stop. Hierarchy comes from typography and spacing; no cards,
+   no shadows, no external resources. */
 
 @font-face {
   font-family: 'Bricolage Grotesque';
@@ -14,39 +14,37 @@
 
 :root {
   color-scheme: light;
-  /* Android KilljoyColors (Light) */
-  --page: #eef2f0;
-  --ink: #10262d;
-  --fog: #586c72;
-  --line: #d0d9d6;
-  --tide: #0c6b76;
-  --tide-soft: #bfdcdd;
-  --brass: #94680f;
-  --brass-soft: #e9ddbd;
-  --flare: #b03a2a;
-  --surface-low: #e9eeec;
-  --surface: #e4eae8;
-  --surface-high: #dee5e3;
+  /* Killjoy app tokens (Light) */
+  --page: #f3ead3;
+  --ink: #17102b;
+  --soft: #6f6650;
+  --line: #d3c6a2;
+  --line-strong: #bfb18a;
+  --wash: #e9dfc3;
+  --sun: #ffd60a;
+  --sun-soft: #fbe98a;
+  --pink: #c81e64;
+  --pink-soft: #f7d3df;
+  --on-sun: #17102b;
 
   /* Semantic aliases used across dashboard, web app, and extension */
   --bg: var(--page);
-  --raised: var(--surface-low);
+  --raised: var(--wash);
   --text: var(--ink);
-  --text-2: var(--fog);
-  --text-3: var(--fog);
+  --text-2: var(--soft);
+  --text-3: var(--soft);
   --rule: var(--line);
-  --rule-2: #b9c5c1;
-  --fill: var(--surface);
-  --fill-2: var(--surface-high);
-  --accent: var(--tide);
-  --accent-text: var(--tide);
-  --accent-soft: var(--tide-soft);
-  --bar: var(--tide);
-  --bar-2: var(--tide-soft);
-  --warn: var(--brass);
-  --danger: var(--flare);
-  --danger-soft: #f3e0dd;
-  --shade: rgba(16, 38, 45, 0.05);
+  --rule-2: var(--line-strong);
+  --fill: var(--wash);
+  --accent: var(--ink);
+  --accent-text: var(--ink);
+  --accent-soft: var(--wash);
+  --bar: var(--ink);
+  --bar-2: var(--wash);
+  --warn: var(--sun);
+  --danger: var(--pink);
+  --danger-soft: var(--pink-soft);
+  --shade: rgba(23, 16, 43, 0.05);
 
   --font: 'Bricolage Grotesque', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'Segoe UI Mono', Menlo, Consolas, monospace;
@@ -58,43 +56,37 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     color-scheme: dark;
-    /* Android KilljoyColors (Dark) */
-    --page: #0e2128;
-    --ink: #e3ecea;
-    --fog: #8da2a6;
-    --line: #24393f;
-    --tide: #5cc3cb;
-    --tide-soft: #1d4a52;
-    --brass: #e3b556;
-    --brass-soft: #4a3d1c;
-    --flare: #f18e7b;
-    --surface-low: #11262d;
-    --surface: #142b33;
-    --surface-high: #183139;
+    /* Killjoy app tokens (Dark) */
+    --page: #17102b;
+    --ink: #f3ead3;
+    --soft: #a79fc4;
+    --line: #3a2f5e;
+    --line-strong: #4d4178;
+    --wash: #261c44;
+    --sun: #ffd60a;
+    --sun-soft: #4d4212;
+    --pink: #ff5c9d;
+    --pink-soft: #4a1c33;
+    --on-sun: #17102b;
 
-    --rule-2: #324a52;
-    --danger-soft: #36201d;
     --shade: rgba(0, 0, 0, 0.22);
   }
 }
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --page: #0e2128;
-  --ink: #e3ecea;
-  --fog: #8da2a6;
-  --line: #24393f;
-  --tide: #5cc3cb;
-  --tide-soft: #1d4a52;
-  --brass: #e3b556;
-  --brass-soft: #4a3d1c;
-  --flare: #f18e7b;
-  --surface-low: #11262d;
-  --surface: #142b33;
-  --surface-high: #183139;
+  --page: #17102b;
+  --ink: #f3ead3;
+  --soft: #a79fc4;
+  --line: #3a2f5e;
+  --line-strong: #4d4178;
+  --wash: #261c44;
+  --sun: #ffd60a;
+  --sun-soft: #4d4212;
+  --pink: #ff5c9d;
+  --pink-soft: #4a1c33;
+  --on-sun: #17102b;
 
-  --rule-2: #324a52;
-  --danger-soft: #36201d;
   --shade: rgba(0, 0, 0, 0.22);
 }
 
@@ -147,8 +139,9 @@ h3 {
 }
 
 a {
-  color: var(--accent-text);
-  text-decoration: none;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
   font-weight: 500;
 }
 
@@ -181,7 +174,21 @@ code,
 }
 
 .warn {
-  color: var(--warn);
+  background: var(--sun-soft);
+  color: var(--ink);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+p.warn {
+  padding: 6px 10px;
+  border-radius: var(--radius);
+}
+
+dd.warn {
+  justify-self: start;
+  padding: 2px 8px;
+  border-radius: 4px;
 }
 
 .danger-text {
@@ -197,7 +204,7 @@ code,
 }
 
 :focus-visible {
-  outline: 2px solid var(--tide);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
   border-radius: 4px;
 }
@@ -274,7 +281,7 @@ textarea:focus-visible {
   font-weight: 400;
   font-variation-settings: 'wght' 400, 'wdth' 100, 'opsz' 14;
   font-size: 13px;
-  color: var(--fog);
+  color: var(--soft);
   letter-spacing: 0;
   margin-top: 2px;
 }
@@ -297,8 +304,9 @@ textarea:focus-visible {
   padding: 7px 10px 9px;
   margin-left: -10px;
   border-radius: var(--radius);
-  color: var(--fog);
+  color: var(--soft);
   font-weight: 500;
+  text-decoration: none;
 }
 
 .nav-count {
@@ -307,8 +315,8 @@ textarea:focus-visible {
   line-height: 1.4;
   padding: 0 7px;
   border-radius: 999px;
-  background: var(--brass-soft);
-  color: var(--brass);
+  background: var(--sun);
+  color: var(--on-sun);
 }
 
 .nav a:hover {
@@ -330,7 +338,7 @@ textarea:focus-visible {
   bottom: 2px;
   width: 18px;
   height: 3px;
-  background: var(--brass);
+  background: var(--ink);
 }
 
 .nav .foot {
@@ -347,6 +355,8 @@ textarea:focus-visible {
   border-radius: 0;
   background: none;
   color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .nav .foot a.foot-link:hover {
@@ -356,7 +366,10 @@ textarea:focus-visible {
 }
 
 .nav .foot a.foot-link.warn {
-  color: var(--warn);
+  background: var(--sun-soft);
+  color: var(--ink);
+  padding: 1px 5px;
+  border-radius: 4px;
 }
 
 .foot-error {
@@ -492,7 +505,7 @@ main {
     flex-direction: column;
     align-items: flex-start;
     padding: 13px 12px 12px;
-    color: var(--fog);
+    color: var(--soft);
     font-weight: 600;
     font-size: 16px;
     line-height: 22px;
@@ -508,7 +521,7 @@ main {
     margin-top: 5px;
     width: 18px;
     height: 3px;
-    background: var(--brass);
+    background: var(--ink);
   }
   .bottom-tabs a:not([aria-current='page'])::after {
     content: '';
@@ -642,21 +655,27 @@ main {
 
 .today-notice {
   max-width: 1120px;
-  padding: 14px 0;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-  margin-bottom: 20px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: var(--sun-soft);
+  color: var(--ink);
+  margin-bottom: 16px;
 }
 
 .today-notice + .today-notice {
-  border-top: 0;
-  margin-top: -20px;
+  margin-top: -8px;
 }
 
 .today-notice-title {
   font-weight: 600;
   font-size: 15px;
   line-height: 22px;
+  color: var(--ink);
+}
+
+.today-notice-title.warn {
+  background: none;
+  padding: 0;
 }
 
 .today-notice p {
@@ -696,7 +715,7 @@ main {
   font-size: 14px;
 }
 
-/* Android TotalFigure: condensed figure + baseline-aligned fog unit ("2 h 14 min") */
+/* TotalFigure: condensed figure + baseline-aligned soft unit ("2 h 14 min") */
 .hero-figure {
   display: inline-flex;
   align-items: baseline;
@@ -719,7 +738,7 @@ main {
   line-height: 1;
   font-weight: 600;
   font-variation-settings: 'wght' 600, 'wdth' 75, 'opsz' 96;
-  color: var(--fog);
+  color: var(--soft);
   margin-right: 6px;
 }
 
@@ -731,10 +750,6 @@ main {
 .hero-figure.compact .hero-unit {
   font-size: 20px;
   margin-right: 4px;
-}
-
-.hero-figure.brass .hero-num {
-  color: var(--brass);
 }
 
 /* ----------------------------------------------------------------- lists */
@@ -844,6 +859,7 @@ textarea {
   cursor: pointer;
   white-space: nowrap;
   line-height: 1.3;
+  text-decoration: none;
 }
 
 .button:hover:not(:disabled) {
@@ -869,7 +885,7 @@ textarea {
 .button.primary:disabled {
   background: var(--line);
   border-color: var(--line);
-  color: var(--fog);
+  color: var(--soft);
   opacity: 1;
 }
 
@@ -880,29 +896,32 @@ textarea {
 }
 
 .button.danger {
-  color: var(--flare);
+  color: var(--pink);
   border-color: var(--line);
 }
 
 .button.quiet {
   border-color: transparent;
   background: transparent;
-  color: var(--tide);
+  color: var(--ink);
   padding: 6px 8px;
   min-height: 36px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .button.quiet:hover:not(:disabled) {
   background: var(--fill);
-  color: var(--tide);
+  color: var(--ink);
+  text-decoration: underline;
 }
 
-.button.quiet.fog {
-  color: var(--fog);
+.button.quiet.soft {
+  color: var(--soft);
 }
 
 .button.quiet.danger {
-  color: var(--flare);
+  color: var(--pink);
 }
 
 .button.small {
@@ -916,7 +935,7 @@ textarea {
   cursor: default;
 }
 
-/* Android HoldButton: press and hold 1100ms, brass fill sweeps left to right */
+/* HoldButton: press and hold 1100ms, sun fill sweeps left to right with dark ink text */
 .hold-button {
   position: relative;
   overflow: hidden;
@@ -940,7 +959,7 @@ textarea {
 
 .hold-button:disabled {
   background: var(--line);
-  color: var(--fog);
+  color: var(--soft);
   cursor: default;
 }
 
@@ -948,7 +967,7 @@ textarea {
   position: absolute;
   inset: 0;
   width: 0%;
-  background: var(--brass);
+  background: var(--sun);
   pointer-events: none;
 }
 
@@ -957,11 +976,25 @@ textarea {
   z-index: 1;
 }
 
+.hold-button .hold-label-on-sun {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 20px;
+  color: var(--on-sun);
+  pointer-events: none;
+}
+
 .link-button {
   border: 0;
   background: none;
   padding: 0;
-  color: var(--tide);
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -969,6 +1002,10 @@ textarea {
 .link-button:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+.link-button.soft {
+  color: var(--soft);
 }
 
 input[type='text'],
@@ -993,8 +1030,8 @@ textarea {
 input:focus,
 select:focus,
 textarea:focus {
-  border-color: var(--tide);
-  box-shadow: 0 0 0 1px var(--tide);
+  border-color: var(--ink);
+  outline: 1px solid var(--ink);
 }
 
 input[type='number'] {
@@ -1098,7 +1135,7 @@ legend {
 }
 
 .segmented input:focus-visible + span {
-  outline: 2px solid var(--tide);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
 
@@ -1121,14 +1158,14 @@ legend {
 }
 
 .chip .kind {
-  color: var(--fog);
+  color: var(--soft);
   font-size: 12px;
 }
 
 .chip button {
   border: 0;
   background: none;
-  color: var(--fog);
+  color: var(--soft);
   cursor: pointer;
   padding: 0 6px;
   border-radius: 6px;
@@ -1147,23 +1184,19 @@ legend {
   padding: 1px 8px;
   border-radius: 999px;
   background: var(--fill);
-  color: var(--fog);
+  color: var(--soft);
   white-space: nowrap;
   vertical-align: 1px;
 }
 
 .tag.active {
-  background: var(--brass-soft);
-  color: var(--brass);
-}
-
-.tag.tide {
-  background: var(--tide-soft);
-  color: var(--tide);
+  background: var(--sun);
+  color: var(--on-sun);
 }
 
 .tag.warning {
-  color: var(--brass);
+  background: var(--sun-soft);
+  color: var(--ink);
 }
 
 /* ------------------------------------------------------------- dialogs */
@@ -1179,7 +1212,7 @@ dialog {
 }
 
 dialog::backdrop {
-  background: rgba(14, 33, 40, 0.52);
+  background: rgba(23, 16, 43, 0.56);
 }
 
 dialog h2 {
@@ -1299,13 +1332,17 @@ pre.json {
   left: 0;
   top: 3px;
   bottom: 3px;
-  background: var(--tide);
+  background: var(--ink);
   border-radius: 999px;
   min-width: 3px;
 }
 
-.bars li.on .fill {
-  background: var(--brass);
+.bars.has-selection li:not(.on) .fill {
+  background: var(--wash);
+}
+
+.bars li.on .name {
+  font-weight: 600;
 }
 
 .bars .mark {
@@ -1390,34 +1427,44 @@ svg.chart .axis {
 }
 
 svg.chart .bar {
-  fill: var(--tide-soft);
+  fill: var(--ink);
+}
+
+svg.chart .bar.muted-bar {
+  fill: var(--wash);
 }
 
 svg.chart .bar.on,
 svg.chart .seg.on {
-  fill: var(--brass);
+  fill: var(--sun);
 }
 
 svg.chart .seg {
-  fill: var(--tide);
+  fill: var(--ink);
 }
 
 svg.chart .seg.dim {
-  fill: var(--tide-soft);
+  fill: var(--wash);
 }
 
 svg.chart .now {
-  stroke: var(--ink);
+  stroke: var(--pink);
   stroke-width: 1.5;
 }
 
+svg.chart .now-quiet {
+  stroke: var(--soft);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+
 svg.chart .tick {
-  stroke: var(--fog);
+  stroke: var(--soft);
   stroke-width: 1;
 }
 
 svg.chart .band {
-  fill: var(--brass);
+  fill: var(--sun);
 }
 
 svg.chart .hit {
@@ -1427,12 +1474,12 @@ svg.chart .hit {
 
 svg.chart .hit:hover + .bar,
 svg.chart .hit:focus + .bar {
-  fill: var(--tide);
+  opacity: 0.78;
 }
 
 svg.chart g.interval:hover rect.seg,
 svg.chart g.interval:focus rect.seg {
-  fill: var(--ink);
+  opacity: 0.78;
 }
 
 svg.chart g:focus {
@@ -1483,18 +1530,18 @@ svg.chart g:focus {
   width: 100%;
   min-height: 2px;
   border-radius: 3px;
-  background: var(--tide-soft);
+  background: var(--wash);
 }
 
 .week-bar-btn[aria-selected='true'] .week-bar-fill {
-  background: var(--tide);
+  background: var(--ink);
 }
 
 .week-bar-label {
   font-size: 11px;
   line-height: 14px;
   font-weight: 500;
-  color: var(--fog);
+  color: var(--soft);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1503,7 +1550,7 @@ svg.chart g:focus {
   font-weight: 700;
 }
 
-/* Android ShareBar */
+/* ShareBar */
 .share-bar {
   width: 100%;
   height: 3px;
@@ -1517,10 +1564,10 @@ svg.chart g:focus {
   height: 100%;
   min-width: 3px;
   border-radius: 999px;
-  background: var(--tide);
+  background: var(--ink);
 }
 
-/* Android Fact rows */
+/* Fact rows */
 .fact-row {
   display: flex;
   align-items: baseline;
@@ -1534,21 +1581,27 @@ svg.chart g:focus {
 }
 
 .fact-row .fact-value {
-  color: var(--fog);
+  color: var(--soft);
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
 
-.fact-row .fact-value.tide {
-  color: var(--tide);
+.fact-row .fact-value.ink {
+  color: var(--ink);
+  font-weight: 600;
 }
 
-.fact-row .fact-value.brass {
-  color: var(--brass);
+.fact-row .fact-value.sun {
+  background: var(--sun-soft);
+  color: var(--ink);
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 4px;
 }
 
-.fact-row .fact-value.flare {
-  color: var(--flare);
+.fact-row .fact-value.pink {
+  color: var(--pink);
+  font-weight: 600;
 }
 
 /* ---------------------------------------------------------- rules screen */
@@ -1568,6 +1621,12 @@ svg.chart g:focus {
 
 .rule .title h3 a {
   color: inherit;
+  text-decoration: none;
+}
+
+.rule .title h3 a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .rule .sentence {
@@ -1625,19 +1684,25 @@ svg.chart g:focus {
 }
 
 .state-word.active {
-  color: var(--brass);
+  background: var(--sun);
+  color: var(--on-sun);
+  padding: 1px 7px;
+  border-radius: 4px;
 }
 
 .state-word.waiting {
-  color: var(--tide);
+  color: var(--ink);
 }
 
 .state-word.quiet {
-  color: var(--fog);
+  color: var(--soft);
 }
 
 .state-word.warning {
-  color: var(--brass);
+  background: var(--sun-soft);
+  color: var(--ink);
+  padding: 1px 7px;
+  border-radius: 4px;
 }
 
 .reading {
@@ -1651,7 +1716,7 @@ svg.chart g:focus {
 }
 
 .reading .secondary {
-  color: var(--fog);
+  color: var(--soft);
   font-size: 16px;
   line-height: 24px;
   font-weight: 400;
@@ -1672,7 +1737,7 @@ svg.chart g:focus {
   padding-top: 4px;
 }
 
-/* Android Meter: 4px pill track in line, tide fill, brass when holding/reached */
+/* Meter: 4px pill track in line, ink fill, sun when holding/reached */
 .progress-track {
   height: 4px;
   border-radius: 999px;
@@ -1682,12 +1747,12 @@ svg.chart g:focus {
 
 .progress-fill {
   height: 100%;
-  background: var(--tide);
+  background: var(--ink);
   border-radius: 999px;
 }
 
 .progress-fill.over {
-  background: var(--brass);
+  background: var(--sun);
 }
 
 .rule-meter {
@@ -1816,7 +1881,7 @@ svg.chart g:focus {
 }
 
 .days input:focus-visible + span {
-  outline: 2px solid var(--tide);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
 
@@ -1855,6 +1920,7 @@ svg.chart g:focus {
   padding: 14px 0;
   border-bottom: 1px solid var(--rule);
   color: var(--text);
+  text-decoration: none;
 }
 
 .templates a:hover {
@@ -1862,7 +1928,8 @@ svg.chart g:focus {
 }
 
 .templates a:hover strong {
-  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .templates a span {
@@ -2016,6 +2083,7 @@ summary.label {
   margin: 0 -10px;
   border-radius: var(--radius);
   color: var(--text);
+  text-decoration: none;
 }
 
 .label-list ul.label-sub a {
@@ -2470,15 +2538,17 @@ pre.command.wrap {
   padding: 6px 0;
   font-size: 14px;
   font-weight: 600;
-  color: var(--tide);
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
-.action-links .fog {
-  color: var(--fog);
+.action-links .soft {
+  color: var(--soft);
 }
 
-.action-links .flare {
-  color: var(--flare);
+.action-links .pink {
+  color: var(--pink);
 }
 
 .settings-group {

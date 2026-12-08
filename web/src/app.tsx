@@ -183,7 +183,7 @@ export function App({ shell }: { shell?: Shell } = {}) {
       <nav class="nav" aria-label="Screens">
         <div class="brand">
           <Mark />
-          Killjoy<small>Screen time, by your rules</small>
+          Killjoy<small>You asked it to stop you</small>
         </div>
         <ul>
           {screens.map(([key, name]) => {

@@ -165,7 +165,7 @@ export function History() {
             <section class="section" aria-labelledby="daily-h">
               <div class="section-head">
                 <h2 id="daily-h">Each day</h2>
-                <p>{chosen ? `${nameOf(chosen.key, chosen.name)} in the accent colour` : 'Choose a row below to see its share of each day'}</p>
+                <p>{chosen ? `${nameOf(chosen.key, chosen.name)} highlighted` : 'Choose a row below to see its share of each day'}</p>
               </div>
               <Columns
                 label={`Screen time per day${chosen ? `, with ${nameOf(chosen.key, chosen.name)}` : ''}`}

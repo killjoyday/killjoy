@@ -516,10 +516,10 @@ function updateBadge(): void {
     void api.action.setBadgeText({ text: "" });
   } else if (connectionState === "service_unavailable" || connectionState === "host_disconnected") {
     void api.action.setBadgeText({ text: "!" });
-    void api.action.setBadgeBackgroundColor({ color: "#b91c1c" });
+    void api.action.setBadgeBackgroundColor({ color: "#c81e64" });
   } else {
     void api.action.setBadgeText({ text: "…" });
-    void api.action.setBadgeBackgroundColor({ color: "#6b7280" });
+    void api.action.setBadgeBackgroundColor({ color: "#6f6650" });
   }
 }
 

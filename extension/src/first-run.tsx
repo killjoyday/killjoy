@@ -146,10 +146,10 @@ export function FirstRun({
           <span class="title">Killjoy</span>
         </div>
         <p class="sentence-lead">
-          Set screen time limits and schedules you can’t impulsively bypass.
+          You tell it when to stop you, and it does, however you feel about that at the time.
         </p>
         <p class="muted" style={{ marginTop: "14px" }}>
-          Rules take effect immediately and wait out your chosen delay before they can be removed.
+          A rule takes effect as soon as you add it and comes off only after the wait you chose when you set it.
         </p>
         <SignInPrivacyNote />
       </div>
@@ -166,10 +166,10 @@ export function FirstRun({
           <button type="button" class="link-button" onClick={() => setStep("pair")}>
             Pair with a device
           </button>
-          <button type="button" class="link-button fog" onClick={() => setStep("standalone")}>
+          <button type="button" class="link-button soft" onClick={() => setStep("standalone")}>
             Use on this browser only
           </button>
-          <button type="button" class="link-button fog" onClick={() => setStep("create")}>
+          <button type="button" class="link-button soft" onClick={() => setStep("create")}>
             Create account on a custom relay
           </button>
         </div>
@@ -292,7 +292,7 @@ function SignInFlow({
             Go to Today
           </button>
           <div class="action-links">
-            <button type="button" class="link-button fog" onClick={() => onDone("devices")}>
+            <button type="button" class="link-button soft" onClick={() => onDone("devices")}>
               View devices
             </button>
           </div>
@@ -329,7 +329,7 @@ function SignInFlow({
               >
                 {link.check_code}
               </p>
-              <p style={{ fontWeight: 600, color: "var(--tide)" }}>
+              <p style={{ fontWeight: 600, color: "var(--ink)" }}>
                 Waiting for confirmation. Expires in {timeLeftText(left)}.
               </p>
             </>
@@ -353,7 +353,7 @@ function SignInFlow({
           <div class="action-links">
             <button
               type="button"
-              class="link-button fog"
+              class="link-button soft"
               disabled={cancelling}
               onClick={() => void cancelAndBack()}
             >
@@ -398,7 +398,7 @@ function SignInFlow({
             Start again
           </button>
           <div class="action-links">
-            <button type="button" class="link-button fog" onClick={onBack}>
+            <button type="button" class="link-button soft" onClick={onBack}>
               Back
             </button>
           </div>
@@ -516,7 +516,7 @@ function PairFlow({
             Go to Today
           </button>
           <div class="action-links">
-            <button type="button" class="link-button fog" onClick={() => onDone("devices")}>
+            <button type="button" class="link-button soft" onClick={() => onDone("devices")}>
               View devices
             </button>
           </div>
@@ -547,7 +547,7 @@ function PairFlow({
                 style={{
                   marginTop: "16px",
                   fontWeight: 600,
-                  color: expired ? "var(--flare)" : "var(--tide)",
+                  color: expired ? "var(--pink)" : "var(--ink)",
                 }}
               >
                 {expired ? "Invitation expired." : `Waiting to be admitted. Expires in ${timeLeftText(left)}.`}
@@ -566,7 +566,7 @@ function PairFlow({
               >
                 {formatPairingCode(pairing.code)}
               </p>
-              <p style={{ fontWeight: 600, color: expired ? "var(--flare)" : "var(--tide)" }}>
+              <p style={{ fontWeight: 600, color: expired ? "var(--pink)" : "var(--ink)" }}>
                 {expired ? "Code expired." : `Waiting for the other device. Expires in ${timeLeftText(left)}.`}
               </p>
             </>
@@ -588,7 +588,7 @@ function PairFlow({
             </button>
           )}
           <div class="action-links">
-            <button type="button" class="link-button fog" disabled={busy} onClick={() => void cancel()}>
+            <button type="button" class="link-button soft" disabled={busy} onClick={() => void cancel()}>
               {asPerson ? "Cancel" : "Cancel pairing"}
             </button>
           </div>
@@ -748,7 +748,7 @@ function CreateAccountFlow({
             Go to Today
           </button>
           <div class="action-links">
-            <button type="button" class="link-button fog" onClick={() => onDone("devices")}>
+            <button type="button" class="link-button soft" onClick={() => onDone("devices")}>
               View devices
             </button>
           </div>
@@ -816,7 +816,7 @@ function CreateAccountFlow({
         <p>
           <button
             type="button"
-            class="link-button small fog"
+            class="link-button small soft"
             onClick={() => setShowToken(!showToken)}
           >
             {showToken ? "Hide token" : "Show token"}
