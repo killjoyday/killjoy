@@ -205,8 +205,14 @@ async function main() {
       await appPage.getByText("Signed in on devices only (pairing)").waitFor({ timeout: 10_000 });
       await appPage.getByRole("button", { name: "Turn on sign-in" }).click();
 
-      // Same-device "tab" return auto-approves the new sign-in on /link/{id}, redirects to /done#...,
-      // background completes the link and closes the tab.
+      // The accounts page asks once (no check code on the same device), redirects to
+      // /link/{id}/done#..., and the background completes the link and closes the tab.
+      const linkPage = await waitForCondition(
+        () => b.context.pages().find((p) => p.url().startsWith(`${accountsUrl}/link/`)) ?? null,
+        "extension to open the accounts link page",
+        15_000
+      );
+      await linkPage.click("#link-approve-btn");
       await appPage.getByText("Signed in", { exact: true }).waitFor({ timeout: 25_000 });
       await waitForCondition(async () => {
         const res = await b.api("GET", "/account/status");

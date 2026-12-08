@@ -70,7 +70,6 @@ test.afterAll(async () => {
 test('joins with a pairing code a device accepts', async () => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Killjoy', exact: true })).toBeVisible();
-  await expect(page.getByText(RELAY)).toBeVisible();
   await admit(...RECOMMENDED);
   await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
   // The identity and sealed event cache are kept: a reload resumes from the

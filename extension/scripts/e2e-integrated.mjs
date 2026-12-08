@@ -314,8 +314,15 @@ async function main() {
       await appPage.goto(s.extUrl("app.html"), { waitUntil: "domcontentloaded" });
       await appPage.getByRole("button", { name: "Sign in", exact: true }).click();
 
-      // Same-device "tab" return auto-approves the new account, returns to /link/{id}/done#...,
-      // background completes the link and closes the tab, and first-run lands straight on Today.
+      // The browser was signed in before the extension asked, so the accounts page asks once
+      // (no check code on the same device). It then returns to /link/{id}/done#..., the
+      // background completes the link and closes the tab, and first-run lands on Today.
+      const linkPage = await waitForCondition(
+        () => s.context.pages().find((p) => p.url().startsWith(`${accountsUrl}/link/`)) ?? null,
+        "extension to open the accounts link page",
+        15_000
+      );
+      await linkPage.click("#link-approve-btn");
       await appPage.getByRole("heading", { name: "Today", exact: true }).waitFor({ timeout: 25_000 });
 
       // Account screen shows signed-in status and account id inside Advanced
