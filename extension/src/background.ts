@@ -156,6 +156,7 @@ const deferredWatchMessages: WatchMessage[] = [];
 
 const pendingRequests = new Map<number, PendingRequest>();
 const tabActions = new Map<number, PageActionPayload>();
+const restoringTabs = new Set<number>();
 // Tabs that already passed wait/intent on a given (domain, section, rule) during this visit.
 const passedFriction = new Map<string, number>();
 const watchPorts = new Set<chrome.runtime.Port>();
@@ -846,7 +847,8 @@ async function enforceDecisionOnTab(
   tabId: number,
   originalUrl: string,
   service: string | null,
-  decision: BrowserDecision
+  decision: BrowserDecision,
+  expectedBlockedUrl?: string
 ): Promise<void> {
   // Confirm the tab is still on the same URL (avoid clobbering a newer navigation).
   const currentTab = await getTab(tabId);
@@ -860,7 +862,9 @@ async function enforceDecisionOnTab(
   ) {
     return;
   }
-  if (currentTab.url !== originalUrl && !currentTab.url.startsWith(blockedPageBase)) {
+  if (expectedBlockedUrl) {
+    if (currentTab.url !== expectedBlockedUrl || currentTab.pendingUrl) return;
+  } else if (currentTab.url !== originalUrl && !currentTab.url.startsWith(blockedPageBase)) {
     return;
   }
 
@@ -967,6 +971,7 @@ async function recheckSingleBlockedTab(
   blockedUrl: string,
   incognito: boolean
 ): Promise<boolean> {
+  if (!blockedUrl.startsWith(`${blockedPageBase}?`)) return false;
   await modeReady;
   let originalUrl: string | null = null;
   try {
@@ -1017,15 +1022,28 @@ async function recheckSingleBlockedTab(
   await persistCache();
   const enforcement = resolveEnforcement(decision);
   if (!enforcement.block) {
-    await api.tabs.update(tabId, { url: originalUrl });
-    return true;
+    // The daemon push and the block page can recheck the same tab together.
+    if (restoringTabs.has(tabId)) return false;
+    restoringTabs.add(tabId);
+    try {
+      const tab = await getTab(tabId);
+      if (tab?.url !== blockedUrl || tab.pendingUrl) return false;
+      await api.tabs.update(tabId, { url: originalUrl });
+      return true;
+    } catch {
+      // The tab can close between the lookup and the update.
+      return false;
+    } finally {
+      restoringTabs.delete(tabId);
+    }
   }
   // Update block page details if end time or reason changed.
   await enforceDecisionOnTab(
     tabId,
     originalUrl,
     decision.activity.service ?? classified.service,
-    decision
+    decision,
+    blockedUrl
   );
   return false;
 }

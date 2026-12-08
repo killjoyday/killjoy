@@ -397,7 +397,7 @@ async function main() {
       await declineDialog.getByLabel("Reason (optional)").fill("Keep Vimeo open for now");
       await declineDialog.getByRole("button", { name: "Decline proposal" }).click();
       await appPage.getByText("Declined proposal from Coach Agent").waitFor({ timeout: 15_000 });
-      await appPage.getByRole("heading", { name: "No open proposals" }).waitFor({ timeout: 10_000 });
+      await appPage.getByRole("heading", { name: "No pending requests", exact: true }).waitFor({ timeout: 10_000 });
 
       // Verify effect on PeerDesktop killjoyd
       await waitForCondition(() => {
@@ -458,12 +458,8 @@ async function main() {
         15_000
       );
       await appPage.getByRole("button", { name: "YouTube" }).first().click();
-      await appPage.getByRole("heading", { name: "YouTube: every interval" }).waitFor({ timeout: 10_000 });
-      await waitForCondition(
-        async () => ((await appPage.locator("body").textContent()) ?? "").includes("youtube.com"),
-        "History interval table to show youtube.com",
-        10_000
-      );
+      const youtubeActivity = appPage.getByRole("region", { name: "YouTube — activity", exact: true });
+      await youtubeActivity.getByRole("cell", { name: /youtube\.com/ }).first().waitFor({ timeout: 10_000 });
       await capturePage(appPage, "history");
       console.log("PASS P1.7a: History screen showed real usage and YouTube intervals");
 
@@ -510,7 +506,7 @@ async function main() {
         "Activity screen to render real events",
         15_000
       );
-      await appPage.getByLabel("Stream").selectOption("rules");
+      await appPage.getByRole("combobox", { name: "Source", exact: true }).selectOption("rules");
       await waitForCondition(
         async () => {
           const text = (await appPage.locator(".log").textContent()) ?? "";
