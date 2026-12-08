@@ -177,7 +177,7 @@
         "app": "com.google.android.youtube",
         "detail": "tried twice",
         "kind": "enforced",
-        "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+        "rule": "r_rrafx3bhfplury6wskbomfidvi"
       },
       "time": 1796100015000,
       "type": "core/receipt"
@@ -188,7 +188,7 @@
         "app": "com.google.android.youtube",
         "detail": "tried twice",
         "kind": "attempt",
-        "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+        "rule": "r_rrafx3bhfplury6wskbomfidvi"
       },
       "time": 1796100016000,
       "type": "core/receipt"
@@ -199,7 +199,7 @@
         "app": "com.google.android.youtube",
         "detail": "tried twice",
         "kind": "exit_used",
-        "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+        "rule": "r_rrafx3bhfplury6wskbomfidvi"
       },
       "time": 1796100017000,
       "type": "core/receipt"
@@ -210,7 +210,7 @@
         "app": "com.google.android.youtube",
         "detail": "tried twice",
         "kind": "unenforced",
-        "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+        "rule": "r_rrafx3bhfplury6wskbomfidvi"
       },
       "time": 1796100018000,
       "type": "core/receipt"
@@ -221,7 +221,7 @@
         "app": "com.google.android.youtube",
         "detail": "tried twice",
         "kind": "tamper",
-        "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+        "rule": "r_rrafx3bhfplury6wskbomfidvi"
       },
       "time": 1796100019000,
       "type": "core/receipt"
@@ -298,7 +298,7 @@
             "screen_off": true
           }
         ],
-        "id": "r_cuxqftj5zhxif4ke5br6a573ku",
+        "id": "r_rrafx3bhfplury6wskbomfidvi",
         "kind": "block",
         "min_version": 2,
         "name": "Video budget",
@@ -306,20 +306,20 @@
           "after_ms": 900000,
           "policy": "count_as_usage"
         },
-        "owner": "p_gcy5zwkivxrpbd65afwg3fge5i",
+        "owner": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
         "retire": {
-          "approver": "p_yzxhdcjpdkb5wugjbtl5aplzhu",
+          "approver": "p_3y57demghrmgvp2z5pubm5b5kq",
           "delay_ms": 86400000,
           "not_before": 1796704800000,
           "or_event": {
-            "from": "c_tnyjqzs3l27aqplberpe4yjcmi",
+            "from": "c_4upi5w226d3bsnexyltmlewfem",
             "matching": {
-              "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+              "rule": "r_rrafx3bhfplury6wskbomfidvi"
             },
             "type": "app.pay/buyout"
           }
         },
-        "subject": "p_gcy5zwkivxrpbd65afwg3fge5i",
+        "subject": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
         "target": {
           "any": [
             {
@@ -341,11 +341,11 @@
               }
             },
             {
-              "device": "c_gghazvp7f3qxwkellwp4lgycqi"
+              "device": "c_cuvycnh3lyeqtm3m6rnf5t54se"
             },
             {
               "local": {
-                "device": "c_gghazvp7f3qxwkellwp4lgycqi",
+                "device": "c_cuvycnh3lyeqtm3m6rnf5t54se",
                 "token": "opaque-token"
               }
             }
@@ -366,7 +366,7 @@
               "source": {
                 "events": {
                   "field": "minutes",
-                  "from": "c_tnyjqzs3l27aqplberpe4yjcmi",
+                  "from": "c_4upi5w226d3bsnexyltmlewfem",
                   "matching": {
                     "kind": "run"
                   },
@@ -465,7 +465,7 @@
     },
     {
       "data": {
-        "id": "r_mpzl7jzft4prgofp5hx2qteihq",
+        "id": "r_a7ul4qldyk4lov6bxpcu5xwmrq",
         "kind": "allow",
         "min_version": 1,
         "name": "Phone and maps",
@@ -473,11 +473,11 @@
           "after_ms": 900000,
           "policy": "ignore"
         },
-        "owner": "p_gcy5zwkivxrpbd65afwg3fge5i",
+        "owner": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
         "retire": {
           "delay_ms": 0
         },
-        "subject": "p_gcy5zwkivxrpbd65afwg3fge5i",
+        "subject": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
         "target": {
           "all_except": [
             {
@@ -502,7 +502,7 @@
             "do": "block"
           }
         ],
-        "id": "r_5g5ilbat6uk2w7wqpdrptcpvwe",
+        "id": "r_y3htrzvcpqybmskm6lwkxj6agm",
         "kind": "block",
         "min_version": 1,
         "name": "Wind down",
@@ -510,11 +510,11 @@
           "after_ms": 600000,
           "policy": "enforce"
         },
-        "owner": "p_gcy5zwkivxrpbd65afwg3fge5i",
+        "owner": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
         "retire": {
           "delay_ms": 3600000
         },
-        "subject": "p_gcy5zwkivxrpbd65afwg3fge5i",
+        "subject": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
         "target": {
           "any": [
             {
@@ -539,7 +539,7 @@
             "do": "block"
           }
         ],
-        "id": "r_c3vur7rtlugdhas47vztqpltei",
+        "id": "r_5jfei6jcdrvwvl357hp2pxhiea",
         "kind": "block",
         "min_version": 3,
         "name": "Ask Alex first",
@@ -547,11 +547,11 @@
           "after_ms": 900000,
           "policy": "ignore"
         },
-        "owner": "p_gcy5zwkivxrpbd65afwg3fge5i",
+        "owner": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
         "retire": {
           "delay_ms": 86400000
         },
-        "subject": "p_gcy5zwkivxrpbd65afwg3fge5i",
+        "subject": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
         "target": {
           "any": [
             {
@@ -571,10 +571,10 @@
               "scope": "local",
               "source": {
                 "events": {
-                  "from_person": "p_yzxhdcjpdkb5wugjbtl5aplzhu",
+                  "from_person": "p_3y57demghrmgvp2z5pubm5b5kq",
                   "matching": {
                     "decision": "grant",
-                    "rule": "r_c3vur7rtlugdhas47vztqpltei"
+                    "rule": "r_5jfei6jcdrvwvl357hp2pxhiea"
                   },
                   "type": "core/unlock_answer"
                 }
@@ -593,24 +593,24 @@
     },
     {
       "data": {
-        "rule": "r_cuxqftj5zhxif4ke5br6a573ku"
+        "rule": "r_rrafx3bhfplury6wskbomfidvi"
       },
       "time": 1796100027000,
       "type": "core/retire"
     },
     {
       "data": {
-        "retire": "01M8QYE280E50J4GTHE1R259DY"
+        "retire": "01M8QYE280E9K2CXV2XEWWA0G4"
       },
       "time": 1796100028000,
       "type": "core/cancel"
     },
     {
       "data": {
-        "client": "c_gghazvp7f3qxwkellwp4lgycqi",
+        "client": "c_cuvycnh3lyeqtm3m6rnf5t54se",
         "rules": {
           "count": 2,
-          "hash": "iqrXIdvI2klU0WmdQdXoUQ7F39RiVT1FxJCf2VfQDxM"
+          "hash": "NrH-b_fQNYfXw5hFZDj8dezg11WCCiaiTvWai4bZ8wA"
         }
       },
       "time": 1796100029000,
@@ -645,7 +645,7 @@
     {
       "data": {
         "aggregate": 1,
-        "rule": "r_cuxqftj5zhxif4ke5br6a573ku",
+        "rule": "r_rrafx3bhfplury6wskbomfidvi",
         "value": 1234.5,
         "window_start": 1796097600000
       },
@@ -667,13 +667,13 @@
         "platform": "android",
         "rules": {
           "count": 3,
-          "hash": "fwETyzIbweztBUWF1YbXE3F1AVL1wU2pxBsvxnz0jUw"
+          "hash": "kCBRCnatji7IK-sD1VHBFM4IUL1-6X4ozZelzzarbPY"
         },
         "version": 1,
         "wants_keys": [
           {
             "epoch": 2,
-            "stream": "s_evtmvkytnqmb4ptyrag4vianme"
+            "stream": "s_jgjtcaegk6wcintzyaovbomy3a"
           }
         ]
       },
@@ -699,7 +699,7 @@
       "data": {
         "detail": "ok by me",
         "kind": "approval",
-        "subject": "01M8QYE280E50J4GTHE1R259DY",
+        "subject": "01M8QYE280E9K2CXV2XEWWA0G4",
         "value": 1.0
       },
       "time": 1796100036000,
@@ -708,7 +708,7 @@
     {
       "data": {
         "kind": "accept",
-        "subject": "01M8QYE2808Q0PEF540589HAF3"
+        "subject": "01M8QYE280BG234XMGEZEW89RD"
       },
       "time": 1796100037000,
       "type": "core/attestation"
@@ -718,7 +718,7 @@
         "day": 1796536800000,
         "detail": "{\"minutes\":30,\"apps\":[\"org.example.notes\"],\"categories\":[]}",
         "kind": "earned",
-        "subject": "r_cuxqftj5zhxif4ke5br6a573ku"
+        "subject": "r_rrafx3bhfplury6wskbomfidvi"
       },
       "time": 1796100038000,
       "type": "core/attestation"
@@ -727,7 +727,7 @@
       "data": {
         "expires_at": 1796103600000,
         "note": "Finished 500 words in Notion",
-        "rule": "r_c3vur7rtlugdhas47vztqpltei"
+        "rule": "r_5jfei6jcdrvwvl357hp2pxhiea"
       },
       "time": 1796100039000,
       "type": "core/unlock_request"
@@ -736,8 +736,8 @@
       "data": {
         "decision": "grant",
         "note": "Looks good!",
-        "request": "01M8QYE280PD16D7TPDA7VGDX1",
-        "rule": "r_c3vur7rtlugdhas47vztqpltei"
+        "request": "01M8QYE2804YM9SCAY5RADKVP2",
+        "rule": "r_5jfei6jcdrvwvl357hp2pxhiea"
       },
       "time": 1796100040000,
       "type": "core/unlock_answer"
@@ -746,8 +746,8 @@
       "data": {
         "decision": "decline",
         "note": "Only 200 words so far.",
-        "request": "01M8QYE280FTAKJ7FZ1JTM18ZG",
-        "rule": "r_c3vur7rtlugdhas47vztqpltei"
+        "request": "01M8QYE280J9J2CC4FZ98DF6KS",
+        "rule": "r_5jfei6jcdrvwvl357hp2pxhiea"
       },
       "time": 1796100041000,
       "type": "core/unlock_answer"
@@ -761,7 +761,7 @@
               "do": "block"
             }
           ],
-          "id": "r_5g5ilbat6uk2w7wqpdrptcpvwe",
+          "id": "r_y3htrzvcpqybmskm6lwkxj6agm",
           "kind": "block",
           "min_version": 1,
           "name": "Wind down",
@@ -769,11 +769,11 @@
             "after_ms": 600000,
             "policy": "enforce"
           },
-          "owner": "p_gcy5zwkivxrpbd65afwg3fge5i",
+          "owner": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
           "retire": {
             "delay_ms": 3600000
           },
-          "subject": "p_gcy5zwkivxrpbd65afwg3fge5i",
+          "subject": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
           "target": {
             "any": [
               {
@@ -788,7 +788,7 @@
           "when": "always"
         },
         "reason": "Video is over three hours today.",
-        "retire": "r_cuxqftj5zhxif4ke5br6a573ku"
+        "retire": "r_rrafx3bhfplury6wskbomfidvi"
       },
       "time": 1796100042000,
       "type": "core/proposal"
@@ -857,7 +857,7 @@
             "do": "block"
           }
         ],
-        "id": "r_45lzkcfg7zan3hvc7yapmj7q2q",
+        "id": "r_zcus5a7uhdnzvdd324eee7e6ny",
         "kind": "block",
         "min_version": 4,
         "name": "No video at office on Android",
@@ -865,11 +865,11 @@
           "after_ms": 900000,
           "policy": "ignore"
         },
-        "owner": "p_gcy5zwkivxrpbd65afwg3fge5i",
+        "owner": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
         "retire": {
           "delay_ms": 0
         },
-        "subject": "p_gcy5zwkivxrpbd65afwg3fge5i",
+        "subject": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
         "target": {
           "any": [
             {
@@ -890,7 +890,7 @@
             },
             {
               "device": {
-                "client": "c_gghazvp7f3qxwkellwp4lgycqi"
+                "client": "c_cuvycnh3lyeqtm3m6rnf5t54se"
               }
             },
             {
@@ -943,35 +943,35 @@
     {
       "data": {
         "keepers": [
-          "c_vnxcskxv4ujj7s5kfrh6vl656m"
+          "c_okhdsgtfrvakkxfmle6yz7w2uq"
         ],
         "streams": [
           {
             "class": "summary",
             "name": "summary",
-            "stream": "s_sco7hhpwpbr6zpcecnw6gkragu"
+            "stream": "s_5cl5qiuubwpiso3danl5axsgdq"
           },
           {
             "class": "rules",
             "name": "rules",
-            "stream": "s_32n7aefux57owcnu666aqglaai"
+            "stream": "s_lnsdsigguvjrrcui5dcwhrqmsy"
           },
           {
             "class": "state",
             "name": "state",
-            "stream": "s_d4aago2zezx3kmkj225xpiji6a"
+            "stream": "s_kwir62fcvj2g4w54uimq2ekrma"
           },
           {
             "class": "detail",
             "name": "Pixel 9",
-            "owner": "c_gghazvp7f3qxwkellwp4lgycqi",
-            "stream": "s_jhkxxspavqgkdprqa2wftndjua"
+            "owner": "c_cuvycnh3lyeqtm3m6rnf5t54se",
+            "stream": "s_ri6ycmaxcznwatvrrygtb32obu"
           },
           {
             "class": "ext",
             "name": "Focus timer",
-            "owner": "c_tnyjqzs3l27aqplberpe4yjcmi",
-            "stream": "s_evtmvkytnqmb4ptyrag4vianme"
+            "owner": "c_4upi5w226d3bsnexyltmlewfem",
+            "stream": "s_jgjtcaegk6wcintzyaovbomy3a"
           }
         ]
       },
@@ -983,27 +983,27 @@
     {
       "body": "bm90IGEgcmVhbCBib2R5",
       "epoch": 3,
-      "id": "01M8QYE28017389RJ307KVYTG9",
+      "id": "01M8QYE280PJXSRX33WERDSQ9V",
       "received": 1796100041000,
-      "sender": "c_tnyjqzs3l27aqplberpe4yjcmi",
+      "sender": "c_4upi5w226d3bsnexyltmlewfem",
       "seq": 1042,
       "sig": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-      "slot": "2hYxsusJmULzPvFoKwozvA",
-      "stream": "s_evtmvkytnqmb4ptyrag4vianme"
+      "slot": "_1IX6Cpmz5v13CzveIGykg",
+      "stream": "s_jgjtcaegk6wcintzyaovbomy3a"
     }
   ],
   "grants": [
     {
-      "account": "a_hn52xv7rywl7bblfhygosmh3he",
-      "client": "c_gghazvp7f3qxwkellwp4lgycqi",
-      "enc_key": "rPKOIMvTQj_zBMxwNjWi3dmMgMH2dmq2uM5gUR8FzW4",
+      "account": "a_bbdf7kjtp5obso37ezrmmvxug4",
+      "client": "c_cuvycnh3lyeqtm3m6rnf5t54se",
+      "enc_key": "sX0g7hlPtFu47lipDDQTkC1am4Vxqk0ecdr23Bb27Cs",
       "expires_at": null,
       "issue": true,
       "issued_at": 1796100000000,
-      "issuer": "c_bck2bqot343o6yldvkvfwam22y",
+      "issuer": "c_ps6m7adokgoqyesre3oblc6uoy",
       "kind": "device",
-      "person": "p_gcy5zwkivxrpbd65afwg3fge5i",
-      "person_key": "65LnDRFrFkwBj4-i268t0A9SVpdqrApOcWfTNw9bgnI",
+      "person": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
+      "person_key": "f_8NgCoOmIvX7XGAkJrmUe-hR5r9UkSRSnAgKSAV1ho",
       "rules": {
         "add_allow": true,
         "add_block": {
@@ -1011,7 +1011,7 @@
         },
         "retire": true
       },
-      "sign_key": "pB_Psw62IKTFDzUeeS6u3K2txK2eZaCEt9GRtPeM_No",
+      "sign_key": "QLZoIYeWdQoGvyw3A5CSLAnyTa_VzHcbnLUIgjlK08U",
       "streams": {
         "*": [
           "append",
@@ -1021,35 +1021,35 @@
       "v": 2
     },
     {
-      "account": "a_hn52xv7rywl7bblfhygosmh3he",
-      "client": "c_tnyjqzs3l27aqplberpe4yjcmi",
-      "enc_key": "K8RDtiYwX8Hd5EXiZLO8-g4HR3sbGTRLd79ai6DUlDA",
+      "account": "a_bbdf7kjtp5obso37ezrmmvxug4",
+      "client": "c_4upi5w226d3bsnexyltmlewfem",
+      "enc_key": "AyIm6CYjjjVfJPNUI8qXBxmWz3oIhJ-L5hQ4vdOKOxw",
       "expires_at": 1827636000000,
       "issue": false,
       "issued_at": 1796100000000,
-      "issuer": "c_gghazvp7f3qxwkellwp4lgycqi",
+      "issuer": "c_cuvycnh3lyeqtm3m6rnf5t54se",
       "kind": "app",
-      "person": "p_gcy5zwkivxrpbd65afwg3fge5i",
-      "person_key": "65LnDRFrFkwBj4-i268t0A9SVpdqrApOcWfTNw9bgnI",
-      "sign_key": "LpwMiOFQfB3gjWjdmCkvGRMmr4lA-9L7Dga8D1DI_OA",
+      "person": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
+      "person_key": "f_8NgCoOmIvX7XGAkJrmUe-hR5r9UkSRSnAgKSAV1ho",
+      "sign_key": "cJIyTfRNFiIth4j-MfvVxdpAbG0B_pQ50CNuo9Bv0aU",
       "streams": {
-        "s_evtmvkytnqmb4ptyrag4vianme": [
+        "s_jgjtcaegk6wcintzyaovbomy3a": [
           "append"
         ]
       },
       "v": 2
     },
     {
-      "account": "a_hn52xv7rywl7bblfhygosmh3he",
-      "client": "c_fqbfwtipuc24akr5n3xmeshf5a",
-      "enc_key": "01KOmPQziebbJubkd9Oxba8xAOCvZ-zXVvxZSRHeExs",
+      "account": "a_bbdf7kjtp5obso37ezrmmvxug4",
+      "client": "c_gsdahhtosucx6alkijz6oulu4m",
+      "enc_key": "_rHpYH2sYpBs4LNNONmCF2dQjQ8ff8WNba7hqC2MSTc",
       "expires_at": 1798692000000,
       "issue": false,
       "issued_at": 1796100000000,
-      "issuer": "c_gghazvp7f3qxwkellwp4lgycqi",
+      "issuer": "c_cuvycnh3lyeqtm3m6rnf5t54se",
       "kind": "agent",
-      "person": "p_gcy5zwkivxrpbd65afwg3fge5i",
-      "person_key": "65LnDRFrFkwBj4-i268t0A9SVpdqrApOcWfTNw9bgnI",
+      "person": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
+      "person_key": "f_8NgCoOmIvX7XGAkJrmUe-hR5r9UkSRSnAgKSAV1ho",
       "rules": {
         "add_allow": false,
         "add_block": {
@@ -1057,17 +1057,17 @@
         },
         "retire": false
       },
-      "sign_key": "D7gCHRG4NrwifeGvNyQmEUqswey5HjEOH_1Yi0GcKI8",
+      "sign_key": "w91r73jzeW-FJrFJJ8C3n0fBJzyqPTjeEtFKePn6z8w",
       "streams": {
-        "s_32n7aefux57owcnu666aqglaai": [
+        "s_5cl5qiuubwpiso3danl5axsgdq": [
+          "read"
+        ],
+        "s_jgjtcaegk6wcintzyaovbomy3a": [
           "append",
           "read"
         ],
-        "s_evtmvkytnqmb4ptyrag4vianme": [
+        "s_lnsdsigguvjrrcui5dcwhrqmsy": [
           "append",
-          "read"
-        ],
-        "s_sco7hhpwpbr6zpcecnw6gkragu": [
           "read"
         ]
       },
@@ -1076,35 +1076,35 @@
   ],
   "pairing_requests": [
     {
-      "enc_key": "rPKOIMvTQj_zBMxwNjWi3dmMgMH2dmq2uM5gUR8FzW4",
+      "enc_key": "sX0g7hlPtFu47lipDDQTkC1am4Vxqk0ecdr23Bb27Cs",
       "kind": "device",
       "name": "Pixel 9",
-      "sign_key": "pB_Psw62IKTFDzUeeS6u3K2txK2eZaCEt9GRtPeM_No"
+      "sign_key": "QLZoIYeWdQoGvyw3A5CSLAnyTa_VzHcbnLUIgjlK08U"
     },
     {
-      "enc_key": "K8RDtiYwX8Hd5EXiZLO8-g4HR3sbGTRLd79ai6DUlDA",
+      "enc_key": "AyIm6CYjjjVfJPNUI8qXBxmWz3oIhJ-L5hQ4vdOKOxw",
       "kind": "app",
       "name": "Focus timer",
-      "sign_key": "LpwMiOFQfB3gjWjdmCkvGRMmr4lA-9L7Dga8D1DI_OA"
+      "sign_key": "cJIyTfRNFiIth4j-MfvVxdpAbG0B_pQ50CNuo9Bv0aU"
     },
     {
-      "enc_key": "01KOmPQziebbJubkd9Oxba8xAOCvZ-zXVvxZSRHeExs",
+      "enc_key": "_rHpYH2sYpBs4LNNONmCF2dQjQ8ff8WNba7hqC2MSTc",
       "kind": "agent",
       "name": "Coach",
-      "sign_key": "D7gCHRG4NrwifeGvNyQmEUqswey5HjEOH_1Yi0GcKI8"
+      "sign_key": "w91r73jzeW-FJrFJJ8C3n0fBJzyqPTjeEtFKePn6z8w"
     }
   ],
   "pairing_responses": [
     {
-      "account": "a_hn52xv7rywl7bblfhygosmh3he",
-      "account_secret": "bEsrAW00y5gDr-oi-kCHCiYmRjUCxWjxtcve0xgCj4Y",
-      "ext_stream": "s_evtmvkytnqmb4ptyrag4vianme",
+      "account": "a_bbdf7kjtp5obso37ezrmmvxug4",
+      "account_secret": "vhxw83ciLDeH6s_fJPJG3MwyfnYwLWz1pKTQ1sxJ10A",
+      "ext_stream": "s_jgjtcaegk6wcintzyaovbomy3a",
       "first_v2": 1796100000000,
       "grant": "e30.AA",
-      "person": "p_gcy5zwkivxrpbd65afwg3fge5i",
+      "person": "p_c4rlh7gnzdhg6vkr6mrun7dnze",
       "relay": "https://relay.example",
       "roots": [
-        "QDjaPg-VJe4ItroGyYLnKQnSAF75ffwbLWn4qNVHhrY"
+        "IhXRb9OTgDTGBiD-7AIgaQh0sqB_O_Dgud3w4qI93rQ"
       ]
     }
   ],
@@ -1123,42 +1123,42 @@
   ],
   "person_invites": [
     {
-      "account": "a_hn52xv7rywl7bblfhygosmh3he",
-      "account_secret": "bEsrAW00y5gDr-oi-kCHCiYmRjUCxWjxtcve0xgCj4Y",
-      "issuer": "c_bck2bqot343o6yldvkvfwam22y",
+      "account": "a_bbdf7kjtp5obso37ezrmmvxug4",
+      "account_secret": "vhxw83ciLDeH6s_fJPJG3MwyfnYwLWz1pKTQ1sxJ10A",
+      "issuer": "c_ps6m7adokgoqyesre3oblc6uoy",
       "relay": "https://relay.example",
       "roots": [
-        "QDjaPg-VJe4ItroGyYLnKQnSAF75ffwbLWn4qNVHhrY"
+        "IhXRb9OTgDTGBiD-7AIgaQh0sqB_O_Dgud3w4qI93rQ"
       ]
     }
   ],
   "prunes": [
     {
-      "account": "a_hn52xv7rywl7bblfhygosmh3he",
+      "account": "a_bbdf7kjtp5obso37ezrmmvxug4",
       "before": 1042,
-      "client": "c_gghazvp7f3qxwkellwp4lgycqi",
+      "client": "c_cuvycnh3lyeqtm3m6rnf5t54se",
       "issued_at": 1796100060000,
-      "stream": "s_evtmvkytnqmb4ptyrag4vianme",
+      "stream": "s_jgjtcaegk6wcintzyaovbomy3a",
       "v": 1
     }
   ],
   "revocations": [
     {
-      "account": "a_hn52xv7rywl7bblfhygosmh3he",
-      "client": "c_tnyjqzs3l27aqplberpe4yjcmi",
-      "issuer": "c_gghazvp7f3qxwkellwp4lgycqi",
+      "account": "a_bbdf7kjtp5obso37ezrmmvxug4",
+      "client": "c_4upi5w226d3bsnexyltmlewfem",
+      "issuer": "c_cuvycnh3lyeqtm3m6rnf5t54se",
       "revoked_at": 1796100010000,
       "v": 1
     }
   ],
   "stream_keys": [
     {
-      "account": "a_hn52xv7rywl7bblfhygosmh3he",
-      "enc_key": "Kb0TataOtBsAhtq7byIupaFd8DzSKn6wfUZnWST0MGY",
+      "account": "a_bbdf7kjtp5obso37ezrmmvxug4",
+      "enc_key": "yzpuSEwK8ui7iyRAs0-GGm2w8Be8ToNep3mUmQDVARk",
       "epoch": 3,
       "issued_at": 1796100003000,
-      "issuer": "c_gghazvp7f3qxwkellwp4lgycqi",
-      "stream": "s_evtmvkytnqmb4ptyrag4vianme",
+      "issuer": "c_cuvycnh3lyeqtm3m6rnf5t54se",
+      "stream": "s_jgjtcaegk6wcintzyaovbomy3a",
       "v": 1
     }
   ]

@@ -540,7 +540,7 @@ mod tests {
         let offer = AttachAnswer {
             attach: AttachOffer {
                 key: page.public_key().to_b64(),
-                signup_ticket: Some("eyJ2IjoxLCJzdWIiOiJ1XzEiLCJyZWxheSI6Imh0dHBzOi8vcmVsYXkubWFzdC5kYXkiLCJleHAiOjIwMDAsImp0aSI6ImoxIn0.AAAA".into()),
+                signup_ticket: Some("eyJ2IjoxLCJzdWIiOiJ1XzEiLCJyZWxheSI6Imh0dHBzOi8vcmVsYXkua2lsbGpveS5kYXkiLCJleHAiOjIwMDAsImp0aSI6ImoxIn0.AAAA".into()),
             },
         };
         let boxed = seal_link_answer(

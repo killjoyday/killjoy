@@ -119,7 +119,7 @@ export interface GrantFields {
 /** A grant for `subject`, issued and signed by `issuer` (the same identity for a root grant). */
 export async function signGrant(issuer: Identity, subject: Identity, fields: GrantFields): Promise<string> {
   const v = fields.v ?? 2;
-  const value = await issuer.signValue(`killjoy/grant/v${v}`, {
+  const value = await issuer.signValue(`mast/grant/v${v}`, {
     v,
     account: fields.account,
     client: subject.client,

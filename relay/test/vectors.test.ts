@@ -180,7 +180,7 @@ async function checkGrantAccount(vector: GrantAccount): Promise<void> {
   for (const [order, g] of vector.grants.entries()) {
     const parsed = await parseGrant(g.value);
     const v = (g.payload as { v: number }).v;
-    expect(`killjoy/grant/v${v}\n${g.payload_b64}`, g.label).toBe(g.signing_input);
+    expect(`mast/grant/v${v}\n${g.payload_b64}`, g.label).toBe(g.signing_input);
     expect(await parsed.verify(g.signer_key), g.label).toBe(true);
     expect(await parsed.verify(wrongKey), g.label).toBe(false);
     expect(parsed.payload.account, g.label).toBe(vector.account);

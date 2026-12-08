@@ -1,47 +1,47 @@
 {
-  "account_secret": "bEsrAW00y5gDr-oi-kCHCiYmRjUCxWjxtcve0xgCj4Y",
+  "account_secret": "vhxw83ciLDeH6s_fJPJG3MwyfnYwLWz1pKTQ1sxJ10A",
   "client": {
-    "client": "c_gghazvp7f3qxwkellwp4lgycqi",
-    "enc_key": "rPKOIMvTQj_zBMxwNjWi3dmMgMH2dmq2uM5gUR8FzW4",
-    "enc_secret": "JTCj54dHP11PSP9D5rAwwWFs2IqYZAHnNb79K9evvjM",
-    "sign_key": "pB_Psw62IKTFDzUeeS6u3K2txK2eZaCEt9GRtPeM_No",
-    "sign_seed": "90ao0sjECTVnerMl7HRwTGt0OI_3Ak6yi0XtdqBQhmY"
+    "client": "c_cuvycnh3lyeqtm3m6rnf5t54se",
+    "enc_key": "sX0g7hlPtFu47lipDDQTkC1am4Vxqk0ecdr23Bb27Cs",
+    "enc_secret": "4zgzQvzpEbvexBCenem_BzECopsut4yBxRyS5hTAl-4",
+    "sign_key": "QLZoIYeWdQoGvyw3A5CSLAnyTa_VzHcbnLUIgjlK08U",
+    "sign_seed": "3VeFsfAGToJOt-4XWPvZo4jSJke5lth_jvAQt5jjFok"
   },
   "event_id": {
-    "id": "01M8QYE2809BY9ZMPV2H3GW7AA",
-    "randomness": "Svyf0tsURw4dSg",
+    "id": "01M8QYE28033P20PKFPNVKK6Q3",
+    "randomness": "GOwgWm-1dzma4w",
     "time": 1796100000000
   },
   "slot": {
     "logical_key": "total/2026-12-01",
-    "sign_seed": "90ao0sjECTVnerMl7HRwTGt0OI_3Ak6yi0XtdqBQhmY",
-    "slot": "gHcu_2BrAhFvAu9I92j7pg",
-    "slot_secret": "m6-nBJsPdtX2eTSNO2TY0XaaQ4HRPdlKU-C75y98IFI"
+    "sign_seed": "3VeFsfAGToJOt-4XWPvZo4jSJke5lth_jvAQt5jjFok",
+    "slot": "3COUCvfyGEBzHQg9VmVgJA",
+    "slot_secret": "r0V1_JREmqHc7kJL45lQ1aXiZUffpPTiXEdLxrZFkus"
   },
   "streams": [
     {
       "class": "summary",
-      "id": "s_sco7hhpwpbr6zpcecnw6gkragu",
+      "id": "s_5cl5qiuubwpiso3danl5axsgdq",
       "input": "mast/stream/v1\nsummary\n",
       "owner": null
     },
     {
       "class": "rules",
-      "id": "s_32n7aefux57owcnu666aqglaai",
+      "id": "s_lnsdsigguvjrrcui5dcwhrqmsy",
       "input": "mast/stream/v1\nrules\n",
       "owner": null
     },
     {
       "class": "state",
-      "id": "s_d4aago2zezx3kmkj225xpiji6a",
+      "id": "s_kwir62fcvj2g4w54uimq2ekrma",
       "input": "mast/stream/v1\nstate\n",
       "owner": null
     },
     {
       "class": "detail",
-      "id": "s_jhkxxspavqgkdprqa2wftndjua",
-      "input": "mast/stream/v1\ndetail\nc_gghazvp7f3qxwkellwp4lgycqi",
-      "owner": "c_gghazvp7f3qxwkellwp4lgycqi"
+      "id": "s_ri6ycmaxcznwatvrrygtb32obu",
+      "input": "mast/stream/v1\ndetail\nc_cuvycnh3lyeqtm3m6rnf5t54se",
+      "owner": "c_cuvycnh3lyeqtm3m6rnf5t54se"
     }
   ]
 }
