@@ -97,6 +97,14 @@ function Comparison({ today, usual, unit }: { today: number; usual: number; unit
   );
 }
 
+function friendlyRelayError(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.includes('transport error') || lower.includes('dns') || lower.includes('failed to fetch')) {
+    return 'Couldn’t reach the relay. Check your connection and relay address.';
+  }
+  return raw;
+}
+
 export function Today() {
   const tz = zone.value;
   const t = now.value;
@@ -207,7 +215,7 @@ export function Today() {
       {showSyncNotice && s?.relay_error && (
         <div class="today-notice" role="status" data-testid="sync-error-notice">
           <div class="today-notice-title warn">Not syncing</div>
-          <p class="small">{s.relay_error}</p>
+          <p class="small">{friendlyRelayError(s.relay_error)}</p>
           <p class="small">
             <a href={href('devices')}>View devices</a>
           </p>

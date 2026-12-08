@@ -662,6 +662,7 @@ main {
 .today-notice p {
   margin-top: 4px;
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .today-notice a {
