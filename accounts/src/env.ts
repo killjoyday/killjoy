@@ -1,6 +1,8 @@
 // Environment helpers for killjoy-accounts.
 // Reads optional OAuth secrets and runtime settings without leaking secrets.
 
+import { normalizeEmail } from "./db";
+
 export const DEFAULT_CONNECTOR_ORIGIN = "https://mcp.killjoy.day";
 
 export interface AccountsConfig {
@@ -16,6 +18,18 @@ export interface AccountsConfig {
   devEmailOutbox: boolean;
   google: { clientId: string; clientSecret: string } | null;
   github: { clientId: string; clientSecret: string } | null;
+  /**
+   * The app directories' reviewers sign in to an ordinary account holding
+   * sample data, by email address and a fixed code, with no inbox (see
+   * docs/plugins.md). Set only when both secrets are, and the code is six digits.
+   */
+  review: { email: string; code: string } | null;
+}
+
+function reviewSignIn(env: Env): { email: string; code: string } | null {
+  const email = normalizeEmail(strVar(env, "REVIEW_EMAIL"));
+  const code = strVar(env, "REVIEW_CODE");
+  return email && /^\d{6}$/.test(code) ? { email, code } : null;
 }
 
 function strVar(env: Env, key: string): string {
@@ -70,5 +84,6 @@ export function getConfig(env: Env, requestUrl: URL): AccountsConfig {
     // A provider whose client id is not configured is not offered.
     google: googleClientId ? { clientId: googleClientId, clientSecret: googleClientSecret } : null,
     github: githubClientId ? { clientId: githubClientId, clientSecret: githubClientSecret } : null,
+    review: reviewSignIn(env),
   };
 }

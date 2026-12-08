@@ -74,6 +74,10 @@
   // Optional Worker secrets (required when the corresponding *_CLIENT_ID is set):
   //   GOOGLE_CLIENT_SECRET
   //   GITHUB_CLIENT_SECRET
+  // Optional Worker secrets for the app directories' reviewers (docs/plugins.md); the
+  // review sign-in is off unless both are set and REVIEW_CODE is six digits:
+  //   REVIEW_EMAIL          - address that signs in with REVIEW_CODE and is never emailed
+  //   REVIEW_CODE           - fixed six-digit code for REVIEW_EMAIL
   "secrets": { "required": ["BUNDLE_KEY", "TICKET_SIGNING_KEY"] },
   // Never log query strings (OAuth callbacks and email links carry tokens in query params).
   "observability": {
