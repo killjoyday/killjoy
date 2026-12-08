@@ -3,8 +3,8 @@
 # Run locally with:
 #   cargo deny check advisories bans sources
 #
-# Licences are listed below for visibility (run `cargo deny check licenses`
-# manually), but CI does not enforce them until a licence for Killjoy is chosen.
+# Killjoy is MIT-licensed. The licences below are the ones its dependencies may
+# use (run `cargo deny check licenses` to check them).
 
 [graph]
 targets = [
@@ -45,10 +45,7 @@ ignore = [
 
 [licenses]
 version = 2
-# Killjoy has not chosen a licence yet. This allow-list records the permissive
-# licences currently present in the dependency tree so `cargo deny check
-# licenses` can be run for review; tighten and enforce in CI once a licence
-# is chosen.
+# Permissive licences compatible with Killjoy's MIT licence.
 confidence-threshold = 0.8
 allow = [
     "MIT",
@@ -64,7 +61,7 @@ allow = [
 ]
 
 [licenses.private]
-# Workspace crates are `publish = false` and have no licence yet.
+# Workspace crates are `publish = false`; they inherit MIT from the workspace.
 ignore = true
 
 [bans]

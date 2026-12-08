@@ -14,6 +14,12 @@ import { listToolsForGrant } from "../src/mcp.ts";
 
 const MCP_URL = "https://mcp.killjoy.day/mcp";
 
+// Anthropic's directory reads plugins/killjoy and refuses images and fonts, so
+// the OpenAI icons live in design/icons/export and are added when packaging.
+const images = import.meta.glob("../../plugins/killjoy/**/*.{png,jpg,jpeg,gif,webp,svg,ico,woff,woff2,ttf,otf}", {
+  eager: false,
+});
+
 const skills = import.meta.glob<string>("../../plugins/killjoy/skills/**/*.md", {
   query: "?raw",
   import: "default",
@@ -44,6 +50,9 @@ describe("Killjoy plugin", () => {
     expect(claudeManifest.version).toBe(manifest.version);
     expect(claudeManifest.author).toEqual(manifest.author);
     expect(claudeManifest.homepage).toBe(manifest.homepage);
+    expect(claudeManifest.repository).toBe(manifest.repository);
+    expect(claudeManifest.license).toBe("MIT");
+    expect(manifest.license).toBe("MIT");
   });
 
   it("points both MCP files at the hosted connector", () => {
@@ -109,9 +118,9 @@ describe("Killjoy plugin", () => {
     expect(extension.review).not.toHaveProperty("reviewer_instructions");
   });
 
-  it("keeps images and the icon field out of the Claude manifest, and has a README", () => {
-    // Anthropic's automated review refuses a bundle with images; the listing
-    // icon is uploaded in its portal instead.
+  it("keeps images out of the plugin and the icon field out of the Claude manifest, and has a README", () => {
+    // The Claude listing icon is uploaded in Anthropic's portal instead.
+    expect(Object.keys(images)).toEqual([]);
     expect(claudeManifest).not.toHaveProperty("icon");
     for (const field of ["documentationUrl", "supportUrl", "privacyPolicyUrl", "termsOfServiceUrl"] as const) {
       expect(new URL(claudeManifest[field]).protocol).toBe("https:");

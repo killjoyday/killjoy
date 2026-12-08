@@ -3,9 +3,20 @@
   "displayName": "Killjoy",
   "version": "0.1.0",
   "description": "Let Claude read your screen time and set Killjoy rules within the limits you choose.",
-  "author": { "name": "Killjoy", "url": "https://killjoy.day" },
+  "author": {
+    "name": "Killjoy",
+    "url": "https://killjoy.day"
+  },
   "homepage": "https://killjoy.day",
-  "keywords": ["screen time", "focus", "digital wellbeing", "app blocker", "site blocker"],
+  "repository": "https://github.com/killjoyday/killjoy",
+  "license": "MIT",
+  "keywords": [
+    "screen time",
+    "focus",
+    "digital wellbeing",
+    "app blocker",
+    "site blocker"
+  ],
   "documentationUrl": "https://killjoy.day/connector",
   "supportUrl": "https://killjoy.day/support",
   "privacyPolicyUrl": "https://killjoy.day/privacy",

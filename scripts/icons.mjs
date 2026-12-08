@@ -387,10 +387,11 @@ text('extension/src/ui/mark.svg', `${svg(mono(SMALL, '#000'), { title: false })}
 
 // The plugin for AI app directories (plugins/killjoy): the listing logo and
 // the small icon ChatGPT shows in its composer. Full squares, since each
-// directory cuts its own shape. Only the OpenAI package carries them; the
-// Claude listing icon is uploaded in Anthropic's portal (docs/plugins.md).
-png('plugins/killjoy/assets/logo.png', fullBig, 512);
-png('plugins/killjoy/assets/composer-icon.png', svg(tile(SMALL, { corner: 0 })), 128);
+// directory cuts its own shape. They live here, not in plugins/killjoy,
+// because Anthropic's directory reads that folder and refuses images;
+// scripts/plugin-package.sh puts them in the OpenAI package (docs/plugins.md).
+png('design/icons/export/plugin-logo-512.png', fullBig, 512);
+png('design/icons/export/plugin-composer-128.png', svg(tile(SMALL, { corner: 0 })), 128);
 
 if (check) {
   if (stale.length) {

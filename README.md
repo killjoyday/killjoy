@@ -28,3 +28,7 @@ killjoy limit --target category:video --per-day 45m --name Video
 ```
 
 Rules take a day to retire unless you say otherwise (`--retire-delay`). [docs/linux.md](docs/linux.md) covers configuration, what each desktop supports, and troubleshooting.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

@@ -3,9 +3,20 @@
   "name": "killjoy",
   "version": "0.1.0",
   "description": "Let ChatGPT read your screen time and set Killjoy rules within the limits you choose.",
-  "author": { "name": "Killjoy", "url": "https://killjoy.day" },
+  "author": {
+    "name": "Killjoy",
+    "url": "https://killjoy.day"
+  },
   "homepage": "https://killjoy.day",
-  "keywords": ["screen time", "focus", "digital wellbeing", "app blocker", "site blocker"],
+  "repository": "https://github.com/killjoyday/killjoy",
+  "license": "MIT",
+  "keywords": [
+    "screen time",
+    "focus",
+    "digital wellbeing",
+    "app blocker",
+    "site blocker"
+  ],
   "extensions": {
     "com.openai": {
       "interface": {
@@ -14,7 +25,10 @@
         "longDescription": "Killjoy blocks apps and sites on your phone, computer and browser by rules you set, and holds you to them. A rule can't be dropped the moment it gets inconvenient: removing or loosening one waits out a delay you chose when you made it, which is rather the point.\n\nThis plugin connects ChatGPT to your Killjoy account. It can tell you where your time went, across all your devices, and whether something is blocked right now and why. When you ask, it can add a block or a daily limit, which applies at once, or suggest a change for you to confirm on one of your devices. It can't remove or loosen a rule on the spot, so it can't be talked out of your rules any more than you can.\n\nYou can also make a rule that ChatGPT may open for you on a condition you write when you make it, such as \"open Reddit for 20 minutes once I've done my reading\". It judges that condition as written, and being asked nicely is not the condition being met.\n\nWhen you connect, you choose what ChatGPT is allowed to do. You can see and remove the connection on any of your devices or on your account page at accounts.killjoy.day. You need a Killjoy account with at least one device set up.",
         "developerName": "Killjoy",
         "category": "Productivity",
-        "capabilities": ["Read", "Write"],
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
         "websiteURL": "https://killjoy.day",
         "supportURL": "https://killjoy.day/support",
         "privacyPolicyURL": "https://killjoy.day/privacy",
