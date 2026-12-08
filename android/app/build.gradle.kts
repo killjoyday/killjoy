@@ -58,8 +58,18 @@ android {
         applicationId = killjoyApplicationId
         minSdk = 28
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("full") {
+            dimension = "distribution"
+        }
+        create("play") {
+            dimension = "distribution"
+        }
     }
 
     signingConfigs {
@@ -74,8 +84,10 @@ android {
     }
 
     // scripts/android-build-core.sh builds the core for both ABIs. Debug builds
-    // carry both, so they run on the x86_64 emulator; release builds are for
-    // phones and carry arm64 only.
+    // carry both so they run on the x86_64 emulator; the Play release bundle
+    // carries both (Google Play splits per device); the direct-install full
+    // release APK is for phones and carries arm64-v8a only (x86_64 is excluded
+    // below via androidComponents).
     buildTypes {
         debug {
             // -Pkilljoy.abis=x86_64 leaves the other ABI out: about half the
@@ -85,7 +97,7 @@ android {
         }
         release {
             isMinifyEnabled = false
-            ndk { abiFilters += "arm64-v8a" }
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
             signingConfig = signingConfigs.findByName("release")
         }
     }
@@ -105,13 +117,20 @@ android {
     }
 }
 
+androidComponents {
+    onVariants(selector().withBuildType("release").withFlavor("distribution" to "full")) { variant ->
+        variant.packaging.jniLibs.excludes.add("**/x86_64/**")
+    }
+}
+
 kotlin {
     jvmToolchain(17)
 }
 
 // Each variant's tasks exist only once Android has configured it.
-for ((variant, task) in buildRustCore) {
-    tasks.matching { it.name == "pre${variant.replaceFirstChar(Char::uppercase)}Build" }
+for ((buildType, task) in buildRustCore) {
+    val suffix = "${buildType.replaceFirstChar(Char::uppercase)}Build"
+    tasks.matching { it.name.startsWith("pre") && it.name.endsWith(suffix) }
         .configureEach { dependsOn(task) }
 }
 

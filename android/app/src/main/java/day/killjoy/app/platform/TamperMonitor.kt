@@ -17,10 +17,11 @@ object TamperMonitor {
     fun check(context: Context) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val wasGranted = prefs.getStringSet(GRANTED, emptySet()).orEmpty()
-        val granted = Requirement.entries.filter { it.isGranted(context) }.map { it.name }.toSet()
+        val granted = Requirement.available.filter { it.isGranted(context) }.map { it.name }.toSet()
         val now = System.currentTimeMillis()
         for (lost in wasGranted - granted) {
-            report("${Requirement.valueOf(lost).title} was turned off", now)
+            val req = Requirement.available.firstOrNull { it.name == lost } ?: continue
+            report("${req.title} was turned off", now)
         }
         if (granted != wasGranted) prefs.edit().putStringSet(GRANTED, granted).apply()
     }

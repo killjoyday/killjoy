@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import day.killjoy.app.BuildCapabilities
 import day.killjoy.app.KilljoyApp
 import day.killjoy.app.core.Killjoy
 import day.killjoy.app.platform.Requirement
@@ -84,7 +85,8 @@ fun Onboarding(nav: Nav) {
     val context = LocalContext.current
     val revision by Killjoy.revision.collectAsState()
     var step by rememberSaveable { mutableIntStateOf(0) }
-    val steps = asks.size + 2
+    val activeAsks = remember { asks.filter { it.requirement in Requirement.available } }
+    val steps = activeAsks.size + 2
     val now = rememberNow(1_000)
     val accountLinked = rememberPolled(5_000, revision) {
         runCatching {
@@ -143,33 +145,47 @@ fun Onboarding(nav: Nav) {
             }
         }
 
-        step <= asks.size -> {
-            val ask = asks[step - 1]
+        step <= activeAsks.size -> {
+            val ask = activeAsks[step - 1]
+            val disclosure = disclosureFor(ask.requirement)
             val granted = remember(now, step) { ask.requirement.isGranted(context) }
             val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
                 if (!allowed) openSettings(context, ask.requirement)
             }
+            val openLabel = if (disclosure != null) "Agree and open settings" else "Open settings"
+            val skipLabel = if (disclosure != null) "Decline" else "Not now"
             Page(
                 onBack = { step -= 1 },
                 footer = {
                     if (granted) {
                         PrimaryButton("Continue") { step += 1 }
                     } else {
-                        PrimaryButton("Open settings") {
+                        PrimaryButton(openLabel) {
                             if (ask.requirement == Requirement.Notifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 askPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                             } else {
                                 openSettings(context, ask.requirement)
                             }
                         }
-                        TextAction("Not now", color = colors.soft) { step += 1 }
+                        TextAction(skipLabel, color = colors.soft) { step += 1 }
                     }
                 },
             ) {
                 Quiet("Step $step of ${steps - 1}", Modifier.padding(top = 4.dp, bottom = 12.dp))
                 Text(ask.title, style = KilljoyType.headline, color = colors.ink)
                 Gap(12.dp)
-                Text(ask.body, style = KilljoyType.body, color = colors.ink)
+                if (disclosure != null && !granted) {
+                    for ((index, paragraph) in disclosure.paragraphs.withIndex()) {
+                        if (index > 0) Gap(10.dp)
+                        Text(paragraph, style = KilljoyType.body, color = colors.ink)
+                    }
+                } else {
+                    Text(ask.body, style = KilljoyType.body, color = colors.ink)
+                    if (ask.requirement == Requirement.Battery && !BuildCapabilities.directBatteryExemption && !granted) {
+                        Gap(8.dp)
+                        Quiet("In battery settings, find Killjoy and set it to Unrestricted.")
+                    }
+                }
                 Gap(14.dp)
                 if (granted) {
                     Text("Enabled", style = KilljoyType.strong, color = colors.ink)

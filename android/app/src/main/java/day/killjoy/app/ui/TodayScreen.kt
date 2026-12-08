@@ -80,6 +80,18 @@ fun TodayScreen(nav: Nav) {
     }
     val now = rememberNow(30_000)
     val words = remember { RuleWords { Apps.label(context, it) } }
+    var showAccessibilityDisclosure by remember { mutableStateOf(false) }
+
+    if (showAccessibilityDisclosure) {
+        DisclosureDialog(
+            requirement = Requirement.Accessibility,
+            onAgree = {
+                showAccessibilityDisclosure = false
+                openSettings(context, Requirement.Accessibility)
+            },
+            onDecline = { showAccessibilityDisclosure = false },
+        )
+    }
 
     Page {
         if (data == null) return@Page
@@ -172,7 +184,7 @@ fun TodayScreen(nav: Nav) {
                     "Turn on the accessibility service so Killjoy can detect open apps and enforce rules.",
                     "Turn on",
                     color = if (!pinkUsed) colors.pink else colors.ink,
-                ) { context.startActivity(Requirement.Accessibility.settingsIntent(context)) }
+                ) { showAccessibilityDisclosure = true }
             }
             TodayRules(nav, data.rules, words, now)
         }

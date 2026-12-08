@@ -18,9 +18,15 @@ cargo install cargo-ndk
 Then, from the repository root:
 
 ```sh
-scripts/android-build-app.sh                   # ./gradlew :app:assembleDebug with ANDROID_HOME set
-scripts/android-build-app.sh :app:installDebug # build and install on the connected device
+scripts/android-build-app.sh                       # ./gradlew :app:assembleFullDebug with ANDROID_HOME set
+scripts/android-build-app.sh :app:installFullDebug # build and install on the connected device
+scripts/android-build-app.sh :app:assemblePlayDebug # build the Google Play flavour (debug)
 ```
+
+There are two product flavours: `full` (direct install, with location, device
+admin, and direct battery exemption) and `play` (Google Play build, leaving out
+location, device admin, and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`; see
+`docs/android-play.md`).
 
 A debug build carries the core for arm64 and x86_64. Add `-Pkilljoy.abis=x86_64`
 to leave one out, which roughly halves the APK for an emulator short of space.
@@ -58,14 +64,29 @@ Its doc comment lists the control requests.
 
 ## Installing on a phone
 
-Release builds are for real phones: arm64 only, signed with the release key.
+Direct-install release builds (`full`) are for real phones: arm64 only, signed
+with the release key.
 
 ```sh
-scripts/android-build-app.sh :app:assembleRelease
+scripts/android-build-app.sh :app:assembleFullRelease
 adb pair <ip:port>        # once per phone: Developer options > Wireless debugging > Pair device with pairing code
 adb connect <ip:port>     # the address at the top of the Wireless debugging screen
-adb install -r android/app/build/outputs/apk/release/app-release.apk
+adb install -r android/app/build/outputs/apk/full/release/app-full-release.apk
 ```
+
+### Google Play build (`play`)
+
+The Play App Bundle (`play` flavour) carries both `arm64-v8a` and `x86_64`,
+signed with the same upload key for Play App Signing:
+
+```sh
+scripts/android-build-app.sh :app:bundlePlayRelease
+# android/app/build/outputs/bundle/playRelease/app-play-release.aab
+```
+
+See `docs/android-play.md` for policy compliance, flavour differences, store
+assets, and what must happen before location or uninstall protection returns to
+Play.
 
 Install with `adb` and not by opening the APK on the phone. Android 13 and
 later treat an APK opened from a browser or file manager as restricted, and

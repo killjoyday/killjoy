@@ -13,6 +13,7 @@ import android.os.Process
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import androidx.core.app.NotificationManagerCompat
+import day.killjoy.app.BuildCapabilities
 
 /** A permission or setting Killjoy needs, how to tell it is granted, and where to grant it. */
 enum class Requirement(val title: String, val why: String) {
@@ -62,7 +63,8 @@ enum class Requirement(val title: String, val why: String) {
         NotificationAccess ->
             context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
         DeviceAdmin ->
-            context.getSystemService(DevicePolicyManager::class.java).isAdminActive(KilljoyDeviceAdmin.component(context))
+            BuildCapabilities.deviceAdmin &&
+                context.getSystemService(DevicePolicyManager::class.java).isAdminActive(KilljoyDeviceAdmin.component(context))
         Notifications ->
             NotificationManagerCompat.from(context).areNotificationsEnabled()
         Battery ->
@@ -88,11 +90,18 @@ enum class Requirement(val title: String, val why: String) {
                 .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, why)
             Notifications -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            Battery -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri)
+            Battery -> if (BuildCapabilities.directBatteryExemption) {
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri)
+            } else {
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            }
         }
     }
 
     companion object {
-        fun missing(context: Context): List<Requirement> = entries.filterNot { it.isGranted(context) }
+        val available: List<Requirement>
+            get() = entries.filter { it != DeviceAdmin || BuildCapabilities.deviceAdmin }
+
+        fun missing(context: Context): List<Requirement> = available.filterNot { it.isGranted(context) }
     }
 }

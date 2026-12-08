@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import day.killjoy.app.BuildCapabilities
 import day.killjoy.app.KilljoyApp
 import day.killjoy.app.core.Killjoy
 import day.killjoy.app.platform.AndroidPlatform
@@ -60,7 +61,19 @@ fun SettingsScreen(nav: Nav) {
     val context = LocalContext.current
     val revision by Killjoy.revision.collectAsState()
     val now = rememberNow(1_000)
-    val granted = remember(now) { Requirement.entries.associateWith { it.isGranted(context) } }
+    val granted = remember(now) { Requirement.available.associateWith { it.isGranted(context) } }
+    var pendingDisclosure by remember { mutableStateOf<Requirement?>(null) }
+
+    pendingDisclosure?.let { requirement ->
+        DisclosureDialog(
+            requirement = requirement,
+            onAgree = {
+                pendingDisclosure = null
+                openSettings(context, requirement)
+            },
+            onDecline = { pendingDisclosure = null },
+        )
+    }
     val accountData = rememberPolled(4_000, revision) { at ->
         SettingsAccountData(
             status = Killjoy.device.status(),
@@ -160,6 +173,7 @@ fun SettingsScreen(nav: Nav) {
         Fact(
             "Wi-Fi",
             when {
+                !BuildCapabilities.location -> "Unavailable in this build"
                 wifiNow == null && !ContextObserver.hasFineLocationPermission(context) -> "Location needed"
                 wifiNow.isNullOrBlank() -> "Not connected"
                 else -> wifiNow
@@ -174,13 +188,19 @@ fun SettingsScreen(nav: Nav) {
         TextAction("Manage places and sensors") { nav.go(Route.Places) }
 
         Heading("Permissions")
-        for (requirement in Requirement.entries) {
+        for (requirement in Requirement.available) {
             val on = granted[requirement] == true
             Row(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClickLabel = if (on) "Open settings" else "Turn on", role = Role.Button) { openSettings(context, requirement) }
+                    .clickable(onClickLabel = if (on) "Open settings" else "Turn on", role = Role.Button) {
+                        if (!on && disclosureFor(requirement) != null) {
+                            pendingDisclosure = requirement
+                        } else {
+                            openSettings(context, requirement)
+                        }
+                    }
                     .padding(vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -216,6 +236,7 @@ fun SettingsScreen(nav: Nav) {
         ServiceState.lastTamper?.let { Fact("Last interference", it, if (!pinkUsed) colors.pink else colors.ink) }
         Gap(8.dp)
         TextAction("Run setup again") { nav.go(Route.Onboarding) }
+        TextAction("Privacy policy", color = colors.soft) { openCustomTab(context, Killjoy.PRIVACY_URL) }
     }
 }
 

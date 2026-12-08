@@ -53,6 +53,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import day.killjoy.app.BuildCapabilities
 import day.killjoy.app.KilljoyApp
 import day.killjoy.app.core.Killjoy
 import day.killjoy.app.platform.ContextObserver
@@ -213,17 +214,19 @@ fun PlacesScreen(nav: Nav) {
                 }
                 Divider()
                 val wifiLabel = when {
+                    !BuildCapabilities.location -> "Unavailable in this build"
                     wifiEntry == null && !hasFine -> "Hidden (needs location)"
                     wifiEntry.isNullOrBlank() -> "Not on Wi-Fi"
                     else -> wifiEntry
                 }
-                Fact("Wi-Fi", wifiLabel, if (!wifiEntry.isNullOrBlank()) colors.ink else colors.soft)
+                Fact("Wi-Fi", wifiLabel, if (BuildCapabilities.location && !wifiEntry.isNullOrBlank()) colors.ink else colors.soft)
                 Fact(
                     "Focus mode",
                     if (focusEntry == "dnd") "Do Not Disturb on" else "Off",
                     if (focusEntry == "dnd") colors.ink else colors.soft,
                 )
                 val locationLabel = when {
+                    !BuildCapabilities.location -> "Unavailable in this build"
                     !hasLoc -> "Permission off"
                     !locEnabled -> "Location off in Android"
                     userLoc != null -> {
@@ -237,12 +240,15 @@ fun PlacesScreen(nav: Nav) {
                     "Location",
                     locationLabel,
                     when {
+                        !BuildCapabilities.location -> colors.soft
                         (!hasLoc || !locEnabled) && error == null && confirmingRemove == null -> colors.pink
                         userLoc != null -> colors.ink
                         else -> colors.soft
                     },
                 )
-                if (!hasFine) {
+                if (!BuildCapabilities.location) {
+                    Quiet("This version of Killjoy can't tell where this phone is or read its Wi-Fi network. Rules that depend on a place or Wi-Fi fail closed on this phone.")
+                } else if (!hasFine) {
                     Quiet("Location access lets Killjoy match GPS areas and read the current Wi-Fi network name. Only your latest position is kept; no history is stored.")
                     TextAction("Allow location access") { requestLocationPermission() }
                 } else if (!locEnabled) {
@@ -686,7 +692,11 @@ private fun PlaceMapEditor(
             }
         }
         if (circlesToSave.isEmpty() && stagedWifis.isEmpty()) {
-            error = "Tap on the map (or tap “My location”) to demarcate at least one area."
+            error = if (BuildCapabilities.location) {
+                "Tap on the map (or tap “My location”) to demarcate at least one area."
+            } else {
+                "Tap on the map to demarcate at least one area."
+            }
             return
         }
         busy = true
@@ -831,7 +841,11 @@ private fun PlaceMapEditor(
                 statusNote = null
                 error = null
             },
-            onMyLocationClick = { requestOrRun("gps") { captureGps(recenter = true) } },
+            onMyLocationClick = if (BuildCapabilities.location) {
+                { requestOrRun("gps") { captureGps(recenter = true) } }
+            } else {
+                null
+            },
         )
         Gap(8.dp)
         Row(
@@ -1049,12 +1063,20 @@ private fun PlaceMapEditor(
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                TextAction("Use current Wi-Fi") { requestOrRun("wifi", ::captureWifi) }
+                if (BuildCapabilities.location) {
+                    TextAction("Use current Wi-Fi") { requestOrRun("wifi", ::captureWifi) }
+                }
                 if (wifiInput.trim().isNotEmpty()) {
                     TextAction("+ Add Wi-Fi") { if (!busy) addWifiZone() }
                 }
             }
-            Quiet("Optional: if you add a Wi-Fi network too, this place matches indoors even when GPS is weak.")
+            Quiet(
+                if (BuildCapabilities.location) {
+                    "Optional: if you add a Wi-Fi network too, this place matches indoors even when GPS is weak."
+                } else {
+                    "This version of Killjoy can't read this phone's Wi-Fi network; a Wi-Fi network added here only matches on other devices."
+                },
+            )
         }
     }
 }

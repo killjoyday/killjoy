@@ -15,7 +15,7 @@ Killjoy is a cross-device screen time system. Read `docs/spec.md` for what it do
 
 - Rust builds and tests run on the build VM: `rcargo test -p <crate>`, `rcargo clippy --all-targets`. Run `cargo fmt --all` and anything that edits files (including `Cargo.lock`) with local `cargo`.
 - Relay: `pnpm install` in `relay/`, then `pnpm test` and `pnpm typecheck`.
-- Android: `./gradlew :app:assembleDebug` in `android/`.
+- Android: `./gradlew :app:assembleFullDebug` in `android/` (or `:app:assemblePlayDebug` / `:app:bundlePlayRelease`).
 - Never put checkouts, installs or build output under `/tmp`.
 
 ## Conventions
