@@ -14,14 +14,6 @@ export interface SettingsProps {
   onRunSetup?: () => void;
 }
 
-function relayHost(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
-}
-
 /**
  * Settings hub matching Android's `SettingsScreen.kt`: Account and devices,
  * Places, Usage & data links, This device/browser, Time, and About.
@@ -87,8 +79,8 @@ export function Settings({ incognitoAllowed, onRunSetup }: SettingsProps = {}) {
         {!s.account ? (
           <>
             <p class="muted">
-              This {isBrowser ? 'browser' : 'device'} isn’t linked to an account. Link one to sync rules and limits across
-              your devices.
+              This {isBrowser ? 'browser' : 'device'} isn’t signed in. Sign in to sync rules and limits across your
+              devices.
             </p>
             <div class="action-links">
               <a href={href('account')}>Account</a>
@@ -112,18 +104,17 @@ export function Settings({ incognitoAllowed, onRunSetup }: SettingsProps = {}) {
           <>
             {extra.data?.signIn && (
               <Fact
-                label="Sign-in"
-                value={extra.data.signIn.signed_in ? 'Attached' : 'Not attached'}
+                label="Account"
+                value={extra.data.signIn.signed_in ? 'Signed in' : 'Pairing only'}
                 tone={extra.data.signIn.signed_in ? 'ink' : undefined}
               />
             )}
-            <Fact label="Devices" value={activeDevices === 1 ? '1 device' : `${activeDevices} linked`} />
+            <Fact label="Devices" value={activeDevices === 1 ? '1 device' : `${activeDevices} devices`} />
             <Fact
               label="Sync"
               value={s.account.connected ? 'Connected' : s.account.last_heard ? `Offline (${relative(s.account.last_heard, t)})` : 'Offline'}
               tone={s.account.connected ? 'ink' : 'sun'}
             />
-            <Fact label="Relay" value={relayHost(s.account.relay)} />
             {!s.account.connected && s.relay_error && <p class="small warn">{s.relay_error}</p>}
             <div class="action-links">
               <a href={href('account')}>Account</a>

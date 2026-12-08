@@ -106,6 +106,43 @@ Create an account on a relay and make this device its first. Without an account 
 
 Body `{ "relay", "signup_token", "device_name" }`. Response `{ "account": "a_…", "person": "p_…", "device": "c_…" }`. `conflict` if the device already has an account.
 
+### `GET /account/status`
+
+Whether this device has an account, whether sign-in is active (`signed_in`, `keeper`), whether this device may turn on sign-in (`can_attach`, `attach_blocked_reason`), the configured `accounts_url`, and any active sign-in link (`link`).
+
+### `POST /account/link/start`
+
+Start a sign-in link against the accounts service (`docs/accounts.md`). Body:
+
+```jsonc
+{
+  "purpose": "join",             // "join" or "attach"
+  "accounts_url": "https://…",   // optional; defaults to https://accounts.killjoy.day
+  "device_name": "laptop",       // optional
+  "return": "http://127.0.0.1:47310/account/return" // optional same-device return target ("tab" or allowlisted URL)
+}
+```
+
+Response `{ "id", "url", "check_code"?, "purpose", "expires_at" }`. When `"return"` is set, `check_code` is omitted and the node waits for `POST /account/link/complete` instead of polling `/answer` without a code. When `"return"` is omitted, `check_code` is included for other-device confirmation and the node polls until answered.
+
+### `POST /account/link/complete`
+
+Deliver the single-use return `code` for a waiting same-device link. Body `{ "id", "code" }`. Response `{}`. `not_found` if no matching link is waiting; `conflict` if the link is not a same-device link or already received a code; `bad_request` if `code` is empty.
+
+On the loopback dashboard transport, `GET /account/return?link=<id>&code=<code>` is served without the bearer token so the browser can return directly from the accounts service. It calls `complete_account_link` and returns a plain HTML page ("Signed in — you can close this tab") that never echoes `code` or `link`.
+
+### `GET /account/link`
+
+Current state of the active sign-in link (`waiting` with optional `check_code`, `done`, `failed`, or `cancelled`). `not_found` if none has been started.
+
+### `POST /account/link/cancel`
+
+Cancel a waiting sign-in link. Response `{ "id" }`.
+
+### `POST /account/detach`
+
+Revoke this account's keeper on the relay and rotate stream keys so the accounts service can no longer read new data or admit new devices. Response `{ "revoked": ["c_…"] }`.
+
 ### `POST /pairing/start`
 
 On a new device, or on a revoked device rejoining the account. Body `{ "relay", "device_name" }`. Response `{ "code": "WXYZ-2345", "expires_at": ms }`: the code to show, and when the relay forgets it. The node then waits for an existing device to accept. `conflict` if the device already has an active (non-revoked) account; a revoked device generates a fresh client identity for the pairing and still refuses to switch to a different account while unretired blocks exist.
@@ -649,6 +686,11 @@ Response:
 |---|---|
 | `killjoy status` | `GET /status` |
 | `killjoy account create --relay --signup-token --device-name` | `POST /account` |
+| `killjoy account status` | `GET /account/status` |
+| `killjoy account sign-in [--no-open --accounts-url --device-name]` | Binds an ephemeral `127.0.0.1:<port>/return` listener when a browser can open, calls `POST /account/link/start` with `return`, opens the browser, forwards `?link=&code=` to `POST /account/link/complete`, and waits for `GET /account/link`; falls back to printing the URL and check code with `--no-open` or no browser |
+| `killjoy account attach [--no-open --accounts-url]` | Same as `sign-in`, with `purpose: "attach"` for an existing account |
+| `killjoy account detach [--yes]` | Prompts unless `--yes`, then `POST /account/detach` |
+| `killjoy account cancel` | `POST /account/link/cancel` |
 | `killjoy pair start --relay --device-name` | `POST /pairing/start`, then polls `GET /pairing` each second until done, failed or expired |
 | `killjoy pair accept <code> [--kind --read --write --rule-cap --expires --yes]` | `POST /pairing/inspect` (displays kind, name and grant summary and prompts unless `--yes`), then `POST /pairing/accept` |
 | `killjoy pair join <code> --relay --device-name` | `POST /pairing/join`, then polls `GET /pairing` as `killjoy pair start` does |

@@ -158,28 +158,26 @@ async function main() {
     // ------------------------------------------------------------------
     await sendControl(sw, { action: "reset", preset: "none" });
     await page.goto(extUrl("app.html"), { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: /Sign in/i }).waitFor({ state: "visible" });
-    await page.getByRole("button", { name: /Pair with a device/i }).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: /^Sign in$/i }).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: /Use another device to sign in/i }).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Use on this browser only/i }).waitFor({ state: "visible" });
     if (SAVE_SHOTS) await page.screenshot({ path: path.join(SHOTS_DIR, "first-run-light.png") });
     console.log("PASS: First run landing shows all three Android choices");
 
-    // 1a. Sign-in flow with check code
+    // 1a. Same-device sign-in (no check code), fallback to other device, and auto-entry to Today
     const newTabPromise = context.waitForEvent("page");
     await page.getByRole("button", { name: /^Sign in$/i }).click();
-    await page.getByText("482-917").waitFor({ state: "visible" });
+    await page.getByText(/Finish signing in in the tab that opened/i).waitFor({ state: "visible" });
     const signInTab = await newTabPromise;
     await signInTab.close();
     await sendControl(sw, { action: "complete_link" });
-    await page.getByRole("button", { name: /^Go to Today$/i }).waitFor({ state: "visible", timeout: 8000 });
-    await page.getByRole("button", { name: /^Go to Today$/i }).click();
     await page.getByRole("heading", { name: "Today" }).waitFor({ state: "visible", timeout: 8000 });
-    console.log("PASS: First run Sign in shows check code, opens tab, and enters Today on completion");
+    console.log("PASS: First run Sign in opens tab with no check code and enters Today on completion");
 
     // 1b. Pair with a device flow
     await sendControl(sw, { action: "reset", preset: "none" });
     await page.goto(extUrl("app.html"), { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: /Pair with a device/i }).click();
+    await page.getByRole("button", { name: /Use another device to sign in/i }).click();
     await page.getByRole("button", { name: /Get pairing code/i }).click();
     await page.getByText(/KILL\s*729K/).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Cancel/i }).click();

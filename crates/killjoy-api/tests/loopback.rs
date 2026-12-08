@@ -38,6 +38,7 @@ fn scratch(name: &str) -> PathBuf {
 
 struct Server {
     addr: SocketAddr,
+    backend: FakeBackend,
     stop: Option<oneshot::Sender<()>>,
     done: tokio::task::JoinHandle<std::io::Result<()>>,
 }
@@ -49,10 +50,11 @@ impl Server {
         let mut options =
             LoopbackOptions::new(Token::new(TOKEN).unwrap()).address_file(address_file.clone());
         options.assets = assets;
+        let backend = FakeBackend::new();
         let (stop, stopped) = oneshot::channel::<()>();
         let done = tokio::spawn(serve_tcp(
             "127.0.0.1:0".parse().unwrap(),
-            Arc::new(FakeBackend::new()),
+            Arc::new(backend.clone()),
             options,
             async move {
                 let _ = stopped.await;
@@ -68,6 +70,7 @@ impl Server {
         }
         Self {
             addr: addr.expect("the server writes its address"),
+            backend,
             stop: Some(stop),
             done,
         }
@@ -452,4 +455,57 @@ fn dashboard_url_reads_both_files() {
         loopback::dashboard_url(&socket).unwrap(),
         format!("http://127.0.0.1:47310/?token={TOKEN}")
     );
+}
+
+#[tokio::test]
+async fn account_return_completes_same_device_link_without_bearer_and_never_echoes_code() {
+    use killjoy_api::{AccountLinkState, Backend, StartAccountLink};
+    use killjoy_model::LinkPurpose;
+
+    let server = Server::start("account-return", ASSETS).await;
+    let started = server
+        .backend
+        .start_account_link(StartAccountLink {
+            purpose: LinkPurpose::Join,
+            accounts_url: None,
+            device_name: "laptop".into(),
+            return_to: Some(format!("http://{}/account/return", server.host())),
+        })
+        .await
+        .unwrap();
+    assert_eq!(started.check_code, None);
+
+    // Cross-site top-level navigation from accounts.killjoy.day has no bearer token.
+    let secret = "SECRET_ONE_TIME_CODE_XYZ";
+    let res = server
+        .send(
+            "GET",
+            &format!("/account/return?link={}&code={secret}", started.id),
+            &[
+                ("Host", server.host()),
+                ("Sec-Fetch-Site", "cross-site".into()),
+            ],
+        )
+        .await;
+    assert_eq!(res.status, 200);
+    assert!(res.body.contains("Signed in"));
+    assert!(!res.body.contains(secret));
+    assert_eq!(res.header("cache-control"), Some("no-store"));
+
+    assert!(matches!(
+        server.backend.account_link().await.unwrap(),
+        AccountLinkState::Done { .. }
+    ));
+
+    // Replaying or calling with no waiting link returns 400.
+    let replay = server
+        .send(
+            "GET",
+            &format!("/account/return?link={}&code={secret}", started.id),
+            &[("Host", server.host())],
+        )
+        .await;
+    assert_eq!(replay.status, 400);
+    assert!(!replay.body.contains(secret));
+    server.stop().await;
 }

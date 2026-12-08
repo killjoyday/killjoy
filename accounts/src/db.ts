@@ -64,6 +64,9 @@ export interface LinkRow {
   enc_key: string | null;
   app_host: string | null;
   return_to: string | null;
+  code_hash: string | null;
+  code_used_at: number | null;
+  attach_key_enc: string | null;
   created_at: number;
   expires_at: number;
 }

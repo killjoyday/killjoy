@@ -86,6 +86,17 @@ rules and history:
 Debug builds use the same application id but the machine's debug key, so a
 debug build can't replace a release build or the other way round.
 
+### Sign-in App Link
+
+Sign-in opens `https://accounts.killjoy.day/link/{id}` in a Chrome Custom Tab
+with `return: "https://accounts.killjoy.day/app/return"`. The manifest declares
+an `android:autoVerify="true"` intent filter for `/app/return`, matched by
+`https://accounts.killjoy.day/.well-known/assetlinks.json` (which lists both the
+release and debug SHA-256 signing fingerprints via Worker vars in
+`accounts/wrangler.jsonc`). Debug builds also merge
+`app/src/debug/AndroidManifest.xml` so emulator tests can target a local
+`wrangler dev` accounts Worker over loopback without touching production.
+
 If Killjoy is a device admin on the phone, Android refuses to uninstall it until
 that is turned off in Settings (Security > Device admin apps).
 

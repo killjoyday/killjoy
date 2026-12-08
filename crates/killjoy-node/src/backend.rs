@@ -33,6 +33,10 @@ impl Backend for Node {
         Ok(Node::start_account_link(self, request).await?)
     }
 
+    async fn complete_account_link(&self, request: CompleteAccountLink) -> Result<(), ApiError> {
+        Ok(Node::complete_account_link(self, request).await?)
+    }
+
     async fn cancel_account_link(&self) -> Result<AccountLinkCancelled, ApiError> {
         Ok(Node::cancel_account_link(self).await?)
     }

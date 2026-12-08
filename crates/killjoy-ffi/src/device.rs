@@ -13,10 +13,10 @@ use killjoy_model::{
     Report, RuleId, RuleKind, RuleTime, SessionKind, StreamClass, TimeMs,
 };
 use killjoy_node::api::{
-    AcceptPairing, AccountLinkState, AdmitPerson, AnswerUnlock, CreateAccount, DecideQuery,
-    DeclineProposal, DeviceInfo, EventsQuery, InspectPairing, Interval, JoinAsPerson, NewEvent,
-    NewRule, Order, PairingState, RequestUnlock, RuleState, StartAccountLink, StartPairing,
-    UnlockRequestsQuery, UsageDetailQuery, WatchMessage, WayUse,
+    AcceptPairing, AccountLinkState, AdmitPerson, AnswerUnlock, CompleteAccountLink, CreateAccount,
+    DecideQuery, DeclineProposal, DeviceInfo, EventsQuery, InspectPairing, Interval, JoinAsPerson,
+    NewEvent, NewRule, Order, PairingState, RequestUnlock, RuleState, StartAccountLink,
+    StartPairing, UnlockRequestsQuery, UsageDetailQuery, WatchMessage, WayUse,
 };
 use killjoy_node::clock::Clock;
 use killjoy_node::{Node, NodeConfig};
@@ -784,53 +784,63 @@ impl Device {
         &self,
         accounts_url: Option<String>,
         device_name: String,
+        return_to: Option<String>,
     ) -> Result<AccountLinkStartedView, DeviceError> {
-        self.start_account_link_inner(killjoy_model::LinkPurpose::Join, accounts_url, device_name)
+        self.start_account_link_inner(
+            killjoy_model::LinkPurpose::Join,
+            accounts_url,
+            device_name,
+            return_to,
+        )
     }
 
     /// Starts creating a brand-new Killjoy account on a standalone (or revoked)
     /// phone through the accounts service (`purpose = "attach"`).
     ///
-    /// The accounts page returns a signed `signup_ticket`; the core creates the
-    /// account on the ticket's relay, creates a keeper, seals the bundle to the
-    /// browser page's ephemeral key, uploads it, and erases the keeper's keys.
-    ///
-    /// Pass `accounts_url = None` to use the default (`https://accounts.killjoy.day`).
-    /// Then open `started.url` in a Custom Tab, show `started.check_code`, and
-    /// poll [`Device::account_link_state`] until `Done` / `Failed` / `Cancelled`.
+    /// Pass `return_to = Some("https://accounts.killjoy.day/app/return")` for
+    /// same-device sign-in with an App Link return, or `None` for other-device
+    /// sign-in with a check code.
     pub fn start_account_create(
         &self,
         accounts_url: Option<String>,
         device_name: String,
+        return_to: Option<String>,
     ) -> Result<AccountLinkStartedView, DeviceError> {
         self.start_account_link_inner(
             killjoy_model::LinkPurpose::Attach,
             accounts_url,
             device_name,
+            return_to,
         )
     }
 
     /// Starts attaching a sign-in to this phone's existing account
     /// (`purpose = "attach"`).
     ///
-    /// Fails with `DeviceError::Forbidden` if this phone has no account, is
-    /// revoked, cannot issue grants, or sits at grant chain depth >= 3 (the
-    /// error message names the shallowest device to attach from instead).
-    /// Creating a new keeper automatically revokes any previous keeper for this
-    /// person.
-    ///
-    /// Pass `accounts_url = None` to use the default (`https://accounts.killjoy.day`).
-    /// Then open `started.url` in a Custom Tab, show `started.check_code`, and
-    /// poll [`Device::account_link_state`] until `Done` / `Failed` / `Cancelled`.
+    /// Pass `return_to = Some("https://accounts.killjoy.day/app/return")` for
+    /// same-device sign-in with an App Link return, or `None` for other-device
+    /// sign-in with a check code.
     pub fn start_account_attach(
         &self,
         accounts_url: Option<String>,
+        return_to: Option<String>,
     ) -> Result<AccountLinkStartedView, DeviceError> {
         self.start_account_link_inner(
             killjoy_model::LinkPurpose::Attach,
             accounts_url,
             String::new(),
+            return_to,
         )
+    }
+
+    /// Delivers the one-time return `code` received via the App Link redirect
+    /// for a waiting same-device link.
+    pub fn complete_account_link(&self, id: String, code: String) -> Result<(), DeviceError> {
+        self.runtime.block_on(
+            self.node
+                .complete_account_link(CompleteAccountLink { id, code }),
+        )?;
+        Ok(())
     }
 
     /// Returns the state of the current or most recent account sign-in link
@@ -1511,6 +1521,7 @@ impl Device {
         purpose: killjoy_model::LinkPurpose,
         accounts_url: Option<String>,
         device_name: String,
+        return_to: Option<String>,
     ) -> Result<AccountLinkStartedView, DeviceError> {
         let started = self
             .runtime
@@ -1518,6 +1529,7 @@ impl Device {
                 purpose,
                 accounts_url,
                 device_name,
+                return_to,
             }))?;
         Ok(AccountLinkStartedView {
             id: started.id,

@@ -80,6 +80,7 @@ pub async fn run(cli: Cli) -> Result<()> {
                     purpose,
                     accounts_url: accounts,
                     device_name: device_name.unwrap_or_default(),
+                    return_to: None,
                 },
                 no_open,
             )
@@ -95,6 +96,7 @@ pub async fn run(cli: Cli) -> Result<()> {
                     purpose: LinkPurpose::Attach,
                     accounts_url: accounts,
                     device_name: String::new(),
+                    return_to: None,
                 },
                 no_open,
             )
@@ -104,11 +106,9 @@ pub async fn run(cli: Cli) -> Result<()> {
             command: AccountCommand::Detach,
         } => {
             let detached = client.detach_account().await?;
-            out.emit(&detached, |d| {
-                let ids: Vec<&str> = d.revoked.iter().map(ClientId::as_str).collect();
+            out.emit(&detached, |_| {
                 println!(
-                    "Detached sign-in (revoked {}). Stream keys were rotated; new devices will need pairing unless you attach a sign-in again.",
-                    ids.join(", ")
+                    "Signed out of new-device sign-in. Devices already in your account keep working; new devices will need pairing unless you sign in again."
                 );
             })
         }
@@ -116,8 +116,8 @@ pub async fn run(cli: Cli) -> Result<()> {
             command: AccountCommand::Cancel,
         } => {
             let cancelled = client.cancel_account_link().await?;
-            out.emit(&cancelled, |c| {
-                println!("Cancelled sign-in link {}.", c.id);
+            out.emit(&cancelled, |_| {
+                println!("Cancelled sign-in.");
             })
         }
         Command::Account {
@@ -1180,38 +1180,42 @@ async fn account_status(client: &Client, out: Out) -> Result<()> {
     out.emit(&status, |s| {
         let mut t = format::Table::new(&["", ""]);
         let sign_in = if !s.has_account {
-            "not signed in (standalone device)".to_owned()
+            "not signed in (this computer only)".to_owned()
         } else if s.signed_in {
-            match &s.keeper {
-                Some(k) => format!("signed in (keeper {k})"),
-                None => "signed in".to_owned(),
-            }
+            "signed in (new devices can join by signing in)".to_owned()
         } else {
-            "not signed in (account without sign-in)".to_owned()
+            "not signed in (new devices join by pairing)".to_owned()
         };
-        t.row(vec!["Sign-in".into(), sign_in]);
-        t.row(vec!["Accounts".into(), s.accounts_url.clone()]);
+        t.row(vec!["Account".into(), sign_in]);
         if s.has_account && !s.can_attach {
             if let Some(reason) = &s.attach_blocked_reason {
-                t.row(vec!["Attach".into(), format!("unavailable: {reason}")]);
+                t.row(vec!["Sign-in".into(), format!("unavailable: {reason}")]);
             }
         }
         if let Some(link) = &s.link {
             let desc = match link {
                 AccountLinkState::Waiting {
                     url,
-                    check_code,
+                    check_code: Some(code),
                     expires_at,
                     ..
                 } => format!(
-                    "waiting ({check_code}, expires at {}): {url}",
+                    "waiting ({code}, expires at {}): {url}",
                     format::time(*expires_at)
                 ),
-                AccountLinkState::Done { account, .. } => format!("done ({account})"),
+                AccountLinkState::Waiting {
+                    check_code: None,
+                    expires_at,
+                    ..
+                } => format!(
+                    "waiting for browser (expires at {})",
+                    format::time(*expires_at)
+                ),
+                AccountLinkState::Done { .. } => "signed in".to_owned(),
                 AccountLinkState::Failed { reason } => format!("failed: {reason}"),
                 AccountLinkState::Cancelled => "cancelled".to_owned(),
             };
-            t.row(vec!["Link".into(), desc]);
+            t.row(vec!["Status".into(), desc]);
         }
         t.print_body();
     })
@@ -1220,27 +1224,143 @@ async fn account_status(client: &Client, out: Out) -> Result<()> {
 async fn account_link_flow(
     client: &Client,
     out: Out,
-    request: StartAccountLink,
+    mut request: StartAccountLink,
     no_open: bool,
 ) -> Result<()> {
-    let started = client.start_account_link(&request).await?;
-    if out.json {
-        println!("{}", serde_json::to_string_pretty(&started)?);
-    } else {
-        println!("Open:       {}", started.url);
-        println!("Check code: {}", started.check_code);
-        println!("Confirm the browser shows the same check code before continuing.");
-        if !no_open && std::env::var_os("KILLJOY_NO_BROWSER_OPEN").is_none() {
-            if let Err(err) = crate::open::open_url(&started.url) {
-                eprintln!("note: {err}");
+    let mut loopback_task = None;
+    let started = if !no_open && crate::open::can_open_browser() {
+        match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+            Ok(listener) => {
+                let port = listener.local_addr()?.port();
+                let mut same_req = request.clone();
+                same_req.return_to = Some(format!("http://127.0.0.1:{port}/return"));
+                let started = client.start_account_link(&same_req).await?;
+                if crate::open::open_url(&started.url).is_ok() {
+                    let link_id = started.id.clone();
+                    let complete_client = client.clone();
+                    loopback_task = Some(tokio::spawn(async move {
+                        serve_cli_loopback_return(listener, link_id, complete_client).await;
+                    }));
+                    started
+                } else {
+                    // Could not launch a browser on this machine: fall back to
+                    // the other-device check-code path.
+                    let _ = client.cancel_account_link().await;
+                    drop(listener);
+                    request.return_to = None;
+                    client.start_account_link(&request).await?
+                }
+            }
+            Err(_) => {
+                request.return_to = None;
+                client.start_account_link(&request).await?
             }
         }
+    } else {
+        request.return_to = None;
+        client.start_account_link(&request).await?
+    };
+
+    if out.json {
+        println!("{}", serde_json::to_string_pretty(&started)?);
+    } else if let Some(code) = &started.check_code {
+        println!("Open:       {}", started.url);
+        println!("Check code: {code}");
         println!(
-            "Waiting (the link expires at {})…",
-            format::time(started.expires_at)
+            "Confirm the browser shows this exact code so nobody else's device can be added to your account."
         );
+        println!("Waiting (expires at {})…", format::time(started.expires_at));
+    } else {
+        println!("Finish signing in in your browser.");
+        println!("Waiting (expires at {})…", format::time(started.expires_at));
     }
-    wait_for_account_link(client, out, &started).await
+    let result = wait_for_account_link(client, out, &started).await;
+    if let Some(handle) = loopback_task {
+        handle.abort();
+    }
+    result
+}
+
+/// Accepts the single browser redirect to `http://127.0.0.1:<port>/return?link=...&code=...`
+/// and delivers the one-time return code to the daemon.
+async fn serve_cli_loopback_return(
+    listener: tokio::net::TcpListener,
+    expected_link_id: String,
+    client: Client,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const OK_HTML: &str = "<!doctype html><html lang=en><meta charset=utf-8>\
+<title>Signed in — Killjoy</title>\
+<body><h1>Signed in</h1><p>You can close this tab and return to your terminal.</p></body></html>";
+    const ERR_HTML: &str = "<!doctype html><html lang=en><meta charset=utf-8>\
+<title>Sign-in expired — Killjoy</title>\
+<body><h1>Sign-in expired</h1><p>This sign-in request is no longer active.</p></body></html>";
+
+    while let Ok((mut stream, _)) = listener.accept().await {
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        let head = loop {
+            let Ok(n) = stream.read(&mut buf).await else {
+                break None;
+            };
+            if n == 0 {
+                break None;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break Some(String::from_utf8_lossy(&raw[..pos]).into_owned());
+            }
+            if raw.len() > 16 * 1024 {
+                break None;
+            }
+        };
+        let Some(head) = head else {
+            continue;
+        };
+        let mut words = head.split_whitespace();
+        let method = words.next().unwrap_or("");
+        let target = words.next().unwrap_or("");
+        if method != "GET" || !target.starts_with("/return") {
+            let reply = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(reply.as_bytes()).await;
+            continue;
+        }
+        let parsed = url::Url::parse(&format!("http://127.0.0.1{target}")).ok();
+        let mut link = String::new();
+        let mut code = String::new();
+        if let Some(u) = parsed {
+            for (k, v) in u.query_pairs() {
+                if k == "link" {
+                    link = v.into_owned();
+                } else if k == "code" {
+                    code = v.into_owned();
+                }
+            }
+        }
+        let ok = link == expected_link_id
+            && !code.is_empty()
+            && client
+                .complete_account_link(&CompleteAccountLink { id: link, code })
+                .await
+                .is_ok();
+        let (status, body) = if ok {
+            ("200 OK", OK_HTML)
+        } else {
+            ("400 Bad Request", ERR_HTML)
+        };
+        let resp = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
+             Content-Security-Policy: default-src 'none'\r\n\
+             Cache-Control: no-store\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+        if ok {
+            return;
+        }
+    }
 }
 
 async fn wait_for_account_link(
@@ -1253,34 +1373,28 @@ async fn wait_for_account_link(
         let state = match client.account_link().await {
             Ok(state) => state,
             Err(ClientError::Api(error)) if error.code == ErrorCode::NotFound => {
-                bail!("the sign-in link was cancelled")
+                bail!("sign-in was cancelled")
             }
             Err(error) => return Err(error.into()),
         };
         match &state {
             AccountLinkState::Waiting { .. } => {
                 if Local::now().timestamp_millis() > give_up.0 {
-                    bail!("the sign-in link expired before the browser confirmed it");
+                    bail!("sign-in expired before the browser finished");
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
-            AccountLinkState::Done {
-                purpose,
-                account,
-                keeper,
-                ..
-            } => {
+            AccountLinkState::Done { purpose, .. } => {
                 let purpose = *purpose;
-                let account = account.clone();
-                let keeper = keeper.clone();
                 return out.emit(&state, |_| match purpose {
                     LinkPurpose::Join => {
-                        println!("Signed in: this device is now on account {account}.")
+                        println!("Signed in. This computer is now part of your Killjoy account.")
                     }
-                    LinkPurpose::Attach => match keeper {
-                        Some(k) => println!("Sign-in attached to account {account} (keeper {k})."),
-                        None => println!("Sign-in attached to account {account}."),
-                    },
+                    LinkPurpose::Attach => {
+                        println!(
+                            "Signed in. New devices can now join your Killjoy account by signing in."
+                        )
+                    }
                 });
             }
             AccountLinkState::Failed { reason } => {
@@ -1293,7 +1407,7 @@ async fn wait_for_account_link(
                 if out.json {
                     println!("{}", serde_json::to_string_pretty(&state)?);
                 }
-                bail!("the sign-in link was cancelled");
+                bail!("sign-in was cancelled");
             }
         }
     }

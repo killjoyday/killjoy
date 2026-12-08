@@ -86,17 +86,19 @@ export function WebApp({ session }: { session: Session | null }) {
 
 function Join({ session }: { session: Session }) {
   const [relay, setRelay] = useState(relays[0] ?? '');
-  const [busy, setBusy] = useState<'sign-in' | 'pair' | null>(null);
+  const [busy, setBusy] = useState<'sign-in' | 'other-device' | 'pair' | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const signIn = async () => {
-    setBusy('sign-in');
+  const signIn = async (otherDevice = false) => {
+    setBusy(otherDevice ? 'other-device' : 'sign-in');
     setError(null);
     try {
-      const started = await session.startSignIn(accountsUrl);
-      try {
-        window.open(started.url, '_blank', 'noopener,noreferrer');
-      } catch {
-        // Blocked popups still leave the open button on the next screen.
+      const started = await session.startSignIn(accountsUrl, { otherDevice });
+      if (!started.redirected) {
+        try {
+          window.open(started.url, '_blank', 'noopener,noreferrer');
+        } catch {
+          // Blocked popups still leave the open button on the next screen.
+        }
       }
     } catch (e) {
       setError(`Couldn’t start sign-in. ${friendlyError(e)}`);
@@ -121,22 +123,34 @@ function Join({ session }: { session: Session }) {
           <h1>Killjoy</h1>
         </div>
         <p class="sentence-lead">See your screen time and manage your rules from this browser.</p>
-        <p>
-          Your history is encrypted on your devices and decrypted here in your browser, so nobody else can read it.
-        </p>
         <div class="row" style={{ marginTop: '20px' }}>
-          <button type="button" class="button primary" disabled={busy !== null} onClick={() => void signIn()}>
-            {busy === 'sign-in' ? 'Starting sign-in…' : 'Sign in'}
+          <button type="button" class="button primary" disabled={busy !== null} onClick={() => void signIn(false)}>
+            {busy === 'sign-in' ? 'Signing in…' : 'Sign in'}
           </button>
         </div>
-        <p class="small muted" style={{ marginTop: '10px' }}>
-          Signing in keeps an encrypted backup of your account keys on Killjoy so new devices can connect easily. Add a
-          passkey lock in your account settings — or pair from a device below — if you’d rather Killjoy never hold a
-          copy.{' '}
-          <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
-            How privacy works
-          </a>
+        <p class="small" style={{ marginTop: '10px' }}>
+          <button
+            type="button"
+            class="link-button small"
+            disabled={busy !== null}
+            onClick={() => void signIn(true)}
+          >
+            {busy === 'other-device' ? 'Starting…' : 'Use another device to sign in'}
+          </button>
         </p>
+        <p class="small muted" style={{ marginTop: '12px' }}>
+          Signing in keeps a copy of your account’s keys with Killjoy so new devices can join.
+        </p>
+        <details style={{ marginTop: '6px' }}>
+          <summary class="small muted">How this works</summary>
+          <p class="small muted" style={{ marginTop: '6px' }}>
+            Keeping a copy of your keys lets new devices and this browser join by signing in. After signing in, you can
+            lock your account with a passkey so Killjoy can’t read it, or pair this browser from a device below.{' '}
+            <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
+              Privacy
+            </a>
+          </p>
+        </details>
         <hr class="join-divider" />
         <form
           onSubmit={(e) => {
@@ -149,16 +163,19 @@ function Join({ session }: { session: Session }) {
           </p>
           <p class="small muted">Connect directly from a phone or computer that already has Killjoy, without signing in.</p>
           {relays.length > 1 && (
-            <label class="field-label" style={{ display: 'block', marginTop: '12px' }}>
-              Sync server
-              <select value={relay} onChange={(e) => setRelay(e.currentTarget.value)} style={{ display: 'block', marginTop: '4px' }}>
-                {relays.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <details style={{ marginTop: '12px' }}>
+              <summary class="small muted">Advanced</summary>
+              <label class="field-label" style={{ display: 'block', marginTop: '8px' }}>
+                Sync server
+                <select value={relay} onChange={(e) => setRelay(e.currentTarget.value)} style={{ display: 'block', marginTop: '4px' }}>
+                  {relays.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </details>
           )}
           <div class="row" style={{ marginTop: '12px' }}>
             <button type="submit" class="button" disabled={busy !== null || !relay}>
@@ -172,13 +189,7 @@ function Join({ session }: { session: Session }) {
           )}
         </form>
         <p class="small faint" style={{ marginTop: '28px' }}>
-          Killjoy {version}
-          {relays.length === 1 && relay ? (
-            <>
-              {' '}
-              · <code>{relay}</code>
-            </>
-          ) : null}
+          Killjoy {version} · build {buildHash()}
         </p>
       </div>
     </div>
@@ -193,7 +204,7 @@ function SigningIn({
 }: {
   session: Session;
   url: string;
-  checkCode: string;
+  checkCode: string | null;
   expiresAt: number;
 }) {
   const [t, setT] = useState(Date.now());
@@ -205,11 +216,26 @@ function SigningIn({
   return (
     <div class="full-state">
       <div>
-        <h1>Confirm sign-in</h1>
-        <p>A sign-in page should have opened in a new tab. Check that it shows this exact code before approving:</p>
-        <p class="pairing-code" aria-label={`Check code ${checkCode.split('').join(' ')}`}>
-          {checkCode}
-        </p>
+        <h1>{checkCode ? 'Sign in on another device' : 'Sign in'}</h1>
+        {checkCode ? (
+          <>
+            <p>Open this address on another device and confirm the code below:</p>
+            <p class="pairing-code" aria-label={`Check code ${checkCode.split('').join(' ')}`}>
+              {checkCode}
+            </p>
+            <p class="small muted">
+              This code must match the code shown on the page, so that nobody else’s browser can be added to your
+              account.
+            </p>
+            <p class="small muted" style={{ marginTop: '8px' }}>
+              <a href={url} target="_blank" rel="noopener noreferrer">
+                {url}
+              </a>
+            </p>
+          </>
+        ) : (
+          <p>Finish signing in on the page that opened.</p>
+        )}
         <p class="small muted" style={{ marginTop: '8px' }}>
           Works once and expires in {durationWords(Math.ceil(left / 60_000) * 60_000)}. Once approved, this browser
           stays connected for 30 days, and you can disconnect it anytime from one of your devices.

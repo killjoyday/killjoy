@@ -1305,9 +1305,9 @@ fn account_sign_in_attach_status_and_detach() {
         .assert()
         .success();
     let out = stdout(&assert);
-    assert!(out.contains("not signed in (standalone device)"), "{out}");
+    assert!(out.contains("not signed in (this computer only)"), "{out}");
 
-    // Sign in from standalone: prints URL + check code and waits until done.
+    // Sign in from standalone with --no-open: prints URL + check code and waits until done.
     let assert = server
         .killjoy()
         .args([
@@ -1327,11 +1327,11 @@ fn account_sign_in_attach_status_and_detach() {
         "{out}"
     );
     assert!(
-        out.contains("Signed in: this device is now on account a_"),
+        out.contains("Signed in. This computer is now part of your Killjoy account."),
         "{out}"
     );
 
-    // Now signed in: status shows the keeper.
+    // Now signed in: JSON status still exposes keeper; human output hides internal ids.
     let assert = server
         .killjoy()
         .args(["account", "status", "--json"])
@@ -1342,22 +1342,33 @@ fn account_sign_in_attach_status_and_detach() {
     assert_eq!(st["signed_in"], true);
     assert_eq!(st["keeper"], testing::KEEPER);
 
-    // Detach revokes the keeper.
+    let assert = server
+        .killjoy()
+        .args(["account", "status"])
+        .assert()
+        .success();
+    let out = stdout(&assert);
+    assert!(out.contains("new devices can join by signing in"), "{out}");
+    assert!(!out.contains("keeper"), "{out}");
+
+    // Detach revokes the keeper; human output stays plain.
     let assert = server
         .killjoy()
         .args(["account", "detach"])
         .assert()
         .success();
-    assert!(stdout(&assert).contains(testing::KEEPER));
+    let out = stdout(&assert);
+    assert!(out.contains("Signed out of new-device sign-in."), "{out}");
+    assert!(!out.contains("keeper"), "{out}");
 
     let assert = server
         .killjoy()
         .args(["account", "status"])
         .assert()
         .success();
-    assert!(stdout(&assert).contains("not signed in (account without sign-in)"));
+    assert!(stdout(&assert).contains("not signed in (new devices join by pairing)"));
 
-    // Re-attach on the existing account.
+    // Re-attach on the existing account with --no-open.
     let assert = server
         .killjoy()
         .args(["account", "attach", "--no-open"])
@@ -1365,6 +1376,9 @@ fn account_sign_in_attach_status_and_detach() {
         .assert()
         .success();
     let out = stdout(&assert);
-    assert!(out.contains("Sign-in attached to account"), "{out}");
-    assert!(out.contains(testing::KEEPER), "{out}");
+    assert!(
+        out.contains("Signed in. New devices can now join your Killjoy account by signing in."),
+        "{out}"
+    );
+    assert!(!out.contains(testing::KEEPER), "{out}");
 }

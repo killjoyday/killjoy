@@ -9,6 +9,7 @@
 // - "none":    no desktop service is present and the browser has not been set up
 //   yet; waits quietly for the user to sign in, pair, or choose standalone mode.
 
+import { parseAccountReturnTab } from "./account-return";
 import {
   ext,
   getLastFocusedWindow,
@@ -158,6 +159,46 @@ const tabActions = new Map<number, PageActionPayload>();
 // Tabs that already passed wait/intent on a given (domain, section, rule) during this visit.
 const passedFriction = new Map<string, number>();
 const watchPorts = new Set<chrome.runtime.Port>();
+/** Link ids whose `/link/{id}/done#...` return tab has already been handed to the node. */
+const handledAccountReturns = new Set<string>();
+
+async function maybeCompleteAccountReturnTab(
+  tabId: number,
+  rawUrl: string | undefined
+): Promise<void> {
+  const parsed = parseAccountReturnTab(rawUrl);
+  if (!parsed || handledAccountReturns.has(parsed.id)) return;
+  await modeReady;
+  if (extensionMode === "service") return;
+  handledAccountReturns.add(parsed.id);
+  try {
+    await handleKilljoyApi("POST", "/v1/account/link/complete", {
+      id: parsed.id,
+      code: parsed.code,
+    });
+  } catch {
+    handledAccountReturns.delete(parsed.id);
+    return;
+  }
+  try {
+    await api.tabs.remove(tabId);
+  } catch {
+    // Tab may already be closed.
+  }
+  try {
+    const appBase = api.runtime.getURL("app.html");
+    const appTabs = await queryTabs({ url: `${appBase}*` });
+    const first = appTabs[0];
+    if (first?.id !== undefined) {
+      await api.tabs.update(first.id, { active: true });
+      if (first.windowId !== undefined && api.windows?.update) {
+        api.windows.update(first.windowId, { focused: true });
+      }
+    }
+  } catch {
+    // Focusing the dashboard tab is best-effort.
+  }
+}
 
 let decisionCache = new DecisionCache();
 /** Playing videos reported by each tab's frames (`watch.ts`). */
@@ -1181,6 +1222,10 @@ api.tabs.onActivated.addListener((info) => {
 });
 
 api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const candidateUrl = changeInfo.url ?? tab.url;
+  if (candidateUrl) {
+    void maybeCompleteAccountReturnTab(tabId, candidateUrl);
+  }
   if (!tab.active || !attending()) return;
   if (
     changeInfo.url ||

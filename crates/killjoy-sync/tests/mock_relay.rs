@@ -1748,15 +1748,16 @@ async fn accounts_client_round_trips_links() {
             "Laptop",
             ClientKind::Device,
             LinkPurpose::Attach,
+            None,
         )
         .await
         .unwrap();
-    let err = accounts.get_link_answer("abc").await.unwrap_err();
+    let err = accounts.get_link_answer("abc", None).await.unwrap_err();
     assert_eq!(err.relay_code(), Some(RelayErrorCode::NotFound));
 
     store.lock().unwrap().get_mut("abc").unwrap().answer = Some("ans_box".into());
     assert_eq!(
-        accounts.get_link_answer("abc").await.unwrap().data,
+        accounts.get_link_answer("abc", None).await.unwrap().data,
         "ans_box"
     );
 

@@ -15,6 +15,7 @@ import type {
   AdmitPerson,
   AnswerUnlock,
   ClockStatus,
+  CompleteAccountLink,
   ContextResponse,
   CreateAccount,
   Decision,
@@ -216,6 +217,7 @@ export class Api {
   createAccount = (body: CreateAccount) => this.post<AccountCreated>('/account', body);
   accountSignInStatus = () => this.get<AccountSignInStatus>('/account/status');
   startAccountLink = (body: StartAccountLink) => this.post<AccountLinkStarted>('/account/link/start', body);
+  completeAccountLink = (body: CompleteAccountLink) => this.post<void>('/account/link/complete', body);
   accountLink = () => this.get<AccountLinkState>('/account/link');
   cancelAccountLink = () => this.post<AccountLinkCancelled>('/account/link/cancel', {});
   detachAccount = () => this.post<AccountDetached>('/account/detach', {});

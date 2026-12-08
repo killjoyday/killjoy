@@ -277,12 +277,18 @@ export interface StartAccountLink {
   purpose: LinkPurpose;
   accounts_url?: string;
   device_name?: string;
+  return?: string;
+}
+
+export interface CompleteAccountLink {
+  id: string;
+  code: string;
 }
 
 export interface AccountLinkStarted {
   id: string;
   url: string;
-  check_code: string;
+  check_code?: string;
   purpose: LinkPurpose;
   expires_at: TimeMs;
 }
@@ -292,7 +298,7 @@ export type AccountLinkState =
       state: 'waiting';
       id: string;
       url: string;
-      check_code: string;
+      check_code?: string;
       purpose: LinkPurpose;
       expires_at: TimeMs;
     }

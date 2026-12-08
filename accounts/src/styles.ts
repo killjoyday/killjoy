@@ -511,6 +511,23 @@ label.field > span:first-child {
   display: inline;
 }
 
+details.more > summary {
+  cursor: pointer;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-size: 13px;
+  list-style: none;
+}
+
+details.more > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.more > p {
+  margin-top: 8px;
+}
+
 @media (max-width: 520px) {
   .wrap {
     padding: 0 16px;

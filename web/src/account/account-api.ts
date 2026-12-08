@@ -308,6 +308,7 @@ export class AccountApi extends Api {
   override createAccount = onlyDevices;
   override accountSignInStatus = onlyDevices;
   override startAccountLink = onlyDevices;
+  override completeAccountLink = onlyDevices;
   override accountLink = onlyDevices;
   override cancelAccountLink = onlyDevices;
   override detachAccount = onlyDevices;

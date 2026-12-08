@@ -479,27 +479,50 @@ test('a device missing another device’s rules says why and can give them up af
   }
 });
 
-test('account screen shows sign-in status, attaches with a check code, and detaches', async ({ page, context }) => {
-  // Never touch the real accounts service when window.open fires.
-  await context.route('https://accounts.killjoy.day/**', (route) => route.fulfill({ status: 200, body: 'ok' }));
+test('account screen shows sign-in status, uses same-device return by default, and signs out new devices', async ({ page, context }) => {
+  // Never touch the real accounts service when window.open fires; instead
+  // simulate the service returning the one-time code to the loopback dashboard.
+  const baseOrigin = new URL(page.url() === 'about:blank' ? 'http://127.0.0.1:47312' : page.url()).origin;
+  let capturedLinkId = '';
+  await context.route('https://accounts.killjoy.day/**', (route) => {
+    const url = new URL(route.request().url());
+    const match = url.pathname.match(/^\/link\/([^/]+)$/);
+    if (match) {
+      capturedLinkId = match[1]!;
+    }
+    return route.fulfill({ status: 200, body: 'fake accounts page' });
+  });
   await open(page, 'account');
   await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
-  await expect(page.getByText('Not signed in (account uses pairing only)')).toBeVisible();
-  await expect(page.getByText(/accounts service holds the sign-in bundle/i)).toBeVisible();
+  await expect(page.getByText('Signed in on devices only (pairing)')).toBeVisible();
+  await expect(page.getByText(/keeps a copy of your account’s keys with Killjoy/i)).toBeVisible();
 
-  await page.getByRole('button', { name: 'Attach sign-in' }).click();
-  await expect(page.getByRole('heading', { name: 'Confirm in your browser' })).toBeVisible();
-  await expect(page.locator('.pairing-code')).toHaveText('ABC-DEF');
+  // Same-device sign-in shows no check code and offers the other-device fallback.
+  const popupPromise = context.waitForEvent('page');
+  await page.getByRole('button', { name: 'Turn on sign-in' }).click();
+  const popup = await popupPromise;
+  await popup.waitForLoadState('domcontentloaded');
+  await expect(page.getByRole('heading', { name: 'Finish signing in' })).toBeVisible();
+  await expect(page.locator('.pairing-code')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Sign in on another device instead' })).toBeVisible();
 
-  // FakeBackend completes after two polls (~3s).
+  // Deliver the one-time return code through the real loopback /account/return handler.
+  expect(capturedLinkId).not.toBe('');
+  const dashboardOrigin = new URL(page.url()).origin || baseOrigin;
+  await popup.goto(`${dashboardOrigin}/account/return?link=${encodeURIComponent(capturedLinkId)}&code=test-return-code`);
+  await expect(popup.getByRole('heading', { name: 'Signed in' })).toBeVisible();
+  await expect(popup.locator('body')).not.toContainText('test-return-code');
+  await popup.close();
+
   await expect(page.getByText('Signed in', { exact: true })).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText('c_eeeeeeeeeeeeeeeeeeeeeeeeee')).toBeVisible();
+  await expect(page.getByText(/Lock with a passkey/i)).toBeVisible();
+  await expect(page.getByText('c_eeeeeeeeeeeeeeeeeeeeeeeeee')).toHaveCount(0);
 
-  // Detach behind confirmation dialog.
-  await page.getByRole('button', { name: 'Detach sign-in…' }).click();
+  // Sign out everywhere new behind confirmation dialog.
+  await page.getByRole('button', { name: 'Stop new devices from signing in…' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('revokes the sign-in keeper');
-  await dialog.getByRole('button', { name: 'Detach sign-in' }).click();
+  await expect(dialog).toContainText('Devices already in your account keep working');
+  await dialog.getByRole('button', { name: 'Stop new devices from signing in' }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByText('Not signed in (account uses pairing only)')).toBeVisible();
+  await expect(page.getByText('Signed in on devices only (pairing)')).toBeVisible();
 });

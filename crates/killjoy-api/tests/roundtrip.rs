@@ -282,10 +282,14 @@ async fn status_and_setup() {
             purpose: killjoy_model::LinkPurpose::Attach,
             accounts_url: Some("https://accounts.example".into()),
             device_name: String::new(),
+            return_to: None,
         })
         .await
         .unwrap();
-    assert_eq!(started.check_code, testing::ACCOUNT_LINK_CHECK_CODE);
+    assert_eq!(
+        started.check_code.as_deref(),
+        Some(testing::ACCOUNT_LINK_CHECK_CODE)
+    );
     assert!(started.url.starts_with("https://accounts.example/link/"));
 
     let cancelled = client.cancel_account_link().await.unwrap();
@@ -295,18 +299,38 @@ async fn status_and_setup() {
         AccountLinkState::Cancelled
     ));
 
-    let started = client
+    // Same-device link omits check_code and settles only after complete_account_link.
+    let same = client
         .start_account_link(&StartAccountLink {
             purpose: killjoy_model::LinkPurpose::Attach,
             accounts_url: None,
             device_name: String::new(),
+            return_to: Some("http://127.0.0.1:47310/account/return".into()),
         })
         .await
         .unwrap();
+    assert_eq!(same.check_code, None);
     assert!(matches!(
         client.account_link().await.unwrap(),
-        AccountLinkState::Waiting { .. }
+        AccountLinkState::Waiting {
+            check_code: None,
+            ..
+        }
     ));
+    assert!(matches!(
+        client.account_link().await.unwrap(),
+        AccountLinkState::Waiting {
+            check_code: None,
+            ..
+        }
+    ));
+    client
+        .complete_account_link(&CompleteAccountLink {
+            id: same.id.clone(),
+            code: "one-time-code".into(),
+        })
+        .await
+        .unwrap();
     assert!(matches!(
         client.account_link().await.unwrap(),
         AccountLinkState::Done {
@@ -315,7 +339,7 @@ async fn status_and_setup() {
             ..
         }
     ));
-    assert_eq!(started.id, testing::ACCOUNT_LINK_ID);
+    assert_eq!(same.id, testing::ACCOUNT_LINK_ID);
 
     let sign_in = client.account_sign_in_status().await.unwrap();
     assert!(sign_in.signed_in);

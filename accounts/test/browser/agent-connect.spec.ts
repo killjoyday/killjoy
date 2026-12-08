@@ -360,7 +360,7 @@ test.describe("browser flows: agent consent, real relay admission, Connections r
 
     await signInWithEmailInBrowser(page, baseURL!, "agent-prf@example.com");
     await page.click("#add-passkey-btn");
-    await expect(page.locator(".tag.accent", { hasText: /^PRF$/ })).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator(".tag.accent", { hasText: /^Can lock account$/ })).toBeVisible({ timeout: 10_000 });
 
     // Store bundle in service mode, then switch to passkey lock mode in the browser.
     expect(
@@ -373,13 +373,13 @@ test.describe("browser flows: agent consent, real relay admission, Connections r
     ).toBe(200);
     await page.goto("/account");
     await page.click("#switch-to-passkey-btn");
-    await expect(page.locator("text=Mode: Passkey lock")).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator("text=Locked with a passkey")).toBeVisible({ timeout: 10_000 });
 
     // Approve an agent link using the passkey-locked bundle.
     const link = await createAgentLink(page, baseURL!, { name: "Claude", host: "claude.ai" });
     await page.goto(`/link/${link.id}`);
     await expect(page.locator("#agent-approve-btn")).toContainText("Unlock with passkey and approve");
-    await expect(page.locator("body")).toContainText("passkey-locked recovery bundle stays locked");
+    await expect(page.locator("body")).toContainText("Your account stays locked with your passkey");
     await page.click("#agent-approve-btn");
     await page.waitForURL("http://127.0.0.1:18792/**", { timeout: 15_000 });
     expect(new URL(page.url()).searchParams.get("result")).toBe("approved");

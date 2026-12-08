@@ -4,9 +4,9 @@ use killjoy_model::{Attestation, ClientId, EventId, Mapping, Place, RuleId};
 use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
     AccountLinkState, AccountSignInStatus, AdmitPerson, AnswerUnlock, ApiError, BrowserDecision,
-    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, ContextResponse,
-    CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, Events,
-    EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted,
+    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, CompleteAccountLink,
+    ContextResponse, CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices,
+    Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted,
     PairingCancelled, PairingPreview, PairingStarted, PairingState, Places, ProposalAccepted,
     Proposals, Recorded, ReleaseStarted, Releases, RequestUnlock, RetireStarted, RuleAccepted,
     RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing, Status,
@@ -46,6 +46,11 @@ pub trait Backend: Send + Sync + 'static {
         &self,
         _request: StartAccountLink,
     ) -> Result<AccountLinkStarted, ApiError> {
+        Err(ApiError::unavailable("account sign-in not implemented"))
+    }
+    /// `POST /account/link/complete`: deliver the one-time return code for a
+    /// waiting same-device link.
+    async fn complete_account_link(&self, _request: CompleteAccountLink) -> Result<(), ApiError> {
         Err(ApiError::unavailable("account sign-in not implemented"))
     }
     /// `POST /account/link/cancel`: cancel a waiting account link.

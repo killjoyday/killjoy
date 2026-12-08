@@ -24,14 +24,14 @@ use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
     AccountLinkState, AccountSignInStatus, AccountStatus, AggregateExplanation, AnswerUnlock,
     ApiError, Backend, BrowserDecision, BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation,
-    BrowserRestriction, ClockStatus, ContextEntryView, ContextResponse, CountedPiece,
-    CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceContribution, DeviceInfo,
-    DeviceRevoked, Devices, Events, EventsQuery, GrantSummary, GroupBy, InspectPairing, Interval,
-    LocationFixView, MissingRules, NewEvent, NewRule, Order, PairingAccepted, PairingCancelled,
-    PairingPreview, PairingStarted, PairingState, PlaceView, PlaceZoneView, Places,
-    ProposalAccepted, ProposalItem, Proposals, Recorded, ReleaseInfo, ReleaseStarted, Releases,
-    RequestUnlock, RetireStarted, Retirement, RuleAccepted, RuleAdded, RuleExplanation, RuleState,
-    Rules, SetTimeRelay, StartAccountLink, StartPairing, Status, StoredEvent, Template,
+    BrowserRestriction, ClockStatus, CompleteAccountLink, ContextEntryView, ContextResponse,
+    CountedPiece, CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceContribution,
+    DeviceInfo, DeviceRevoked, Devices, Events, EventsQuery, GrantSummary, GroupBy, InspectPairing,
+    Interval, LocationFixView, MissingRules, NewEvent, NewRule, Order, PairingAccepted,
+    PairingCancelled, PairingPreview, PairingStarted, PairingState, PlaceView, PlaceZoneView,
+    Places, ProposalAccepted, ProposalItem, Proposals, Recorded, ReleaseInfo, ReleaseStarted,
+    Releases, RequestUnlock, RetireStarted, Retirement, RuleAccepted, RuleAdded, RuleExplanation,
+    RuleState, Rules, SetTimeRelay, StartAccountLink, StartPairing, Status, StoredEvent, Template,
     UnlockAnswerSummary, UnlockAnswered, UnlockRequestCreated, UnlockRequestStatus,
     UnlockRequestView, UnlockRequests, UnlockRequestsQuery, UsageDetail, UsageDetailQuery,
     UsageGroup, UsageSummary, UsageSummaryQuery, WatchMessage, WatchStream, WayHow, WayUse,
@@ -73,6 +73,8 @@ struct Inner {
     attach_blocked_reason: Option<String>,
     account_link: Option<AccountLinkState>,
     account_link_polls: u32,
+    account_link_same_device: bool,
+    account_link_completed: bool,
     pairing: Option<PairingState>,
     pairing_polls: u32,
     waiting_pairings: BTreeMap<String, PairingPreview>,
@@ -200,6 +202,8 @@ impl FakeBackend {
                 attach_blocked_reason: None,
                 account_link: None,
                 account_link_polls: 0,
+                account_link_same_device: false,
+                account_link_completed: false,
                 pairing: None,
                 pairing_polls: 0,
                 waiting_pairings,
@@ -657,24 +661,52 @@ impl Backend for FakeBackend {
         let base = base.trim_end_matches('/');
         let url = format!("{base}/link/{ACCOUNT_LINK_ID}");
         let expires_at = inner.now().plus(10 * TimeMs::MINUTE);
+        let same_device = request
+            .return_to
+            .as_deref()
+            .is_some_and(|r| !r.trim().is_empty());
+        let check_code = (!same_device).then(|| ACCOUNT_LINK_CHECK_CODE.into());
         inner.account_link = Some(AccountLinkState::Waiting {
             id: ACCOUNT_LINK_ID.into(),
             url: url.clone(),
-            check_code: ACCOUNT_LINK_CHECK_CODE.into(),
+            check_code: check_code.clone(),
             purpose: request.purpose,
             expires_at,
         });
         inner.account_link_polls = 0;
+        inner.account_link_same_device = same_device;
+        inner.account_link_completed = false;
         Ok(AccountLinkStarted {
             id: ACCOUNT_LINK_ID.into(),
             url,
-            check_code: ACCOUNT_LINK_CHECK_CODE.into(),
+            check_code,
             purpose: request.purpose,
             expires_at,
         })
     }
 
-    /// Reports `waiting` once, then `done`.
+    async fn complete_account_link(&self, request: CompleteAccountLink) -> Result<(), ApiError> {
+        let mut inner = self.called("complete_account_link");
+        let Some(AccountLinkState::Waiting { id, .. }) = inner.account_link.as_ref() else {
+            return Err(ApiError::not_found("no sign-in link is waiting"));
+        };
+        if id != &request.id {
+            return Err(ApiError::not_found("no matching sign-in link is waiting"));
+        }
+        if !inner.account_link_same_device || inner.account_link_completed {
+            return Err(ApiError::conflict(
+                "this sign-in link does not accept a return code",
+            ));
+        }
+        if request.code.trim().is_empty() {
+            return Err(ApiError::bad_request("missing return code"));
+        }
+        inner.account_link_completed = true;
+        Ok(())
+    }
+
+    /// Reports `waiting` once, then `done` (or immediately `done` once
+    /// `complete_account_link` has been called for a same-device link).
     async fn account_link(&self) -> Result<AccountLinkState, ApiError> {
         let mut inner = self.called("account_link");
         let state = inner
@@ -682,8 +714,13 @@ impl Backend for FakeBackend {
             .clone()
             .ok_or_else(|| ApiError::not_found("no sign-in link started on this device"))?;
         inner.account_link_polls += 1;
+        let ready = if inner.account_link_same_device {
+            inner.account_link_completed
+        } else {
+            inner.account_link_polls > 1
+        };
         let state = match state {
-            AccountLinkState::Waiting { purpose, .. } if inner.account_link_polls > 1 => {
+            AccountLinkState::Waiting { purpose, .. } if ready => {
                 let keeper = ClientId::new_unchecked(KEEPER);
                 inner.keeper = Some(keeper.clone());
                 let account_id = inner

@@ -23,6 +23,24 @@ fn opener_command(url: &str) -> Command {
     }
 }
 
+/// Whether this process looks able to open a browser window on this machine.
+/// Returns `false` when `KILLJOY_NO_BROWSER_OPEN` is set or, on Linux, when no
+/// graphical display environment is present.
+pub fn can_open_browser() -> bool {
+    if std::env::var_os("KILLJOY_NO_BROWSER_OPEN").is_some() {
+        return false;
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        true
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+            || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+    }
+}
+
 /// Asks the desktop to open `url` in the user's browser.
 pub fn open_url(url: &str) -> Result<()> {
     let mut cmd = opener_command(url);

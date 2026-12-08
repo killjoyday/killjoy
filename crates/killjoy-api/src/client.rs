@@ -17,13 +17,13 @@ use thiserror::Error;
 use crate::{
     AcceptPairing, AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted,
     AccountLinkState, AccountSignInStatus, AdmitPerson, AnswerUnlock, ApiError, BrowserDecision,
-    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, ContextResponse,
-    CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices, ErrorBody,
-    Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule, PairingAccepted,
-    PairingCancelled, PairingPreview, PairingStarted, PairingState, Places, ProposalAccepted,
-    Proposals, Recorded, ReleaseStarted, Releases, RequestUnlock, RetireStarted, RuleAccepted,
-    RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing, Status,
-    Template, UnlockAnswered, UnlockRequestCreated, UnlockRequests, UnlockRequestsQuery,
+    BrowserHeartbeat, BrowserHeartbeatAck, BrowserObservation, ClockStatus, CompleteAccountLink,
+    ContextResponse, CreateAccount, DecideQuery, Decision, DeclineProposal, DeviceRevoked, Devices,
+    ErrorBody, Events, EventsQuery, InspectPairing, JoinAsPerson, NewEvent, NewRule,
+    PairingAccepted, PairingCancelled, PairingPreview, PairingStarted, PairingState, Places,
+    ProposalAccepted, Proposals, Recorded, ReleaseStarted, Releases, RequestUnlock, RetireStarted,
+    RuleAccepted, RuleAdded, RuleExplanation, Rules, SetTimeRelay, StartAccountLink, StartPairing,
+    Status, Template, UnlockAnswered, UnlockRequestCreated, UnlockRequests, UnlockRequestsQuery,
     UsageDetail, UsageDetailQuery, UsageSummary, UsageSummaryQuery, UseWay, WatchMessage,
     WatchQuery, WayUse, WayUsed, PREFIX,
 };
@@ -222,6 +222,14 @@ impl Client {
         request: &StartAccountLink,
     ) -> Result<AccountLinkStarted, ClientError> {
         self.post("/account/link/start", request).await
+    }
+
+    pub async fn complete_account_link(
+        &self,
+        request: &CompleteAccountLink,
+    ) -> Result<(), ClientError> {
+        let _: serde_json::Value = self.post("/account/link/complete", request).await?;
+        Ok(())
     }
 
     pub async fn cancel_account_link(&self) -> Result<AccountLinkCancelled, ClientError> {

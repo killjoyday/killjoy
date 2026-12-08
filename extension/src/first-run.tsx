@@ -50,22 +50,21 @@ function relayHost(url: string): string {
 
 function SignInPrivacyNote() {
   return (
-    <div style={{ marginTop: "20px" }}>
+    <div style={{ marginTop: "16px" }}>
       <p class="small muted">
-        Signing in keeps a copy of your account’s keys at accounts.killjoy.day so new devices can join. A passkey lock or
-        pairing avoids that copy.
+        Signing in keeps a copy of your account’s keys with Killjoy so new devices can join.
       </p>
-      <p style={{ marginTop: "8px" }}>
-        <a
-          href={PRIVACY_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="small"
-          style={{ fontWeight: 600 }}
-        >
-          Privacy at killjoy.day/privacy
-        </a>
-      </p>
+      <details style={{ marginTop: "6px" }}>
+        <summary class="small muted">How this works</summary>
+        <p class="small muted" style={{ marginTop: "6px" }}>
+          Keeping a copy of your keys lets new devices join with your email, Google, GitHub, or a passkey. After
+          signing in, you can lock your account with a passkey so Killjoy can’t read it, or pair devices directly
+          instead.{" "}
+          <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">
+            Privacy
+          </a>
+        </p>
+      </details>
     </div>
   );
 }
@@ -148,9 +147,6 @@ export function FirstRun({
         <p class="sentence-lead">
           You tell it when to stop you, and it does, however you feel about that at the time.
         </p>
-        <p class="muted" style={{ marginTop: "14px" }}>
-          A rule takes effect as soon as you add it and comes off only after the wait you chose when you set it.
-        </p>
         <SignInPrivacyNote />
       </div>
 
@@ -164,15 +160,20 @@ export function FirstRun({
         </button>
         <div class="action-links">
           <button type="button" class="link-button" onClick={() => setStep("pair")}>
-            Pair with a device
+            Use another device to sign in
           </button>
           <button type="button" class="link-button soft" onClick={() => setStep("standalone")}>
             Use on this browser only
           </button>
-          <button type="button" class="link-button soft" onClick={() => setStep("create")}>
-            Create account on a custom relay
-          </button>
         </div>
+        <details style={{ marginTop: "12px" }}>
+          <summary class="small muted">Advanced</summary>
+          <div class="action-links" style={{ marginTop: "8px" }}>
+            <button type="button" class="link-button soft" onClick={() => setStep("create")}>
+              Create account on a custom relay
+            </button>
+          </div>
+        </details>
       </footer>
     </main>
   );
@@ -192,25 +193,30 @@ function SignInFlow({
   onDone: (route: "today" | "devices") => void;
 }) {
   const [link, setLink] = useState<AccountLinkState | null>(null);
+  const [sameDevice, setSameDevice] = useState(true);
   const [starting, setStarting] = useState(true);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [launchedId, setLaunchedId] = useState<string | null>(null);
 
-  const startLink = async () => {
+  const startLink = async (useSameDevice = sameDevice, adoptExisting = true) => {
     setStarting(true);
     setError(null);
+    setSameDevice(useSameDevice);
     try {
-      // Adopt an existing waiting link if one is already active.
-      const existing = await api.accountLink().catch(() => null);
-      if (existing && existing.state === "waiting" && existing.expires_at > Date.now()) {
-        setLink(existing);
-        setStarting(false);
-        return;
+      if (adoptExisting) {
+        const existing = await api.accountLink().catch(() => null);
+        if (existing && existing.state === "waiting" && existing.expires_at > Date.now()) {
+          setLink(existing);
+          setSameDevice(!existing.check_code);
+          setStarting(false);
+          return;
+        }
       }
       const started = await api.startAccountLink({
         purpose: "join",
         device_name: defaultBrowserDeviceName(),
+        ...(useSameDevice ? { return: "tab" } : {}),
       });
       const waiting: AccountLinkState = {
         state: "waiting",
@@ -222,7 +228,9 @@ function SignInFlow({
       };
       setLink(waiting);
       setLaunchedId(started.id);
-      openExtensionTab(started.url);
+      if (useSameDevice) {
+        openExtensionTab(started.url);
+      }
     } catch (e) {
       setError(friendlyError(e));
     } finally {
@@ -231,12 +239,18 @@ function SignInFlow({
   };
 
   useEffect(() => {
-    void startLink();
+    void startLink(true, true);
   }, []);
 
   useEffect(() => {
+    if (link?.state === "done") {
+      onDone("today");
+    }
+  }, [link?.state]);
+
+  useEffect(() => {
     if (link?.state !== "waiting") return;
-    if (launchedId !== link.id) {
+    if (sameDevice && launchedId !== link.id) {
       setLaunchedId(link.id);
       openExtensionTab(link.url);
     }
@@ -253,12 +267,23 @@ function SignInFlow({
         }
       }
     };
-    const timer = setInterval(() => void poll(), 1500);
+    const timer = setInterval(() => void poll(), 1000);
     return () => {
       alive = false;
       clearInterval(timer);
     };
-  }, [link?.state, link?.state === "waiting" ? link.id : ""]);
+  }, [link?.state, link?.state === "waiting" ? link.id : "", sameDevice]);
+
+  const switchToOtherDevice = async () => {
+    if (cancelling) return;
+    setCancelling(true);
+    try {
+      await api.cancelAccountLink().catch(() => undefined);
+    } finally {
+      setCancelling(false);
+    }
+    await startLink(false, false);
+  };
 
   const cancelAndBack = async () => {
     if (cancelling) return;
@@ -279,24 +304,11 @@ function SignInFlow({
     return (
       <main class="onboarding" id="main">
         <div>
-          <h1>{link.purpose === "attach" ? "Account created" : "Browser linked"}</h1>
-          <p class="sentence-lead" style={{ marginTop: "14px" }}>
-            Rules, limits, and usage are now syncing with your account.
-          </p>
-          <p class="small muted" style={{ marginTop: "16px" }}>
-            Account {link.account.slice(0, 12)}…
+          <h1>Signed in</h1>
+          <p class="small muted" style={{ marginTop: "14px" }}>
+            Opening Killjoy…
           </p>
         </div>
-        <footer class="onboarding-footer">
-          <button type="button" class="button primary full" onClick={() => onDone("today")}>
-            Go to Today
-          </button>
-          <div class="action-links">
-            <button type="button" class="link-button soft" onClick={() => onDone("devices")}>
-              View devices
-            </button>
-          </div>
-        </footer>
       </main>
     );
   }
@@ -304,6 +316,7 @@ function SignInFlow({
   if (link?.state === "waiting") {
     const left = Math.max(0, link.expires_at - now);
     const expired = left === 0;
+    const checkCode = link.check_code;
     return (
       <main class="onboarding" id="main">
         <div>
@@ -312,33 +325,43 @@ function SignInFlow({
               Back
             </button>
           </p>
-          <h1>{expired ? "Link expired" : "Sign in"}</h1>
+          <h1>{expired ? "Sign-in expired" : checkCode ? "Sign in on another device" : "Sign in"}</h1>
           {expired ? (
             <p class="muted" style={{ marginTop: "14px" }}>
-              This sign-in link expired after 10 minutes. Start again to get a new code.
+              Sign-in expired after 10 minutes. Start again to continue.
             </p>
-          ) : (
+          ) : checkCode ? (
             <>
               <p class="muted" style={{ marginTop: "14px" }}>
-                Check that accounts.killjoy.day shows this exact code before confirming.
+                Open this address on another device and confirm the code below:
+              </p>
+              <p class="small muted" style={{ marginTop: "8px", wordBreak: "break-all" }}>
+                {link.url}
               </p>
               <p
                 class="pairing-code"
                 data-testid="check-code"
-                aria-label={`Check code ${link.check_code.split("").join(" ")}`}
+                aria-label={`Check code ${checkCode.split("").join(" ")}`}
               >
-                {link.check_code}
+                {checkCode}
               </p>
-              <p style={{ fontWeight: 600, color: "var(--ink)" }}>
-                Waiting for confirmation. Expires in {timeLeftText(left)}.
+              <p class="small muted">
+                This code must match the code shown on the page, so that nobody else’s browser can be added to your
+                account.
+              </p>
+              <p style={{ fontWeight: 600, color: "var(--ink)", marginTop: "12px" }}>
+                Waiting for the other device. Expires in {timeLeftText(left)}.
               </p>
             </>
+          ) : (
+            <p class="muted" style={{ marginTop: "14px" }}>
+              Finish signing in in the tab that opened, and this page will update automatically.
+            </p>
           )}
-          <SignInPrivacyNote />
         </div>
         <footer class="onboarding-footer">
           {expired ? (
-            <button type="button" class="button primary full" onClick={() => void startLink()}>
+            <button type="button" class="button primary full" onClick={() => void startLink(sameDevice, false)}>
               Start again
             </button>
           ) : (
@@ -351,6 +374,16 @@ function SignInFlow({
             </button>
           )}
           <div class="action-links">
+            {!expired && !checkCode && (
+              <button
+                type="button"
+                class="link-button"
+                disabled={cancelling}
+                onClick={() => void switchToOtherDevice()}
+              >
+                Sign in on another device instead
+              </button>
+            )}
             <button
               type="button"
               class="link-button soft"
@@ -376,25 +409,22 @@ function SignInFlow({
         <h1>Sign in</h1>
         {starting ? (
           <p class="small muted" style={{ marginTop: "14px" }}>
-            Connecting to accounts.killjoy.day…
+            Opening sign-in…
           </p>
         ) : (
-          <>
-            <p class="danger-text" role="alert" style={{ marginTop: "14px" }}>
-              {error ??
-                (link?.state === "failed"
-                  ? link.reason
-                  : link?.state === "cancelled"
-                    ? "Sign-in cancelled."
-                    : "Couldn’t start sign-in.")}
-            </p>
-            <SignInPrivacyNote />
-          </>
+          <p class="danger-text" role="alert" style={{ marginTop: "14px" }}>
+            {error ??
+              (link?.state === "failed"
+                ? link.reason
+                : link?.state === "cancelled"
+                  ? "Sign-in cancelled."
+                  : "Couldn’t start sign-in.")}
+          </p>
         )}
       </div>
       {!starting && (
         <footer class="onboarding-footer">
-          <button type="button" class="button primary full" onClick={() => void startLink()}>
+          <button type="button" class="button primary full" onClick={() => void startLink(sameDevice, false)}>
             Start again
           </button>
           <div class="action-links">
@@ -503,12 +533,9 @@ function PairFlow({
     return (
       <main class="onboarding" id="main">
         <div>
-          <h1>Browser linked</h1>
+          <h1>This browser is signed in</h1>
           <p class="sentence-lead" style={{ marginTop: "14px" }}>
             Rules, limits, and usage are now syncing with your account.
-          </p>
-          <p class="small muted" style={{ marginTop: "16px" }}>
-            Account {pairing.account.slice(0, 12)}…
           </p>
         </div>
         <footer class="onboarding-footer">
@@ -622,7 +649,7 @@ function PairFlow({
         <p class="muted">
           {asPerson
             ? "Join someone’s account as a separate person with your own rules and usage. Enter their invitation code below, then they’ll admit this browser."
-            : "Link this browser to an existing Killjoy account. You’ll get a code to enter on another linked device."}
+            : "Add this browser to an existing Killjoy account using a code on another device."}
         </p>
         {notice && (
           <p class="small" role="status">
@@ -965,7 +992,7 @@ function StandaloneFlow({
 
         <p class="small muted" style={{ marginTop: "8px" }}>
           This browser will run on its own with local rules and usage (day resets at 04:00, {duration(0)} used so far).
-          You can link an account anytime under Settings.
+          You can sign in to an account anytime under Settings.
         </p>
       </div>
 

@@ -6,6 +6,10 @@ export const DEFAULT_CONNECTOR_ORIGIN = "https://mcp.killjoy.day";
 export interface AccountsConfig {
   relayUrl: string;
   connectorOrigins: string[];
+  androidApp: {
+    packageName: string;
+    sha256CertFingerprints: string[];
+  };
   webauthnRpId: string;
   emailFromAddress: string;
   emailFromName: string;
@@ -46,10 +50,19 @@ export function getConfig(env: Env, requestUrl: URL): AccountsConfig {
   const githubClientSecret = strVar(env, "GITHUB_CLIENT_SECRET");
   const configuredRpId = strVar(env, "WEBAUTHN_RP_ID");
   const relayUrl = strVar(env, "RELAY_URL") || "https://relay.killjoy.day";
+  const androidPackage = strVar(env, "ANDROID_APP_PACKAGE") || "day.killjoy";
+  const androidFingerprints = strVar(env, "ANDROID_APP_SHA256_FINGERPRINTS")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   return {
     relayUrl: relayUrl.replace(/\/+$/, ""),
     connectorOrigins: getConnectorOrigins(env),
+    androidApp: {
+      packageName: androidPackage,
+      sha256CertFingerprints: androidFingerprints,
+    },
     webauthnRpId: configuredRpId || requestUrl.hostname,
     emailFromAddress: strVar(env, "EMAIL_FROM_ADDRESS") || "sign-in@killjoy.day",
     emailFromName: strVar(env, "EMAIL_FROM_NAME") || "Killjoy",

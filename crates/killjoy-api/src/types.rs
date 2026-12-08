@@ -164,6 +164,19 @@ pub struct StartAccountLink {
     /// Optional device display name (empty keeps the node's configured name).
     #[serde(default)]
     pub device_name: String,
+    /// Optional same-device return target (`https://accounts.killjoy.day/app/return`,
+    /// `http://127.0.0.1:<port>/<path>`, `https://app.killjoy.day/<path>`, or `"tab"`).
+    /// When absent, the link uses a check code for approving from another device.
+    #[serde(default, rename = "return", skip_serializing_if = "Option::is_none")]
+    pub return_to: Option<String>,
+}
+
+/// `POST /account/link/complete`: delivers the one-time return code received
+/// from the accounts page for a waiting same-device link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompleteAccountLink {
+    pub id: String,
+    pub code: String,
 }
 
 /// Response to `POST /account/link/start`.
@@ -172,8 +185,10 @@ pub struct AccountLinkStarted {
     pub id: String,
     /// The URL to open in a browser or show as a QR code.
     pub url: String,
-    /// The check code (`ABC-DEF`) to compare with the browser page.
-    pub check_code: String,
+    /// The check code (`ABC-DEF`) to compare with the browser page, present
+    /// only for other-device links (absent when `return` was set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_code: Option<String>,
     pub purpose: LinkPurpose,
     pub expires_at: TimeMs,
 }
@@ -186,7 +201,8 @@ pub enum AccountLinkState {
     Waiting {
         id: String,
         url: String,
-        check_code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_code: Option<String>,
         purpose: LinkPurpose,
         expires_at: TimeMs,
     },

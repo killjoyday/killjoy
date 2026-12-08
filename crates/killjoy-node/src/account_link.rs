@@ -7,7 +7,7 @@ use std::sync::Arc;
 use futures_util::{stream, StreamExt, TryStreamExt};
 use killjoy_api::{
     AccountCreated, AccountDetached, AccountLinkCancelled, AccountLinkStarted, AccountLinkState,
-    AccountSignInStatus, StartAccountLink,
+    AccountSignInStatus, CompleteAccountLink, StartAccountLink,
 };
 use killjoy_crypto::{
     parse_signup_ticket_payload, sign_grant, unwrap_stream_key, wrap_stream_key, AccountBundle,
@@ -20,7 +20,7 @@ use killjoy_model::{
 use killjoy_store::StoredGrant;
 use killjoy_sync::runtime::{self, MonotonicInstant};
 use killjoy_sync::{AccountsClient, RelayErrorCode, SyncError};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use super::{
     device_rule_caps, device_streams, latest, lock, not_found, put_wrapped_keys, wait_shutdown,
@@ -33,6 +33,9 @@ use crate::state::State;
 pub(super) struct AccountLinkWaiting {
     pub id: String,
     pub stop: watch::Sender<bool>,
+    /// Present for same-device links (`return` set): delivers the one-time
+    /// return code from `POST /account/link/complete`.
+    pub code_tx: Option<oneshot::Sender<String>>,
 }
 
 /// Checks whether this device may create a keeper for its person right now.
@@ -798,7 +801,13 @@ impl Node {
 
         let link = AccountLink::generate();
         let id = link.id().to_base32();
-        let check_code = link.check_code();
+        let return_to = request
+            .return_to
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let check_code = return_to.is_none().then(|| link.check_code());
         let url = accounts_client
             .link_url(&id)
             .map_err(|e| format_accounts_error("could not build sign-in link URL", &e))?;
@@ -810,6 +819,7 @@ impl Node {
                 &name,
                 ClientKind::Device,
                 request.purpose,
+                return_to.as_deref(),
             )
             .await
             .map_err(|e| format_accounts_error("could not start sign-in link", &e))?;
@@ -826,9 +836,16 @@ impl Node {
             expires_at,
         };
         let (stop_tx, stop_rx) = watch::channel(false);
+        let (code_tx, code_rx) = if return_to.is_some() {
+            let (tx, rx) = oneshot::channel();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         *lock(&self.inner.account_link_waiting)? = Some(AccountLinkWaiting {
             id: id.clone(),
             stop: stop_tx,
+            code_tx,
         });
         *lock(&self.inner.account_link)? = Some(AccountLinkState::Waiting {
             id: id.clone(),
@@ -842,7 +859,7 @@ impl Node {
         let purpose = request.purpose;
         runtime::spawn(async move {
             let outcome = node
-                .wait_for_account_link(accounts_client, link, purpose, name, stop_rx)
+                .wait_for_account_link(accounts_client, link, purpose, name, code_rx, stop_rx)
                 .await;
             if let Ok(mut waiting) = lock(&node.inner.account_link_waiting) {
                 if waiting.as_ref().is_some_and(|w| w.id == id) {
@@ -864,6 +881,35 @@ impl Node {
         Ok(started)
     }
 
+    /// `POST /account/link/complete`: delivers the one-time return code from
+    /// the browser redirect to a waiting same-device link.
+    pub async fn complete_account_link(&self, request: CompleteAccountLink) -> Result<()> {
+        let id = request.id.trim();
+        let code = request.code.trim();
+        if id.is_empty() || code.is_empty() {
+            return Err(NodeError::BadRequest(
+                "missing link id or return code".into(),
+            ));
+        }
+        let mut guard = lock(&self.inner.account_link_waiting)?;
+        let Some(waiting) = guard.as_mut() else {
+            return Err(NodeError::NotFound("no sign-in link is waiting".into()));
+        };
+        if waiting.id != id {
+            return Err(NodeError::NotFound(
+                "no matching sign-in link is waiting".into(),
+            ));
+        }
+        let Some(tx) = waiting.code_tx.take() else {
+            return Err(NodeError::Conflict(
+                "this sign-in link does not accept a return code".into(),
+            ));
+        };
+        drop(guard);
+        tx.send(code.to_owned())
+            .map_err(|_| NodeError::Conflict("the sign-in link is no longer waiting".into()))
+    }
+
     /// `POST /account/link/cancel`: cancels a waiting account link.
     pub async fn cancel_account_link(&self) -> Result<AccountLinkCancelled> {
         let waiting = lock(&self.inner.account_link_waiting)?
@@ -880,6 +926,7 @@ impl Node {
         link: AccountLink,
         purpose: LinkPurpose,
         device_name: String,
+        code_rx: Option<oneshot::Receiver<String>>,
         mut stop: watch::Receiver<bool>,
     ) -> Result<AccountLinkState> {
         let id = link.id().to_base32();
@@ -887,38 +934,94 @@ impl Node {
             .checked_add(PAIRING_LIFETIME)
             .unwrap_or_else(MonotonicInstant::now);
         let mut shutdown = self.inner.shutdown.subscribe();
-        let answer_box = loop {
-            let wait = match accounts_client.get_link_answer(&id).await {
-                Ok(boxed) => break boxed.data,
-                Err(error) if not_found(&error) || error.is_retryable() => error
-                    .retry_after()
-                    .map_or(PAIRING_POLL, |ra| PAIRING_POLL.max(ra)),
-                Err(error) => {
-                    return Err(format_accounts_error(
-                        "waiting for sign-in answer failed",
-                        &error,
-                    ));
-                }
-            };
+        let is_same_device = code_rx.is_some();
+        let answer_box = if let Some(code_rx) = code_rx {
             let now = MonotonicInstant::now();
-            if now >= deadline {
-                return Err(NodeError::Conflict(
-                    "sign-in link timed out before the browser confirmed it".into(),
-                ));
-            }
-            let sleep_for = wait.min(deadline.saturating_duration_since(now));
-            tokio::select! {
+            let remaining = deadline.saturating_duration_since(now);
+            let code = tokio::select! {
                 _ = wait_shutdown(&mut shutdown) => return Err(NodeError::Internal("shutting down".into())),
                 _ = stop.wait_for(|stop| *stop) => return Err(link_cancelled()),
-                _ = runtime::sleep(sleep_for) => {}
+                _ = runtime::sleep(remaining) => {
+                    return Err(NodeError::Conflict(
+                        "sign-in timed out before the browser returned".into(),
+                    ));
+                }
+                delivered = code_rx => match delivered {
+                    Ok(code) => code,
+                    Err(_) => return Err(link_cancelled()),
+                }
+            };
+            loop {
+                match accounts_client.get_link_answer(&id, Some(&code)).await {
+                    Ok(boxed) => break boxed.data,
+                    Err(error) if not_found(&error) => {
+                        return Err(NodeError::Conflict(
+                            "sign-in could not be completed; the return code expired or was already used"
+                                .into(),
+                        ));
+                    }
+                    Err(error) if error.is_retryable() => {
+                        let wait = error
+                            .retry_after()
+                            .map_or(PAIRING_POLL, |ra| PAIRING_POLL.max(ra));
+                        let now = MonotonicInstant::now();
+                        if now >= deadline {
+                            return Err(format_accounts_error(
+                                "collecting sign-in answer failed",
+                                &error,
+                            ));
+                        }
+                        let sleep_for = wait.min(deadline.saturating_duration_since(now));
+                        tokio::select! {
+                            _ = wait_shutdown(&mut shutdown) => return Err(NodeError::Internal("shutting down".into())),
+                            _ = stop.wait_for(|stop| *stop) => return Err(link_cancelled()),
+                            _ = runtime::sleep(sleep_for) => {}
+                        }
+                    }
+                    Err(error) => {
+                        return Err(format_accounts_error(
+                            "collecting sign-in answer failed",
+                            &error,
+                        ));
+                    }
+                }
+            }
+        } else {
+            loop {
+                let wait = match accounts_client.get_link_answer(&id, None).await {
+                    Ok(boxed) => break boxed.data,
+                    Err(error) if not_found(&error) || error.is_retryable() => error
+                        .retry_after()
+                        .map_or(PAIRING_POLL, |ra| PAIRING_POLL.max(ra)),
+                    Err(error) => {
+                        return Err(format_accounts_error(
+                            "waiting for sign-in answer failed",
+                            &error,
+                        ));
+                    }
+                };
+                let now = MonotonicInstant::now();
+                if now >= deadline {
+                    return Err(NodeError::Conflict(
+                        "sign-in link timed out before the browser confirmed it".into(),
+                    ));
+                }
+                let sleep_for = wait.min(deadline.saturating_duration_since(now));
+                tokio::select! {
+                    _ = wait_shutdown(&mut shutdown) => return Err(NodeError::Internal("shutting down".into())),
+                    _ = stop.wait_for(|stop| *stop) => return Err(link_cancelled()),
+                    _ = runtime::sleep(sleep_for) => {}
+                }
             }
         };
 
         let answer = link.open_answer(&answer_box).map_err(|_| {
-            NodeError::Conflict(
+            NodeError::Conflict(if is_same_device {
+                "could not open the answer from accounts.killjoy.day; try signing in again".into()
+            } else {
                 "could not open the answer from the accounts page; the check code may not match"
-                    .into(),
-            )
+                    .into()
+            })
         })?;
 
         let _setup = self.inner.setup_lock.lock().await;

@@ -93,7 +93,7 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
     // 1. Sign in with email and register a PRF-capable passkey
     await signInWithEmailInBrowser(page, baseURL!, "prf-user@example.com");
     await page.click("#add-passkey-btn");
-    await expect(page.locator(".tag.accent", { hasText: /^PRF$/ })).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator(".tag.accent", { hasText: /^Can lock account$/ })).toBeVisible({ timeout: 10_000 });
 
     // 2. Sign out and sign back in using the discoverable passkey
     await page.click('button:has-text("Sign out")');
@@ -102,7 +102,7 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
     await page.waitForURL("**/account");
     await expect(page.locator("h1")).toHaveText("Account");
 
-    // 3. Attach a device using passkey lock mode on /link/{id}
+    // 3. Attach a device via other-device /link/{id} (always defaults to ordinary service mode with no choice)
     const attachIdBytes = randomBytes(16);
     const attachId = base32(attachIdBytes);
     const device1 = EncKeyPair.generate();
@@ -122,9 +122,8 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
     await page.goto(`/link/${attachId}`);
     await expect(page.locator("#link-check-code")).toHaveText(expectedCode);
     await expect(page.locator("h1")).toContainText("Workstation");
+    await expect(page.locator('input[name="bundle_mode"]')).toHaveCount(0);
 
-    // Choose passkey lock mode and approve
-    await page.check('input[name="bundle_mode"][value="passkey"]');
     await page.click("#link-approve-btn");
     await expect(page.locator("#link-status")).toContainText("Waiting for your device");
 
@@ -151,16 +150,17 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
     });
     expect(putBundle.status()).toBe(201);
 
-    // Browser opens bundle, runs WebAuthn PRF, and stores encrypted passkey box
-    await expect(page.locator("#link-status")).toContainText("Done. Your Killjoy sign-in is ready.", {
+    // Browser opens bundle and stores it in default mode.
+    await expect(page.locator("#link-status")).toContainText("Done. Your Killjoy account is ready.", {
       timeout: 15_000,
     });
 
-    // Verify /account now shows Passkey lock mode
+    // Enable passkey lock on /account afterwards.
     await page.goto("/account");
-    await expect(page.locator("text=Mode: Passkey lock")).toBeVisible();
+    await page.click("#switch-to-passkey-btn");
+    await expect(page.locator("text=Locked with a passkey")).toBeVisible({ timeout: 10_000 });
 
-    // 4. Join a second device from the passkey-locked bundle
+    // 4. Join a second device from the passkey-locked account
     const joinIdBytes = randomBytes(16);
     const joinId = base32(joinIdBytes);
     const device2 = EncKeyPair.generate();
@@ -192,12 +192,106 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
     );
     expect(openedJoin).toEqual(bundle);
 
-    // 5. Switch from Passkey lock -> Sign-in mode -> back to Passkey lock on /account
+    // 5. Switch from Passkey lock -> ordinary -> back to Passkey lock on /account
     await page.goto("/account");
     await page.click("#switch-to-service-btn");
-    await expect(page.locator("text=Mode: Sign in")).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator("text=Killjoy keeps a copy of your account")).toBeVisible({ timeout: 10_000 });
     await page.click("#switch-to-passkey-btn");
-    await expect(page.locator("text=Mode: Passkey lock")).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator("text=Locked with a passkey")).toBeVisible({ timeout: 10_000 });
+
+    await context.close();
+  });
+
+  test("same-device new-account link auto-approves and redirects, and same-device existing-account join asks once", async ({
+    browser,
+    baseURL,
+  }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+
+    // Intercept loopback return to inspect query params cleanly.
+    await page.route("http://127.0.0.1:18799/**", async (route) => {
+      await route.fulfill({ status: 200, contentType: "text/plain", body: "loopback-ok" });
+    });
+
+    await signInWithEmailInBrowser(page, baseURL!, "samedevice-browser@example.com");
+
+    // 1. Same-device join with no account yet -> auto-approves straight to loopback return.
+    const id1Bytes = randomBytes(16);
+    const id1 = base32(id1Bytes);
+    const dev1 = EncKeyPair.generate();
+    const create1 = await page.request.post(`${baseURL}/v1/links`, {
+      data: {
+        id: id1,
+        key: dev1.publicKeyB64,
+        name: "Galaxy A56",
+        kind: "device",
+        purpose: "join",
+        return: "http://127.0.0.1:18799/return",
+      },
+    });
+    expect(create1.status()).toBe(201);
+
+    await page.goto(`/link/${id1}`);
+    await page.waitForURL("http://127.0.0.1:18799/return**", { timeout: 10_000 });
+    const ret1 = new URL(page.url());
+    expect(ret1.searchParams.get("link")).toBe(id1);
+    const code1 = ret1.searchParams.get("code")!;
+    expect(code1).toBeTruthy();
+
+    // Missing code returns 404; valid code returns the attach offer once.
+    expect((await page.request.get(`${baseURL}/v1/links/${id1}/answer`)).status()).toBe(404);
+    const ans1 = await page.request.get(`${baseURL}/v1/links/${id1}/answer?code=${encodeURIComponent(code1)}`);
+    expect(ans1.status()).toBe(200);
+    const { box: box1 } = (await ans1.json()) as { box: string };
+    const opened1 = JSON.parse(
+      fromUtf8(hpkeOpen(dev1.toBytes(), "killjoy/account/link/v1", id1Bytes, fromB64(box1))),
+    ) as { attach: { key: string; signup_ticket: string } };
+    expect(opened1.attach.signup_ticket).toBeTruthy();
+
+    // Device uploads its sealed bundle; server opens and stores it in service mode.
+    const bundle = makeBundle();
+    const sealedBundle = b64(
+      hpkeSeal(fromB64(opened1.attach.key), "killjoy/account/bundle/v1", id1Bytes, utf8(JSON.stringify(bundle))),
+    );
+    expect((await page.request.put(`${baseURL}/v1/links/${id1}/bundle`, { data: { box: sealedBundle } })).status()).toBe(
+      201,
+    );
+
+    // 2. Same-device join when account exists -> asks once with no check code, redirects with fragment for "tab".
+    const id2Bytes = randomBytes(16);
+    const id2 = base32(id2Bytes);
+    const dev2 = EncKeyPair.generate();
+    const create2 = await page.request.post(`${baseURL}/v1/links`, {
+      data: {
+        id: id2,
+        key: dev2.publicKeyB64,
+        name: "Firefox",
+        kind: "device",
+        purpose: "join",
+        return: "tab",
+      },
+    });
+    expect(create2.status()).toBe(201);
+
+    await page.goto(`/link/${id2}`);
+    await expect(page.locator("h1")).toHaveText("Add Firefox to your Killjoy account?");
+    await expect(page.locator("#link-check-code")).toHaveCount(0);
+    await page.click("#link-approve-btn");
+    await page.waitForURL(`**/link/${id2}/done#**`, { timeout: 10_000 });
+    const doneUrl = new URL(page.url());
+    const hashParams = new URLSearchParams(doneUrl.hash.slice(1));
+    expect(hashParams.get("link")).toBe(id2);
+    const code2 = hashParams.get("code")!;
+    expect(code2).toBeTruthy();
+    await expect(page.locator("body")).not.toContainText(code2);
+
+    const ans2 = await page.request.get(`${baseURL}/v1/links/${id2}/answer?code=${encodeURIComponent(code2)}`);
+    expect(ans2.status()).toBe(200);
+    const { box: box2 } = (await ans2.json()) as { box: string };
+    expect(JSON.parse(fromUtf8(hpkeOpen(dev2.toBytes(), "killjoy/account/link/v1", id2Bytes, fromB64(box2))))).toEqual(
+      bundle,
+    );
 
     await context.close();
   });
@@ -223,7 +317,7 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
 
     await signInWithEmailInBrowser(page, baseURL!, "noprf-user@example.com");
     await page.click("#add-passkey-btn");
-    await expect(page.locator("#passkey-note")).toContainText("did not report WebAuthn PRF support", {
+    await expect(page.locator("#passkey-note")).toContainText("cannot lock your account", {
       timeout: 10_000,
     });
     // After reload, passkey is tagged "Sign-in only"

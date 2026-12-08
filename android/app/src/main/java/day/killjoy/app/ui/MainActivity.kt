@@ -61,7 +61,11 @@ sealed interface Route {
     data class DeviceDetail(val id: String) : Route
     data object Places : Route
     data object Account : Route
-    data class AccountLink(val mode: AccountLinkMode, val attempt: Long = System.nanoTime()) : Route
+    data class AccountLink(
+        val mode: AccountLinkMode,
+        val sameDevice: Boolean = true,
+        val attempt: Long = System.nanoTime(),
+    ) : Route
     data object CreateAccount : Route
     data object JoinAccount : Route
     data object JoinAsPerson : Route
@@ -117,8 +121,28 @@ class MainActivity : ComponentActivity() {
         open(intent)
     }
 
-    /** The block screen links here to show the rule that stopped an app, and a proposal notification to the inbox. */
+    /**
+     * Handles incoming intents: the `/app/return` App Link (which closes the
+     * sign-in Custom Tab and delivers the one-time return code), block screen
+     * rule links, and proposal notifications.
+     */
     private fun open(intent: Intent) {
+        if (Killjoy.isDebuggable(this)) {
+            if (intent.hasExtra(EXTRA_DEBUG_ACCOUNTS_URL)) {
+                Killjoy.setDebugAccountsUrl(this, intent.getStringExtra(EXTRA_DEBUG_ACCOUNTS_URL))
+            }
+        }
+        val data = intent.data
+        if (intent.action == Intent.ACTION_VIEW && data != null && data.path == "/app/return") {
+            val hostOk = data.host == "accounts.killjoy.day" ||
+                (Killjoy.isDebuggable(this) && data.host == "127.0.0.1")
+            val linkId = data.getQueryParameter("link")?.trim().orEmpty()
+            val code = data.getQueryParameter("code")?.trim().orEmpty()
+            if (hostOk && linkId.isNotEmpty() && code.isNotEmpty()) {
+                Killjoy.deliverAccountReturn(linkId, code)
+                return
+            }
+        }
         if (nav.top == Route.Onboarding) return
         intent.getStringExtra(EXTRA_RULE)?.let { nav.reset(Route.Rules, Route.Rule(it)) }
         if (intent.getBooleanExtra(EXTRA_PROPOSALS, false)) nav.reset(Route.Proposals)
@@ -127,6 +151,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_RULE = "rule"
         private const val EXTRA_PROPOSALS = "proposals"
+        private const val EXTRA_DEBUG_ACCOUNTS_URL = "day.killjoy.DEBUG_ACCOUNTS_URL"
 
         fun showProposals(context: Context): Intent =
             Intent(context, MainActivity::class.java).putExtra(EXTRA_PROPOSALS, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -198,7 +223,7 @@ private fun Screens(nav: Nav) {
                         is Route.DeviceDetail -> DeviceDetailScreen(nav, route.id)
                         Route.Places -> PlacesScreen(nav)
                         Route.Account -> AccountScreen(nav)
-                        is Route.AccountLink -> AccountLinkScreen(nav, route.mode)
+                        is Route.AccountLink -> AccountLinkScreen(nav, route.mode, route.sameDevice)
                         Route.CreateAccount -> CreateAccountScreen(nav)
                         Route.JoinAccount -> JoinAccountScreen(nav)
                         Route.JoinAsPerson -> JoinAccountScreen(nav, asPerson = true)

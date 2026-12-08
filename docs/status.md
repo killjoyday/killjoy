@@ -2,6 +2,10 @@
 
 Updated as work lands. Newest first.
 
+## 2026-12-08
+
+- **Same-device sign-in return and simplified setup/account copy** (`docs/accounts.md`, `docs/local-api.md`): same-device sign-in now replaces the visible check-code comparison with an OAuth-style (RFC 8252) single-use return code across `accounts/`, `killjoy-sync`/`killjoy-api`/`killjoy-node`/`killjoy-cli`/`killjoy-ffi`, Android (Custom Tab + verified `/app/return` App Link + `/.well-known/assetlinks.json`, landing straight on Today with a one-line confirmation, plus QR/check-code fallback under "Sign in on another device instead"), the desktop CLI and loopback dashboard (`127.0.0.1:<port>/return` and `/account/return`), the hosted web app (`app.killjoy.day` same-tab return), and the browser extension (`return: "tab"` via `/link/{id}/done#...`). New sign-ins default to service-held keys with auto-approval and no storage-mode question during setup (passkey lock is offered afterwards on `/account` and Account screens), and setup, permission, account, email, and CLI copy were trimmed to plain user-facing language with self-hoster/ID details moved under Advanced. Verified across accounts vitest/Playwright, Rust workspace tests/clippy, Android unit tests and live emulator flows against local Workers, TS SDK, web dashboard/app E2E, and extension UI E2E; not yet deployed.
+
 ## 2026-12-06
 
 - Stage 2 merged: `killjoy-node` (observe, record, enforce, sync, account create, join and admit, standalone mode; `killjoy-node-e2e` passes against a local relay with three nodes), `killjoy-api` (local API types, `Backend` trait, Unix socket server and client), `killjoy-cli` (the `killjoy` command and the MCP server), and `killjoy-interop` (the Rust clients walked through the whole protocol against the relay; eleven steps pass). The relay's shared-vector test now checks the Rust vectors.

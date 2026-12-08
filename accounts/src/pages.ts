@@ -96,7 +96,7 @@ export function renderSignInPage(opts: {
     : "";
 
   const emailNotice = opts.emailSentTo
-    ? `<div class="notice" role="status">We sent a 6-digit code to your email address. It expires in 10 minutes.</div>`
+    ? `<div class="notice" role="status">We sent a 6-digit sign-in code to your email address. It expires in 10 minutes.</div>`
     : "";
 
   const verifyStepClass = opts.emailSentTo ? "stack" : "stack hidden";
@@ -104,7 +104,7 @@ export function renderSignInPage(opts: {
   const body = `
     <div class="page-head">
       <h1>Sign in to Killjoy</h1>
-      <p>Sign in or create a new sign-in to connect your devices.</p>
+      <p>Sign in to connect your devices, or enter your email to start.</p>
     </div>
 
     <div class="stack-lg">
@@ -119,7 +119,7 @@ export function renderSignInPage(opts: {
       <hr class="divider">
 
       <div class="stack">
-        <h2>Email code</h2>
+        <h2>Email sign-in code</h2>
         ${emailNotice}
         <div id="email-status" class="notice hidden" role="status" aria-live="polite"></div>
 
@@ -137,11 +137,11 @@ export function renderSignInPage(opts: {
         <form id="email-verify-form" class="${verifyStepClass}" method="post" action="/auth/email/verify">
           <input type="hidden" name="email" id="verify-email" value="${escapeHtml(opts.emailSentTo ?? "")}">
           <label class="field">
-            <span>6-digit code</span>
+            <span>6-digit sign-in code</span>
             <input type="text" name="code" id="verify-code" inputmode="numeric" pattern="[0-9\\s-]{6,9}" autocomplete="one-time-code" required placeholder="000000">
           </label>
           <div>
-            <button type="submit" class="button primary">Verify code</button>
+            <button type="submit" class="button primary">Verify sign-in code</button>
           </div>
         </form>
       </div>
@@ -168,7 +168,7 @@ export function renderEmailConfirmPage(opts: {
         <h1>${opts.purpose === "change_email" ? "Confirm your new email address" : "Finish signing in"}</h1>
         <p>${
           opts.purpose === "change_email"
-            ? "Confirm below to switch your Killjoy sign-in to this email address."
+            ? "Confirm below to use this email address for your Killjoy account."
             : "Continue below to sign in to Killjoy."
         }</p>
       </div>
@@ -183,8 +183,8 @@ export function renderEmailConfirmPage(opts: {
     `
     : `
       <div class="page-head">
-        <h1>Link expired</h1>
-        <p>This sign-in link has expired or was already used. Request a new code to continue.</p>
+        <h1>Sign-in expired</h1>
+        <p>This email link has expired or was already used. Request a new sign-in code to continue.</p>
       </div>
       <p><a class="button" href="/">Back to sign in</a></p>
     `;
@@ -237,13 +237,13 @@ export function renderAccountPage(opts: {
     const locksBundle =
       opts.bundle?.mode === "passkey" && opts.bundle.passkey_credential_id === pk.credential_id;
     const tags: string[] = [];
-    if (pk.prf_supported === 1) tags.push('<span class="tag accent">PRF</span>');
+    if (pk.prf_supported === 1) tags.push('<span class="tag accent">Can lock account</span>');
     else tags.push('<span class="tag">Sign-in only</span>');
-    if (locksBundle) tags.push('<span class="tag">Locks bundle</span>');
+    if (locksBundle) tags.push('<span class="tag">Locks account</span>');
 
     let action = "";
     if (locksBundle) {
-      action = '<span class="faint small">In use for passkey lock</span>';
+      action = '<span class="faint small">Locks your account</span>';
     } else if (!canRemoveAny) {
       action = '<span class="faint small">Last sign-in method</span>';
     } else {
@@ -277,44 +277,58 @@ export function renderAccountPage(opts: {
   let bundleSection = "";
   if (!opts.bundle) {
     bundleSection = `
-      <p class="muted">No Killjoy account is attached to this sign-in yet. Use Killjoy on a device to create an account or attach an existing one.</p>
+      <p class="muted">No Killjoy account is set up here yet. Sign in on a phone or computer running Killjoy to start one.</p>
     `;
   } else if (opts.bundle.mode === "service") {
+    const passkeyPicker =
+      prfPasskeys.length > 1
+        ? `<label class="field">
+             <span>Passkey</span>
+             <select id="lock-passkey-select">
+               ${prfPasskeys
+                 .map(
+                   (pk) =>
+                     `<option value="${escapeHtml(pk.credential_id)}">${escapeHtml(pk.name || "Passkey")}</option>`,
+                 )
+                 .join("")}
+             </select>
+           </label>`
+        : prfPasskeys.length === 1
+          ? `<input type="hidden" id="lock-passkey-select" value="${escapeHtml(prfPasskeys[0]!.credential_id)}">`
+          : "";
     const switchControls =
       prfPasskeys.length > 0
         ? `<div class="stack">
-             <label class="field">
-               <span>Passkey to lock with</span>
-               <select id="lock-passkey-select">
-                 ${prfPasskeys
-                   .map(
-                     (pk) =>
-                       `<option value="${escapeHtml(pk.credential_id)}">${escapeHtml(pk.name || "Passkey")}</option>`,
-                   )
-                   .join("")}
-               </select>
-             </label>
+             <p>Lock with a passkey, so Killjoy can’t read your account.</p>
+             ${passkeyPicker}
              <div>
-               <button type="button" id="switch-to-passkey-btn" class="button">Switch to passkey lock</button>
+               <button type="button" id="switch-to-passkey-btn" class="button">Lock with a passkey</button>
              </div>
+             <details class="more">
+               <summary>How this works</summary>
+               <p class="muted small">Your browser encrypts your account’s keys under your passkey before saving them here, so Killjoy cannot open them or read your account data. You will need that passkey whenever you add a new device.</p>
+             </details>
            </div>`
-        : `<p class="small muted">Passkey lock requires a passkey whose authenticator supports WebAuthn PRF. Add a PRF-capable passkey above to turn it on.</p>`;
+        : `<p class="small muted">Add a compatible passkey above to lock your account so Killjoy can’t read it.</p>`;
 
     bundleSection = `
       <div class="stack">
-        <p><strong>Mode: Sign in</strong></p>
-        <p class="muted">The accounts service keeps your recovery bundle encrypted at rest and hands it to your devices when you sign in. The accounts service can open it and could read your account data in this mode.</p>
+        <p class="muted">Killjoy keeps a copy of your account’s keys so new devices can join by signing in.</p>
         ${switchControls}
       </div>
     `;
   } else {
     bundleSection = `
       <div class="stack">
-        <p><strong>Mode: Passkey lock</strong></p>
-        <p class="muted">Your browser encrypted the recovery bundle under a key derived from your passkey. The accounts service stores only ciphertext and cannot open it or read your account data.</p>
+        <p><strong>Locked with a passkey</strong>, so Killjoy can’t read your account.</p>
+        <p class="muted small">Removing the passkey lock lets Killjoy keep a copy of your account’s keys again so new devices can join without your passkey.</p>
         <div>
-          <button type="button" id="switch-to-service-btn" class="button">Switch to sign-in mode</button>
+          <button type="button" id="switch-to-service-btn" class="button">Remove passkey lock</button>
         </div>
+        <details class="more">
+          <summary>How this works</summary>
+          <p class="muted small">Your browser encrypted your account’s keys under your passkey. Killjoy stores only encrypted data and cannot open it.</p>
+        </details>
       </div>
     `;
   }
@@ -328,7 +342,7 @@ export function renderAccountPage(opts: {
       <li class="spread" data-connection-row="${escapeHtml(conn.client_id)}">
         <div>
           <strong>${escapeHtml(conn.app_name)}</strong> <span class="muted small mono">${escapeHtml(conn.app_host)}</span>
-          <div class="faint small">Connected ${formatDate(conn.created_at)} · <span class="mono">${escapeHtml(conn.client_id)}</span></div>
+          <div class="faint small">Connected ${formatDate(conn.created_at)}</div>
         </div>
         <div class="row">
           ${renewBtn}
@@ -340,12 +354,12 @@ export function renderAccountPage(opts: {
   const connectionsSection =
     opts.connections.length > 0
       ? `<div class="stack">
-           <p class="muted small">Renew access after adding a new device so the connection can read it. Disconnecting revokes its grant in your browser.</p>
+           <p class="muted small">Renew access after adding a new device so the connection can read it, or disconnect to revoke its access.</p>
            <ul class="list">
              ${connectionItems.join("\n")}
            </ul>
          </div>`
-      : `<p class="muted">No AI apps connected through sign-in. Connections approved with a code on a device appear on your devices only.</p>`;
+      : `<p class="muted">No AI apps connected through sign-in.</p>`;
 
   const sessionItems = opts.sessions.map((s) => {
     const isCurrent = s.id === opts.currentSessionId;
@@ -371,25 +385,23 @@ export function renderAccountPage(opts: {
   const deleteControls =
     opts.bundle?.mode === "passkey"
       ? `<div class="stack">
-           <p class="muted small">Deleting removes your sign-in, sessions and stored bundle. Unlock with your passkey to revoke the keeper on your Killjoy account at the same time, or delete without unlocking and revoke the keeper from a device later.</p>
+           <p class="muted small">This removes your email, passkeys, sessions and locked keys from accounts.killjoy.day. Unlock with your passkey to stop new devices from joining right away, or remove without it and remove sign-in access from a device later.</p>
            <div class="row">
-             <button type="button" id="delete-signin-passkey-btn" class="button danger">Unlock passkey and delete sign-in</button>
-             <button type="button" id="delete-signin-force-btn" class="button small">Delete without passkey</button>
+             <button type="button" id="delete-signin-passkey-btn" class="button danger">Unlock passkey and remove</button>
+             <button type="button" id="delete-signin-force-btn" class="button small">Remove without passkey</button>
            </div>
          </div>`
       : `<div class="stack">
-           <p class="muted small">Deleting removes your sign-in, all sessions and the stored bundle, and revokes the keeper on your Killjoy account. Your existing devices stay in the account.</p>
+           <p class="muted small">This removes your email, passkeys, sessions and saved keys from accounts.killjoy.day, and stops new devices from joining by signing in. Devices already in your account keep working.</p>
            <div>
-             <button type="button" id="delete-signin-btn" class="button danger">Delete sign-in</button>
+             <button type="button" id="delete-signin-btn" class="button danger">Remove online sign-in</button>
            </div>
          </div>`;
 
   const body = `
     <div class="page-head">
       <h1>Account</h1>
-      <p class="mono small">${escapeHtml(opts.user.id)}${
-        opts.user.email ? ` · ${escapeHtml(opts.user.email)}` : ""
-      }</p>
+      ${opts.user.email ? `<p class="small">${escapeHtml(opts.user.email)}</p>` : ""}
     </div>
 
     ${opts.notice ? `<div class="notice" role="status">${escapeHtml(opts.notice)}</div>` : ""}
@@ -446,7 +458,7 @@ export function renderAccountPage(opts: {
 
     <section class="section">
       <div class="section-head">
-        <h2>How your bundle is kept</h2>
+        <h2>Account lock</h2>
       </div>
       ${bundleSection}
     </section>
@@ -475,7 +487,7 @@ export function renderAccountPage(opts: {
 
     <section class="section">
       <div class="section-head">
-        <h2>Delete sign-in</h2>
+        <h2>Remove online sign-in</h2>
       </div>
       ${deleteControls}
     </section>
@@ -533,7 +545,7 @@ function renderAgentLinkPage(opts: {
   } else {
     const passkeyNote =
       opts.bundle!.mode === "passkey"
-        ? " Your passkey-locked recovery bundle stays locked, but this connection’s own keys are held by the connector."
+        ? " Your account stays locked with your passkey, while this connection’s own keys are held by the connector."
         : "";
     const approveText =
       opts.bundle!.mode === "passkey" ? "Unlock with passkey and approve" : "Approve";
@@ -625,23 +637,52 @@ function renderAgentLinkPage(opts: {
   });
 }
 
+export function renderAppReturnPage(): string {
+  return layout({
+    title: "Return to Killjoy",
+    page: "app-return",
+    signedIn: false,
+    includeScript: false,
+    body: `
+      <div class="page-head">
+        <h1>Signed in</h1>
+        <p>Go back to the Killjoy app to finish setting up this phone.</p>
+      </div>
+    `,
+  });
+}
+
+export function renderLinkDonePage(): string {
+  return layout({
+    title: "Signed in",
+    page: "link-done",
+    signedIn: false,
+    includeScript: false,
+    body: `
+      <div class="page-head">
+        <h1>Signed in</h1>
+        <p>You can close this tab if it does not close on its own.</p>
+      </div>
+    `,
+  });
+}
+
 export function renderLinkPage(opts: {
   link: LinkRow | null;
   checkCode: string | null;
   user: UserRow;
   bundle: BundleRow | null;
-  prfPasskeys: PasskeyRow[];
 }): string {
   if (!opts.link) {
     return layout({
-      title: "Link expired",
+      title: "Sign-in expired",
       page: "link-expired",
       signedIn: true,
       includeScript: false,
       body: `
         <div class="page-head">
-          <h1>Link expired</h1>
-          <p>This link has expired or does not exist. Start again from your device or app.</p>
+          <h1>Sign-in expired</h1>
+          <p>This sign-in request has expired or does not exist, so start again from your device.</p>
         </div>
         <p><a class="button" href="/account">Go to account</a></p>
       `,
@@ -656,142 +697,152 @@ export function renderLinkPage(opts: {
     });
   }
 
-  if (!opts.checkCode) {
+  const sameDevice = opts.link.return_to !== null;
+  if (!sameDevice && !opts.checkCode) {
     return layout({
-      title: "Link expired",
+      title: "Sign-in expired",
       page: "link-expired",
       signedIn: true,
       includeScript: false,
       body: `
         <div class="page-head">
-          <h1>Link expired</h1>
-          <p>This device link has expired or does not exist. Start again from your device.</p>
+          <h1>Sign-in expired</h1>
+          <p>This sign-in request has expired or does not exist, so start again from your device.</p>
         </div>
         <p><a class="button" href="/account">Go to account</a></p>
       `,
     });
   }
 
-  const displayName = opts.link.name || (opts.link.kind === "app" ? "App" : "Device");
-  const kindLabel = opts.link.kind === "app" ? "app" : "device";
+  const displayName = opts.link.name || (opts.link.kind === "app" ? "this browser" : "this device");
   const hasBundle = opts.bundle !== null;
+  const alreadyAnswered = opts.link.answer_box !== null;
   // What this page does follows what the sign-in holds, not only what the
   // device asked for. A device that asked to join gets the keys if the sign-in
-  // has an account, and is set up with a new account if it has none: the
-  // device handles either answer, so the person never has to know in advance
-  // whether they are signing in or signing up.
+  // has an account, and is set up with a new account if it has none.
   // Only a device can make an account; an app (the web app) can only join one.
   const newAccount = opts.link.purpose === "join" && !hasBundle && opts.link.kind === "device";
   const isAttach = opts.link.purpose === "attach" || newAccount;
+  // Same-device first sign-in with no existing account goes straight through
+  // with no approval button because there are no existing keys to protect.
+  const autoApprove = sameDevice && newAccount && !alreadyAnswered;
 
+  let heading: string;
+  let title: string;
   let actionArea = "";
-  if (!isAttach) {
+  let showCheckCode = false;
+
+  if (alreadyAnswered) {
+    heading = displayName;
+    title = "Already approved";
+    actionArea = `
+      <div class="notice">This sign-in request has already been approved.</div>
+      <p><a class="button" href="/account">Go to account</a></p>
+    `;
+  } else if (autoApprove) {
+    heading = `Setting up ${displayName}…`;
+    title = `Setting up ${displayName}`;
+    actionArea = `
+      <div id="link-retry-wrap" class="hidden">
+        <button type="button" id="link-approve-btn" class="button primary">Try again</button>
+      </div>
+    `;
+  } else if (!isAttach) {
     if (!hasBundle) {
+      heading = `Sign in on ${displayName}`;
+      title = heading;
       actionArea = `
         <div class="notice warn">
-          This sign-in has no Killjoy account yet, and ${escapeHtml(displayName)} can only join one. Sign in on a phone or computer running Killjoy first, which makes the account.
+          There is no Killjoy account here yet, and ${escapeHtml(displayName)} can only join an existing one. Sign in on a phone or computer running Killjoy first to create your account.
         </div>
         <p><a class="button" href="/account">Go to account</a></p>
       `;
     } else {
-      // The sign-in has an account: hand its keys to the device.
+      heading = `Add ${displayName} to your Killjoy account?`;
+      title = `Add ${displayName}`;
+      showCheckCode = !sameDevice;
       const modeHint =
         opts.bundle!.mode === "passkey"
-          ? `<p class="muted small">Your bundle is locked with your passkey. Your browser will ask for your passkey to unlock and seal it directly to this ${kindLabel}.</p>`
-          : `<p class="muted small">Your browser will seal your recovery bundle directly to this ${kindLabel}.</p>`;
+          ? `<p class="muted small">Your browser will ask for your passkey to unlock your account before adding ${escapeHtml(displayName)}.</p>`
+          : "";
       const btnText =
         opts.bundle!.mode === "passkey"
-          ? `Unlock with passkey and connect ${displayName}`
-          : `Approve and connect ${displayName}`;
+          ? `Unlock with passkey and add ${displayName}`
+          : `Add ${displayName}`;
       actionArea = `
         <div class="stack">
           ${modeHint}
-          <button type="button" id="link-approve-btn" class="button primary">${escapeHtml(btnText)}</button>
+          <div>
+            <button type="button" id="link-approve-btn" class="button primary">${escapeHtml(btnText)}</button>
+          </div>
         </div>
       `;
     }
-  } else {
-    // purpose === "attach"
-    const replaceWarning = hasBundle
-      ? `<div class="notice warn">This sign-in already holds a Killjoy account. Continuing replaces the stored keeper bundle for this sign-in.</div>`
-      : newAccount
-        ? `<p>This sign-in has no Killjoy account yet. Approving makes a new one on ${escapeHtml(displayName)}. If you already have an account on another device, cancel on ${escapeHtml(displayName)} and attach this sign-in from that device first.</p>`
-        : "";
-
-    const hasPrf = opts.prfPasskeys.length > 0;
-    const prfSelect = hasPrf
-      ? `<div id="attach-passkey-row" class="hidden">
-           <label class="field">
-             <span>Passkey</span>
-             <select id="attach-passkey-select">
-               ${opts.prfPasskeys
-                 .map(
-                   (pk) =>
-                     `<option value="${escapeHtml(pk.credential_id)}">${escapeHtml(pk.name || "Passkey")}</option>`,
-                 )
-                 .join("")}
-             </select>
-           </label>
-         </div>`
-      : "";
-
-    const passkeyChoice = hasPrf
-      ? `<label class="radio-option">
-           <input type="radio" name="bundle_mode" value="passkey">
-           <span>
-             <strong>Passkey lock</strong>
-             <span class="desc">Your browser encrypts the bundle under a key from your passkey. The accounts service stores only ciphertext and cannot read your account data.</span>
-           </span>
-         </label>`
-      : `<div class="radio-option">
-           <span>
-             <strong>Passkey lock <span class="tag">Unavailable</span></strong>
-             <span class="desc">Requires a passkey with WebAuthn PRF support. You can add one on your <a href="/account">Account</a> page and switch modes at any time.</span>
-           </span>
-         </div>`;
-
-    const btnText = hasBundle
-      ? `Approve and attach ${displayName}`
-      : `Approve and set up ${displayName}`;
-
+  } else if (newAccount) {
+    // Other-device new account (same-device newAccount took the autoApprove branch above).
+    heading = `Set up ${displayName}`;
+    title = heading;
+    showCheckCode = !sameDevice;
     actionArea = `
-      <div class="stack-lg">
-        ${replaceWarning}
-        <fieldset class="radio-group">
-          <legend>How should this sign-in keep your recovery bundle?</legend>
-          <label class="radio-option">
-            <input type="radio" name="bundle_mode" value="service" checked>
-            <span>
-              <strong>Sign in (default)</strong>
-              <span class="desc">The accounts service keeps the bundle encrypted at rest and hands it to your devices after sign-in. The accounts service can read your account data in this mode.</span>
-            </span>
-          </label>
-          ${passkeyChoice}
-        </fieldset>
-        ${prfSelect}
+      <div class="stack">
+        <p>There is no Killjoy account here yet, so continuing starts a new one on ${escapeHtml(displayName)}.</p>
         <div>
-          <button type="button" id="link-approve-btn" class="button primary">${escapeHtml(btnText)}</button>
+          <button type="button" id="link-approve-btn" class="button primary">Set up ${escapeHtml(displayName)}</button>
         </div>
       </div>
     `;
+  } else {
+    // purpose === "attach"
+    showCheckCode = !sameDevice;
+    if (hasBundle) {
+      heading = `Replace the account saved here with ${displayName}?`;
+      title = `Connect ${displayName}`;
+      actionArea = `
+        <div class="stack">
+          <div class="notice warn">Another Killjoy account is already saved here, and continuing replaces it with the account from ${escapeHtml(displayName)}.</div>
+          <div>
+            <button type="button" id="link-approve-btn" class="button primary">Replace and connect ${escapeHtml(displayName)}</button>
+          </div>
+        </div>
+      `;
+    } else {
+      heading = `Connect ${displayName} to your Killjoy account?`;
+      title = `Connect ${displayName}`;
+      actionArea = `
+        <div class="stack">
+          <p>This saves a copy of your account’s keys so new devices can join by signing in.</p>
+          <div>
+            <button type="button" id="link-approve-btn" class="button primary">Connect ${escapeHtml(displayName)}</button>
+          </div>
+        </div>
+      `;
+    }
   }
 
-  const body = `
-    <div class="page-head">
-      <h1>${newAccount ? "Set up" : isAttach ? "Attach" : "Connect"} ${escapeHtml(displayName)}</h1>
-      <p>Requested by ${escapeHtml(displayName)} (${escapeHtml(kindLabel)}) · Signed in as ${escapeHtml(
-        opts.user.email ?? opts.user.id,
-      )}</p>
-    </div>
-
-    <div class="stack-lg">
+  const checkCodeBlock =
+    showCheckCode && opts.checkCode
+      ? `
       <div class="stack">
         <p class="small muted">Check code</p>
         <div class="check-code" id="link-check-code">${escapeHtml(opts.checkCode)}</div>
-        <p class="small muted">Confirm this exact code is shown on ${escapeHtml(displayName)}. Never approve a link someone else sent you — approving it gives that device access to your Killjoy account.</p>
-      </div>
+        <p class="small muted">This code must match the one shown on ${escapeHtml(displayName)}, so that nobody else’s device can be added to your account.</p>
+      </div>`
+      : "";
 
-      <div id="link-status" class="notice hidden" role="status" aria-live="polite"></div>
+  const statusBlock = autoApprove
+    ? `<div id="link-status" class="notice" role="status" aria-live="polite">Setting up ${escapeHtml(displayName)}…</div>`
+    : `<div id="link-status" class="notice hidden" role="status" aria-live="polite"></div>`;
+
+  const body = `
+    <div class="page-head">
+      <h1>${escapeHtml(heading)}</h1>
+      ${opts.user.email ? `<p>Signed in as ${escapeHtml(opts.user.email)}</p>` : ""}
+    </div>
+
+    <div class="stack-lg">
+      ${checkCodeBlock}
+
+      ${statusBlock}
       <div id="link-error" class="notice danger hidden" role="alert" aria-live="polite"></div>
 
       <div id="link-actions">
@@ -801,17 +852,20 @@ export function renderLinkPage(opts: {
   `;
 
   return layout({
-    title: `${newAccount ? "Set up" : isAttach ? "Attach" : "Connect"} ${displayName}`,
+    title,
     page: "link",
     signedIn: true,
     body,
     mainAttrs: {
       "link-id": opts.link.id,
       "device-key": opts.link.device_key,
+      "device-name": displayName,
       // The flow the page script runs, which for a join with no account is the attach flow.
       "link-purpose": isAttach ? "attach" : "join",
       "has-bundle": hasBundle ? "1" : "0",
       "bundle-mode": opts.bundle?.mode ?? "none",
+      "return-to": opts.link.return_to ?? "",
+      "auto-approve": autoApprove ? "1" : "0",
       "user-id": opts.user.id,
     },
   });

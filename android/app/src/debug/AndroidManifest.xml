@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Debug builds allow loopback HTTP so emulator tests can run against local wrangler dev
+         without ever touching production killjoy.day services. Release builds never merge this file. -->
+    <application android:usesCleartextTraffic="true">
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="http"
+                    android:host="127.0.0.1"
+                    android:path="/app/return" />
+                <data
+                    android:scheme="http"
+                    android:host="localhost"
+                    android:path="/app/return" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
