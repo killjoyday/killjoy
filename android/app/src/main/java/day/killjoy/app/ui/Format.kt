@@ -360,8 +360,8 @@ class RuleWords(
                 val cap = exit.cap
                 when {
                     how.waitMinutes > 0u ->
-                        "Requesting access opens $them for $opens after a ${spoken(how.waitMinutes.toLong() * 60_000)} wait$capped."
-                    cap == null -> "Requesting access opens $them for $opens."
+                        "Asking opens $them for $opens after a ${spoken(how.waitMinutes.toLong() * 60_000)} wait$capped."
+                    cap == null -> "Asking opens $them for $opens."
                     cap.count == 1u -> "1 pass ${capPer(cap.per)} opens $them for $opens."
                     else -> "${cap.count} passes ${capPer(cap.per)} open $them for $opens each."
                 }
@@ -388,14 +388,14 @@ class RuleWords(
         val how = exit.how
         return when (how) {
             is ExitHow.Ask -> when {
-                how.waitMinutes == 0u -> "Pass used. Opens for $opens $reach."
+                how.waitMinutes == 0u -> "Pass used, and it opens for $opens $reach."
                 wait == RelayWait.ASK ->
-                    "Access requested. The ${spoken(how.waitMinutes.toLong() * 60_000)} wait starts $reach, then opens for $opens."
-                else -> "Wait finished. Opens for $opens $reach."
+                    "Ask sent, and the ${spoken(how.waitMinutes.toLong() * 60_000)} wait starts $reach before it opens for $opens."
+                else -> "The wait is over, and it opens for $opens $reach."
             }
-            is ExitHow.Tag -> "Tag scanned. Opens for $opens $reach."
-            is ExitHow.Earn -> "Earned time requested. Opens for $opens $reach."
-            is ExitHow.Approval -> "Unlock request recorded. Waiting to sync with the relay."
+            is ExitHow.Tag -> "Tag scanned, and it opens for $opens $reach."
+            is ExitHow.Earn -> "Earned time claimed, and it opens for $opens $reach."
+            is ExitHow.Approval -> "Ask recorded, waiting to sync with the relay."
         }
     }
 

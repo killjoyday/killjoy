@@ -91,7 +91,7 @@ object ProposalNotifier {
                 key = RULE + rule.id,
                 at = rule.addedAt,
                 title = "Rule awaiting acceptance",
-                text = "${names.start(rule.ownerId)} created “${words.title(rule.draft, now)}”. It won't apply until you accept it.",
+                text = "${names.start(rule.ownerId)} set “${words.title(rule.draft, now)}” for you, and it won't apply until you accept it.",
             )
         }
         val proposals = Killjoy.device.proposals().map { item ->
