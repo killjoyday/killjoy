@@ -12,7 +12,7 @@
     {
       "binding": "DB",
       "database_name": "killjoy-accounts",
-      "database_id": "cd8af5f5-c2b3-4d4b-8a1d-202331d44d0c",
+      "database_id": "0d5cfa26-9afa-4d9f-9431-2b8d8cfbf8ad",
       "migrations_dir": "migrations"
     }
   ],
@@ -54,9 +54,9 @@
     "EMAIL_FROM_ADDRESS": "sign-in@killjoy.day",
     "EMAIL_FROM_NAME": "Killjoy",
     // Providers without a client id are not offered.
-    "GOOGLE_CLIENT_ID": "594290207436-gkfvte0c7aehcfc0tq56ken4m2udbdt6.apps.googleusercontent.com",
+    "GOOGLE_CLIENT_ID": "",
     // GitHub: OAuth App "Killjoy" in the killjoyday organisation.
-    "GITHUB_CLIENT_ID": "Ov23liWEObNVrbrl1pdu",
+    "GITHUB_CLIENT_ID": "",
     // Never set to "1" in production.
     "DEV_EMAIL_OUTBOX": "0",
     "RL_SIGNIN_START_PERIOD_S": "60",
