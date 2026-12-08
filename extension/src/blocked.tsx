@@ -8,7 +8,7 @@ import "./ui/blocked.css";
 import { render } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ApiError } from "../../web/src/api/client";
-import type { RuleState, Status, WayState } from "../../web/src/api/types";
+import type { MissingRules, RuleState, Status, WayState } from "../../web/src/api/types";
 import { progressText, ruleSentence } from "../../web/src/lib/describe";
 import { clock, duration, durationWords } from "../../web/src/lib/format";
 import { browserZone } from "../../web/src/lib/time";
@@ -108,6 +108,7 @@ function BlockPage() {
   const [mode, setMode] = useState<MastModeResponse | null | "loading">("loading");
   const [status, setStatus] = useState<Status | null>(null);
   const [rule, setRule] = useState<RuleState | null>(null);
+  const [missingEntry, setMissingEntry] = useState<MissingRules | null>(null);
   const [lifted, setLifted] = useState(false);
   const [liftedUntil, setLiftedUntil] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -131,14 +132,25 @@ function BlockPage() {
     void sendRuntimeMessage<{ lifted?: boolean }>({ type: "recheck_blocked_tab" });
   };
 
+  const isMissingRulesBlock = Boolean(params.ruleId?.startsWith("m_"));
+
   const refreshLive = async () => {
     try {
-      const [s, rRes, dRes] = await Promise.all([
+      const [s, rRes, dRes, relRes] = await Promise.all([
         extApi.status().catch(() => null),
         extApi.rules().catch(() => null),
         params.domain ? extApi.decide({ domain: params.domain }).catch(() => null) : Promise.resolve(null),
+        isMissingRulesBlock ? extApi.releases().catch(() => null) : Promise.resolve(null),
       ]);
       if (s) setStatus(s);
+      if (isMissingRulesBlock && relRes) {
+        const suffix = params.ruleId!.slice(2);
+        const matched =
+          relRes.missing.find((m) => m.device === `c_${suffix}` || m.device.endsWith(suffix)) ??
+          relRes.missing.find((m) => m.blocking) ??
+          null;
+        setMissingEntry(matched);
+      }
       const found =
         params.ruleId && rRes
           ? rRes.rules.find((item) => item.rule.id === params.ruleId) ?? null
@@ -258,11 +270,21 @@ function BlockPage() {
   }
 
   const isLockOut = !lifted && ruleActions.some((a) => a.do === "lock_out");
-  const displayName = rule?.rule.name || params.ruleName;
+  const missingDeviceLabel = missingEntry ? missingEntry.name || "an unnamed device" : null;
+  const displayName = isMissingRulesBlock
+    ? missingDeviceLabel
+      ? `Missing rules from ${missingDeviceLabel}`
+      : params.ruleName
+    : rule?.rule.name || params.ruleName;
   const ctx = { zone: tz, now, person: status?.person };
-  const sentence = rule && !rule.unreadable ? ruleSentence(rule.rule, ctx) : null;
+  const sentence = !isMissingRulesBlock && rule && !rule.unreadable ? ruleSentence(rule.rule, ctx) : null;
 
   const reasonText = (() => {
+    if (isMissingRulesBlock) {
+      return missingDeviceLabel
+        ? `Everything is blocked until missing rules from ${missingDeviceLabel} arrive or are given up.`
+        : "Everything is blocked until the missing rules arrive or are given up.";
+    }
     if (rule?.unreadable) return "This rule requires a newer version of Mast.";
     const parts: string[] = [];
     if (rule?.progress) {
@@ -370,16 +392,18 @@ function BlockPage() {
         )}
       </div>
 
-      {/* Only render "View rule" in device mode (service mode keeps the block page
-          free of any interactive buttons or links). */}
+      {/* Only render "View rule" / "View missing rules" in device mode (service
+          mode keeps the block page free of any interactive buttons or links). */}
       {isDeviceMode && !lifted && params.ruleId && (
         <footer class="block-footer">
           <button
             type="button"
             class="link-button fog small"
-            onClick={() => void openMastApp(`#/rules/${params.ruleId}`)}
+            onClick={() =>
+              void openMastApp(isMissingRulesBlock ? "#/today" : `#/rules/${params.ruleId}`)
+            }
           >
-            View rule
+            {isMissingRulesBlock ? "View missing rules" : "View rule"}
           </button>
         </footer>
       )}

@@ -661,7 +661,7 @@ function observeTab(
   activeTabId = tabId;
   activeTabUrl = rawUrl;
 
-  if (!rawUrl || rawUrl.startsWith(blockedPageBase)) {
+  if (!rawUrl || rawUrl.startsWith(extensionOrigin)) {
     debouncer.update(
       { ...NOTHING, incognito: Boolean(tab.incognito) },
       options
@@ -752,7 +752,7 @@ async function sendDeviceObservation(
   tabId: number | null,
   tabUrl: string | null
 ): Promise<void> {
-  if (!attending() || (tabUrl !== null && tabUrl.startsWith(blockedPageBase))) {
+  if (!attending() || (tabUrl !== null && tabUrl.startsWith(extensionOrigin))) {
     try {
       await deviceRuntime.observeUnfocused();
     } catch {
@@ -810,6 +810,15 @@ async function enforceDecisionOnTab(
   // Confirm the tab is still on the same URL (avoid clobbering a newer navigation).
   const currentTab = await getTab(tabId);
   if (!currentTab || !currentTab.url) return;
+  // Never block or close Mast's own extension pages (such as app.html), even
+  // under a fail-closed missing-rules block, so the user can always reach the
+  // dashboard to inspect or release missing rules.
+  if (
+    originalUrl.startsWith(extensionOrigin) ||
+    (currentTab.url.startsWith(extensionOrigin) && !currentTab.url.startsWith(blockedPageBase))
+  ) {
+    return;
+  }
   if (currentTab.url !== originalUrl && !currentTab.url.startsWith(blockedPageBase)) {
     return;
   }
