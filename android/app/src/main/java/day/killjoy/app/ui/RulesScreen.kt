@@ -261,14 +261,16 @@ fun JsonRuleScreen(nav: Nav) {
         onBack = nav::back,
         footer = {
             error?.let { ErrorText(it, Modifier.padding(bottom = 12.dp)) }
-            HoldButton("Hold to start") {
+            StartRuleButton {
                 try {
                     val id = Killjoy.device.addRuleJson(text, System.currentTimeMillis())
                     Killjoy.rulesChanged()
                     KilljoyApp.enforcer.recheck()
-                    nav.reset(Route.Rules, Route.Rule(id))
+                    val open = { nav.reset(Route.Rules, Route.Rule(id)) }
+                    open
                 } catch (problem: DeviceException) {
                     error = problem.message
+                    null
                 }
             }
         },
