@@ -50,9 +50,11 @@ pub struct KilljoyMcp {
 }
 
 /// The JSON schema advertised to MCP callers for a rule input (`id`, `owner`
-/// and `subject` are optional and filled in by the service).
+/// and `subject` are optional and filled in by the service). A field not
+/// listed here is refused.
 #[allow(dead_code)]
 #[derive(Debug, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct RuleInputSchema {
     #[serde(default)]
     id: Option<RuleId>,
@@ -722,7 +724,7 @@ impl KilljoyMcp {
 
     #[tool(
         title = "Add a block",
-        description = "Add a block rule. It applies at once and can't be removed before its retirement delay (`retire.delay_ms`) has passed, so say what it blocks and for how long and have the person agree before adding it. The delay must be within this client's cap (`status` or the server's instructions give it), and the rule may not set `retire.not_before` or `retire.approver`. To loosen a rule, use `propose`, unless this server lists a tool that does it directly.",
+        description = "Add a block rule. It applies at once and can't be removed before its retirement delay (`retire.delay_ms`) has passed, so say what it blocks and for how long and have the person agree before adding it. The delay must be within this client's cap (`status` or the server's instructions give it), and the rule may not set `retire.not_before` or `retire.approver`. For a block that someone, or this client, may open on a condition, use `add_block_from_template` with `ask_someone`. To loosen a rule, use `propose`, unless this server lists a tool that does it directly.",
         annotations(
             title = "Add a block",
             read_only_hint = false,

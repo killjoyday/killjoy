@@ -433,7 +433,7 @@ Only a device of the rule's subject can open a way through: the engine counts th
 
 ### `POST /rules`
 
-Add a rule. The body is a `killjoy_model::Rule` in which `id`, `owner` and `subject` may be left out; they default to a new id and this device's person. The rule must pass `Rule::validate`. Blocks apply at once; allows wait as the spec describes. Response:
+Add a rule. The body is a `killjoy_model::Rule` in which `id`, `owner` and `subject` may be left out; they default to a new id and this device's person. The rule must pass `Rule::validate`. A field a `Rule` doesn't have is refused with `bad_request` rather than dropped, so a misnamed `unless` can't leave a block with no way through. Blocks apply at once; allows wait as the spec describes. Response:
 
 ```jsonc
 { "rule": { … }, "event": "01J…" }   // the rule as recorded, every default filled in

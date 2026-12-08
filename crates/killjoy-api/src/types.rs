@@ -1518,6 +1518,23 @@ pub struct Retirement {
     pub needs_approval: bool,
 }
 
+/// The top-level fields of a [`Rule`], which are all a [`NewRule`] may have.
+const RULE_FIELDS: [&str; 13] = [
+    "id",
+    "kind",
+    "owner",
+    "subject",
+    "name",
+    "target",
+    "when",
+    "unless",
+    "action",
+    "time",
+    "on_silence",
+    "min_version",
+    "retire",
+];
+
 /// `POST /rules`: a [`Rule`] whose `id`, `owner` and `subject` may be left
 /// out. Kept as a JSON object until the backend fills those in.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1544,8 +1561,17 @@ impl NewRule {
         self.0.get(field)
     }
 
-    /// Fills in the defaults, parses and validates the rule.
+    /// Fills in the defaults, parses and validates the rule. A field a
+    /// [`Rule`] doesn't have is refused rather than dropped: a misnamed exit
+    /// would otherwise leave a rule that blocks with no way through, which
+    /// isn't what the person agreed to.
     pub fn into_rule(mut self, id: RuleId, person: &PersonId) -> Result<Rule, ApiError> {
+        if let Some(field) = self.0.keys().find(|k| !RULE_FIELDS.contains(&k.as_str())) {
+            return Err(ApiError::bad_request(format!(
+                "a rule has no field `{field}`; its fields are {}",
+                RULE_FIELDS.join(", ")
+            )));
+        }
         let explicit_version = self.0.contains_key("min_version");
         let fill = |value: &str| serde_json::Value::String(value.to_owned());
         self.0.entry("id").or_insert_with(|| fill(id.as_str()));
@@ -1819,6 +1845,64 @@ pub struct ContextResponse {
 mod tests {
     use super::*;
     use killjoy_model::AddBlockCap;
+
+    fn full_rule() -> serde_json::Value {
+        serde_json::json!({
+            "id": "r_abcdefghijklmnopqrstuvwxyz",
+            "kind": "block",
+            "owner": "p_abcdefghijklmnopqrstuvwxyz",
+            "subject": "p_abcdefghijklmnopqrstuvwxyz",
+            "name": "Video budget",
+            "target": { "any": [{ "category": "video" }] },
+            "when": { "aggregate": { "source": "target_seconds", "window": "day", "scope": "shared", "cmp": "over", "value": 2700.0 } },
+            "unless": {
+                "when": { "aggregate": {
+                    "source": { "events": { "type": "app.focus/session", "field": "minutes" } },
+                    "window": "day", "cmp": "at_least", "value": 30.0
+                } },
+                "grants_ms": 1_800_000
+            },
+            "action": [{ "do": "block" }],
+            "time": { "zone": "Europe/Lisbon", "day_resets": 240 },
+            "on_silence": { "policy": "count_as_usage" },
+            "min_version": 1,
+            "retire": { "delay_ms": 86_400_000 }
+        })
+    }
+
+    fn ids() -> (RuleId, PersonId) {
+        (
+            serde_json::from_value(serde_json::json!("r_bcdefghijklmnopqrstuvwxyza")).unwrap(),
+            serde_json::from_value(serde_json::json!("p_abcdefghijklmnopqrstuvwxyz")).unwrap(),
+        )
+    }
+
+    #[test]
+    fn rule_fields_are_every_field_a_rule_has() {
+        let (id, person) = ids();
+        let rule = NewRule::from_value(full_rule())
+            .unwrap()
+            .into_rule(id, &person)
+            .unwrap();
+        let mut written: Vec<String> = NewRule::from_rule(&rule).0.keys().cloned().collect();
+        let mut listed: Vec<String> = RULE_FIELDS.iter().map(|f| f.to_string()).collect();
+        written.sort();
+        listed.sort();
+        assert_eq!(written, listed);
+    }
+
+    #[test]
+    fn new_rule_with_an_unknown_field_is_refused() {
+        let (id, person) = ids();
+        let mut value = full_rule();
+        value["way_through"] =
+            serde_json::json!({ "approval": { "condition": "after my reading" } });
+        let err = NewRule::from_value(value)
+            .unwrap()
+            .into_rule(id, &person)
+            .unwrap_err();
+        assert!(err.message.contains("`way_through`"), "{}", err.message);
+    }
 
     #[test]
     fn grant_summary_from_spec_normalizes_write_and_order() {
