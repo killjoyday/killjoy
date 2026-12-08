@@ -485,6 +485,73 @@ describe("same-device links, return allowlist, /app/return and assetlinks.json",
     expect(stored.bundle).toEqual(sample);
   });
 
+  it("never replaces a passkey-locked account from a device's link", async () => {
+    const b = new TestBrowser();
+    await b.signInWithEmail("locked@example.com");
+    const acc = (await (await b.fetch("/api/account")).json()) as { user: { id: string } };
+    const credId = b64(randomBytes(16));
+    await env.DB.prepare(
+      "INSERT INTO passkeys (credential_id, user_id, public_key, cose_alg, sign_count, prf_supported, name, created_at) VALUES (?, ?, ?, -7, 0, 1, 'PK', ?)",
+    )
+      .bind(credId, acc.user.id, b64(randomBytes(32)), Date.now())
+      .run();
+    const lockedBox = b64(randomBytes(128));
+    expect(
+      (
+        await b.fetch("/api/bundle", {
+          method: "PUT",
+          json: { mode: "passkey", box: lockedBox, passkey_credential_id: credId, prf_salt: b64(randomBytes(32)) },
+        })
+      ).status,
+    ).toBe(200);
+
+    for (const ret of ["https://accounts.killjoy.day/app/return", undefined]) {
+      const idBytes = randomBytes(16);
+      const linkId = base32(idBytes);
+      const deviceKeys = EncKeyPair.generate();
+      expect(
+        (
+          await b.fetch("/v1/links", {
+            method: "POST",
+            omitOrigin: true,
+            json: {
+              id: linkId,
+              key: deviceKeys.publicKeyB64,
+              name: "Galaxy A56",
+              kind: "device",
+              purpose: "attach",
+              ...(ret ? { return: ret } : {}),
+            },
+          })
+        ).status,
+      ).toBe(201);
+
+      // The page offers no way to replace it.
+      const pageHtml = await (await b.fetch(`/link/${linkId}`, { headers: { accept: "text/html" } })).text();
+      expect(pageHtml).toContain("locked with a passkey");
+      expect(pageHtml).not.toContain("link-approve-btn");
+      expect(pageHtml).not.toContain("link-check-code");
+
+      if (!ret) continue;
+      // And the service refuses the key that would let it open the device's bundle.
+      const pageKeys = EncKeyPair.generate();
+      const answerBox = sealLinkAnswer(
+        deviceKeys.publicKeyB64,
+        linkId,
+        JSON.stringify({ attach: { key: pageKeys.publicKeyB64 } }),
+      );
+      const putAns = await b.fetch(`/v1/links/${linkId}/answer`, {
+        method: "PUT",
+        json: { box: answerBox, attach_key: b64(pageKeys.toBytes()) },
+      });
+      expect(putAns.status).toBe(409);
+    }
+
+    const stored = (await (await b.fetch("/api/bundle")).json()) as { mode: string; box: string };
+    expect(stored.mode).toBe("passkey");
+    expect(stored.box).toBe(lockedBox);
+  });
+
   it("serves /app/return and /link/{id}/done without ever echoing the code, and serves assetlinks.json", async () => {
     const b = new TestBrowser();
     const secretCode = "SUPER_SECRET_ONE_TIME_CODE_12345";

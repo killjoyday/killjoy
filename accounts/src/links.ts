@@ -343,6 +343,18 @@ export async function createAgentLink(
   return { status: 201, id, expires_at: expiresAt };
 }
 
+/**
+ * A passkey-locked account is never replaced by a bundle the service opens:
+ * that would turn keys the service can't read into keys it can, without the
+ * person having removed the lock. They remove it on the account page first.
+ */
+async function refuseIfPasskeyLocked(db: D1Database, userId: string): Promise<void> {
+  const row = await db.prepare("SELECT mode FROM bundles WHERE user_id = ?").bind(userId).first<{ mode: string }>();
+  if (row?.mode === "passkey") {
+    throw new HttpError("conflict", "this account is locked with a passkey; remove the lock before replacing it");
+  }
+}
+
 export async function putLinkAnswer(
   env: Env,
   rawId: string,
@@ -367,6 +379,7 @@ export async function putLinkAnswer(
     if (typeof body.attach_key !== "string" || tryFromB64(body.attach_key)?.byteLength !== 32) {
       throw new HttpError("bad_request", "attach_key must be a 32-byte base64url X25519 secret key");
     }
+    await refuseIfPasskeyLocked(env.DB, userId);
     attachKeyEnc = await encryptAttachKeyAtRest(env.BUNDLE_KEY, id, userId, body.attach_key);
   }
 
@@ -529,6 +542,8 @@ export async function putLinkBundle(
       throw new HttpError("bad_request", "bundle is not valid JSON");
     }
     const bundle = parseBundleV1(parsed);
+    // Checked again here: the lock may have been set after the approval.
+    await refuseIfPasskeyLocked(env.DB, link.user_id);
 
     const res = await env.DB.prepare(
       "UPDATE links SET bundle_box = ?, attach_key_enc = NULL WHERE id = ? AND bundle_box IS NULL AND expires_at > ?",

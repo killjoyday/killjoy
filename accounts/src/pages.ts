@@ -794,7 +794,17 @@ export function renderLinkPage(opts: {
   } else {
     // purpose === "attach"
     showCheckCode = !sameDevice;
-    if (hasBundle) {
+    if (hasBundle && opts.bundle!.mode === "passkey") {
+      // Replacing would store the new account's keys where the service can read
+      // them, so a locked account is never replaced from here.
+      showCheckCode = false;
+      heading = `${displayName} has a different account`;
+      title = `Connect ${displayName}`;
+      actionArea = `
+        <div class="notice warn">The account saved here is locked with a passkey, so it can’t be replaced from ${escapeHtml(displayName)}. To use this account on ${escapeHtml(displayName)}, sign out of Killjoy there and sign in again. To replace this account instead, remove the passkey lock on your account page first.</div>
+        <p><a class="button" href="/account">Go to account</a></p>
+      `;
+    } else if (hasBundle) {
       heading = `Replace the account saved here with ${displayName}?`;
       title = `Connect ${displayName}`;
       actionArea = `
