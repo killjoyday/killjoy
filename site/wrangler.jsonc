@@ -1,5 +1,6 @@
-// The site at https://killjoy.day: a home page and the privacy page, as static
-// files with no Worker code. Workers static assets applies public/_headers.
+// The site at https://killjoy.day: a home page and the text pages (privacy,
+// terms, support, connector), as static files with no Worker code. Workers
+// static assets applies public/_headers.
 // Deploy from relay/ (which has wrangler installed):
 //
 //   pnpm exec wrangler deploy --config ../site/wrangler.jsonc

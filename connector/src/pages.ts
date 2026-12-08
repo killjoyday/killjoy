@@ -225,7 +225,7 @@ export function renderLandingPage(): string {
       </div>
       <div class="stack">
         <p>Add <span class="mono">https://mcp.killjoy.day/mcp</span> as a remote MCP server in your AI app. The app will bring you back here to sign in or approve the connection on a device.</p>
-        <p class="muted small">Each connection holds its own keys and grant, which you can limit or remove at any time from a Killjoy device or your account page. Read the <a href="https://killjoy.day/privacy">privacy page</a> for what this connector can see.</p>
+        <p class="muted small">Each connection holds its own keys and grant, which you can limit or remove at any time from a Killjoy device or your account page. The <a href="https://killjoy.day/connector">connector guide</a> says what a connected app can and can't do, and the <a href="https://killjoy.day/privacy">privacy page</a> what this connector can see. For help, see <a href="https://killjoy.day/support">support</a>.</p>
       </div>
     `,
   });

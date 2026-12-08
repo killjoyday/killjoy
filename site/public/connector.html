@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="Connect Claude, ChatGPT or another AI app to your Killjoy account: what it can do, what it can't, and how to remove it." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/site.css" />
+    <title>Connecting an AI app · Killjoy</title>
+  </head>
+  <body>
+    <header>
+      <a class="name" href="/"><img src="/icon.svg" alt="" />Killjoy</a>
+    </header>
+    <main>
+      <h1>Connecting an AI app</h1>
+      <p class="dated">Last changed 8 December 2026.</p>
+
+      <p class="lede">Killjoy has no AI of its own. If you already use Claude, ChatGPT or another AI app, you can connect it to your Killjoy account so that it can read your usage and rules and add rules when you ask. It can't get you out of one, which saves it an argument with you later.</p>
+
+      <h2>What a connected app can do</h2>
+      <ul>
+        <li>Tell you where your time went, by app, site, category or device, over any stretch of time and across all your devices.</li>
+        <li>Say whether an app or site is blocked right now, by which rule, and until when.</li>
+        <li>Add a block or a limit when you ask. It applies at once, as one you add on a device does.</li>
+        <li>Suggest a change, such as an allow or removing a rule, for you to confirm on one of your devices.</li>
+        <li>Open a rule you set up for it to open, when the condition you wrote for it is met (see below).</li>
+        <li>Record events of its own that a rule can count, such as a finished focus session.</li>
+      </ul>
+      <p>It works from your account, not from your devices, so it answers when all of them are switched off. It only acts while you are talking to it.</p>
+
+      <h2>What it can't do</h2>
+      <ul>
+        <li>Remove or loosen a rule at once. Nothing can: removing a rule, allowing something it blocks, or taking an app out of a category waits out the delay the rule carries, whoever asks. Unless you let it, a connected app can't even start that, and can only suggest it.</li>
+        <li>Add a block that would take longer to remove than you allowed it: 30 days with <strong>Everything</strong>, a day with <strong>Coach</strong>.</li>
+        <li>Use a pass or other way through a rule that is yours to use on a device.</li>
+        <li>Add or remove devices, or change what other apps may do.</li>
+        <li>Read a device you add after connecting it, until you renew its access.</li>
+      </ul>
+
+      <h2>Connecting</h2>
+      <p>You need a Killjoy account with at least one device set up. To connect by signing in, you also need a sign-in at <a href="https://accounts.killjoy.day">accounts.killjoy.day</a>; without one, you can approve the connection with a code on one of your devices.</p>
+
+      <h3>Claude</h3>
+      <p>In Claude, open <strong>Settings</strong>, then <strong>Connectors</strong>. Find Killjoy in the directory and select <strong>Connect</strong>. If it isn't listed, choose <strong>Add custom connector</strong> and enter <code>https://mcp.killjoy.day/mcp</code>. In Claude Code, run <code>claude mcp add --transport http killjoy https://mcp.killjoy.day/mcp</code>.</p>
+
+      <h3>ChatGPT</h3>
+      <p>In ChatGPT, find Killjoy in the plugin directory and connect it. If it isn't listed, turn on developer mode in <strong>Settings</strong> and add a custom MCP server with the address <code>https://mcp.killjoy.day/mcp</code>.</p>
+
+      <h3>Other apps</h3>
+      <p>Any app that can add a remote MCP server with OAuth sign-in can use the same address, <code>https://mcp.killjoy.day/mcp</code>.</p>
+
+      <h3>Approving it</h3>
+      <p>The app sends you to mcp.killjoy.day, which sends you on to sign in at accounts.killjoy.day. There you see the app's name and the address it will send you back to, and choose what it may do. Check that address: an app can call itself anything it likes, but it can't change where it receives the connection. If you don't use a sign-in, choose <strong>Approve on a device instead</strong>, and enter the code it shows on one of your devices. Finish within 15 minutes, in the same browser you started in.</p>
+
+      <h2>What you allow it to do</h2>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr><th>Choice</th><th>It can read</th><th>It can change</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Everything (the default)</td><td>Your rules, your usage on each device, and what other connected apps have recorded</td><td>Add blocks that can be removed within 30 days</td></tr>
+            <tr><td>Coach</td><td>The same</td><td>Add blocks that can be removed within a day</td></tr>
+            <tr><td>Read and ask</td><td>The same</td><td>Nothing directly; it suggests changes for you to confirm</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Every choice also lets it suggest changes, record events of its own, and open rules that name it. A separate switch, <strong>Let it loosen rules itself</strong>, is off unless you turn it on. With it, the app can add allows and start removing rules without asking you on a device, and each still waits out the rule's delay and can be cancelled on a device.</p>
+      <p>For anything else, such as an app that may only read your rules, approve it with a code on a device, where you choose its access in detail.</p>
+
+      <h2>Rules it can open</h2>
+      <p>When you make a block, on a device or by asking the app, you can name the app as the one who may open it, with a condition in your own words, how long each opening lasts, and how many a day or week. For example: Reddit is blocked, and Claude may open it for 20 minutes when you tell it you have done half an hour of reading, twice a day at most.</p>
+      <p>The app judges the condition as you wrote it, using whatever it can check. If the condition is that you tell it something, telling it is enough. If the condition is that your essay is submitted, asking nicely is not, and neither is asking again. The condition can't be changed once the rule is made, and the cap on openings holds whatever the app decides.</p>
+
+      <h2>Seeing and removing a connection</h2>
+      <ul>
+        <li>Each of your devices lists every connected app with what it may do, and lets you remove it.</li>
+        <li>If you connected it by signing in, your account page at <a href="https://accounts.killjoy.day">accounts.killjoy.day</a> lists it under <strong>Connections</strong>, with <strong>Renew access</strong> (so it can read devices added since) and <strong>Disconnect</strong>.</li>
+        <li>Disconnecting the connector in the AI app stops that app using it, but the connection still shows on your devices until you remove it there or on your account page.</li>
+      </ul>
+      <p>Once removed, it can read nothing new, and the connector deletes what it held for it within a day. A connection not used for 90 days is deleted the same way, and you connect again if you want it back.</p>
+
+      <h2>What the connector can read</h2>
+      <p>To answer the app when your devices are off, the connector at mcp.killjoy.day holds keys for each connection, so the people who run Killjoy could read whatever you allowed that app to read, for as long as it stays connected. The <a href="/privacy">privacy page</a> says what it keeps and for how long. What the app does with the answers is up to its maker, under their terms with you.</p>
+    </main>
+    <footer>
+      <a href="/">Killjoy</a>
+      <a href="/support">Support</a>
+      <a href="/privacy">Privacy</a>
+      <a href="/terms">Terms</a>
+    </footer>
+  </body>
+</html>
