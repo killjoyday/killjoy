@@ -221,7 +221,7 @@ export function renderAccountPage(opts: {
       ident.provider === "google" ? "Google" : ident.provider === "github" ? "GitHub" : "Email";
     const detail = ident.email ?? (ident.provider === "email" ? ident.subject : "");
     const removeBtn = canRemoveAny
-      ? `<button type="button" class="button small danger" data-remove-identity="${escapeHtml(ident.id)}">Remove</button>`
+      ? `<button type="button" class="button small" data-remove-identity="${escapeHtml(ident.id)}">Remove</button>`
       : `<span class="faint small">Last sign-in method</span>`;
     return `
       <li class="spread">
@@ -247,7 +247,7 @@ export function renderAccountPage(opts: {
     } else if (!canRemoveAny) {
       action = '<span class="faint small">Last sign-in method</span>';
     } else {
-      action = `<button type="button" class="button small danger" data-remove-passkey="${escapeHtml(pk.credential_id)}">Remove</button>`;
+      action = `<button type="button" class="button small" data-remove-passkey="${escapeHtml(pk.credential_id)}">Remove</button>`;
     }
 
     return `
@@ -323,7 +323,7 @@ export function renderAccountPage(opts: {
     const renewBtn = opts.bundle
       ? `<button type="button" class="button small" data-renew-connection="${escapeHtml(conn.client_id)}" data-connection-name="${escapeHtml(conn.app_name)}">Renew access</button>`
       : "";
-    const disconnectBtn = `<button type="button" class="button small danger" data-disconnect-connection="${escapeHtml(conn.client_id)}" data-connection-name="${escapeHtml(conn.app_name)}">Disconnect</button>`;
+    const disconnectBtn = `<button type="button" class="button small" data-disconnect-connection="${escapeHtml(conn.client_id)}" data-connection-name="${escapeHtml(conn.app_name)}">Disconnect</button>`;
     return `
       <li class="spread" data-connection-row="${escapeHtml(conn.client_id)}">
         <div>
@@ -374,7 +374,7 @@ export function renderAccountPage(opts: {
            <p class="muted small">Deleting removes your sign-in, sessions and stored bundle. Unlock with your passkey to revoke the keeper on your Killjoy account at the same time, or delete without unlocking and revoke the keeper from a device later.</p>
            <div class="row">
              <button type="button" id="delete-signin-passkey-btn" class="button danger">Unlock passkey and delete sign-in</button>
-             <button type="button" id="delete-signin-force-btn" class="button small danger">Delete without passkey</button>
+             <button type="button" id="delete-signin-force-btn" class="button small">Delete without passkey</button>
            </div>
          </div>`
       : `<div class="stack">
