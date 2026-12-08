@@ -1,8 +1,8 @@
 // Shared by the examples: open the client kept in a file, and join an
-// account the first time. In your own project, import from "@mast/client"
-// and "@mast/client/file" instead of "../src/…".
+// account the first time. In your own project, import from "@killjoy/client"
+// and "@killjoy/client/file" instead of "../src/…".
 
-import { MastClient } from "../src/index.ts";
+import { KilljoyClient } from "../src/index.ts";
 import { FileStorage } from "../src/storage-file.ts";
 
 export interface ConnectOptions {
@@ -15,15 +15,15 @@ export interface ConnectOptions {
   relay?: string | undefined;
 }
 
-export async function connect(options: ConnectOptions): Promise<MastClient> {
-  const file = options.file ?? process.env.MAST_CLIENT_FILE ?? `./${options.name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}.mast.json`;
-  const client = await MastClient.open({ storage: new FileStorage(file) });
+export async function connect(options: ConnectOptions): Promise<KilljoyClient> {
+  const file = options.file ?? process.env.KILLJOY_CLIENT_FILE ?? `./${options.name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}.killjoy.json`;
+  const client = await KilljoyClient.open({ storage: new FileStorage(file) });
   if (client.state === "joined") return client;
 
   let pairing = client.pendingPairing();
   if (!pairing || pairing.expiresAt < Date.now()) {
-    const relay = options.relay ?? process.env.MAST_RELAY;
-    if (!relay) throw new Error("set MAST_RELAY to the relay's URL to join an account");
+    const relay = options.relay ?? process.env.KILLJOY_RELAY;
+    if (!relay) throw new Error("set KILLJOY_RELAY to the relay's URL to join an account");
     pairing = await client.startPairing({ relay, name: options.name, kind: options.kind });
   }
   console.log(`Pairing code: ${pairing.formatted}`);

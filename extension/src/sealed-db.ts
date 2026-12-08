@@ -7,7 +7,7 @@
 // Also coordinates exclusive access with the Web Locks API when available so
 // two background worker instances never overwrite one database concurrently.
 
-const DB_NAME = "mast-extension-device";
+const DB_NAME = "killjoy-extension-device";
 const DB_VERSION = 1;
 const STORE_VALUES = "values";
 const STORE_KEYS = "keys";
@@ -15,7 +15,7 @@ const WRAP_KEY_NAME = "wrap";
 const SNAPSHOT_KEY = "sqlite-db-v1";
 const SNAPSHOT_AAD_V1 = new TextEncoder().encode(SNAPSHOT_KEY);
 const SNAPSHOT_AAD_V2 = new TextEncoder().encode("sqlite-db-v2:deflate-raw");
-const LOCK_NAME = "mast-extension-device-db";
+const LOCK_NAME = "killjoy-extension-device-db";
 
 interface SealedRecordV1 {
   v: 1;

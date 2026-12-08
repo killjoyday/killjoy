@@ -1,7 +1,7 @@
-// Environment helpers for mast-accounts.
+// Environment helpers for killjoy-accounts.
 // Reads optional OAuth secrets and runtime settings without leaking secrets.
 
-export const DEFAULT_CONNECTOR_ORIGIN = "https://mcp.mast.day";
+export const DEFAULT_CONNECTOR_ORIGIN = "https://mcp.killjoy.day";
 
 export interface AccountsConfig {
   relayUrl: string;
@@ -45,14 +45,14 @@ export function getConfig(env: Env, requestUrl: URL): AccountsConfig {
   const githubClientId = strVar(env, "GITHUB_CLIENT_ID");
   const githubClientSecret = strVar(env, "GITHUB_CLIENT_SECRET");
   const configuredRpId = strVar(env, "WEBAUTHN_RP_ID");
-  const relayUrl = strVar(env, "RELAY_URL") || "https://relay.mast.day";
+  const relayUrl = strVar(env, "RELAY_URL") || "https://relay.killjoy.day";
 
   return {
     relayUrl: relayUrl.replace(/\/+$/, ""),
     connectorOrigins: getConnectorOrigins(env),
     webauthnRpId: configuredRpId || requestUrl.hostname,
-    emailFromAddress: strVar(env, "EMAIL_FROM_ADDRESS") || "sign-in@mast.day",
-    emailFromName: strVar(env, "EMAIL_FROM_NAME") || "Mast",
+    emailFromAddress: strVar(env, "EMAIL_FROM_ADDRESS") || "sign-in@killjoy.day",
+    emailFromName: strVar(env, "EMAIL_FROM_NAME") || "Killjoy",
     devEmailOutbox: strVar(env, "DEV_EMAIL_OUTBOX") === "1",
     // A provider whose client id is not configured is not offered.
     google: googleClientId ? { clientId: googleClientId, clientSecret: googleClientSecret } : null,

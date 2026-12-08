@@ -1,15 +1,15 @@
-// Manages the in-browser Mast device node (WebAssembly `mast-extension`),
+// Manages the in-browser Killjoy device node (WebAssembly `killjoy-extension`),
 // its sealed IndexedDB SQLite persistence, and live watch fan-out.
 
 import { ext, storageGet } from "./browser-api";
-import initWasm, { ExtensionNode, type WatchHandle } from "./core/generated/mast_extension";
+import initWasm, { ExtensionNode, type WatchHandle } from "./core/generated/killjoy_extension";
 import { detectBrowserFromEnv, type DetectedBrowser } from "./mode";
 import type { BrowserDecision } from "./protocol";
 import { SealedDeviceDb, acquireDbLock } from "./sealed-db";
 
-declare const __MAST_TARGET__: string;
+declare const __KILLJOY_TARGET__: string;
 
-export const ACCOUNTS_URL_OVERRIDE_KEY = "mast_accounts_url_override";
+export const ACCOUNTS_URL_OVERRIDE_KEY = "killjoy_accounts_url_override";
 
 export type { DetectedBrowser };
 
@@ -40,7 +40,7 @@ export interface DeviceRuntimeCallbacks {
 }
 
 export function detectBrowser(): DetectedBrowser {
-  const target = typeof __MAST_TARGET__ === "string" ? __MAST_TARGET__ : "chromium";
+  const target = typeof __KILLJOY_TARGET__ === "string" ? __KILLJOY_TARGET__ : "chromium";
   const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
   const nav = globalThis.navigator as { brave?: unknown } | undefined;
   return detectBrowserFromEnv(target, ua, Boolean(nav?.brave));
@@ -61,7 +61,7 @@ let wasmInitPromise: Promise<void> | null = null;
 function ensureWasmLoaded(): Promise<void> {
   if (!wasmInitPromise) {
     const api = ext();
-    const wasmUrl = api.runtime.getURL("mast_extension_bg.wasm");
+    const wasmUrl = api.runtime.getURL("killjoy_extension_bg.wasm");
     wasmInitPromise = initWasm({ module_or_path: wasmUrl }).then(() => undefined);
   }
   return wasmInitPromise;
@@ -224,7 +224,7 @@ export class DeviceRuntime {
     await this.node.persist_if_dirty();
   }
 
-  /** Dispatches a local API request through `mast_api::server::router`. */
+  /** Dispatches a local API request through `killjoy_api::server::router`. */
   async callApi(method: string, path: string, body?: unknown): Promise<ApiResult> {
     const node = await this.ensureOpen();
     const bodyJson = body !== undefined ? JSON.stringify(body) : undefined;
@@ -292,7 +292,7 @@ export class DeviceRuntime {
   }
 
   /**
-   * Stops the browser device node cleanly (used when a desktop `mastd` service
+   * Stops the browser device node cleanly (used when a desktop `killjoyd` service
    * is detected on this machine, so this browser stops observing/counting).
    * Returns summary info about the stopped device if it had an account.
    */

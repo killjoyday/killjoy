@@ -190,9 +190,9 @@ export async function revokeKeeperFromBundle(
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "mast-client": bundle.keeper.client,
-        "mast-time": timeStr,
-        "mast-signature": b64(reqSig),
+        "killjoy-client": bundle.keeper.client,
+        "killjoy-time": timeStr,
+        "killjoy-signature": b64(reqSig),
       },
       body: bodyText,
     });
@@ -248,9 +248,9 @@ export async function forwardSignedRevocation(
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "mast-client": o.client,
-        "mast-time": o.time,
-        "mast-signature": o.signature,
+        "killjoy-client": o.client,
+        "killjoy-time": o.time,
+        "killjoy-signature": o.signature,
       },
       body: JSON.stringify({ revocation: o.revocation }),
     });

@@ -11,7 +11,7 @@
 // readable stream set discards the cache and falls back to a full fetch from the
 // relay. Revocation and forgetting clear it at once.
 
-import type { MastClient, MastEvent } from "./client.ts";
+import type { KilljoyClient, KilljoyEvent } from "./client.ts";
 import type { Storage } from "./storage.ts";
 
 export interface CacheStorage extends Storage {
@@ -27,12 +27,12 @@ export interface CacheScope {
 
 export interface CachedHistory {
   cursor: number;
-  events: MastEvent[];
+  events: KilljoyEvent[];
 }
 
 /**
  * A listing of the relay's that contradicted the order in which this client
- * saw devices and apps let in on an earlier visit (crates/mast-web, `Dispute`).
+ * saw devices and apps let in on an earlier visit (crates/killjoy-web, `Dispute`).
  */
 export interface GrantOrderDispute {
   kind: "earlier_version2" | "late_version1";
@@ -41,7 +41,7 @@ export interface GrantOrderDispute {
   cut_off: number;
 }
 
-/** Minimal face of the `mast-web` WebAssembly `Account` core needed to sync it. */
+/** Minimal face of the `killjoy-web` WebAssembly `Account` core needed to sync it. */
 export interface CoreAccount {
   set_grants(listed: string, now: number): boolean;
   ingest(events: string): string;
@@ -64,7 +64,7 @@ interface CacheMeta {
   chunkCount: number;
 }
 
-const PREFIX = "mast/cache/";
+const PREFIX = "killjoy/cache/";
 const VERSION = 1;
 const META_KEY = `${PREFIX}v${VERSION}/meta`;
 const SLOTS_KEY = `${PREFIX}v${VERSION}/slots`;
@@ -78,7 +78,7 @@ function chunkKey(index: number): string {
   return `${CHUNK_PREFIX}${index}`;
 }
 
-function slotKey(event: MastEvent): string {
+function slotKey(event: KilljoyEvent): string {
   return `${event.stream}\0${event.sender}\0${event.slot}`;
 }
 
@@ -113,7 +113,7 @@ function parseMeta(raw: string): CacheMeta | null {
   };
 }
 
-function isValidEvent(value: unknown, allowedStreams: ReadonlySet<string>, maxSeq: number): value is MastEvent {
+function isValidEvent(value: unknown, allowedStreams: ReadonlySet<string>, maxSeq: number): value is KilljoyEvent {
   if (!value || typeof value !== "object") return false;
   const e = value as Record<string, unknown>;
   if (typeof e.id !== "string" || !e.id) return false;
@@ -130,7 +130,7 @@ function isValidEvent(value: unknown, allowedStreams: ReadonlySet<string>, maxSe
   return "data" in e;
 }
 
-function parseEventArray(raw: string, allowedStreams: ReadonlySet<string>, maxSeq: number): MastEvent[] | null {
+function parseEventArray(raw: string, allowedStreams: ReadonlySet<string>, maxSeq: number): KilljoyEvent[] | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -141,7 +141,7 @@ function parseEventArray(raw: string, allowedStreams: ReadonlySet<string>, maxSe
   for (const item of parsed) {
     if (!isValidEvent(item, allowedStreams, maxSeq)) return null;
   }
-  return parsed as MastEvent[];
+  return parsed as KilljoyEvent[];
 }
 
 export class EventCache {
@@ -150,9 +150,9 @@ export class EventCache {
   #scope: CacheScope | null = null;
   #cursor = 0;
   #chunkCount = 0;
-  #tail: MastEvent[] = [];
+  #tail: KilljoyEvent[] = [];
   #seen = new Set<string>();
-  #slots = new Map<string, MastEvent>();
+  #slots = new Map<string, KilljoyEvent>();
   #generation = 0;
   #queue: Promise<void> = Promise.resolve();
 
@@ -190,9 +190,9 @@ export class EventCache {
       }
 
       const allowed = new Set(normalized.streams);
-      const events: MastEvent[] = [];
+      const events: KilljoyEvent[] = [];
       const seen = new Set<string>();
-      const slots = new Map<string, MastEvent>();
+      const slots = new Map<string, KilljoyEvent>();
 
       const rawSlots = await this.#storage.get(SLOTS_KEY);
       if (rawSlots !== undefined) {
@@ -212,7 +212,7 @@ export class EventCache {
         }
       }
 
-      let tail: MastEvent[] = [];
+      let tail: KilljoyEvent[] = [];
       for (let i = 0; i < meta.chunkCount; i += 1) {
         const rawChunk = await this.#storage.get(chunkKey(i));
         if (rawChunk === undefined) {
@@ -265,7 +265,7 @@ export class EventCache {
    * Persists newly verified events from the relay and advances the cursor.
    * Writes are serialized; any write queued before `clear()` is dropped.
    */
-  append(events: readonly MastEvent[], cursor: number): Promise<void> {
+  append(events: readonly KilljoyEvent[], cursor: number): Promise<void> {
     const gen = this.#generation;
     const batch = [...events];
     this.#queue = this.#queue
@@ -273,7 +273,7 @@ export class EventCache {
       .then(async () => {
         if (gen !== this.#generation || !this.#scope) return;
         const nextCursor = Math.max(this.#cursor, cursor);
-        const dirtyChunks = new Map<number, MastEvent[]>();
+        const dirtyChunks = new Map<number, KilljoyEvent[]>();
         let slotsDirty = false;
 
         for (const ev of batch) {
@@ -359,8 +359,8 @@ export class EventCache {
   }
 }
 
-/** An event in the shape `mast-web`'s `Account.ingest` accepts. */
-export function verifiedCoreEvent(event: MastEvent) {
+/** An event in the shape `killjoy-web`'s `Account.ingest` accepts. */
+export function verifiedCoreEvent(event: KilljoyEvent) {
   return {
     id: event.id,
     stream: event.stream,
@@ -375,7 +375,7 @@ export function verifiedCoreEvent(event: MastEvent) {
 }
 
 /** Sorted stream ids this client's grant currently lets it read. */
-export function readableStreamIds(client: MastClient): string[] {
+export function readableStreamIds(client: KilljoyClient): string[] {
   return client
     .access()
     .streams.filter((s) => s.read)
@@ -383,8 +383,8 @@ export function readableStreamIds(client: MastClient): string[] {
     .sort();
 }
 
-/** Builds the JSON setup payload for `new Account(setup)` in `mast-web`. */
-export function buildCoreSetup(client: MastClient, options: { zone: string; name?: string }): string {
+/** Builds the JSON setup payload for `new Account(setup)` in `killjoy-web`. */
+export function buildCoreSetup(client: KilljoyClient, options: { zone: string; name?: string }): string {
   const access = client.access();
   const records = client.accountRecords();
   return JSON.stringify({
@@ -407,7 +407,7 @@ export function buildCoreSetup(client: MastClient, options: { zone: string; name
  */
 export async function persistVerifiedBatch(
   cache: EventCache,
-  events: readonly MastEvent[],
+  events: readonly KilljoyEvent[],
   maxSeq: number,
   skippedAt: number,
 ): Promise<void> {
@@ -427,7 +427,7 @@ export async function persistVerifiedBatch(
  * since the cached cursor, ingests it into `core`, and saves it back to `cache`.
  */
 export async function syncAccountCore(options: {
-  client: MastClient;
+  client: KilljoyClient;
   core: CoreAccount;
   cache: EventCache;
   batchSize?: number;
@@ -466,7 +466,7 @@ export async function syncAccountCore(options: {
 
   let skippedAt = Infinity;
   let maxSeq = after;
-  let batch: MastEvent[] = [];
+  let batch: KilljoyEvent[] = [];
   if (streams.length > 0) {
     for await (const event of client.events({
       after,

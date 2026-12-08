@@ -27,7 +27,7 @@ describe("time, CORS and routing", () => {
   it("answers CORS preflight", async () => {
     const response = await fetchRelay(new Request(`${BASE}/v1/accounts/x/events`, { method: "OPTIONS" }));
     expect(response.status).toBe(204);
-    expect(response.headers.get("access-control-allow-headers")).toContain("mast-signature");
+    expect(response.headers.get("access-control-allow-headers")).toContain("killjoy-signature");
     expect(response.headers.get("access-control-allow-methods")).toContain("PUT");
   });
 

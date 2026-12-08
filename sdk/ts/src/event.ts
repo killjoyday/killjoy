@@ -2,7 +2,7 @@
 // docs/protocol.md.
 
 import { b64, fromB64, fromUtf8, sha256B64, utf8 } from "./encoding.ts";
-import { MastError, malformed } from "./errors.ts";
+import { KilljoyError, malformed } from "./errors.ts";
 import { hpkeSeal } from "./hpke.ts";
 import { CLIENT_ID, EVENT_ID, STREAM_ID } from "./ids.ts";
 import { type EncKeyPair, type Identity, checkClient, verifySignatureB64 } from "./keys.ts";
@@ -124,7 +124,7 @@ export function verifyEvent(envelope: Envelope, senderKey: Uint8Array): void {
   checkClient(senderKey, envelope.sender);
   const input = eventSigningInput(envelope, sha256B64(fromB64(envelope.body)));
   if (!verifySignatureB64(senderKey, utf8(input), envelope.sig)) {
-    throw new MastError("bad_signature", "signature does not verify");
+    throw new KilljoyError("bad_signature", "signature does not verify");
   }
 }
 

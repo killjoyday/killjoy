@@ -1,0 +1,72 @@
+[package]
+name = "killjoy-api"
+description = "The local API: request and response types, the Backend trait, and (behind features) its server and client over a Unix socket or, on Windows, a named pipe."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# The axum router over a `Backend`, runnable in-process (including on wasm32)
+# without any socket or TCP listener.
+router = ["dep:axum", "dep:tokio", "dep:http-body-util", "dep:tower-service", "tokio/sync"]
+# The full HTTP server over a `Backend`, including `serve_unix` / `serve_pipe`
+# and the loopback dashboard server.
+server = [
+    "router",
+    "dep:getrandom",
+    "axum/http1",
+    "axum/tokio",
+    "tokio/net",
+    "tokio/fs",
+    "tokio/rt",
+    "tokio/time",
+]
+# The client over the Unix socket (the named pipe on Windows).
+client = [
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:http-body-util",
+    "dep:tokio",
+    "dep:serde_urlencoded",
+    "tokio/net",
+    "tokio/rt",
+]
+# An in-memory `Backend` for tests of the server, the CLI and the MCP server.
+testing = ["dep:tokio", "tokio/sync", "dep:killjoy-catalog"]
+# Derives `schemars::JsonSchema` for templates and rule inputs.
+schema = ["dep:schemars", "killjoy-model/schema"]
+
+[dependencies]
+killjoy-model.workspace = true
+killjoy-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+axum = { workspace = true, optional = true }
+tower-service = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+serde_urlencoded = { workspace = true, optional = true }
+killjoy-catalog = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Turns the features on for this crate's own tests.
+killjoy-api = { path = ".", features = ["server", "client", "testing"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "fs", "io-util", "signal"] }
+
+[[example]]
+# Serves the dashboard over the loopback server with a fortnight of demo data:
+# `cargo run -p killjoy-api --example dashboard-demo --features server,testing`.
+name = "dashboard-demo"
+required-features = ["server", "testing"]
+
+[lints]
+workspace = true

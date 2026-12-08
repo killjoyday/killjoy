@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Real Chromium browser end-to-end test:
 // Loads the built MV3 Chromium extension in Playwright's Chromium with a
-// temporary native messaging manifest pointing at `mast native-host` and a
+// temporary native messaging manifest pointing at `killjoy native-host` and a
 // local demo server backed by `FakeBackend`. Everything lives inside `<repo>/.e2e`
 // and is deleted before exiting; Callum's real browser profiles are untouched.
 
@@ -18,7 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const extRoot = path.resolve(here, "..");
 const repoRoot = path.resolve(extRoot, "..");
 const distChromium = path.join(extRoot, "dist", "chromium");
-const mastBin = path.join(repoRoot, "target", "debug", "mast");
+const killjoyBin = path.join(repoRoot, "target", "debug", "killjoy");
 const fakeServerBin = path.join(repoRoot, "target", "debug", "examples", "fake_server");
 const EXPECTED_EXT_ID = "fcogpoomfjeebnebnmddbbhcmgcnokhi";
 
@@ -117,7 +117,7 @@ function startSiteServer(workDir) {
         res.end(`<!doctype html><html><head><title>Instagram</title></head><body>
           <h1 id="page-heading">Instagram Home</h1>
           <a id="reels-link" href="/reels/">Reels</a>
-          <div id="reels-shelf" data-mast-section="reels">Reels Shelf</div>
+          <div id="reels-shelf" data-killjoy-section="reels">Reels Shelf</div>
         </body></html>`);
       } else if (host.endsWith("youtube.com") && urlPath.startsWith("/shorts")) {
         res.end(`<!doctype html><html><head><title>YouTube Shorts</title></head><body>
@@ -170,7 +170,7 @@ async function waitForCondition(fn, description, timeoutMs = 10_000) {
 
 async function main() {
   assert.ok(fs.existsSync(distChromium), `Build extension first: missing ${distChromium}`);
-  assert.ok(fs.existsSync(mastBin), `Pull mast binary first: missing ${mastBin}`);
+  assert.ok(fs.existsSync(killjoyBin), `Pull killjoy binary first: missing ${killjoyBin}`);
   assert.ok(fs.existsSync(fakeServerBin), `Pull fake_server binary first: missing ${fakeServerBin}`);
 
   const chromiumPath = findChromiumExecutable();
@@ -213,7 +213,7 @@ async function main() {
     // Install native messaging manifest into the isolated config dirs AND into
     // `<profileDir>/NativeMessagingHosts` (Chromium checks user-data-dir on Linux).
     execFileSync(
-      mastBin,
+      killjoyBin,
       [
         "--socket",
         sockPath,
@@ -222,12 +222,12 @@ async function main() {
         "--chromium",
         "--chrome",
         "--host-binary",
-        mastBin,
+        killjoyBin,
       ],
       { env: installEnv, stdio: "inherit" }
     );
     execFileSync(
-      mastBin,
+      killjoyBin,
       [
         "--socket",
         sockPath,
@@ -235,7 +235,7 @@ async function main() {
         "install",
         "--chromium",
         "--host-binary",
-        mastBin,
+        killjoyBin,
         "--manifest-dir",
         path.join(profileDir, "NativeMessagingHosts"),
       ],
@@ -407,7 +407,7 @@ async function main() {
     });
     assert.equal(await page.textContent("#page-heading"), "Example Allowed Page");
     execFileSync(
-      mastBin,
+      killjoyBin,
       [
         "--socket",
         sockPath,

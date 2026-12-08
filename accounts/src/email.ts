@@ -20,10 +20,10 @@ export function renderCodeEmail(params: {
   linkUrl: string;
 }): { subject: string; text: string; html: string } {
   const isChange = params.purpose === "change_email";
-  const subject = isChange ? "Confirm your new Mast email address" : "Your Mast sign-in code";
+  const subject = isChange ? "Confirm your new Killjoy email address" : "Your Killjoy sign-in code";
   const explanation = isChange
-    ? "Use this to confirm your new email address on Mast. It expires in 10 minutes."
-    : "Use this to sign in to Mast. It expires in 10 minutes.";
+    ? "Use this to confirm your new email address on Killjoy. It expires in 10 minutes."
+    : "Use this to sign in to Killjoy. It expires in 10 minutes.";
 
   const text = `${params.code}\n\n${params.linkUrl}\n\n${explanation}\n`;
 
@@ -37,7 +37,7 @@ export function renderCodeEmail(params: {
 <body style="margin:0;padding:32px 16px;background:#faf9f6;color:#1d1c1a;font-family:system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;line-height:1.5;">
 <div style="max-width:440px;margin:0 auto;padding:24px 0;">
 <div style="font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace;font-size:36px;font-weight:600;letter-spacing:0.18em;font-variant-numeric:tabular-nums;color:#1d1c1a;margin:0 0 20px 0;">${safeCode}</div>
-<p style="margin:0 0 20px 0;font-size:15px;"><a href="${safeLink}" style="color:#24478f;text-decoration:underline;word-break:break-all;">${isChange ? "Confirm email address" : "Sign in to Mast"}</a></p>
+<p style="margin:0 0 20px 0;font-size:15px;"><a href="${safeLink}" style="color:#24478f;text-decoration:underline;word-break:break-all;">${isChange ? "Confirm email address" : "Sign in to Killjoy"}</a></p>
 <p style="margin:0;font-size:14px;color:#57534c;">${safeExplanation}</p>
 </div>
 </body>

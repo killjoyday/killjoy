@@ -1,4 +1,4 @@
-/* Mast shared design system — matched to the Android app (design/extension/README.md).
+/* Killjoy shared design system — matched to the Android app (design/extension/README.md).
    Sea colours: sailcloth page, deep ink, fog secondary text, tide usage/actions,
    brass holding rules & active tab mark, flare errors/removals.
    Hierarchy comes from typography and spacing; no cards, no shadows, no external resources. */
@@ -14,7 +14,7 @@
 
 :root {
   color-scheme: light;
-  /* Android MastColors (Light) */
+  /* Android KilljoyColors (Light) */
   --page: #eef2f0;
   --ink: #10262d;
   --fog: #586c72;
@@ -58,7 +58,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     color-scheme: dark;
-    /* Android MastColors (Dark) */
+    /* Android KilljoyColors (Dark) */
     --page: #0e2128;
     --ink: #e3ecea;
     --fog: #8da2a6;

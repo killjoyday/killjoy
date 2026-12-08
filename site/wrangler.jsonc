@@ -1,4 +1,4 @@
-// The site at https://mast.day: a home page and the privacy page, as static
+// The site at https://killjoy.day: a home page and the privacy page, as static
 // files with no Worker code. Workers static assets applies public/_headers.
 // Deploy from relay/ (which has wrangler installed):
 //
@@ -7,11 +7,11 @@
 // /privacy is public/privacy.html: static assets drop the .html.
 {
   "$schema": "../relay/node_modules/wrangler/config-schema.json",
-  "name": "mast-site",
+  "name": "killjoy-site",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "mast.day", "custom_domain": true }],
+  "routes": [{ "pattern": "killjoy.day", "custom_domain": true }],
   "assets": {
     "directory": "./public",
     "not_found_handling": "404-page"

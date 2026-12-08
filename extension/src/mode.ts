@@ -9,7 +9,7 @@ export interface ReplacedDeviceNotice {
   message: string;
 }
 
-export interface MastModeResponse {
+export interface KilljoyModeResponse {
   mode: ExtensionMode;
   service_dashboard?: string;
   replaced_device?: ReplacedDeviceNotice;
@@ -21,7 +21,7 @@ export interface PersistedModeState {
 }
 
 export interface DetectedBrowser {
-  /** Canonical browser app id matching `crates/mast-catalog` (`chromium`, `google-chrome`, `firefox`, ...). */
+  /** Canonical browser app id matching `crates/killjoy-catalog` (`chromium`, `google-chrome`, `firefox`, ...). */
   id: string;
   /** Human-readable default device name (`Chrome`, `Chromium`, `Firefox`, `Edge`, `Brave`). */
   name: string;
@@ -86,7 +86,7 @@ export function buildReplacedDeviceNotice(
   return {
     device,
     device_name: deviceName,
-    message: `Mast's desktop service now tracks ${deviceName}. This browser stopped reporting as its own device so usage is not counted twice. Remove "${deviceName}" from your account's Devices screen.`,
+    message: `Killjoy's desktop service now tracks ${deviceName}. This browser stopped reporting as its own device so usage is not counted twice. Remove "${deviceName}" from your account's Devices screen.`,
   };
 }
 

@@ -1,4 +1,4 @@
-// Starts clean local wrangler dev instances of mast-relay and mast-accounts
+// Starts clean local wrangler dev instances of killjoy-relay and killjoy-accounts
 // for Playwright browser tests, keeping all state inside accounts/.wrangler-e2e
 // (never /tmp).
 
@@ -31,7 +31,7 @@ execFileSync(
     "d1",
     "migrations",
     "apply",
-    "mast-accounts",
+    "killjoy-accounts",
     "--local",
     "--env",
     "test",
@@ -101,7 +101,7 @@ const accounts = spawn(
     "--var",
     `RELAY_URL:${relayUrl}`,
     "--var",
-    "CONNECTOR_ORIGINS:https://mcp.mast.day,http://127.0.0.1:18792",
+    "CONNECTOR_ORIGINS:https://mcp.killjoy.day,http://127.0.0.1:18792",
     "--var",
     "DEV_EMAIL_OUTBOX:1",
     "--show-interactive-dev-session=false",

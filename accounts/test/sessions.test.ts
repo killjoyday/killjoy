@@ -21,14 +21,14 @@ describe("sessions, cookie security and Origin CSRF checks", () => {
     expect(verify.status).toBe(200);
 
     const setCookie = verify.headers.get("set-cookie") ?? "";
-    expect(setCookie).toContain("__Host-mast_session=");
+    expect(setCookie).toContain("__Host-killjoy_session=");
     expect(setCookie).toContain("HttpOnly");
     expect(setCookie).toContain("Secure");
     expect(setCookie).toContain("SameSite=Lax");
     expect(setCookie).toContain("Path=/");
     expect(setCookie).toContain("Max-Age=2592000");
 
-    const rawToken = b1.cookies.get("__Host-mast_session")!;
+    const rawToken = b1.cookies.get("__Host-killjoy_session")!;
     const dbRow = await env.DB.prepare("SELECT id, token_hash, expires_at FROM sessions").first<{
       id: string;
       token_hash: string;
@@ -44,7 +44,7 @@ describe("sessions, cookie security and Origin CSRF checks", () => {
 
     const slidRes = await b1.fetch("/api/account");
     expect(slidRes.status).toBe(200);
-    expect(slidRes.headers.get("set-cookie")).toContain("__Host-mast_session=");
+    expect(slidRes.headers.get("set-cookie")).toContain("__Host-killjoy_session=");
     const slidRow = await env.DB.prepare("SELECT expires_at FROM sessions WHERE id = ?")
       .bind(dbRow!.id)
       .first<{ expires_at: number }>();
@@ -70,7 +70,7 @@ describe("sessions, cookie security and Origin CSRF checks", () => {
     // Sign out clears session
     const out = await b1.fetch("/auth/sign-out", { method: "POST", json: {} });
     expect(out.status).toBe(200);
-    expect(b1.cookies.has("__Host-mast_session")).toBe(false);
+    expect(b1.cookies.has("__Host-killjoy_session")).toBe(false);
     expect((await b1.fetch("/api/account")).status).toBe(401);
   });
 

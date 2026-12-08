@@ -1,0 +1,43 @@
+[package]
+name = "killjoyd"
+description = "The Killjoy service for Linux desktops: the device node with the Linux platform, serving the local API on a Unix socket."
+version.workspace = true
+edition.workspace = true
+# File::try_lock, for the one-instance-per-data-directory lock.
+rust-version = "1.89"
+publish.workspace = true
+
+[[bin]]
+name = "killjoyd"
+path = "src/main.rs"
+
+# The end-to-end harness: starts real killjoyd processes and drives them through
+# the `killjoy` binary. See docs/linux.md.
+[[bin]]
+name = "killjoyd-e2e"
+path = "src/bin/killjoyd-e2e.rs"
+
+[dependencies]
+anyhow = "1"
+chrono-tz.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+killjoy-api = { workspace = true, features = ["server"] }
+killjoy-linux.workspace = true
+killjoy-model.workspace = true
+killjoy-node.workspace = true
+killjoy-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time", "fs"] }
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+killjoy-api = { workspace = true, features = ["server", "client"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

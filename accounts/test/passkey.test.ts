@@ -181,7 +181,7 @@ describe("WebAuthn passkeys and passkey lock boxes", () => {
         json: { challenge_id: authOpt.challenge_id, ...assertion },
       });
       expect(verify.status).toBe(200);
-      expect(b2.cookies.has("__Host-mast_session")).toBe(true);
+      expect(b2.cookies.has("__Host-killjoy_session")).toBe(true);
 
       // Sign-count rollback (count = 1 again) is rejected
       const authOpt2 = (await (await b2.fetch("/api/passkeys/auth/options", { method: "POST", json: {} })).json()) as {

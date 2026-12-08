@@ -87,7 +87,7 @@ describe("ext-api", () => {
     vi.useRealTimers();
   });
 
-  it("sends GET and POST requests over mast/api and unwraps responses", async () => {
+  it("sends GET and POST requests over killjoy/api and unwraps responses", async () => {
     responder = (msg) => {
       const m = msg as { method: string; path: string; body?: unknown };
       if (m.method === "GET" && m.path === "/v1/status") {
@@ -105,14 +105,14 @@ describe("ext-api", () => {
 
     const status = await api.status();
     expect(status.now).toBe(1234);
-    expect(sentMessages[0]).toEqual({ type: "mast/api", method: "GET", path: "/v1/status" });
+    expect(sentMessages[0]).toEqual({ type: "killjoy/api", method: "GET", path: "/v1/status" });
 
     const res = await api.request<{ ok: boolean; echo: unknown }>("POST", "/rules/r1/way", {
       use: { kind: "pass" },
     });
     expect(res).toEqual({ ok: true, echo: { use: { kind: "pass" } } });
     expect(sentMessages[1]).toEqual({
-      type: "mast/api",
+      type: "killjoy/api",
       method: "POST",
       path: "/v1/rules/r1/way",
       body: { use: { kind: "pass" } },
@@ -184,9 +184,9 @@ describe("ext-api", () => {
     expect(await getExtensionMode()).toBeNull();
   });
 
-  it("activates standalone mode through mast/standalone without duplicating storage state", async () => {
+  it("activates standalone mode through killjoy/standalone without duplicating storage state", async () => {
     responder = (msg) => {
-      if ((msg as { type?: string }).type === "mast/standalone") {
+      if ((msg as { type?: string }).type === "killjoy/standalone") {
         return { ok: true, mode: "device" };
       }
       return { mode: "none" };
@@ -194,17 +194,17 @@ describe("ext-api", () => {
     const next = await enterStandaloneMode();
     expect(next).toEqual({ ok: true, mode: "device" });
     expect(storage.size).toBe(0);
-    expect(sentMessages[0]).toEqual({ type: "mast/standalone" });
+    expect(sentMessages[0]).toEqual({ type: "killjoy/standalone" });
 
     responder = () => ({
       ok: false,
       mode: "service",
-      error: "Desktop Mast service is active on this machine.",
+      error: "Desktop Killjoy service is active on this machine.",
     });
-    await expect(enterStandaloneMode()).rejects.toThrow("Desktop Mast service is active");
+    await expect(enterStandaloneMode()).rejects.toThrow("Desktop Killjoy service is active");
   });
 
-  it("connects mast/watch, delivers events, and reconnects after disconnect", async () => {
+  it("connects killjoy/watch, delivers events, and reconnects after disconnect", async () => {
     vi.useFakeTimers();
     const api = new ExtensionApi();
     const events: WatchMessage[] = [];
@@ -219,7 +219,7 @@ describe("ext-api", () => {
 
     await Promise.resolve();
     expect(ports).toHaveLength(1);
-    expect(ports[0]!.name).toBe("mast/watch");
+    expect(ports[0]!.name).toBe("killjoy/watch");
     expect(onOpen).toHaveBeenCalledTimes(1);
 
     ports[0]!.emitMessage({ kind: "rules" });

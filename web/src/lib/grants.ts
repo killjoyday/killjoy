@@ -1,7 +1,7 @@
 // Plain-language readings of client access (grants).
 //
 // `describeGrantCapabilities` mirrors `GrantSummary::describe_capabilities` in
-// `crates/mast-api/src/types.rs`, verified by `grants.test.ts` against the
+// `crates/killjoy-api/src/types.rs`, verified by `grants.test.ts` against the
 // Rust-generated fixtures in `fixtures.gen.ts`.
 
 import type { ClientKind, DeviceInfo, GrantSpec, GrantSummary, RuleCaps, StreamClass, TimeMs } from '../api/types';
@@ -253,7 +253,7 @@ export function matchingPreset(kind: 'app' | 'agent', d: GrantDraft): string {
   return 'custom';
 }
 
-/** Matches what `mast pair accept` and `Node::accept_pairing` refuse. */
+/** Matches what `killjoy pair accept` and `Node::accept_pairing` refuse. */
 export function validateGrantDraft(d: GrantDraft): string | null {
   if (d.addBlock && d.blockCapMode === 'capped') {
     if (!Number.isFinite(d.blockCapMs) || d.blockCapMs < 0) {

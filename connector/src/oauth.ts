@@ -148,8 +148,8 @@ const kvOnlyOptions: OAuthProviderOptions<Env> = {
   authorizeEndpoint: "/authorize",
   tokenEndpoint: "/token",
   resourceMetadata: {
-    resource: "https://mcp.mast.day/mcp",
-    authorization_servers: ["https://mcp.mast.day"],
+    resource: "https://mcp.killjoy.day/mcp",
+    authorization_servers: ["https://mcp.killjoy.day"],
   },
 };
 
@@ -200,7 +200,7 @@ export function getOAuthForOrigin(origin: string, handleMcp: McpApiHandler): {
     resourceMetadata: {
       resource: `${origin}/mcp`,
       authorization_servers: [origin],
-      resource_name: "Mast",
+      resource_name: "Killjoy",
     },
   };
 
@@ -280,7 +280,7 @@ async function handleDefaultRoutes(request: Request, env: Env, oauthApi: OAuthHe
 
   if (request.method === "POST" && pathname === "/authorize/signin") {
     if (!checkSameOrigin(request, url)) {
-      return htmlResponse(renderErrorPage("Origin check failed", "Reload and try again from the Mast connector page."), 403);
+      return htmlResponse(renderErrorPage("Origin check failed", "Reload and try again from the Killjoy connector page."), 403);
     }
     const form = await readFormBody(request);
     const txId = form.get("tx") ?? "";
@@ -324,7 +324,7 @@ async function handleDefaultRoutes(request: Request, env: Env, oauthApi: OAuthHe
     } catch {
       await stub.destroy();
       return htmlResponse(
-        renderErrorPage("Sign-in unavailable", "Could not reach the Mast accounts service. Try again or approve on a device instead."),
+        renderErrorPage("Sign-in unavailable", "Could not reach the Killjoy accounts service. Try again or approve on a device instead."),
         502,
       );
     }
@@ -429,7 +429,7 @@ async function handleDefaultRoutes(request: Request, env: Env, oauthApi: OAuthHe
 
   if (request.method === "POST" && pathname === "/authorize/pair") {
     if (!checkSameOrigin(request, url)) {
-      return htmlResponse(renderErrorPage("Origin check failed", "Reload and try again from the Mast connector page."), 403);
+      return htmlResponse(renderErrorPage("Origin check failed", "Reload and try again from the Killjoy connector page."), 403);
     }
     const form = await readFormBody(request);
     const txId = form.get("tx") ?? "";

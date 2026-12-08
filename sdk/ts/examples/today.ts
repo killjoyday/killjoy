@@ -1,12 +1,12 @@
 // A read-only script: today's screen time by category, across devices.
 //
-//   MAST_RELAY=https://relay.example node examples/today.ts
+//   KILLJOY_RELAY=https://relay.example node examples/today.ts
 //
 // It needs a grant that reads the `summary` stream, which is all most
 // clients need: devices publish one `core/total` per day and category
 // there, and replace it as the day goes on.
 
-import { type MastClient } from "../src/index.ts";
+import { type KilljoyClient } from "../src/index.ts";
 import { connect } from "./connect.ts";
 
 /** The day a moment belongs to: `YYYY-MM-DD`, where a day starts at 04:00 local time. */
@@ -17,7 +17,7 @@ export function dayOf(time: number): string {
 }
 
 /** Seconds per category on `day`, summed over the account's devices. */
-export async function usageByCategory(client: MastClient, day: string): Promise<Map<string, number>> {
+export async function usageByCategory(client: KilljoyClient, day: string): Promise<Map<string, number>> {
   // One total per device and category; the newest read wins.
   const latest = new Map<string, { category: string; seconds: number }>();
   for await (const event of client.events({ streams: ["summary"], types: ["core/total"] })) {

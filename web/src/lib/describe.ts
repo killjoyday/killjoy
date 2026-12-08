@@ -485,7 +485,7 @@ export function retireConsequence(rule: Rule, ctx: Context): string {
 /**
  * Whether each device counts this aggregate from its own usage alone, rather
  * than adding up devices' contributions or counting events. Matches
- * `is_shared_aggregate` in `mast-view`.
+ * `is_shared_aggregate` in `killjoy-view`.
  */
 export function countedPerDevice(a: Aggregate): boolean {
   if (typeof a.source === 'object') return false;

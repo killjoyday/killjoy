@@ -1,17 +1,17 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "mast-accounts",
+  "name": "killjoy-accounts",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "accounts.mast.day", "custom_domain": true }],
+  "routes": [{ "pattern": "accounts.killjoy.day", "custom_domain": true }],
   // Once an hour, delete expired sessions, links, codes and sign-in state (src/purge.ts).
   "triggers": { "crons": ["17 * * * *"] },
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "mast-accounts",
+      "database_name": "killjoy-accounts",
       "database_id": "cd8af5f5-c2b3-4d4b-8a1d-202331d44d0c",
       "migrations_dir": "migrations"
     }
@@ -24,7 +24,7 @@
   // Per-address edge rate limits (Cloudflare Workers Rate Limiting binding).
   // Keep RL_*_PERIOD_S in vars in step with each binding's simple.period so
   // Retry-After matches the configured window.
-  // Namespace ids are distinct from mast-relay (473101-473203).
+  // Namespace ids are distinct from killjoy-relay (473101-473203).
   "ratelimits": [
     {
       "name": "RL_SIGNIN_START",
@@ -48,14 +48,14 @@
     }
   ],
   "vars": {
-    "RELAY_URL": "https://relay.mast.day",
-    "CONNECTOR_ORIGINS": "https://mcp.mast.day",
-    "WEBAUTHN_RP_ID": "mast.day",
-    "EMAIL_FROM_ADDRESS": "sign-in@mast.day",
-    "EMAIL_FROM_NAME": "Mast",
+    "RELAY_URL": "https://relay.killjoy.day",
+    "CONNECTOR_ORIGINS": "https://mcp.killjoy.day",
+    "WEBAUTHN_RP_ID": "killjoy.day",
+    "EMAIL_FROM_ADDRESS": "sign-in@killjoy.day",
+    "EMAIL_FROM_NAME": "Killjoy",
     // Providers without a client id are not offered.
     "GOOGLE_CLIENT_ID": "594290207436-gkfvte0c7aehcfc0tq56ken4m2udbdt6.apps.googleusercontent.com",
-    // GitHub: OAuth App "Mast" in the mastday organisation.
+    // GitHub: OAuth App "Killjoy" in the killjoyday organisation.
     "GITHUB_CLIENT_ID": "Ov23liWEObNVrbrl1pdu",
     // Never set to "1" in production.
     "DEV_EMAIL_OUTBOX": "0",
@@ -87,7 +87,7 @@
       "d1_databases": [
         {
           "binding": "DB",
-          "database_name": "mast-accounts",
+          "database_name": "killjoy-accounts",
           "database_id": "REPLACE_WITH_D1_ID",
           "migrations_dir": "migrations"
         }
@@ -115,12 +115,12 @@
         }
       ],
       "vars": {
-        "RELAY_URL": "https://relay.mast.day",
-        "CONNECTOR_ORIGINS": "https://mcp.mast.day",
+        "RELAY_URL": "https://relay.killjoy.day",
+        "CONNECTOR_ORIGINS": "https://mcp.killjoy.day",
         // Empty RP ID falls back to the request hostname for local dev and tests.
         "WEBAUTHN_RP_ID": "",
-        "EMAIL_FROM_ADDRESS": "sign-in@mast.day",
-        "EMAIL_FROM_NAME": "Mast",
+        "EMAIL_FROM_ADDRESS": "sign-in@killjoy.day",
+        "EMAIL_FROM_NAME": "Killjoy",
         "GOOGLE_CLIENT_ID": "",
         "GITHUB_CLIENT_ID": "",
         "DEV_EMAIL_OUTBOX": "1",

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Mast</string>
+    <string name="app_name">Killjoy</string>
     <string name="accessibility_description">Reads which app, picture-in-picture window, or browser URL is open to track screen time and enforce your rules. Nothing else on screen is read.</string>
-    <string name="device_admin_description">Prevents Mast from being uninstalled while rules are active, and locks the screen when required by a rule.</string>
+    <string name="device_admin_description">Prevents Killjoy from being uninstalled while rules are active, and locks the screen when required by a rule.</string>
 </resources>

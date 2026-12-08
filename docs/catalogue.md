@@ -1,8 +1,8 @@
 # The catalogue
 
-The catalogue (`crates/mast-catalog`) is what makes "limit video to 45 minutes" work without anyone mapping anything. It says which apps and sites belong to which service, which category each service is in, and which sections of a site can be told apart. Devices label what they observe with it; an account's `core/mapping` events add to it and override it (`docs/engine.md`, "Mappings"; `docs/node.md`, "Labels").
+The catalogue (`crates/killjoy-catalog`) is what makes "limit video to 45 minutes" work without anyone mapping anything. It says which apps and sites belong to which service, which category each service is in, and which sections of a site can be told apart. Devices label what they observe with it; an account's `core/mapping` events add to it and override it (`docs/engine.md`, "Mappings"; `docs/node.md`, "Labels").
 
-It is one file, `crates/mast-catalog/data/catalog.json`, compiled into every binary and into the WebAssembly core. Beside it, `data/sources.json` says where each identifier came from; it is not compiled in.
+It is one file, `crates/killjoy-catalog/data/catalog.json`, compiled into every binary and into the WebAssembly core. Beside it, `data/sources.json` says where each identifier came from; it is not compiled in.
 
 ## What a service lists
 
@@ -18,8 +18,8 @@ It is one file, `crates/mast-catalog/data/catalog.json`, compiled into every bin
 ```
 
 - **`android`**: package names, as in the app's Play Store address (`play.google.com/store/apps/details?id=…`).
-- **`linux`**: app ids as `mast-linux` reports them (`docs/linux.md`, "App identity"). A window is named by the desktop file that describes it, so the useful ids are desktop file ids without `.desktop` (`org.kde.krita`, `discord`), Flatpak ids (the address on Flathub, `com.spotify.Client`) and Snap names (`spotify`). A window class is only reported when no desktop file matches it, so classes are listed only where that is likely.
-- **`windows`**: app ids as `mast-windows` reports them (`docs/windows.md`, "App identity"): a program's executable name in lower case without `.exe` (`steam`, `league of legends`), or a packaged app's family name (`SpotifyAB.SpotifyMusic_zpdnekdrzrea0`). `mast-windows` reports a packaged app by its full model id (`…_zpdnekdrzrea0!Spotify`); the catalogue matches the part before `!`.
+- **`linux`**: app ids as `killjoy-linux` reports them (`docs/linux.md`, "App identity"). A window is named by the desktop file that describes it, so the useful ids are desktop file ids without `.desktop` (`org.kde.krita`, `discord`), Flatpak ids (the address on Flathub, `com.spotify.Client`) and Snap names (`spotify`). A window class is only reported when no desktop file matches it, so classes are listed only where that is likely.
+- **`windows`**: app ids as `killjoy-windows` reports them (`docs/windows.md`, "App identity"): a program's executable name in lower case without `.exe` (`steam`, `league of legends`), or a packaged app's family name (`SpotifyAB.SpotifyMusic_zpdnekdrzrea0`). `killjoy-windows` reports a packaged app by its full model id (`…_zpdnekdrzrea0!Spotify`); the catalogue matches the part before `!`.
 - **`domains`**: lower-case hosts with no scheme, path or `www.`. A domain covers its subdomains, and the nearest entry wins: `music.amazon.com` is Amazon Music, the rest of `amazon.com` is Amazon.
 - An older file may have one `apps` list instead of the three platform lists; it is read the same way.
 
@@ -29,7 +29,7 @@ It is one file, `crates/mast-catalog/data/catalog.json`, compiled into every bin
 
 Categories are paths. A rule on `games` covers `games/launchers`, and a rule can be written at either level. A service sits in exactly one category, the one most people would put it in; a service a person uses differently (YouTube for work, Discord for a team, Steam only to chat) is theirs to remap with a mapping, and the catalogue does not guess at a "work" or "life" split for them.
 
-Version 1 of the catalogue had `video`, `social`, `messaging`, `news`, `work`, `music`, `games`, `shopping`, `mail`, `navigation` and `essential`. All but `messaging` remain, and every service keeps its old category or moves under it (Reddit to `social/forums`, Slack to `work/chat`), so a rule written against the old names still matches everything it did. `messaging` became `social/messaging`, and the model reads the old name as the new path wherever a rule or a mapping names it (`MOVED_CATEGORIES` in `mast-model`'s `rule.rs`). Because messaging now sits under social, a rule on `social` written against version 1 also covers messaging apps.
+Version 1 of the catalogue had `video`, `social`, `messaging`, `news`, `work`, `music`, `games`, `shopping`, `mail`, `navigation` and `essential`. All but `messaging` remain, and every service keeps its old category or moves under it (Reddit to `social/forums`, Slack to `work/chat`), so a rule written against the old names still matches everything it did. `messaging` became `social/messaging`, and the model reads the old name as the new path wherever a rule or a mapping names it (`MOVED_CATEGORIES` in `killjoy-model`'s `rule.rs`). Because messaging now sits under social, a rule on `social` written against version 1 also covers messaging apps.
 
 | Path | Name | What belongs in it |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ Some choices that could have gone either way:
 1. Add or change the service in `catalog.json`, in the category that fits, with a `name`.
 2. Add a source for every identifier to `sources.json`: the Play Store listing for an Android package, the Flathub or Snap Store page for a Flatpak id or Snap name, the distribution's package file list for a desktop file id, a Scoop or winget manifest, the Microsoft Store listing or a vendor's support page for a Windows id, and the site itself for a domain. Say what the source showed (the app's title, the desktop file, where the site redirected).
 3. Leave out what you can't confirm. A wrong id is worse than a missing one: it silently fails to match, or matches something else.
-4. Run `rcargo test -p mast-catalog`. It checks that no identifier is listed under two services, that no domain sits under another service's domain unless it is listed in the test as intended, that every category is in the tree and in the table above, that Android ids are package names and domains are plain lower-case hosts, that every identifier has a source, that everything version 1 said still holds, and that the file stays under its size limit.
-5. `crates/mast-catalog/tools/recheck.py` fetches every source again and reports any that no longer agree (an app taken off the Play Store, a Flatpak renamed). Run it before a release.
+4. Run `rcargo test -p killjoy-catalog`. It checks that no identifier is listed under two services, that no domain sits under another service's domain unless it is listed in the test as intended, that every category is in the tree and in the table above, that Android ids are package names and domains are plain lower-case hosts, that every identifier has a source, that everything version 1 said still holds, and that the file stays under its size limit.
+5. `crates/killjoy-catalog/tools/recheck.py` fetches every source again and reports any that no longer agree (an app taken off the Play Store, a Flatpak renamed). Run it before a release.
 
 The web dashboard and the browser extension read `catalog.json` at build time, so they follow without changes.

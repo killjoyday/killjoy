@@ -11,9 +11,9 @@
       "body": "",
       "body_sha256": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
       "headers": {
-        "Mast-Client": "c_zctrigqajxm7pzb2jv4bypjd2e",
-        "Mast-Signature": "j2zlOvtR8v1tKUzHWrwOotq68sE9syk1y83xcW7HbAEqtgbJRrfKPClmXa8d2ugOEgo4UR50GdyE10KUmCMMAw",
-        "Mast-Time": "1796100060000"
+        "Killjoy-Client": "c_zctrigqajxm7pzb2jv4bypjd2e",
+        "Killjoy-Signature": "j2zlOvtR8v1tKUzHWrwOotq68sE9syk1y83xcW7HbAEqtgbJRrfKPClmXa8d2ugOEgo4UR50GdyE10KUmCMMAw",
+        "Killjoy-Time": "1796100060000"
       },
       "method": "GET",
       "path_and_query": "/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/events?after=41&limit=100",
@@ -26,9 +26,9 @@
       "body": "{\"revocation\":\"e30.AA\"}",
       "body_sha256": "ZvWA0XESzx0MCEvc2JGq9eN_0lWs579rgBlb8VXALU0",
       "headers": {
-        "Mast-Client": "c_zctrigqajxm7pzb2jv4bypjd2e",
-        "Mast-Signature": "r1IDlWDdiMmJB-_1gc7ALpVFGa7YsFzePhUs0ePryqIHdw_6VGAuIEa8M0hlYJnpLd41bbeo48k4NEd8Qjy9Aw",
-        "Mast-Time": "1796100060000"
+        "Killjoy-Client": "c_zctrigqajxm7pzb2jv4bypjd2e",
+        "Killjoy-Signature": "r1IDlWDdiMmJB-_1gc7ALpVFGa7YsFzePhUs0ePryqIHdw_6VGAuIEa8M0hlYJnpLd41bbeo48k4NEd8Qjy9Aw",
+        "Killjoy-Time": "1796100060000"
       },
       "method": "POST",
       "path_and_query": "/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/revocations",
@@ -45,11 +45,11 @@
       "method": "GET",
       "path_and_query": "/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe?after=5",
       "query": {
-        "mast_client": "c_zctrigqajxm7pzb2jv4bypjd2e",
-        "mast_sig": "g9Hiv7eXOs4pbgCImIPGoqaimAtaFIswiNdbHtPI0v3CPvt8NX8zaiB3XFgdnxqw4qXbTCVgGO_0JO7t73-4CQ",
-        "mast_time": "1796100060000"
+        "killjoy_client": "c_zctrigqajxm7pzb2jv4bypjd2e",
+        "killjoy_sig": "g9Hiv7eXOs4pbgCImIPGoqaimAtaFIswiNdbHtPI0v3CPvt8NX8zaiB3XFgdnxqw4qXbTCVgGO_0JO7t73-4CQ",
+        "killjoy_time": "1796100060000"
       },
-      "sent_path_and_query": "/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe?after=5&mast_client=c_zctrigqajxm7pzb2jv4bypjd2e&mast_time=1796100060000&mast_sig=g9Hiv7eXOs4pbgCImIPGoqaimAtaFIswiNdbHtPI0v3CPvt8NX8zaiB3XFgdnxqw4qXbTCVgGO_0JO7t73-4CQ",
+      "sent_path_and_query": "/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe?after=5&killjoy_client=c_zctrigqajxm7pzb2jv4bypjd2e&killjoy_time=1796100060000&killjoy_sig=g9Hiv7eXOs4pbgCImIPGoqaimAtaFIswiNdbHtPI0v3CPvt8NX8zaiB3XFgdnxqw4qXbTCVgGO_0JO7t73-4CQ",
       "sig": "g9Hiv7eXOs4pbgCImIPGoqaimAtaFIswiNdbHtPI0v3CPvt8NX8zaiB3XFgdnxqw4qXbTCVgGO_0JO7t73-4CQ",
       "signer_key": "xK7Rqu198NYmqD92XEN9C0Q9EKzSw2_wj0xO8uMGsGk",
       "signing_input": "mast/request/v1\nGET\n/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe?after=5\n1796100060000\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
@@ -61,11 +61,11 @@
       "method": "GET",
       "path_and_query": "/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe",
       "query": {
-        "mast_client": "c_zctrigqajxm7pzb2jv4bypjd2e",
-        "mast_sig": "oIdXjLRB0flXCCk0V6MTek_5xiWfvARctPtwuMU2lzSR82xqPxIItj2nyzCLlccAhgnPJ06d63iguAxvrER1Cw",
-        "mast_time": "1796100060000"
+        "killjoy_client": "c_zctrigqajxm7pzb2jv4bypjd2e",
+        "killjoy_sig": "oIdXjLRB0flXCCk0V6MTek_5xiWfvARctPtwuMU2lzSR82xqPxIItj2nyzCLlccAhgnPJ06d63iguAxvrER1Cw",
+        "killjoy_time": "1796100060000"
       },
-      "sent_path_and_query": "/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe?mast_client=c_zctrigqajxm7pzb2jv4bypjd2e&mast_time=1796100060000&mast_sig=oIdXjLRB0flXCCk0V6MTek_5xiWfvARctPtwuMU2lzSR82xqPxIItj2nyzCLlccAhgnPJ06d63iguAxvrER1Cw",
+      "sent_path_and_query": "/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe?killjoy_client=c_zctrigqajxm7pzb2jv4bypjd2e&killjoy_time=1796100060000&killjoy_sig=oIdXjLRB0flXCCk0V6MTek_5xiWfvARctPtwuMU2lzSR82xqPxIItj2nyzCLlccAhgnPJ06d63iguAxvrER1Cw",
       "sig": "oIdXjLRB0flXCCk0V6MTek_5xiWfvARctPtwuMU2lzSR82xqPxIItj2nyzCLlccAhgnPJ06d63iguAxvrER1Cw",
       "signer_key": "xK7Rqu198NYmqD92XEN9C0Q9EKzSw2_wj0xO8uMGsGk",
       "signing_input": "mast/request/v1\nGET\n/v1/accounts/a_hn52xv7rywl7bblfhygosmh3he/subscribe\n1796100060000\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",

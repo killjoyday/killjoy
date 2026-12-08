@@ -2,7 +2,7 @@
 // Regenerates all Chrome Web Store assets under `design/extension/store/`
 // directly from the built Chromium extension (`dist/chromium`) using the
 // test-only stand-in background (`standin-background.mjs`) and the existing
-// mark (`design/icons/mast.svg`) + bundled Bricolage Grotesque font.
+// mark (`design/icons/killjoy.svg`) + bundled Bricolage Grotesque font.
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -17,7 +17,7 @@ const repoRoot = path.resolve(extRoot, "..");
 const distChromium = path.join(extRoot, "dist", "chromium");
 const standinBg = path.join(here, "standin-background.mjs");
 const storeDir = path.join(repoRoot, "design", "extension", "store");
-const markSvgPath = path.join(repoRoot, "design", "icons", "mast.svg");
+const markSvgPath = path.join(repoRoot, "design", "icons", "killjoy.svg");
 const fontPath = path.join(repoRoot, "web", "src", "assets", "bricolage-grotesque.woff2");
 
 function findChromiumExecutable() {
@@ -50,7 +50,7 @@ function copyDir(src, dst) {
 }
 
 async function sendControl(sw, msg) {
-  const res = await sw.evaluate((payload) => globalThis.__mastTestControl(payload), msg);
+  const res = await sw.evaluate((payload) => globalThis.__killjoyTestControl(payload), msg);
   assert.ok(res && res.ok, `test_control ${msg.action} failed: ${JSON.stringify(res)}`);
   return res;
 }
@@ -130,7 +130,7 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
     </style></head><body>
       <div class="top">
         <div class="mark">${markSvg}</div>
-        <div class="wordmark">Mast</div>
+        <div class="wordmark">Killjoy</div>
       </div>
       <div>
         <div class="brass-rule"></div>
@@ -278,7 +278,7 @@ function buildPromoHtml({ width, height, fontB64, markSvg, variant }) {
     <div>
       <div class="brand">
         <div class="mark">${markSvg}</div>
-        <div class="wordmark">Mast</div>
+        <div class="wordmark">Killjoy</div>
       </div>
       <h1>Screen time limits and schedules you can’t impulsively bypass.</h1>
       <p class="sub">Rules take effect immediately across your browser and devices, and wait out your chosen delay before they can be removed.</p>

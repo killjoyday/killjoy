@@ -1,6 +1,6 @@
 // Test-only MV3 service worker standing in for `background.ts`.
-// Speaks the exact extension UI contract (`mast/mode`, `mast/standalone`,
-// `mast/api`, `mast/watch`, and `get_popup_state` in service mode) against
+// Speaks the exact extension UI contract (`killjoy/mode`, `killjoy/standalone`,
+// `killjoy/api`, `killjoy/watch`, and `get_popup_state` in service mode) against
 // deterministic local-API fixtures so `e2e-ui.mjs` and `store-shots.mjs` can
 // exercise every screen, mode, and block-page way through without external
 // network calls.
@@ -56,7 +56,7 @@ function buildPreset(preset) {
   const laptopId = "c_laptop_01";
   const personId = "p_self";
   const partnerId = "p_alex";
-  const accountId = "a_mast_01";
+  const accountId = "a_killjoy_01";
 
   const status = {
     version: "0.2.0",
@@ -77,7 +77,7 @@ function buildPreset(preset) {
       : {
           account: {
             account: accountId,
-            relay: "https://relay.mast.day",
+            relay: "https://relay.killjoy.day",
             connected: !isSyncError && !isRevoked,
             last_heard: isSyncError ? now - 45 * MIN_MS : now - 5_000,
             ...(isRevoked ? { revoked: true } : {}),
@@ -598,7 +598,7 @@ function buildPreset(preset) {
       signed_in: !isNone && !isStandalone,
       keeper: !isNone && !isStandalone ? deviceId : undefined,
       can_attach: isStandalone,
-      accounts_url: "https://accounts.mast.day",
+      accounts_url: "https://accounts.killjoy.day",
       link: undefined,
     },
     pairing: null,
@@ -698,7 +698,7 @@ function decideForDomain(domain) {
 
 function handleApi(method, rawPath, body) {
   if (state.offline) {
-    return { status: 502, body: { error: { code: "unavailable", message: "The Mast service isn’t running." } } };
+    return { status: 502, body: { error: { code: "unavailable", message: "The Killjoy service isn’t running." } } };
   }
 
   const normalized = rawPath.startsWith("/v1/")
@@ -706,7 +706,7 @@ function handleApi(method, rawPath, body) {
     : rawPath === "/v1"
       ? "/"
       : rawPath;
-  const url = new URL(normalized, "http://mast.local");
+  const url = new URL(normalized, "http://killjoy.local");
   const pathname = url.pathname;
   const q = url.searchParams;
 
@@ -748,7 +748,7 @@ function handleApi(method, rawPath, body) {
 
   // Pairing
   if (method === "POST" && pathname === "/pairing/start") {
-    const code = "MAST729K";
+    const code = "KILLJOY729K";
     const expires_at = state.now + 10 * MIN_MS;
     state.pairing = { state: "waiting", code, expires_at };
     return { status: 200, body: { code, expires_at } };
@@ -766,7 +766,7 @@ function handleApi(method, rawPath, body) {
     return { status: 200, body: state.pairing };
   }
   if (method === "POST" && pathname === "/pairing/cancel") {
-    const code = state.pairing?.code ?? "MAST729K";
+    const code = state.pairing?.code ?? "KILLJOY729K";
     state.pairing = null;
     return { status: 200, body: { code, withdrawn: true } };
   }
@@ -1130,8 +1130,8 @@ function handleTestControl(msg) {
     case "complete_link": {
       state.mode = "device";
       state.status.account = {
-        account: "a_mast_01",
-        relay: "https://relay.mast.day",
+        account: "a_killjoy_01",
+        relay: "https://relay.killjoy.day",
         connected: true,
         last_heard: state.now,
       };
@@ -1144,7 +1144,7 @@ function handleTestControl(msg) {
         link: {
           state: "done",
           purpose: state.accountSignIn.link?.purpose ?? "join",
-          account: "a_mast_01",
+          account: "a_killjoy_01",
           person: state.status.person,
           keeper: state.status.device,
         },
@@ -1155,12 +1155,12 @@ function handleTestControl(msg) {
     case "complete_pairing": {
       state.mode = "device";
       state.status.account = {
-        account: "a_mast_01",
-        relay: "https://relay.mast.day",
+        account: "a_killjoy_01",
+        relay: "https://relay.killjoy.day",
         connected: true,
         last_heard: state.now,
       };
-      state.pairing = { state: "done", account: "a_mast_01", person: state.status.person };
+      state.pairing = { state: "done", account: "a_killjoy_01", person: state.status.person };
       broadcastWatch({ kind: "rules" });
       return { ok: true };
     }
@@ -1199,10 +1199,10 @@ function handleTestControl(msg) {
   }
 }
 
-globalThis.__mastTestControl = handleTestControl;
+globalThis.__killjoyTestControl = handleTestControl;
 
 chrome.runtime.onConnect.addListener((port) => {
-  if (port.name !== "mast/watch") return;
+  if (port.name !== "killjoy/watch") return;
   watchPorts.add(port);
   port.onDisconnect.addListener(() => watchPorts.delete(port));
 });
@@ -1210,7 +1210,7 @@ chrome.runtime.onConnect.addListener((port) => {
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || typeof message !== "object") return false;
 
-  if (message.type === "mast/mode") {
+  if (message.type === "killjoy/mode") {
     sendResponse({
       mode: state.mode,
       ...(state.service_dashboard ? { service_dashboard: state.service_dashboard } : {}),
@@ -1219,12 +1219,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return false;
   }
 
-  if (message.type === "mast/standalone") {
+  if (message.type === "killjoy/standalone") {
     if (state.mode === "service") {
       sendResponse({
         ok: false,
         mode: "service",
-        error: "Desktop Mast service is active on this machine.",
+        error: "Desktop Killjoy service is active on this machine.",
       });
       return false;
     }
@@ -1243,8 +1243,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     sendResponse({
       connection: state.offline ? "service_unavailable" : "connected",
       connectionMessage: state.offline
-        ? "The Mast service isn’t running."
-        : "Connected to Mast service",
+        ? "The Killjoy service isn’t running."
+        : "Connected to Killjoy service",
       browser: "chromium",
       incognitoAllowed: true,
       currentDomain: null,
@@ -1265,13 +1265,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return false;
   }
 
-  if (message.type === "mast/api") {
+  if (message.type === "killjoy/api") {
     const resp = handleApi(message.method || "GET", message.path || "/", message.body);
     sendResponse(resp);
     return false;
   }
 
-  if (message.type === "mast/test_control") {
+  if (message.type === "killjoy/test_control") {
     sendResponse(handleTestControl(message));
     return false;
   }

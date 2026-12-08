@@ -1,9 +1,9 @@
-// Loads the mast-web WebAssembly core from a statically imported .wasm module.
+// Loads the killjoy-web WebAssembly core from a statically imported .wasm module.
 // Cloudflare Workers cannot compile fetched Wasm bytes at runtime, so we bind
 // the precompiled WebAssembly.Module synchronously via wasm-bindgen's initSync.
 
-import { Account, initSync, lookup_catalog } from "./core/generated/mast_web.js";
-import wasmModule from "./core/generated/mast_web_bg.wasm";
+import { Account, initSync, lookup_catalog } from "./core/generated/killjoy_web.js";
+import wasmModule from "./core/generated/killjoy_web_bg.wasm";
 
 let initialized = false;
 

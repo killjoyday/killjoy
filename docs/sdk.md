@@ -1,6 +1,6 @@
-# Mast SDK
+# Killjoy SDK
 
-How apps and agents connect to a Mast account. The TypeScript SDK is in `sdk/ts`; its `README.md` has a five-minute start. This page explains the ideas behind it. They come from [spec.md](spec.md) section 5 and [protocol.md](protocol.md), and hold for a client in any language.
+How apps and agents connect to a Killjoy account. The TypeScript SDK is in `sdk/ts`; its `README.md` has a five-minute start. This page explains the ideas behind it. They come from [spec.md](spec.md) section 5 and [protocol.md](protocol.md), and hold for a client in any language.
 
 ## Clients and grants
 
@@ -86,9 +86,9 @@ The SDK keeps this in a `Storage` you pass in: three string operations (`get`, `
 
 | Key | Contents |
 |---|---|
-| `mast/identity` | The Ed25519 seed and the X25519 private key. |
-| `mast/account` | The relay URL, account id, person id, root public keys and the account secret. The account secret derives stream ids; it encrypts nothing. |
-| `mast/pairing` | While pairing only: the pairing code. |
+| `killjoy/identity` | The Ed25519 seed and the X25519 private key. |
+| `killjoy/account` | The relay URL, account id, person id, root public keys and the account secret. The account secret derives stream ids; it encrypts nothing. |
+| `killjoy/pairing` | While pairing only: the pairing code. |
 
 Stream private keys are not stored. They are fetched and unwrapped each time the client opens.
 
@@ -111,10 +111,10 @@ Practical rules:
 
 ## Being admitted
 
-A Mast device admits an app or agent with `mast pair accept <code> --kind app|agent`, choosing what it may read (`--read summary,rules,state,detail,ext`), append to (`--write ext,rules`) and do to rules (`--rule-cap add-block:24h,add-allow,retire`). The device makes the client an `ext` stream of its own and names it in the pairing answer (`ext_stream`), and the SDK writes there. The device then enforces the grant on what the client sends: a rule beyond its rights is dropped and counted in `mast status`, and its proposals show in `mast proposals`. `sdk/ts/test/interop/mastd.test.ts` runs exactly this against a real `mastd`. The dashboard and the Android app do the same from a screen: they show the client's name and kind from the code, offer presets (for an app, sending events only or also reading daily totals; for an agent, reading and proposing only, a coach that may add blocks removable within a day, or a detailed coach that may also read detailed usage), let each right and an expiry be set by hand, and state the result in words before admitting. The words come from `GrantSummary::describe_capabilities` in `mast-api`, which `mast-ffi` exposes as `describe_grant`.
+A Killjoy device admits an app or agent with `killjoy pair accept <code> --kind app|agent`, choosing what it may read (`--read summary,rules,state,detail,ext`), append to (`--write ext,rules`) and do to rules (`--rule-cap add-block:24h,add-allow,retire`). The device makes the client an `ext` stream of its own and names it in the pairing answer (`ext_stream`), and the SDK writes there. The device then enforces the grant on what the client sends: a rule beyond its rights is dropped and counted in `killjoy status`, and its proposals show in `killjoy proposals`. `sdk/ts/test/interop/killjoyd.test.ts` runs exactly this against a real `killjoyd`. The dashboard and the Android app do the same from a screen: they show the client's name and kind from the code, offer presets (for an app, sending events only or also reading daily totals; for an agent, reading and proposing only, a coach that may add blocks removable within a day, or a detailed coach that may also read detailed usage), let each right and an expiry be set by hand, and state the result in words before admitting. The words come from `GrantSummary::describe_capabilities` in `killjoy-api`, which `killjoy-ffi` exposes as `describe_grant`.
 
-For tests without a device, `TestDevice` (in `@mast/client/testing`) plays one: it creates an account, announces stream keys, admits clients with whatever grant a test asks for, revokes them and rotates keys. `examples/dev-device.ts` wraps it in a small command-line program. It enforces no rules and shows no proposals.
+For tests without a device, `TestDevice` (in `@killjoy/client/testing`) plays one: it creates an account, announces stream keys, admits clients with whatever grant a test asks for, revokes them and rotates keys. `examples/dev-device.ts` wraps it in a small command-line program. It enforces no rules and shows no proposals.
 
 ## Other languages
 
-The SDK's protocol layer is exported on its own (`@mast/client/protocol`) and follows [protocol.md](protocol.md) function for function. A client in another language needs the same pieces. `testdata/vectors/` has known-answer vectors for all of them, and `mast-interop handoff` (in `crates/mast-interop`) will share an account with it over a relay: create an account and admit the new client, or be admitted by it, and report what each side read.
+The SDK's protocol layer is exported on its own (`@killjoy/client/protocol`) and follows [protocol.md](protocol.md) function for function. A client in another language needs the same pieces. `testdata/vectors/` has known-answer vectors for all of them, and `killjoy-interop handoff` (in `crates/killjoy-interop`) will share an account with it over a relay: create an account and admit the new client, or be admitted by it, and report what each side read.

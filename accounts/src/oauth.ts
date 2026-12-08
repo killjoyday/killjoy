@@ -10,7 +10,7 @@ import { createSession } from "./session";
 
 export type OAuthProvider = "google" | "github";
 
-const OAUTH_COOKIE = "__Host-mast_oauth";
+const OAUTH_COOKIE = "__Host-killjoy_oauth";
 const OAUTH_STATE_TTL_SECONDS = 600;
 const OAUTH_STATE_TTL_MS = OAUTH_STATE_TTL_SECONDS * 1000;
 
@@ -178,7 +178,7 @@ async function exchangeGitHub(
   const apiHeaders = {
     authorization: `Bearer ${tokenJson.access_token}`,
     accept: "application/vnd.github+json",
-    "user-agent": "mast-accounts",
+    "user-agent": "killjoy-accounts",
   };
   const userRes = await fetch(PROVIDER_ENDPOINTS.github.user, { headers: apiHeaders });
   if (!userRes.ok) {

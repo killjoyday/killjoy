@@ -5,9 +5,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { AccountLink, linkIdBytes } from "../../sdk/ts/src/account-link.ts";
 import { EventCache, buildCoreSetup, syncAccountCore } from "../../sdk/ts/src/cache.ts";
-import { MastClient, type PairingCode } from "../../sdk/ts/src/client.ts";
+import { KilljoyClient, type PairingCode } from "../../sdk/ts/src/client.ts";
 import { b64, base32, fromB64Exact, randomBytes } from "../../sdk/ts/src/encoding.ts";
-import { MastError } from "../../sdk/ts/src/errors.ts";
+import { KilljoyError } from "../../sdk/ts/src/errors.ts";
 import { EncKeyPair } from "../../sdk/ts/src/keys.ts";
 import { Account, loadCore } from "./core.ts";
 import {
@@ -139,7 +139,7 @@ export class Connection extends DurableObject<Env> {
       META_KEY,
       JSON.stringify({ zone: options.zone || "Etc/UTC", appName: options.name }),
     );
-    const client = await MastClient.open({ storage });
+    const client = await KilljoyClient.open({ storage });
     if (client.state === "pairing") {
       await client.cancelPairing();
     }
@@ -153,7 +153,7 @@ export class Connection extends DurableObject<Env> {
 
   /**
    * Prepares this connection for sign-in admission through the accounts
-   * service: generates its Mast identity (if not already present) and an
+   * service: generates its Killjoy identity (if not already present) and an
    * ephemeral X25519 link keypair, storing both sealed under STORE_KEY.
    */
   async startSignIn(
@@ -171,7 +171,7 @@ export class Connection extends DurableObject<Env> {
       META_KEY,
       JSON.stringify({ zone: options.zone || "Etc/UTC", appName: options.name }),
     );
-    const client = await MastClient.open({ storage });
+    const client = await KilljoyClient.open({ storage });
     const idBytes = randomBytes(16);
     const linkId = base32(idBytes);
     const linkKey = EncKeyPair.generate();
@@ -233,7 +233,7 @@ export class Connection extends DurableObject<Env> {
         return { status: "failed", message: "unexpected link answer kind" };
       }
       const meta = await this.#readMeta(storage);
-      const client = await MastClient.open({ storage });
+      const client = await KilljoyClient.open({ storage });
       const access = await client.joinFromAdmission(answer.admitted, { name: meta.appName });
       const now = Date.now();
       this.#recordLifecycle(connectionId, now);
@@ -256,7 +256,7 @@ export class Connection extends DurableObject<Env> {
   /** Checks once whether a device has admitted the pending pairing. */
   async checkPairing(connectionId: string): Promise<PairingCheckResult> {
     const storage = this.#storageFor(connectionId);
-    const client = await MastClient.open({ storage });
+    const client = await KilljoyClient.open({ storage });
     if (client.state === "joined") {
       const access = client.access();
       this.#recordLifecycle(connectionId);
@@ -276,7 +276,7 @@ export class Connection extends DurableObject<Env> {
       await this.#scheduleAlarm();
       return { status: "joined", clientId: access.client, account: access.account, person: access.person };
     } catch (error) {
-      if (error instanceof MastError && error.code === "pairing_expired") {
+      if (error instanceof KilljoyError && error.code === "pairing_expired") {
         return { status: "expired" };
       }
       return { status: "failed", message: error instanceof Error ? error.message : String(error) };
@@ -321,11 +321,11 @@ export class Connection extends DurableObject<Env> {
     }
 
     const storage = this.#storageFor(connectionId);
-    let client: MastClient;
+    let client: KilljoyClient;
     try {
-      client = await MastClient.open({ storage });
+      client = await KilljoyClient.open({ storage });
     } catch (error) {
-      if (error instanceof MastError && error.code === "revoked") {
+      if (error instanceof KilljoyError && error.code === "revoked") {
         await this.destroy();
         return { kind: "revoked" };
       }
@@ -385,7 +385,7 @@ export class Connection extends DurableObject<Env> {
         );
         return reply({ jsonrpc: "2.0", id, result });
       } catch (error) {
-        if (error instanceof MastError && error.code === "revoked") {
+        if (error instanceof KilljoyError && error.code === "revoked") {
           await this.destroy();
           return { kind: "revoked" };
         }
@@ -438,14 +438,14 @@ export class Connection extends DurableObject<Env> {
     }
     try {
       const storage = this.#storageFor(row.connection_id);
-      const client = await MastClient.open({ storage });
+      const client = await KilljoyClient.open({ storage });
       if (client.state !== "joined") {
         await this.#revokeOAuthGrants(row.connection_id);
         await this.destroy();
         return;
       }
     } catch (error) {
-      if (error instanceof MastError && error.code === "revoked") {
+      if (error instanceof KilljoyError && error.code === "revoked") {
         await this.#revokeOAuthGrants(row.connection_id);
         await this.destroy();
         return;

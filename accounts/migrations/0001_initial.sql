@@ -1,4 +1,4 @@
--- Initial schema for mast-accounts (Cloudflare D1 / SQLite).
+-- Initial schema for killjoy-accounts (Cloudflare D1 / SQLite).
 -- Stores sign-ins, linked identities, passkeys, hashed email codes, hashed
 -- sessions, encrypted bundles, short-lived device links, issued signup tickets,
 -- short-lived OAuth and WebAuthn state, and a dev-only email outbox.

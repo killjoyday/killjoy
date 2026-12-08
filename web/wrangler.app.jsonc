@@ -8,12 +8,12 @@
 // Any other static host works too; see docs/web-app.md, "Hosting it".
 {
   "$schema": "../relay/node_modules/wrangler/config-schema.json",
-  "name": "mast-web-app",
+  "name": "killjoy-web-app",
   "compatibility_date": "2026-12-01",
-  // The page's address is https://app.mast.day. The workers.dev address stays on: a browser keeps
+  // The page's address is https://app.killjoy.day. The workers.dev address stays on: a browser keeps
   // what it joined with under the address it joined at.
   "workers_dev": true,
-  "routes": [{ "pattern": "app.mast.day", "custom_domain": true }],
+  "routes": [{ "pattern": "app.killjoy.day", "custom_domain": true }],
   "assets": {
     "directory": "./build-app"
   }

@@ -7,7 +7,7 @@ import { durationWords, list, relative, when } from '../lib/format';
 import { type Rights, rights } from '../state/rights';
 import { devices, now } from '../state/store';
 import { Confirm } from '../ui/common';
-import { accountsUrl, commit, relays, version } from 'virtual:mast-build';
+import { accountsUrl, commit, relays, version } from 'virtual:killjoy-build';
 import { grantOrderDisputes, lastHeard, online, phase, type Session } from '../account/session';
 
 /** What we suggest a device grants this browser; see docs/web-app.md. */
@@ -91,12 +91,12 @@ function Join({ session }: { session: Session }) {
   return (
     <div class="full-state">
       <div>
-        <h1>Mast in this browser</h1>
+        <h1>Killjoy in this browser</h1>
         <p>
           This page shows your account’s screen time and rules. It reads them through the relay and decrypts them here,
           in this browser; the relay and whoever serves this page can’t read them.
         </p>
-        <p>Sign in with your Mast account, or let this browser in from one of your devices with a pairing code.</p>
+        <p>Sign in with your Killjoy account, or let this browser in from one of your devices with a pairing code.</p>
         <div class="row" style={{ marginTop: '16px' }}>
           <button type="button" class="button primary" disabled={busy !== null} onClick={() => void signIn()}>
             {busy === 'sign-in' ? 'Starting sign-in…' : 'Sign in'}
@@ -141,7 +141,7 @@ function Join({ session }: { session: Session }) {
           )}
         </form>
         <p class="small muted" style={{ marginTop: '24px' }}>
-          Mast {version} · build {buildHash()}
+          Killjoy {version} · build {buildHash()}
         </p>
       </div>
     </div>
@@ -168,7 +168,7 @@ function SigningIn({
   return (
     <div class="full-state">
       <div>
-        <h1>Sign in to Mast</h1>
+        <h1>Sign in to Killjoy</h1>
         <p>
           Open the sign-in page and check that it shows this exact code before approving:
         </p>
@@ -211,9 +211,9 @@ function Pairing({ session, code, raw, expiresAt }: { session: Session; code: st
     <div class="full-state">
       <div>
         <h1>Let this browser in from a device</h1>
-        <p>On one of your devices with Mast, run:</p>
+        <p>On one of your devices with Killjoy, run:</p>
         <pre class="command wrap">
-          mast pair accept {raw} {RECOMMENDED}
+          killjoy pair accept {raw} {RECOMMENDED}
         </pre>
         <p>
           The code is <span class="mono">{code}</span>. It works once, and for {durationWords(Math.ceil(left / 60_000) * 60_000)}{' '}
@@ -366,7 +366,7 @@ function ThisBrowser({ session }: { session: Session }) {
           </dd>
           <dt>Software</dt>
           <dd>
-            Mast {version}, commit <span class="mono">{commit.slice(0, 12)}</span>, build <span class="mono">{buildHash()}</span>
+            Killjoy {version}, commit <span class="mono">{commit.slice(0, 12)}</span>, build <span class="mono">{buildHash()}</span>
           </dd>
         </dl>
         {access.problems.length > 0 && (
@@ -409,7 +409,7 @@ function ThisBrowser({ session }: { session: Session }) {
       >
         <p>This browser stops showing your account, and joining again needs a new code from a device.</p>
         <p class="muted">
-          Then, on a device: <code>mast device revoke {access.client}</code>, or remove “{access.name}” from its
+          Then, on a device: <code>killjoy device revoke {access.client}</code>, or remove “{access.name}” from its
           dashboard.
         </p>
       </Confirm>

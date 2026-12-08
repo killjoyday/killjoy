@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Cross-compiles Mast for Windows (x86_64-pc-windows-msvc) on Linux and
+# Cross-compiles Killjoy for Windows (x86_64-pc-windows-msvc) on Linux and
 # gathers the results in target-windows/dist/. See docs/windows.md.
 #
 #   scripts/windows-build.sh            the three programs, debug build
 #   scripts/windows-build.sh --release  the same, optimised
-#   scripts/windows-build.sh --tests    also the test programs of mast-windows
-#                                       and mast-api, to copy over and run
+#   scripts/windows-build.sh --tests    also the test programs of killjoy-windows
+#                                       and killjoy-api, to copy over and run
 #   scripts/windows-build.sh --check    clippy for the Windows target only
 #
 # Needs, once, in your home directory (no root):
@@ -44,23 +44,23 @@ done
 
 if $check; then
   exec cargo xwin clippy --target "$target" \
-    -p mast-windows -p mast-api -p mast-cli -p mast-node --all-features --all-targets -- -D warnings
+    -p killjoy-windows -p killjoy-api -p killjoy-cli -p killjoy-node --all-features --all-targets -- -D warnings
 fi
 
-packages=(-p mast-windows -p mast-cli)
+packages=(-p killjoy-windows -p killjoy-cli)
 cargo xwin build --target "$target" "${profile_flag[@]}" "${packages[@]}" --bins
 
 dist="$CARGO_TARGET_DIR/dist"
 rm -rf "$dist"
 mkdir -p "$dist"
-for program in mast mast-windows-probe mast-windows-service; do
+for program in killjoy killjoy-windows-probe killjoy-windows-service; do
   command cp "$CARGO_TARGET_DIR/$target/$profile/$program.exe" "$dist/"
 done
 
 if $tests; then
   # Cargo names test programs with a hash; ask it where they are.
   cargo xwin test --target "$target" "${profile_flag[@]}" --no-run --message-format=json \
-      -p mast-windows -p mast-api --all-features \
+      -p killjoy-windows -p killjoy-api --all-features \
     | python3 -c '
 import json, shutil, sys
 dist = sys.argv[1]

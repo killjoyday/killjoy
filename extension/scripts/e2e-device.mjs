@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Real Chromium end-to-end test for Mast's browser extension running as a
-// standalone Mast device (WebAssembly `mast-node` + sealed IndexedDB SQLite),
+// Real Chromium end-to-end test for Killjoy's browser extension running as a
+// standalone Killjoy device (WebAssembly `killjoy-node` + sealed IndexedDB SQLite),
 // with NO desktop native host installed, talking to local Cloudflare Workers
-// (`relay` + `accounts`) and a real `mastd` on its scripted test platform.
+// (`relay` + `accounts`) and a real `killjoyd` on its scripted test platform.
 //
 // Everything lives under `<repo>/.e2e-device` and is deleted on exit.
 
@@ -15,10 +15,10 @@ import {
   findChromiumExecutable,
   installNativeHostManifest,
   launchBrowser,
-  mast,
-  mastBin,
-  mastdBin,
-  mastJson,
+  killjoy,
+  killjoyBin,
+  killjoydBin,
+  killjoyJson,
   passesRule,
   randomRuleId,
   repoRoot,
@@ -28,12 +28,12 @@ import {
 } from "./e2e-helpers.mjs";
 
 async function main() {
-  for (const bin of [mastBin, mastdBin]) {
+  for (const bin of [killjoyBin, killjoydBin]) {
     if (!fs.existsSync(bin)) {
-      throw new Error(`Missing ${bin}; build and pull mastd and mast first.`);
+      throw new Error(`Missing ${bin}; build and pull killjoyd and killjoy first.`);
     }
   }
-  if (!fs.existsSync(path.join(distChromium, "mast_extension_bg.wasm"))) {
+  if (!fs.existsSync(path.join(distChromium, "killjoy_extension_bg.wasm"))) {
     throw new Error(`Missing built extension in ${distChromium}; run \`pnpm run build\` first.`);
   }
 
@@ -57,10 +57,10 @@ async function main() {
 
   try {
     services = await startLocalServices(workDir);
-    const { relayUrl, accountsUrl, mastdSock, mastdPlatformDir } = services;
+    const { relayUrl, accountsUrl, killjoydSock, killjoydPlatformDir } = services;
     console.log(`Local relay ready at ${relayUrl}`);
     console.log(`Local accounts ready at ${accountsUrl}`);
-    console.log("Created account on real mastd (Desktop)");
+    console.log("Created account on real killjoyd (Desktop)");
 
     // =========================================================================
     // Test 1 & 2: Fresh install -> mode "none", then standalone mode + local block
@@ -81,7 +81,7 @@ async function main() {
       assert.deepEqual(initialMode, { mode: "none" }, "fresh install without native host is 'none'");
       console.log("PASS 1: Fresh install with no native host starts in mode 'none'");
 
-      const standResp = await b.sendMsg({ type: "mast/standalone" });
+      const standResp = await b.sendMsg({ type: "killjoy/standalone" });
       assert.equal(standResp.ok, true);
       assert.equal(standResp.mode, "device");
       assert.equal((await b.mode()).mode, "device");
@@ -108,7 +108,7 @@ async function main() {
     }
 
     // =========================================================================
-    // Test 3–8: Paired browser device with real mastd over local relay
+    // Test 3–8: Paired browser device with real killjoyd over local relay
     // =========================================================================
     const pairedProfile = path.join(workDir, "profile-paired");
     let b = await launchBrowser({
@@ -123,7 +123,7 @@ async function main() {
 
     assert.equal((await b.mode()).mode, "none");
 
-    // Test 3: Pair with real mastd
+    // Test 3: Pair with real killjoyd
     const pairStart = await b.api("POST", "/pairing/start", {
       relay: relayUrl,
       device_name: "Chromium",
@@ -132,7 +132,7 @@ async function main() {
     const pairingCode = pairStart.body.code;
     assert.ok(typeof pairingCode === "string" && pairingCode.length > 0, "expected pairing code");
 
-    mast(mastdSock, ["pair", "accept", "--yes", pairingCode]);
+    killjoy(killjoydSock, ["pair", "accept", "--yes", pairingCode]);
 
     await waitForCondition(async () => {
       const m = await b.mode();
@@ -147,12 +147,12 @@ async function main() {
     const extAccountId = extStatus.body.account.account;
     assert.ok(extDeviceId && extAccountId);
 
-    const devicesOnMastd = await waitForCondition(() => {
-      const list = mastJson(mastdSock, ["devices"]);
+    const devicesOnKilljoyd = await waitForCondition(() => {
+      const list = killjoyJson(killjoydSock, ["devices"]);
       return list.devices?.some((d) => d.id === extDeviceId) ? list : null;
-    }, "mastd devices list to include browser device");
-    assert.ok(devicesOnMastd);
-    console.log(`PASS 3: Paired browser device (${extDeviceId}) with real mastd`);
+    }, "killjoyd devices list to include browser device");
+    assert.ok(devicesOnKilljoyd);
+    console.log(`PASS 3: Paired browser device (${extDeviceId}) with real killjoyd`);
 
     // Test 4: Usage sync in both directions
     await b.browsePage.bringToFront();
@@ -164,20 +164,20 @@ async function main() {
       waitUntil: "domcontentloaded",
     });
 
-    const mastdUsage = await waitForCondition(() => {
-      const u = mastJson(mastdSock, ["usage", "--by", "service"]);
+    const killjoydUsage = await waitForCondition(() => {
+      const u = killjoyJson(killjoydSock, ["usage", "--by", "service"]);
       const yt = u.groups?.find((g) => g.key === "youtube");
       return yt && yt.seconds >= 1 ? yt : null;
-    }, "YouTube usage from browser extension to sync to mastd");
-    console.log(`PASS 4a: Browser usage synced to mastd (youtube=${mastdUsage.seconds}s)`);
+    }, "YouTube usage from browser extension to sync to killjoyd");
+    console.log(`PASS 4a: Browser usage synced to killjoyd (youtube=${killjoydUsage.seconds}s)`);
 
-    // Now record usage on mastd's scripted platform and see it in the extension
-    appendObservation(mastdPlatformDir, "active");
-    appendObservation(mastdPlatformDir, {
+    // Now record usage on killjoyd's scripted platform and see it in the extension
+    appendObservation(killjoydPlatformDir, "active");
+    appendObservation(killjoydPlatformDir, {
       foreground: { app: "chromium", domain: "reddit.com" },
     });
     await new Promise((r) => setTimeout(r, 3_000));
-    appendObservation(mastdPlatformDir, { foreground: null });
+    appendObservation(killjoydPlatformDir, { foreground: null });
 
     const dayStart = new Date(Date.now() - 12 * 3_600_000);
     const extUsage = await waitForCondition(async () => {
@@ -188,18 +188,18 @@ async function main() {
       if (res.status !== 200) return null;
       const group = res.body.groups?.find((g) => g.key === "reddit.com");
       return group && group.seconds >= 1 ? group : null;
-    }, "mastd usage to sync to browser extension");
-    console.log(`PASS 4b: mastd usage synced to browser extension (reddit.com=${extUsage.seconds}s)`);
+    }, "killjoyd usage to sync to browser extension");
+    console.log(`PASS 4b: killjoyd usage synced to browser extension (reddit.com=${extUsage.seconds}s)`);
 
-    // Test 5: Remote block + ways through (pass) from block page + live mast/watch
+    // Test 5: Remote block + ways through (pass) from block page + live killjoy/watch
     const watchBefore = (await b.getWatchEvents()).length;
     const passRuleId = randomRuleId();
-    mast(mastdSock, ["rule", "add", "-"], JSON.stringify(passesRule(passRuleId, "reddit.com")));
+    killjoy(killjoydSock, ["rule", "add", "-"], JSON.stringify(passesRule(passRuleId, "reddit.com")));
 
     await waitForCondition(async () => {
       const events = await b.getWatchEvents();
       return events.slice(watchBefore).some((e) => e.kind === "rules" || e.kind === "decision");
-    }, "mast/watch port to receive rules/decision event");
+    }, "killjoy/watch port to receive rules/decision event");
 
     await b.browsePage.bringToFront();
     await b.browsePage.goto(b.siteUrl("reddit.com", "/r/rust"), {
@@ -211,13 +211,13 @@ async function main() {
     );
     await b.browsePage.waitForLoadState("domcontentloaded");
 
-    // Use a pass directly from blocked.html via chrome.runtime.sendMessage mast/api!
+    // Use a pass directly from blocked.html via chrome.runtime.sendMessage killjoy/api!
     const wayResp = await b.browsePage.evaluate(
       (ruleId) =>
         new Promise((resolve, reject) => {
           chrome.runtime.sendMessage(
             {
-              type: "mast/api",
+              type: "killjoy/api",
               method: "POST",
               path: `/rules/${ruleId}/way`,
               body: { use: "pass" },
@@ -236,11 +236,11 @@ async function main() {
       () => b.browsePage.url().startsWith(b.siteUrl("reddit.com", "/r/rust")),
       "blocked tab to restore automatically after using a pass"
     );
-    console.log("PASS 5: Remote block enforced, mast/watch notified, and pass from block page restored tab");
+    console.log("PASS 5: Remote block enforced, killjoy/watch notified, and pass from block page restored tab");
 
-    // Test 6: Shared daily limit (10s on vimeo.com) used partly on mastd + partly on Chromium trips on BOTH
-    const sharedRuleAdded = mastJson(
-      mastdSock,
+    // Test 6: Shared daily limit (10s on vimeo.com) used partly on killjoyd + partly on Chromium trips on BOTH
+    const sharedRuleAdded = killjoyJson(
+      killjoydSock,
       ["rule", "add", "-"],
       JSON.stringify({
         kind: "block",
@@ -261,13 +261,13 @@ async function main() {
     );
     const sharedRuleId = sharedRuleAdded.rule.id;
 
-    // Spend ~6s on mastd first.
-    appendObservation(mastdPlatformDir, "active");
-    appendObservation(mastdPlatformDir, {
+    // Spend ~6s on killjoyd first.
+    appendObservation(killjoydPlatformDir, "active");
+    appendObservation(killjoydPlatformDir, {
       foreground: { app: "chromium", domain: "vimeo.com" },
     });
     await new Promise((r) => setTimeout(r, 6_000));
-    appendObservation(mastdPlatformDir, { foreground: null });
+    appendObservation(killjoydPlatformDir, { foreground: null });
 
     // Now spend the remaining ~5s in Chromium; it should trip and redirect to blocked.html!
     await b.browsePage.bringToFront();
@@ -278,15 +278,15 @@ async function main() {
       25_000
     );
 
-    // And verify mastd ALSO sees the shared limit tripped!
+    // And verify killjoyd ALSO sees the shared limit tripped!
     try {
       await waitForCondition(() => {
-        const rules = mastJson(mastdSock, ["rules"]).rules ?? [];
+        const rules = killjoyJson(killjoydSock, ["rules"]).rules ?? [];
         const r = rules.find((entry) => entry.rule.id === sharedRuleId);
         return r && r.in_force === true ? r : null;
-      }, "shared 10s vimeo.com limit to trip on mastd", 20_000);
+      }, "shared 10s vimeo.com limit to trip on killjoyd", 20_000);
     } catch (err) {
-      console.error("mastd rule state:", JSON.stringify(mastJson(mastdSock, ["rules"]).rules?.find((e) => e.rule.id === sharedRuleId)));
+      console.error("killjoyd rule state:", JSON.stringify(killjoyJson(killjoydSock, ["rules"]).rules?.find((e) => e.rule.id === sharedRuleId)));
       console.error("ext rule state:", JSON.stringify((await b.api("GET", `/rules/${sharedRuleId}/explain`)).body));
       console.error("ext rules:", JSON.stringify((await b.api("GET", "/rules")).body.rules?.find((e) => e.rule.id === sharedRuleId)));
       throw err;
@@ -350,13 +350,13 @@ async function main() {
       `PASS 7: Restart kept account, device id, rules, and closed intervals (example.com=${exampleAfterSec}s)`
     );
 
-    // Test 8: Revocation from mastd is detected promptly
-    mast(mastdSock, ["device", "revoke", extDeviceId]);
+    // Test 8: Revocation from killjoyd is detected promptly
+    killjoy(killjoydSock, ["device", "revoke", extDeviceId]);
     await waitForCondition(async () => {
       const s = await b.api("GET", "/status");
       return s.status === 200 && s.body.account?.revoked === true ? s.body : null;
     }, "extension to detect revocation", 20_000);
-    console.log("PASS 8: Revocation from mastd detected promptly by browser device");
+    console.log("PASS 8: Revocation from killjoyd detected promptly by browser device");
 
     await b.context.close();
     activeContext = null;
@@ -382,7 +382,7 @@ async function main() {
       await s.controlPage.evaluate(
         (url) =>
           new Promise((resolve) => {
-            chrome.storage.local.set({ mast_accounts_url_override: url }, () => resolve());
+            chrome.storage.local.set({ killjoy_accounts_url_override: url }, () => resolve());
           }),
         accountsUrl
       );
@@ -437,14 +437,14 @@ async function main() {
 
       // Test 10: Desktop service installed later takes over cleanly with replaced_device notice
       installNativeHostManifest({
-        sockPath: mastdSock,
+        sockPath: killjoydSock,
         profileDir: signinProfile,
         isolatedHome,
         isolatedConfig,
         isolatedData,
       });
 
-      const takeover = await s.sendMsg({ type: "mast/probe_service" });
+      const takeover = await s.sendMsg({ type: "killjoy/probe_service" });
       assert.equal(takeover.mode, "service", `expected transition to service mode: ${JSON.stringify(takeover)}`);
       assert.equal(takeover.replaced_device?.device, signedInDeviceId);
       assert.ok(
@@ -462,7 +462,7 @@ async function main() {
     console.log("ALL EXTENSION DEVICE-MODE E2E ASSERTIONS PASSED!");
   } catch (err) {
     console.error("E2E FAILURE:", err);
-    if (services?.mastdLogs.length) console.error("mastd stderr:\n", services.mastdLogs.join("").slice(-3000));
+    if (services?.killjoydLogs.length) console.error("killjoyd stderr:\n", services.killjoydLogs.join("").slice(-3000));
     if (services?.relayLogs.length) console.error("relay logs:\n", services.relayLogs.join("").slice(-2000));
     if (services?.accountsLogs.length) console.error("accounts logs:\n", services.accountsLogs.join("").slice(-2000));
     throw err;

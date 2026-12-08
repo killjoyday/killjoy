@@ -287,21 +287,21 @@ export class Account extends DurableObject<Env> {
    * See "Request authentication" in docs/protocol.md.
    */
   private async authenticate(request: Request, url: URL, body: Uint8Array): Promise<Caller> {
-    let client = request.headers.get("mast-client");
-    let time = request.headers.get("mast-time");
-    let sig = request.headers.get("mast-signature");
+    let client = request.headers.get("killjoy-client");
+    let time = request.headers.get("killjoy-time");
+    let sig = request.headers.get("killjoy-signature");
     let pathAndQuery = url.pathname + url.search;
-    if (request.headers.get("upgrade")?.toLowerCase() === "websocket" && url.searchParams.has("mast_sig")) {
+    if (request.headers.get("upgrade")?.toLowerCase() === "websocket" && url.searchParams.has("killjoy_sig")) {
       const parsed = stripAuthQuery(url.pathname + url.search);
       client = parsed.client;
       time = parsed.time;
       sig = parsed.sig;
       pathAndQuery = parsed.pathAndQuery;
     }
-    if (!client || !time || !sig) throw new HttpError("unauthenticated", "missing Mast-Client, Mast-Time or Mast-Signature");
+    if (!client || !time || !sig) throw new HttpError("unauthenticated", "missing Killjoy-Client, Killjoy-Time or Killjoy-Signature");
     const now = Date.now();
     if (!/^\d{1,16}$/.test(time) || Math.abs(Number(time) - now) > MAX_CLOCK_SKEW_MS) {
-      throw new HttpError("unauthenticated", "Mast-Time is more than 5 minutes from the relay's clock");
+      throw new HttpError("unauthenticated", "Killjoy-Time is more than 5 minutes from the relay's clock");
     }
     const grant = this.validGrant(client, now);
     if (!grant) throw new HttpError("unauthenticated", "client has no valid grant");
@@ -555,12 +555,12 @@ export class Account extends DurableObject<Env> {
     if (!(await root.verify(p.sign_key))) throw new HttpError("forbidden", "root grant signature does not verify");
 
     // The request is signed by the root key.
-    const client = request.headers.get("mast-client");
-    const time = request.headers.get("mast-time") ?? "";
-    const sig = b64decode(request.headers.get("mast-signature") ?? "");
+    const client = request.headers.get("killjoy-client");
+    const time = request.headers.get("killjoy-time") ?? "";
+    const sig = b64decode(request.headers.get("killjoy-signature") ?? "");
     if (client !== p.client) throw new HttpError("unauthenticated", "request must be signed by the root key");
     if (!/^\d{1,16}$/.test(time) || Math.abs(Number(time) - now) > MAX_CLOCK_SKEW_MS) {
-      throw new HttpError("unauthenticated", "Mast-Time is more than 5 minutes from the relay's clock");
+      throw new HttpError("unauthenticated", "Killjoy-Time is more than 5 minutes from the relay's clock");
     }
     const input = requestSigningInput("POST", url.pathname + url.search, time, b64encode(await sha256(bytes)));
     if (!sig || !(await verifyEd25519(b64decode(p.sign_key)!, sig, input))) {

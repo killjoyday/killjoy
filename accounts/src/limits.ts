@@ -46,6 +46,6 @@ export async function enforceRateLimit(
   message: string,
 ): Promise<void> {
   if (!limiter) return;
-  const { success } = await limiter.limit({ key: `mast-accounts:${scope}:${address}` });
+  const { success } = await limiter.limit({ key: `killjoy-accounts:${scope}:${address}` });
   if (!success) throw new HttpError("rate_limited", message, periodSeconds);
 }

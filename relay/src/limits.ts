@@ -89,7 +89,7 @@ export function clientAddress(request: Request): string {
  * another Worker on the account also uses would still not share a counter.
  */
 export function limiterKey(address: string): string {
-  return `mast-relay:${address}`;
+  return `killjoy-relay:${address}`;
 }
 
 /**

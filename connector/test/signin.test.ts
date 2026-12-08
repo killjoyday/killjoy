@@ -158,7 +158,7 @@ async function startSignInAuth(appName = "Claude") {
   expect(targets[2]).toBe(new URL(redirectUri).origin);
   const cookie = extractCookie(authRes);
   const html = await authRes.text();
-  expect(html).toContain("Sign in with Mast");
+  expect(html).toContain("Sign in with Killjoy");
   const tx = extractHiddenInput(html, "tx");
 
   const startRes = await SELF.fetch(`${CONNECTOR_ORIGIN}/authorize/signin`, {

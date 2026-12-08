@@ -392,11 +392,11 @@ describe("storage byte quotas", () => {
 describe("URL redaction in error logs (decision J)", () => {
   it("strips query strings containing WebSocket signatures from logged errors", () => {
     const err = new Error(
-      "failed on https://relay.test/v1/accounts/a_123/subscribe?after=5&mast_client=c_abc&mast_time=123&mast_sig=SUPER_SECRET_SIG",
+      "failed on https://relay.test/v1/accounts/a_123/subscribe?after=5&killjoy_client=c_abc&killjoy_time=123&killjoy_sig=SUPER_SECRET_SIG",
     );
     const logged = redactErrorForLog(err);
     expect(logged).not.toContain("SUPER_SECRET_SIG");
-    expect(logged).not.toContain("mast_sig");
+    expect(logged).not.toContain("killjoy_sig");
     expect(logged).toContain("/subscribe?[redacted]");
   });
 });

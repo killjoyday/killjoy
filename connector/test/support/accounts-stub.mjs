@@ -1,4 +1,4 @@
-// Stub mast-accounts Worker for testing the connector's sign-in flow over the
+// Stub killjoy-accounts Worker for testing the connector's sign-in flow over the
 // real ACCOUNTS Workers RPC service binding (`docs/connector.md`, "By signing in").
 
 import { WorkerEntrypoint } from "cloudflare:workers";

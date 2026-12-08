@@ -1,4 +1,4 @@
-// Mast toolbar popup (`popup.html`).
+// Killjoy toolbar popup (`popup.html`).
 // Small and fast, matched to the Android app's sea-colour palette and voice.
 
 import "../../web/src/styles.css";
@@ -17,10 +17,10 @@ import { isAllowedIncognitoAccess, queryTabs } from "./browser-api";
 import {
   ExtensionApi,
   getExtensionMode,
-  openMastApp,
+  openKilljoyApp,
   openServiceDashboard,
   sendRuntimeMessage,
-  type MastModeResponse,
+  type KilljoyModeResponse,
 } from "./ext-api";
 import { classifyUrl } from "./url";
 
@@ -34,7 +34,7 @@ const DISTRACTIONS = [
 ];
 
 interface LivePopupData {
-  mode: MastModeResponse;
+  mode: KilljoyModeResponse;
   status: Status | null;
   todaySeconds: number;
   deviceCount: number;
@@ -56,11 +56,11 @@ function formatShortDuration(seconds: number): string {
 
 function PopupRoot() {
   const [loading, setLoading] = useState(true);
-  const [mode, setMode] = useState<MastModeResponse>({ mode: "none" });
+  const [mode, setMode] = useState<KilljoyModeResponse>({ mode: "none" });
   const [live, setLive] = useState<LivePopupData | null>(null);
   const [serviceState, setServiceState] = useState<PopupStateResponse | null>(null);
 
-  const loadLive = async (resolvedMode: MastModeResponse) => {
+  const loadLive = async (resolvedMode: KilljoyModeResponse) => {
     const [tabs, incognitoAllowed] = await Promise.all([
       queryTabs({ active: true, currentWindow: true }),
       isAllowedIncognitoAccess(),
@@ -98,7 +98,7 @@ function PopupRoot() {
         offlineMessage: null,
       });
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : "Mast isn’t answering.";
+      const msg = err instanceof ApiError ? err.message : "Killjoy isn’t answering.";
       setLive({
         mode: resolvedMode,
         status: null,
@@ -122,15 +122,15 @@ function PopupRoot() {
       if (detected.mode === "device") {
         await loadLive(detected);
       } else if (detected.mode === "service") {
-        // In service mode `mast/api` is intentionally disabled and `get_popup_state`
-        // reads summary state from `mast native-host`.
+        // In service mode `killjoy/api` is intentionally disabled and `get_popup_state`
+        // reads summary state from `killjoy native-host`.
         const resp = await sendRuntimeMessage<PopupStateResponse>({ type: "get_popup_state" });
         if (resp && typeof resp === "object" && "connection" in resp) {
           setServiceState(resp);
         } else {
           setServiceState({
             connection: "service_unavailable",
-            connectionMessage: "Mast service isn’t running.",
+            connectionMessage: "Killjoy service isn’t running.",
             browser: null,
             incognitoAllowed: await isAllowedIncognitoAccess(),
             currentDomain: null,
@@ -155,7 +155,7 @@ function PopupRoot() {
         <header class="popup-head">
           <div class="popup-brand">
             <Mark />
-            <span>Mast</span>
+            <span>Killjoy</span>
           </div>
           <span id="status-label" class="popup-status muted">
             Connecting…
@@ -184,7 +184,7 @@ function FirstRunPopup() {
       <header class="popup-head">
         <div class="popup-brand">
           <Mark />
-          <span>Mast</span>
+          <span>Killjoy</span>
         </div>
         <span id="status-label" class="popup-status muted">
           Not set up
@@ -200,11 +200,11 @@ function FirstRunPopup() {
           type="button"
           class="button primary full"
           onClick={() => {
-            void openMastApp("#/onboarding");
+            void openKilljoyApp("#/onboarding");
             window.close();
           }}
         >
-          Set up Mast
+          Set up Killjoy
         </button>
       </div>
     </div>
@@ -247,7 +247,7 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
   const warnings: { title: string; detail: string; tone: "flare" | "brass" }[] = [];
   if (offlineMessage) {
     warnings.push({
-      title: "Mast isn’t answering",
+      title: "Killjoy isn’t answering",
       detail: offlineMessage,
       tone: "flare",
     });
@@ -350,7 +350,7 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
   };
 
   const openApp = (hash = "#/today") => {
-    void openMastApp(hash);
+    void openKilljoyApp(hash);
     window.close();
   };
 
@@ -359,7 +359,7 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
       <header class="popup-head">
         <div class="popup-brand">
           <Mark />
-          <span>Mast</span>
+          <span>Killjoy</span>
         </div>
         <span id="status-label" class={`popup-status ${statusTone}`}>
           {statusText}
@@ -568,27 +568,27 @@ function LivePopup({ data, onRefresh }: { data: LivePopupData; onRefresh: () => 
           class="button primary full"
           onClick={() => openApp("#/today")}
         >
-          Open Mast
+          Open Killjoy
         </button>
       </footer>
     </div>
   );
 }
 
-// ---------------------------------------------- Mode "service" (desktop mastd)
+// ---------------------------------------------- Mode "service" (desktop killjoyd)
 
 function ServicePopup({
   mode,
   state,
 }: {
-  mode: MastModeResponse;
+  mode: KilljoyModeResponse;
   state: PopupStateResponse;
 }) {
   const statusLabel =
     state.connection === "connected"
       ? "Connected"
       : state.connection === "service_unavailable"
-        ? "Mast service not running"
+        ? "Killjoy service not running"
         : state.connection === "host_disconnected"
           ? "Native host unavailable"
           : "Connecting…";
@@ -605,7 +605,7 @@ function ServicePopup({
   const openDashboard = () => {
     void openServiceDashboard(dashboardUrl).then((opened) => {
       if (!opened) {
-        void openMastApp("#/today");
+        void openKilljoyApp("#/today");
       }
       window.close();
     });
@@ -616,7 +616,7 @@ function ServicePopup({
       <header class="popup-head">
         <div class="popup-brand">
           <Mark />
-          <span>Mast</span>
+          <span>Killjoy</span>
         </div>
         <span id="status-label" class={`popup-status ${statusTone}`}>
           {statusLabel}
@@ -674,7 +674,7 @@ function ServicePopup({
             {!state.currentDomain
               ? "Open a website to inspect matching rules."
               : state.connection !== "connected"
-                ? "Waiting for Mast service to load rules."
+                ? "Waiting for Killjoy service to load rules."
                 : "Not restricted."}
           </p>
         ) : (
@@ -702,7 +702,7 @@ function ServicePopup({
 
       <footer class="popup-footer">
         <button type="button" class="button primary full" onClick={openDashboard}>
-          Open Mast
+          Open Killjoy
         </button>
       </footer>
     </div>

@@ -1,7 +1,7 @@
-// Restrained stylesheet for accounts.mast.day, matching web/src/styles.css.
+// Restrained stylesheet for accounts.killjoy.day, matching web/src/styles.css.
 // No cards, no shadows, no gradients, no external fonts or icons.
 
-export const APP_CSS = `/* Mast accounts. Matches web/src/styles.css. */
+export const APP_CSS = `/* Killjoy accounts. Matches web/src/styles.css. */
 
 :root {
   color-scheme: light;

@@ -1,0 +1,31 @@
+[package]
+name = "killjoy-engine"
+description = "Killjoy rule evaluation. Pure: events and the time go in, decisions come out."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+killjoy-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+
+[features]
+# Compiles `killjoy_engine::reference`, the slow engine the fast one is checked
+# against. Tests and benches turn it on through the dev-dependency below.
+reference = []
+
+[dev-dependencies]
+killjoy-engine = { path = ".", features = ["reference"] }
+proptest.workspace = true
+
+[[bench]]
+name = "device"
+harness = false
+
+[lints]
+workspace = true

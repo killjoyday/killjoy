@@ -3,13 +3,13 @@
 // stream keys, admits clients from their pairing codes with whatever grant a
 // test asks for, and revokes them again.
 //
-// A real account is created by a Mast device, which also enforces rules.
+// A real account is created by a Killjoy device, which also enforces rules.
 // This class enforces nothing and keeps its keys in memory. Use it to give an
 // app or agent under development something to pair with.
 
 import { type AccountBundle, BUNDLE_VERSION } from "./account-link.ts";
 import { b64, equalBytes } from "./encoding.ts";
-import { MastError, RelayError } from "./errors.ts";
+import { KilljoyError, RelayError } from "./errors.ts";
 import { type Decoded, decodeEvent, sealEvent } from "./event.ts";
 import { GrantSet } from "./grants.ts";
 import { STREAM_ID, newAccountId, newEventId, newExtStreamId } from "./ids.ts";
@@ -165,7 +165,7 @@ export class TestDevice {
           .filter((client) => grants.newestGrant(client)?.kind === "device")
           .map((client) => this.streamId("detail", client));
       }
-      throw new MastError("invalid_argument", `not a stream id or class: ${selector}`);
+      throw new KilljoyError("invalid_argument", `not a stream id or class: ${selector}`);
     });
   }
 
@@ -188,7 +188,7 @@ export class TestDevice {
 
   #latest(stream: string): Epoch {
     const latest = this.#keys.get(stream)?.at(-1);
-    if (!latest) throw new MastError("no_stream_key", `this device holds no key of ${stream}`);
+    if (!latest) throw new KilljoyError("no_stream_key", `this device holds no key of ${stream}`);
     return latest;
   }
 
@@ -238,7 +238,7 @@ export class TestDevice {
         throw error;
       }
       const key = unwrapStreamKey(this.identity, wrapped, stream, epoch);
-      if (!equalBytes(key.publicKey, parseEncKey(payload.enc_key))) throw new MastError("decrypt", "wrapped key is not the announced one");
+      if (!equalBytes(key.publicKey, parseEncKey(payload.enc_key))) throw new KilljoyError("decrypt", "wrapped key is not the announced one");
       this.#keys.set(stream, [...epochs, { epoch, key }].sort((a, b) => a.epoch - b.epoch));
     }
   }
@@ -416,7 +416,7 @@ export class TestDevice {
     });
     const response = await this.relay.appendEvents(this.account, [envelope]);
     const accepted = response.accepted[0];
-    if (!accepted) throw new MastError("relay", `the relay rejected the event: ${response.rejected[0]?.code}`);
+    if (!accepted) throw new KilljoyError("relay", `the relay rejected the event: ${response.rejected[0]?.code}`);
     return accepted;
   }
 
@@ -430,7 +430,7 @@ export class TestDevice {
       for (const envelope of page.events) {
         grants.verifyEvent(envelope, envelope.received ?? 0);
         const key = this.#keys.get(envelope.stream)?.find((known) => known.epoch === envelope.epoch)?.key;
-        if (!key) throw new MastError("no_stream_key", `no key for epoch ${envelope.epoch} of ${envelope.stream}`);
+        if (!key) throw new KilljoyError("no_stream_key", `no key for epoch ${envelope.epoch} of ${envelope.stream}`);
         decoded.push(decodeEvent(envelope, grants.signKey(envelope.sender)!, key));
       }
       after = page.next;

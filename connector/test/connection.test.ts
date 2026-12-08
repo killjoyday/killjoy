@@ -19,8 +19,8 @@ describe("connector OAuth, pairing flow, sealed storage, and revocation", () => 
     const home = await SELF.fetch(`${CONNECTOR_ORIGIN}/`);
     expect(home.status).toBe(200);
     const html = await home.text();
-    expect(html).toContain("https://mast.day/privacy");
-    expect(html).toContain("https://mcp.mast.day/mcp");
+    expect(html).toContain("https://killjoy.day/privacy");
+    expect(html).toContain("https://mcp.killjoy.day/mcp");
 
     const prm = await SELF.fetch(`${CONNECTOR_ORIGIN}/.well-known/oauth-protected-resource`);
     expect(prm.status).toBe(200);
@@ -85,7 +85,7 @@ describe("connector OAuth, pairing flow, sealed storage, and revocation", () => 
       headers: {
         "content-type": "application/x-www-form-urlencoded",
         origin: CONNECTOR_ORIGIN,
-        cookie: "__Host-mast-auth=wrong-token",
+        cookie: "__Host-killjoy-auth=wrong-token",
       },
       body: new URLSearchParams({ tx, relay: RELAY_URL }).toString(),
     });
@@ -146,7 +146,7 @@ describe("connector OAuth, pairing flow, sealed storage, and revocation", () => 
       clientInfo: { name: "Claude", version: "1.0" },
     });
     expect(init.status).toBe(200);
-    expect(init.body.result.serverInfo.name).toBe("mast");
+    expect(init.body.result.serverInfo.name).toBe("killjoy");
     expect(init.body.result.instructions).toContain("status");
 
     const tools = await app.listTools();
@@ -219,7 +219,7 @@ describe("connector OAuth, pairing flow, sealed storage, and revocation", () => 
     expect(rowsAfter).toEqual([]);
   });
 
-  it("wipes DO storage and revokes OAuth tokens when the Mast device revokes the connection", async () => {
+  it("wipes DO storage and revokes OAuth tokens when the Killjoy device revokes the connection", async () => {
     const device = await TestDevice.createAccount({
       relay: RELAY_URL,
       signupToken: "test",

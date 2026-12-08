@@ -1,5 +1,5 @@
 // Generates testdata/vectors/account_link.ts.json deterministically using
-// sdk/ts HPKE/encoding/keys and mast-accounts's check code and ticket signing.
+// sdk/ts HPKE/encoding/keys and killjoy-accounts's check code and ticket signing.
 
 import { writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -12,7 +12,7 @@ import { EncKeyPair, Identity } from "../../sdk/ts/src/keys.ts";
 import { computeCheckCode, ed25519PublicKeyFromSeed, signSignupTicket } from "../src/crypto.ts";
 
 function seed(label: string): Uint8Array {
-  return sha256(utf8(`mast test vector: ${label}`));
+  return sha256(utf8(`killjoy test vector: ${label}`));
 }
 
 const idBytes = seed("account link id").subarray(0, 16);
@@ -32,7 +32,7 @@ const jti = base32(seed("account signup ticket jti").subarray(0, 16));
 const { payloadText: ticketPayload, ticket } = await signSignupTicket(ticketSeedB64, {
   v: 1,
   sub: userId,
-  relay: "https://relay.mast.day",
+  relay: "https://relay.killjoy.day",
   exp: 1796500600000,
   jti,
 });
@@ -71,7 +71,7 @@ const keeperGrant = `${grantPayloadB64}.${grantSig}`;
 
 const bundle = {
   v: 1,
-  relay: "https://relay.mast.day",
+  relay: "https://relay.killjoy.day",
   account: accountId,
   roots: [rootId.signKeyB64],
   account_secret: b64(accountSecret),
@@ -126,7 +126,7 @@ const bundleBox = b64(
 const agentId = Identity.fromSeeds(seed("account link agent sign"), seed("account link agent enc"));
 const admittedPlain = JSON.stringify({
   admitted: {
-    relay: "https://relay.mast.day",
+    relay: "https://relay.killjoy.day",
     account: accountId,
     person: personId,
     roots: [rootId.signKeyB64],

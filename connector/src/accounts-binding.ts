@@ -1,4 +1,4 @@
-// Service-binding contract with mast-accounts (`docs/connector.md`, "By signing in").
+// Service-binding contract with killjoy-accounts (`docs/connector.md`, "By signing in").
 // The connector calls `createAgentLink(...)` over the `ACCOUNTS` Workers RPC
 // service binding (never over the public HTTP route, which refuses kind: "agent"),
 // and fetches the sealed answer via `ACCOUNTS.fetch("/v1/links/{id}/answer")`.

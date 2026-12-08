@@ -50,7 +50,7 @@ function copyDir(src, dst) {
 }
 
 async function sendControl(sw, msg) {
-  const res = await sw.evaluate((payload) => globalThis.__mastTestControl(payload), msg);
+  const res = await sw.evaluate((payload) => globalThis.__killjoyTestControl(payload), msg);
   assert.ok(res && res.ok, `test_control ${msg.action} failed: ${JSON.stringify(res)}`);
   return res;
 }
@@ -108,9 +108,9 @@ async function main() {
     const extUrl = (rel) => `${extOrigin}/${rel}`;
 
     // Fulfill mocked block-return navigations locally so nothing ever hits the network.
-    await context.route("http://mast-e2e.test/**", (route) => {
+    await context.route("http://killjoy-e2e.test/**", (route) => {
       if (!allowReturnOrigin) {
-        foreignRequests.push(`unexpected mast-e2e.test request: ${route.request().url()}`);
+        foreignRequests.push(`unexpected killjoy-e2e.test request: ${route.request().url()}`);
       }
       route.fulfill({
         status: 200,
@@ -138,7 +138,7 @@ async function main() {
           return;
         }
         if (parsed.protocol === "chrome-extension:" && parsed.host === extId) return;
-        if (allowReturnOrigin && parsed.origin === "http://mast-e2e.test") return;
+        if (allowReturnOrigin && parsed.origin === "http://killjoy-e2e.test") return;
         foreignRequests.push(`${req.method()} ${u} (from ${page.url()})`);
       });
     };
@@ -181,11 +181,11 @@ async function main() {
     await page.goto(extUrl("app.html"), { waitUntil: "networkidle" });
     await page.getByRole("button", { name: /Pair with a device/i }).click();
     await page.getByRole("button", { name: /Get pairing code/i }).click();
-    await page.getByText(/MAST\s*729K/).waitFor({ state: "visible" });
+    await page.getByText(/KILLJOY\s*729K/).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Cancel/i }).click();
     await page.getByRole("button", { name: /Get pairing code/i }).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Get pairing code/i }).click();
-    await page.getByText(/MAST\s*729K/).waitFor({ state: "visible" });
+    await page.getByText(/KILLJOY\s*729K/).waitFor({ state: "visible" });
     await sendControl(sw, { action: "complete_pairing" });
     await page.getByRole("button", { name: /^Go to Today$/i }).waitFor({ state: "visible", timeout: 8000 });
     await page.getByRole("button", { name: /^Go to Today$/i }).click();
@@ -209,16 +209,16 @@ async function main() {
     // 2a. mode: "none"
     await sendControl(sw, { action: "reset", preset: "none" });
     await page.goto(extUrl("popup.html"), { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: /Set up Mast/i }).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: /Set up Killjoy/i }).waitFor({ state: "visible" });
     if (SAVE_SHOTS) await page.screenshot({ path: path.join(SHOTS_DIR, "popup-none-light.png") });
-    console.log("PASS: Popup in mode 'none' shows one line and Set up Mast button");
+    console.log("PASS: Popup in mode 'none' shows one line and Set up Killjoy button");
 
     // 2b. mode: "device" (connected)
     await sendControl(sw, { action: "reset", preset: "device" });
     await page.goto(extUrl("popup.html"), { waitUntil: "networkidle" });
     await page.getByText("Social daily limit").waitFor({ state: "visible" });
     await page.getByText("Video cap").waitFor({ state: "visible" });
-    await page.getByRole("button", { name: /Open Mast/i }).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: /Open Killjoy/i }).waitFor({ state: "visible" });
     if (SAVE_SHOTS) await page.screenshot({ path: path.join(SHOTS_DIR, "popup-device-light.png") });
     await page.emulateMedia({ colorScheme: "dark" });
     if (SAVE_SHOTS) await page.screenshot({ path: path.join(SHOTS_DIR, "popup-device-dark.png") });
@@ -228,7 +228,7 @@ async function main() {
     await page.getByRole("button", { name: /Start 50m focus/i }).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Start 50m focus/i }).click();
     await page.getByText(/Focus session started/i).waitFor({ state: "visible" });
-    console.log("PASS: Popup in mode 'device' shows today's time, nearest limits, quick focus, and Open Mast");
+    console.log("PASS: Popup in mode 'device' shows today's time, nearest limits, quick focus, and Open Killjoy");
 
     // 2c. mode: "device" standalone (signed out)
     await sendControl(sw, { action: "reset", preset: "standalone" });
@@ -251,8 +251,8 @@ async function main() {
     // 2f. mode: "service" connected
     await sendControl(sw, { action: "reset", preset: "service" });
     await page.goto(extUrl("popup.html"), { waitUntil: "networkidle" });
-    await page.getByRole("button", { name: /Open Mast/i }).waitFor({ state: "visible" });
-    console.log("PASS: Popup in mode 'service' renders live data and Open Mast");
+    await page.getByRole("button", { name: /Open Killjoy/i }).waitFor({ state: "visible" });
+    console.log("PASS: Popup in mode 'service' renders live data and Open Killjoy");
 
     // 2g. mode: "service" offline
     await sendControl(sw, { action: "reset", preset: "service_offline" });
@@ -336,7 +336,7 @@ async function main() {
     // 4a. Pass (HoldButton) -> lifts & returns
     await sendControl(sw, { action: "reset", preset: "device" });
     const passUrl = extUrl(
-      `blocked.html?rule=r_social_limit&name=${encodeURIComponent("Social daily limit")}&domain=reddit.com&reason=${encodeURIComponent("Over 45m daily limit")}&url=${encodeURIComponent("http://mast-e2e.test/r/programming")}`,
+      `blocked.html?rule=r_social_limit&name=${encodeURIComponent("Social daily limit")}&domain=reddit.com&reason=${encodeURIComponent("Over 45m daily limit")}&url=${encodeURIComponent("http://killjoy-e2e.test/r/programming")}`,
     );
     await page.goto(passUrl, { waitUntil: "networkidle" });
     await page.getByText("Social daily limit").waitFor({ state: "visible" });
@@ -347,7 +347,7 @@ async function main() {
     allowReturnOrigin = true;
     const passHold = page.getByRole("button", { name: /Hold to open for 10m|Hold to use a pass/i });
     await holdButton(page, passHold);
-    await page.waitForURL("http://mast-e2e.test/r/programming", { timeout: 6000 });
+    await page.waitForURL("http://killjoy-e2e.test/r/programming", { timeout: 6000 });
     await page.locator("#returned-ok").waitFor({ state: "visible" });
     allowReturnOrigin = false;
     console.log("PASS: Block page (pass) stays night-themed, holds to open, and returns to saved URL");
@@ -355,7 +355,7 @@ async function main() {
     // 4b. Delayed ask -> waits, lifts when ask finishes -> returns
     await sendControl(sw, { action: "reset", preset: "device" });
     const askUrl = extUrl(
-      `blocked.html?rule=r_news_ask&name=${encodeURIComponent("News during work")}&domain=news.ycombinator.com&reason=${encodeURIComponent("Scheduled block until 17:00")}&url=${encodeURIComponent("http://mast-e2e.test/news")}`,
+      `blocked.html?rule=r_news_ask&name=${encodeURIComponent("News during work")}&domain=news.ycombinator.com&reason=${encodeURIComponent("Scheduled block until 17:00")}&url=${encodeURIComponent("http://killjoy-e2e.test/news")}`,
     );
     await page.goto(askUrl, { waitUntil: "networkidle" });
     await page.getByText("News during work").waitFor({ state: "visible" });
@@ -364,14 +364,14 @@ async function main() {
     if (SAVE_SHOTS) await page.screenshot({ path: path.join(SHOTS_DIR, "blocked-ask-waiting.png") });
     allowReturnOrigin = true;
     await sendControl(sw, { action: "advance_ask", rule: "r_news_ask" });
-    await page.waitForURL("http://mast-e2e.test/news", { timeout: 6000 });
+    await page.waitForURL("http://killjoy-e2e.test/news", { timeout: 6000 });
     allowReturnOrigin = false;
     console.log("PASS: Block page (delayed ask) starts countdown and returns when rule lifts");
 
     // 4c. Approver -> sends request, waits, approver grants -> returns
     await sendControl(sw, { action: "reset", preset: "device" });
     const approvalUrl = extUrl(
-      `blocked.html?rule=r_gaming_approval&name=${encodeURIComponent("Gaming lock")}&domain=twitch.tv&reason=${encodeURIComponent("Blocked")}&url=${encodeURIComponent("http://mast-e2e.test/twitch")}`,
+      `blocked.html?rule=r_gaming_approval&name=${encodeURIComponent("Gaming lock")}&domain=twitch.tv&reason=${encodeURIComponent("Blocked")}&url=${encodeURIComponent("http://killjoy-e2e.test/twitch")}`,
     );
     await page.goto(approvalUrl, { waitUntil: "networkidle" });
     await page.getByText(/After dinner and dishes are done/i).waitFor({ state: "visible" });
@@ -381,14 +381,14 @@ async function main() {
     if (SAVE_SHOTS) await page.screenshot({ path: path.join(SHOTS_DIR, "blocked-approval-waiting.png") });
     allowReturnOrigin = true;
     await sendControl(sw, { action: "grant_unlock", rule: "r_gaming_approval", note: "Go ahead" });
-    await page.waitForURL("http://mast-e2e.test/twitch", { timeout: 6000 });
+    await page.waitForURL("http://killjoy-e2e.test/twitch", { timeout: 6000 });
     allowReturnOrigin = false;
     console.log("PASS: Block page (approver) requests unlock, waits, and returns when granted");
 
     // 4d. Earned time -> shows progress, then ready HoldButton -> returns
     await sendControl(sw, { action: "reset", preset: "device" });
     const earnUrl = extUrl(
-      `blocked.html?rule=r_earn_block&name=${encodeURIComponent("YouTube after reading")}&domain=youtube.com&reason=${encodeURIComponent("Earn 20m of reading first")}&url=${encodeURIComponent("http://mast-e2e.test/youtube")}`,
+      `blocked.html?rule=r_earn_block&name=${encodeURIComponent("YouTube after reading")}&domain=youtube.com&reason=${encodeURIComponent("Earn 20m of reading first")}&url=${encodeURIComponent("http://killjoy-e2e.test/youtube")}`,
     );
     await page.goto(earnUrl, { waitUntil: "networkidle" });
     await page.getByText(/14m earned today/i).first().waitFor({ state: "visible" });
@@ -397,14 +397,14 @@ async function main() {
     allowReturnOrigin = true;
     const claimHold = page.getByRole("button", { name: /Hold to use earned time/i });
     await holdButton(page, claimHold);
-    await page.waitForURL("http://mast-e2e.test/youtube", { timeout: 6000 });
+    await page.waitForURL("http://killjoy-e2e.test/youtube", { timeout: 6000 });
     allowReturnOrigin = false;
     console.log("PASS: Block page (earned time) shows progress meter, unlocks claim when earned, and returns");
 
     // 4e. Wait friction -> counts down -> enables Open button -> returns
     await sendControl(sw, { action: "reset", preset: "device" });
     const waitUrl = extUrl(
-      `blocked.html?rule=r_wait_friction&name=${encodeURIComponent("Pause before Reddit")}&domain=old.reddit.com&action=wait&seconds=2&url=${encodeURIComponent("http://mast-e2e.test/wait")}`,
+      `blocked.html?rule=r_wait_friction&name=${encodeURIComponent("Pause before Reddit")}&domain=old.reddit.com&action=wait&seconds=2&url=${encodeURIComponent("http://killjoy-e2e.test/wait")}`,
     );
     await page.goto(waitUrl, { waitUntil: "networkidle" });
     await page.getByText(/old\.reddit\.com opens in/i).waitFor({ state: "visible" });
@@ -419,21 +419,21 @@ async function main() {
     );
     allowReturnOrigin = true;
     await openWaitBtn.click();
-    await page.waitForURL("http://mast-e2e.test/wait", { timeout: 6000 });
+    await page.waitForURL("http://killjoy-e2e.test/wait", { timeout: 6000 });
     allowReturnOrigin = false;
     console.log("PASS: Block page (wait friction) counts down and returns to saved URL");
 
     // 4f. Intent friction -> submits reason -> returns
     await sendControl(sw, { action: "reset", preset: "device" });
     const intentUrl = extUrl(
-      `blocked.html?rule=r_intent_friction&name=${encodeURIComponent("State why you are here")}&domain=x.com&action=intent&url=${encodeURIComponent("http://mast-e2e.test/intent")}`,
+      `blocked.html?rule=r_intent_friction&name=${encodeURIComponent("State why you are here")}&domain=x.com&action=intent&url=${encodeURIComponent("http://killjoy-e2e.test/intent")}`,
     );
     await page.goto(intentUrl, { waitUntil: "networkidle" });
     await page.getByText(/Why are you opening x\.com/i).waitFor({ state: "visible" });
     await page.locator("input[type='text'], textarea").first().fill("Checking release notes");
     allowReturnOrigin = true;
     await page.getByRole("button", { name: /Open x\.com/i }).click();
-    await page.waitForURL("http://mast-e2e.test/intent", { timeout: 6000 });
+    await page.waitForURL("http://killjoy-e2e.test/intent", { timeout: 6000 });
     allowReturnOrigin = false;
     console.log("PASS: Block page (intent friction) submits reason and returns to saved URL");
 

@@ -1,4 +1,4 @@
-// Browser cryptography for accounts.mast.day.
+// Browser cryptography for accounts.killjoy.day.
 // Reuses sdk/ts/src/hpke.ts, sdk/ts/src/encoding.ts and sdk/ts/src/keys.ts directly
 // so there is only one HPKE and encoding implementation in the repository.
 

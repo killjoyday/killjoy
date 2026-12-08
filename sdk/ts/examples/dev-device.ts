@@ -1,4 +1,4 @@
-// A stand-in for a Mast device, for trying the other examples against a
+// A stand-in for a Killjoy device, for trying the other examples against a
 // local relay. It creates a throwaway account, publishes some usage for
 // today, and admits every pairing code typed into it.
 //

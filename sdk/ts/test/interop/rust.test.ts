@@ -1,7 +1,7 @@
 // The TypeScript SDK and the Rust core on one account, in both directions.
-// The Rust side is `mast-interop handoff` (crates/mast-interop/src/handoff.rs),
-// which uses mast-crypto, mast-model, mast-sync and the rule engine. Build it
-// with `rcargo --pull mast-interop build -p mast-interop` at the repository
+// The Rust side is `killjoy-interop handoff` (crates/killjoy-interop/src/handoff.rs),
+// which uses killjoy-crypto, killjoy-model, killjoy-sync and the rule engine. Build it
+// with `rcargo --pull killjoy-interop build -p killjoy-interop` at the repository
 // root; these tests fail with that instruction if it is missing.
 
 import { execFile } from "node:child_process";
@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import {
-  MastClient,
+  KilljoyClient,
   MemoryStorage,
   RelayClient,
   Rule,
@@ -27,7 +27,7 @@ import { TestDevice } from "../../src/testing.ts";
 import { repoRoot } from "../../vitest.shared.ts";
 import { RELAY, SIGNUP_TOKEN } from "../support/env.ts";
 
-const BINARY = join(repoRoot, "target/debug/mast-interop");
+const BINARY = join(repoRoot, "target/debug/killjoy-interop");
 const HOUR = 3_600_000;
 
 interface RustEvent {
@@ -51,7 +51,7 @@ interface Written {
 let dir = "";
 beforeAll(async () => {
   if (!existsSync(BINARY)) {
-    throw new Error(`${BINARY} is missing: run \`rcargo --pull mast-interop build -p mast-interop\` at the repository root`);
+    throw new Error(`${BINARY} is missing: run \`rcargo --pull killjoy-interop build -p killjoy-interop\` at the repository root`);
   }
   dir = await mkdtemp(join(import.meta.dirname, "../../.scratch-interop-"));
 });
@@ -79,7 +79,7 @@ describe("an account created by the Rust core", () => {
     const account = await json<{ account: string; person: string; client: string; written: Written[] }>(state);
 
     // Paired from TypeScript, admitted from Rust.
-    const agent = await MastClient.open({ storage: new MemoryStorage() });
+    const agent = await KilljoyClient.open({ storage: new MemoryStorage() });
     const { code } = await agent.startPairing({ relay: RELAY, name: "ts agent", kind: "agent" });
     const spec = {
       read: ["summary", "rules", "state", "detail"],
@@ -249,7 +249,7 @@ describe("an account created by the TypeScript test device", () => {
 
     // And an app admitted afterwards sees both devices' totals, each
     // attributed to the device that signed it.
-    const app = await MastClient.open({ storage: new MemoryStorage() });
+    const app = await KilljoyClient.open({ storage: new MemoryStorage() });
     const pairing = await app.startPairing({ relay: RELAY, name: "ts app" });
     await device.admit(pairing.code, { read: ["summary"] });
     await app.waitForAdmission({ pollMs: 50 });

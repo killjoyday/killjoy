@@ -136,11 +136,11 @@ function NoToken({ refused }: { refused: boolean }) {
       <div>
         <h1>{refused ? 'This page’s key was refused' : 'Open the dashboard from your terminal'}</h1>
         <p>
-          The dashboard needs the key the Mast service keeps on this computer, so that other websites can’t read your
+          The dashboard needs the key the Killjoy service keeps on this computer, so that other websites can’t read your
           data or change your rules. {refused ? 'The key this tab had is no longer valid. ' : ''}Run this, and it opens a
           signed-in tab:
         </p>
-        <pre class="command">mast open</pre>
+        <pre class="command">killjoy open</pre>
         <p>The key lasts for this tab only. Closing the tab signs it out.</p>
       </div>
     </div>
@@ -165,7 +165,7 @@ export function App({ shell }: { shell?: Shell } = {}) {
 
   useEffect(() => {
     const name = screens.find(([k]) => k === active)?.[1] ?? (active === 'places' ? 'Places' : active === 'settings' ? 'Settings' : 'Today');
-    document.title = `${name} · Mast`;
+    document.title = `${name} · Killjoy`;
     // On narrow screens the nav scrolls sideways; keep the current screen in view.
     document.querySelector('.nav a[aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [active]);
@@ -183,7 +183,7 @@ export function App({ shell }: { shell?: Shell } = {}) {
       <nav class="nav" aria-label="Screens">
         <div class="brand">
           <Mark />
-          Mast<small>Screen time, by your rules</small>
+          Killjoy<small>Screen time, by your rules</small>
         </div>
         <ul>
           {screens.map(([key, name]) => {
@@ -213,10 +213,10 @@ export function App({ shell }: { shell?: Shell } = {}) {
             </div>
           ) : (
             <div class="state">
-              <h1>The Mast service isn’t running</h1>
+              <h1>The Killjoy service isn’t running</h1>
               <p>
-                This page talks to the Mast service on this computer, and it isn’t answering. Start it again (the
-                program is <code>mastd</code>) and this page connects by itself; there’s no need to reload.
+                This page talks to the Killjoy service on this computer, and it isn’t answering. Start it again (the
+                program is <code>killjoyd</code>) and this page connects by itself; there’s no need to reload.
               </p>
             </div>
           )
@@ -229,19 +229,19 @@ export function App({ shell }: { shell?: Shell } = {}) {
                 </div>
               ) : (
                 <div class="banner" role="alert">
-                  <strong>The Mast service isn’t running.</strong> What you see may be out of date, and changes can’t be
-                  made. This page reconnects by itself when <code>mastd</code> starts again.
+                  <strong>The Killjoy service isn’t running.</strong> What you see may be out of date, and changes can’t be
+                  made. This page reconnects by itself when <code>killjoyd</code> starts again.
                 </div>
               ))}
             {status.value?.account?.revoked && (
               <div class="banner" role="alert">
                 <strong>This device was removed from the account.</strong> Existing rules still apply here, and nothing
                 is syncing with your other devices. To rejoin, start a new pairing on{' '}
-                <a href={href('devices')}>Devices</a> or run <code>mast pair start</code>.
+                <a href={href('devices')}>Devices</a> or run <code>killjoy pair start</code>.
               </div>
             )}
             {shell?.notice?.()}
-            {!status.value ? <p class="loading">Connecting to the Mast service…</p> : <Screen shell={shell} />}
+            {!status.value ? <p class="loading">Connecting to the Killjoy service…</p> : <Screen shell={shell} />}
           </>
         )}
       </main>

@@ -1,4 +1,4 @@
-// mast-connector Cloudflare Worker.
+// killjoy-connector Cloudflare Worker.
 // OAuth 2.1 authorization server + protected MCP Streamable HTTP resource at /mcp.
 
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";

@@ -17,7 +17,7 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "noEmit": true,
-    "paths": { "@mast/client": ["../sdk/ts/src/index.ts"] },
+    "paths": { "@killjoy/client": ["../sdk/ts/src/index.ts"] },
     "types": ["vite/client", "node"]
   },
   "include": ["src", "e2e", "e2e-app", "vite.config.ts", "playwright.config.ts", "playwright.app.config.ts"],

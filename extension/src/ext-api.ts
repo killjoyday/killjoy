@@ -1,30 +1,30 @@
-// Backend adapter for Mast extension pages (`app.html`, `popup.html`, `blocked.html`).
+// Backend adapter for Killjoy extension pages (`app.html`, `popup.html`, `blocked.html`).
 //
 // Speaks the contract with the extension background (`background.ts`):
-//   - `chrome.runtime.sendMessage({ type: "mast/mode" })`
+//   - `chrome.runtime.sendMessage({ type: "killjoy/mode" })`
 //       -> `{ mode: "service" | "device" | "none", service_dashboard?: string, replaced_device?: ReplacedDeviceNotice }`
-//   - `chrome.runtime.sendMessage({ type: "mast/standalone" })`
+//   - `chrome.runtime.sendMessage({ type: "killjoy/standalone" })`
 //       -> `{ ok: boolean, mode: ExtensionMode, error?: string }`
-//   - `chrome.runtime.sendMessage({ type: "mast/api", method, path, body? })`
+//   - `chrome.runtime.sendMessage({ type: "killjoy/api", method, path, body? })`
 //       -> `{ status: number, body: unknown }` (local API routes & error bodies)
-//   - `chrome.runtime.connect({ name: "mast/watch" })`
+//   - `chrome.runtime.connect({ name: "killjoy/watch" })`
 //       -> posts local API `WatchMessage` objects
 
 import { Api, ApiError } from "../../web/src/api/client";
 import type { ErrorBody, WatchMessage } from "../../web/src/api/types";
 import type { WatchHandlers } from "../../web/src/api/watch";
 import { ext } from "./browser-api";
-import type { ExtensionMode, MastModeResponse, ReplacedDeviceNotice } from "./mode";
+import type { ExtensionMode, KilljoyModeResponse, ReplacedDeviceNotice } from "./mode";
 
-export type { ExtensionMode, MastModeResponse, ReplacedDeviceNotice };
+export type { ExtensionMode, KilljoyModeResponse, ReplacedDeviceNotice };
 
-export interface MastStandaloneResponse {
+export interface KilljoyStandaloneResponse {
   ok: boolean;
   mode?: ExtensionMode;
   error?: string;
 }
 
-export interface MastApiResponse {
+export interface KilljoyApiResponse {
   status: number;
   body: unknown;
 }
@@ -90,8 +90,8 @@ function parseReplacedDevice(raw: unknown): ReplacedDeviceNotice | undefined {
 }
 
 /** Asks the background what mode the extension is running in. */
-export async function getExtensionMode(): Promise<MastModeResponse | null> {
-  const raw = await sendRuntimeMessage<unknown>({ type: "mast/mode" });
+export async function getExtensionMode(): Promise<KilljoyModeResponse | null> {
+  const raw = await sendRuntimeMessage<unknown>({ type: "killjoy/mode" });
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
   if (obj.mode !== "service" && obj.mode !== "device" && obj.mode !== "none") {
@@ -108,11 +108,11 @@ export async function getExtensionMode(): Promise<MastModeResponse | null> {
 }
 
 /**
- * Activates browser-only standalone mode (`mast/standalone`). The background
- * persists this choice in `chrome.storage.local` (`mast_device_mode_v1`).
+ * Activates browser-only standalone mode (`killjoy/standalone`). The background
+ * persists this choice in `chrome.storage.local` (`killjoy_device_mode_v1`).
  */
-export async function enterStandaloneMode(): Promise<MastStandaloneResponse> {
-  const raw = await sendRuntimeMessage<unknown>({ type: "mast/standalone" });
+export async function enterStandaloneMode(): Promise<KilljoyStandaloneResponse> {
+  const raw = await sendRuntimeMessage<unknown>({ type: "killjoy/standalone" });
   if (raw && typeof raw === "object") {
     const obj = raw as Record<string, unknown>;
     const mode =
@@ -125,12 +125,12 @@ export async function enterStandaloneMode(): Promise<MastStandaloneResponse> {
     }
     throw new Error(error ?? "Could not start browser-only mode.");
   }
-  throw new Error("Mast isn’t answering in this browser.");
+  throw new Error("Killjoy isn’t answering in this browser.");
 }
 
 /**
  * Opens the desktop service dashboard in `service` mode: prefers `open_account`
- * (so `mast native-host` launches the authenticated loopback URL) and falls
+ * (so `killjoy native-host` launches the authenticated loopback URL) and falls
  * back to opening `serviceDashboard` directly if provided.
  */
 export async function openServiceDashboard(serviceDashboard?: string): Promise<boolean> {
@@ -144,8 +144,8 @@ export async function openServiceDashboard(serviceDashboard?: string): Promise<b
 }
 
 /**
- * Third backend for Mast's shared screens (`web/src/screens/`), answering
- * every local API call over `chrome.runtime.sendMessage({ type: "mast/api" })`.
+ * Third backend for Killjoy's shared screens (`web/src/screens/`), answering
+ * every local API call over `chrome.runtime.sendMessage({ type: "killjoy/api" })`.
  */
 export class ExtensionApi extends Api {
   constructor() {
@@ -161,20 +161,20 @@ export class ExtensionApi extends Api {
     const fullPath = normalized.startsWith("/v1/") || normalized === "/v1" ? normalized : `/v1${normalized}`;
     const payload =
       body !== undefined
-        ? { type: "mast/api", method, path: fullPath, body }
-        : { type: "mast/api", method, path: fullPath };
+        ? { type: "killjoy/api", method, path: fullPath, body }
+        : { type: "killjoy/api", method, path: fullPath };
 
-    const resp = await sendRuntimeMessage<MastApiResponse>(payload);
+    const resp = await sendRuntimeMessage<KilljoyApiResponse>(payload);
     if (!resp || typeof resp !== "object" || typeof resp.status !== "number") {
       this.report("offline");
-      throw new ApiError("offline", "Mast isn’t answering in this browser.");
+      throw new ApiError("offline", "Killjoy isn’t answering in this browser.");
     }
 
     const { status, body: respBody } = resp;
 
     if (status === 0 || status === 502 || status === 504) {
       this.report("offline");
-      throw new ApiError("offline", "Mast isn’t answering.", status);
+      throw new ApiError("offline", "Killjoy isn’t answering.", status);
     }
 
     if (status === 401) {
@@ -203,7 +203,7 @@ export class ExtensionApi extends Api {
 const PAUSES = [500, 1000, 2000, 5000, 10000];
 
 /**
- * Follows live local API watch events over `chrome.runtime.connect({ name: "mast/watch" })`.
+ * Follows live local API watch events over `chrome.runtime.connect({ name: "killjoy/watch" })`.
  * Reconnects with backoff if the MV3 service worker suspends and drops the port.
  */
 export function extensionWatch(api: Api, handlers: WatchHandlers): () => void {
@@ -223,7 +223,7 @@ export function extensionWatch(api: Api, handlers: WatchHandlers): () => void {
     if (stopped) return;
     const runtime = ext().runtime;
     try {
-      port = runtime.connect({ name: "mast/watch" });
+      port = runtime.connect({ name: "killjoy/watch" });
     } catch {
       handlers.onDown("offline");
       api.report("offline");
@@ -308,7 +308,7 @@ export function openExtensionTab(url: string): void {
 }
 
 /** Opens the extension's full app page, focusing an existing tab if one is open. */
-export async function openMastApp(hash = "#/today", serviceDashboard?: string): Promise<void> {
+export async function openKilljoyApp(hash = "#/today", serviceDashboard?: string): Promise<void> {
   if (serviceDashboard) {
     openExtensionTab(serviceDashboard);
     return;

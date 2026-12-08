@@ -1,6 +1,6 @@
 // Maps browser URLs to registrable domains (using the bundled Public Suffix
 // List via `tldts`) and catalogue services/sections generated from
-// `crates/mast-catalog/data/catalog.json`.
+// `crates/killjoy-catalog/data/catalog.json`.
 
 import { parse as parseTld } from "tldts";
 import {

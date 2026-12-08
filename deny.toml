@@ -1,10 +1,10 @@
-# cargo-deny configuration for Mast.
+# cargo-deny configuration for Killjoy.
 #
 # Run locally with:
 #   cargo deny check advisories bans sources
 #
 # Licences are listed below for visibility (run `cargo deny check licenses`
-# manually), but CI does not enforce them until a licence for Mast is chosen.
+# manually), but CI does not enforce them until a licence for Killjoy is chosen.
 
 [graph]
 targets = [
@@ -28,15 +28,15 @@ unmaintained = "all"
 yanked = "deny"
 unsound = "all"
 ignore = [
-    # chrono / chrono-tz are marked unmaintained; migrate mast-engine,
-    # mast-node and mast-cli to jiff (already in the tree via rmcp).
+    # chrono / chrono-tz are marked unmaintained; migrate killjoy-engine,
+    # killjoy-node and killjoy-cli to jiff (already in the tree via rmcp).
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; tracked for migration to jiff" },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained; tracked for migration to jiff" },
     # Standalone zvariant / zbus_names / zvariant_derive were merged into
-    # zbus 6.0; mast-linux still depends on zbus 5.
-    { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; tracked for mast-linux zbus upgrade" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; tracked for mast-linux zbus upgrade" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; tracked for mast-linux zbus upgrade" },
+    # zbus 6.0; killjoy-linux still depends on zbus 5.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; tracked for killjoy-linux zbus upgrade" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; tracked for killjoy-linux zbus upgrade" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; tracked for killjoy-linux zbus upgrade" },
     # basic-toml is archived. It reaches the tree only through askama_derive,
     # which UniFFI's binding generator uses at build time to read its own
     # configuration; nothing a device runs parses TOML with it.
@@ -45,7 +45,7 @@ ignore = [
 
 [licenses]
 version = 2
-# Mast has not chosen a licence yet. This allow-list records the permissive
+# Killjoy has not chosen a licence yet. This allow-list records the permissive
 # licences currently present in the dependency tree so `cargo deny check
 # licenses` can be run for review; tighten and enforce in CI once a licence
 # is chosen.

@@ -343,9 +343,9 @@ describe("request.json", () => {
       const stripped = stripAuthQuery(r.sent_path_and_query);
       expect(stripped.pathAndQuery).toBe(r.path_and_query);
       expect(stripped.auth).toEqual({
-        client: r.query.mast_client,
-        time: Number(r.query.mast_time),
-        signature: r.query.mast_sig,
+        client: r.query.killjoy_client,
+        time: Number(r.query.killjoy_time),
+        signature: r.query.killjoy_sig,
       });
       verifyRequest(stripped.auth, client.signKey, "GET", stripped.pathAndQuery, new Uint8Array(), r.time);
     }

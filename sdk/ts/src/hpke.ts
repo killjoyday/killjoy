@@ -13,7 +13,7 @@ import { x25519 } from "@noble/curves/ed25519.js";
 import { expand, extract } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { concat, randomBytes, utf8 } from "./encoding.ts";
-import { MastError } from "./errors.ts";
+import { KilljoyError } from "./errors.ts";
 
 const KEM_ID = 0x0020; // DHKEM(X25519, HKDF-SHA256)
 const KDF_ID = 0x0001; // HKDF-SHA256
@@ -84,7 +84,7 @@ export function hpkeSeal(
     shared = sharedSecret(dh(ephemeral.secret, recipient), ephemeral.public, recipient);
   } catch {
     // Only a malformed or low-order public key gets here.
-    throw new MastError("encrypt", "could not encrypt to that key");
+    throw new KilljoyError("encrypt", "could not encrypt to that key");
   }
   const { key, nonce } = keySchedule(shared, utf8(info));
   return concat(ephemeral.public, chacha20poly1305(key, nonce, aad).encrypt(plaintext));
@@ -99,6 +99,6 @@ export function hpkeOpen(recipientSecret: Uint8Array, info: string, aad: Uint8Ar
     const { key, nonce } = keySchedule(shared, utf8(info));
     return chacha20poly1305(key, nonce, aad).decrypt(sealed.subarray(ENC_LEN));
   } catch {
-    throw new MastError("decrypt", "could not decrypt");
+    throw new KilljoyError("decrypt", "could not decrypt");
   }
 }

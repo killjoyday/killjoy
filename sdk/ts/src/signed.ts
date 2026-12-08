@@ -6,7 +6,7 @@
 // received, never over re-serialized JSON.
 
 import { b64, base32, fromB64, fromUtf8, sha256, utf8 } from "./encoding.ts";
-import { MastError, malformed } from "./errors.ts";
+import { KilljoyError, malformed } from "./errors.ts";
 import { ACCOUNT_ID, CLIENT_ID, PERSON_ID, STREAM_ID } from "./ids.ts";
 import { type Identity, checkClient, parseEncKey, parseSignKey, verifySignatureB64 } from "./keys.ts";
 import {
@@ -269,7 +269,7 @@ export function signedInput(context: string, payloadB64: string): string {
 export function signPayload<T extends Common, In>(issuer: Identity, kind: SignedKind<T, In>, payload: In): string {
   const checked = kind.schema.parse(payload);
   if (checked.issuer !== issuer.client) {
-    throw new MastError("invalid_argument", "a payload must name its signer as issuer");
+    throw new KilljoyError("invalid_argument", "a payload must name its signer as issuer");
   }
   const payloadB64 = b64(utf8(JSON.stringify(checked)));
   kind.check(checked, payloadB64, undefined);
@@ -322,10 +322,10 @@ export function parseSigned<T extends Common, In>(kind: SignedKind<T, In>, value
   kind.checkJson?.(raw);
   const payload = kind.schema.parse(raw, "signed payload");
   if (!kind.readsVersion(payload.v)) {
-    throw new MastError("unsupported_version", `unsupported version ${payload.v}`);
+    throw new KilljoyError("unsupported_version", `unsupported version ${payload.v}`);
   }
   if (payload.account !== account) {
-    throw new MastError("wrong_account", `belongs to account ${payload.account}, expected ${account}`);
+    throw new KilljoyError("wrong_account", `belongs to account ${payload.account}, expected ${account}`);
   }
   kind.check(payload, payloadB64, personSig);
   return { payload, payloadB64, sigB64, personSigned: personSig !== undefined, wire: value };
@@ -343,6 +343,6 @@ export function verifySigned<T extends Common, In>(
 ): void {
   checkClient(issuerKey, signed.payload.issuer);
   if (!verifySignatureB64(issuerKey, utf8(signedInput(kind.context(signed.payload), signed.payloadB64)), signed.sigB64)) {
-    throw new MastError("bad_signature", "signature does not verify");
+    throw new KilljoyError("bad_signature", "signature does not verify");
   }
 }

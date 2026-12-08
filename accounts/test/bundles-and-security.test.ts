@@ -19,7 +19,7 @@ describe("bundle encryption at rest, deletion and security controls", () => {
     const b = new TestBrowser();
     await b.signInWithEmail("bundle@example.com");
     const acc = (await (await b.fetch("/api/account")).json()) as { user: { id: string } };
-    const sample = makeSampleBundle("https://relay.mast.day");
+    const sample = makeSampleBundle("https://relay.killjoy.day");
 
     expect((await b.fetch("/api/bundle", { method: "PUT", json: { mode: "service", bundle: sample } })).status).toBe(
       200,
@@ -52,9 +52,9 @@ describe("bundle encryption at rest, deletion and security controls", () => {
     const del = await b.fetch("/api/account/delete", { method: "POST", json: {} });
     expect(del.status).toBe(200);
     expect(await del.json()).toEqual({ deleted: true, keeper_revoked: true });
-    expect(postedUrl).toBe(`https://relay.mast.day/v1/accounts/${sample.account}/revocations`);
-    expect(postedHeaders!.get("mast-client")).toBe(sample.keeper.client);
-    expect(postedHeaders!.get("mast-signature")).toBeTruthy();
+    expect(postedUrl).toBe(`https://relay.killjoy.day/v1/accounts/${sample.account}/revocations`);
+    expect(postedHeaders!.get("killjoy-client")).toBe(sample.keeper.client);
+    expect(postedHeaders!.get("killjoy-signature")).toBeTruthy();
     expect(JSON.parse(postedBody).revocation).toBeTruthy();
 
     // User, bundle and sessions are gone
@@ -66,7 +66,7 @@ describe("bundle encryption at rest, deletion and security controls", () => {
     const b = new TestBrowser();
     await b.signInWithEmail("pkdel@example.com");
     const acc = (await (await b.fetch("/api/account")).json()) as { user: { id: string } };
-    const sample = makeSampleBundle("https://relay.mast.day");
+    const sample = makeSampleBundle("https://relay.killjoy.day");
 
     // Seed a passkey row and a passkey-locked bundle directly
     const credId = b64(randomBytes(16));
@@ -98,7 +98,7 @@ describe("bundle encryption at rest, deletion and security controls", () => {
     });
     expect(del.status).toBe(200);
     expect(await del.json()).toEqual({ deleted: true, keeper_revoked: true });
-    expect(forwardedTo).toBe(`https://relay.mast.day/v1/accounts/${sample.account}/revocations`);
+    expect(forwardedTo).toBe(`https://relay.killjoy.day/v1/accounts/${sample.account}/revocations`);
   });
 
   it("sets strict CSP with no inline scripts, prevents open redirects, enforces rate limits and hides dev outbox in prod", async () => {
@@ -114,7 +114,7 @@ describe("bundle encryption at rest, deletion and security controls", () => {
 
     const html = await res.text();
     expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/i);
-    expect(html).toContain("https://mast.day/privacy");
+    expect(html).toContain("https://killjoy.day/privacy");
 
     // Open redirect attempts are ignored and fall back to /account
     await b.signInWithEmail("redir@example.com", "https://evil.example/steal");

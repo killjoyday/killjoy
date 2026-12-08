@@ -14,7 +14,7 @@
 // carries the key along. See "Key at rest" in docs/web-app.md.
 
 import { b64, fromB64 } from "./encoding.ts";
-import { MastError } from "./errors.ts";
+import { KilljoyError } from "./errors.ts";
 import type { Storage } from "./storage.ts";
 
 const VALUES = "values";
@@ -25,7 +25,7 @@ const PREFIX = "sealed/v1.";
 function request<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(new MastError("invalid_argument", `IndexedDB failed: ${req.error?.message ?? "unknown"}`));
+    req.onerror = () => reject(new KilljoyError("invalid_argument", `IndexedDB failed: ${req.error?.message ?? "unknown"}`));
   });
 }
 
@@ -35,14 +35,14 @@ export class SealedIndexedDbStorage implements Storage {
   #key: Promise<CryptoKey> | undefined;
 
   /** `name` is the database name. Use one per client identity. */
-  constructor(name = "mast-client-sealed") {
+  constructor(name = "killjoy-client-sealed") {
     this.#name = name;
   }
 
   #open(): Promise<IDBDatabase> {
     this.#db ??= new Promise((resolve, reject) => {
       if (typeof indexedDB === "undefined") {
-        reject(new MastError("invalid_argument", "IndexedDB is not available here"));
+        reject(new KilljoyError("invalid_argument", "IndexedDB is not available here"));
         return;
       }
       const req = indexedDB.open(this.#name, 1);
@@ -51,7 +51,7 @@ export class SealedIndexedDbStorage implements Storage {
         req.result.createObjectStore(KEYS);
       };
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(new MastError("invalid_argument", `could not open IndexedDB: ${req.error?.message}`));
+      req.onerror = () => reject(new KilljoyError("invalid_argument", `could not open IndexedDB: ${req.error?.message}`));
     });
     return this.#db;
   }
@@ -70,7 +70,7 @@ export class SealedIndexedDbStorage implements Storage {
       } catch {
         const winner: unknown = await request(db.transaction(KEYS, "readonly").objectStore(KEYS).get(KEY_NAME));
         if (winner instanceof CryptoKey) return winner;
-        throw new MastError("invalid_argument", "could not store the wrapping key");
+        throw new KilljoyError("invalid_argument", "could not store the wrapping key");
       }
     })();
     return this.#key;
@@ -80,9 +80,9 @@ export class SealedIndexedDbStorage implements Storage {
     const db = await this.#open();
     const value: unknown = await request(db.transaction(VALUES, "readonly").objectStore(VALUES).get(key));
     if (typeof value !== "string") return undefined;
-    if (!value.startsWith(PREFIX)) throw new MastError("malformed", `stored value of ${key} is not sealed`);
+    if (!value.startsWith(PREFIX)) throw new KilljoyError("malformed", `stored value of ${key} is not sealed`);
     const [iv, sealed] = value.slice(PREFIX.length).split(".");
-    if (iv === undefined || sealed === undefined) throw new MastError("malformed", `stored value of ${key} is malformed`);
+    if (iv === undefined || sealed === undefined) throw new KilljoyError("malformed", `stored value of ${key} is malformed`);
     let plain: ArrayBuffer;
     try {
       plain = await crypto.subtle.decrypt(
@@ -92,7 +92,7 @@ export class SealedIndexedDbStorage implements Storage {
       );
     } catch {
       // Another key, or a value moved from another name.
-      throw new MastError("decrypt", `stored value of ${key} can't be opened with this browser's key`);
+      throw new KilljoyError("decrypt", `stored value of ${key} can't be opened with this browser's key`);
     }
     return new TextDecoder().decode(plain);
   }

@@ -1,4 +1,4 @@
-# Developer tasks for Mast.
+# Developer tasks for Killjoy.
 #
 # Why a `justfile` instead of `cargo xtask`:
 # - On machines that offload Rust compiles through `rcargo` (a remote build VM),
@@ -6,20 +6,20 @@
 #   the remote VM without local services, sockets, or the Android NDK.
 # - Keeping tasks in a `justfile` avoids adding a workspace crate and lets
 #   compilation commands switch cleanly between `cargo` (default) and `rcargo`
-#   via `MAST_CARGO=rcargo`.
+#   via `KILLJOY_CARGO=rcargo`.
 #
 # Usage:
 #   just                       # list recipes
 #   just test                  # run Rust tests with `cargo`
-#   MAST_CARGO=rcargo just ci  # run checks using the remote build wrapper
+#   KILLJOY_CARGO=rcargo just ci  # run checks using the remote build wrapper
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
 
-# Override the Cargo command for compile/test recipes (e.g. MAST_CARGO=rcargo).
+# Override the Cargo command for compile/test recipes (e.g. KILLJOY_CARGO=rcargo).
 # File-mutating and metadata-only commands (`fmt`, `deny`) always use local `cargo`.
-cargo := env("MAST_CARGO", "cargo")
-relay_port := env("MAST_RELAY_PORT", "18787")
+cargo := env("KILLJOY_CARGO", "cargo")
+relay_port := env("KILLJOY_RELAY_PORT", "18787")
 
 # List available tasks.
 default:
@@ -41,7 +41,7 @@ lint:
 
 # Verify wasm32-unknown-unknown crates stay portable.
 wasm-check:
-    {{cargo}} check --target wasm32-unknown-unknown -p mast-model -p mast-crypto -p mast-engine -p mast-view -p mast-web
+    {{cargo}} check --target wasm32-unknown-unknown -p killjoy-model -p killjoy-crypto -p killjoy-engine -p killjoy-view -p killjoy-web
 
 # Format all Rust code (runs locally because it edits files).
 fmt:
@@ -55,7 +55,7 @@ fmt-check:
 deny:
     cargo deny check advisories bans sources
 
-# Check dependency licences against deny.toml (informational until Mast picks a licence).
+# Check dependency licences against deny.toml (informational until Killjoy picks a licence).
 deny-licenses:
     cargo deny check licenses
 
@@ -79,7 +79,7 @@ relay-test *args:
 
 # --- Android ---
 
-# Cross-compile libmast_ffi.so and generate Kotlin UniFFI bindings (local NDK required).
+# Cross-compile libkilljoy_ffi.so and generate Kotlin UniFFI bindings (local NDK required).
 android-core:
     @if [[ ! -f scripts/android-build-core.sh ]]; then \
       echo "scripts/android-build-core.sh is not present on this branch yet." >&2; \
@@ -101,7 +101,7 @@ android-app *args:
 web-install:
     cd web && pnpm install --frozen-lockfile
 
-# Build the web dashboard into `web/build` so `mast-api` embeds it in `mastd`.
+# Build the web dashboard into `web/build` so `killjoy-api` embeds it in `killjoyd`.
 web-build:
     @if [[ ! -d web/node_modules ]]; then (cd web && pnpm install --frozen-lockfile); fi
     cd web && pnpm build
@@ -128,42 +128,42 @@ web-e2e-deployed *args:
 
 # --- Local service ---
 
-# Build the web dashboard and run `mastd` locally against a temporary data directory under target/ (forwards extra args to `mastd`).
+# Build the web dashboard and run `killjoyd` locally against a temporary data directory under target/ (forwards extra args to `killjoyd`).
 service *args: web-build
     #!/usr/bin/env bash
     set -euo pipefail
-    if [[ ! -d crates/mastd ]]; then
-      echo "crates/mastd is not present on this branch yet." >&2
+    if [[ ! -d crates/killjoyd ]]; then
+      echo "crates/killjoyd is not present on this branch yet." >&2
       exit 1
     fi
     if [[ "{{cargo}}" == "rcargo" ]]; then
-      rcargo --pull mastd build -p mastd --bin mastd
+      rcargo --pull killjoyd build -p killjoyd --bin killjoyd
     else
-      {{cargo}} build -p mastd --bin mastd
+      {{cargo}} build -p killjoyd --bin killjoyd
     fi
     mkdir -p target
-    work="$(mktemp -d target/mastd-dev.XXXXXX)"
+    work="$(mktemp -d target/killjoyd-dev.XXXXXX)"
     cleanup() {
       rm -rf "$work"
     }
     trap cleanup EXIT INT TERM
     mkdir -p "$work/data"
     echo "Data dir: $work/data"
-    echo "Socket:   $work/mast.sock"
-    echo "In another shell: MAST_SOCKET=$PWD/$work/mast.sock mast status"
-    ./target/debug/mastd --data-dir "$work/data" --socket "$work/mast.sock" {{args}}
+    echo "Socket:   $work/killjoy.sock"
+    echo "In another shell: KILLJOY_SOCKET=$PWD/$work/killjoy.sock killjoy status"
+    ./target/debug/killjoyd --data-dir "$work/data" --socket "$work/killjoy.sock" {{args}}
 
 # --- End-to-end checks against a local relay ---
 
-# Run `mast-interop` against an ephemeral local Wrangler relay.
+# Run `killjoy-interop` against an ephemeral local Wrangler relay.
 e2e-interop:
     @just _run-e2e interop
 
-# Run `mast-node-e2e` against an ephemeral local Wrangler relay.
+# Run `killjoy-node-e2e` against an ephemeral local Wrangler relay.
 e2e-node:
     @just _run-e2e node
 
-# Run both `mast-interop` and `mast-node-e2e` against one ephemeral local Wrangler relay.
+# Run both `killjoy-interop` and `killjoy-node-e2e` against one ephemeral local Wrangler relay.
 e2e:
     @just _run-e2e all
 
@@ -177,23 +177,23 @@ _run-e2e suite:
     case "{{suite}}" in
       interop)
         if [[ "{{cargo}}" == "rcargo" ]]; then
-          rcargo --pull mast-interop build -p mast-interop --bin mast-interop
+          rcargo --pull killjoy-interop build -p killjoy-interop --bin killjoy-interop
         else
-          {{cargo}} build -p mast-interop --bin mast-interop
+          {{cargo}} build -p killjoy-interop --bin killjoy-interop
         fi
         ;;
       node)
         if [[ "{{cargo}}" == "rcargo" ]]; then
-          rcargo --pull mast-node-e2e build -p mast-node --bin mast-node-e2e
+          rcargo --pull killjoy-node-e2e build -p killjoy-node --bin killjoy-node-e2e
         else
-          {{cargo}} build -p mast-node --bin mast-node-e2e
+          {{cargo}} build -p killjoy-node --bin killjoy-node-e2e
         fi
         ;;
       all)
         if [[ "{{cargo}}" == "rcargo" ]]; then
-          rcargo --pull mast-interop --pull mast-node-e2e build -p mast-interop --bin mast-interop -p mast-node --bin mast-node-e2e
+          rcargo --pull killjoy-interop --pull killjoy-node-e2e build -p killjoy-interop --bin killjoy-interop -p killjoy-node --bin killjoy-node-e2e
         else
-          {{cargo}} build -p mast-interop --bin mast-interop -p mast-node --bin mast-node-e2e
+          {{cargo}} build -p killjoy-interop --bin killjoy-interop -p killjoy-node --bin killjoy-node-e2e
         fi
         ;;
       *)
@@ -222,7 +222,7 @@ _run-e2e suite:
     trap cleanup EXIT INT TERM
 
     port="{{relay_port}}"
-    token="mast-local-e2e-token"
+    token="killjoy-local-e2e-token"
     url="http://127.0.0.1:${port}"
     log="$work/relay.log"
 
@@ -258,14 +258,14 @@ _run-e2e suite:
     fi
 
     if [[ "{{suite}}" == "interop" || "{{suite}}" == "all" ]]; then
-      echo "==> Running mast-interop against ${url}"
-      ./target/debug/mast-interop "$url" "$token"
+      echo "==> Running killjoy-interop against ${url}"
+      ./target/debug/killjoy-interop "$url" "$token"
     fi
     if [[ "{{suite}}" == "node" || "{{suite}}" == "all" ]]; then
-      echo "==> Running mast-node-e2e against ${url}"
+      echo "==> Running killjoy-node-e2e against ${url}"
       # The relay above deletes pruned events however new they are, so the
       # pruning step can expect storage to go down.
-      MAST_E2E_PRUNE_FLOOR_LOWERED=1 ./target/debug/mast-node-e2e "$url" "$token" "$work/node-data"
+      KILLJOY_E2E_PRUNE_FLOOR_LOWERED=1 ./target/debug/killjoy-node-e2e "$url" "$token" "$work/node-data"
     fi
 
 # --- Icons ---

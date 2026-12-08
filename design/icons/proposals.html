@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mast icon proposals</title>
+<title>Killjoy icon proposals</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -11,7 +11,7 @@
     --soft: var(--muted-foreground, color-mix(in srgb, CanvasText 62%, Canvas));
     --line: var(--border, color-mix(in srgb, CanvasText 16%, Canvas));
     --page: var(--background, Canvas);
-    /* Mast's own colours, from the Android app and the dashboard. */
+    /* Killjoy's own colours, from the Android app and the dashboard. */
     --night: #0e2128;
     --foam: #eef2f0;
     --amber: #e3b556;
@@ -52,8 +52,8 @@
 </style>
 </head>
 <body>
-<p class="intro">Nine marks for Mast. Each is drawn on a 64-unit grid and shown as the app icon on night and on paper, as Android's round mask, and as a one-colour glyph at 48, 24 and 16 pixels, which is where most of them will be seen: the tray, a browser toolbar, a tab.</p>
-<p class="intro" style="color:var(--fg)">My pick is <b>Hitch</b>, with <b>Square rig</b> second. Hitch is the only one that carries the idea the name comes from, being tied to the mast by your own choice, and nothing else on a phone looks like it. Square rig is the safer boat: symmetric, solid at every size, and it happens to be two blocks. Hitch and Lowercase m switch to a simpler drawing below 32 pixels.</p>
+<p class="intro">Nine marks for Killjoy. Each is drawn on a 64-unit grid and shown as the app icon on night and on paper, as Android's round mask, and as a one-colour glyph at 48, 24 and 16 pixels, which is where most of them will be seen: the tray, a browser toolbar, a tab.</p>
+<p class="intro" style="color:var(--fg)">My pick is <b>Hitch</b>, with <b>Square rig</b> second. Hitch is the only one that carries the idea the name comes from, being tied to the killjoy by your own choice, and nothing else on a phone looks like it. Square rig is the safer boat: symmetric, solid at every size, and it happens to be two blocks. Hitch and Lowercase m switch to a simpler drawing below 32 pixels.</p>
 <div id="concepts"></div>
 <div class="strip">
   <h2>Side by side</h2>
@@ -70,7 +70,7 @@
 const marks = [
   {
     name: 'Sail',
-    note: 'The mark the Android app has now: a mast, one sail, a pennant, a waterline.',
+    note: 'The mark the Android app has now: a killjoy, one sail, a pennant, a waterline.',
     why: 'Reads as a boat at any size above 24. Four parts is a lot at 16, where the pennant and waterline blur.',
     draw: (c) => `
       <rect x="14" y="50" width="36" height="3" fill="${c.second}"/>
@@ -80,15 +80,15 @@ const marks = [
   },
   {
     name: 'Sail, reduced',
-    note: 'The same idea with everything but the mast and the sail taken away.',
-    why: 'Two shapes, so it survives 16 pixels and a single colour. Loses the pennant, which was the only part that said "mast" and not "boat".',
+    note: 'The same idea with everything but the killjoy and the sail taken away.',
+    why: 'Two shapes, so it survives 16 pixels and a single colour. Loses the pennant, which was the only part that said "killjoy" and not "boat".',
     draw: (c) => `
       <path d="M33 11 L53 52 H33 Z" fill="${c.fg}"/>
       <rect x="23.5" y="11" width="5" height="41" rx="1" fill="${c.accent}"/>`,
   },
   {
     name: 'Square rig',
-    note: 'A mast seen head on, with two square sails set and a pennant.',
+    note: 'A killjoy seen head on, with two square sails set and a pennant.',
     why: 'Symmetric, so it sits well in a circle. The sails are two stacked blocks, which is also what the app does. Holds at 16.',
     draw: (c) => `
       <rect x="30.5" y="8" width="3" height="48" fill="${c.fg}"/>
@@ -98,8 +98,8 @@ const marks = [
   },
   {
     name: 'Hitch',
-    note: 'A mast with two turns of rope around it.',
-    why: 'The story behind the name: Odysseus had himself tied to the mast so he could hear the sirens and not steer for them. Says "bound by choice" with no boat at all. Small sizes use one heavier turn.',
+    note: 'A killjoy with two turns of rope around it.',
+    why: 'The story behind the name: Odysseus had himself tied to the killjoy so he could hear the sirens and not steer for them. Says "bound by choice" with no boat at all. Small sizes use one heavier turn.',
     draw: (c) => {
       const loop = (cy) => `
         <g transform="rotate(-9 32 ${cy})">
@@ -128,7 +128,7 @@ const marks = [
   },
   {
     name: 'Lashing',
-    note: 'A mast with three wraps of cord across it.',
+    note: 'A killjoy with three wraps of cord across it.',
     why: 'The same story as Hitch, flatter and bolder. Risk: at a glance it can read as a barber pole or a screw.',
     draw: (c) => {
       const wrap = (y) => `
@@ -141,7 +141,7 @@ const marks = [
   },
   {
     name: 'Lowercase m',
-    note: 'An m whose middle stem carries on up as a mast and flies a pennant.',
+    note: 'An m whose middle stem carries on up as a killjoy and flies a pennant.',
     why: 'The only one that says the name. Friendly, and works as the start of a wordmark. The pennant goes at 16, leaving a plain m with a tall stem.',
     draw: (c) => `
       <path d="M15 27 V49 M15 34.5 a8.5 8.5 0 0 1 17 0 V49 M32 34.5 a8.5 8.5 0 0 1 17 0 V49 M32 34.5 V12"
@@ -155,8 +155,8 @@ const marks = [
   },
   {
     name: 'Quarter',
-    note: 'A dial with a quarter of it filled: a sail on a mast, or fifteen minutes on a clock.',
-    why: 'The only one about time. Clear at 16. Risk: it is close to every timer and pie-chart icon, so it says "screen time app" more than "Mast".',
+    note: 'A dial with a quarter of it filled: a sail on a killjoy, or fifteen minutes on a clock.',
+    why: 'The only one about time. Clear at 16. Risk: it is close to every timer and pie-chart icon, so it says "screen time app" more than "Killjoy".',
     draw: (c) => `
       <path d="M32 32 V13 A19 19 0 0 1 51 32 Z" fill="${c.accent}"/>
       <circle cx="32" cy="32" r="19" fill="none" stroke="${c.fg}" stroke-width="3.6"/>
@@ -174,7 +174,7 @@ const marks = [
   },
   {
     name: 'Pause',
-    note: 'A pause sign whose second bar is a mast with a pennant.',
+    note: 'A pause sign whose second bar is a killjoy with a pennant.',
     why: 'Says what the app is for in one glance. Risk: media players own the pause sign, and on a keyboard or a toolbar it could be taken for a control.',
     draw: (c) => `
       <rect x="19.5" y="20" width="9" height="34" rx="2" fill="${c.fg}"/>

@@ -1,0 +1,33 @@
+[package]
+name = "killjoy-guard"
+description = "The privileged Linux guard for Killjoy: per-user network enforcement and leases that outlive the user service."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "killjoy-guard"
+path = "src/main.rs"
+
+# Runs the daemon as root inside an unprivileged user and network namespace
+# and checks real packets. See docs/linux-guard.md, "Testing".
+[[bin]]
+name = "killjoy-guard-nstest"
+path = "src/bin/killjoy-guard-nstest.rs"
+
+[features]
+# Maps killjoy-platform directives to leases, for the Linux platform crate.
+platform = ["dep:killjoy-model", "dep:killjoy-platform"]
+
+[dependencies]
+anyhow = "1"
+killjoy-model = { workspace = true, optional = true }
+killjoy-platform = { workspace = true, optional = true }
+rustix = { version = "1", features = ["fs", "net", "process", "time"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

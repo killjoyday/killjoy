@@ -7,8 +7,8 @@ import { gzipSync } from "node:zlib";
 import { build } from "esbuild";
 
 const entries = {
-  "@mast/client (MastClient and everything under it)": "src/index.ts",
-  "@mast/client/protocol (no client, no network)": "src/protocol.ts",
+  "@killjoy/client (KilljoyClient and everything under it)": "src/index.ts",
+  "@killjoy/client/protocol (no client, no network)": "src/protocol.ts",
 };
 
 const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} kB`;

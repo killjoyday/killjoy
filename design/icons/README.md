@@ -1,10 +1,10 @@
-# Mast icons
+# Killjoy icons
 
-The mark is a mast with cord whipped round it. [`set.html`](set.html) shows every form of it; open it in a browser.
+The mark is a killjoy with cord whipped round it. [`set.html`](set.html) shows every form of it; open it in a browser.
 
 | Drawing | Colours | Used for |
 | --- | --- | --- |
-| Flat | foam `#eef2f0` mast, amber `#e3b556` cord, night `#0e2128` ground | every icon that carries its own colour: launcher, tab, toolbar, installed app, store |
+| Flat | foam `#eef2f0` killjoy, amber `#e3b556` cord, night `#0e2128` ground | every icon that carries its own colour: launcher, tab, toolbar, installed app, store |
 | Line | one, taken from where it sits | Android's status bar, notifications and themed icons, and the mark beside the name |
 
 Each has four wraps at 32 pixels and above and three heavier ones below. There is no third drawing: no rope texture, shading or gradient at any size.
@@ -15,8 +15,8 @@ The drawing is in [`scripts/icons.mjs`](../../scripts/icons.mjs), which writes e
 
 | Where | Files |
 | --- | --- |
-| Here | `mast.svg`, `mast-small.svg`, `mast-line.svg`, `mast-line-small.svg`, `set.html`, `export/avatar-512.png` (a square for an account picture) |
-| Android | `android/app/src/main/res/drawable/ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`, `ic_stat_mast.xml` |
+| Here | `killjoy.svg`, `killjoy-small.svg`, `killjoy-line.svg`, `killjoy-line-small.svg`, `set.html`, `export/avatar-512.png` (a square for an account picture) |
+| Android | `android/app/src/main/res/drawable/ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`, `ic_stat_killjoy.xml` |
 | Web app | `web/app/public/`: `icon.svg`, `favicon.svg`, `icon-192.png`, `icon-512.png`, `icon-maskable-192.png`, `icon-maskable-512.png`, `apple-touch-icon.png` |
 | Dashboard | the tab icon written into `web/index.html` |
 | Site | `site/public/`: `icon.svg`, `favicon.svg` |

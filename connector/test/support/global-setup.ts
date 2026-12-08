@@ -1,4 +1,4 @@
-// Starts a local Mast relay (relay/ via wrangler dev --env test) before tests
+// Starts a local Killjoy relay (relay/ via wrangler dev --env test) before tests
 // run, if one isn't already listening at TEST_RELAY_URL, and stops it afterwards.
 
 import { type ChildProcess, spawn } from "node:child_process";
@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
-export const TEST_RELAY_URL = process.env.MAST_TEST_RELAY ?? "http://127.0.0.1:8791";
+export const TEST_RELAY_URL = process.env.KILLJOY_TEST_RELAY ?? "http://127.0.0.1:8791";
 
 async function answers(): Promise<boolean> {
   try {

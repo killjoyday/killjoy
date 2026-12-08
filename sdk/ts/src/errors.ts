@@ -1,7 +1,7 @@
-// Every error the SDK throws is a MastError with a stable `code`, so callers
+// Every error the SDK throws is a KilljoyError with a stable `code`, so callers
 // can branch on what went wrong without parsing messages.
 
-export type MastErrorCode =
+export type KilljoyErrorCode =
   /** A value from outside doesn't have the form the protocol gives it. */
   | "malformed"
   /** A signed payload has a version this SDK doesn't know. */
@@ -43,12 +43,12 @@ export type MastErrorCode =
   | "invalid_response"
   | "aborted";
 
-export class MastError extends Error {
-  readonly code: MastErrorCode;
+export class KilljoyError extends Error {
+  readonly code: KilljoyErrorCode;
 
-  constructor(code: MastErrorCode, message: string, options?: { cause?: unknown }) {
+  constructor(code: KilljoyErrorCode, message: string, options?: { cause?: unknown }) {
     super(message, options);
-    this.name = "MastError";
+    this.name = "KilljoyError";
     this.code = code;
   }
 }
@@ -95,7 +95,7 @@ const QUOTA_MESSAGES: Record<QuotaScope, string> = {
   devices: "the account's devices have used their share of its storage on the relay",
 };
 
-export class RelayError extends MastError {
+export class RelayError extends KilljoyError {
   /** `null` when the response wasn't in the protocol's error shape. */
   readonly relayCode: RelayErrorCode | null;
   readonly status: number;
@@ -138,7 +138,7 @@ export class RelayError extends MastError {
  * have been required and `has` what the grant allows instead, so the message
  * can be shown to the person who admitted the client.
  */
-export class NotAllowedError extends MastError {
+export class NotAllowedError extends KilljoyError {
   readonly needs: string;
   readonly has: string;
 
@@ -150,6 +150,6 @@ export class NotAllowedError extends MastError {
   }
 }
 
-export function malformed(what: string, detail: string): MastError {
-  return new MastError("malformed", `malformed ${what}: ${detail}`);
+export function malformed(what: string, detail: string): KilljoyError {
+  return new KilljoyError("malformed", `malformed ${what}: ${detail}`);
 }

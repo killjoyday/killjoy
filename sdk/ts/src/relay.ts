@@ -4,7 +4,7 @@
 // knows nothing about keys beyond the identity it signs with.
 
 import { fromUtf8, utf8 } from "./encoding.ts";
-import { MastError, RelayError, isRelayErrorCode } from "./errors.ts";
+import { KilljoyError, RelayError, isRelayErrorCode } from "./errors.ts";
 import { Envelope } from "./event.ts";
 import { ACCOUNT_ID, EVENT_ID, STREAM_ID } from "./ids.ts";
 import type { Identity } from "./keys.ts";
@@ -98,7 +98,7 @@ export interface RelaySubscribeOptions {
   /** Called after each (re)connect with the relay's clock and its newest `seq`. */
   onHello?: (hello: { now: number; head: number }) => void;
   /** Called when the connection drops and will be retried after `retryInMs`. */
-  onDisconnect?: (error: MastError, retryInMs: number) => void;
+  onDisconnect?: (error: KilljoyError, retryInMs: number) => void;
   /** How often to ping. The connection is replaced if nothing arrives for two intervals. */
   pingIntervalMs?: number;
   initialBackoffMs?: number;
@@ -116,7 +116,7 @@ export interface RelaySubscription {
    * `close()`, or the error that ended it (code `revoked` when the relay no
    * longer accepts this client). Dropped connections don't end it.
    */
-  readonly ended: Promise<MastError | undefined>;
+  readonly ended: Promise<KilljoyError | undefined>;
 }
 
 /** The relay closes a subscription with this code when the client has no valid grant. */
@@ -153,11 +153,11 @@ export function checkStamps(events: readonly Envelope[], stamps: Stamps, localNo
   for (const event of events) {
     const { seq, received } = event;
     if (seq === undefined || received === undefined) {
-      throw new MastError("invalid_response", `event ${event.id} has no seq or received`);
+      throw new KilljoyError("invalid_response", `event ${event.id} has no seq or received`);
     }
-    if (seq <= after) throw new MastError("invalid_response", `event ${event.id} has seq ${seq}, not after ${after}`);
+    if (seq <= after) throw new KilljoyError("invalid_response", `event ${event.id} has seq ${seq}, not after ${after}`);
     if (newest !== undefined && received < newest) {
-      throw new MastError("invalid_response", `event ${event.id} (seq ${seq}) is stamped earlier than the event before it`);
+      throw new KilljoyError("invalid_response", `event ${event.id} (seq ${seq}) is stamped earlier than the event before it`);
     }
     checkNotAhead(event.id, received, localNow);
     after = seq;
@@ -168,7 +168,7 @@ export function checkStamps(events: readonly Envelope[], stamps: Stamps, localNo
 
 function checkNotAhead(id: string, received: number, localNow: number): void {
   if (received - localNow > MAX_STAMP_AHEAD_MS) {
-    throw new MastError("invalid_response", `event ${id} is stamped ${Math.round((received - localNow) / 1000)} s in the future`);
+    throw new KilljoyError("invalid_response", `event ${id} is stamped ${Math.round((received - localNow) / 1000)} s in the future`);
   }
 }
 
@@ -220,10 +220,10 @@ export class RelayClient {
     try {
       url = new URL(options.baseUrl);
     } catch {
-      throw new MastError("invalid_argument", `not a URL: ${options.baseUrl}`);
+      throw new KilljoyError("invalid_argument", `not a URL: ${options.baseUrl}`);
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") {
-      throw new MastError("invalid_argument", `relay base URL must be http or https, got ${url.protocol}`);
+      throw new KilljoyError("invalid_argument", `relay base URL must be http or https, got ${url.protocol}`);
     }
     this.#origin = url.origin;
     this.#basePath = url.pathname.replace(/\/+$/, "");
@@ -439,7 +439,7 @@ export class RelayClient {
       });
       bytes = new Uint8Array(await response.arrayBuffer());
     } catch (error) {
-      throw new MastError("transport", `${method} ${path} failed: ${error instanceof Error ? error.message : error}`, {
+      throw new KilljoyError("transport", `${method} ${path} failed: ${error instanceof Error ? error.message : error}`, {
         cause: error,
       });
     }
@@ -467,7 +467,7 @@ export class RelayClient {
     try {
       return schema.parse(parsed, "response");
     } catch (error) {
-      throw new MastError("invalid_response", `${method} ${path}: ${error instanceof Error ? error.message : error}`);
+      throw new KilljoyError("invalid_response", `${method} ${path}: ${error instanceof Error ? error.message : error}`);
     }
   }
 }
@@ -487,8 +487,8 @@ class Subscription implements RelaySubscription {
   #socket: WebSocketLike | undefined;
   #timers = new Set<ReturnType<typeof setTimeout>>();
   #stopped = false;
-  #end!: (error: MastError | undefined) => void;
-  readonly ended: Promise<MastError | undefined>;
+  #end!: (error: KilljoyError | undefined) => void;
+  readonly ended: Promise<KilljoyError | undefined>;
 
   constructor(relay: RelayClient, account: string, options: RelaySubscribeOptions, open: (url: string) => WebSocketLike) {
     this.#relay = relay;
@@ -512,7 +512,7 @@ class Subscription implements RelaySubscription {
     this.#stop(undefined);
   }
 
-  #stop(error: MastError | undefined): void {
+  #stop(error: KilljoyError | undefined): void {
     if (this.#stopped) return;
     this.#stopped = true;
     for (const timer of this.#timers) clearTimeout(timer);
@@ -539,7 +539,7 @@ class Subscription implements RelaySubscription {
     try {
       socket = this.#open(this.#relay.subscribeUrl(this.#account, this.#stamps.after));
     } catch (error) {
-      this.#dropped(undefined, new MastError("transport", `could not open a WebSocket: ${error}`), false);
+      this.#dropped(undefined, new KilljoyError("transport", `could not open a WebSocket: ${error}`), false);
       return;
     }
     this.#socket = socket;
@@ -549,7 +549,7 @@ class Subscription implements RelaySubscription {
     const schedulePing = () => {
       ping = this.#later(this.#pingMs, () => {
         if (Date.now() - lastHeard > 2 * this.#pingMs) {
-          this.#dropped(socket, new MastError("transport", "the relay stopped answering"), greeted);
+          this.#dropped(socket, new KilljoyError("transport", "the relay stopped answering"), greeted);
           return;
         }
         try {
@@ -599,7 +599,7 @@ class Subscription implements RelaySubscription {
         } catch (error) {
           // Nothing of a batch that fails is delivered. The connection is
           // replaced and resumes after the last event that passed.
-          this.#dropped(socket, error as MastError, greeted);
+          this.#dropped(socket, error as KilljoyError, greeted);
           return;
         }
         if (events.length > 0) this.#options.onEvents(events);
@@ -611,7 +611,7 @@ class Subscription implements RelaySubscription {
         this.#timers.delete(ping);
       }
       if (event.code === CLOSE_NO_GRANT) {
-        this.#stop(new MastError("revoked", "the relay closed the subscription: this client no longer has a valid grant"));
+        this.#stop(new KilljoyError("revoked", "the relay closed the subscription: this client no longer has a valid grant"));
         return;
       }
       if (event.code === CLOSE_RESUME && socket === this.#socket && !this.#stopped) {
@@ -621,14 +621,14 @@ class Subscription implements RelaySubscription {
         return;
       }
       const detail = event.code === undefined ? "connection failed" : `closed with code ${event.code}`;
-      this.#dropped(socket, new MastError("transport", `subscription ${detail}`), greeted);
+      this.#dropped(socket, new KilljoyError("transport", `subscription ${detail}`), greeted);
     };
     socket.addEventListener("close", closed);
     socket.addEventListener("error", () => closed({}));
   }
 
   /** Handles a lost connection: finds out whether it is worth retrying, then schedules it. */
-  #dropped(socket: WebSocketLike | undefined, error: MastError, greeted: boolean): void {
+  #dropped(socket: WebSocketLike | undefined, error: KilljoyError, greeted: boolean): void {
     if (this.#stopped || socket !== this.#socket) return;
     this.#socket = undefined;
     try {
@@ -654,7 +654,7 @@ class Subscription implements RelaySubscription {
       (probe: unknown) => {
         if (probe instanceof RelayError && probe.relayCode !== null && !probe.retryable) {
           const code = probe.relayCode === "unauthenticated" || probe.relayCode === "forbidden" ? "revoked" : "relay";
-          this.#stop(code === "revoked" ? new MastError("revoked", `the relay refuses this client: ${probe.message}`) : probe);
+          this.#stop(code === "revoked" ? new KilljoyError("revoked", `the relay refuses this client: ${probe.message}`) : probe);
         } else {
           retry(probe instanceof RelayError ? (probe.retryAfterMs ?? 0) : 0);
         }

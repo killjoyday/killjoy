@@ -41,7 +41,7 @@ export function Settings({ incognitoAllowed, onRunSetup }: SettingsProps = {}) {
     return { signIn, places: places?.places ?? [], context };
   }, [s?.account?.account, s?.account?.revoked]);
 
-  const [timeRelay, setTimeRelay] = useState('https://relay.mast.day');
+  const [timeRelay, setTimeRelay] = useState('https://relay.killjoy.day');
   const [busy, setBusy] = useState(false);
   const [clockError, setClockError] = useState<string | null>(null);
 
@@ -189,7 +189,7 @@ export function Settings({ incognitoAllowed, onRunSetup }: SettingsProps = {}) {
         <p>{clockWords(s)}</p>
         {clockNeedsAdvice(s) && (
           <p class="small muted" style={{ marginTop: '6px' }}>
-            Mast counts only the time this device is on, so time spent offline can put its clock behind. Sync time with a
+            Killjoy counts only the time this device is on, so time spent offline can put its clock behind. Sync time with a
             relay below, or link an account.
           </p>
         )}
@@ -252,7 +252,7 @@ export function Settings({ incognitoAllowed, onRunSetup }: SettingsProps = {}) {
 
       <section class="settings-group" aria-labelledby="settings-about">
         <h2 id="settings-about">About</h2>
-        <Fact label="Mast" value={s.version} />
+        <Fact label="Killjoy" value={s.version} />
         <Fact label="Rule model" value={`Version ${s.model_version}`} />
         {onRunSetup && (
           <div class="action-links">

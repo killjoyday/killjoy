@@ -1,4 +1,4 @@
-# Mast relay
+# Killjoy relay
 
 The relay stores and forwards encrypted events between a person's devices, apps and agents. It authenticates requests, checks grants and signatures, assigns `seq` and `received`, and keeps time. It never sees an event body, the account secret or a private key. The API it implements is "Relay API" in [`docs/protocol.md`](../docs/protocol.md).
 
@@ -44,12 +44,12 @@ Signup is open locally unless you put `SIGNUP_TOKEN=...` in `.dev.vars` (ignored
 
 ## Deploy
 
-The deployment is the Worker `mast-relay` on the Cloudflare account starting `a738`, at https://relay.mast.day (a custom domain in the `mast.day` zone, set in `wrangler.jsonc`). It also still answers at its first address, https://mast-relay.callumalpass.workers.dev, which devices that joined through it keep as their relay; don't turn `workers_dev` off while any such device exists. Its URL and signup token are in `~/.config/mast/relay.env` (mode 600) as `MAST_RELAY_URL` and `MAST_SIGNUP_TOKEN`.
+The deployment is the Worker `killjoy-relay` on the Cloudflare account starting `a738`, at https://relay.killjoy.day (a custom domain in the `killjoy.day` zone, set in `wrangler.jsonc`). It also still answers at its first address, https://killjoy-relay.callumalpass.workers.dev, which devices that joined through it keep as their relay; don't turn `workers_dev` off while any such device exists. Its URL and signup token are in `~/.config/killjoy/relay.env` (mode 600) as `KILLJOY_RELAY_URL` and `KILLJOY_SIGNUP_TOKEN`.
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=a738af70299a1b59abd43fe1275f5892
 pnpm exec wrangler deploy                    # deploy the current code; secrets are kept
-set -a; . ~/.config/mast/relay.env; set +a
+set -a; . ~/.config/killjoy/relay.env; set +a
 node scripts/smoke.ts                        # check the deployment
 ```
 
@@ -59,14 +59,14 @@ The first deploy uploaded the token with the version, so signup was never open:
 pnpm exec wrangler deploy --secrets-file <file with {"SIGNUP_TOKEN": "..."}>
 ```
 
-To change the token, run `pnpm exec wrangler secret put SIGNUP_TOKEN` (it prompts for the value and deploys at once) and update `~/.config/mast/relay.env`. Deleting the secret opens signup to anyone.
+To change the token, run `pnpm exec wrangler secret put SIGNUP_TOKEN` (it prompts for the value and deploys at once) and update `~/.config/killjoy/relay.env`. Deleting the secret opens signup to anyone.
 
 ## Roll back or delete
 
 ```sh
 pnpm exec wrangler deployments list          # recent versions
 pnpm exec wrangler rollback [<version-id>]   # back to an earlier version
-pnpm exec wrangler delete --name mast-relay  # remove the Worker
+pnpm exec wrangler delete --name killjoy-relay  # remove the Worker
 ```
 
 A rollback changes code only; Durable Object data stays as it is, so don't roll back across a schema change. Deleting the Worker removes it and its URL; delete its Durable Object namespaces too (`Account`, `Pairing`, under Workers & Pages → Durable Objects in the dashboard, or by marking them `"state": "deleted"` in `exports` and deploying first) to remove the stored data.

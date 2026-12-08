@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Builds and packages deterministic store zip archives for Chromium and Firefox:
-//   dist/mast-chromium-<version>.zip  (no manifest `key`)
-//   dist/mast-firefox-<version>.zip
+//   dist/killjoy-chromium-<version>.zip  (no manifest `key`)
+//   dist/killjoy-firefox-<version>.zip
 //
 // Entries are sorted lexicographically by POSIX path with fixed timestamps
 // (2026-01-01 00:00:00 UTC) and fixed file permissions (0644), so consecutive
@@ -145,12 +145,12 @@ async function main() {
     {
       label: "Chromium (store)",
       dir: chromiumDir,
-      zip: path.join(distRoot, `mast-chromium-${pkg.version}.zip`),
+      zip: path.join(distRoot, `killjoy-chromium-${pkg.version}.zip`),
     },
     {
       label: "Firefox (AMO)",
       dir: firefoxDir,
-      zip: path.join(distRoot, `mast-firefox-${pkg.version}.zip`),
+      zip: path.join(distRoot, `killjoy-firefox-${pkg.version}.zip`),
     },
   ];
 

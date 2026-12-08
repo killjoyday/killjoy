@@ -19,7 +19,7 @@ export default defineConfig({
           BUNDLE_KEY: TEST_BUNDLE_KEY,
           TICKET_SIGNING_KEY: TEST_TICKET_KEY,
           DEV_EMAIL_OUTBOX: "1",
-          RELAY_URL: "https://relay.mast.day",
+          RELAY_URL: "https://relay.killjoy.day",
         },
       },
     }),

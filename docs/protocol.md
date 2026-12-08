@@ -1,6 +1,6 @@
-# Mast wire protocol
+# Killjoy wire protocol
 
-This is the contract between devices, clients and the relay. `docs/spec.md` says what the system does and why; this file says what goes over the wire. The Rust types in `crates/mast-model` are the source of truth for JSON shapes. If this file and the code disagree, fix one of them in the same change.
+This is the contract between devices, clients and the relay. `docs/spec.md` says what the system does and why; this file says what goes over the wire. The Rust types in `crates/killjoy-model` are the source of truth for JSON shapes. If this file and the code disagree, fix one of them in the same change.
 
 ## Conventions
 
@@ -119,7 +119,7 @@ Rotating a stream key means announcing epoch N+1 and wrapping it to the remainin
 - **`received`** is the relay's clock and is the reference for every delay in the rule model.
 - **Clients check the relay's stamps.** `id`, `stream` and `sender` must have their exact forms, or the envelope is refused. In a read or a subscription, `seq` must rise strictly and `received` must not fall from one event to the next, and both must be present. A `received` more than 5 minutes ahead of the client's own clock is refused, in reads and in the answer to an append. A device also remembers the newest `received` it has processed and refuses a later event (higher `seq`) stamped earlier than that. An event that arrives below what it has processed (one the relay held back, fetched by a device catching up on the `rules` stream) must be stamped no earlier than the event it holds just before it in `seq` and no later than the one just after. Without these checks a relay could put a block off by stamping it far ahead, or let an allow skip a block's delay by stamping it in the past.
 
-Body types are listed in `docs/spec.md` and defined in `crates/mast-model/src/event.rs` (and rule types in `crates/mast-model/src/rule.rs`). A type only ever gains optional fields.
+Body types are listed in `docs/spec.md` and defined in `crates/killjoy-model/src/event.rs` (and rule types in `crates/killjoy-model/src/rule.rs`). A type only ever gains optional fields.
 
 **Rule model version 2.** `MODEL_VERSION` is 2. Three optional rule fields extend the rule model:
 
@@ -249,7 +249,7 @@ So nobody but the signer's person can keep the signer's own devices blocked by c
 
 ### Using a way through
 
-A block can have a way through: an `unless` with `grants_ms` over `core/attestation` events naming the rule, which the Android app builds and `mast-view` reads back (`docs/node.md`, "Ways through"). A use is a `core/attestation` from a `device` of the rule's subject, in the `rules` stream:
+A block can have a way through: an `unless` with `grants_ms` over `core/attestation` events naming the rule, which the Android app builds and `killjoy-view` reads back (`docs/node.md`, "Ways through"). A use is a `core/attestation` from a `device` of the rule's subject, in the `rules` stream:
 
 ```jsonc
 { "kind": "pass",   "subject": "r_…" }                     // a pass, or an ask that opens after a wait
@@ -257,7 +257,7 @@ A block can have a way through: an `unless` with `grants_ms` over `core/attestat
 { "kind": "earned", "subject": "r_…", "detail": "<what earns it>", "day": ms }  // earned time, once a day
 ```
 
-**A claim counts on its day.** `day` is the start of the rule-day the time was earned in, as the rule's `time` defines it on the claiming device (`mast_engine::day_start`). Engines count any `core/attestation` that has a `day` only while its `received` time (now, for this device's unsent one) falls within the rule-day that contains `day`, in the zone and with the reset the evaluating engine uses for the rule. Nothing is added for slow connections: a claim the relay takes after that day has ended opens nothing and doesn't count against the next day's cap, and one waiting to be sent stops counting when its day ends. A `day` that isn't a whole number counts on no day. An attestation without `day`, such as a claim from a build before December 2026, counts whenever it arrives, as before; builds from before then ignore `day` and still count a late claim.
+**A claim counts on its day.** `day` is the start of the rule-day the time was earned in, as the rule's `time` defines it on the claiming device (`killjoy_engine::day_start`). Engines count any `core/attestation` that has a `day` only while its `received` time (now, for this device's unsent one) falls within the rule-day that contains `day`, in the zone and with the reset the evaluating engine uses for the rule. Nothing is added for slow connections: a claim the relay takes after that day has ended opens nothing and doesn't count against the next day's cap, and one waiting to be sent stops counting when its day ends. A `day` that isn't a whole number counts on no day. An attestation without `day`, such as a claim from a build before December 2026, counts whenever it arrives, as before; builds from before then ignore `day` and still count a late claim.
 
 **Only from the person's own device.** Engines count `core/attestation` events in an `events` source (these kinds, or any other a rule names) only from a `device` client of the rule's subject, in the `rules` stream or the `state` stream, where uses were recorded before December 2026. An app, an agent or a browser can't open a way through, whatever stream it writes to. Nodes check a use before recording it (the cap, the wait, the tag, what was earned) and the local API's generic attestation path refuses these kinds.
 
@@ -291,7 +291,7 @@ Why not `core/attestation`: both engines restrict `core/attestation` in `events`
 - **`core/unlock_request` in `rules`, outside `RULES_LOG_TYPES`.** Putting requests in `rules` lets a minimal-privilege approver agent hold only `read` on `rules` (plus its own `ext` stream) with no access to `summary`, `detail.*`, `state` or other clients' `ext` streams. Leaving `core/unlock_request` out of `RULES_LOG_TYPES` means older builds ignore it without tripping missing-rules blocks; withholding a request is always the stricter side (the block stays up). Only a `device` client of `rule.subject` may send a counting `core/unlock_request`; ingest checks reject requests from apps, agents or other people.
 - **`core/unlock_answer` in the approver's own `ext` stream.** Every client — device, app or agent — already has an `ext` stream it may append to, and every device reads `"*"`. When an `app` or `agent` is admitted, its grant gives it both `append` and `read` on its own derived `ext` stream only (not other clients' `ext` streams; `GrantSummary` continues to report `read: ext` only when a client can read other `ext` streams). That lets a stateless agent read back which requests it has already answered and how much of a rule's cap it has used, while staying cryptographically isolated from usage and other apps.
 
-**How the exit compiles.** An approval way through (`WayHow::Approval { approver, condition }`) compiles to an ordinary `Exit` with `grants_ms: null` and `label: condition` (the plain-text instruction the bound person wrote when making the rule, such as `"500 new words in the thesis doc"`; immutable on the rule, shown to the approver with every request and to the bound person on the block screen, and never interpreted by Mast):
+**How the exit compiles.** An approval way through (`WayHow::Approval { approver, condition }`) compiles to an ordinary `Exit` with `grants_ms: null` and `label: condition` (the plain-text instruction the bound person wrote when making the rule, such as `"500 new words in the thesis doc"`; immutable on the rule, shown to the approver with every request and to the bound person on the block screen, and never interpreted by Killjoy):
 
 ```jsonc
 "unless": {
@@ -354,7 +354,7 @@ Using a rolling window of `opens_minutes` without `grants_ms` (instead of a 60-s
 
 - **Delivery (push notifications, MCP Events SEP-3415, webhooks):** `core/unlock_request` is an ordinary event in `rules`, so `GET /watch` and relay `subscribe` already deliver it live; push/webhook wake-ups only need to watch for `core/unlock_request` without changing the wire format.
 - **Paid exits:** A payment service pairs as an `app` client (`c_pay`) named in `Approver::Client`, with `unless.url` pointing to checkout and `unless.label` stating the price and duration; once paid it publishes `core/unlock_answer` (`decision: "grant"`, `request` optional) to its own `ext` stream.
-- **Hosted connector / partner without a Mast install:** Either pairs as a minimal-grant `app`/`agent` client via `sdk/ts` holding `read: [rules]` + its own `ext` stream key, using the exact same events.
+- **Hosted connector / partner without a Killjoy install:** Either pairs as a minimal-grant `app`/`agent` client via `sdk/ts` holding `read: [rules]` + its own `ext` stream key, using the exact same events.
 
 **Older builds.** A `from_person` rule carries `min_version: 3`, so v1/v2 devices fail closed as a plain block until updated. A `from: "c_…"` rule needs no new rule syntax; setting `min_version: 3` on it ensures every device enforces `request` expiry and single-answer deduplication uniformly (failing closed on older devices), whereas `min_version: 1` lets v1/v2 devices accept the client's `core/unlock_answer` immediately while relying on the approver client to check expiry and deduplication. *(Decision for review: pick `min_version: 3` for all approval exits, or only for `from_person`.)*
 
@@ -411,7 +411,7 @@ Precisely, whether a client holds a valid grant at time T is decided from the re
 
 **When now is.** An event is judged at its `received` time. Anything a client judges "now" (its own grant, which clients are valid, a stream key record before encrypting to it) is judged at its estimate of the relay's clock, but no earlier than the newest `registered_at` among the grants it has listed. The relay's clock has passed every registration, so an estimate a few milliseconds slow must not make a grant registered a moment ago look not yet valid.
 
-**What each reader checks.** The relay, `mast-crypto`'s `GrantSet` (used by the node, `mast-view` and the web app's core) and the TypeScript SDK apply the rules above, and agree on `testdata/vectors/grants.json`.
+**What each reader checks.** The relay, `killjoy-crypto`'s `GrantSet` (used by the node, `killjoy-view` and the web app's core) and the TypeScript SDK apply the rules above, and agree on `testdata/vectors/grants.json`.
 
 - A grant whose person signature is present but doesn't verify under its `person_key`, whose `person` isn't derived from its `person_key`, or that has a person signature but no `person_key`, is malformed. The relay refuses it with `bad_request`; `GrantSet` and the SDK don't take it in.
 - A grant that lacks a person signature it needs (a root grant, or a grant from a root for another person) is refused by the relay with `forbidden`. A reader that is handed one anyway, by a relay it doesn't trust, takes it in but never finds it valid. Its client then holds no grant: the relay refuses its requests, every device drops its events and counts them as dropped, the SDK skips them, and nothing it issued is valid.
@@ -500,7 +500,7 @@ A reader that learns the cut-off from the same listing as the version 1 grants (
 
 What the upgrade doesn't do:
 
-- A client that a root made for another person under version 1 stays valid, and that client's device can issue version 2 grants for that person. The person can see it in `mast devices` and revoke it from any of their devices.
+- A client that a root made for another person under version 1 stays valid, and that client's device can issue version 2 grants for that person. The person can see it in `killjoy devices` and revoke it from any of their devices.
 - A relay run by a root can stamp a version 1 grant it made after the upgrade as registered before the account's first version 2 grant, and so before any check can tell. In accounts made with version 2 no version 1 grant is valid at all, so this applies only to accounts made before.
 - A device still running a version from before this can't read version 2 grants. It drops the events of every client admitted since, including blocks they add, and can't admit anything: the relay refuses its version 1 grants. Update every device.
 - Names in version 1 grants stay where they are, inside the signed bytes the relay stores and lists. Only version 2 grants are free of them.
@@ -510,12 +510,12 @@ What the upgrade doesn't do:
 Every relay request except `GET /v1/time` and the pairing mailbox carries:
 
 ```
-Mast-Client: c_…
-Mast-Time: <ms>
-Mast-Signature: b64(Ed25519 signature)
+Killjoy-Client: c_…
+Killjoy-Time: <ms>
+Killjoy-Signature: b64(Ed25519 signature)
 ```
 
-over `"mast/request/v1\n" + METHOD + "\n" + path-and-query + "\n" + time + "\n" + b64(SHA-256(body bytes))`. The relay rejects a time more than 5 minutes from its own. For WebSocket upgrades the same three values may be sent as query parameters `mast_client`, `mast_time` and `mast_sig`, which are excluded from the signed path: the other parameters keep their order and encoding, and the `?` goes too if none remain. Sign `/v1/accounts/a_…/subscribe?after=5`, then send `/v1/accounts/a_…/subscribe?after=5&mast_client=…&mast_time=…&mast_sig=…`.
+over `"mast/request/v1\n" + METHOD + "\n" + path-and-query + "\n" + time + "\n" + b64(SHA-256(body bytes))`. The relay rejects a time more than 5 minutes from its own. For WebSocket upgrades the same three values may be sent as query parameters `killjoy_client`, `killjoy_time` and `killjoy_sig`, which are excluded from the signed path: the other parameters keep their order and encoding, and the `?` goes too if none remain. Sign `/v1/accounts/a_…/subscribe?after=5`, then send `/v1/accounts/a_…/subscribe?after=5&killjoy_client=…&killjoy_time=…&killjoy_sig=…`.
 
 ## Relay API
 
@@ -625,7 +625,7 @@ signed by `issuer` over `"mast/prune/v1\n" + payload_b64`, and posted by `issuer
 
 It then deletes, in one transaction, `client`'s events in `stream` below `before`, whatever their age, and `client`'s slot-replacement records in that stream, and lowers the client's and the account's stored bytes. It answers as for a prune, with `client_bytes` the cleared client's, and keeps and lists the record as it does prune records, under `client` and `stream`.
 
-**Why no age floor.** The 90-day floor keeps what a device still counts. Nothing a block depends on lives in an app's own `ext` stream: rules, retirements, cancellations, mappings and acceptances are in `rules`, approvals and contributions in `state`, and what the stream holds (the app's own events, proposals and attestations) can change nothing once the client is revoked, since it can't add more. Devices that read the events keep their copies; only a device that joins later never sees them. Devices still agree on everything that counts: what an accepted proposal did is the accepting device's own events in `rules`, and a proposal nobody answered stops being offered once its sender is revoked ("Proposals" above). `mast-node-e2e` checks a device that joins after a revoked agent's stream was cleared against the devices that read it. A rule's `events` source that counted the app's events in a window keeps what each device already holds.
+**Why no age floor.** The 90-day floor keeps what a device still counts. Nothing a block depends on lives in an app's own `ext` stream: rules, retirements, cancellations, mappings and acceptances are in `rules`, approvals and contributions in `state`, and what the stream holds (the app's own events, proposals and attestations) can change nothing once the client is revoked, since it can't add more. Devices that read the events keep their copies; only a device that joins later never sees them. Devices still agree on everything that counts: what an accepted proposal did is the accepting device's own events in `rules`, and a proposal nobody answered stops being offered once its sender is revoked ("Proposals" above). `killjoy-node-e2e` checks a device that joins after a revoked agent's stream was cleared against the devices that read it. A rule's `events` source that counted the app's events in a window keeps what each device already holds.
 
 **What it can't reach.** Only the derived stream, so nothing in `rules`, `state`, `summary` or any `detail` stream: those ids are derived from the account secret with HMAC, and an `ext` id from the client with SHA-256, so neither can be made to equal the other. Only `client`'s own events in it: a device that wrote into an app's stream keeps what it wrote. An agent's blocks and proposals in `rules` stay, and so do the rules logs that decision D checks. Not a device's stream, revoked or not, and not the stream of a client that isn't revoked. An app or agent admitted before `ext` ids were derived has a random stream, which the relay can't tell from `rules`, so it can't be cleared; what it stored stays in the share.
 

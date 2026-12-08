@@ -1,0 +1,38 @@
+[package]
+name = "killjoy-linux"
+description = "Linux platform backend for Killjoy (Hyprland, wlroots, X11, KDE Plasma, GNOME, idle, logind)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "killjoy-linux-probe"
+path = "src/bin/killjoy-linux-probe.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { workspace = true, features = ["clock"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+killjoy-catalog.workspace = true
+killjoy-guard = { workspace = true, features = ["platform"] }
+killjoy-model.workspace = true
+killjoy-platform.workspace = true
+pulseaudio = "0.3"
+rustix = { version = "1", features = ["event", "pipe", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tracing.workspace = true
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+x11rb = { version = "0.13", default-features = false, features = ["dpms", "screensaver"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3"

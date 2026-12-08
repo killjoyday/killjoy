@@ -4,7 +4,7 @@
 
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { b64, base32, concat, fromB64, fromBase32, fromUtf8, hkdf32, randomBytes, sha256, utf8 } from "./encoding.ts";
-import { MastError, malformed } from "./errors.ts";
+import { KilljoyError, malformed } from "./errors.ts";
 import { ACCOUNT_ID, PERSON_ID, STREAM_ID } from "./ids.ts";
 import { type Infer, type Schema, array, integer, object, optional, pattern, string } from "./schema.ts";
 import { ClientKind } from "./signed.ts";
@@ -124,7 +124,7 @@ export class PairingSecret {
    * vectors only.
    */
   #seal(message: unknown, nonce: Uint8Array = randomBytes(NONCE_LEN)): string {
-    if (nonce.length !== NONCE_LEN) throw new MastError("invalid_argument", "a pairing nonce is 12 bytes");
+    if (nonce.length !== NONCE_LEN) throw new KilljoyError("invalid_argument", "a pairing nonce is 12 bytes");
     const ciphertext = chacha20poly1305(this.key(), nonce).encrypt(utf8(JSON.stringify(message)));
     return b64(concat(nonce, ciphertext));
   }
@@ -136,7 +136,7 @@ export class PairingSecret {
       if (bytes.length < NONCE_LEN) throw new Error("too short");
       plaintext = chacha20poly1305(this.key(), bytes.subarray(0, NONCE_LEN)).decrypt(bytes.subarray(NONCE_LEN));
     } catch {
-      throw new MastError("decrypt", "could not decrypt");
+      throw new KilljoyError("decrypt", "could not decrypt");
     }
     let raw: unknown;
     try {

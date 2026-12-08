@@ -1,8 +1,8 @@
-// @mast/client: connect an app or an agent to a Mast account.
+// @killjoy/client: connect an app or an agent to a Killjoy account.
 //
-// `MastClient` is the whole high-level API. The protocol layer underneath
+// `KilljoyClient` is the whole high-level API. The protocol layer underneath
 // (keys, grants, sealing, the relay endpoints) is exported too, for tools
-// that need it; `@mast/client/protocol` has it without the client.
+// that need it; `@killjoy/client/protocol` has it without the client.
 
 export * from "./cache.ts";
 export * from "./client.ts";
@@ -13,4 +13,4 @@ export { IndexedDbStorage } from "./storage-indexeddb.ts";
 export { SealedIndexedDbStorage } from "./storage-sealed.ts";
 
 /** The name this package is published under. A placeholder until one is chosen. */
-export const PACKAGE_NAME = "@mast/client";
+export const PACKAGE_NAME = "@killjoy/client";

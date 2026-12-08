@@ -17,7 +17,7 @@ export const SIGNUP_TICKET_JTI = /^[A-Za-z0-9_-]{1,64}$/;
 export const MAX_ENVELOPE_BYTES = 64 * 1024;
 export const MAX_EVENTS_PER_APPEND = 256;
 export const MAX_READ_LIMIT = 1000;
-/** How far a request's Mast-Time may be from the relay's clock. */
+/** How far a request's Killjoy-Time may be from the relay's clock. */
 export const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 /** Longest grant chain, counting the root and the leaf. */
 export const MAX_CHAIN = 4;
@@ -155,7 +155,7 @@ export function requestSigningInput(
 }
 
 /**
- * Strips `mast_client`, `mast_time` and `mast_sig` from a WebSocket upgrade
+ * Strips `killjoy_client`, `killjoy_time` and `killjoy_sig` from a WebSocket upgrade
  * `pathAndQuery`, leaving all other query parameters in their original order
  * and encoding (and removing `?` if none remain).
  */
@@ -178,9 +178,9 @@ export function stripAuthQuery(pathAndQuery: string): {
     const eq = part.indexOf("=");
     const key = eq === -1 ? part : part.slice(0, eq);
     const val = eq === -1 ? "" : part.slice(eq + 1);
-    if (key === "mast_client") client ??= val;
-    else if (key === "mast_time") time ??= val;
-    else if (key === "mast_sig") sig ??= val;
+    if (key === "killjoy_client") client ??= val;
+    else if (key === "killjoy_time") time ??= val;
+    else if (key === "killjoy_sig") sig ??= val;
     else kept.push(part);
   }
   return {

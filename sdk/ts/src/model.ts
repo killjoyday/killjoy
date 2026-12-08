@@ -1,5 +1,5 @@
 // Core event and rule types: the `data` of a body whose type starts with
-// `core/`. They mirror `crates/mast-model/src/event.rs` and `rule.rs`, which
+// `core/`. They mirror `crates/killjoy-model/src/event.rs` and `rule.rs`, which
 // are the source of truth. test/unit/model.test.ts checks every schema here
 // against samples the Rust model serializes (testdata/vectors/model.json), in
 // both directions, so a field or variant added on either side fails a test
@@ -8,7 +8,7 @@
 // Each name is both a schema (a value, used to check JSON from outside) and
 // the type of what that schema accepts.
 
-import { MastError } from "./errors.ts";
+import { KilljoyError } from "./errors.ts";
 import { CLIENT_ID, ENFORCED_RULE_ID, EVENT_ID, PERSON_ID, RULE_ID, STREAM_ID } from "./ids.ts";
 import {
   type Infer,
@@ -289,8 +289,8 @@ export type Rule = Infer<typeof Rule>;
 /** A rule as a caller may write it: every field with a default may be left out. */
 export type RuleInput = InferInput<typeof Rule>;
 
-function invalidRule(detail: string): MastError {
-  return new MastError("invalid_argument", `invalid rule: ${detail}`);
+function invalidRule(detail: string): KilljoyError {
+  return new KilljoyError("invalid_argument", `invalid rule: ${detail}`);
 }
 
 function conditionRequiredVersion(condition: Condition): number {

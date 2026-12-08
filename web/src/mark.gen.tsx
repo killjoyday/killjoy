@@ -1,6 +1,6 @@
 // Written by scripts/icons.mjs: change the drawing there.
 
-/** The Mast mark in the text's colour, for beside the name. */
+/** The Killjoy mark in the text's colour, for beside the name. */
 export function Mark() {
   return (
     <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">

@@ -1,7 +1,7 @@
 // An app that adds its own events: a workout tracker logging each finished
 // workout.
 //
-//   MAST_RELAY=https://relay.example node examples/workout-logger.ts 35 run
+//   KILLJOY_RELAY=https://relay.example node examples/workout-logger.ts 35 run
 //
 // The first run prints a pairing code and waits to be admitted. Any grant
 // will do: every app gets a stream of its own to write to, and needs to read
@@ -12,7 +12,7 @@
 // hour a day, unless at least 30 workout minutes were logged today, which
 // lifts the block for an hour.
 
-import { type MastClient, type Published, type RuleInput } from "../src/index.ts";
+import { type KilljoyClient, type Published, type RuleInput } from "../src/index.ts";
 import { connect } from "./connect.ts";
 
 export const WORKOUT_FINISHED = "app.workout/finished";
@@ -23,7 +23,7 @@ export interface Workout {
   kind: string;
 }
 
-export function logWorkout(client: MastClient, workout: Workout): Promise<Published> {
+export function logWorkout(client: KilljoyClient, workout: Workout): Promise<Published> {
   return client.publish(WORKOUT_FINISHED, workout);
 }
 

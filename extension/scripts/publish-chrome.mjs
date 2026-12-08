@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Uploads (and optionally submits for review) Mast's packaged Chromium extension
+// Uploads (and optionally submits for review) Killjoy's packaged Chromium extension
 // to the Chrome Web Store using Chrome Web Store API v2.
 //
 // API documentation (checked against developer.chrome.com):
@@ -47,7 +47,7 @@ const REQUIRED_ENV = [
 ];
 
 export function parseArgs(argv) {
-  let zipPath = path.join(extRoot, "dist", `mast-chromium-${pkg.version}.zip`);
+  let zipPath = path.join(extRoot, "dist", `killjoy-chromium-${pkg.version}.zip`);
   let publish = false;
   let status = false;
   let zipExplicit = false;

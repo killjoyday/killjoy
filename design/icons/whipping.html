@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mast icon: Whipping in colours and styles</title>
+<title>Killjoy icon: Whipping in colours and styles</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -39,12 +39,12 @@
 </style>
 </head>
 <body>
-<p class="intro">Whipping, first in twenty colourings and then in ten styles. The drawing in the colour section is the one you chose, unchanged: only the three colours move. In the style section the idea stays (a mast with a tight binding in the middle) and the way it is drawn changes. Each style is shown as the app icon on night and on paper, in Android's round mask, and at 40 and 24 pixels.</p>
-<p class="intro" style="color:var(--fg)">For colour my pick is still <b>Night</b>, the one the apps already use, with <b>Forest</b> as the alternative if you want Mast to look less like a developer tool: green and brass read as a boat and as something calm. On light grounds <b>Paper with red</b> is the strongest, since a red whipping is what rope actually has. For style I would stay with <b>Flat</b> for every small size and consider <b>Twisted</b> for the large icon only: it is the one style that makes the cord unmistakably rope, and it falls back to Flat by itself when small. <b>Shaded</b> is the most finished-looking as a phone icon, and <b>Line</b> is the one to keep for a toolbar or a tray, where it sits with other outline icons.</p>
+<p class="intro">Whipping, first in twenty colourings and then in ten styles. The drawing in the colour section is the one you chose, unchanged: only the three colours move. In the style section the idea stays (a killjoy with a tight binding in the middle) and the way it is drawn changes. Each style is shown as the app icon on night and on paper, in Android's round mask, and at 40 and 24 pixels.</p>
+<p class="intro" style="color:var(--fg)">For colour my pick is still <b>Night</b>, the one the apps already use, with <b>Forest</b> as the alternative if you want Killjoy to look less like a developer tool: green and brass read as a boat and as something calm. On light grounds <b>Paper with red</b> is the strongest, since a red whipping is what rope actually has. For style I would stay with <b>Flat</b> for every small size and consider <b>Twisted</b> for the large icon only: it is the one style that makes the cord unmistakably rope, and it falls back to Flat by itself when small. <b>Shaded</b> is the most finished-looking as a phone icon, and <b>Line</b> is the one to keep for a toolbar or a tray, where it sits with other outline icons.</p>
 
 <div class="strip" style="border-top:0;padding-top:0">
   <h2>Colour</h2>
-  <p>Named by the ground. Each lists the mast and then the cord.</p>
+  <p>Named by the ground. Each lists the killjoy and then the cord.</p>
   <h3>On dark</h3>
   <div class="row" id="dark"></div>
   <h3>On light</h3>
@@ -65,7 +65,7 @@
 </div>
 
 <script>
-// Whipping's geometry on a 64-unit grid: the mast, and wraps from x0 to x1
+// Whipping's geometry on a 64-unit grid: the killjoy, and wraps from x0 to x1
 // whose left ends are at `ys` and which rise by `rise`. Below 32 pixels the
 // mark uses three heavier wraps.
 const BIG = { mx: 27, mw: 10, my: 7, mh: 50, ys: [27, 32.5, 38, 43.5], x0: 22.5, x1: 41.5, rise: 5, w: 3.4, gap: 6.4 };
@@ -75,13 +75,13 @@ let uid = 0;
 const wrap = (g, y) => `M${g.x0} ${y} L${g.x1} ${y - g.rise}`;
 const stroke = (d, colour, w, cap = 'round', extra = '') =>
   `<path d="${d}" fill="none" stroke="${colour}" stroke-width="${w}" stroke-linecap="${cap}" stroke-linejoin="round" ${extra}/>`;
-const mast = (c, g, rx = 2.5) =>
+const killjoy = (c, g, rx = 2.5) =>
   `<rect x="${g.mx}" y="${g.my}" width="${g.mw}" height="${g.mh}" rx="${rx}" fill="${c.fg}"/>`;
-// A cord laid over the mast: a gap in the ground's colour, then the cord.
+// A cord laid over the killjoy: a gap in the ground's colour, then the cord.
 const cords = (c, g, d = (y) => wrap(g, y), w = g.w, gap = g.gap) =>
   g.ys.map((y) => stroke(d(y), c.bg, gap)).join('') + g.ys.map((y) => stroke(d(y), c.accent, w)).join('');
 
-const flat = (c, g) => mast(c, g) + cords(c, g);
+const flat = (c, g) => killjoy(c, g) + cords(c, g);
 
 const styles = [
   {
@@ -92,11 +92,11 @@ const styles = [
   },
   {
     name: 'Soft',
-    note: 'The mast is a full pill and the cords bow a little, as cord round a spar does.',
-    why: 'Friendlier, and the bow says the mast is round without any shading. It gives up some of the crispness at 24 pixels, where the curve is one pixel.',
+    note: 'The killjoy is a full pill and the cords bow a little, as cord round a spar does.',
+    why: 'Friendlier, and the bow says the killjoy is round without any shading. It gives up some of the crispness at 24 pixels, where the curve is one pixel.',
     draw: (c, g) => {
       const d = (y) => `M${g.x0} ${y} Q32 ${y - g.rise / 2 + 2} ${g.x1} ${y - g.rise}`;
-      return mast(c, g, g.mw / 2) + cords(c, g, d, g.w * 1.1);
+      return killjoy(c, g, g.mw / 2) + cords(c, g, d, g.w * 1.1);
     },
   },
   {
@@ -115,7 +115,7 @@ const styles = [
   },
   {
     name: 'Line',
-    note: 'The mast in outline, and everything one weight.',
+    note: 'The killjoy in outline, and everything one weight.',
     why: 'Sits beside system icons in a toolbar, a tray or a settings list, and works in one colour. As an app icon it is the lightest of the ten and fades on a busy home screen.',
     draw: (c, g) => {
       const sw = g === SMALL ? 3.8 : 2.5;
@@ -144,22 +144,22 @@ const styles = [
             .join(''),
         )
         .join('');
-      return mast(c, g) + cords(c, g, (y) => wrap(g, y), w, 6.6) + marks;
+      return killjoy(c, g) + cords(c, g, (y) => wrap(g, y), w, 6.6) + marks;
     },
   },
   {
     name: 'Shaded',
-    note: 'One side of the mast in shade, a shadow under each cord, and a highlight along it.',
+    note: 'One side of the killjoy in shade, a shadow under each cord, and a highlight along it.',
     why: 'Depth without a gradient ground: the shadow does the job the gap does elsewhere. It looks the most like a finished phone icon, and it is the hardest to reduce to one colour.',
     draw: (c, g) => {
       const id = `s${uid++}`;
       const at = (y, t) => `${g.x0 + t * (g.x1 - g.x0)} ${y - t * g.rise - g.w * 0.22}`;
       const lit = (y) => `M${at(y, 0.1)} L${at(y, 0.9)}`;
-      // A light mast gets a darker side; a dark one, where black wouldn't show, a lighter one.
+      // A light killjoy gets a darker side; a dark one, where black wouldn't show, a lighter one.
       const side = c.light ? ['#fff', 0.16] : ['#000', 0.17];
       return (
         `<defs><clipPath id="${id}"><rect x="${g.mx}" y="${g.my}" width="${g.mw}" height="${g.mh}" rx="2.5"/></clipPath></defs>` +
-        mast(c, g) +
+        killjoy(c, g) +
         `<g clip-path="url(#${id})">` +
         `<rect x="${g.mx + g.mw * 0.6}" y="${g.my}" width="${g.mw * 0.4}" height="${g.mh}" fill="${side[0]}" opacity="${side[1]}"/>` +
         g.ys.map((y) => stroke(wrap(g, y + 1.5), '#000', g.w, 'round', 'opacity="0.3"')).join('') +
@@ -171,7 +171,7 @@ const styles = [
   },
   {
     name: 'Heeled',
-    note: 'Flat, leaning thirteen degrees, as a mast does under sail.',
+    note: 'Flat, leaning thirteen degrees, as a killjoy does under sail.',
     why: 'Movement, and it stops the mark being a plain upright bar. The cost is that the lean and the slant of the cords fight each other, and it no longer centres neatly in a circle.',
     draw: (c, g) => `<g transform="rotate(13 32 32)">${flat(c, g)}</g>`,
   },
@@ -190,11 +190,11 @@ const styles = [
   {
     name: 'Full bleed',
     note: 'The cords run off both edges of the icon.',
-    why: 'A poster: bold, and unlike any other app icon. But the cord stops being something tied round the mast and becomes a sash across the tile, so it loses the idea it started from.',
+    why: 'A poster: bold, and unlike any other app icon. But the cord stops being something tied round the killjoy and becomes a sash across the tile, so it loses the idea it started from.',
     draw: (c, g) => {
       const slope = g.rise / (g.x1 - g.x0);
       const d = (y) => `M-6 ${y + slope * (g.x0 + 6)} L70 ${y - slope * (70 - g.x0)}`;
-      return mast(c, g) + cords(c, g, d);
+      return killjoy(c, g) + cords(c, g, d);
     },
   },
   {
@@ -208,7 +208,7 @@ const styles = [
         `<defs><linearGradient id="${id}" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>` +
         `<mask id="${id}m"><rect width="64" height="64" fill="#fff"/>${g.ys.map((y) => stroke(wrap(g, y), '#000', g.gap)).join('')}</mask></defs>` +
         `<rect width="64" height="64" fill="url(#${id})"/>` +
-        `<g mask="url(#${id}m)">${mast(c, g)}</g>` +
+        `<g mask="url(#${id}m)">${killjoy(c, g)}</g>` +
         g.ys.map((y) => stroke(wrap(g, y), c.accent, g.w)).join('')
       );
     },

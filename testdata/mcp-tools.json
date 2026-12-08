@@ -1080,7 +1080,7 @@
       "properties": {
         "rule": {
           "$ref": "#/$defs/RuleInputSchema",
-          "description": "A Mast rule of kind `block`. `id`, `owner` and `subject` may be left out."
+          "description": "A Killjoy rule of kind `block`. `id`, `owner` and `subject` may be left out."
         }
       },
       "required": [
@@ -2822,7 +2822,7 @@
     "name": "list_unlock_requests"
   },
   {
-    "description": "Search Mast's built-in catalogue of category paths, services, domains and site sections. Call this before writing rules or category mappings so you use valid category paths and service names.",
+    "description": "Search Killjoy's built-in catalogue of category paths, services, domains and site sections. Call this before writing rules or category mappings so you use valid category paths and service names.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {

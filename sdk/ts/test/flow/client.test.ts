@@ -1,12 +1,12 @@
-// MastClient against a running relay, with a TestDevice as the account's
+// KilljoyClient against a running relay, with a TestDevice as the account's
 // device: joining, reading, writing, the limits of a grant, and what happens
 // when keys rotate or the grant is taken away.
 
 import { describe, expect, test } from "vitest";
 import {
-  type MastEvent,
-  MastClient,
-  MastError,
+  type KilljoyEvent,
+  KilljoyClient,
+  KilljoyError,
   MemoryStorage,
   NotAllowedError,
   type SkippedEvent,
@@ -29,13 +29,13 @@ import { RELAY, SIGNUP_TOKEN, until } from "../support/env.ts";
 
 const HOUR = 3_600_000;
 
-async function failure(promise: Promise<unknown>): Promise<MastError> {
+async function failure(promise: Promise<unknown>): Promise<KilljoyError> {
   const error = await promise.then(
     () => undefined,
     (e: unknown) => e,
   );
-  expect(error).toBeInstanceOf(MastError);
-  return error as MastError;
+  expect(error).toBeInstanceOf(KilljoyError);
+  return error as KilljoyError;
 }
 
 async function collect<T>(events: AsyncIterable<T>): Promise<T[]> {
@@ -51,8 +51,8 @@ async function join(
   kind: "app" | "agent",
   admit: Parameters<TestDevice["admit"]>[1] = {},
   storage = new MemoryStorage(),
-): Promise<MastClient> {
-  const client = await MastClient.open({ storage });
+): Promise<KilljoyClient> {
+  const client = await KilljoyClient.open({ storage });
   const { code } = await client.startPairing({ relay: RELAY, name: `test ${kind}`, kind });
   await device.admit(code, admit);
   await client.waitForAdmission({ pollMs: 20 });
@@ -70,7 +70,7 @@ describe("joining", () => {
   test("an app pairs, is admitted, and survives a restart", async () => {
     const device = await newDevice();
     const storage = new MemoryStorage();
-    const client = await MastClient.open({ storage });
+    const client = await KilljoyClient.open({ storage });
     expect(client.state).toBe("new");
     expect(() => client.access()).toThrow(/not joined/);
 
@@ -80,7 +80,7 @@ describe("joining", () => {
     expect(client.state).toBe("pairing");
 
     // The process restarts while the person is finding their phone.
-    const reopened = await MastClient.open({ storage });
+    const reopened = await KilljoyClient.open({ storage });
     expect(reopened.clientId).toBe(client.clientId);
     expect(reopened.state).toBe("pairing");
     expect(reopened.pendingPairing()).toEqual(pairing);
@@ -111,7 +111,7 @@ describe("joining", () => {
     expect(reopened.pendingPairing()).toBeUndefined();
 
     // And again, now joined: the account comes back from storage.
-    const later = await MastClient.open({ storage });
+    const later = await KilljoyClient.open({ storage });
     expect(later.state).toBe("joined");
     expect(later.access().ownStream).toBe(admitted.stream);
     expect(later.clients().map(({ kind, valid }) => ({ kind, valid }))).toEqual([
@@ -121,7 +121,7 @@ describe("joining", () => {
   });
 
   test("waiting can be aborted, and a code nobody answers expires", async () => {
-    const client = await MastClient.open({ storage: new MemoryStorage() });
+    const client = await KilljoyClient.open({ storage: new MemoryStorage() });
     await client.startPairing({ relay: RELAY, name: "nobody answers" });
     const abort = new AbortController();
     setTimeout(() => abort.abort(), 100);
@@ -131,7 +131,7 @@ describe("joining", () => {
     // Eleven minutes later by this client's clock.
     const storage = new MemoryStorage();
     let now = Date.now();
-    const slow = await MastClient.open({ storage, now: () => now });
+    const slow = await KilljoyClient.open({ storage, now: () => now });
     await slow.startPairing({ relay: RELAY, name: "too slow" });
     now += 11 * 60_000;
     expect((await failure(slow.waitForAdmission({ pollMs: 20 }))).code).toBe("pairing_expired");
@@ -140,8 +140,8 @@ describe("joining", () => {
 
   test("a response that grants another client is refused", async () => {
     const device = await newDevice();
-    const victim = await MastClient.open({ storage: new MemoryStorage() });
-    const other = await MastClient.open({ storage: new MemoryStorage() });
+    const victim = await KilljoyClient.open({ storage: new MemoryStorage() });
+    const other = await KilljoyClient.open({ storage: new MemoryStorage() });
     const mine = await victim.startPairing({ relay: RELAY, name: "victim" });
     const theirs = await other.startPairing({ relay: RELAY, name: "other" });
     await device.admit(theirs.code);
@@ -176,7 +176,7 @@ describe("the cut-off in the pairing answer", () => {
 
   async function joinThrough(device: TestDevice, byMs: number, admit: Parameters<TestDevice["admit"]>[1] = {}) {
     const storage = new MemoryStorage();
-    const client = await MastClient.open({ storage, fetch: restamping(() => device.client, byMs) });
+    const client = await KilljoyClient.open({ storage, fetch: restamping(() => device.client, byMs) });
     const { code } = await client.startPairing({ relay: RELAY, name: "restamped", kind: "app" });
     await device.admit(code, admit);
     return { client, storage, joined: client.waitForAdmission({ pollMs: 20 }) };
@@ -189,7 +189,7 @@ describe("the cut-off in the pairing answer", () => {
     expect((await joined).problems).toEqual([]);
     expect(client.accountRecords().firstV2).toBe(truth);
     // Saved when it joined, not only on a later load.
-    expect(JSON.parse((await storage.get("mast/account"))!).first_v2).toBe(truth);
+    expect(JSON.parse((await storage.get("killjoy/account"))!).first_v2).toBe(truth);
   });
 
   // Moved a millisecond later, as withholding the account's first version 2
@@ -206,7 +206,7 @@ describe("the cut-off in the pairing answer", () => {
       expect(refused.message).toContain("contradicts the cut-off");
       expect(refused.message).toContain(saying);
       expect(client.state).toBe("pairing");
-      expect(await storage.get("mast/account")).toBeUndefined();
+      expect(await storage.get("killjoy/account")).toBeUndefined();
     });
   }
 
@@ -216,7 +216,7 @@ describe("the cut-off in the pairing answer", () => {
     const { client, storage, joined } = await joinThrough(device, 1, { withoutCutOff: true });
     await joined;
     expect(client.accountRecords().firstV2).toBe(truth + 1);
-    expect(JSON.parse((await storage.get("mast/account"))!).first_v2).toBe(truth + 1);
+    expect(JSON.parse((await storage.get("killjoy/account"))!).first_v2).toBe(truth + 1);
   });
 });
 
@@ -389,7 +389,7 @@ describe("writing", () => {
     expect(read.map((e) => e.data)).toEqual([rule]);
 
     // Over the cap in each way a block can be.
-    const cases: [Parameters<MastClient["addBlock"]>[0], RegExp][] = [
+    const cases: [Parameters<KilljoyClient["addBlock"]>[0], RegExp][] = [
       [block(25 * HOUR), /retirement delay of 25 hours/],
       [{ ...block(HOUR), retire: { delay_ms: HOUR, not_before: Date.now() + 7 * 24 * HOUR } }, /fixed time/],
       [{ ...block(HOUR), retire: { delay_ms: HOUR, approver: device.person } }, /approval/],
@@ -516,7 +516,7 @@ describe("following", () => {
     const summary = device.streamId("summary");
     await device.publish(summary, "core/total", { day: "2026-12-06", category: "video", seconds: 60 }, { slot: "a" });
     const client = await join(device, "app");
-    const seen: MastEvent[] = [];
+    const seen: KilljoyEvent[] = [];
     const skipped: SkippedEvent[] = [];
     const subscription = client.subscribe({
       streams: ["summary"],
@@ -626,7 +626,7 @@ describe("following", () => {
 
   test("publishing after a rotation uses the new key", async () => {
     const device = await newDevice();
-    const fresh = await MastClient.open({ storage: new MemoryStorage(), freshnessMs: 0 });
+    const fresh = await KilljoyClient.open({ storage: new MemoryStorage(), freshnessMs: 0 });
     const { code } = await fresh.startPairing({ relay: RELAY, name: "always fresh" });
     await device.admit(code);
     await fresh.waitForAdmission({ pollMs: 20 });
@@ -642,7 +642,7 @@ describe("following", () => {
     const storage = new MemoryStorage();
     const client = await join(device, "app", {}, storage);
     await client.publish("app.test/before");
-    let ended: MastError | undefined;
+    let ended: KilljoyError | undefined;
     const subscription = client.subscribe({ onEvent: () => {}, onEnd: (error) => (ended = error) });
     await device.revoke(client.clientId);
     expect((await subscription.ended)?.code).toBe("revoked");
@@ -650,7 +650,7 @@ describe("following", () => {
     expect((await failure(client.refresh())).code).toBe("revoked");
     expect((await failure(client.publish("app.test/after"))).code).toBe("revoked");
     expect((await failure(collect(client.events()))).code).toBe("revoked");
-    expect((await failure(MastClient.open({ storage }))).code).toBe("revoked");
+    expect((await failure(KilljoyClient.open({ storage }))).code).toBe("revoked");
     // The device rotated what the client could read.
     expect((await device.events()).map((event) => event.body.type)).toContain("app.test/before");
   });
@@ -662,7 +662,7 @@ describe("following", () => {
     expect(client.access().expiresAt).toBe(expiresAt);
     await client.publish("app.test/in-time");
     const error = await until(
-      () => client.refresh().then(() => undefined, (e: unknown) => e as MastError),
+      () => client.refresh().then(() => undefined, (e: unknown) => e as KilljoyError),
       "the grant to expire",
       40_000,
     );

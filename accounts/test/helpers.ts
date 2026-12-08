@@ -142,7 +142,7 @@ export class TestBrowser {
   }
 }
 
-export function makeSampleBundle(relay = "https://relay.mast.day") {
+export function makeSampleBundle(relay = "https://relay.killjoy.day") {
   const accountId = "a_" + base32(randomBytes(16));
   const personSeed = randomBytes(32);
   const personPub = ed25519.getPublicKey(personSeed);

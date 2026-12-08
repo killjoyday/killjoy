@@ -1,20 +1,20 @@
 # The Linux guard
 
-On Linux, `mastd` is a user service that watches the window in front and closes or hides what is blocked. Two things get around that: a program can use the network whatever window is in front, and the person can stop the service.
+On Linux, `killjoyd` is a user service that watches the window in front and closes or hides what is blocked. Two things get around that: a program can use the network whatever window is in front, and the person can stop the service.
 
-`mast-guard` (`crates/mast-guard`) is a small root service that closes both as far as a design can without pretending. It enforces on the network, per user, and it keeps restrictions standing when `mastd` is stopped, killed or lied about.
+`killjoy-guard` (`crates/killjoy-guard`) is a small root service that closes both as far as a design can without pretending. It enforces on the network, per user, and it keeps restrictions standing when `killjoyd` is stopped, killed or lied about.
 
-`mastd` talks to it automatically whenever `/run/mast-guard/guard.sock` is present (or a socket is given via `--guard-socket` / `MAST_GUARD_SOCKET` / `guard_socket`), and stays unchanged when no guard is installed or `--no-guard` is set.
+`killjoyd` talks to it automatically whenever `/run/killjoy-guard/guard.sock` is present (or a socket is given via `--guard-socket` / `KILLJOY_GUARD_SOCKET` / `guard_socket`), and stays unchanged when no guard is installed or `--no-guard` is set.
 
 ## The split
 
 | | Runs as | Does |
 |---|---|---|
-| `mastd` | the user | Everything it does today. Also tells the guard, at least every 15 seconds, what should be restricted now and how long each restriction is certain to last. |
-| `mast-guard` | root, with `CAP_NET_ADMIN`, `CAP_SETUID`, `CAP_SETGID` only | Holds leases, turns them into firewall rules for that user, notices when `mastd` goes quiet, and records what it sees. |
+| `killjoyd` | the user | Everything it does today. Also tells the guard, at least every 15 seconds, what should be restricted now and how long each restriction is certain to last. |
+| `killjoy-guard` | root, with `CAP_NET_ADMIN`, `CAP_SETUID`, `CAP_SETGID` only | Holds leases, turns them into firewall rules for that user, notices when `killjoyd` goes quiet, and records what it sees. |
 | DNS worker | an unprivileged account, child of the guard | The filtering resolver. All DNS parsing is here. |
 
-The guard knows nothing about rules, events, keys or the relay. It trusts `mastd` to tighten at once and never to loosen.
+The guard knows nothing about rules, events, keys or the relay. It trusts `killjoyd` to tighten at once and never to loosen.
 
 ### Leases
 
@@ -26,16 +26,16 @@ A lease is a restriction and a hold.
 | `slow_network { kbps }` | At most this rate in each direction. |
 | `lock_out { allow_domains }` | No traffic except to these domains and their subdomains. |
 
-The hold (`hold_ms`) is how long from now the guard keeps the lease whatever anyone says afterwards. `mastd` gets it from the engine: a lock that ends at 9 pm holds until 9 pm, a daily limit until the 4 am reset, a block whose rule needs 24 hours to retire holds for 24 hours from every renewal.
+The hold (`hold_ms`) is how long from now the guard keeps the lease whatever anyone says afterwards. `killjoyd` gets it from the engine: a lock that ends at 9 pm holds until 9 pm, a daily limit until the 4 am reset, a block whose rule needs 24 hours to retire holds for 24 hours from every renewal.
 
-- **`mastd` sends the whole wanted set each time** (`set`). There is no "release" message.
+- **`killjoyd` sends the whole wanted set each time** (`set`). There is no "release" message.
 - **A lease stands while it is inside its hold or the latest `set` asked for it.** Leaving a lease out releases it only once its hold is over; before that it shows as "no longer asked for, held for another 3 h".
 - **Asking again can only move a hold later.**
 - **A lease is its restriction.** There are no lease ids to reuse, so nothing can be swapped for something weaker under the same name. A different restriction is a different lease, and the old one stands until its own hold ends.
 - **Several leases combine to the strictest:** blocked domains add up, the lowest rate wins, and lock-outs allow only what all of them allow.
-- **Restrictions with no known end** (a rule with an exit, a context condition, a zero retirement delay) get `hold_ms: 0`. They stand while `mastd` keeps asking, and silence doesn't end them (next section).
+- **Restrictions with no known end** (a rule with an exit, a context condition, a zero retirement delay) get `hold_ms: 0`. They stand while `killjoyd` keeps asking, and silence doesn't end them (next section).
 
-Leases are saved to `/var/lib/mast-guard/state.json` on every change and read back at start, so they survive a restart and a reboot. Ends are kept on the wall clock. While the guard runs it compares the wall clock with the boot clock; if the wall clock is set by more than two minutes, every end moves by the same amount and the jump is recorded, so setting the clock forward doesn't shorten a lease.
+Leases are saved to `/var/lib/killjoy-guard/state.json` on every change and read back at start, so they survive a restart and a reboot. Ends are kept on the wall clock. While the guard runs it compares the wall clock with the boot clock; if the wall clock is set by more than two minutes, every end moves by the same amount and the jump is recorded, so setting the clock forward doesn't shorten a lease.
 
 At most 64 leases per user, 256 domains per lease, 400 days per hold.
 
@@ -44,21 +44,21 @@ At most 64 leases per user, 256 domains per lease, 400 days per hold.
 Silence is not a `set`. If no `set` arrives for 45 seconds while the user is logged in (`/run/systemd/users/<uid>` exists), the guard:
 
 1. records `service_silent`;
-2. runs the restart command (`systemctl --user --machine=<uid>@.host start mastd.service`) and again every 30 seconds;
-3. keeps every lease `mastd` last asked for, including those past their hold;
+2. runs the restart command (`systemctl --user --machine=<uid>@.host start killjoyd.service`) and again every 30 seconds;
+3. keeps every lease `killjoyd` last asked for, including those past their hold;
 4. cuts the user's network down to the always-allowed hosts (the relay) and records `silence_lockout`: at once if any lease stands, after three minutes if none does.
 
 The first `set` afterwards lifts the lock-out and records `service_returned` with how long the silence lasted.
 
-Step 4 is what makes stopping `mastd` pointless even when nothing is leased yet, which is the case that matters: stopping the service before a limit is reached would otherwise stop the counting. `silence.policy` in the configuration can soften it: `hold` does steps 1 to 3 only, and `release` lets leases past their hold end after the grace period (not fail-closed; for a machine where being stuck matters more).
+Step 4 is what makes stopping `killjoyd` pointless even when nothing is leased yet, which is the case that matters: stopping the service before a limit is reached would otherwise stop the counting. `silence.policy` in the configuration can soften it: `hold` does steps 1 to 3 only, and `release` lets leases past their hold end after the grace period (not fail-closed; for a machine where being stuck matters more).
 
-Silence is measured on a clock that stops during suspend, so waking a laptop isn't mistaken for it. A user who isn't logged in isn't silent; what `mastd` last asked for stands until it comes back and says otherwise.
+Silence is measured on a clock that stops during suspend, so waking a laptop isn't mistaken for it. A user who isn't logged in isn't silent; what `killjoyd` last asked for stands until it comes back and says otherwise.
 
 The guard also cuts a user down to the always-allowed hosts when its saved state was unreadable (until that user's next `set`, which restores what should stand) and when a `set` asked for more leases than fit.
 
 ## Network enforcement
 
-Everything is one nftables table, `inet mast_guard`, replaced whole in one transaction whenever the plan changes. Rules match the uid that owns the socket (`meta skuid`), in the output hook, so other users and system services never enter them. The uid rather than a cgroup, because a user owns their own cgroup subtree and can move a process around in it, but can't shed their uid. For a restricted user:
+Everything is one nftables table, `inet killjoy_guard`, replaced whole in one transaction whenever the plan changes. Rules match the uid that owns the socket (`meta skuid`), in the output hook, so other users and system services never enter them. The uid rather than a cgroup, because a user owns their own cgroup subtree and can move a process around in it, but can't shed their uid. For a restricted user:
 
 ```
 chain dns  (nat, output)     that user's port 53, TCP and UDP, IPv4 and IPv6 -> the guard's resolver on loopback
@@ -111,22 +111,22 @@ Said plainly, because a blocker's worth is how hard it is to get around.
 
 ## Keeping the service alive
 
-The user's `mastd` unit should have `Restart=always`, which covers a kill. The guard covers the rest (stop, disable, mask) through silence, above: it runs the restart command, records the silence, and applies the fail-closed network state.
+The user's `killjoyd` unit should have `Restart=always`, which covers a kill. The guard covers the rest (stop, disable, mask) through silence, above: it runs the restart command, records the silence, and applies the fail-closed network state.
 
-**What the person sees.** Names stop resolving and connections are refused. `mast-guard status` works without `mastd` and says why:
+**What the person sees.** Names stop resolving and connections are refused. `killjoy-guard status` works without `killjoyd` and says why:
 
 ```
-Mast guard, user 1000
-  Network limited to the always-allowed hosts: mastd has been silent for 4 min.
-  It lifts when mastd is running again: systemctl --user start mastd
+Killjoy guard, user 1000
+  Network limited to the always-allowed hosts: killjoyd has been silent for 4 min.
+  It lifts when killjoyd is running again: systemctl --user start killjoyd
   block youtube.com and 3 more: held for at least 5 h 12 min
 ```
 
-**Recovering from a genuine fault.** If `mastd` is broken and won't start, `sudo mast-guard recover --user <uid>` lifts the guard's own lock-outs for an hour (`--minutes`, at most four hours) and releases leases that only silence was holding. It never touches a lease inside its hold. It needs root and is recorded, so a partner sees it; it is a way out of a fault, not a quiet one. The relay stays reachable throughout, so a working `mastd` can always sync.
+**Recovering from a genuine fault.** If `killjoyd` is broken and won't start, `sudo killjoy-guard recover --user <uid>` lifts the guard's own lock-outs for an hour (`--minutes`, at most four hours) and releases leases that only silence was holding. It never touches a lease inside its hold. It needs root and is recorded, so a partner sees it; it is a way out of a fault, not a quiet one. The relay stays reachable throughout, so a working `killjoyd` can always sync.
 
 ## The protocol
 
-A Unix stream socket, `/run/mast-guard/guard.sock`, mode 0666. One JSON object per line each way, at most 64 KiB.
+A Unix stream socket, `/run/killjoy-guard/guard.sock`, mode 0666. One JSON object per line each way, at most 64 KiB.
 
 - **Who is speaking comes from the kernel** (`SO_PEERCRED`), never from the message. A uid the guard doesn't manage is answered `forbidden` and closed before anything it sent is read. A managed uid can only affect itself. `recover` and `uninstall` are for uid 0.
 - **Versioned:** every message carries `"v": 1`; anything else is refused with `version`.
@@ -134,11 +134,11 @@ A Unix stream socket, `/run/mast-guard/guard.sock`, mode 0666. One JSON object p
 - **Four connections per uid**, closed after two idle minutes.
 
 ```jsonc
-// mastd -> guard
+// killjoyd -> guard
 {"v":1,"op":{"set":{"leases":[
   {"restriction":{"block_domains":{"domains":["youtube.com","youtu.be"]}},"hold_ms":18720000},
   {"restriction":{"slow_network":{"kbps":64}},"hold_ms":0}]}}}
-// guard -> mastd, once the firewall holds it
+// guard -> killjoyd, once the firewall holds it
 {"v":1,"reply":{"set":{
   "results":[{"outcome":"standing"},{"outcome":"standing"}],
   "standing":[{"restriction":{...},"held_ms":18720000,"asserted":true}, ...]}}}
@@ -152,21 +152,21 @@ A Unix stream socket, `/run/mast-guard/guard.sock`, mode 0666. One JSON object p
 {"v":1,"error":{"code":"forbidden","message":"..."}}
 ```
 
-`results` has one entry per lease sent, in order: `standing`, `invalid` (with why), or `full`. `mast_guard::client::Client` wraps all of this; the types are in `mast_guard::proto`.
+`results` has one entry per lease sent, in order: `standing`, `invalid` (with why), or `full`. `killjoy_guard::client::Client` wraps all of this; the types are in `killjoy_guard::proto`.
 
 The guard answers a `set` only after the firewall holds it, so a returned `set` means enforced.
 
 ### Records
 
-The guard keeps up to 128 records per user until `mastd` collects them: `service_silent`, `service_returned`, `silence_lockout`, `guard_restarted` (stopped and started within one boot), `ruleset_changed` (its table was missing or altered; it checks every 15 seconds and puts it back), `clock_jump`, `state_lost`, `config_changed`, `recovered`, `uninstall_requested`, `uninstall_cancelled`, `leases_full`. `mastd` publishes each as a `core/receipt` of kind `tamper`, so they reach a partner through the normal event path, and then acknowledges them.
+The guard keeps up to 128 records per user until `killjoyd` collects them: `service_silent`, `service_returned`, `silence_lockout`, `guard_restarted` (stopped and started within one boot), `ruleset_changed` (its table was missing or altered; it checks every 15 seconds and puts it back), `clock_jump`, `state_lost`, `config_changed`, `recovered`, `uninstall_requested`, `uninstall_cancelled`, `leases_full`. `killjoyd` publishes each as a `core/receipt` of kind `tamper`, so they reach a partner through the normal event path, and then acknowledges them.
 
 ## Limits
 
 Someone with root can remove any of this: stop the service, delete the table, edit the state file, set the clock, boot another system. No design on a machine the person administers changes that. What the guard does is make it deliberate, visible and recorded:
 
 - **`systemctl stop` is refused** (`RefuseManualStop=yes`), and a kill is undone by `Restart=always` in a second. The firewall table stays in the kernel while the guard is down, and the user's DNS fails closed.
-- **Uninstalling has a delay the guard keeps.** `sudo mast-guard uninstall` starts a 24-hour wait (`uninstall_delay_secs`) and records `uninstall_requested`; running it again after the wait makes the guard remove its table and state and exit with a status systemd doesn't restart. `--cancel` calls it off. Inside the wait, the only ways out are the ones below.
-- **Going around it leaves tracks.** A restart within one boot, a missing or altered table, a changed configuration, a jumped clock, an unreadable state file: each becomes a record. A guard that is simply gone shows up on the other side: `mastd` can't reach it and records that itself (see wiring, below), and if `mastd` is gone too the device falls silent, which the rule's `on_silence` already prices.
+- **Uninstalling has a delay the guard keeps.** `sudo killjoy-guard uninstall` starts a 24-hour wait (`uninstall_delay_secs`) and records `uninstall_requested`; running it again after the wait makes the guard remove its table and state and exit with a status systemd doesn't restart. `--cancel` calls it off. Inside the wait, the only ways out are the ones below.
+- **Going around it leaves tracks.** A restart within one boot, a missing or altered table, a changed configuration, a jumped clock, an unreadable state file: each becomes a record. A guard that is simply gone shows up on the other side: `killjoyd` can't reach it and records that itself (see wiring, below), and if `killjoyd` is gone too the device falls silent, which the rule's `on_silence` already prices.
 - **Not recorded:** changes made while the guard is stopped and undone before it starts, a reboot into another system, and anything done by someone who also edits the state file carefully. The guard raises the cost; it doesn't make root honest.
 
 Packaging options that raise the bar further, none of them done here:
@@ -175,70 +175,70 @@ Packaging options that raise the bar further, none of them done here:
 - Take root away for the duration: a commitment where the root password or the sudo rule is held by a partner is the only version of this that actually holds, and it is a decision about the machine, not something the guard can do.
 - A signed uninstall: the guard agrees to go only on a token signed by a partner's key. The delay is the version of this that needs no second person; the hook is the `finish` step.
 
-Anything running as the user can speak to the guard as that user, so a program could send `set` with nothing in it. That releases only leases past their hold, which `mastd` re-asserts within 15 seconds; it can't touch a hold. Rules whose own terms let them end at any moment (an exit, a zero delay) are the ones this weakens, and they are also the ones the person could lawfully lift anyway. The same program could ask for restrictions the person didn't want; that harms only itself.
+Anything running as the user can speak to the guard as that user, so a program could send `set` with nothing in it. That releases only leases past their hold, which `killjoyd` re-asserts within 15 seconds; it can't touch a hold. Rules whose own terms let them end at any moment (an exit, a zero delay) are the ones this weakens, and they are also the ones the person could lawfully lift anyway. The same program could ask for restrictions the person didn't want; that harms only itself.
 
 ## Installing and CLI commands
 
-`mast` wraps `mast-guard` with four subcommands:
+`killjoy` wraps `killjoy-guard` with four subcommands:
 
 ```sh
-sudo mast guard install [--user UID ...] [--allow HOST ...]   # install or upgrade mast-guard (root)
-mast guard status [--json]                                     # show standing leases, holds, lock state and queued records (no mastd needed)
-sudo mast guard recover [--user UID] [--minutes N]             # emergency recovery after a fault (root; recorded as tamper)
-sudo mast guard uninstall [--cancel]                           # request or complete delayed removal (root; recorded as tamper)
+sudo killjoy guard install [--user UID ...] [--allow HOST ...]   # install or upgrade killjoy-guard (root)
+killjoy guard status [--json]                                     # show standing leases, holds, lock state and queued records (no killjoyd needed)
+sudo killjoy guard recover [--user UID] [--minutes N]             # emergency recovery after a fault (root; recorded as tamper)
+sudo killjoy guard uninstall [--cancel]                           # request or complete delayed removal (root; recorded as tamper)
 ```
 
-Each subcommand delegates to the `mast-guard` binary (looked up next to `mast`, in `/usr/local/bin/mast-guard`, on `PATH`, or passed via `--guard-bin`) and accepts `--guard-socket` (and `--root` on `install` / `uninstall`).
+Each subcommand delegates to the `killjoy-guard` binary (looked up next to `killjoy`, in `/usr/local/bin/killjoy-guard`, on `PATH`, or passed via `--guard-bin`) and accepts `--guard-socket` (and `--root` on `install` / `uninstall`).
 
-- **`install`** (root): if `--user` is omitted, uses `$SUDO_UID` (or the real uid); if `--allow` is omitted, asks a running `mastd` for the account's relay host name so the relay stays reachable during lock-outs. Calls `mast_guard::install::install`, which creates the `mast-guard` account for the DNS worker (`sysusers`), copies the binary to `/usr/local/bin/mast-guard`, writes `/etc/mast-guard/config.json` unless one exists, writes `/etc/systemd/system/mast-guard.service` (from `packaging/systemd/`), and enables and starts it. Running it again upgrades in place; leases stay on disk and the firewall table stays in the kernel across the restart.
-- **`status`**: connects directly to the guard socket as the managed user, so it works even while `mastd` is stopped or locked out.
-- **`recover`** (root, default 60 minutes): meant for genuine faults when `mastd` cannot start. It is **not** a way out of an active block:
+- **`install`** (root): if `--user` is omitted, uses `$SUDO_UID` (or the real uid); if `--allow` is omitted, asks a running `killjoyd` for the account's relay host name so the relay stays reachable during lock-outs. Calls `killjoy_guard::install::install`, which creates the `killjoy-guard` account for the DNS worker (`sysusers`), copies the binary to `/usr/local/bin/killjoy-guard`, writes `/etc/killjoy-guard/config.json` unless one exists, writes `/etc/systemd/system/killjoy-guard.service` (from `packaging/systemd/`), and enables and starts it. Running it again upgrades in place; leases stay on disk and the firewall table stays in the kernel across the restart.
+- **`status`**: connects directly to the guard socket as the managed user, so it works even while `killjoyd` is stopped or locked out.
+- **`recover`** (root, default 60 minutes): meant for genuine faults when `killjoyd` cannot start. It is **not** a way out of an active block:
   - it requires root (`sudo`);
   - it lifts only the guard's own lock-outs (`silence`, `state_lost`, `leases_full`) for the requested window and releases leases kept standing *only* by silence;
   - it **never** releases or shortens any lease still inside its hold (`holds_until`);
-  - it is recorded as a `recovered` event (with the duration and count of released silence-only leases) and published by `mastd` as a `core/receipt` of kind `tamper` visible to partners.
-- **`uninstall`** (root): starts the configured uninstall delay (24 hours by default) and records `uninstall_requested`. Calling it again before the delay passes is refused; `--cancel` cancels it and records `uninstall_cancelled`. Calling it again after the delay tells the guard to drop its firewall table, delete its state and exit with status 64 (which `mast-guard.service` does not restart), then removes the installed files.
+  - it is recorded as a `recovered` event (with the duration and count of released silence-only leases) and published by `killjoyd` as a `core/receipt` of kind `tamper` visible to partners.
+- **`uninstall`** (root): starts the configured uninstall delay (24 hours by default) and records `uninstall_requested`. Calling it again before the delay passes is refused; `--cancel` cancels it and records `uninstall_cancelled`. Calling it again after the delay tells the guard to drop its firewall table, delete its state and exit with status 64 (which `killjoy-guard.service` does not restart), then removes the installed files.
 
 The configuration is JSON; only `users` is required. Fields: `users`, `always_allow`, `silence { grace_secs, policy, lockout_after_secs, restart_every_secs }`, `restart_command`, `session_path`, `upstream_dns`, `dns_port` (5370; one port per user), `worker_uid`, `worker_gid`, `doh_addresses`, `doh_hosts`, `block_by_address`, `uninstall_delay_secs`, `state_dir`, `socket`, `nft`.
 
 Needs the `nft` program with the `destroy` command (nftables 1.0.7, Linux 6.3), which is how an address's lifetime in a set is renewed in one transaction. Tested with nftables 1.1.7 on Linux 7.2.
 
-## How it works with mastd
+## How it works with killjoyd
 
 The guard is wired through six layers:
 
-1. **Engine (`crates/mast-engine`).** `ActiveBlock` carries `holds_until: Option<TimeMs>`: the earliest relay-clock time the block could stop being in force with no new events, or `None` if it could end at any moment. Both the indexed engine and `mast_engine::reference` compute the exact same value, and `tests/properties.rs` checks that `holds_until` never outlives a block in any no-new-events continuation. Because erring late would lock a person out past their own terms, the engine returns `None` whenever uncertain (rules with `unless`, rolling/session/context/under conditions, `on_silence`-driven enforcement, catch-up blocks for missing rules, unretirable/unreadable rules with no finite window end).
-2. **Platform traits (`crates/mast-platform`).** `DeviceState::BlockDomains { matchers }`, `Standing { rule, state, holds_until }`, `HoldReport { outcomes, tamper }`, and default no-op methods `Enforcer::hold` and `Enforcer::tamper_recorded` let platforms with a standing enforcer hold restrictions independently while platforms without one (Windows, Android) stay unchanged.
-3. **Node (`crates/mast-node`).** On every evaluation (observations, 15-second ticks, `next_change`, and rule changes), `enforce::standing` maps each active block (using the first action the platform supports) to a `Standing` restriction:
+1. **Engine (`crates/killjoy-engine`).** `ActiveBlock` carries `holds_until: Option<TimeMs>`: the earliest relay-clock time the block could stop being in force with no new events, or `None` if it could end at any moment. Both the indexed engine and `killjoy_engine::reference` compute the exact same value, and `tests/properties.rs` checks that `holds_until` never outlives a block in any no-new-events continuation. Because erring late would lock a person out past their own terms, the engine returns `None` whenever uncertain (rules with `unless`, rolling/session/context/under conditions, `on_silence`-driven enforcement, catch-up blocks for missing rules, unretirable/unreadable rules with no finite window end).
+2. **Platform traits (`crates/killjoy-platform`).** `DeviceState::BlockDomains { matchers }`, `Standing { rule, state, holds_until }`, `HoldReport { outcomes, tamper }`, and default no-op methods `Enforcer::hold` and `Enforcer::tamper_recorded` let platforms with a standing enforcer hold restrictions independently while platforms without one (Windows, Android) stay unchanged.
+3. **Node (`crates/killjoy-node`).** On every evaluation (observations, 15-second ticks, `next_change`, and rule changes), `enforce::standing` maps each active block (using the first action the platform supports) to a `Standing` restriction:
 
    | The block's action and target | `Standing::state` | `holds_until` |
    |---|---|---|
-   | `block` on `Target::Any(matchers)` | `BlockDomains { matchers }` expanded from `mast-catalog` + account `core/mapping` events, excluding domains freed by a winning allow (`Engine::decide`) | the block's |
+   | `block` on `Target::Any(matchers)` | `BlockDomains { matchers }` expanded from `killjoy-catalog` + account `core/mapping` events, excluding domains freed by a winning allow (`Engine::decide`) | the block's |
    | `block` on `Target::AllExcept(matchers)` | `LockOut { active: true, allow: matchers }` (expanded + winning allows) | the block's |
    | `lock_out { allow }` on `AllExcept(except)` | `LockOut { active: true, allow: allow + except }` (expanded + winning allows) | the block's |
    | `slow_network { kbps }` on `AllExcept` | `SlowNetwork { kbps }` | the block's |
    | `lock_out` or `slow_network` on `Any` | the same state, only while a matching activity is in front | `None` |
 
    The node calls `Enforcer::hold(now, &standing)`, records each outcome once per spell (`enforced` / `unenforced`, suppressing a redundant `Unsupported` `slow_network` receipt from `apply` when `hold` answered for that rule), stores every returned tamper entry as a `core/receipt` of kind `tamper`, and acknowledges the highest non-zero guard sequence id via `Enforcer::tamper_recorded`.
-4. **Linux platform (`crates/mast-linux`).** `LinuxEnforcer::hold` runs in a blocking task against the configured guard socket. It converts each `Standing` into guard leases via `mast_guard::platform::leases_for_block` / `lease_for_state` with `hold_ms = (holds_until - now)` clamped to `[0, MAX_HOLD_MS]`, sends them in one `Client::set`, maps `standing` results to `Outcome::enforced_with("network")` (and rejected leases to `Outcome::failed`), fetches queued tamper records with `Client::events` (formatting each as `guard: <kind> <detail>` plus a synthetic dropped-count warning if `dropped > 0`), and calls `Client::ack` in `tamper_recorded`. If the guard cannot be reached, it fails the standing rules and emits one `guard unreachable` tamper entry per unreachable spell. If no guard socket is configured, `hold` is a no-op.
-5. **Capabilities and `mastd` configuration (`crates/mast-linux`, `crates/mastd`).** `mastd` resolves the guard socket with normal precedence: `--guard-socket` / `MAST_GUARD_SOCKET` / `guard_socket` (`--no-guard` / `MAST_NO_GUARD` / `guard = false` disables it), falling back to `/run/mast-guard/guard.sock` automatically when that socket exists at startup. When `mast-guard` answers `status` at startup, `mast-linux` adds `slow_network` to `Capabilities::enforce` and also advertises `block` and `lock_out` on desktops that cannot close windows (such as GNOME without its extension or read-only wlroots), while keeping `CapabilityGap` notices honest that desktop window closing is unavailable and enforcement is network-only.
-6. **Systemd user unit and CLI (`packaging/systemd/mastd.service`, `crates/mast-cli`).** `mastd.service` sets `Restart=always` so a user-side kill brings `mastd` back promptly alongside the guard's own restart command, and `mast guard install | status | recover | uninstall` expose the guard from `mast`.
+4. **Linux platform (`crates/killjoy-linux`).** `LinuxEnforcer::hold` runs in a blocking task against the configured guard socket. It converts each `Standing` into guard leases via `killjoy_guard::platform::leases_for_block` / `lease_for_state` with `hold_ms = (holds_until - now)` clamped to `[0, MAX_HOLD_MS]`, sends them in one `Client::set`, maps `standing` results to `Outcome::enforced_with("network")` (and rejected leases to `Outcome::failed`), fetches queued tamper records with `Client::events` (formatting each as `guard: <kind> <detail>` plus a synthetic dropped-count warning if `dropped > 0`), and calls `Client::ack` in `tamper_recorded`. If the guard cannot be reached, it fails the standing rules and emits one `guard unreachable` tamper entry per unreachable spell. If no guard socket is configured, `hold` is a no-op.
+5. **Capabilities and `killjoyd` configuration (`crates/killjoy-linux`, `crates/killjoyd`).** `killjoyd` resolves the guard socket with normal precedence: `--guard-socket` / `KILLJOY_GUARD_SOCKET` / `guard_socket` (`--no-guard` / `KILLJOY_NO_GUARD` / `guard = false` disables it), falling back to `/run/killjoy-guard/guard.sock` automatically when that socket exists at startup. When `killjoy-guard` answers `status` at startup, `killjoy-linux` adds `slow_network` to `Capabilities::enforce` and also advertises `block` and `lock_out` on desktops that cannot close windows (such as GNOME without its extension or read-only wlroots), while keeping `CapabilityGap` notices honest that desktop window closing is unavailable and enforcement is network-only.
+6. **Systemd user unit and CLI (`packaging/systemd/killjoyd.service`, `crates/killjoy-cli`).** `killjoyd.service` sets `Restart=always` so a user-side kill brings `killjoyd` back promptly alongside the guard's own restart command, and `killjoy guard install | status | recover | uninstall` expose the guard from `killjoy`.
 
 ## Testing
 
-- **Unit and property tests** (`rcargo test --workspace` and `rcargo test -p mast-engine --all-features`):
-  - `mast-engine`: `tests/holds_until.rs` and `tests/properties.rs` (`holds_until_never_outlives_a_block` across generated histories, verifying exact agreement between the indexed engine and `mast_engine::reference` and that `holds_until` never exceeds actual block lifetime with no new events).
-  - `mast-node`: `enforce::tests` covering the full block-to-standing mapping table (including allows, `core/mapping` expansion, `AllExcept`, `LockOut` allowlists, and `Any`-target foreground gating) and `node_tests.rs` end-to-end tests of `hold`, receipt deduplication, tamper recording and acking.
-  - `mast-linux`, `mastd`, `mast-cli`: mock Unix-socket guard tests (leases, tamper ack, once-per-spell `guard unreachable`, capabilities with/without guard), config precedence and default-socket auto-detection, and `mast guard` argument/uid/relay-host resolution.
-  - `mast-guard` (`rcargo test -p mast-guard --all-features`): the lease book with a hand-moved clock (holds, combining, silence, the three policies, recovery, clock jumps, restart, lost state, uninstall), protocol validation, ruleset text, DNS wire code, worker verdicts, report-line parser, install/remove under a scratch root, directive mapping, and daemon over a socket with a recording backend.
+- **Unit and property tests** (`rcargo test --workspace` and `rcargo test -p killjoy-engine --all-features`):
+  - `killjoy-engine`: `tests/holds_until.rs` and `tests/properties.rs` (`holds_until_never_outlives_a_block` across generated histories, verifying exact agreement between the indexed engine and `killjoy_engine::reference` and that `holds_until` never exceeds actual block lifetime with no new events).
+  - `killjoy-node`: `enforce::tests` covering the full block-to-standing mapping table (including allows, `core/mapping` expansion, `AllExcept`, `LockOut` allowlists, and `Any`-target foreground gating) and `node_tests.rs` end-to-end tests of `hold`, receipt deduplication, tamper recording and acking.
+  - `killjoy-linux`, `killjoyd`, `killjoy-cli`: mock Unix-socket guard tests (leases, tamper ack, once-per-spell `guard unreachable`, capabilities with/without guard), config precedence and default-socket auto-detection, and `killjoy guard` argument/uid/relay-host resolution.
+  - `killjoy-guard` (`rcargo test -p killjoy-guard --all-features`): the lease book with a hand-moved clock (holds, combining, silence, the three policies, recovery, clock jumps, restart, lost state, uninstall), protocol validation, ruleset text, DNS wire code, worker verdicts, report-line parser, install/remove under a scratch root, directive mapping, and daemon over a socket with a recording backend.
 
-- **End-to-end `mast` + `mastd` + `mast-guard` in a disposable sandbox** (Ubuntu XFCE container via `desk`, running real `mastd` on X11 `:1` and real `mast-guard --dry-run` as root on `/run/mast-guard/guard.sock`): verified no-guard baseline, auto-detection and `slow_network`/`lock_out`/`block` capabilities, 25s domain focus block held across `kill -9 mastd` and `silence` lockout, `sudo mast guard recover` lifting the silence lockout while leaving the held lease intact and recording `recovered`, release on time after expiry and `mast rule retire` with all tamper receipts (`service_silent`, `silence_lockout`, `recovered`, `service_returned`) delivered and acknowledged (`events_waiting: 0`), `slow_network` enforced without contradictory `unenforced` receipt, once-per-spell `guard unreachable` when `mast-guard` is killed, `mast guard install --root` (`SUDO_UID` auto-detection), `mast guard uninstall` delay and clean exit, and `mast service install` writing `Restart=always`.
+- **End-to-end `killjoy` + `killjoyd` + `killjoy-guard` in a disposable sandbox** (Ubuntu XFCE container via `desk`, running real `killjoyd` on X11 `:1` and real `killjoy-guard --dry-run` as root on `/run/killjoy-guard/guard.sock`): verified no-guard baseline, auto-detection and `slow_network`/`lock_out`/`block` capabilities, 25s domain focus block held across `kill -9 killjoyd` and `silence` lockout, `sudo killjoy guard recover` lifting the silence lockout while leaving the held lease intact and recording `recovered`, release on time after expiry and `killjoy rule retire` with all tamper receipts (`service_silent`, `silence_lockout`, `recovered`, `service_returned`) delivered and acknowledged (`events_waiting: 0`), `slow_network` enforced without contradictory `unenforced` receipt, once-per-spell `guard unreachable` when `killjoy-guard` is killed, `killjoy guard install --root` (`SUDO_UID` auto-detection), `killjoy guard uninstall` delay and clean exit, and `killjoy service install` writing `Restart=always`.
 
-- **Packet-level namespace test (`crates/mast-guard/tests/netns.sh`)** — needs this machine (no root):
+- **Packet-level namespace test (`crates/killjoy-guard/tests/netns.sh`)** — needs this machine (no root):
 
 ```sh
-rcargo --pull mast-guard --pull mast-guard-nstest build -p mast-guard
-crates/mast-guard/tests/netns.sh
+rcargo --pull killjoy-guard --pull killjoy-guard-nstest build -p killjoy-guard
+crates/killjoy-guard/tests/netns.sh
 ```
 
 It runs the real daemon as root inside an unprivileged user, network, mount and pid namespace, with a veth to a second network namespace that plays the internet (DNS, HTTP and a UDP echo, on IPv4 and IPv6), and connects as two managed users, one unmanaged user and root. It takes about a minute and checks, with real packets:
@@ -257,18 +257,18 @@ It runs the real daemon as root inside an unprivileged user, network, mount and 
 
 ### Not exercised
 
-These need real root with `CAP_NET_ADMIN` or a real systemd session (the `desk` Docker sandbox drops `CAP_NET_ADMIN`, blocks `unshare`, and runs `s6-svscan` instead of `systemd`) and have not been run end-to-end with `mastd`:
+These need real root with `CAP_NET_ADMIN` or a real systemd session (the `desk` Docker sandbox drops `CAP_NET_ADMIN`, blocks `unshare`, and runs `s6-svscan` instead of `systemd`) and have not been run end-to-end with `killjoyd`:
 
-- **Live nftables + DNS packet blocking and manual `nft` table flush (`ruleset_changed`) driven from `mastd`.** Both are exercised in isolation by `netns.sh` and unit tests, and the full IPC/lease/tamper-receipt path from `mastd` is exercised in the sandbox with `mast-guard --dry-run`.
-- **The unit under systemd.** Whether the capability set and the system call filter in `mast-guard.service` are enough for `nft` and for starting the worker. `systemd-analyze verify` accepts the file and `systemd-analyze security --offline` scores it 2.5 ("OK"). To try it without touching the host's firewall (the service gets a network namespace of its own):
+- **Live nftables + DNS packet blocking and manual `nft` table flush (`ruleset_changed`) driven from `killjoyd`.** Both are exercised in isolation by `netns.sh` and unit tests, and the full IPC/lease/tamper-receipt path from `killjoyd` is exercised in the sandbox with `killjoy-guard --dry-run`.
+- **The unit under systemd.** Whether the capability set and the system call filter in `killjoy-guard.service` are enough for `nft` and for starting the worker. `systemd-analyze verify` accepts the file and `systemd-analyze security --offline` scores it 2.5 ("OK"). To try it without touching the host's firewall (the service gets a network namespace of its own):
 
   ```sh
-  crates/mast-guard/tests/systemd-sandbox.sh
+  crates/killjoy-guard/tests/systemd-sandbox.sh
   ```
 
   That script, which uses `sudo systemd-run`, has itself never been run.
 - **The live half of `install` and `remove`:** `systemd-sysusers` and the `systemctl` calls (`install.rs`, the `if live` branches). The file-writing half is tested under a scratch root.
-- **The default restart command** (`systemctl --user --machine=<uid>@.host start mastd.service`) and **the default session path** (`/run/systemd/users/<uid>`). Tests use a stand-in command and path.
+- **The default restart command** (`systemctl --user --machine=<uid>@.host start killjoyd.service`) and **the default session path** (`/run/systemd/users/<uid>`). Tests use a stand-in command and path.
 - **The real internet:** CDNs, real DoH clients, browsers, `systemd-resolved`. The claims under "What this does not catch" about shared addresses are reasoning, not measurement.
 - **A reboot.** Restart with the same boot id is tested with real processes; a different boot id only in the lease book's unit test.
 - **Long holds on a real clock**, and **suspend**.

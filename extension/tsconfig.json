@@ -15,7 +15,7 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "paths": {
-      "@mast/client": ["../sdk/ts/src/index.ts"],
+      "@killjoy/client": ["../sdk/ts/src/index.ts"],
       "preact": ["./node_modules/preact"],
       "preact/*": ["./node_modules/preact/*"],
       "@preact/signals": ["./node_modules/@preact/signals"]

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Integrated real-Chromium end-to-end test driving Mast's actual extension
+// Integrated real-Chromium end-to-end test driving Killjoy's actual extension
 // pages (`app.html`, `popup.html`, `blocked.html`) against the real
-// `background.ts` + WASM `mast-node` + sealed IndexedDB SQLite (NO stand-in),
-// local Cloudflare Workers (`relay` + `accounts`), and real `mastd` instances.
+// `background.ts` + WASM `killjoy-node` + sealed IndexedDB SQLite (NO stand-in),
+// local Cloudflare Workers (`relay` + `accounts`), and real `killjoyd` instances.
 //
 // Captures screenshots into `design/extension/integrated/` at 390px and 1280px
 // (light and dark where the page follows system preference) and fails on any
@@ -22,10 +22,10 @@ import {
   holdButton,
   installNativeHostManifest,
   launchBrowser,
-  mast,
-  mastBin,
-  mastdBin,
-  mastJson,
+  killjoy,
+  killjoyBin,
+  killjoydBin,
+  killjoyJson,
   repoRoot,
   SAVE_SCREENSHOTS,
   shotsDir,
@@ -35,12 +35,12 @@ import {
 } from "./e2e-helpers.mjs";
 
 async function main() {
-  for (const bin of [mastBin, mastdBin]) {
+  for (const bin of [killjoyBin, killjoydBin]) {
     if (!fs.existsSync(bin)) {
-      throw new Error(`Missing ${bin}; build and pull mastd and mast first.`);
+      throw new Error(`Missing ${bin}; build and pull killjoyd and killjoy first.`);
     }
   }
-  if (!fs.existsSync(path.join(distChromium, "mast_extension_bg.wasm"))) {
+  if (!fs.existsSync(path.join(distChromium, "killjoy_extension_bg.wasm"))) {
     throw new Error(`Missing built extension in ${distChromium}; run \`pnpm run build\` first.`);
   }
 
@@ -72,7 +72,7 @@ async function main() {
 
   try {
     services = await startLocalServices(workDir, { enableDashboard: true });
-    const { relayUrl, accountsUrl, mastdSock, startMastdInstance } = services;
+    const { relayUrl, accountsUrl, killjoydSock, startKilljoydInstance } = services;
     const allowedOrigins = [new URL(relayUrl).origin, new URL(accountsUrl).origin];
     const accountsOrigin = new URL(accountsUrl).origin;
     const onExtError = (msg) => {
@@ -106,7 +106,7 @@ async function main() {
       const popupPage = await b.context.newPage();
       await popupPage.goto(b.extUrl("popup.html"), { waitUntil: "domcontentloaded" });
       await popupPage.locator('[data-mode="none"]').waitFor({ timeout: 10_000 });
-      await popupPage.getByRole("button", { name: "Set up Mast" }).waitFor();
+      await popupPage.getByRole("button", { name: "Set up Killjoy" }).waitFor();
       await capturePopup(popupPage, "popup-none");
       console.log("PASS A1: Fresh install popup shows 'Not set up' in mode 'none'");
 
@@ -114,7 +114,7 @@ async function main() {
       const appPage = await b.context.newPage();
       await appPage.setViewportSize({ width: 1280, height: 800 });
       await appPage.goto(b.extUrl("app.html"), { waitUntil: "domcontentloaded" });
-      await appPage.locator(".onboarding-wordmark", { hasText: "Mast" }).waitFor({ timeout: 15_000 });
+      await appPage.locator(".onboarding-wordmark", { hasText: "Killjoy" }).waitFor({ timeout: 15_000 });
       await appPage.getByRole("button", { name: "Sign in" }).waitFor();
       await capturePage(appPage, "first-run");
 
@@ -300,7 +300,7 @@ async function main() {
       await s.controlPage.evaluate(
         (url) =>
           new Promise((resolve) => {
-            chrome.storage.local.set({ mast_accounts_url_override: url }, () => resolve());
+            chrome.storage.local.set({ killjoy_accounts_url_override: url }, () => resolve());
           }),
         accountsUrl
       );
@@ -374,17 +374,17 @@ async function main() {
     }
 
     // =========================================================================
-    // Part C: Pair with real mastd -> two-way rules -> unlock request to second
+    // Part C: Pair with real killjoyd -> two-way rules -> unlock request to second
     //         person Approver -> browser restart -> framing check -> native host
     //         takeover (replaced_device + desktop dashboard)
     // =========================================================================
     {
-      // Add Person B ("Approver") to the mastd account so we can test approval unlocks
-      const approver = await startMastdInstance("Approver", { dashboard: false });
-      const invite = mastJson(mastdSock, ["person", "invite"]);
+      // Add Person B ("Approver") to the killjoyd account so we can test approval unlocks
+      const approver = await startKilljoydInstance("Approver", { dashboard: false });
+      const invite = killjoyJson(killjoydSock, ["person", "invite"]);
       assert.ok(invite.code, `expected invite code: ${JSON.stringify(invite)}`);
       const joinProc = spawn(
-        mastBin,
+        killjoyBin,
         [
           "--socket",
           approver.sockPath,
@@ -407,20 +407,20 @@ async function main() {
       });
       await waitForCondition(
         () => joinOut.includes("Answered the invitation") || joinProc.exitCode !== null,
-        "Approver mast pair join to answer invitation",
+        "Approver killjoy pair join to answer invitation",
         15_000
       );
-      assert.equal(joinProc.exitCode, null, `mast pair join exited early: ${joinOut}`);
-      mast(mastdSock, ["person", "admit", invite.code]);
-      await waitForCondition(() => joinProc.exitCode !== null, "Approver mast pair join to finish", 20_000);
-      assert.equal(joinProc.exitCode, 0, `mast pair join failed: ${joinOut}`);
+      assert.equal(joinProc.exitCode, null, `killjoy pair join exited early: ${joinOut}`);
+      killjoy(killjoydSock, ["person", "admit", invite.code]);
+      await waitForCondition(() => joinProc.exitCode !== null, "Approver killjoy pair join to finish", 20_000);
+      assert.equal(joinProc.exitCode, 0, `killjoy pair join failed: ${joinOut}`);
 
       const approverStatus = await waitForCondition(
         () => {
-          const st = mastJson(approver.sockPath, ["status"]);
+          const st = killjoyJson(approver.sockPath, ["status"]);
           return st.account?.connected ? st : null;
         },
-        "Approver mastd to join account",
+        "Approver killjoyd to join account",
         20_000
       );
       const approverPersonId = approverStatus.person;
@@ -455,15 +455,15 @@ async function main() {
       const pairingCode = ((await codeEl.textContent()) ?? "").replace(/\s+/g, "");
       assert.ok(pairingCode.length >= 6, `expected pairing code, got ${pairingCode}`);
 
-      mast(mastdSock, ["pair", "accept", "--yes", pairingCode]);
+      killjoy(killjoydSock, ["pair", "accept", "--yes", pairingCode]);
       await appPage.getByRole("heading", { name: "Browser linked" }).waitFor({ timeout: 25_000 });
       await appPage.getByRole("button", { name: "Go to Today" }).click();
       await appPage.getByRole("heading", { name: "Today", exact: true }).waitFor({ timeout: 10_000 });
-      console.log("PASS C1: Paired browser with real mastd through First Run UI");
+      console.log("PASS C1: Paired browser with real killjoyd through First Run UI");
 
-      // 2. Rule made on mastd blocks in browser and appears in app page Rules
-      mast(
-        mastdSock,
+      // 2. Rule made on killjoyd blocks in browser and appears in app page Rules
+      killjoy(
+        killjoydSock,
         ["rule", "add", "-"],
         JSON.stringify({
           kind: "block",
@@ -477,7 +477,7 @@ async function main() {
       await appPage.goto(p.extUrl("app.html#/rules"), { waitUntil: "domcontentloaded" });
       await waitForCondition(
         async () => ((await appPage.locator("body").textContent()) ?? "").includes("Desktop YouTube block"),
-        "mastd rule to appear in extension app Rules",
+        "killjoyd rule to appear in extension app Rules",
         20_000
       );
 
@@ -485,13 +485,13 @@ async function main() {
       await p.browsePage.goto(p.siteUrl("youtube.com", "/watch?v=1"), { waitUntil: "domcontentloaded" });
       await waitForCondition(
         () => p.browsePage.url().startsWith(p.extUrl("blocked.html")),
-        "mastd rule to block youtube.com in browser",
+        "killjoyd rule to block youtube.com in browser",
         15_000
       );
       await p.browsePage.locator("#rule-name", { hasText: "Desktop YouTube block" }).waitFor({ timeout: 8_000 });
-      console.log("PASS C2: Rule created on mastd synced to app Rules and blocked in browser");
+      console.log("PASS C2: Rule created on killjoyd synced to app Rules and blocked in browser");
 
-      // 3. Rule made in app page reaches mastd
+      // 3. Rule made in app page reaches killjoyd
       await appPage.bringToFront();
       await appPage.goto(p.extUrl("app.html#/rules/new/build"), { waitUntil: "domcontentloaded" });
       await appPage.getByRole("textbox", { name: "Name", exact: true }).fill("App-made Reddit block");
@@ -502,15 +502,15 @@ async function main() {
 
       await waitForCondition(
         () => {
-          const r = mastJson(mastdSock, ["rules"]);
+          const r = killjoyJson(killjoydSock, ["rules"]);
           return r.rules?.some((x) => x.rule?.name === "App-made Reddit block");
         },
-        "app-created rule to reach mastd",
+        "app-created rule to reach killjoyd",
         20_000
       );
-      console.log("PASS C3: Rule made in extension app page synced to real mastd");
+      console.log("PASS C3: Rule made in extension app page synced to real killjoyd");
 
-      // 4. Unlock request from block page to Approver, answered on Approver mastd
+      // 4. Unlock request from block page to Approver, answered on Approver killjoyd
       // Wait for Approver to show up in extension's device list first
       await waitForCondition(async () => {
         const res = await p.api("GET", "/devices");
@@ -545,13 +545,13 @@ async function main() {
 
       const openUnlock = await waitForCondition(
         () => {
-          const list = mastJson(approver.sockPath, ["unlock", "list", "--status", "open", "--for-me"]);
+          const list = killjoyJson(approver.sockPath, ["unlock", "list", "--status", "open", "--for-me"]);
           return list.requests?.find((r) => r.note === "Checking tournament schedule") ?? null;
         },
-        "unlock request to arrive on Approver mastd",
+        "unlock request to arrive on Approver killjoyd",
         25_000
       );
-      mast(approver.sockPath, ["unlock", "grant", openUnlock.event, "--note", "Go ahead"]);
+      killjoy(approver.sockPath, ["unlock", "grant", openUnlock.event, "--note", "Go ahead"]);
 
       await waitForCondition(
         () => p.browsePage.url().startsWith(twitchUrl),
@@ -559,7 +559,7 @@ async function main() {
         25_000
       );
       await p.browsePage.locator("#page-heading", { hasText: "twitch.tv" }).waitFor({ timeout: 8_000 });
-      console.log("PASS C4: Unlock request from block page granted by Approver mastd and restored tab");
+      console.log("PASS C4: Unlock request from block page granted by Approver killjoyd and restored tab");
 
       // Record some example.com usage before restart
       await p.browsePage.goto(p.siteUrl("example.com", "/before-restart"), { waitUntil: "domcontentloaded" });
@@ -644,13 +644,13 @@ async function main() {
       // 7. Installing native host later -> replaced_device notice in popup & app page,
       //    and app page points at desktop dashboard
       installNativeHostManifest({
-        sockPath: mastdSock,
+        sockPath: killjoydSock,
         profileDir: profile,
         isolatedHome,
         isolatedConfig,
         isolatedData,
       });
-      const takeover = await p.sendMsg({ type: "mast/probe_service" });
+      const takeover = await p.sendMsg({ type: "killjoy/probe_service" });
       assert.equal(takeover.mode, "service", `expected service takeover: ${JSON.stringify(takeover)}`);
       assert.ok(takeover.replaced_device, "expected replaced_device notice on takeover");
 
@@ -664,7 +664,7 @@ async function main() {
       await capturePopup(popupSvc, "popup-service");
 
       // The already-open app.html tab should transition live to ServiceModePage
-      await restartedApp.getByRole("heading", { name: "Managed by Mast on this computer" }).waitFor({
+      await restartedApp.getByRole("heading", { name: "Managed by Killjoy on this computer" }).waitFor({
         timeout: 10_000,
       });
       const svcText = (await restartedApp.locator("body").textContent()) ?? "";
@@ -698,7 +698,7 @@ async function main() {
     console.error("INTEGRATED E2E FAILURE:", err);
     if (errors.length) console.error("Captured console/page errors:\n", errors.join("\n"));
     if (foreignRequests.length) console.error("Captured foreign requests:\n", foreignRequests.join("\n"));
-    if (services?.mastdLogs.length) console.error("mastd stderr:\n", services.mastdLogs.join("").slice(-3000));
+    if (services?.killjoydLogs.length) console.error("killjoyd stderr:\n", services.killjoydLogs.join("").slice(-3000));
     if (services?.relayLogs.length) console.error("relay logs:\n", services.relayLogs.join("").slice(-2000));
     if (services?.accountsLogs.length) console.error("accounts logs:\n", services.accountsLogs.join("").slice(-2000));
     throw err;

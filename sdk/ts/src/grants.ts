@@ -3,7 +3,7 @@
 // full; this is the same algorithm as `GrantSet` in the Rust core and is
 // checked against the same worked example (testdata/vectors/grants.json).
 
-import { MastError } from "./errors.ts";
+import { KilljoyError } from "./errors.ts";
 import { type Envelope, verifyEvent } from "./event.ts";
 import { parseSignKey } from "./keys.ts";
 import {
@@ -149,7 +149,7 @@ export class GrantSet {
     const key = parseSignKey(signed.payload.sign_key);
     const issuerKey = isRootGrant(signed.payload) ? key : this.signKey(signed.payload.issuer);
     if (!issuerKey) {
-      throw new MastError("unknown_issuer", `issuer ${signed.payload.issuer} has no registered grant`);
+      throw new KilljoyError("unknown_issuer", `issuer ${signed.payload.issuer} has no registered grant`);
     }
     verifySigned(GRANT, signed, issuerKey);
     const client = signed.payload.client;
@@ -193,7 +193,7 @@ export class GrantSet {
     const signed = parseSigned(REVOCATION, value, this.account);
     const issuerKey = this.signKey(signed.payload.issuer);
     if (!issuerKey) {
-      throw new MastError("unknown_issuer", `issuer ${signed.payload.issuer} has no registered grant`);
+      throw new KilljoyError("unknown_issuer", `issuer ${signed.payload.issuer} has no registered grant`);
     }
     verifySigned(REVOCATION, signed, issuerKey);
     this.#revocations.push({ payload: signed.payload, registeredAt });
@@ -264,7 +264,7 @@ export class GrantSet {
   verifyEvent(envelope: Envelope, at: number): GrantPayload {
     const grant = this.#validAt(envelope.sender, at, undefined, 1);
     if (!grant || !grantAllows(grant.payload, envelope.stream, "append")) {
-      throw new MastError("not_authorized", `${envelope.sender} holds no valid grant that allows this`);
+      throw new KilljoyError("not_authorized", `${envelope.sender} holds no valid grant that allows this`);
     }
     verifyEvent(envelope, grant.key);
     return grant.payload;
@@ -278,7 +278,7 @@ export class GrantSet {
     const signed = parseSigned(STREAM_KEY, record, this.account);
     const grant = this.#validAt(signed.payload.issuer, at, undefined, 1);
     if (!grant || !canIssue(grant.payload)) {
-      throw new MastError("not_authorized", `${signed.payload.issuer} holds no valid grant that allows this`);
+      throw new KilljoyError("not_authorized", `${signed.payload.issuer} holds no valid grant that allows this`);
     }
     verifySigned(STREAM_KEY, signed, grant.key);
     return signed.payload;
@@ -299,7 +299,7 @@ export class GrantSet {
       .filter((g) => g.payload.client === issuer)
       .map((g) => this.#validAt(issuer, g.registeredAt, undefined, 1))
       .find((g) => g !== undefined && canIssue(g.payload));
-    if (!grant) throw new MastError("not_authorized", `${issuer} never held a grant that may announce stream keys`);
+    if (!grant) throw new KilljoyError("not_authorized", `${issuer} never held a grant that may announce stream keys`);
     verifySigned(STREAM_KEY, signed, grant.key);
     return signed.payload;
   }

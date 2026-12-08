@@ -1,6 +1,6 @@
 // Calls to the local API over the loopback server, with the bearer token.
 //
-// The token arrives once as `?token=` on the page's URL (from `mast open`).
+// The token arrives once as `?token=` on the page's URL (from `killjoy open`).
 // It is kept in session storage, so it lasts for this tab only, and removed
 // from the address bar so it doesn't linger in history or get copied along.
 
@@ -68,7 +68,7 @@ import type {
   Interval,
 } from './types';
 
-const TOKEN_KEY = 'mast.token';
+const TOKEN_KEY = 'killjoy.token';
 
 /** Takes the token from the URL, if there, and returns the one to use. */
 export function takeToken(location: Location = window.location, history: History = window.history): string | null {
@@ -173,7 +173,7 @@ export class Api {
       });
     } catch {
       this.report('offline');
-      throw new ApiError('offline', 'The Mast service isn’t answering.');
+      throw new ApiError('offline', 'The Killjoy service isn’t answering.');
     }
     if (response.status === 401) {
       this.report('unauthorized');
@@ -184,7 +184,7 @@ export class Api {
       // A proxy or a stopped service can answer without the API's body.
       if (response.status === 502 || response.status === 504) {
         this.report('offline');
-        throw new ApiError('offline', 'The Mast service isn’t answering.', response.status);
+        throw new ApiError('offline', 'The Killjoy service isn’t answering.', response.status);
       }
       this.report('ok');
       let parsed: ErrorBody | null = null;

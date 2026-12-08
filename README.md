@@ -1,6 +1,6 @@
-<img src="design/icons/mast.svg" width="56" height="56" alt="">
+<img src="design/icons/killjoy.svg" width="56" height="56" alt="">
 
-# Mast
+# Killjoy
 
 A cross-device screen time system built around commitments you make ahead of time.
 
@@ -16,15 +16,15 @@ Nothing here is released. Linux and Android come first.
 
 ## Quick start on Linux
 
-Build `mastd` (the service) and `mast` (the command), put them on your `PATH`, and run the service under systemd:
+Build `killjoyd` (the service) and `killjoy` (the command), put them on your `PATH`, and run the service under systemd:
 
 ```sh
-cargo build --release -p mastd -p mast-cli
-install -m 755 target/release/mastd target/release/mast ~/.local/bin/
-mast service install          # writes ~/.config/systemd/user/mastd.service, enables and starts it
-mast status                   # what the service sees and can enforce
-mast usage --by app           # today's use
-mast limit --target category:video --per-day 45m --name Video
+cargo build --release -p killjoyd -p killjoy-cli
+install -m 755 target/release/killjoyd target/release/killjoy ~/.local/bin/
+killjoy service install          # writes ~/.config/systemd/user/killjoyd.service, enables and starts it
+killjoy status                   # what the service sees and can enforce
+killjoy usage --by app           # today's use
+killjoy limit --target category:video --per-day 45m --name Video
 ```
 
 Rules take a day to retire unless you say otherwise (`--retire-delay`). [docs/linux.md](docs/linux.md) covers configuration, what each desktop supports, and troubleshooting.

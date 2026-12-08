@@ -1,5 +1,5 @@
 {
-  "name": "mast-connector",
+  "name": "killjoy-connector",
   "private": true,
   "type": "module",
   "scripts": {

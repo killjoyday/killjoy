@@ -138,7 +138,7 @@ export function History() {
         <Loading what="Loading history" />
       ) : total === 0 ? (
         <Empty title="Nothing recorded in these days">
-          <p>Choose a longer range, or check the device is running the Mast service.</p>
+          <p>Choose a longer range, or check the device is running the Killjoy service.</p>
         </Empty>
       ) : (
         <>

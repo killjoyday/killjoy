@@ -1,5 +1,5 @@
 // The grant rules of docs/protocol.md, case by case. These are the cases the
-// Rust core tests in `crates/mast-crypto/src/grants.rs`, so the two
+// Rust core tests in `crates/killjoy-crypto/src/grants.rs`, so the two
 // implementations are held to the same reading.
 
 import { describe, expect, it } from "vitest";
@@ -9,7 +9,7 @@ import {
   type GrantPayloadInput,
   GrantSet,
   Identity,
-  MastError,
+  KilljoyError,
   PERSON_CONTEXT,
   REVOCATION,
   STREAM_KEY,
@@ -101,7 +101,7 @@ function code(fn: () => unknown): string | undefined {
   try {
     fn();
   } catch (error) {
-    return error instanceof MastError ? error.code : `not a MastError: ${String(error)}`;
+    return error instanceof KilljoyError ? error.code : `not a KilljoyError: ${String(error)}`;
   }
   return undefined;
 }

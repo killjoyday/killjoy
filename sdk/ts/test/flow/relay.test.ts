@@ -8,7 +8,7 @@ import {
   EncKeyPair,
   GrantSet,
   Identity,
-  MastError,
+  KilljoyError,
   PairingSecret,
   REVOCATION,
   RelayClient,
@@ -91,7 +91,7 @@ describe("every relay endpoint", () => {
     await relay.putPairingResponse(pairing.id(), junk);
     expect(await relay.getPairingResponse(pairing.id())).toBe(junk);
     // The box is opaque to the relay, and only the code opens it.
-    expect(() => pairing.openResponse(junk)).toThrow(MastError);
+    expect(() => pairing.openResponse(junk)).toThrow(KilljoyError);
   });
 
   test("POST /accounts and GET /accounts/{a}", async () => {

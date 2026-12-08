@@ -1,4 +1,4 @@
-// Server-rendered HTML pages for mast-accounts:
+// Server-rendered HTML pages for killjoy-accounts:
 // - / (sign in)
 // - /auth/email (confirm email link)
 // - /account (ways to sign in, sessions, bundle mode, delete)
@@ -11,8 +11,8 @@ import type { BundleRow, ConnectionRow, IdentityRow, LinkRow, PasskeyRow, Sessio
 import type { AccountsConfig } from "./env";
 import { escapeHtml } from "./http";
 
-/** One-colour Mast mark from design/icons/mast-line-small.svg. */
-const MAST_MARK_SVG =
+/** One-colour Killjoy mark from design/icons/killjoy-line-small.svg. */
+const KILLJOY_MARK_SVG =
   '<svg class="mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true"><path d="M25 22.354 V10.1 A4.1 4.1 0 0 1 29.1 6 H34.9 A4.1 4.1 0 0 1 39 10.1 V18.854 L35.2 19.804 V10.1 A0.3 0.3 0 0 0 34.9 9.8 H29.1 A0.3 0.3 0 0 0 28.8 10.1 V21.404 Z M25 47.146 V53.9 A4.1 4.1 0 0 0 29.1 58 H34.9 A4.1 4.1 0 0 0 39 53.9 V43.646 L35.2 44.596 V53.9 A0.3 0.3 0 0 1 34.9 54.2 H29.1 A0.3 0.3 0 0 1 28.8 53.9 V46.196 Z" fill="currentColor"/><path d="M20 28.5 L44 22.5 M20 36 L44 30 M20 43.5 L44 37.5" fill="none" stroke="currentColor" stroke-width="3.8" stroke-linecap="round"/></svg>';
 
 function layout(opts: {
@@ -41,14 +41,14 @@ function layout(opts: {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(opts.title)} — Mast</title>
+  <title>${escapeHtml(opts.title)} — Killjoy</title>
   <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="topbar">
     <div class="wrap topbar-inner">
-      <a class="brand" href="/">${MAST_MARK_SVG}<span>Mast</span></a>
+      <a class="brand" href="/">${KILLJOY_MARK_SVG}<span>Killjoy</span></a>
       ${nav}
     </div>
   </header>
@@ -59,8 +59,8 @@ function layout(opts: {
   </main>
   <footer class="foot">
     <div class="wrap spread">
-      <span>Mast Accounts</span>
-      <a href="https://mast.day/privacy">Privacy</a>
+      <span>Killjoy Accounts</span>
+      <a href="https://killjoy.day/privacy">Privacy</a>
     </div>
   </footer>
   ${scriptTag}
@@ -103,7 +103,7 @@ export function renderSignInPage(opts: {
 
   const body = `
     <div class="page-head">
-      <h1>Sign in to Mast</h1>
+      <h1>Sign in to Killjoy</h1>
       <p>Sign in or create a new sign-in to connect your devices.</p>
     </div>
 
@@ -168,15 +168,15 @@ export function renderEmailConfirmPage(opts: {
         <h1>${opts.purpose === "change_email" ? "Confirm your new email address" : "Finish signing in"}</h1>
         <p>${
           opts.purpose === "change_email"
-            ? "Confirm below to switch your Mast sign-in to this email address."
-            : "Continue below to sign in to Mast."
+            ? "Confirm below to switch your Killjoy sign-in to this email address."
+            : "Continue below to sign in to Killjoy."
         }</p>
       </div>
       <form class="stack" method="post" action="/auth/email/confirm">
         <input type="hidden" name="token" value="${escapeHtml(opts.token)}">
         <div>
           <button type="submit" class="button primary">${
-            opts.purpose === "change_email" ? "Confirm email address" : "Continue to Mast"
+            opts.purpose === "change_email" ? "Confirm email address" : "Continue to Killjoy"
           }</button>
         </div>
       </form>
@@ -277,7 +277,7 @@ export function renderAccountPage(opts: {
   let bundleSection = "";
   if (!opts.bundle) {
     bundleSection = `
-      <p class="muted">No Mast account is attached to this sign-in yet. Use Mast on a device to create an account or attach an existing one.</p>
+      <p class="muted">No Killjoy account is attached to this sign-in yet. Use Killjoy on a device to create an account or attach an existing one.</p>
     `;
   } else if (opts.bundle.mode === "service") {
     const switchControls =
@@ -371,14 +371,14 @@ export function renderAccountPage(opts: {
   const deleteControls =
     opts.bundle?.mode === "passkey"
       ? `<div class="stack">
-           <p class="muted small">Deleting removes your sign-in, sessions and stored bundle. Unlock with your passkey to revoke the keeper on your Mast account at the same time, or delete without unlocking and revoke the keeper from a device later.</p>
+           <p class="muted small">Deleting removes your sign-in, sessions and stored bundle. Unlock with your passkey to revoke the keeper on your Killjoy account at the same time, or delete without unlocking and revoke the keeper from a device later.</p>
            <div class="row">
              <button type="button" id="delete-signin-passkey-btn" class="button danger">Unlock passkey and delete sign-in</button>
              <button type="button" id="delete-signin-force-btn" class="button small danger">Delete without passkey</button>
            </div>
          </div>`
       : `<div class="stack">
-           <p class="muted small">Deleting removes your sign-in, all sessions and the stored bundle, and revokes the keeper on your Mast account. Your existing devices stay in the account.</p>
+           <p class="muted small">Deleting removes your sign-in, all sessions and the stored bundle, and revokes the keeper on your Killjoy account. Your existing devices stay in the account.</p>
            <div>
              <button type="button" id="delete-signin-btn" class="button danger">Delete sign-in</button>
            </div>
@@ -523,7 +523,7 @@ function renderAgentLinkPage(opts: {
   } else if (!hasBundle) {
     actionArea = `
       <div class="notice warn">
-        This sign-in has no Mast account yet. Set up Mast on a phone or computer first, then try connecting ${escapeHtml(appName)} again.
+        This sign-in has no Killjoy account yet. Set up Killjoy on a phone or computer first, then try connecting ${escapeHtml(appName)} again.
       </div>
       <div class="row">
         <a class="button" id="agent-cancel-btn" href="${escapeHtml(cancelUrl)}">Cancel</a>
@@ -541,7 +541,7 @@ function renderAgentLinkPage(opts: {
     actionArea = `
       <div class="stack-lg">
         <div class="notice">
-          The hosted connector (mcp.mast.day) holds this connection’s keys so ${escapeHtml(appName)} can reach your account when your devices are off. Whoever runs the connector can read everything this connection’s access allows — your rules, usage on each device, and other apps’ events — until you disconnect it on your Account page or from a device.${passkeyNote}
+          The hosted connector (mcp.killjoy.day) holds this connection’s keys so ${escapeHtml(appName)} can reach your account when your devices are off. Whoever runs the connector can read everything this connection’s access allows — your rules, usage on each device, and other apps’ events — until you disconnect it on your Account page or from a device.${passkeyNote}
         </div>
 
         <fieldset class="radio-group">
@@ -689,7 +689,7 @@ export function renderLinkPage(opts: {
     if (!hasBundle) {
       actionArea = `
         <div class="notice warn">
-          This sign-in has no Mast account yet, and ${escapeHtml(displayName)} can only join one. Sign in on a phone or computer running Mast first, which makes the account.
+          This sign-in has no Killjoy account yet, and ${escapeHtml(displayName)} can only join one. Sign in on a phone or computer running Killjoy first, which makes the account.
         </div>
         <p><a class="button" href="/account">Go to account</a></p>
       `;
@@ -713,9 +713,9 @@ export function renderLinkPage(opts: {
   } else {
     // purpose === "attach"
     const replaceWarning = hasBundle
-      ? `<div class="notice warn">This sign-in already holds a Mast account. Continuing replaces the stored keeper bundle for this sign-in.</div>`
+      ? `<div class="notice warn">This sign-in already holds a Killjoy account. Continuing replaces the stored keeper bundle for this sign-in.</div>`
       : newAccount
-        ? `<p>This sign-in has no Mast account yet. Approving makes a new one on ${escapeHtml(displayName)}. If you already have an account on another device, cancel on ${escapeHtml(displayName)} and attach this sign-in from that device first.</p>`
+        ? `<p>This sign-in has no Killjoy account yet. Approving makes a new one on ${escapeHtml(displayName)}. If you already have an account on another device, cancel on ${escapeHtml(displayName)} and attach this sign-in from that device first.</p>`
         : "";
 
     const hasPrf = opts.prfPasskeys.length > 0;
@@ -788,7 +788,7 @@ export function renderLinkPage(opts: {
       <div class="stack">
         <p class="small muted">Check code</p>
         <div class="check-code" id="link-check-code">${escapeHtml(opts.checkCode)}</div>
-        <p class="small muted">Confirm this exact code is shown on ${escapeHtml(displayName)}. Never approve a link someone else sent you — approving it gives that device access to your Mast account.</p>
+        <p class="small muted">Confirm this exact code is shown on ${escapeHtml(displayName)}. Never approve a link someone else sent you — approving it gives that device access to your Killjoy account.</p>
       </div>
 
       <div id="link-status" class="notice hidden" role="status" aria-live="polite"></div>

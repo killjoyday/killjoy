@@ -56,7 +56,7 @@ export interface RateLimitCheckOptions {
  */
 export async function checkRateLimit(opts: RateLimitCheckOptions): Promise<Response | null> {
   if (!opts.limiter) return null;
-  const { success } = await opts.limiter.limit({ key: `mast-connector:${opts.scope}:${opts.key}` });
+  const { success } = await opts.limiter.limit({ key: `killjoy-connector:${opts.scope}:${opts.key}` });
   if (success) return null;
 
   const retryAfter = String(opts.periodSeconds);

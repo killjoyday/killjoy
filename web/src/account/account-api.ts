@@ -8,7 +8,7 @@
 // and sends them. Calls only a device can answer, such as pairing another
 // device, are refused.
 
-import { type MastEvent, MastError, NotAllowedError, type Published } from '@mast/client';
+import { type KilljoyEvent, KilljoyError, NotAllowedError, type Published } from '@killjoy/client';
 import { Api, ApiError, type DetailQuery } from '../api/client';
 import type {
   ContextResponse,
@@ -38,7 +38,7 @@ import type {
   GroupBy,
 } from '../api/types';
 import { lastHeard, online, type Session } from './session';
-import { version } from 'virtual:mast-build';
+import { version } from 'virtual:killjoy-build';
 
 /** Runs a core call, turning its failures into the API's. */
 function core<T>(call: () => string): T {
@@ -56,7 +56,7 @@ function core<T>(call: () => string): T {
 function refused(error: unknown): ApiError {
   if (error instanceof ApiError) return error;
   if (error instanceof NotAllowedError) return new ApiError('forbidden', error.message, 403);
-  if (error instanceof MastError) {
+  if (error instanceof KilljoyError) {
     if (error.code === 'transport') return new ApiError('offline', 'The relay isn’t answering.');
     if (error.code === 'invalid_argument') return new ApiError('bad_request', error.message, 400);
     if (error.code === 'revoked') return new ApiError('unauthorized', error.message, 401);
@@ -283,7 +283,7 @@ export class AccountApi extends Api {
   /** Takes in an event this browser just sent, so screens show it at once. */
   #written(published: Published, type: string, data: unknown, time: TimeMs): void {
     const access = this.session.access();
-    const event: MastEvent = {
+    const event: KilljoyEvent = {
       id: published.id,
       stream: published.stream,
       streamClass: 'rules',

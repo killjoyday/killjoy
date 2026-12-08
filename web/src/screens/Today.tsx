@@ -223,7 +223,7 @@ export function Today() {
       )}
       {showClockNotice && s && (
         <div class="today-notice" role="status" data-testid="clock-behind-notice">
-          <div class="today-notice-title warn">Mast’s clock is behind</div>
+          <div class="today-notice-title warn">Killjoy’s clock is behind</div>
           <p class="small">{clockWarning(s)}</p>
           <p class="small">
             <a href={href('settings')}>Fix clock</a>

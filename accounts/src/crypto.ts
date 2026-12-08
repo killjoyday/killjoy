@@ -1,4 +1,4 @@
-// Cryptographic helpers for mast-accounts:
+// Cryptographic helpers for killjoy-accounts:
 // - base64url / base32 / SHA-256 via sdk/ts/src/encoding.ts
 // - constant-time comparisons
 // - random ids & uniform 6-digit codes

@@ -1,6 +1,6 @@
-# Mast dashboard
+# Killjoy dashboard
 
-The web page each device's service serves on `http://127.0.0.1:47310`, opened with `mast open`. It is a Preact app built with Vite, with no other runtime dependencies, no CSS framework and no network requests beyond the local API. `docs/local-api.md` ("Loopback and the dashboard") describes how it is served and signed in.
+The web page each device's service serves on `http://127.0.0.1:47310`, opened with `killjoy open`. It is a Preact app built with Vite, with no other runtime dependencies, no CSS framework and no network requests beyond the local API. `docs/local-api.md` ("Loopback and the dashboard") describes how it is served and signed in.
 
 ## Working on it
 
@@ -16,7 +16,7 @@ The demo server is the real loopback transport with a `FakeBackend` holding two 
 
 ```sh
 pnpm build
-rcargo --pull debug/examples/dashboard-demo build -p mast-api --example dashboard-demo --features server,testing   # from the repository root
+rcargo --pull debug/examples/dashboard-demo build -p killjoy-api --example dashboard-demo --features server,testing   # from the repository root
 pnpm demo           # prints the signed-in URL; defaults to port 47311
 ```
 
@@ -28,7 +28,7 @@ The same screens also build as the web app: static files that join the account a
 
 ```sh
 pnpm build:core                                   # scripts/web-build-core.sh: wasm32 target and wasm-bindgen-cli 0.2.130
-MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app  # writes build-app/; MAST_RELAYS defaults to the deployed relay
+KILLJOY_RELAYS=http://127.0.0.1:8789 pnpm build:app  # writes build-app/; KILLJOY_RELAYS defaults to the deployed relay
 pnpm preview:app                                  # serves build-app/ on :5175
 pnpm dev:app                                      # Vite on :5174, with hot reload (no CSP in development)
 pnpm typecheck:app                                # the web app's own code; needs the core and pnpm install in ../sdk/ts
@@ -38,15 +38,15 @@ pnpm typecheck:app                                # the web app's own code; need
 
 `scripts/web-build-app.sh` at the repository root does both builds and writes `build-app/build.txt` with the toolchain versions and every file's hash. `pnpm build` and the device's dashboard are unaffected by any of this: the web app's code is in `src/account/`, `src/web-app/` and `app/`, and the screens reach it only through `state/store.ts` (`useBackend`) and `state/rights.ts`, which is empty on a device.
 
-Its end-to-end tests run the built page against a local relay and a real `mastd` on its scripted test platform:
+Its end-to-end tests run the built page against a local relay and a real `killjoyd` on its scripted test platform:
 
 ```sh
 # once: pnpm install in ../relay
-rcargo --pull mastd --pull mast build -p mastd -p mast-cli   # from the repository root
-MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app
+rcargo --pull killjoyd --pull killjoy build -p killjoyd -p killjoy-cli   # from the repository root
+KILLJOY_RELAYS=http://127.0.0.1:8789 pnpm build:app
 pnpm e2e:app                                     # starts wrangler dev on :8789 if nothing answers there (another
-                                                 # worktree's relay there gets reused: set MAST_E2E_RELAY=http://127.0.0.1:<port>
-                                                 # and build with the same MAST_RELAYS to use one of your own), and
+                                                 # worktree's relay there gets reused: set KILLJOY_E2E_RELAY=http://127.0.0.1:<port>
+                                                 # and build with the same KILLJOY_RELAYS to use one of your own), and
                                                  # serves build-app/ with its _headers through wrangler dev on :5175
 pnpm e2e:app --browser=firefox                   # the same suite in Playwright Firefox
 pnpm e2e:app --browser=webkit                    # and in WebKit, where it starts on this host
@@ -55,27 +55,27 @@ pnpm e2e:app:webkit                              # WebKit from Playwright's cont
 SCREENSHOTS=1 pnpm e2e:app screenshots           # into test-results/app-screens/
 ```
 
-To run it against the published page and the deployed relay instead (nothing is served locally; only `mastd` runs here, joined to that relay):
+To run it against the published page and the deployed relay instead (nothing is served locally; only `killjoyd` runs here, joined to that relay):
 
 ```sh
 pnpm e2e:app:deployed                            # or `just web-e2e-deployed`; add --browser=firefox
-MAST_E2E_DEPLOYED=1 pnpm e2e:app:webkit          # the same in WebKit
+KILLJOY_E2E_DEPLOYED=1 pnpm e2e:app:webkit          # the same in WebKit
 ```
 
-It reads `MAST_RELAY_URL` and `MAST_SIGNUP_TOKEN` from `~/.config/mast/relay.env` (or `$MAST_RELAY_ENV`), and the page's address from `$MAST_WEB_APP_URL` (default the published one). Underneath, the suite takes `MAST_E2E_APP_URL`, `MAST_E2E_RELAY` and `MAST_E2E_SIGNUP_TOKEN`; with a page address set it starts no servers. Each run makes two accounts on the deployed relay that can't be deleted, and prints their ids (`made account …`). Tests of features newer than the commit in the page's `build.txt` skip themselves.
+It reads `KILLJOY_RELAY_URL` and `KILLJOY_SIGNUP_TOKEN` from `~/.config/killjoy/relay.env` (or `$KILLJOY_RELAY_ENV`), and the page's address from `$KILLJOY_WEB_APP_URL` (default the published one). Underneath, the suite takes `KILLJOY_E2E_APP_URL`, `KILLJOY_E2E_RELAY` and `KILLJOY_E2E_SIGNUP_TOKEN`; with a page address set it starts no servers. Each run makes two accounts on the deployed relay that can't be deleted, and prints their ids (`made account …`). Tests of features newer than the commit in the page's `build.txt` skip themselves.
 
 `docs/web-app-*.png` are a few of those screenshots.
 
 ## How the Rust build gets these files
 
-`crates/mast-api/build.rs` embeds every file in `web/build` (or `$MAST_WEB_BUILD`) when `mast-api` is built with its `server` feature, so run `pnpm build` before building `mastd` or the demo. The output directory is `build`, not `dist`, because the remote build machine's sync skips `dist`. A clean clone without a web build still compiles; the dashboard's paths then answer with a page saying how to build it.
+`crates/killjoy-api/build.rs` embeds every file in `web/build` (or `$KILLJOY_WEB_BUILD`) when `killjoy-api` is built with its `server` feature, so run `pnpm build` before building `killjoyd` or the demo. The output directory is `build`, not `dist`, because the remote build machine's sync skips `dist`. A clean clone without a web build still compiles; the dashboard's paths then answer with a page saying how to build it.
 
 ## Types
 
-`src/api/types.ts` is written by hand to match `crates/mast-api` and `crates/mast-model`. `src/api/fixtures.gen.ts` is generated by `crates/mast-api/tests/web_types.rs` from real Rust values of every type, each assigned to its TypeScript type, so `pnpm typecheck` fails when the two drift. The Rust test fails when the committed file is stale; regenerate it from the repository root with:
+`src/api/types.ts` is written by hand to match `crates/killjoy-api` and `crates/killjoy-model`. `src/api/fixtures.gen.ts` is generated by `crates/killjoy-api/tests/web_types.rs` from real Rust values of every type, each assigned to its TypeScript type, so `pnpm typecheck` fails when the two drift. The Rust test fails when the committed file is stale; regenerate it from the repository root with:
 
 ```sh
-rcargo --pull tmp/api-fixtures.gen.ts test -p mast-api --test web_types -- --ignored write_fixtures
+rcargo --pull tmp/api-fixtures.gen.ts test -p killjoy-api --test web_types -- --ignored write_fixtures
 command cp target/tmp/api-fixtures.gen.ts web/src/api/fixtures.gen.ts
 ```
 
@@ -84,12 +84,12 @@ The same fixtures carry Rust's output for each template (`src/lib/templates.test
 ## End-to-end tests and screenshots
 
 ```sh
-pnpm e2e                       # starts the demo binary on :47312 (pinned clock; override with MAST_DEMO_NOW) and runs e2e/dashboard.spec.ts,
-                                # and e2e/device.spec.ts against a real standalone mastd serving its dashboard on :47396 (MAST_E2E_DEVICE_PORT)
+pnpm e2e                       # starts the demo binary on :47312 (pinned clock; override with KILLJOY_DEMO_NOW) and runs e2e/dashboard.spec.ts,
+                                # and e2e/device.spec.ts against a real standalone killjoyd serving its dashboard on :47396 (KILLJOY_E2E_DEVICE_PORT)
 SCREENSHOTS=1 pnpm e2e screenshots   # every screen, light and dark, 380px and 1440px, into test-results/screens/
 ```
 
-Both need the demo binary built as above (and `e2e/device.spec.ts` needs `target/debug/mastd` and `target/debug/mast`, built after `pnpm build` so `mastd` embeds this dashboard: `rcargo --pull mastd --pull mast build -p mastd -p mast-cli`) and a Playwright Chromium (`npx playwright install chromium`). `docs/` holds a few of the screenshots.
+Both need the demo binary built as above (and `e2e/device.spec.ts` needs `target/debug/killjoyd` and `target/debug/killjoy`, built after `pnpm build` so `killjoyd` embeds this dashboard: `rcargo --pull killjoyd --pull killjoy build -p killjoyd -p killjoy-cli`) and a Playwright Chromium (`npx playwright install chromium`). `docs/` holds a few of the screenshots.
 
 ## Layout
 

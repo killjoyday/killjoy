@@ -1,11 +1,11 @@
 # Browser extension and node integration
 
-Desktop window trackers can see that a browser window is in front, but not which website or section inside that site is open. Mast bridges that gap with a Manifest V3 browser extension (`extension/`) talking over native messaging to `mast native-host` (`crates/mast-cli`), which in turn speaks HTTP over the local Unix socket to the device node (`mastd` / `mast-node`).
+Desktop window trackers can see that a browser window is in front, but not which website or section inside that site is open. Killjoy bridges that gap with a Manifest V3 browser extension (`extension/`) talking over native messaging to `killjoy native-host` (`crates/killjoy-cli`), which in turn speaks HTTP over the local Unix socket to the device node (`killjoyd` / `killjoy-node`).
 
 This document specifies:
 
 1. How browser identity is determined and matched.
-2. Exactly what `mast-node` must do when wiring `POST /v1/browser/observation`, `POST /v1/browser/heartbeat`, and `GET /v1/watch`.
+2. Exactly what `killjoy-node` must do when wiring `POST /v1/browser/observation`, `POST /v1/browser/heartbeat`, and `GET /v1/watch`.
 3. What fail-closed means when the service or extension is absent, and what the extension can and cannot honestly enforce on its own.
 
 ## Architecture
@@ -14,14 +14,14 @@ This document specifies:
 Browser extension (extension/)
    │  Native Messaging (4-byte LE length + JSON on stdin/stdout)
    ▼
-mast native-host (crates/mast-cli)
-   │  HTTP/1.1 over Unix socket ($MAST_SOCKET or $XDG_RUNTIME_DIR/mast/mast.sock)
+killjoy native-host (crates/killjoy-cli)
+   │  HTTP/1.1 over Unix socket ($KILLJOY_SOCKET or $XDG_RUNTIME_DIR/killjoy/killjoy.sock)
    ▼
-mast-api server ──► mast-node (Tracker + Engine + Enforcer + Watch)
+killjoy-api server ──► killjoy-node (Tracker + Engine + Enforcer + Watch)
 ```
 
-- The extension makes **no network requests** of its own and loads no remote code. All communication goes through `runtime.connectNative("dev.mdbase.mast")` (or `mast` host name `net.mast.host` — concretely `dev.mast.native_host`).
-- `mast native-host` bridges:
+- The extension makes **no network requests** of its own and loads no remote code. All communication goes through `runtime.connectNative("dev.mdbase.killjoy")` (or `killjoy` host name `net.killjoy.host` — concretely `day.killjoy.native_host`).
+- `killjoy native-host` bridges:
   - Extension observations → `POST /v1/browser/observation` → returns `BrowserDecision`.
   - Extension heartbeats → `POST /v1/browser/heartbeat` → returns `BrowserHeartbeatAck`.
   - Extension popup queries → `GET /v1/status`, `GET /v1/usage/summary`, `GET /v1/usage/detail`, `GET /v1/rules`.
@@ -30,9 +30,9 @@ mast-api server ──► mast-node (Tracker + Engine + Enforcer + Watch)
 
 ## Browser identity
 
-`BrowserObservation.browser` and `BrowserHeartbeat.browser` carry the browser's app identity as the platform reports it (matching entries in `crates/mast-catalog/data/catalog.json`'s `browsers` list).
+`BrowserObservation.browser` and `BrowserHeartbeat.browser` carry the browser's app identity as the platform reports it (matching entries in `crates/killjoy-catalog/data/catalog.json`'s `browsers` list).
 
-Because the extension cannot reliably discover its own OS process name, `mast native-host` inspects its parent process on Linux (`/proc/<ppid>/exe` and `/proc/<ppid>/comm`, walking up past trivial shell/wrapper parents if launched through a wrapper script) and normalizes well-known executables to canonical app identities:
+Because the extension cannot reliably discover its own OS process name, `killjoy native-host` inspects its parent process on Linux (`/proc/<ppid>/exe` and `/proc/<ppid>/comm`, walking up past trivial shell/wrapper parents if launched through a wrapper script) and normalizes well-known executables to canonical app identities:
 
 | Parent executable / comm | Reported `browser` |
 |---|---|
@@ -45,15 +45,15 @@ Because the extension cannot reliably discover its own OS process name, `mast na
 | `msedge`, `microsoft-edge` | `microsoft-edge` |
 | anything else | basename of executable (or `comm`) |
 
-A caller or test may override this with `mast native-host --browser <id>` (or `MAST_BROWSER`).
+A caller or test may override this with `killjoy native-host --browser <id>` (or `KILLJOY_BROWSER`).
 
-### Matching against the desktop window manager in `mast-node`
+### Matching against the desktop window manager in `killjoy-node`
 
-Linux compositors report browser window classes with minor case/spelling differences (e.g. X11 `WM_CLASS` `Firefox`, `Google-chrome`, `Brave-browser`, Hyprland `firefox`, `chromium`, `org.mozilla.firefox.desktop`). When `mast-node` compares the platform foreground `app` against stored browser observations and heartbeats, it should canonicalize both sides to the same browser family (e.g. case-insensitive match, stripping `.desktop` / `-bin` / `-stable` suffixes, mapping `org.mozilla.firefox` → `firefox`, `google-chrome` / `chrome` → `google-chrome`, `brave-browser` / `brave` → `brave-browser`).
+Linux compositors report browser window classes with minor case/spelling differences (e.g. X11 `WM_CLASS` `Firefox`, `Google-chrome`, `Brave-browser`, Hyprland `firefox`, `chromium`, `org.mozilla.firefox.desktop`). When `killjoy-node` compares the platform foreground `app` against stored browser observations and heartbeats, it should canonicalize both sides to the same browser family (e.g. case-insensitive match, stripping `.desktop` / `-bin` / `-stable` suffixes, mapping `org.mozilla.firefox` → `firefox`, `google-chrome` / `chrome` → `google-chrome`, `brave-browser` / `brave` → `brave-browser`).
 
-## What `mast-node` does
+## What `killjoy-node` does
 
-`mast-node` implements `Backend::browser_observation` and `Backend::browser_heartbeat` (`crates/mast-node/src/browser.rs`, `state.rs`, `enforce.rs`, `node.rs`). Backends that do not wire browser support keep the default `unavailable` implementations in `mast-api`.
+`killjoy-node` implements `Backend::browser_observation` and `Backend::browser_heartbeat` (`crates/killjoy-node/src/browser.rs`, `state.rs`, `enforce.rs`, `node.rs`). Backends that do not wire browser support keep the default `unavailable` implementations in `killjoy-api`.
 
 ### 1. Store per-browser state
 
@@ -70,7 +70,7 @@ struct BrowserState {
 
 ### 2. Feed `domain` and `section` into the tracker while that browser is in front
 
-The desktop platform observer (`mast-linux`) remains the source of truth for **which window is focused** (and idle/lock state). The browser extension enriches a focused browser window with **which site and section** is active inside it:
+The desktop platform observer (`killjoy-linux`) remains the source of truth for **which window is focused** (and idle/lock state). The browser extension enriches a focused browser window with **which site and section** is active inside it:
 
 - **When `POST /v1/browser/observation` arrives:**
   1. Record `last_observation` and `last_observation_at` for `canonical(obs.browser)`.
@@ -90,7 +90,7 @@ The desktop platform observer (`mast-linux`) remains the source of truth for **w
 
 **A platform that names the site itself.** A phone has no extension: the
 Android app reads the browser's address bar and reports the site with the
-foreground (`mast_platform::Foreground::domain`). The node takes that site
+foreground (`killjoy_platform::Foreground::domain`). The node takes that site
 as it is and looks for no extension while one is given: there is none to be
 silent (section 4) and none to hand a block to, so a block on the site goes
 to the platform as a directive for the browser. A report with no site, from
@@ -136,17 +136,17 @@ For every `POST /v1/browser/observation`, return a `BrowserDecision` in the same
   For every live block rule whose target could be reached through a browser (any target containing `Domain`, `Section`, `Service` with web domains in the catalogue, `Category` containing web services, or `AllExcept` not exempting browsers):
   - `SilencePolicy::Ignore`: do nothing extra; count usage under the browser app only.
   - `SilencePolicy::CountAsUsage`: attribute the silent browser's foreground time to the rule's target aggregate (or emit a synthetic contribution / count) so disabling the extension or opening an unobserved private window drains the budget rather than pausing it.
-  - `SilencePolicy::Enforce`: treat the rule as restricting the browser app itself while extension-silent, so the desktop enforcer (`mast-linux`) enforces the rule's fallback desktop action (e.g. closing or blocking the browser window) and logs a `core/receipt` noting browser extension silence.
+  - `SilencePolicy::Enforce`: treat the rule as restricting the browser app itself while extension-silent, so the desktop enforcer (`killjoy-linux`) enforces the rule's fallback desktop action (e.g. closing or blocking the browser window) and logs a `core/receipt` noting browser extension silence.
 - Surface `incognito_allowed == false` and missing heartbeats in diagnostics/receipts so the user can see when private windows are unmonitored.
 
 ### 5. Push re-checks on `GET /v1/watch`
 
-`mast native-host` holds an open `GET /v1/watch` subscription while connected to the local socket. Whenever it receives:
+`killjoy native-host` holds an open `GET /v1/watch` subscription while connected to the local socket. Whenever it receives:
 - `WatchMessage::Rules` → sends `{ "type": "recheck", "reason": "rules" }` to the extension.
 - `WatchMessage::Decision { .. }` → sends `{ "type": "recheck", "reason": "decision" }` to the extension.
 
 To make browser enforcement react promptly without polling:
-- `mast-node` must emit `WatchMessage::Rules` whenever a rule is added, retired, lifted, or crosses a scheduled/threshold transition (including when `Evaluation::next_change` triggers on `tick()`).
+- `killjoy-node` must emit `WatchMessage::Rules` whenever a rule is added, retired, lifted, or crosses a scheduled/threshold transition (including when `Evaluation::next_change` triggers on `tick()`).
 - On receiving `recheck`, the extension immediately re-observes the active tab (bypassing its normal debounce) and re-evaluates any open block pages: if the original URL is now allowed, the block page automatically navigates back to it.
 
 ## Muted video
@@ -173,7 +173,7 @@ What it gets wrong:
 
 **Pages that swap the `<video>` element.** The watcher listens for media events (`play`, `playing`, `pause`, `ended`, `emptied`, `loadeddata`) in the capture phase on the document, so any video that starts playing is seen, whenever the page added it. A tracked video that is removed is dropped at the next report; while anything plays, a check every 30 seconds catches one removed without being paused.
 
-**How it travels.** The extension sends `video` beside `audible` in its observation; `mast native-host` and `POST /browser/observation` carry it, absent meaning false. The node puts it on the foreground it gives the tracker (`State::enrich_foreground`, `browser_observation`), and the tracker records it on the `core/foreground` interval as `video` (omitted when false). Usage derivation counts idle time while `audible` or `video` is set and calls the basis `video` when only `video` was, so "What counted" and `mast usage detail` say why the idle time counted. The tracker holds a video that stops for `SOUND_HOLD_MS` (30 seconds), as it holds sound, so the countdown between two videos changes nothing and at most 30 seconds of idle time count after the last one stops. Unmuting moves an interval from `video` to `audible` without an open.
+**How it travels.** The extension sends `video` beside `audible` in its observation; `killjoy native-host` and `POST /browser/observation` carry it, absent meaning false. The node puts it on the foreground it gives the tracker (`State::enrich_foreground`, `browser_observation`), and the tracker records it on the `core/foreground` interval as `video` (omitted when false). Usage derivation counts idle time while `audible` or `video` is set and calls the basis `video` when only `video` was, so "What counted" and `killjoy usage detail` say why the idle time counted. The tracker holds a video that stops for `SOUND_HOLD_MS` (30 seconds), as it holds sound, so the countdown between two videos changes nothing and at most 30 seconds of idle time count after the last one stops. Unmuting moves an interval from `video` to `audible` without an open.
 
 **Compatibility.** An extension that predates `video` never sends it, so a newer node sees what it always saw. A newer extension's `video` is an unknown field to an older native host or node, which serde ignores: idle time with a muted video doesn't count there, as before. A newer device's `core/foreground` interval with `video` reads, on an older device, as an interval with nothing playing, so that device's own summaries and explanations of the other device's history would leave out its muted-video idle time; limits aren't affected, because a shared limit adds each device's own count (its `core/contribution`), not a re-derivation of its intervals. The context key `audible` (`docs/engine.md`, "Context") stays sound only.
 
@@ -183,40 +183,40 @@ What it gets wrong:
 
 ## Fail-closed semantics when the service is not running
 
-When the local Unix socket is missing or refuses connections (for example `mastd` is stopped, restarting, or not yet started):
+When the local Unix socket is missing or refuses connections (for example `killjoyd` is stopped, restarting, or not yet started):
 
-1. **`mast native-host` stays alive** (it only exits when the browser closes stdin). On any observation or heartbeat while disconnected, it replies with `{ "type": "service_unavailable", "message": "..." }` instead of crashing. A background task retries connecting to `GET /v1/watch` with exponential backoff (1s → 15s) and sends `{ "type": "service_connected" }` plus `{ "type": "recheck", "reason": "reconnected" }` as soon as the socket answers.
+1. **`killjoy native-host` stays alive** (it only exits when the browser closes stdin). On any observation or heartbeat while disconnected, it replies with `{ "type": "service_unavailable", "message": "..." }` instead of crashing. A background task retries connecting to `GET /v1/watch` with exponential backoff (1s → 15s) and sends `{ "type": "service_connected" }` plus `{ "type": "recheck", "reason": "reconnected" }` as soon as the socket answers.
 2. **What the extension CAN honestly enforce on its own:**
-   - **Hold already-known active restrictions across daemon restarts.** The extension caches active `BrowserDecision` restrictions (keyed by domain and `(domain, section)`) and `hidden_sections` in `storage.local`. While `service_unavailable`, if a site matches a cached restriction whose `ends_at` is absent or still in the future, the extension continues enforcing it (`block`, section block, `hide_section`). Once `mastd` reconnects, a forced `recheck` replaces the cache with authoritative state.
-   - **Keep retrying and show clear status.** The extension badge displays `!` and the popup explicitly reports `"Mast service not running (retrying)"` so silent failure is visible.
+   - **Hold already-known active restrictions across daemon restarts.** The extension caches active `BrowserDecision` restrictions (keyed by domain and `(domain, section)`) and `hidden_sections` in `storage.local`. While `service_unavailable`, if a site matches a cached restriction whose `ends_at` is absent or still in the future, the extension continues enforcing it (`block`, section block, `hide_section`). Once `killjoyd` reconnects, a forced `recheck` replaces the cache with authoritative state.
+   - **Keep retrying and show clear status.** The extension badge displays `!` and the popup explicitly reports `"Killjoy service not running (retrying)"` so silent failure is visible.
 3. **What the extension CANNOT honestly enforce on its own:**
-   - **Fresh rule evaluation and cross-device budgets.** The extension does not store the account's SQLite event log, relay clock offset, or other devices' contributions; it cannot compute whether a new daily limit has been crossed while `mastd` is down.
+   - **Fresh rule evaluation and cross-device budgets.** The extension does not store the account's SQLite event log, relay clock offset, or other devices' contributions; it cannot compute whether a new daily limit has been crossed while `killjoyd` is down.
    - **Anti-tamper against disabling the extension.** A user with browser access can disable an unpacked/user-installed extension or open an unpermitted private window. Enforcing against a missing or disabled extension is the desktop service's responsibility via missing heartbeats and `on_silence` (and, where desired, OS-managed browser policies).
-   - **Blanket blocking before first contact.** On a clean install before the extension has ever connected to `mastd`, blocking every website would make the browser unusable; the extension therefore reports `service_unavailable` without inventing blocks it was never told about, while enforcing every known active block it has received.
+   - **Blanket blocking before first contact.** On a clean install before the extension has ever connected to `killjoyd`, blocking every website would make the browser unusable; the extension therefore reports `service_unavailable` without inventing blocks it was never told about, while enforcing every known active block it has received.
 
 ## The extension as a device
 
-Installed on a machine without `mastd`, the extension is a Mast **device** of its own: it joins an account (or runs standalone on this browser only), observes tabs and browser idle/lock state, evaluates rules, enforces them in the browser, and participates in the account's sync, heartbeats, shared limits, key rotation, proposals, and client admission on equal footing with a phone or desktop service.
+Installed on a machine without `killjoyd`, the extension is a Killjoy **device** of its own: it joins an account (or runs standalone on this browser only), observes tabs and browser idle/lock state, evaluates rules, enforces them in the browser, and participates in the account's sync, heartbeats, shared limits, key rotation, proposals, and client admission on equal footing with a phone or desktop service.
 
-When `mastd` (via `mast native-host`) is present on the same machine, the extension stays strictly a sensor for `mastd` and never runs a second device alongside it, so browser time is never double-counted.
+When `killjoyd` (via `killjoy native-host`) is present on the same machine, the extension stays strictly a sensor for `killjoyd` and never runs a second device alongside it, so browser time is never double-counted.
 
-### Architecture decision: real `mast-node` in WebAssembly
+### Architecture decision: real `killjoy-node` in WebAssembly
 
-Mast's core rule is one implementation of the model and of what a device does. Rather than writing a second device in TypeScript, the extension compiles and runs the real Rust `mast-node` (along with `mast-store`, `mast-sync`, `mast-engine`, `mast-view`, `mast-crypto`, and the `mast-api` router) to `wasm32-unknown-unknown` in a thin wrapper crate (`crates/mast-extension`), packaged inside the extension bundle with no remotely hosted code.
+Killjoy's core rule is one implementation of the model and of what a device does. Rather than writing a second device in TypeScript, the extension compiles and runs the real Rust `killjoy-node` (along with `killjoy-store`, `killjoy-sync`, `killjoy-engine`, `killjoy-view`, `killjoy-crypto`, and the `killjoy-api` router) to `wasm32-unknown-unknown` in a thin wrapper crate (`crates/killjoy-extension`), packaged inside the extension bundle with no remotely hosted code.
 
 The three platform boundaries that previously assumed a native OS are handled as follows:
 
-- **Storage (`mast-store` + Sealed IndexedDB).** `rusqlite` 0.43 already compiles for `wasm32-unknown-unknown` through `sqlite-wasm-rs` using its in-memory VFS, and exposes `Connection::serialize` / `Connection::deserialize_read_exact` (`serialize` feature). An MV3 service worker has no OPFS `FileSystemSyncAccessHandle`, and Firefox MV3 has no `chrome.offscreen` API (nor does Chrome Web Store allow abusing offscreen documents solely to host SQLite). Instead, `mast-store` runs SQLite in memory inside the extension's background script, compresses serialized snapshots with `CompressionStream("deflate-raw")`, and persists them atomically into IndexedDB (`mast-extension-device`), encrypted with AES-256-GCM under a non-extractable WebCrypto `CryptoKey` stored in the same IndexedDB (the same sealing design as `sdk/ts`'s `SealedIndexedDbStorage`). Before any mutating HTTP request (pushing events, wrapping stream keys, or sending prunes) leaves the browser, `PersistingTransport` flushes any dirty SQLite changes to IndexedDB and aborts the network request if persistence fails, so the device's own stream can never fall behind what was pushed to the relay across an abrupt service worker kill. Routine usage ticks throttle snapshot saves to 30 seconds while event/rule writes debounce at 2 seconds and mutating API calls flush immediately; `State::prune` runs `VACUUM` when pruning deletes 100 or more events so snapshot size stays bounded. On restart, the background loads and decrypts the image into `Store::open_from_bytes`, replays the engine, and recovers any open intervals saved at the last tick (`State::recover_open`). A single owner (the background script) holds the database, guarded by an in-process singleton and the Web Locks API (`navigator.locks.request("mast-extension-device-db", ...)`) so two worker instances never write over one database concurrently.
-- **Transport and time (`mast-sync` + `mast-node`).** `mast-sync` puts HTTP and WebSocket I/O behind a small `Transport` trait with two implementations: `NativeTransport` (`reqwest` + `tokio-tungstenite`) on native targets, and `BrowserTransport` (`fetch` + `AbortController` + `WebSocket`) on `wasm32-unknown-unknown`. Both `relay` and `accounts` already emit permissive CORS headers (`access-control-allow-origin: *` with `mast-client`, `mast-time`, `mast-signature` and `retry-after`), so no extra `host_permissions` are needed. Async timers (`sleep`, `timeout`, `interval`), task spawning, and monotonic time use thin target-selected helpers (`tokio::time` / `tokio::spawn` / `std::time::Instant` natively; `setTimeout` / `wasm_bindgen_futures::spawn_local` + `futures_util::future::abortable` / `performance.now()` on wasm32), bridged over `tokio::sync` channels so `Node`, `Backend`, and `axum::Router` keep their `Send` bounds with zero `unsafe` code. The browser clock implements `mast_node::Clock` with `Date.now()` as wall clock, `performance.now()` as monotonic clock, `counts_suspend() = false`, and no boot id — matching Windows and macOS (`docs/node.md`, "Time"): restarts within a synced account recover uncounted time from the relay's `GET /v1/time` under `TimeKeeper`'s tamper bounds.
+- **Storage (`killjoy-store` + Sealed IndexedDB).** `rusqlite` 0.43 already compiles for `wasm32-unknown-unknown` through `sqlite-wasm-rs` using its in-memory VFS, and exposes `Connection::serialize` / `Connection::deserialize_read_exact` (`serialize` feature). An MV3 service worker has no OPFS `FileSystemSyncAccessHandle`, and Firefox MV3 has no `chrome.offscreen` API (nor does Chrome Web Store allow abusing offscreen documents solely to host SQLite). Instead, `killjoy-store` runs SQLite in memory inside the extension's background script, compresses serialized snapshots with `CompressionStream("deflate-raw")`, and persists them atomically into IndexedDB (`killjoy-extension-device`), encrypted with AES-256-GCM under a non-extractable WebCrypto `CryptoKey` stored in the same IndexedDB (the same sealing design as `sdk/ts`'s `SealedIndexedDbStorage`). Before any mutating HTTP request (pushing events, wrapping stream keys, or sending prunes) leaves the browser, `PersistingTransport` flushes any dirty SQLite changes to IndexedDB and aborts the network request if persistence fails, so the device's own stream can never fall behind what was pushed to the relay across an abrupt service worker kill. Routine usage ticks throttle snapshot saves to 30 seconds while event/rule writes debounce at 2 seconds and mutating API calls flush immediately; `State::prune` runs `VACUUM` when pruning deletes 100 or more events so snapshot size stays bounded. On restart, the background loads and decrypts the image into `Store::open_from_bytes`, replays the engine, and recovers any open intervals saved at the last tick (`State::recover_open`). A single owner (the background script) holds the database, guarded by an in-process singleton and the Web Locks API (`navigator.locks.request("killjoy-extension-device-db", ...)`) so two worker instances never write over one database concurrently.
+- **Transport and time (`killjoy-sync` + `killjoy-node`).** `killjoy-sync` puts HTTP and WebSocket I/O behind a small `Transport` trait with two implementations: `NativeTransport` (`reqwest` + `tokio-tungstenite`) on native targets, and `BrowserTransport` (`fetch` + `AbortController` + `WebSocket`) on `wasm32-unknown-unknown`. Both `relay` and `accounts` already emit permissive CORS headers (`access-control-allow-origin: *` with `killjoy-client`, `killjoy-time`, `killjoy-signature` and `retry-after`), so no extra `host_permissions` are needed. Async timers (`sleep`, `timeout`, `interval`), task spawning, and monotonic time use thin target-selected helpers (`tokio::time` / `tokio::spawn` / `std::time::Instant` natively; `setTimeout` / `wasm_bindgen_futures::spawn_local` + `futures_util::future::abortable` / `performance.now()` on wasm32), bridged over `tokio::sync` channels so `Node`, `Backend`, and `axum::Router` keep their `Send` bounds with zero `unsafe` code. The browser clock implements `killjoy_node::Clock` with `Date.now()` as wall clock, `performance.now()` as monotonic clock, `counts_suspend() = false`, and no boot id — matching Windows and macOS (`docs/node.md`, "Time"): restarts within a synced account recover uncounted time from the relay's `GET /v1/time` under `TimeKeeper`'s tamper bounds.
 - **Service worker lifetime.** Chromium MV3 stops an idle service worker after ~30 seconds (an active WebSocket receiving periodic pings keeps it alive while connected, and `chrome.alarms` wakes it every 30 seconds — well inside `Tracker`'s 60-second `PULSE_MS` merge window — plus tab, navigation, window focus, idle, and extension message events wake it immediately). Every closed interval, rule change, outbox delivery, and 15-second tick (which persists `node/open_intervals` and `node/clock`) flushes the serialized SQLite image to IndexedDB before returning or immediately after state changes, so killing the worker mid-session loses no closed interval and at most one 15-second tick of an in-progress interval.
 
 ### Modes and preventing double counting
 
-On startup the background checks whether `nativeMessaging` is available and probes `dev.mast.native_host`:
+On startup the background checks whether `nativeMessaging` is available and probes `day.killjoy.native_host`:
 
-1. **`"service"`** — `mast native-host` answered (connected to `mastd`, or installed while `mastd` is temporarily stopped). The extension stays a sensor as before and offers no standalone device screens. If this browser previously ran as a device and later detects `mast native-host` (on start or during periodic 5-minute probes), it immediately stops its browser device node from observing, recording, or publishing so usage is never double-counted, switches to `"service"` mode, and reports a plain `replaced_device` notice telling the person to remove the old browser device from the account on the Devices screen.
-2. **`"device"`** — No native host is present, and this browser has either joined/created a Mast account or activated browser-only standalone mode (`"Use on this browser only"`). The WASM `Node` runs continuously when awake, observes the browser, evaluates and enforces rules, and syncs with the relay (when joined to an account).
-3. **`"none"`** — No native host is present and the browser has neither joined an account nor activated standalone mode. The WASM node is kept ready lazily so onboarding can sign in (`POST /account/link/start`), pair (`POST /pairing/start`, `POST /pairing/join`), create an account (`POST /account`), or activate browser-only standalone mode (`{ type: "mast/standalone" }`, or adding a rule). No usage is observed and no error badge is shown until activated.
+1. **`"service"`** — `killjoy native-host` answered (connected to `killjoyd`, or installed while `killjoyd` is temporarily stopped). The extension stays a sensor as before and offers no standalone device screens. If this browser previously ran as a device and later detects `killjoy native-host` (on start or during periodic 5-minute probes), it immediately stops its browser device node from observing, recording, or publishing so usage is never double-counted, switches to `"service"` mode, and reports a plain `replaced_device` notice telling the person to remove the old browser device from the account on the Devices screen.
+2. **`"device"`** — No native host is present, and this browser has either joined/created a Killjoy account or activated browser-only standalone mode (`"Use on this browser only"`). The WASM `Node` runs continuously when awake, observes the browser, evaluates and enforces rules, and syncs with the relay (when joined to an account).
+3. **`"none"`** — No native host is present and the browser has neither joined an account nor activated standalone mode. The WASM node is kept ready lazily so onboarding can sign in (`POST /account/link/start`), pair (`POST /pairing/start`, `POST /pairing/join`), create an account (`POST /account`), or activate browser-only standalone mode (`{ type: "killjoy/standalone" }`, or adding a rule). No usage is observed and no error badge is shown until activated.
 
 **Note on `nativeMessaging` permission.** Chrome permits `nativeMessaging` in `optional_permissions`, but optional permissions are never granted on install and require an interactive user gesture (`chrome.permissions.request`) before `chrome.runtime.connectNative` can run. Keeping `nativeMessaging` in `permissions` lets the extension probe the desktop service automatically on start, detect a desktop service installed later without double counting, and keeps automated sensor-mode installs working without manual permission dialogs. The background still checks `chrome.permissions.contains({ permissions: ["nativeMessaging"] })` and listens to `chrome.permissions.onAdded`, so a store-only manifest variant moving `nativeMessaging` to `optional_permissions` (with an explicit "Connect to desktop service" prompt in the UI) works without code changes.
 
@@ -226,52 +226,52 @@ A browser device reports `capabilities.platform = "browser"`, `observe = ["foreg
 
 - **Can observe:** active tab domain, site section (`url.ts` / catalogue), page title (stripped in incognito windows), audible playback (`tab.audible`), plainly-watched muted video (`watch.ts`), window focus, and browser idle/lock (`chrome.idle`, feeding `Idle`, `Active`, `Locked`, `Unlocked` into `Tracker`). Recorded as the same `core/foreground`, `core/presence`, and `core/session` events as every other device, with `app` set to the browser's canonical id.
 - **Cannot observe:** other desktop apps, other browsers or browser profiles, system notifications, Wi-Fi SSIDs, GPS/location, Do Not Disturb, or private/incognito windows when the user has not enabled "Allow in Incognito" / "Run in Private Windows".
-- **Can enforce:** `block` (redirecting to `blocked.html` or closing the tab when `close: true`, returning automatically when the rule lifts or a way through opens), `hide_section` (CSS injection), `wait`, `intent`, and `inform`. Ways through a block (passes, delayed asks, claiming earned time, and requesting an unlock from an approver) work from the block page via the local API (`GET /rules`, `POST /rules/{id}/way`, `POST /rules/{id}/unlock-requests`) and restore the tab automatically via `mast/watch`.
-- **Cannot enforce:** `lock_out` (beyond rules that include a `block` fallback), `screen_off`, `grayscale`, `hold_notifications`, `slow_network`, OS-level network blocking (`mast-guard`), NFC tag scanning, or preventing the user from disabling/removing the extension or switching to another browser.
+- **Can enforce:** `block` (redirecting to `blocked.html` or closing the tab when `close: true`, returning automatically when the rule lifts or a way through opens), `hide_section` (CSS injection), `wait`, `intent`, and `inform`. Ways through a block (passes, delayed asks, claiming earned time, and requesting an unlock from an approver) work from the block page via the local API (`GET /rules`, `POST /rules/{id}/way`, `POST /rules/{id}/unlock-requests`) and restore the tab automatically via `killjoy/watch`.
+- **Cannot enforce:** `lock_out` (beyond rules that include a `block` fallback), `screen_off`, `grayscale`, `hold_notifications`, `slow_network`, OS-level network blocking (`killjoy-guard`), NFC tag scanning, or preventing the user from disabling/removing the extension or switching to another browser.
 - **When the browser is closed:** the extension cannot run, observe, or send heartbeats. Other devices in the account see it as silent — identically to a phone that is powered off — and `on_silence` policies (`ignore`, `count_as_usage`, `enforce`) apply to it exactly as to any other `device` client. Any intervals already closed before the browser shut down stay persisted in IndexedDB and flush on next start; blocks stored locally are enforced immediately when the browser reopens, before the relay is even reached.
 
 ### Storage safety
 
 The browser device holds full device keys (Ed25519 signing key, X25519 encryption key, account secret, and stream private keys) — worth the whole account until revoked from another device.
 
-- **Where they live:** inside the serialized SQLite image in the extension's private origin IndexedDB (`mast-extension-device`), encrypted with AES-256-GCM under a non-extractable WebCrypto key stored in the same IndexedDB. Keys are never placed in `chrome.storage.local`, never logged, and never exposed to web pages or content scripts.
-- **What can and cannot read them:** web pages, content scripts, and other browser extensions cannot access this extension's IndexedDB origin or call `mast/api` / `mast/watch` (the background rejects any message or port whose sender is not an extension page of `chrome.runtime.id`). Like `docs/web-app.md` ("Security"), a non-extractable WebCrypto key protects against raw record exports without the key, but **does not** protect against a copy of the whole browser profile on disk (browsers store non-extractable key bytes inside the profile directory) or local malware running as the OS user.
-- **CSP, framing, and packaging:** the WebAssembly binary (`mast_extension_bg.wasm`) is bundled directly inside the extension package. `content_security_policy.extension_pages` is `script-src 'self' 'wasm-unsafe-eval'; object-src 'self'` — no `'unsafe-eval'`, no remote scripts, and no extra permissions. No extension pages are listed in `web_accessible_resources` (background redirects use `tabs.update`), and both `app.html` and `blocked.html` refuse to render when `window.top !== window.self`.
+- **Where they live:** inside the serialized SQLite image in the extension's private origin IndexedDB (`killjoy-extension-device`), encrypted with AES-256-GCM under a non-extractable WebCrypto key stored in the same IndexedDB. Keys are never placed in `chrome.storage.local`, never logged, and never exposed to web pages or content scripts.
+- **What can and cannot read them:** web pages, content scripts, and other browser extensions cannot access this extension's IndexedDB origin or call `killjoy/api` / `killjoy/watch` (the background rejects any message or port whose sender is not an extension page of `chrome.runtime.id`). Like `docs/web-app.md` ("Security"), a non-extractable WebCrypto key protects against raw record exports without the key, but **does not** protect against a copy of the whole browser profile on disk (browsers store non-extractable key bytes inside the profile directory) or local malware running as the OS user.
+- **CSP, framing, and packaging:** the WebAssembly binary (`killjoy_extension_bg.wasm`) is bundled directly inside the extension package. `content_security_policy.extension_pages` is `script-src 'self' 'wasm-unsafe-eval'; object-src 'self'` — no `'unsafe-eval'`, no remote scripts, and no extra permissions. No extension pages are listed in `web_accessible_resources` (background redirects use `tabs.update`), and both `app.html` and `blocked.html` refuse to render when `window.top !== window.self`.
 
 ### Packaging and Chrome Web Store release
 
-`pnpm --dir extension run package` produces deterministic archives `extension/dist/mast-chromium-<version>.zip` and `extension/dist/mast-firefox-<version>.zip`. The unpacked Chromium development build (`extension/dist/chromium`) keeps `key: CHROMIUM_PUBLIC_KEY` in `manifest.json` using the Chrome Web Store's public key so unpacked development builds share the store ID (`fcogpoomfjeebnebnmddbbhcmgcnokhi`, matching `STORE_CHROMIUM_EXTENSION_ID` and `DEV_CHROMIUM_EXTENSION_ID` in `crates/mast-cli/src/browser.rs`), whereas the store zip omits `key` because Chrome Web Store rejects uploads containing a manifest `key`.
+`pnpm --dir extension run package` produces deterministic archives `extension/dist/killjoy-chromium-<version>.zip` and `extension/dist/killjoy-firefox-<version>.zip`. The unpacked Chromium development build (`extension/dist/chromium`) keeps `key: CHROMIUM_PUBLIC_KEY` in `manifest.json` using the Chrome Web Store's public key so unpacked development builds share the store ID (`fcogpoomfjeebnebnmddbbhcmgcnokhi`, matching `STORE_CHROMIUM_EXTENSION_ID` and `DEV_CHROMIUM_EXTENSION_ID` in `crates/killjoy-cli/src/browser.rs`), whereas the store zip omits `key` because Chrome Web Store rejects uploads containing a manifest `key`.
 
 - **Chrome Web Store item ID:** `fcogpoomfjeebnebnmddbbhcmgcnokhi`
 - **Publisher ID:** `01a9bdcf-e8d0-46ba-956d-2ef4dde4dc43` (found in the Chrome Web Store Developer Dashboard under **Publisher → Settings**)
 - **Store listing choices:** category `Workflow and planning`, language `English`, payments `Free of charge`, visibility `Public`, distribution `All regions`
-- **Initial submission (`0.1.0`):** submitted `2026-12-08` and the review cancelled the same day, so the item is a draft and is not public. The name has to change first: an existing iPhone screen-time app is called Mast (usemast.app). The upload and every saved form are still in the dashboard. The package was built from commit `6a18a8e`, `extension/dist/mast-chromium-0.1.0.zip` SHA-256 `f8fc2352af52872e436924629cae52124873956e8287023c463324f9f6eb1f2b`
+- **Initial submission (`0.1.0`):** submitted `2026-12-08` and the review cancelled the same day, so the item is a draft and is not public. The name has to change first: an existing iPhone screen-time app is called Killjoy (usemast.app). The upload and every saved form are still in the dashboard. The package was built from commit `6a18a8e`, `extension/dist/killjoy-chromium-0.1.0.zip` SHA-256 `f8fc2352af52872e436924629cae52124873956e8287023c463324f9f6eb1f2b`
 
 For subsequent releases, bump `version` in `extension/package.json`, run `pnpm --dir extension run build:core && pnpm --dir extension run package`, and upload via the Developer Dashboard or `node extension/scripts/publish-chrome.mjs` (or `.github/workflows/release-extension.yml` once `chrome-web-store` OAuth secrets are configured).
 
 ### Extension messaging API for screens
 
-Extension pages (popup, dashboard tab, block page) talk to the background over Chrome/WebExtension messaging using the exact local API contract (`docs/local-api.md`), served directly by `mast_api::server::router` over `Node`:
+Extension pages (popup, dashboard tab, block page) talk to the background over Chrome/WebExtension messaging using the exact local API contract (`docs/local-api.md`), served directly by `killjoy_api::server::router` over `Node`:
 
-- `chrome.runtime.sendMessage({ type: "mast/mode" })` → `{ mode: "service" | "device" | "none", service_dashboard?: string, replaced_device?: { device: string, device_name: string, message: string } }`
-- `chrome.runtime.sendMessage({ type: "mast/standalone" })` → activates browser-only standalone mode from `"none"` and returns `{ ok: boolean, mode: "device" | "service", error?: string }`.
-- `chrome.runtime.sendMessage({ type: "mast/api", method, path, body? })` → `{ status: number, body: unknown }`. Accepts paths with or without `/v1` prefix (e.g. `"/status"` or `"/v1/status"`). In `"device"` and `"none"` modes every local API route is served by `mast_api::server::router`. In `"service"` mode it answers only what the native host offers (`GET /status`, `POST /browser/observation`, `POST /browser/heartbeat`, `POST /events` for `app.browser/intent`) and returns `503` (`unavailable`) for other routes.
-- `chrome.runtime.connect({ name: "mast/watch" })` → posts local API `WatchMessage` JSON objects (`event`, `decision`, `rules`) as they happen.
+- `chrome.runtime.sendMessage({ type: "killjoy/mode" })` → `{ mode: "service" | "device" | "none", service_dashboard?: string, replaced_device?: { device: string, device_name: string, message: string } }`
+- `chrome.runtime.sendMessage({ type: "killjoy/standalone" })` → activates browser-only standalone mode from `"none"` and returns `{ ok: boolean, mode: "device" | "service", error?: string }`.
+- `chrome.runtime.sendMessage({ type: "killjoy/api", method, path, body? })` → `{ status: number, body: unknown }`. Accepts paths with or without `/v1` prefix (e.g. `"/status"` or `"/v1/status"`). In `"device"` and `"none"` modes every local API route is served by `killjoy_api::server::router`. In `"service"` mode it answers only what the native host offers (`GET /status`, `POST /browser/observation`, `POST /browser/heartbeat`, `POST /events` for `app.browser/intent`) and returns `503` (`unavailable`) for other routes.
+- `chrome.runtime.connect({ name: "killjoy/watch" })` → posts local API `WatchMessage` JSON objects (`event`, `decision`, `rules`) as they happen.
 
 Messages and ports with these names are accepted only from extension pages (`sender.id === runtime.id` and extension origin URL), never from web pages or content scripts.
 
 ## Live desktop E2E verification
 
-`extension/scripts/e2e-mastd.mjs` runs a repeatable end-to-end check on a Linux desktop with the real `mastd`, `mast`, and built Chromium extension against an isolated data directory, socket, and Chromium profile:
+`extension/scripts/e2e-killjoyd.mjs` runs a repeatable end-to-end check on a Linux desktop with the real `killjoyd`, `killjoy`, and built Chromium extension against an isolated data directory, socket, and Chromium profile:
 
 ```sh
-rcargo --pull mastd --pull mast build -p mastd -p mast-cli
+rcargo --pull killjoyd --pull killjoy build -p killjoyd -p killjoy-cli
 (cd extension && pnpm install && pnpm build)
-node extension/scripts/e2e-mastd.mjs
+node extension/scripts/e2e-killjoyd.mjs
 ```
 
-It verifies that visiting YouTube attributes usage to `youtube` in `mast usage --by service`, a domain block shows the extension's block page without closing the browser window, a YouTube Shorts section rule blocks `/shorts` while allowing `/watch`, and retiring a zero-delay rule automatically restores the blocked page via `GET /v1/watch`.
+It verifies that visiting YouTube attributes usage to `youtube` in `killjoy usage --by service`, a domain block shows the extension's block page without closing the browser window, a YouTube Shorts section rule blocks `/shorts` while allowing `/watch`, and retiring a zero-delay rule automatically restores the blocked page via `GET /v1/watch`.
 
-`extension/scripts/e2e-chromium.mjs` runs the extension in Playwright's Chromium against `FakeBackend` (`rcargo --pull mast --pull debug/examples/fake_server build -p mast-cli --bin mast --example fake_server`, then `node scripts/e2e-chromium.mjs` in `extension/`). Among its checks: a small muted advert reports no `video`, a large muted video reports `video: true` with `audible` false, pausing it reports it stopped, and a large muted video in a cross-origin iframe reports `video: true`.
+`extension/scripts/e2e-chromium.mjs` runs the extension in Playwright's Chromium against `FakeBackend` (`rcargo --pull killjoy --pull debug/examples/fake_server build -p killjoy-cli --bin killjoy --example fake_server`, then `node scripts/e2e-chromium.mjs` in `extension/`). Among its checks: a small muted advert reports no `video`, a large muted video reports `video: true` with `audible` false, pausing it reports it stopped, and a large muted video in a cross-origin iframe reports `video: true`.
 
-`extension/scripts/e2e-integrated.mjs` and `extension/scripts/e2e-parity.mjs` exercise the full browser-device UI and parity flows in real Chromium against the real background, local Cloudflare Workers (`relay` and `accounts`), real `mastd` instances, `relay-proxy` (`rcargo --pull debug/examples/relay-proxy build -p mast-node --example relay-proxy`), and the TypeScript SDK. Ordinary runs write nothing into the repository; set `SCREENSHOTS=1` to update `design/extension/integrated/`.
+`extension/scripts/e2e-integrated.mjs` and `extension/scripts/e2e-parity.mjs` exercise the full browser-device UI and parity flows in real Chromium against the real background, local Cloudflare Workers (`relay` and `accounts`), real `killjoyd` instances, `relay-proxy` (`rcargo --pull debug/examples/relay-proxy build -p killjoy-node --example relay-proxy`), and the TypeScript SDK. Ordinary runs write nothing into the repository; set `SCREENSHOTS=1` to update `design/extension/integrated/`.

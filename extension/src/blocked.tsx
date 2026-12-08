@@ -1,4 +1,4 @@
-// Mast browser extension block page (`blocked.html`).
+// Killjoy browser extension block page (`blocked.html`).
 // Always renders in Android's night colours (`BlockActivity.kt`), showing which
 // rule is holding, why, until when, and only the ways through that rule allows.
 // Automatically returns to the saved URL once the rule lifts.
@@ -19,9 +19,9 @@ import {
   extensionWatch,
   getExtensionMode,
   isEmbeddedInFrame,
-  openMastApp,
+  openKilljoyApp,
   sendRuntimeMessage,
-  type MastModeResponse,
+  type KilljoyModeResponse,
 } from "./ext-api";
 
 const extApi = new ExtensionApi();
@@ -93,7 +93,7 @@ function parseParams(): ParsedParams {
   return {
     originalUrl: params.get("url") ?? "",
     ruleId: params.get("rule"),
-    ruleName: params.get("name") || params.get("rule") || "Blocked by Mast",
+    ruleName: params.get("name") || params.get("rule") || "Blocked by Killjoy",
     reason: params.get("reason") || "Restricted by an active rule",
     domain: params.get("domain"),
     section: params.get("section"),
@@ -105,7 +105,7 @@ function parseParams(): ParsedParams {
 
 function BlockPage() {
   const params = useMemo(parseParams, []);
-  const [mode, setMode] = useState<MastModeResponse | null | "loading">("loading");
+  const [mode, setMode] = useState<KilljoyModeResponse | null | "loading">("loading");
   const [status, setStatus] = useState<Status | null>(null);
   const [rule, setRule] = useState<RuleState | null>(null);
   const [missingEntry, setMissingEntry] = useState<MissingRules | null>(null);
@@ -183,7 +183,7 @@ function BlockPage() {
     })();
   }, []);
 
-  // Subscribe to mast/watch for live lifts in both `device` and `service` modes.
+  // Subscribe to killjoy/watch for live lifts in both `device` and `service` modes.
   useEffect(() => {
     if (mode === "loading" || mode === null || mode.mode === "none") return;
     if (mode.mode === "service") {
@@ -285,7 +285,7 @@ function BlockPage() {
         ? `Everything is blocked until missing rules from ${missingDeviceLabel} arrive or are given up.`
         : "Everything is blocked until the missing rules arrive or are given up.";
     }
-    if (rule?.unreadable) return "This rule requires a newer version of Mast.";
+    if (rule?.unreadable) return "This rule requires a newer version of Killjoy.";
     const parts: string[] = [];
     if (rule?.progress) {
       const prog = progressText(rule.rule, rule.progress, ctx);
@@ -302,17 +302,17 @@ function BlockPage() {
       const atText = clock(effectiveEndsAt, tz);
       return remaining > 0
         ? `Ends at ${atText} (${formatRemaining(remaining)})`
-        : "Block period ended — checking with Mast…";
+        : "Block period ended — checking with Killjoy…";
     }
     return "Will reload automatically once the rule lifts.";
   })();
 
   return (
-    <main class="block-page" data-mast-blocked="true">
+    <main class="block-page" data-killjoy-blocked="true">
       <div class="block-content">
         <div class="block-brand">
           <Mark />
-          <span>Mast</span>
+          <span>Killjoy</span>
         </div>
 
         {lifted ? (
@@ -400,7 +400,7 @@ function BlockPage() {
             type="button"
             class="link-button fog small"
             onClick={() =>
-              void openMastApp(isMissingRulesBlock ? "#/today" : `#/rules/${params.ruleId}`)
+              void openKilljoyApp(isMissingRulesBlock ? "#/today" : `#/rules/${params.ruleId}`)
             }
           >
             {isMissingRulesBlock ? "View missing rules" : "View rule"}
@@ -746,11 +746,11 @@ function FrictionScreen({
   };
 
   return (
-    <main class="block-page" data-mast-blocked="true">
+    <main class="block-page" data-killjoy-blocked="true">
       <div class="block-content">
         <div class="block-brand">
           <Mark />
-          <span>Mast</span>
+          <span>Killjoy</span>
         </div>
 
         {waitSeconds > 0 ? (

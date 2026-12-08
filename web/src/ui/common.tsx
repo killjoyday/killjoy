@@ -31,7 +31,7 @@ export function ErrorState({ error, retry, what }: { error: ApiError; retry?: ()
     return (
       <div class="state" role="alert">
         <h2>Can’t load {what}</h2>
-        <p>The Mast service isn’t answering. This page will fill in again when it is back.</p>
+        <p>The Killjoy service isn’t answering. This page will fill in again when it is back.</p>
       </div>
     );
   }

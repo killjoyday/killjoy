@@ -3,7 +3,7 @@ import { duration } from '../src/lib/format';
 import { Device, until } from './device';
 import { APP, RELAY, SIGNUP_TOKEN, pageIsCurrent } from './target';
 
-// One person's account: a laptop running mastd, and the web app in a
+// One person's account: a laptop running killjoyd, and the web app in a
 // browser, joined through the relay the way a person would.
 
 const GAME = 'org.example.game';
@@ -45,15 +45,15 @@ async function openApp(browser: Browser): Promise<void> {
 async function admit(...flags: string[]): Promise<void> {
   await page.getByRole('button', { name: 'Get a pairing code' }).click();
   const command = await page.locator('pre.command').innerText();
-  const code = /mast pair accept (\S+)/.exec(command)?.[1];
+  const code = /killjoy pair accept (\S+)/.exec(command)?.[1];
   expect(code).toBeTruthy();
-  await device.mast('pair', 'accept', code!, ...flags, '-y');
+  await device.killjoy('pair', 'accept', code!, ...flags, '-y');
 }
 
 test.beforeAll(async ({ browser }) => {
   device = new Device('laptop');
   await device.start();
-  await device.mast('account', 'create', '--relay', RELAY, '--signup-token', SIGNUP_TOKEN, '--device-name', 'laptop');
+  await device.killjoy('account', 'create', '--relay', RELAY, '--signup-token', SIGNUP_TOKEN, '--device-name', 'laptop');
   // Some time on the laptop before the browser joins: a game, then chess.
   device.observe('active');
   device.observe({ foreground: { app: GAME } });
@@ -69,7 +69,7 @@ test.afterAll(async () => {
 
 test('joins with a pairing code a device accepts', async () => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Mast in this browser' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Killjoy in this browser' })).toBeVisible();
   await expect(page.getByText(RELAY)).toBeVisible();
   await admit(...RECOMMENDED);
   await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
@@ -89,13 +89,13 @@ test('joins with a pairing code a device accepts', async () => {
   eventFetches.length = 0;
   await page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open('mast-web-app');
+      const req = indexedDB.open('killjoy-web-app');
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction('values', 'readwrite');
-      tx.objectStore('values').put('sealed/v1.corrupt.payload', 'mast/cache/v1/meta');
+      tx.objectStore('values').put('sealed/v1.corrupt.payload', 'killjoy/cache/v1/meta');
       tx.oncomplete = () => {
         db.close();
         resolve();
@@ -156,11 +156,11 @@ test('every screen agrees with the device', async () => {
   device.observe({ foreground: null });
   device.observe('idle');
   await until(async () => {
-    const { events } = await device.mast<{ events: { data: { app?: string } }[] }>('events', '--type', 'core/foreground');
+    const { events } = await device.killjoy<{ events: { data: { app?: string } }[] }>('events', '--type', 'core/foreground');
     return events.some((e) => e.data.app === CHESS);
   }, 'the device to finish the interval');
   await until(async () => {
-    const { events } = await device.mast<{ events: { data: { state?: string } }[] }>('events', '--type', 'core/presence');
+    const { events } = await device.killjoy<{ events: { data: { state?: string } }[] }>('events', '--type', 'core/presence');
     return events.some((e) => e.data.state === 'active');
   }, 'the device to finish the active presence interval');
 
@@ -171,12 +171,12 @@ test('every screen agrees with the device', async () => {
     action: [{ do: 'block' }],
     retire: { delay_ms: 3_600_000 },
   });
-  await device.mast('limit', '--target', `app:${CHESS}`, '--per-day', '1h', '--name', 'Chess hour');
-  await until(async () => (await device.mast<{ outbox: number }>('status')).outbox === 0, 'the device to send rules and contribution');
+  await device.killjoy('limit', '--target', `app:${CHESS}`, '--per-day', '1h', '--name', 'Chess hour');
+  await until(async () => (await device.killjoy<{ outbox: number }>('status')).outbox === 0, 'the device to send rules and contribution');
 
   // Rules: the same rules, in the same states.
   await page.goto('/#/rules');
-  const rules = (await device.mast<{ rules: { rule: { name?: string }; in_force: boolean }[] }>('rules')).rules;
+  const rules = (await device.killjoy<{ rules: { rule: { name?: string }; in_force: boolean }[] }>('rules')).rules;
   for (const r of rules) await expect(page.locator('.rule', { hasText: r.rule.name! }).first()).toBeVisible();
   const inForce = rules.filter((r) => r.in_force).length;
   await expect(page.getByRole('heading', { name: 'Rules', level: 1 }).locator('..')).toContainText(`${inForce} in force now, ${rules.length - inForce} more standing`);
@@ -187,8 +187,8 @@ test('every screen agrees with the device', async () => {
   await page.goto('/#/today');
   await expect(page.getByRole('note')).toContainText('once the device sends it');
   // Today adds up the intervals with their fractions of a second, as the
-  // device's own dashboard does; `mast usage` floors each group's total.
-  const { intervals } = await device.mast<{ intervals: { start: number; end: number }[] }>('usage', 'detail');
+  // device's own dashboard does; `killjoy usage` floors each group's total.
+  const { intervals } = await device.killjoy<{ intervals: { start: number; end: number }[] }>('usage', 'detail');
   const seconds = intervals.reduce((a, i) => a + (i.end - i.start) / 1000, 0);
   expect(seconds).toBeGreaterThan(0);
   // The figure shows whole minutes; its spoken label carries the seconds.
@@ -233,8 +233,8 @@ test('every screen agrees with the device', async () => {
   // Categories: nested tree, a section mapping made on the device appears
   // under Sections, the Section picker is enabled with add_block, and removing
   // stays disabled without add_allow.
-  await device.mast('map', 'add', 'section:youtube/shorts', '--category', 'social');
-  await until(async () => (await device.mast<{ outbox: number }>('status')).outbox === 0, 'the device to send the mapping');
+  await device.killjoy('map', 'add', 'section:youtube/shorts', '--category', 'social');
+  await until(async () => (await device.killjoy<{ outbox: number }>('status')).outbox === 0, 'the device to send the mapping');
   await page.goto('/#/categories');
   const catNav = page.getByRole('navigation', { name: 'Categories and services' });
   await expect(catNav.locator('ul.label-sub a', { hasText: 'Messaging' })).toBeVisible();
@@ -319,7 +319,7 @@ test('a retirement started in the browser waits out the rule’s delay', async (
 
   // The device counts the delay from when the relay received the request.
   const state = await until(async () => {
-    const all = (await device.mast<{ rules: { rule: { name?: string }; retiring?: { at?: number }[] }[] }>('rules')).rules;
+    const all = (await device.killjoy<{ rules: { rule: { name?: string }; retiring?: { at?: number }[] }[] }>('rules')).rules;
     return all.find((r) => r.rule.name === 'No blocks game' && r.retiring?.[0]?.at);
   }, 'the device to hear the retirement');
   const at = state.retiring![0]!.at!;
@@ -335,7 +335,7 @@ test('a retirement started in the browser waits out the rule’s delay', async (
   expect(problems).toEqual([]);
 });
 
-test('usage in the browser agrees with `mast usage` for interval-recorded time', async () => {
+test('usage in the browser agrees with `killjoy usage` for interval-recorded time', async () => {
   // Some time in two more apps, then nothing in front, so that every
   // interval is finished and sent: the browser can't see one still growing.
   const MAPS = 'org.example.maps';
@@ -348,16 +348,16 @@ test('usage in the browser agrees with `mast usage` for interval-recorded time',
   device.observe('idle');
   // The device recorded intervals (core/foreground), not core/usage.
   const recorded = await until(async () => {
-    const { events } = await device.mast<{ events: { data: { app?: string } }[] }>('events', '--type', 'core/foreground', '--limit', '1000');
+    const { events } = await device.killjoy<{ events: { data: { app?: string } }[] }>('events', '--type', 'core/foreground', '--limit', '1000');
     return events.some((e) => e.data.app === MAPS) && events;
   }, 'the device to record the intervals');
   expect(recorded.some((e) => e.data.app === NOTES)).toBe(true);
-  const { events: old } = await device.mast<{ events: unknown[] }>('events', '--type', 'core/usage');
+  const { events: old } = await device.killjoy<{ events: unknown[] }>('events', '--type', 'core/usage');
   expect(old).toEqual([]);
-  await until(async () => (await device.mast<{ outbox: number }>('status')).outbox === 0, 'the device to send them');
+  await until(async () => (await device.killjoy<{ outbox: number }>('status')).outbox === 0, 'the device to send them');
 
   // Today, by app, as the device counts it and as History shows it.
-  const usage = await device.mast<{ total_seconds: number; groups: { key: string | null; seconds: number }[] }>(
+  const usage = await device.killjoy<{ total_seconds: number; groups: { key: string | null; seconds: number }[] }>(
     'usage', '--by', 'app', '--from', 'today',
   );
   for (const app of [GAME, CHESS, NOTES, MAPS]) expect(usage.groups.map((g) => g.key)).toContain(app);
@@ -382,8 +382,8 @@ test('a rule counted on each device shows the device’s count', async () => {
     action: [{ do: 'block' }],
     retire: { delay_ms: 0 },
   });
-  await until(async () => (await device.mast<{ outbox: number }>('status')).outbox === 0, 'the device to send the rule');
-  const all = (await device.mast<{ rules: { rule: { name?: string }; progress?: { value: number } }[] }>('rules')).rules;
+  await until(async () => (await device.killjoy<{ outbox: number }>('status')).outbox === 0, 'the device to send the rule');
+  const all = (await device.killjoy<{ rules: { rule: { name?: string }; progress?: { value: number } }[] }>('rules')).rules;
   const value = all.find((r) => r.rule.name === 'Notes hour on each device')?.progress?.value;
   expect(value).toBeGreaterThan(0);
 
@@ -403,9 +403,9 @@ test('a narrow grant degrades and says why', async ({ browser }) => {
   const other = await narrow.newPage();
   await other.goto('/');
   await other.getByRole('button', { name: 'Get a pairing code' }).click();
-  const code = /mast pair accept (\S+)/.exec(await other.locator('pre.command').innerText())![1]!;
+  const code = /killjoy pair accept (\S+)/.exec(await other.locator('pre.command').innerText())![1]!;
   // Its own stream only: nothing of the account is readable.
-  await device.mast('pair', 'accept', code, '--kind', 'app', '-y');
+  await device.killjoy('pair', 'accept', code, '--kind', 'app', '-y');
   await expect(other.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
   await expect(other.getByRole('note').filter({ hasText: 'may not read what devices were used for' })).toBeVisible();
   await other.goto('/#/rules');
@@ -424,7 +424,7 @@ test('a narrow grant degrades and says why', async ({ browser }) => {
   await reading.getByRole('button', { name: 'Ask a device to add it' }).click();
   await expect(reading).toContainText('A device will ask whether to add it');
   const proposals = await until(async () => {
-    const open = await device.mast<{ proposals: { proposal: { add?: { name?: string } } }[] }>('proposals');
+    const open = await device.killjoy<{ proposals: { proposal: { add?: { name?: string } } }[] }>('proposals');
     return open.proposals.length > 0 && open.proposals;
   }, 'the device to see the proposal');
   expect(JSON.stringify(proposals)).toContain('Please block chess');
@@ -444,12 +444,12 @@ test('removing the browser on a device ends its access', async () => {
   const text = await page.getByRole('main').innerText();
   const client = /\b(c_[a-z0-9]{26})\b/.exec(text)?.[1];
   expect(client).toBeTruthy();
-  await device.mast('device', 'revoke', client!);
+  await device.killjoy('device', 'revoke', client!);
   await expect(page.getByRole('heading', { name: 'This browser was removed from your account' })).toBeVisible({ timeout: 60_000 });
   // Cached events are dropped on revocation.
   const remainingCacheKeys = await page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open('mast-web-app');
+      const req = indexedDB.open('killjoy-web-app');
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
@@ -457,12 +457,12 @@ test('removing the browser on a device ends its access', async () => {
       const req = db.transaction('values', 'readonly').objectStore('values').getAllKeys();
       req.onsuccess = () => {
         db.close();
-        resolve((req.result as string[]).filter((k) => typeof k === 'string' && k.startsWith('mast/cache/')));
+        resolve((req.result as string[]).filter((k) => typeof k === 'string' && k.startsWith('killjoy/cache/')));
       };
       req.onerror = () => reject(req.error);
     });
   });
   expect(remainingCacheKeys).toEqual([]);
   await page.getByRole('button', { name: 'Forget this browser and start again' }).click();
-  await expect(page.getByRole('heading', { name: 'Mast in this browser' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Killjoy in this browser' })).toBeVisible();
 });

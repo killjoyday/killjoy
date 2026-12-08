@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import { dayOf, formatDuration, usageByCategory } from "../../examples/today.ts";
 import { type AgentAction, watch } from "../../examples/usage-agent.ts";
 import { WORKOUT_FINISHED, earnItRule, logWorkout } from "../../examples/workout-logger.ts";
-import { MastClient, MemoryStorage, Rule, newRuleId, validateRule } from "../../src/index.ts";
+import { KilljoyClient, MemoryStorage, Rule, newRuleId, validateRule } from "../../src/index.ts";
 import { type AdmitOptions, TestDevice } from "../../src/testing.ts";
 import { RELAY, SIGNUP_TOKEN, until } from "../support/env.ts";
 
@@ -12,7 +12,7 @@ const DAY = "2026-12-06";
 
 async function setup(kind: "app" | "agent", admit: AdmitOptions = {}) {
   const device = await TestDevice.createAccount({ relay: RELAY, signupToken: SIGNUP_TOKEN, name: "phone" });
-  const client = await MastClient.open({ storage: new MemoryStorage() });
+  const client = await KilljoyClient.open({ storage: new MemoryStorage() });
   const { code } = await client.startPairing({ relay: RELAY, name: "example", kind });
   await device.admit(code, admit);
   await client.waitForAdmission({ pollMs: 20 });

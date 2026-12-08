@@ -10,7 +10,7 @@ describe("extension manifest and store invariants", () => {
     expect(dev.key).toBeTruthy();
     expect("key" in store).toBe(false);
     expect(store.minimum_chrome_version).toBe("120");
-    expect(store.homepage_url).toBe("https://mast.day");
+    expect(store.homepage_url).toBe("https://killjoy.day");
     expect(store.description.length).toBeLessThanOrEqual(132);
     expect("web_accessible_resources" in store).toBe(false);
     expect("web_accessible_resources" in dev).toBe(false);

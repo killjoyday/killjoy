@@ -1,13 +1,13 @@
-// Mast content script: enforces CSS `hide_section`, `inform`, `wait`, and
+// Killjoy content script: enforces CSS `hide_section`, `inform`, `wait`, and
 // `intent` actions on web pages, and reports SPA URL transitions to background.
 
 import type { PageActionPayload } from "./background";
 import { ext } from "./browser-api";
 
 const api = ext();
-const HIDE_STYLE_ID = "mast-hide-section-style";
-const OVERLAY_HOST_ID = "mast-overlay-host";
-const INFORM_HOST_ID = "mast-inform-host";
+const HIDE_STYLE_ID = "killjoy-hide-section-style";
+const OVERLAY_HOST_ID = "killjoy-overlay-host";
+const INFORM_HOST_ID = "killjoy-inform-host";
 
 let lastKnownUrl = location.href;
 let activeWaitTimer: ReturnType<typeof setInterval> | null = null;
@@ -148,7 +148,7 @@ function showIntentOverlay(
   h1.textContent = intentRule.name || "What is this visit for?";
   const p = document.createElement("p");
   p.textContent = domain
-    ? `State your intent for visiting ${domain}. This is recorded in your Mast event log.`
+    ? `State your intent for visiting ${domain}. This is recorded in your Killjoy event log.`
     : "State your intent for this visit.";
   const input = document.createElement("input");
   input.type = "text";
@@ -220,7 +220,7 @@ function showInformBanner(items: { rule: string; name: string; reason: string }[
   const body = document.createElement("div");
   const title = document.createElement("div");
   title.className = "title";
-  title.textContent = `Mast: ${items.map((i) => i.name).join(", ")}`;
+  title.textContent = `Killjoy: ${items.map((i) => i.name).join(", ")}`;
   const reason = document.createElement("div");
   reason.className = "reason";
   reason.textContent = items[0]?.reason ?? "Notice from an active rule";

@@ -1,7 +1,7 @@
 {
-  "name": "@mast/client",
+  "name": "@killjoy/client",
   "version": "0.1.0",
-  "description": "TypeScript client for Mast: join an account with a limited grant, read the events it allows and write your own.",
+  "description": "TypeScript client for Killjoy: join an account with a limited grant, read the events it allows and write your own.",
   "private": true,
   "type": "module",
   "sideEffects": false,

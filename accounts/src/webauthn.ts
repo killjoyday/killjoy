@@ -260,7 +260,7 @@ export async function createRegistrationOptions(
   return {
     challenge_id: challengeId,
     publicKey: {
-      rp: { name: "Mast", id: rpId },
+      rp: { name: "Killjoy", id: rpId },
       user: {
         id: b64(utf8(user.id)),
         name: label,

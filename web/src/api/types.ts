@@ -1,8 +1,8 @@
-// The local API's JSON, as `crates/mast-api` and `crates/mast-model`
+// The local API's JSON, as `crates/killjoy-api` and `crates/killjoy-model`
 // serialize it. `docs/local-api.md` is the contract.
 //
 // These are written by hand. `fixtures.gen.ts` is produced by a Rust test
-// (`crates/mast-api/tests/web_types.rs`) from real values of every type, each
+// (`crates/killjoy-api/tests/web_types.rs`) from real values of every type, each
 // assigned to the type here, so `pnpm typecheck` fails when the two drift:
 // a field Rust adds is an excess property, one it drops is a missing one, and
 // a renamed variant doesn't match its union.
@@ -17,7 +17,7 @@ export type AccountId = string;
 export type StreamId = string;
 
 // ---------------------------------------------------------------------------
-// Rules (mast_model::rule)
+// Rules (killjoy_model::rule)
 
 export type RuleKind = 'block' | 'allow';
 
@@ -161,7 +161,7 @@ export type NewRule = Omit<Rule, 'id' | 'owner' | 'subject'> &
   Partial<Pick<Rule, 'id' | 'owner' | 'subject'>>;
 
 // ---------------------------------------------------------------------------
-// Events (mast_model::event)
+// Events (killjoy_model::event)
 
 export type StreamClass = 'summary' | 'rules' | 'state' | 'detail' | 'ext';
 
@@ -203,7 +203,7 @@ export interface Attestation {
 }
 
 // ---------------------------------------------------------------------------
-// Status and setup (mast_api::types)
+// Status and setup (killjoy_api::types)
 
 export interface AccountStatus {
   account: AccountId;
@@ -232,11 +232,11 @@ export interface Status {
   clock: ClockStatus;
 }
 
-/** How the node keeps time. Mast's clock never follows the device's, which can be set. */
+/** How the node keeps time. Killjoy's clock never follows the device's, which can be set. */
 export interface ClockStatus {
-  /** How far the device's clock is ahead of Mast's, in ms: positive when Mast's time is behind. For display only. */
+  /** How far the device's clock is ahead of Killjoy's, in ms: positive when Killjoy's time is behind. For display only. */
   ahead_ms: number;
-  /** Whether something corrects Mast's clock: the account's relay, or with no account the time relay, or with neither the time the device itself has from the network. */
+  /** Whether something corrects Killjoy's clock: the account's relay, or with no account the time relay, or with neither the time the device itself has from the network. */
   corrected: boolean;
   /** When the time was last measured since the service started. */
   measured_at?: TimeMs;
@@ -940,7 +940,7 @@ export interface WhenScope {
 }
 
 // ---------------------------------------------------------------------------
-// Templates (mast_api::template)
+// Templates (killjoy_api::template)
 
 export interface Terms {
   time?: RuleTime;

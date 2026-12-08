@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { MastClient, SealedIndexedDbStorage } from "../../src/index.ts";
+import { KilljoyClient, SealedIndexedDbStorage } from "../../src/index.ts";
 
 function raw(name: string, key: string): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -17,7 +17,7 @@ function raw(name: string, key: string): Promise<unknown> {
 }
 
 test("sealed storage keeps values across connections and stores only ciphertext", async () => {
-  const name = `mast-sealed-${Math.random()}`;
+  const name = `killjoy-sealed-${Math.random()}`;
   const storage = new SealedIndexedDbStorage(name);
   expect(await storage.get("a")).toBeUndefined();
   await storage.set("a", "secret value");
@@ -41,7 +41,7 @@ test("sealed storage keeps values across connections and stores only ciphertext"
 });
 
 test("the wrapping key can't be exported", async () => {
-  const name = `mast-sealed-${Math.random()}`;
+  const name = `killjoy-sealed-${Math.random()}`;
   const storage = new SealedIndexedDbStorage(name);
   await storage.set("a", "1");
   await storage.close();
@@ -62,7 +62,7 @@ test("the wrapping key can't be exported", async () => {
 });
 
 test("a value moved to another name doesn't open", async () => {
-  const name = `mast-sealed-${Math.random()}`;
+  const name = `killjoy-sealed-${Math.random()}`;
   const storage = new SealedIndexedDbStorage(name);
   await storage.set("a", "1");
   const sealed = (await raw(name, "a")) as string;
@@ -82,11 +82,11 @@ test("a value moved to another name doesn't open", async () => {
 });
 
 test("a client's identity survives in sealed storage", async () => {
-  const name = `mast-sealed-${Math.random()}`;
+  const name = `killjoy-sealed-${Math.random()}`;
   const a = new SealedIndexedDbStorage(name);
   const b = new SealedIndexedDbStorage(name);
-  const first = await MastClient.open({ storage: a });
-  const again = await MastClient.open({ storage: b });
+  const first = await KilljoyClient.open({ storage: a });
+  const again = await KilljoyClient.open({ storage: b });
   expect(again.clientId).toBe(first.clientId);
   await a.close();
   await b.destroy();

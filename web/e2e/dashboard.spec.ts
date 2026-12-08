@@ -4,7 +4,7 @@ import { DEMO_NOW, TOKEN } from '../playwright.config';
 import { open, settled } from './screens';
 
 async function startDemo(port: number, extraArgs: string[]): Promise<ChildProcess> {
-  const bin = process.env.MAST_DEMO_BIN ?? '../target/debug/examples/dashboard-demo';
+  const bin = process.env.KILLJOY_DEMO_BIN ?? '../target/debug/examples/dashboard-demo';
   const child = spawn(bin, ['--port', String(port), '--token', TOKEN, '--now', DEMO_NOW, ...extraArgs], {
     stdio: 'ignore',
   });
@@ -28,7 +28,7 @@ async function startDemo(port: number, extraArgs: string[]): Promise<ChildProces
 test('without a token the page says how to open it', async ({ page }) => {
   await page.goto('/#/today');
   await expect(page.getByRole('heading', { name: 'Open the dashboard from your terminal' })).toBeVisible();
-  await expect(page.getByText('mast open')).toBeVisible();
+  await expect(page.getByText('killjoy open')).toBeVisible();
 });
 
 test('the token is taken from the address and removed from it', async ({ page }) => {
@@ -363,7 +363,7 @@ test('a rule someone else made about you waits until you accept it', async ({ pa
 });
 
 test('removed device state explains rules still apply and lets the device rejoin', async ({ page }) => {
-  const port = Number(process.env.MAST_E2E_PORT ?? 47312) + 1;
+  const port = Number(process.env.KILLJOY_E2E_PORT ?? 47312) + 1;
   const child = await startDemo(port, ['--revoked']);
   try {
     await page.goto(`http://127.0.0.1:${port}/?token=${TOKEN}#/today`);
@@ -374,7 +374,7 @@ test('removed device state explains rules still apply and lets the device rejoin
 
     await banner.getByRole('link', { name: 'Devices' }).click();
     await expect(page.getByRole('heading', { name: 'Rejoin the account' })).toBeVisible();
-    await expect(page.getByText('mast pair start --relay')).toBeVisible();
+    await expect(page.getByText('killjoy pair start --relay')).toBeVisible();
     await expect(page.getByText('this device was removed from the account', { exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Connect a device, app or agent' })).toHaveCount(0);
 
@@ -389,7 +389,7 @@ test('removed device state explains rules still apply and lets the device rejoin
 });
 
 test('a waiting pairing can be cancelled, leaving the device as it was', async ({ page }) => {
-  const port = Number(process.env.MAST_E2E_PORT ?? 47312) + 2;
+  const port = Number(process.env.KILLJOY_E2E_PORT ?? 47312) + 2;
   const child = await startDemo(port, ['--revoked']);
   try {
     await page.goto(`http://127.0.0.1:${port}/?token=${TOKEN}#/devices`);
@@ -407,7 +407,7 @@ test('a waiting pairing can be cancelled, leaving the device as it was', async (
 });
 
 test('a device with no account says its clock is behind and can keep time with a relay', async ({ page }) => {
-  const port = Number(process.env.MAST_E2E_PORT ?? 47312) + 3;
+  const port = Number(process.env.KILLJOY_E2E_PORT ?? 47312) + 3;
   const child = await startDemo(port, ['--standalone']);
   try {
     await page.goto(`http://127.0.0.1:${port}/?token=${TOKEN}#/devices`);
@@ -445,13 +445,13 @@ test('when the service is down the page says so, then recovers', async ({ page }
   let down = true;
   await page.route('**/v1/**', (route) => (down ? route.abort('connectionrefused') : route.continue()));
   await page.goto(`/?token=demo-token-not-secret-demo-token-not-secret-0000#/today`);
-  await expect(page.getByRole('heading', { name: 'The Mast service isn’t running' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'The Killjoy service isn’t running' })).toBeVisible();
   down = false;
   await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible({ timeout: 15_000 });
 });
 
 test('a device missing another device’s rules says why and can give them up after confirming', async ({ page }) => {
-  const port = Number(process.env.MAST_E2E_PORT ?? 47312) + 4;
+  const port = Number(process.env.KILLJOY_E2E_PORT ?? 47312) + 4;
   const child = await startDemo(port, ['--missing-rules']);
   try {
     await page.goto(`http://127.0.0.1:${port}/?token=${TOKEN}#/today`);
@@ -481,7 +481,7 @@ test('a device missing another device’s rules says why and can give them up af
 
 test('account screen shows sign-in status, attaches with a check code, and detaches', async ({ page, context }) => {
   // Never touch the real accounts service when window.open fires.
-  await context.route('https://accounts.mast.day/**', (route) => route.fulfill({ status: 200, body: 'ok' }));
+  await context.route('https://accounts.killjoy.day/**', (route) => route.fulfill({ status: 200, body: 'ok' }));
   await open(page, 'account');
   await expect(page.getByRole('heading', { name: 'Account', level: 1 })).toBeVisible();
   await expect(page.getByText('Not signed in (account uses pairing only)')).toBeVisible();

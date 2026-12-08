@@ -2,24 +2,24 @@
 // docs/protocol.md.
 
 import { b64, sha256B64, utf8 } from "./encoding.ts";
-import { MastError, malformed } from "./errors.ts";
+import { KilljoyError, malformed } from "./errors.ts";
 import { CLIENT_ID } from "./ids.ts";
 import { type Identity, checkClient, verifySignatureB64 } from "./keys.ts";
 
 export const REQUEST_CONTEXT = "mast/request/v1";
 
-export const CLIENT_HEADER = "Mast-Client";
-export const TIME_HEADER = "Mast-Time";
-export const SIGNATURE_HEADER = "Mast-Signature";
+export const CLIENT_HEADER = "Killjoy-Client";
+export const TIME_HEADER = "Killjoy-Time";
+export const SIGNATURE_HEADER = "Killjoy-Signature";
 
-export const CLIENT_QUERY = "mast_client";
-export const TIME_QUERY = "mast_time";
-export const SIGNATURE_QUERY = "mast_sig";
+export const CLIENT_QUERY = "killjoy_client";
+export const TIME_QUERY = "killjoy_time";
+export const SIGNATURE_QUERY = "killjoy_sig";
 
 /** How far a request's time may be from the relay's clock. */
 export const MAX_REQUEST_SKEW_MS = 5 * 60 * 1000;
 
-/** The three `Mast-*` values that authenticate one request. */
+/** The three `Killjoy-*` values that authenticate one request. */
 export interface RequestAuth {
   client: string;
   time: number;
@@ -61,7 +61,7 @@ export function authHeaders(auth: RequestAuth): Record<string, string> {
 }
 
 /**
- * Appends `mast_client`, `mast_time` and `mast_sig` to `pathAndQuery`. The
+ * Appends `killjoy_client`, `killjoy_time` and `killjoy_sig` to `pathAndQuery`. The
  * existing parameters keep their order and encoding.
  */
 export function appendAuthQuery(auth: RequestAuth, pathAndQuery: string): string {
@@ -103,11 +103,11 @@ export function stripAuthQuery(pathAndQuery: string): { pathAndQuery: string; au
   const client = found[CLIENT_QUERY];
   const time = found[TIME_QUERY];
   const signature = found[SIGNATURE_QUERY];
-  if (client === undefined) throw malformed("websocket auth", "missing mast_client");
-  if (time === undefined) throw malformed("websocket auth", "missing mast_time");
-  if (signature === undefined) throw malformed("websocket auth", "missing mast_sig");
-  if (!CLIENT_ID.test(client)) throw malformed("websocket auth", "bad mast_client");
-  if (!/^\d{1,16}$/.test(time)) throw malformed("websocket auth", "bad mast_time");
+  if (client === undefined) throw malformed("websocket auth", "missing killjoy_client");
+  if (time === undefined) throw malformed("websocket auth", "missing killjoy_time");
+  if (signature === undefined) throw malformed("websocket auth", "missing killjoy_sig");
+  if (!CLIENT_ID.test(client)) throw malformed("websocket auth", "bad killjoy_client");
+  if (!/^\d{1,16}$/.test(time)) throw malformed("websocket auth", "bad killjoy_time");
   return {
     pathAndQuery: kept.length > 0 ? `${path}?${kept.join("&")}` : path,
     auth: { client, time: Number(time), signature },
@@ -130,10 +130,10 @@ export function verifyRequest(
 ): void {
   checkClient(signKey, auth.client);
   if (Math.abs(auth.time - now) > MAX_REQUEST_SKEW_MS) {
-    throw new MastError("not_authorized", `request time is ${auth.time - now} ms away from the verifier's clock`);
+    throw new KilljoyError("not_authorized", `request time is ${auth.time - now} ms away from the verifier's clock`);
   }
   const input = requestSigningInput(method, pathAndQuery, auth.time, sha256B64(body));
   if (!verifySignatureB64(signKey, utf8(input), auth.signature)) {
-    throw new MastError("bad_signature", "signature does not verify");
+    throw new KilljoyError("bad_signature", "signature does not verify");
   }
 }

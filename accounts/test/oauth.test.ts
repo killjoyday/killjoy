@@ -121,7 +121,7 @@ describe("Google and GitHub OAuth", () => {
     const cb = await b.fetch(`/auth/google/callback?code=authcode&state=${encodeURIComponent(state2)}`);
     expect(cb.status).toBe(302);
     expect(cb.headers.get("location")).toBe("/account");
-    expect(b.cookies.has("__Host-mast_session")).toBe(true);
+    expect(b.cookies.has("__Host-killjoy_session")).toBe(true);
     expect(seenCodeVerifier.length).toBeGreaterThan(20);
 
     const acc = (await (await b.fetch("/api/account")).json()) as {

@@ -1,4 +1,4 @@
-// Typed D1 data-access helpers for mast-accounts.
+// Typed D1 data-access helpers for killjoy-accounts.
 
 import { randomId } from "./crypto";
 

@@ -15,21 +15,21 @@ export const pkg = JSON.parse(fs.readFileSync(path.join(extRoot, "package.json")
 // Package -> "View public key") pinning unpacked Chromium development builds to
 // the store extension ID `fcogpoomfjeebnebnmddbbhcmgcnokhi` (matching
 // STORE_CHROMIUM_EXTENSION_ID / DEV_CHROMIUM_EXTENSION_ID in
-// crates/mast-cli/src/browser.rs).
+// crates/killjoy-cli/src/browser.rs).
 //
 // Store packages MUST omit `key` (Chrome Web Store rejects uploads containing a
 // manifest `key`).
 const CHROMIUM_PUBLIC_KEY =
   "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv+ZVffgxSqgDuGfZkaPeryoWl6e9iDxfs68fR4iusFgbOKbSkUsuiAeEh32/8484z7EWRf4ZSYSV6+FPWztyy8UeVTy7vFwUdiZdJV7cTHXt/EFn25Z/Lcc0DVE1xepCfNZg7Laoy3zARsAryQeYClRzwq1sVqOqmGkd0KJMB7gh+3f1DaecHgZEVGBm5E+nDfE2fDbMZEWXBogdyBwz6LGysIZcBQ8Pps6M+XxJLshStmR1xsVgBgk66xz2Vw2Y7ri+CbrHbdYFR+KbSQgwlbIfw1UsOpE+Ht3daEnOv8rc4x7B4KMfhVCLS7qdMa/ObxKg/LGjY6hIev1HVpc+GwIDAQAB";
 
-const FIREFOX_GECKO_ID = "mast-extension@mast.dev";
+const FIREFOX_GECKO_ID = "killjoy-extension@killjoy.day";
 const EXPECTED_CSP = "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'";
 
 // Every permission is actively used by background.ts:
-// - nativeMessaging: probes and talks to `dev.mast.native_host` when mastd is installed
+// - nativeMessaging: probes and talks to `day.killjoy.native_host` when killjoyd is installed
 // - tabs: active tab URL/title/audible state, redirect to blocked.html, restore on lift
 // - webNavigation: early navigation & SPA route detection, frame cleanup for video watching
-// - idle: OS active/idle/locked state for Mast's tracker
+// - idle: OS active/idle/locked state for Killjoy's tracker
 // - alarms: periodic MV3 worker wake-up for ticks, heartbeats, and service probe
 // - storage: persisted mode state, cached restrictions in service mode, settings
 const COMMON_PERMISSIONS = [
@@ -56,16 +56,16 @@ const STATIC_FILES = [
 export function makeManifest(target, { store = false } = {}) {
   const base = {
     manifest_version: 3,
-    name: "Mast Screen Time",
+    name: "Killjoy Screen Time",
     version: pkg.version,
     // 130 characters (Chrome Web Store limit is 132), matching design/extension/store/listing.md.
     description:
       "Set screen time limits, schedules, and website rules you can't impulsively bypass, on this browser alone or synced across devices.",
-    homepage_url: "https://mast.day",
+    homepage_url: "https://killjoy.day",
     permissions: COMMON_PERMISSIONS,
     icons: Object.fromEntries(ICON_SIZES.map((size) => [size, `icon-${size}.png`])),
     action: {
-      default_title: "Mast Screen Time",
+      default_title: "Killjoy Screen Time",
       default_popup: "popup.html",
       default_icon: { 16: "icon-16.png", 32: "icon-32.png" },
     },
@@ -119,9 +119,9 @@ export function makeManifest(target, { store = false } = {}) {
         // Mozilla's built-in data collection consent schema treats any data
         // transmitted outside the local browser as data collection, even when
         // end-to-end encrypted (`extensionworkshop.com`, Firefox 140+).
-        // When the person links a Mast account, this extension transmits:
+        // When the person links a Killjoy account, this extension transmits:
         // - `authenticationInfo`: sealed account key bundles during pairing or
-        //   `accounts.mast.day` sign-in/attach (never website passwords or PINs);
+        //   `accounts.killjoy.day` sign-in/attach (never website passwords or PINs);
         // - `browsingActivity`: encrypted usage intervals (domains, catalogue
         //   sections, and page titles stripped in private windows);
         // - `locationInfo`: user-typed place definitions (point/radius or Wi-Fi
@@ -298,8 +298,8 @@ export async function buildTarget(target, { store = false, outDirName = null } =
     sourcemap: false,
     minify: false,
     define: {
-      __MAST_TARGET__: JSON.stringify(target),
-      __MAST_VERSION__: JSON.stringify(pkg.version),
+      __KILLJOY_TARGET__: JSON.stringify(target),
+      __KILLJOY_VERSION__: JSON.stringify(pkg.version),
     },
   });
 
@@ -315,8 +315,8 @@ export async function buildTarget(target, { store = false, outDirName = null } =
       sourcemap: false,
       minify: false,
       define: {
-        __MAST_TARGET__: JSON.stringify(target),
-        __MAST_VERSION__: JSON.stringify(pkg.version),
+        __KILLJOY_TARGET__: JSON.stringify(target),
+        __KILLJOY_VERSION__: JSON.stringify(pkg.version),
       },
     });
   }
@@ -325,13 +325,13 @@ export async function buildTarget(target, { store = false, outDirName = null } =
     fs.copyFileSync(path.join(extRoot, "src", "ui", file), path.join(outDir, file));
   }
 
-  const wasmSrc = path.join(extRoot, "src", "core", "generated", "mast_extension_bg.wasm");
+  const wasmSrc = path.join(extRoot, "src", "core", "generated", "killjoy_extension_bg.wasm");
   if (!fs.existsSync(wasmSrc)) {
     throw new Error(
       `Missing ${path.relative(extRoot, wasmSrc)}. Run \`pnpm run build:core\` (or \`bash scripts/extension-build-core.sh\`) first.`
     );
   }
-  fs.copyFileSync(wasmSrc, path.join(outDir, "mast_extension_bg.wasm"));
+  fs.copyFileSync(wasmSrc, path.join(outDir, "killjoy_extension_bg.wasm"));
 
   const manifest = makeManifest(target, { store });
   fs.writeFileSync(

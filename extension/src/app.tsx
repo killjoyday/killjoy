@@ -1,4 +1,4 @@
-// Full Mast app inside the browser extension (`app.html`).
+// Full Killjoy app inside the browser extension (`app.html`).
 // Reuses the shared dashboard screens (`web/src/screens/`) over `ExtensionApi`
 // and `extensionWatch`, with the phone app's sections and first-run flow.
 
@@ -18,13 +18,13 @@ import {
   getExtensionMode,
   isEmbeddedInFrame,
   openServiceDashboard,
-  type MastModeResponse,
+  type KilljoyModeResponse,
 } from "./ext-api";
 import { FirstRun } from "./first-run";
 
 const extApi = new ExtensionApi();
 
-function ServiceModePage({ mode }: { mode: MastModeResponse }) {
+function ServiceModePage({ mode }: { mode: KilljoyModeResponse }) {
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
 
@@ -34,7 +34,7 @@ function ServiceModePage({ mode }: { mode: MastModeResponse }) {
     const opened = await openServiceDashboard(mode.service_dashboard);
     setOpening(false);
     if (!opened) {
-      setOpenError("Could not open the desktop dashboard. Run `mast open` from a terminal.");
+      setOpenError("Could not open the desktop dashboard. Run `killjoy open` from a terminal.");
     }
   };
 
@@ -43,11 +43,11 @@ function ServiceModePage({ mode }: { mode: MastModeResponse }) {
       <div class="stack">
         <div class="onboarding-wordmark">
           <Mark />
-          <span class="title">Mast</span>
+          <span class="title">Killjoy</span>
         </div>
-        <h1>Managed by Mast on this computer</h1>
+        <h1>Managed by Killjoy on this computer</h1>
         <p class="sentence-lead">
-          The Mast desktop service is running on this computer and tracking this browser, so rules and usage live in the
+          The Killjoy desktop service is running on this computer and tracking this browser, so rules and usage live in the
           desktop dashboard.
         </p>
         {mode.replaced_device && (
@@ -80,7 +80,7 @@ function ServiceModePage({ mode }: { mode: MastModeResponse }) {
           </p>
         ) : (
           <p class="small muted">
-            Run <code>mast open</code> in a terminal to open the desktop dashboard.
+            Run <code>killjoy open</code> in a terminal to open the desktop dashboard.
           </p>
         )}
         {openError && (
@@ -173,7 +173,7 @@ function bottomTabFor(screen: string): string {
 }
 
 function ExtensionApp() {
-  const [mode, setMode] = useState<MastModeResponse | null>(null);
+  const [mode, setMode] = useState<KilljoyModeResponse | null>(null);
   const [checking, setChecking] = useState(true);
   const [showSetup, setShowSetup] = useState(false);
   const [incognitoAllowed, setIncognitoAllowed] = useState<boolean | null>(null);
@@ -190,7 +190,7 @@ function ExtensionApp() {
     void isAllowedIncognitoAccess().then(setIncognitoAllowed);
     void (async () => {
       const detected = await getExtensionMode();
-      const resolved: MastModeResponse = detected ?? { mode: "none" };
+      const resolved: KilljoyModeResponse = detected ?? { mode: "none" };
       setMode(resolved);
       if (resolved.mode === "service") {
         // Desktop service owns this device; ServiceModePage points the person to it.
@@ -206,7 +206,7 @@ function ExtensionApp() {
     const runtime = ext().runtime;
     let watchPort: chrome.runtime.Port | null = null;
     try {
-      watchPort = runtime.connect({ name: "mast/watch" });
+      watchPort = runtime.connect({ name: "killjoy/watch" });
       watchPort.onMessage.addListener((raw: unknown) => {
         if (raw && typeof raw === "object" && (raw as { kind?: string }).kind === "status") {
           void getExtensionMode().then((next) => {
@@ -232,7 +232,7 @@ function ExtensionApp() {
     return (
       <div class="full-state">
         <p class="loading" role="status">
-          Opening Mast…
+          Opening Killjoy…
         </p>
       </div>
     );
@@ -285,11 +285,11 @@ function ExtensionApp() {
         )
       : undefined,
     offline: {
-      title: "Mast isn’t answering",
+      title: "Killjoy isn’t answering",
       body: "The extension background isn’t answering right now. Reload this tab if it doesn’t reconnect in a moment.",
       banner: (
         <>
-          <strong>Mast isn’t answering.</strong> What you see may be out of date, and changes can’t be made until it
+          <strong>Killjoy isn’t answering.</strong> What you see may be out of date, and changes can’t be made until it
           reconnects.
         </>
       ),

@@ -46,12 +46,12 @@
     </queries>
 
     <application
-        android:name=".MastApp"
+        android:name=".KilljoyApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Mast">
+        android:theme="@style/Theme.Killjoy">
 
         <activity
             android:name=".ui.MainActivity"
@@ -64,18 +64,18 @@
         </activity>
 
         <!-- The block screen: its own task, so leaving it never lands in the
-             blocked app or in Mast's main screen. -->
+             blocked app or in Killjoy's main screen. -->
         <activity
             android:name=".ui.BlockActivity"
             android:excludeFromRecents="true"
             android:exported="false"
             android:launchMode="singleTask"
             android:noHistory="true"
-            android:taskAffinity="dev.mast.block"
-            android:theme="@style/Theme.Mast.Block" />
+            android:taskAffinity="day.killjoy.block"
+            android:theme="@style/Theme.Killjoy.Block" />
 
         <service
-            android:name=".platform.MastAccessibilityService"
+            android:name=".platform.KilljoyAccessibilityService"
             android:exported="false"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -88,7 +88,7 @@
         </service>
 
         <service
-            android:name=".platform.MastNotificationListener"
+            android:name=".platform.KilljoyNotificationListener"
             android:exported="false"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
@@ -98,7 +98,7 @@
         </service>
 
         <service
-            android:name=".platform.MastService"
+            android:name=".platform.KilljoyService"
             android:exported="false"
             android:foregroundServiceType="specialUse|location">
             <property
@@ -116,7 +116,7 @@
         </receiver>
 
         <receiver
-            android:name=".platform.MastDeviceAdmin"
+            android:name=".platform.KilljoyDeviceAdmin"
             android:description="@string/device_admin_description"
             android:exported="true"
             android:permission="android.permission.BIND_DEVICE_ADMIN">

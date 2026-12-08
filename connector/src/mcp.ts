@@ -1,10 +1,10 @@
 // MCP over Streamable HTTP (JSON-RPC 2.0), tool catalog built from
 // testdata/mcp-tools.json plus connector-only tools, grant-based filtering,
-// and tool execution through mast-web (reads) and @mast/client (writes).
+// and tool execution through killjoy-web (reads) and @killjoy/client (writes).
 
 import sharedToolsJson from "../../testdata/mcp-tools.json";
 import type { GrantOrderDispute } from "../../sdk/ts/src/cache.ts";
-import type { Access, MastClient } from "../../sdk/ts/src/client.ts";
+import type { Access, KilljoyClient } from "../../sdk/ts/src/client.ts";
 import type { Mapping, Place, UnlockDecision } from "../../sdk/ts/src/model.ts";
 import { type Account, MODEL_VERSION, lookup_catalog } from "./core.ts";
 
@@ -12,7 +12,7 @@ export const MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"] 
 export const DEFAULT_MCP_PROTOCOL_VERSION = "2025-11-25";
 
 export const SERVER_INSTRUCTIONS =
-  "Mast screen time connector. Times are milliseconds since the Unix epoch on the relay's clock; " +
+  "Killjoy screen time connector. Times are milliseconds since the Unix epoch on the relay's clock; " +
   "call `status` to get the current relay time (`now`), the person's timezone (`zone`), and what " +
   "this connection's grant allows. Call `lookup_catalog` before writing rules or mappings so you " +
   "use valid category paths and service names. Tightening changes (blocks, adding to a category or " +
@@ -50,7 +50,7 @@ export interface CallToolResult {
 }
 
 export interface ToolContext {
-  client: MastClient;
+  client: KilljoyClient;
   core: Account;
   access: Access;
   zone: string;
@@ -68,7 +68,7 @@ function findSharedSchema(toolName: string): Record<string, unknown> {
 
 function buildConnectorOnlyTools(): McpToolDef[] {
   // Reuse the exact Rust-generated JSON Schemas for RuleInputSchema and Mapping
-  // from testdata/mcp-tools.json so connector-only tools stay in sync with mast-model.
+  // from testdata/mcp-tools.json so connector-only tools stay in sync with killjoy-model.
   const addBlockSchema = findSharedSchema("add_block");
   const proposeSchema = findSharedSchema("propose");
   const proposeDefs = (proposeSchema.$defs ?? {}) as Record<string, unknown>;
@@ -121,7 +121,7 @@ function buildConnectorOnlyTools(): McpToolDef[] {
         properties: {
           rule: {
             ...((addBlockSchema.properties as Record<string, unknown> | undefined)?.rule as Record<string, unknown>),
-            description: "A Mast rule of kind `allow`. `id`, `owner` and `subject` may be left out.",
+            description: "A Killjoy rule of kind `allow`. `id`, `owner` and `subject` may be left out.",
           },
         },
       },
@@ -501,7 +501,7 @@ export async function callTool(
           return errorResult("add_block only adds blocks; use add_allow or propose");
         }
         const { kind: _kind, ...rest } = built;
-        const added = await ctx.client.addBlock(rest as Parameters<MastClient["addBlock"]>[0], {
+        const added = await ctx.client.addBlock(rest as Parameters<KilljoyClient["addBlock"]>[0], {
           time: ctx.now,
         });
         return okResult({ rule: added.rule, event: added.event.id });
@@ -512,7 +512,7 @@ export async function callTool(
           ctx.core.template_rule(JSON.stringify(args), ctx.now),
         );
         const { kind: _kind, ...rest } = built;
-        const added = await ctx.client.addBlock(rest as Parameters<MastClient["addBlock"]>[0], {
+        const added = await ctx.client.addBlock(rest as Parameters<KilljoyClient["addBlock"]>[0], {
           time: ctx.now,
         });
         return okResult({ rule: added.rule, event: added.event.id });
@@ -538,7 +538,7 @@ export async function callTool(
         }
         const builtAdd =
           args.add !== undefined
-            ? callCoreJson<Parameters<MastClient["propose"]>[0]["add"]>(() =>
+            ? callCoreJson<Parameters<KilljoyClient["propose"]>[0]["add"]>(() =>
                 ctx.core.new_rule(JSON.stringify(args.add)),
               )
             : undefined;
@@ -694,7 +694,7 @@ export async function callTool(
           ctx.core.new_rule(JSON.stringify({ ...input, kind: "allow" })),
         );
         const { kind: _kind, ...rest } = built;
-        const added = await ctx.client.addAllow(rest as Parameters<MastClient["addAllow"]>[0], {
+        const added = await ctx.client.addAllow(rest as Parameters<KilljoyClient["addAllow"]>[0], {
           time: ctx.now,
         });
         return okResult({ rule: added.rule, event: added.event.id });
@@ -757,7 +757,7 @@ export function handleInitialize(params: Record<string, unknown> | undefined): u
   return {
     protocolVersion,
     capabilities: { tools: {} },
-    serverInfo: { name: "mast", version: "0.1.0" },
+    serverInfo: { name: "killjoy", version: "0.1.0" },
     instructions: SERVER_INSTRUCTIONS,
   };
 }

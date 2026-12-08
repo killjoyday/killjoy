@@ -1,4 +1,4 @@
-// Plain HTML pages and small client script for mcp.mast.day, matching
+// Plain HTML pages and small client script for mcp.killjoy.day, matching
 // accounts/src/pages.ts and accounts/src/styles.ts. Zero inline scripts or styles.
 
 export function escapeHtml(text: string): string {
@@ -10,10 +10,10 @@ export function escapeHtml(text: string): string {
     .replace(/'/g, "&#39;");
 }
 
-const MAST_MARK_SVG =
+const KILLJOY_MARK_SVG =
   '<svg class="mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true"><path d="M25 22.354 V10.1 A4.1 4.1 0 0 1 29.1 6 H34.9 A4.1 4.1 0 0 1 39 10.1 V18.854 L35.2 19.804 V10.1 A0.3 0.3 0 0 0 34.9 9.8 H29.1 A0.3 0.3 0 0 0 28.8 10.1 V21.404 Z M25 47.146 V53.9 A4.1 4.1 0 0 0 29.1 58 H34.9 A4.1 4.1 0 0 0 39 53.9 V43.646 L35.2 44.596 V53.9 A0.3 0.3 0 0 1 34.9 54.2 H29.1 A0.3 0.3 0 0 1 28.8 53.9 V46.196 Z" fill="currentColor"/><path d="M20 28.5 L44 22.5 M20 36 L44 30 M20 43.5 L44 37.5" fill="none" stroke="currentColor" stroke-width="3.8" stroke-linecap="round"/></svg>';
 
-export const PAGE_CSS = `/* Mast connector. Matches accounts/src/styles.ts. */
+export const PAGE_CSS = `/* Killjoy connector. Matches accounts/src/styles.ts. */
 :root {
   color-scheme: light;
   --bg: #faf9f6;
@@ -177,13 +177,13 @@ export function layoutPage(opts: {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>${escapeHtml(opts.title)} — Mast</title>
+  <title>${escapeHtml(opts.title)} — Killjoy</title>
   <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
   <header class="topbar">
     <div class="wrap">
-      <a class="brand" href="/">${MAST_MARK_SVG}<span>Mast</span></a>
+      <a class="brand" href="/">${KILLJOY_MARK_SVG}<span>Killjoy</span></a>
     </div>
   </header>
   <main id="main"${attrs}>
@@ -193,8 +193,8 @@ export function layoutPage(opts: {
   </main>
   <footer class="foot">
     <div class="wrap spread">
-      <span>Mast Connector</span>
-      <a href="https://mast.day/privacy">Privacy</a>
+      <span>Killjoy Connector</span>
+      <a href="https://killjoy.day/privacy">Privacy</a>
     </div>
   </footer>
   ${scriptTag}
@@ -204,15 +204,15 @@ export function layoutPage(opts: {
 
 export function renderLandingPage(): string {
   return layoutPage({
-    title: "Mast MCP connector",
+    title: "Killjoy MCP connector",
     body: `
       <div class="page-head">
-        <h1>Mast MCP connector</h1>
-        <p>Connect an AI app such as Claude or ChatGPT to your Mast account.</p>
+        <h1>Killjoy MCP connector</h1>
+        <p>Connect an AI app such as Claude or ChatGPT to your Killjoy account.</p>
       </div>
       <div class="stack">
-        <p>Add <span class="mono">https://mcp.mast.day/mcp</span> as a remote MCP server in your AI app. The app will bring you back here to sign in or approve the connection on a device.</p>
-        <p class="muted small">Each connection holds its own keys and grant, which you can limit or remove at any time from a Mast device or your account page. Read the <a href="https://mast.day/privacy">privacy page</a> for what this connector can see.</p>
+        <p>Add <span class="mono">https://mcp.killjoy.day/mcp</span> as a remote MCP server in your AI app. The app will bring you back here to sign in or approve the connection on a device.</p>
+        <p class="muted small">Each connection holds its own keys and grant, which you can limit or remove at any time from a Killjoy device or your account page. Read the <a href="https://killjoy.day/privacy">privacy page</a> for what this connector can see.</p>
       </div>
     `,
   });
@@ -226,7 +226,7 @@ export function renderErrorPage(title: string, message: string): string {
         <h1>${escapeHtml(title)}</h1>
         <p>${escapeHtml(message)}</p>
       </div>
-      <p><a class="button" href="/">Back to Mast Connector</a></p>
+      <p><a class="button" href="/">Back to Killjoy Connector</a></p>
     `,
   });
 }
@@ -251,7 +251,7 @@ export function renderAuthorizePage(opts: {
       <form class="stack" method="post" action="/authorize/signin">
         <input type="hidden" name="tx" value="${escapeHtml(opts.txId)}">
         <input type="hidden" name="zone" value="">
-        <button type="submit" class="button primary full">Sign in with Mast</button>
+        <button type="submit" class="button primary full">Sign in with Killjoy</button>
       </form>
       <hr class="divider">
     `
@@ -273,7 +273,7 @@ export function renderAuthorizePage(opts: {
       <div class="stack-lg">
         ${loopbackNotice}
         ${errorBlock}
-        <p class="muted small">The connector holds this connection's keys so ${escapeHtml(opts.appName)} can reach your Mast account when your devices are off. Whoever runs the connector can read what this connection's grant allows, until you remove it. <a href="https://mast.day/privacy">Privacy</a>.</p>
+        <p class="muted small">The connector holds this connection's keys so ${escapeHtml(opts.appName)} can reach your Killjoy account when your devices are off. Whoever runs the connector can read what this connection's grant allows, until you remove it. <a href="https://killjoy.day/privacy">Privacy</a>.</p>
         ${signInSection}
         ${pairDetails}
           <form class="stack" method="post" action="/authorize/pair">
@@ -327,8 +327,8 @@ export function renderPairingPage(opts: {
         <div class="stack">
           <p class="small muted">Pairing code (expires in 10 minutes)</p>
           <div class="code" id="pairing-code">${escapeHtml(opts.formattedCode)}</div>
-          <p class="small muted">Enter this code on a Mast device to choose what ${escapeHtml(opts.appName)} may read and change, or run:</p>
-          <p class="mono small">mast pair accept ${escapeHtml(opts.rawCode)} --kind agent --read summary,rules,state,detail --write rules --rule-cap add-block:30d</p>
+          <p class="small muted">Enter this code on a Killjoy device to choose what ${escapeHtml(opts.appName)} may read and change, or run:</p>
+          <p class="mono small">killjoy pair accept ${escapeHtml(opts.rawCode)} --kind agent --read summary,rules,state,detail --write rules --rule-cap add-block:30d</p>
           <p class="small muted">Relay: <span class="mono">${escapeHtml(opts.relay)}</span> · Client: <span class="mono">${escapeHtml(opts.clientId)}</span></p>
         </div>
         <div id="pair-status" class="notice" role="status" aria-live="polite">Waiting for approval on your device...</div>

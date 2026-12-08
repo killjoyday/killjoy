@@ -36,7 +36,7 @@ function makeBundle() {
 
   return {
     v: 1,
-    relay: "https://relay.mast.day",
+    relay: "https://relay.killjoy.day",
     account: accountId,
     roots: [root.signKeyB64],
     account_secret: b64(randomBytes(32)),
@@ -152,7 +152,7 @@ test.describe("browser flows: passkey PRF and /link/{id}", () => {
     expect(putBundle.status()).toBe(201);
 
     // Browser opens bundle, runs WebAuthn PRF, and stores encrypted passkey box
-    await expect(page.locator("#link-status")).toContainText("Done. Your Mast sign-in is ready.", {
+    await expect(page.locator("#link-status")).toContainText("Done. Your Killjoy sign-in is ready.", {
       timeout: 15_000,
     });
 

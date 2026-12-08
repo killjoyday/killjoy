@@ -1,6 +1,6 @@
 // An agent that watches usage summaries and suggests a limit.
 //
-//   MAST_RELAY=https://relay.example node examples/usage-agent.ts [limit-minutes]
+//   KILLJOY_RELAY=https://relay.example node examples/usage-agent.ts [limit-minutes]
 //
 // It follows the `summary` stream. When a category passes the limit on some
 // day, it acts once for that category:
@@ -14,7 +14,7 @@
 // confirm it, and a block the agent adds can be retired on the terms the
 // grant allows.
 
-import { type MastClient, type MastEvent, type NewBlock, NotAllowedError, isEvent } from "../src/index.ts";
+import { type KilljoyClient, type KilljoyEvent, type NewBlock, NotAllowedError, isEvent } from "../src/index.ts";
 import { connect } from "./connect.ts";
 
 export interface AgentAction {
@@ -41,7 +41,7 @@ export function dailyLimit(category: string, limitSeconds: number, retireDelayMs
  * `after` resumes from an earlier run; keep `event.seq` somewhere to use it.
  */
 export async function watch(
-  client: MastClient,
+  client: KilljoyClient,
   options: { limitSeconds: number; after?: number; signal?: AbortSignal; onAction?: (action: AgentAction) => void },
 ): Promise<void> {
   // The newest total from each device, and what has been acted on already.
@@ -49,7 +49,7 @@ export async function watch(
   const handled = new Set<string>();
   const cap = client.access().rules.addBlock;
 
-  const consider = async (event: MastEvent): Promise<void> => {
+  const consider = async (event: KilljoyEvent): Promise<void> => {
     if (!isEvent(event, "core/total") || event.senderKind !== "device") return;
     const { day, category, seconds } = event.data;
     if (category === undefined) return;

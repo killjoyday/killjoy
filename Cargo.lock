@@ -1414,6 +1414,346 @@ dependencies = [
 ]
 
 [[package]]
+name = "killjoy-api"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "futures-util",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "killjoy-api",
+ "killjoy-catalog",
+ "killjoy-engine",
+ "killjoy-model",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower-service",
+]
+
+[[package]]
+name = "killjoy-catalog"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "killjoy-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assert_cmd",
+ "chrono",
+ "clap",
+ "data-encoding",
+ "futures-util",
+ "killjoy-api",
+ "killjoy-catalog",
+ "killjoy-crypto",
+ "killjoy-engine",
+ "killjoy-model",
+ "killjoy-sync",
+ "killjoy-view",
+ "rand 0.9.5",
+ "rmcp",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "killjoy-crypto"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "data-encoding",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hkdf",
+ "hmac",
+ "hpke",
+ "killjoy-model",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "killjoy-engine"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "killjoy-engine",
+ "killjoy-model",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "killjoy-extension"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "killjoy-api",
+ "killjoy-crypto",
+ "killjoy-model",
+ "killjoy-node",
+ "killjoy-platform",
+ "killjoy-store",
+ "killjoy-sync",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "killjoy-ffi"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "killjoy-catalog",
+ "killjoy-crypto",
+ "killjoy-engine",
+ "killjoy-model",
+ "killjoy-node",
+ "killjoy-platform",
+ "killjoy-store",
+ "killjoy-view",
+ "psl",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "uniffi",
+ "url",
+]
+
+[[package]]
+name = "killjoy-guard"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "killjoy-model",
+ "killjoy-platform",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "killjoy-interop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "killjoy-crypto",
+ "killjoy-engine",
+ "killjoy-model",
+ "killjoy-sync",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "killjoy-linux"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures-util",
+ "killjoy-catalog",
+ "killjoy-guard",
+ "killjoy-model",
+ "killjoy-platform",
+ "pulseaudio",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
+name = "killjoy-model"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "killjoy-node"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "chrono-tz",
+ "futures-util",
+ "killjoy-api",
+ "killjoy-catalog",
+ "killjoy-crypto",
+ "killjoy-engine",
+ "killjoy-model",
+ "killjoy-platform",
+ "killjoy-store",
+ "killjoy-sync",
+ "killjoy-view",
+ "reqwest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+]
+
+[[package]]
+name = "killjoy-platform"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "killjoy-model",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "killjoy-store"
+version = "0.1.0"
+dependencies = [
+ "killjoy-model",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sqlite-wasm-rs",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "killjoy-sync"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "getrandom 0.4.3",
+ "js-sys",
+ "killjoy-crypto",
+ "killjoy-model",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "killjoy-view"
+version = "0.1.0"
+dependencies = [
+ "killjoy-api",
+ "killjoy-catalog",
+ "killjoy-crypto",
+ "killjoy-engine",
+ "killjoy-model",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "killjoy-web"
+version = "0.1.0"
+dependencies = [
+ "killjoy-api",
+ "killjoy-catalog",
+ "killjoy-crypto",
+ "killjoy-engine",
+ "killjoy-model",
+ "killjoy-view",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "killjoy-windows"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "iana-time-zone",
+ "killjoy-api",
+ "killjoy-model",
+ "killjoy-node",
+ "killjoy-platform",
+ "serde",
+ "serde_json",
+ "tokio",
+ "windows",
+]
+
+[[package]]
+name = "killjoyd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono-tz",
+ "clap",
+ "futures-util",
+ "killjoy-api",
+ "killjoy-linux",
+ "killjoy-model",
+ "killjoy-node",
+ "killjoy-platform",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1468,346 +1808,6 @@ name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
-
-[[package]]
-name = "mast-api"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "futures-util",
- "getrandom 0.4.3",
- "http-body-util",
- "hyper",
- "hyper-util",
- "mast-api",
- "mast-catalog",
- "mast-engine",
- "mast-model",
- "schemars",
- "serde",
- "serde_json",
- "serde_urlencoded",
- "thiserror 2.0.21",
- "tokio",
- "tower-service",
-]
-
-[[package]]
-name = "mast-catalog"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "mast-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "assert_cmd",
- "chrono",
- "clap",
- "data-encoding",
- "futures-util",
- "mast-api",
- "mast-catalog",
- "mast-crypto",
- "mast-engine",
- "mast-model",
- "mast-sync",
- "mast-view",
- "rand 0.9.5",
- "rmcp",
- "schemars",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "mast-crypto"
-version = "0.1.0"
-dependencies = [
- "chacha20poly1305",
- "data-encoding",
- "ed25519-dalek",
- "getrandom 0.4.3",
- "hkdf",
- "hmac",
- "hpke",
- "mast-model",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "mast-engine"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "mast-engine",
- "mast-model",
- "proptest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mast-extension"
-version = "0.1.0"
-dependencies = [
- "futures-util",
- "js-sys",
- "mast-api",
- "mast-crypto",
- "mast-model",
- "mast-node",
- "mast-platform",
- "mast-store",
- "mast-sync",
- "serde",
- "serde_json",
- "tokio",
- "wasm-bindgen",
- "wasm-bindgen-futures",
-]
-
-[[package]]
-name = "mast-ffi"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "mast-catalog",
- "mast-crypto",
- "mast-engine",
- "mast-model",
- "mast-node",
- "mast-platform",
- "mast-store",
- "mast-view",
- "psl",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "uniffi",
- "url",
-]
-
-[[package]]
-name = "mast-guard"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "mast-model",
- "mast-platform",
- "rustix",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mast-interop"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "mast-crypto",
- "mast-engine",
- "mast-model",
- "mast-sync",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "mast-linux"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "futures-util",
- "mast-catalog",
- "mast-guard",
- "mast-model",
- "mast-platform",
- "pulseaudio",
- "rustix",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "wayland-client",
- "wayland-protocols",
- "wayland-protocols-wlr",
- "x11rb",
- "zbus",
-]
-
-[[package]]
-name = "mast-model"
-version = "0.1.0"
-dependencies = [
- "proptest",
- "schemars",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mast-node"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "chrono-tz",
- "futures-util",
- "mast-api",
- "mast-catalog",
- "mast-crypto",
- "mast-engine",
- "mast-model",
- "mast-platform",
- "mast-store",
- "mast-sync",
- "mast-view",
- "reqwest",
- "rustix",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite 0.26.2",
-]
-
-[[package]]
-name = "mast-platform"
-version = "0.1.0"
-dependencies = [
- "js-sys",
- "mast-model",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "mast-store"
-version = "0.1.0"
-dependencies = [
- "mast-model",
- "rusqlite",
- "serde",
- "serde_json",
- "sqlite-wasm-rs",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mast-sync"
-version = "0.1.0"
-dependencies = [
- "axum",
- "futures-util",
- "getrandom 0.4.3",
- "js-sys",
- "mast-crypto",
- "mast-model",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite 0.26.2",
- "url",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "mast-view"
-version = "0.1.0"
-dependencies = [
- "mast-api",
- "mast-catalog",
- "mast-crypto",
- "mast-engine",
- "mast-model",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "mast-web"
-version = "0.1.0"
-dependencies = [
- "mast-api",
- "mast-catalog",
- "mast-crypto",
- "mast-engine",
- "mast-model",
- "mast-view",
- "serde",
- "serde_json",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "mast-windows"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "iana-time-zone",
- "mast-api",
- "mast-model",
- "mast-node",
- "mast-platform",
- "serde",
- "serde_json",
- "tokio",
- "windows",
-]
-
-[[package]]
-name = "mastd"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono-tz",
- "clap",
- "futures-util",
- "mast-api",
- "mast-linux",
- "mast-model",
- "mast-node",
- "mast-platform",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "toml 0.9.12+spec-1.1.0",
- "tracing",
- "tracing-subscriber",
-]
 
 [[package]]
 name = "matchers"

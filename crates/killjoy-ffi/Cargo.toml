@@ -1,0 +1,50 @@
+[package]
+name = "killjoy-ffi"
+description = "UniFFI bindings over the Killjoy device node, for Kotlin and later Swift."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# `cdylib` is the shared library the Android app loads; `lib` lets the
+# bindgen binary and the tests link the same code.
+crate-type = ["cdylib", "lib"]
+name = "killjoy_ffi"
+
+[[bin]]
+# Generates the Kotlin bindings from a built library:
+# `cargo run -p killjoy-ffi --features bindgen --bin uniffi-bindgen -- generate ...`
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+killjoy-catalog.workspace = true
+killjoy-crypto.workspace = true
+killjoy-engine.workspace = true
+killjoy-model.workspace = true
+killjoy-node.workspace = true
+killjoy-platform.workspace = true
+killjoy-store.workspace = true
+killjoy-view.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+psl.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
+uniffi.workspace = true
+url.workspace = true
+
+# Not `[lints] workspace = true`: the workspace forbids `unsafe_code`, and the
+# scaffolding that `uniffi::setup_scaffolding!` generates is `unsafe` FFI glue.
+# This crate's own code has no `unsafe` blocks.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

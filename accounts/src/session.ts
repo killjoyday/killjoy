@@ -1,12 +1,12 @@
-// Cookie sessions for mast-accounts:
-// __Host-mast_session, HttpOnly, Secure, SameSite=Lax, 30 days sliding.
+// Cookie sessions for killjoy-accounts:
+// __Host-killjoy_session, HttpOnly, Secure, SameSite=Lax, 30 days sliding.
 // Only SHA-256 hashes of session tokens are stored in D1.
 
 import { randomId, randomToken, sha256B64 } from "./crypto";
 import type { SessionRow } from "./db";
 import { HttpError, parseCookies, summarizeUserAgent } from "./http";
 
-export const SESSION_COOKIE = "__Host-mast_session";
+export const SESSION_COOKIE = "__Host-killjoy_session";
 export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 export const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
 /** Only write a sliding-window update if last_seen_at is older than this. */

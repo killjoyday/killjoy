@@ -66,7 +66,7 @@ describe("per-address limits on email codes", () => {
       json: { email: "guess@example.com", code },
     });
     expect(typed.status).toBe(429);
-    expect(b.cookies.has("__Host-mast_session")).toBe(false);
+    expect(b.cookies.has("__Host-killjoy_session")).toBe(false);
 
     const token = new URL(text.match(/https?:\/\/\S+/)![0]!).searchParams.get("token")!;
     const confirm = await b.fetch("/auth/email/confirm", {
@@ -75,7 +75,7 @@ describe("per-address limits on email codes", () => {
       body: new URLSearchParams({ token }).toString(),
     });
     expect(confirm.status).toBe(303);
-    expect(b.cookies.has("__Host-mast_session")).toBe(true);
+    expect(b.cookies.has("__Host-killjoy_session")).toBe(true);
   });
 });
 

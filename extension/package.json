@@ -1,8 +1,8 @@
 {
-  "name": "mast-browser-extension",
+  "name": "killjoy-browser-extension",
   "version": "0.1.0",
   "private": true,
-  "description": "Mast cross-device screen time browser extension (Manifest V3 for Firefox and Chromium)",
+  "description": "Killjoy cross-device screen time browser extension (Manifest V3 for Firefox and Chromium)",
   "type": "module",
   "scripts": {
     "generate:catalog": "node scripts/generate-catalog.mjs",

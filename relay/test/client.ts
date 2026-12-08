@@ -1,4 +1,4 @@
-// A small reference client for the Mast relay: it makes keys and signs
+// A small reference client for the Killjoy relay: it makes keys and signs
 // requests, events, grants, revocations and stream key records exactly as
 // docs/protocol.md describes. It shares no code with the relay, so tests
 // cross-check the relay's reading of the protocol. It runs in workerd (tests)
@@ -119,7 +119,7 @@ export interface GrantFields {
 /** A grant for `subject`, issued and signed by `issuer` (the same identity for a root grant). */
 export async function signGrant(issuer: Identity, subject: Identity, fields: GrantFields): Promise<string> {
   const v = fields.v ?? 2;
-  const value = await issuer.signValue(`mast/grant/v${v}`, {
+  const value = await issuer.signValue(`killjoy/grant/v${v}`, {
     v,
     account: fields.account,
     client: subject.client,
@@ -228,7 +228,7 @@ export interface Reply<T = any> {
 }
 
 export class RelayClient {
-  /** Base URL, such as https://mast-relay.example.workers.dev */
+  /** Base URL, such as https://killjoy-relay.example.workers.dev */
   readonly base: string;
   readonly identity: Identity;
   readonly fetchFn: Fetch;
@@ -243,9 +243,9 @@ export class RelayClient {
   async authHeaders(method: string, pathAndQuery: string, body: Uint8Array, time = Date.now()): Promise<Record<string, string>> {
     const input = `mast/request/v1\n${method}\n${pathAndQuery}\n${time}\n${await sha256b64(body)}`;
     return {
-      "mast-client": this.identity.client,
-      "mast-time": String(time),
-      "mast-signature": await this.identity.sign(input),
+      "killjoy-client": this.identity.client,
+      "killjoy-time": String(time),
+      "killjoy-signature": await this.identity.sign(input),
     };
   }
 
@@ -271,7 +271,7 @@ export class RelayClient {
   async subscribePath(account: string, after = 0): Promise<string> {
     const path = `/v1/accounts/${account}/subscribe?after=${after}`;
     const h = await this.authHeaders("GET", path, new Uint8Array());
-    const q = `mast_client=${h["mast-client"]}&mast_time=${h["mast-time"]}&mast_sig=${h["mast-signature"]}`;
+    const q = `killjoy_client=${h["killjoy-client"]}&killjoy_time=${h["killjoy-time"]}&killjoy_sig=${h["killjoy-signature"]}`;
     return `${path}&${q}`;
   }
 

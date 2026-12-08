@@ -6,26 +6,26 @@ import { APP, DEPLOYED, RELAY, SIGNUP_TOKEN } from './e2e-app/target';
 //
 //   1. the relay: `pnpm install` in relay/; this starts `wrangler dev`
 //      with the signup token the tests use if nothing answers;
-//   2. the device: `rcargo --pull mastd --pull mast build -p mastd -p mast-cli`;
+//   2. the device: `rcargo --pull killjoyd --pull killjoy build -p killjoyd -p killjoy-cli`;
 //   3. the page: `pnpm build:core`, then
-//      `MAST_RELAYS=http://127.0.0.1:8789 pnpm build:app`; it is served
+//      `KILLJOY_RELAYS=http://127.0.0.1:8789 pnpm build:app`; it is served
 //      by `wrangler dev` as Cloudflare serves it, headers and all.
 //
 // Then `pnpm e2e:app` (add `--browser=firefox` or `--browser=webkit`). Each
-// test file starts its own `mastd`.
+// test file starts its own `killjoyd`.
 //
-// Against a published page and a deployed relay, set MAST_E2E_APP_URL,
-// MAST_E2E_RELAY and MAST_E2E_SIGNUP_TOKEN (`just web-e2e-deployed` does,
-// from ~/.config/mast/relay.env). Then no web server or relay is started
-// here; only `mastd` runs locally, joined to the deployed relay, and every
+// Against a published page and a deployed relay, set KILLJOY_E2E_APP_URL,
+// KILLJOY_E2E_RELAY and KILLJOY_E2E_SIGNUP_TOKEN (`just web-e2e-deployed` does,
+// from ~/.config/killjoy/relay.env). Then no web server or relay is started
+// here; only `killjoyd` runs locally, joined to the deployed relay, and every
 // run makes new accounts there. See `e2e-app/target.ts`.
 //
-// MAST_E2E_BROWSER_SERVER=ws://… runs the browser in a Playwright browser
+// KILLJOY_E2E_BROWSER_SERVER=ws://… runs the browser in a Playwright browser
 // server instead of launching it here, which is how WebKit runs on a host
 // that lacks its libraries (`scripts/web-e2e-webkit.sh`).
 const port = new URL(APP).port;
 const relayPort = new URL(RELAY).port;
-const server = process.env.MAST_E2E_BROWSER_SERVER;
+const server = process.env.KILLJOY_E2E_BROWSER_SERVER;
 
 export default defineConfig({
   testDir: 'e2e-app',

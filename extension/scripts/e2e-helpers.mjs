@@ -18,8 +18,8 @@ export const repoRoot = path.resolve(extRoot, "..");
 export const relayDir = path.join(repoRoot, "relay");
 export const accountsDir = path.join(repoRoot, "accounts");
 export const distChromium = path.join(extRoot, "dist", "chromium");
-export const mastBin = path.join(repoRoot, "target", "debug", "mast");
-export const mastdBin = path.join(repoRoot, "target", "debug", "mastd");
+export const killjoyBin = path.join(repoRoot, "target", "debug", "killjoy");
+export const killjoydBin = path.join(repoRoot, "target", "debug", "killjoyd");
 export const relayProxyBin = path.join(repoRoot, "target", "debug", "examples", "relay-proxy");
 export const shotsDir = path.join(repoRoot, "design", "extension", "integrated");
 export const SAVE_SCREENSHOTS = process.env.SCREENSHOTS === "1";
@@ -221,19 +221,19 @@ export async function waitForCondition(fn, description, timeoutMs = 25_000, inte
   throw new Error(`Timed out waiting for ${description}${lastErr ? `: ${lastErr}` : ""}`);
 }
 
-export function mast(sockPath, args, input = undefined) {
-  return execFileSync(mastBin, ["--socket", sockPath, ...args], {
+export function killjoy(sockPath, args, input = undefined) {
+  return execFileSync(killjoyBin, ["--socket", sockPath, ...args], {
     encoding: "utf8",
     input,
     stdio: ["pipe", "pipe", "pipe"],
   });
 }
 
-export function mastJson(sockPath, args, input = undefined) {
-  return JSON.parse(mast(sockPath, ["--json", ...args], input));
+export function killjoyJson(sockPath, args, input = undefined) {
+  return JSON.parse(killjoy(sockPath, ["--json", ...args], input));
 }
 
-export function mastdApi(sockPath, method, apiPath, body = undefined) {
+export function killjoydApi(sockPath, method, apiPath, body = undefined) {
   return new Promise((resolve, reject) => {
     const payload = body === undefined ? null : JSON.stringify(body);
     const req = http.request(
@@ -433,7 +433,7 @@ export async function startLocalServices(workDir, { enableDashboard = false } = 
   const children = [];
   const relayLogs = [];
   const accountsLogs = [];
-  const mastdLogs = [];
+  const killjoydLogs = [];
 
   // Apply accounts D1 migrations and start local relay + accounts Workers.
   execFileSync(
@@ -444,7 +444,7 @@ export async function startLocalServices(workDir, { enableDashboard = false } = 
       "d1",
       "migrations",
       "apply",
-      "mast-accounts",
+      "killjoy-accounts",
       "--local",
       "--env",
       "test",
@@ -514,11 +514,11 @@ export async function startLocalServices(workDir, { enableDashboard = false } = 
 
   const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Etc/UTC";
 
-  let mastdIndex = 0;
+  let killjoydIndex = 0;
 
-  async function startMastdInstance(name, { dashboard = false } = {}) {
+  async function startKilljoydInstance(name, { dashboard = false } = {}) {
     // Keep Unix socket paths short enough for Linux SUN_LEN (108 bytes) even inside deep worktree paths.
-    const instDir = path.join(workDir, `m${mastdIndex++}`);
+    const instDir = path.join(workDir, `m${killjoydIndex++}`);
     const dataDir = path.join(instDir, "d");
     const platformDir = path.join(instDir, "p");
     const sockPath = path.join(instDir, "s");
@@ -542,9 +542,9 @@ export async function startLocalServices(workDir, { enableDashboard = false } = 
       args.push("--no-dashboard");
     }
     const startProc = async () => {
-      const proc = spawn(mastdBin, args, { stdio: ["ignore", "pipe", "pipe"] });
+      const proc = spawn(killjoydBin, args, { stdio: ["ignore", "pipe", "pipe"] });
       children.push(proc);
-      proc.stderr.on("data", (d) => mastdLogs.push(`[${name}] ${d.toString()}`));
+      proc.stderr.on("data", (d) => killjoydLogs.push(`[${name}] ${d.toString()}`));
       await waitForFile(sockPath);
       return proc;
     };
@@ -552,7 +552,7 @@ export async function startLocalServices(workDir, { enableDashboard = false } = 
     const stop = async () => {
       if (proc.exitCode === null) {
         proc.kill("SIGTERM");
-        await waitForCondition(() => proc.exitCode !== null, `${name} mastd to stop`, 10_000, 100);
+        await waitForCondition(() => proc.exitCode !== null, `${name} killjoyd to stop`, 10_000, 100);
       }
       fs.rmSync(sockPath, { force: true });
     };
@@ -572,8 +572,8 @@ export async function startLocalServices(workDir, { enableDashboard = false } = 
     };
   }
 
-  const desktop = await startMastdInstance("Desktop", { dashboard: enableDashboard });
-  mast(desktop.sockPath, [
+  const desktop = await startKilljoydInstance("Desktop", { dashboard: enableDashboard });
+  killjoy(desktop.sockPath, [
     "account",
     "create",
     "--relay",
@@ -601,13 +601,13 @@ export async function startLocalServices(workDir, { enableDashboard = false } = 
   return {
     relayUrl,
     accountsUrl,
-    mastdSock: desktop.sockPath,
-    mastdPlatformDir: desktop.platformDir,
-    mastdDataDir: desktop.dataDir,
-    startMastdInstance,
+    killjoydSock: desktop.sockPath,
+    killjoydPlatformDir: desktop.platformDir,
+    killjoydDataDir: desktop.dataDir,
+    startKilljoydInstance,
     relayLogs,
     accountsLogs,
-    mastdLogs,
+    killjoydLogs,
     stopAll,
   };
 }
@@ -622,7 +622,7 @@ export function installNativeHostManifest({
   const hostManifestDir = path.join(profileDir, "NativeMessagingHosts");
   fs.mkdirSync(hostManifestDir, { recursive: true });
   execFileSync(
-    mastBin,
+    killjoyBin,
     [
       "--socket",
       sockPath,
@@ -630,7 +630,7 @@ export function installNativeHostManifest({
       "install",
       "--chromium",
       "--host-binary",
-      mastBin,
+      killjoyBin,
       "--manifest-dir",
       hostManifestDir,
     ],
@@ -775,13 +775,13 @@ export async function launchBrowser({
     );
 
   const api = (method, apiPath, body = undefined) =>
-    sendMsg({ type: "mast/api", method, path: apiPath, ...(body !== undefined ? { body } : {}) });
+    sendMsg({ type: "killjoy/api", method, path: apiPath, ...(body !== undefined ? { body } : {}) });
 
-  const mode = () => sendMsg({ type: "mast/mode" });
+  const mode = () => sendMsg({ type: "killjoy/mode" });
 
   await controlPage.evaluate(() => {
     window.__watchEvents = [];
-    const p = chrome.runtime.connect({ name: "mast/watch" });
+    const p = chrome.runtime.connect({ name: "killjoy/watch" });
     p.onMessage.addListener((m) => {
       window.__watchEvents.push(m);
     });

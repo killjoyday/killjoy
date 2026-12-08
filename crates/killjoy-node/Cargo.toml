@@ -1,0 +1,45 @@
+[package]
+name = "killjoy-node"
+description = "The device node: everything on a device that isn't platform code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+async-trait.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+futures-util.workspace = true
+killjoy-api.workspace = true
+killjoy-catalog = { path = "../killjoy-catalog" }
+killjoy-crypto.workspace = true
+killjoy-engine.workspace = true
+killjoy-model.workspace = true
+killjoy-platform.workspace = true
+killjoy-store.workspace = true
+killjoy-sync.workspace = true
+killjoy-view.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", default-features = false, features = ["macros", "sync"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+# For the relay proxy in `killjoy-node-e2e` only. `killjoy-sync` already depends on
+# both, so they add nothing to what a device builds.
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
+
+# The boot-time clock, which counts suspend, for the node's estimate of the
+# relay's time (`clock.rs`).
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { version = "1", features = ["time"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

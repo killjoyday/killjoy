@@ -1,6 +1,6 @@
-# @mast/client
+# @killjoy/client
 
-A TypeScript client for [Mast](../../docs/spec.md). It lets an app or an agent join someone's Mast account with a limited grant, read the events that grant allows, and add its own.
+A TypeScript client for [Killjoy](../../docs/spec.md). It lets an app or an agent join someone's Killjoy account with a limited grant, read the events that grant allows, and add its own.
 
 The core uses only standard web APIs (`fetch`, `WebSocket`, `crypto.getRandomValues`), and its tests run in Node, in Chromium and in workerd, the Cloudflare Workers runtime. It should run in Deno and Bun too, which is not tested. The examples run their TypeScript directly and need Node 22.18 or later. Everything is end-to-end encrypted: the relay stores and forwards, and never sees an event's content.
 
@@ -23,11 +23,11 @@ node examples/dev-device.ts http://127.0.0.1:8794
 Then write a client:
 
 ```ts
-import { MastClient } from "@mast/client";
-import { FileStorage } from "@mast/client/file";
+import { KilljoyClient } from "@killjoy/client";
+import { FileStorage } from "@killjoy/client/file";
 
 // The client's keys live in this file. Keep it private.
-const client = await MastClient.open({ storage: new FileStorage("./my-app.mast.json") });
+const client = await KilljoyClient.open({ storage: new FileStorage("./my-app.killjoy.json") });
 
 if (client.state !== "joined") {
   const pairing = await client.startPairing({
@@ -84,7 +84,7 @@ await client.propose({
 If the grant has rule capabilities, add a block directly (`addAllow` and `retire` work the same way when the grant allows them):
 
 ```ts
-import { NotAllowedError } from "@mast/client";
+import { NotAllowedError } from "@killjoy/client";
 
 try {
   await client.addBlock({
@@ -112,7 +112,7 @@ Runnable, in `examples/`. Each prints a pairing code on its first run.
 | `dev-device.ts` | A stand-in device that admits the others against a local relay. |
 
 ```sh
-export MAST_RELAY=http://127.0.0.1:8794
+export KILLJOY_RELAY=http://127.0.0.1:8794
 node examples/workout-logger.ts 35 run
 node examples/today.ts
 node examples/usage-agent.ts 60     # admit it with "<code> agent" to let it add blocks
@@ -122,12 +122,12 @@ node examples/usage-agent.ts 60     # admit it with "<code> agent" to let it add
 
 | Import | Contents |
 |---|---|
-| `@mast/client` | `MastClient`, `RelayClient`, the storage interface with memory and IndexedDB adapters, and the protocol layer. |
-| `@mast/client/protocol` | The protocol layer alone: keys, ids, grants, sealing and opening events, request signing, pairing, the event and rule types. No network. |
-| `@mast/client/file` | `FileStorage`, the one module that needs Node APIs. |
-| `@mast/client/testing` | `TestDevice`, an account's device for tests: creates accounts, admits clients, revokes them, rotates keys. |
+| `@killjoy/client` | `KilljoyClient`, `RelayClient`, the storage interface with memory and IndexedDB adapters, and the protocol layer. |
+| `@killjoy/client/protocol` | The protocol layer alone: keys, ids, grants, sealing and opening events, request signing, pairing, the event and rule types. No network. |
+| `@killjoy/client/file` | `FileStorage`, the one module that needs Node APIs. |
+| `@killjoy/client/testing` | `TestDevice`, an account's device for tests: creates accounts, admits clients, revokes them, rotates keys. |
 
-Errors are `MastError` with a stable `code`. `RelayError` adds the relay's own code and HTTP status; `NotAllowedError` says what a grant lacks. See [docs/sdk.md](../../docs/sdk.md) for the concepts: what a grant lets a client do, how to ask for one, and how to keep the identity safe.
+Errors are `KilljoyError` with a stable `code`. `RelayError` adds the relay's own code and HTTP status; `NotAllowedError` says what a grant lacks. See [docs/sdk.md](../../docs/sdk.md) for the concepts: what a grant lets a client do, how to ask for one, and how to keep the identity safe.
 
 ## Dependencies
 
@@ -154,14 +154,14 @@ pnpm build            # dist/
 pnpm size             # bundle size
 ```
 
-The relay-backed tests use a relay at `http://127.0.0.1:8794` and start one from `relay/` if nothing answers there (set up `relay/` as in the five-minute start). `MAST_TEST_RELAY` and `MAST_TEST_SIGNUP_TOKEN` point them elsewhere.
+The relay-backed tests use a relay at `http://127.0.0.1:8794` and start one from `relay/` if nothing answers there (set up `relay/` as in the five-minute start). `KILLJOY_TEST_RELAY` and `KILLJOY_TEST_SIGNUP_TOKEN` point them elsewhere.
 
-The Rust interop tests need the `mast-interop` binary: `rcargo --pull mast-interop build -p mast-interop` at the repository root.
+The Rust interop tests need the `killjoy-interop` binary: `rcargo --pull killjoy-interop build -p killjoy-interop` at the repository root.
 
-`test/interop/mastd.test.ts` has a real device node admit the SDK. It starts `mastd` with its scripted test platform (nothing on the desktop is observed or enforced), on a socket under `$XDG_RUNTIME_DIR` and a data directory under `.scratch-mastd-*`, both removed afterwards, and never reads your own Mast configuration. Through the `mast` command it creates an account on the test relay, admits an agent with `mast pair accept <code> --kind agent --read summary,rules --write rules --rule-cap add-block:24h` and an app with `--kind app`, and checks from both sides: the agent reads only the streams it was granted, its block within the cap is enforced (`mast decide`) and one over the cap is dropped (`mast status` counts it), the app's event arrives untrusted (`mast events`), a proposal shows in `mast proposals` and `mast proposal accept` makes the change, and `mast device revoke` ends the agent with a `revoked` error. It needs the `mastd` and `mast` binaries: `rcargo --pull mastd --pull mast build -p mastd -p mast-cli` at the repository root. To run it alone against a relay already started on port 8794:
+`test/interop/killjoyd.test.ts` has a real device node admit the SDK. It starts `killjoyd` with its scripted test platform (nothing on the desktop is observed or enforced), on a socket under `$XDG_RUNTIME_DIR` and a data directory under `.scratch-killjoyd-*`, both removed afterwards, and never reads your own Killjoy configuration. Through the `killjoy` command it creates an account on the test relay, admits an agent with `killjoy pair accept <code> --kind agent --read summary,rules --write rules --rule-cap add-block:24h` and an app with `--kind app`, and checks from both sides: the agent reads only the streams it was granted, its block within the cap is enforced (`killjoy decide`) and one over the cap is dropped (`killjoy status` counts it), the app's event arrives untrusted (`killjoy events`), a proposal shows in `killjoy proposals` and `killjoy proposal accept` makes the change, and `killjoy device revoke` ends the agent with a `revoked` error. It needs the `killjoyd` and `killjoy` binaries: `rcargo --pull killjoyd --pull killjoy build -p killjoyd -p killjoy-cli` at the repository root. To run it alone against a relay already started on port 8794:
 
 ```sh
-pnpm exec vitest run --config vitest.live.config.ts test/interop/mastd.test.ts
+pnpm exec vitest run --config vitest.live.config.ts test/interop/killjoyd.test.ts
 ```
 
 The event and rule types in `src/model.ts` are checked against the Rust model through `testdata/vectors/model.json`, which the Rust core generates with one sample of every type and every enum variant. `test/unit/model.test.ts` fails if a field or variant exists on one side only.

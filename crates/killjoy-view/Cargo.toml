@@ -1,0 +1,20 @@
+[package]
+name = "killjoy-view"
+description = "What a client of an account makes of its events: the roster of clients, the checks before an event counts, and the views the local API shows (rules and their state, usage, devices, events). Shared by the device node and the web app; no I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+killjoy-api.workspace = true
+killjoy-catalog.workspace = true
+killjoy-crypto.workspace = true
+killjoy-engine.workspace = true
+killjoy-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

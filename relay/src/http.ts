@@ -123,7 +123,7 @@ export function parseJsonObject(bytes: Uint8Array): Record<string, unknown> {
 export const CORS_HEADERS: Record<string, string> = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
-  "access-control-allow-headers": "content-type, mast-client, mast-time, mast-signature",
+  "access-control-allow-headers": "content-type, killjoy-client, killjoy-time, killjoy-signature",
   "access-control-expose-headers": "retry-after",
   "access-control-max-age": "86400",
 };

@@ -1,4 +1,4 @@
-// mast-accounts Cloudflare Worker.
+// killjoy-accounts Cloudflare Worker.
 // Serves sign-in (Google, GitHub, email code, passkey), account management,
 // device linking (/v1/links, /link/{id}), bundle storage and signup tickets.
 

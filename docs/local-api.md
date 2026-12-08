@@ -2,13 +2,13 @@
 
 Each device's node serves readable data to apps and agents on that device. This is the open half of the system: what goes to the relay is encrypted, and what is served here is plain JSON.
 
-The types below live in `crates/mast-api` and are shared by the server, the CLI (`crates/mast-cli`) and the MCP server. This document is the contract; where a type comes from `mast-model` it is named, and its JSON is as `docs/protocol.md` and `docs/spec.md` describe.
+The types below live in `crates/killjoy-api` and are shared by the server, the CLI (`crates/killjoy-cli`) and the MCP server. This document is the contract; where a type comes from `killjoy-model` it is named, and its JSON is as `docs/protocol.md` and `docs/spec.md` describe.
 
 ## Transport
 
-- **Unix socket** on Linux and macOS: `$XDG_RUNTIME_DIR/mast/mast.sock`. The server creates the `mast` directory with mode 700 if it is missing, binds the socket with mode 600, replaces a stale socket left by a crashed run, refuses to start if another server answers on the path or something that isn't a socket is there, and removes the socket on a clean shutdown. Anything running as the same user is trusted with full access. This is what `mast` (the CLI) and the MCP server use. Clients look at `$MAST_SOCKET` first, then the default path; the CLI also takes `--socket`.
+- **Unix socket** on Linux and macOS: `$XDG_RUNTIME_DIR/killjoy/killjoy.sock`. The server creates the `killjoy` directory with mode 700 if it is missing, binds the socket with mode 600, replaces a stale socket left by a crashed run, refuses to start if another server answers on the path or something that isn't a socket is there, and removes the socket on a clean shutdown. Anything running as the same user is trusted with full access. This is what `killjoy` (the CLI) and the MCP server use. Clients look at `$KILLJOY_SOCKET` first, then the default path; the CLI also takes `--socket`.
 - **Loopback TCP** on `127.0.0.1`, for the dashboard in a browser. It serves the same API plus the dashboard's files, and every API request needs a bearer token. See [Loopback and the dashboard](#loopback-and-the-dashboard).
-- On Android the same operations are reached in-process through `mast-ffi`, using the same types (`mast-api` without its `server` and `client` features).
+- On Android the same operations are reached in-process through `killjoy-ffi`, using the same types (`killjoy-api` without its `server` and `client` features).
 
 Requests and responses are JSON over HTTP/1.1. Paths are under `/v1`. Times are milliseconds since the Unix epoch (`TimeMs`); durations are milliseconds unless a field name says `seconds`. Query parameters are URL-encoded; absent optional fields are left out of responses rather than sent as `null`, except where noted.
 
@@ -16,7 +16,7 @@ Every list response is an object holding one named array, so fields can be added
 
 ### Loopback and the dashboard
 
-The dashboard is a web page served by the node itself on `127.0.0.1:47310` (`mast_api::loopback::DEFAULT_PORT`). A browser can't open the Unix socket, and any web page the person visits can send requests to loopback addresses, so this transport carries its own checks:
+The dashboard is a web page served by the node itself on `127.0.0.1:47310` (`killjoy_api::loopback::DEFAULT_PORT`). A browser can't open the Unix socket, and any web page the person visits can send requests to loopback addresses, so this transport carries its own checks:
 
 - **Bound to `127.0.0.1` only.** `serve_tcp` refuses any other address.
 - **A bearer token on every API request.** The token is 64 random hex characters in `loopback-token`, beside the socket, mode 600 in a mode-700 directory. The node creates it on first start and replaces it if it is malformed or readable by anyone else. Requests under `/v1` without `Authorization: Bearer <token>` get `401` with code `forbidden`. The comparison takes the same time whatever the token. A token in the query string is never accepted by the API.
@@ -25,14 +25,14 @@ The dashboard is a web page served by the node itself on `127.0.0.1:47310` (`mas
 - **Headers on every response:** a Content-Security-Policy that allows nothing but this origin (`default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; …; frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` and same-origin `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy`.
 - **`loopback-address`**, beside the socket, holds the address actually bound. The server writes it once it is listening and removes it on shutdown.
 
-`mast open` reads both files and opens `http://127.0.0.1:<port>/?token=<token>` in the default browser (`--print` only prints it). The page takes the token from the address once, keeps it in `sessionStorage` for that tab, and removes it from the address bar and history. Closing the tab forgets it.
+`killjoy open` reads both files and opens `http://127.0.0.1:<port>/?token=<token>` in the default browser (`--print` only prints it). The page takes the token from the address once, keeps it in `sessionStorage` for that tab, and removes it from the address bar and history. Closing the tab forgets it.
 
 `/watch` is read by the page with `fetch` and a streamed body, because `EventSource` can't send an `Authorization` header.
 
 **Starting it.** The node serves both transports from the same backend, each with its own shutdown future:
 
 ```rust
-use mast_api::{loopback, server, tcp};
+use killjoy_api::{loopback, server, tcp};
 
 let token = tcp::Token::load_or_create(&loopback::token_path(&socket))?;
 let options = tcp::LoopbackOptions::new(token).address_file(loopback::address_path(&socket));
@@ -43,9 +43,9 @@ tokio::try_join!(
 )?;
 ```
 
-`backend` is the `Arc<dyn Backend>`; `shutdown_signal()` stands for whatever future the node already passes to `serve_unix`. `mastd` starts both by default (binding the Unix socket first, then binding `127.0.0.1:47310` via `tcp::LoopbackServer::bind`). If the loopback port is already taken, `mastd` logs a warning, removes any stale `loopback-address` file, and keeps running and enforcing over the Unix socket, since the dashboard is secondary. Pass `--dashboard-port <PORT>` (`MAST_DASHBOARD_PORT`, or `dashboard_port` in `config.toml`; `0` picks any free port) to move it, or `--no-dashboard` (`MAST_NO_DASHBOARD`, or `dashboard = false` in `config.toml`) to disable it.
+`backend` is the `Arc<dyn Backend>`; `shutdown_signal()` stands for whatever future the node already passes to `serve_unix`. `killjoyd` starts both by default (binding the Unix socket first, then binding `127.0.0.1:47310` via `tcp::LoopbackServer::bind`). If the loopback port is already taken, `killjoyd` logs a warning, removes any stale `loopback-address` file, and keeps running and enforcing over the Unix socket, since the dashboard is secondary. Pass `--dashboard-port <PORT>` (`KILLJOY_DASHBOARD_PORT`, or `dashboard_port` in `config.toml`; `0` picks any free port) to move it, or `--no-dashboard` (`KILLJOY_NO_DASHBOARD`, or `dashboard = false` in `config.toml`) to disable it.
 
-**The dashboard's files.** `crates/mast-api/build.rs` embeds whatever is in `web/build` (or `$MAST_WEB_BUILD`) when the `server` feature is on. Build it first with `pnpm install && pnpm build` in `web/`. Without it, a clean clone still compiles: the API works, and the dashboard's paths answer `503` with a page saying how to build it.
+**The dashboard's files.** `crates/killjoy-api/build.rs` embeds whatever is in `web/build` (or `$KILLJOY_WEB_BUILD`) when the `server` feature is on. Build it first with `pnpm install && pnpm build` in `web/`. Without it, a clean clone still compiles: the API works, and the dashboard's paths answer `503` with a page saying how to build it.
 
 ## Errors
 
@@ -88,7 +88,7 @@ A failed request gets the HTTP status below and the body:
   "dropped": 0,                    // incoming events that failed checks and were not stored
   "relay_error": "…",              // the latest error talking to the relay; absent once it works again
   "clock": {                       // how the node keeps time
-    "ahead_ms": 4500000,           // how far the device's clock is ahead of `now`: positive when Mast is behind
+    "ahead_ms": 4500000,           // how far the device's clock is ahead of `now`: positive when Killjoy is behind
     "corrected": false,            // whether a relay's clock, or the system's network time, corrects `now`
     "measured_at": 1796499990000,  // when that was last measured since the service started; absent if never
     "time_relay": "https://…"      // with no account, the relay asked for the time; absent when that is off
@@ -98,7 +98,7 @@ A failed request gets the HTTP status below and the body:
 
 `clock` is for telling the person, never for deciding anything: the device's clock can be set, and `now` never follows it. `ahead_ms` grows when the device is off and nothing corrects the estimate, which is the case with no account, keeping time with a relay off (`POST /clock/relay`) and no network time from the system. `corrected` is true with an account (until the device is removed from it) and, with no account, while a time relay is set or the node has a reading of the time the operating system itself fetched from the network (Android; `docs/node.md`, "Time"). `clock_offset_ms` is the same difference with the opposite sign.
 
-`capabilities` is a `mast_model::Capabilities`. Once a device's grant is revoked on the relay, the node confirms removal (ruling out clock skew), stops its send and receive loops while continuing to enforce existing rules, sets `account.revoked: true`, and sets `relay_error` to `"this device was removed from the account"`. This state persists across restarts until the device rejoins through `POST /pairing/start`.
+`capabilities` is a `killjoy_model::Capabilities`. Once a device's grant is revoked on the relay, the node confirms removal (ruling out clock skew), stops its send and receive loops while continuing to enforce existing rules, sets `account.revoked: true`, and sets `relay_error` to `"this device was removed from the account"`. This state persists across restarts until the device rejoins through `POST /pairing/start`.
 
 ### `POST /account`
 
@@ -307,7 +307,7 @@ Any stored events, decoded.
 
 ### `POST /events`
 
-Add an event to this client's `ext` stream. Body `{ "type", "time"?, "data" }`; `time` defaults to now. The type must be `app.<name>/<event>`, where both parts are lowercase letters, digits, `-`, `_` or `.`, or `core/proposal` with data that parses as a `mast_model::Proposal` naming a rule to add, one to retire, a mapping, or any of these (a rule to add must be valid, and a mapping's member must be an app, domain, service or section with non-empty names). Any other `core/` type is `bad_request`. Response `{ "event": "01J…" }`.
+Add an event to this client's `ext` stream. Body `{ "type", "time"?, "data" }`; `time` defaults to now. The type must be `app.<name>/<event>`, where both parts are lowercase letters, digits, `-`, `_` or `.`, or `core/proposal` with data that parses as a `killjoy_model::Proposal` naming a rule to add, one to retire, a mapping, or any of these (a rule to add must be valid, and a mapping's member must be an app, domain, service or section with non-empty names). Any other `core/` type is `bad_request`. Response `{ "event": "01J…" }`.
 
 ### `GET /watch?type`
 
@@ -329,7 +329,7 @@ Every rule the node knows that counts (see "Which events count" in `docs/engine.
 
 ```jsonc
 { "rules": [ {
-  "rule": { … },                 // a mast_model::Rule
+  "rule": { … },                 // a killjoy_model::Rule
   "event": "01J…",              // the core/rule event
   "sender": "c_…",              // client that added this rule, if known
   "received": ms,                // absent while unsent
@@ -396,7 +396,7 @@ Only a device of the rule's subject can open a way through: the engine counts th
 
 ### `POST /rules`
 
-Add a rule. The body is a `mast_model::Rule` in which `id`, `owner` and `subject` may be left out; they default to a new id and this device's person. The rule must pass `Rule::validate`. Blocks apply at once; allows wait as the spec describes. Response:
+Add a rule. The body is a `killjoy_model::Rule` in which `id`, `owner` and `subject` may be left out; they default to a new id and this device's person. The rule must pass `Rule::validate`. Blocks apply at once; allows wait as the spec describes. Response:
 
 ```jsonc
 { "rule": { … }, "event": "01J…" }   // the rule as recorded, every default filled in
@@ -404,9 +404,9 @@ Add a rule. The body is a `mast_model::Rule` in which `id`, `owner` and `subject
 
 ### `POST /rules/from-template`
 
-Body `{ "template": "<name>", "params": { … } }`. Each template builds an ordinary rule through `mast_engine::templates`, owned by and covering this device's person, and the response is as for `POST /rules`.
+Body `{ "template": "<name>", "params": { … } }`. Each template builds an ordinary rule through `killjoy_engine::templates`, owned by and covering this device's person, and the response is as for `POST /rules`.
 
-Every template's params also take `time` (a `RuleTime`: `{ "zone": "device" | IANA name, "day_resets": minute }`, default device zone and 04:00), `name` (shown in listings and in the notice when something is blocked; default none) and `retire` (`RetireTerms`: `{ "delay_ms", "not_before"?, "approver"? }`). Without `retire`, the commitments (`daily_limit`, `bedtime`, `break_the_loop`, `earn_it`) take 24 hours to retire, so a rule set in a calm moment can't be undone on impulse; give `{ "delay_ms": 0 }` for none. Focus sessions and locks are never retirable before they end, whatever `retire` says. Targets are `mast_model::Target` (`{ "any": [matchers] }` or `{ "all_except": [matchers] }`), matchers are `mast_model::Matcher` (`{ "category": "video" }`, `{ "app": "…" }`, …), and actions are `mast_model::Action` (`{ "do": "block" }`, …).
+Every template's params also take `time` (a `RuleTime`: `{ "zone": "device" | IANA name, "day_resets": minute }`, default device zone and 04:00), `name` (shown in listings and in the notice when something is blocked; default none) and `retire` (`RetireTerms`: `{ "delay_ms", "not_before"?, "approver"? }`). Without `retire`, the commitments (`daily_limit`, `bedtime`, `break_the_loop`, `earn_it`) take 24 hours to retire, so a rule set in a calm moment can't be undone on impulse; give `{ "delay_ms": 0 }` for none. Focus sessions and locks are never retirable before they end, whatever `retire` says. Targets are `killjoy_model::Target` (`{ "any": [matchers] }` or `{ "all_except": [matchers] }`), matchers are `killjoy_model::Matcher` (`{ "category": "video" }`, `{ "app": "…" }`, …), and actions are `killjoy_model::Action` (`{ "do": "block" }`, …).
 
 | `template` | `params` | Builds |
 |---|---|---|
@@ -414,7 +414,7 @@ Every template's params also take `time` (a `RuleTime`: `{ "zone": "device" | IA
 | `bedtime` | `start`, `end` (minutes of the day; an end before the start runs past midnight), `days` (ISO weekdays 1–7, default every day), `allow` (matchers still usable) | A lock-out of everything except `allow` (on both `target` and `lock_out.allow`, so a fallback `block` honours `allow` too) on that schedule. |
 | `focus_session` | `target`, `duration_ms`, `from` (default now) | A block of the target from `from` for `duration_ms`, not retirable before it ends. |
 | `break_the_loop` | `target`, `opens`, `within_ms`, `action` (default block and close) | A block once the target was opened `opens` times within `within_ms` on one device. |
-| `earn_it` | `target`, `limit_seconds`, `earned` (a `mast_model::Source`, usually `{ "events": { "type": "app.focus/session", "field": "minutes" } }`), `at_least`, `grants_ms` | A daily limit that lifts for `grants_ms` once `earned` reaches `at_least` today. |
+| `earn_it` | `target`, `limit_seconds`, `earned` (a `killjoy_model::Source`, usually `{ "events": { "type": "app.focus/session", "field": "minutes" } }`), `at_least`, `grants_ms` | A daily limit that lifts for `grants_ms` once `earned` reaches `at_least` today. |
 | `lock_now` | `duration_ms`, `allow` | A lock-out of everything except `allow` (on both `target` and `lock_out.allow`) from now for `duration_ms`, not retirable before it ends. |
 
 A zero `duration_ms`, `opens` or `within_ms` is `bad_request`.
@@ -459,7 +459,7 @@ Cancel a pending retirement, named by its `core/retire` event. Takes no body. Re
 
 ### `POST /mappings`
 
-Add or remove a member under a category or service. The body is a `mast_model::Mapping`:
+Add or remove a member under a category or service. The body is a `killjoy_model::Mapping`:
 
 ```json
 { "op": "add", "member": { "domain": "nebula.tv" }, "label": { "category": "video" } }
@@ -481,11 +481,11 @@ What the engine would do about this activity right now. At least one of `app` an
 }
 ```
 
-`activity` is the `mast_engine::Activity` the node resolved from the catalogue and the account's mappings (its fields are always present, `null` when unknown); each restriction is a `mast_engine::Restriction`. The device enforces the first action of each restriction that it can.
+`activity` is the `killjoy_engine::Activity` the node resolved from the catalogue and the account's mappings (its fields are always present, `null` when unknown); each restriction is a `killjoy_engine::Restriction`. The device enforces the first action of each restriction that it can.
 
 ### `POST /attestations`
 
-Record that something happened on this device, such as a task done or a payment made. The body is a `mast_model::Attestation`: `{ "kind", "subject"?, "value"?, "detail"? }`. It is recorded in the `state` stream. Response `{ "event": "01J…" }`. The kinds `pass`, `scan` and `earned` are refused with `bad_request`: they are the uses of a way through, which go through `POST /rules/{id}/way` so they are checked.
+Record that something happened on this device, such as a task done or a payment made. The body is a `killjoy_model::Attestation`: `{ "kind", "subject"?, "value"?, "detail"? }`. It is recorded in the `state` stream. Response `{ "event": "01J…" }`. The kinds `pass`, `scan` and `earned` are refused with `bad_request`: they are the uses of a way through, which go through `POST /rules/{id}/way` so they are checked.
 
 ## Proposals
 
@@ -493,7 +493,7 @@ Apps and agents file `core/proposal` events in their `ext` stream to suggest add
 
 ### `GET /proposals`
 
-Open `core/proposal` events that have not yet been accepted or declined by a device, oldest first. A proposal from a client that no longer holds a valid grant (a device removed it, or its grant ran out) isn't listed: what an app or agent asked for and nobody answered goes with it, so devices that read it and a device that joins after the client's stream was cleared agree. The `mast_model::Proposal` fields (`add`, `retire`, `mapping`, `reason`) are flattened onto each item:
+Open `core/proposal` events that have not yet been accepted or declined by a device, oldest first. A proposal from a client that no longer holds a valid grant (a device removed it, or its grant ran out) isn't listed: what an app or agent asked for and nobody answered goes with it, so devices that read it and a device that joins after the client's stream was cleared agree. The `killjoy_model::Proposal` fields (`add`, `retire`, `mapping`, `reason`) are flattened onto each item:
 
 ```jsonc
 { "proposals": [ {
@@ -572,7 +572,7 @@ Current context entries (`entries`: `key`, `value`, `observed_at`), latest geogr
 
 ## Browser
 
-Endpoints called by the browser extension's native messaging host (`mast native-host`) to report the active site inside a browser and receive enforcement decisions. See `docs/browser.md` for how the node wires these into tracking, silence handling and rule re-checks.
+Endpoints called by the browser extension's native messaging host (`killjoy native-host`) to report the active site inside a browser and receive enforcement decisions. See `docs/browser.md` for how the node wires these into tracking, silence handling and rule re-checks.
 
 ### `POST /browser/observation`
 
@@ -617,7 +617,7 @@ Response:
 
 ### `POST /browser/heartbeat`
 
-Report that the Mast extension is installed, enabled and whether it is allowed in private windows. Sent when the extension starts and every minute thereafter.
+Report that the Killjoy extension is installed, enabled and whether it is allowed in private windows. Sent when the extension starts and every minute thereafter.
 
 Body:
 
@@ -641,60 +641,60 @@ Response:
 
 `bad_request` if `browser` is empty. Backends that do not implement browser endpoints return `unavailable`.
 
-## The `mast` command
+## The `killjoy` command
 
-`mast` is a client of the socket. It prints plain aligned text by default (durations as `1h 20m`, times in the local zone), the raw response with `--json`, and exits non-zero with a message on failure, including when the service isn't running. `--socket` overrides the socket path.
+`killjoy` is a client of the socket. It prints plain aligned text by default (durations as `1h 20m`, times in the local zone), the raw response with `--json`, and exits non-zero with a message on failure, including when the service isn't running. `--socket` overrides the socket path.
 
 | Command | Calls |
 |---|---|
-| `mast status` | `GET /status` |
-| `mast account create --relay --signup-token --device-name` | `POST /account` |
-| `mast pair start --relay --device-name` | `POST /pairing/start`, then polls `GET /pairing` each second until done, failed or expired |
-| `mast pair accept <code> [--kind --read --write --rule-cap --expires --yes]` | `POST /pairing/inspect` (displays kind, name and grant summary and prompts unless `--yes`), then `POST /pairing/accept` |
-| `mast pair join <code> --relay --device-name` | `POST /pairing/join`, then polls `GET /pairing` as `mast pair start` does |
-| `mast pair cancel` | `POST /pairing/cancel` |
-| `mast person invite` | `POST /persons/invite` |
-| `mast person admit <code>` | `POST /persons/admit` |
-| `mast devices` | `GET /devices` |
-| `mast device revoke <id>` | `POST /devices/{id}/revoke` |
-| `mast device release <id> [--yes]` | Says what giving up a device's missing rules does and prompts unless `--yes`, then `POST /devices/{id}/release` |
-| `mast releases` | `GET /releases` |
-| `mast release cancel <event>` | `POST /releases/{event}/cancel` |
-| `mast proposals` | `GET /proposals` |
-| `mast proposal accept <event>` | `POST /proposals/{event}/accept` |
-| `mast proposal decline <event> [--reason <text>]` | `POST /proposals/{event}/decline` |
-| `mast usage [--from --to --by --active]` | `GET /usage/summary`, default from the start of today to now, by category |
-| `mast usage detail [--from --to --device --app --service --category --limit --active --flood]` | `GET /usage/detail` |
-| `mast events [--type --class --sender --from --to --limit --latest]` | `GET /events` |
-| `mast event add <type> --data <json> [--time]` | `POST /events` |
-| `mast watch [--type]` | `GET /watch` |
-| `mast rules` | `GET /rules` |
-| `mast rule add <file.json or ->` | `POST /rules` |
-| `mast limit`, `bedtime`, `focus`, `loop`, `earn`, `lock` | `POST /rules/from-template` with `daily_limit`, `bedtime`, `focus_session`, `break_the_loop`, `earn_it`, `lock_now` |
-| `mast rule retire <id>` | `POST /rules/{id}/retire` |
-| `mast rule accept <id>` | `POST /rules/{id}/accept` |
-| `mast rule way <id>` | `GET /rules`: the block's way through and where it stands, in the Android app's words |
-| `mast rule pass <id>`, `ask <id>`, `claim <id>` | `POST /rules/{id}/way` with `pass`, `ask` or `claim` |
-| `mast unlock request <rule> [--note --expires-in]` | `POST /rules/{id}/unlock-requests` |
-| `mast unlock list [--status --for-me --rule]` | `GET /unlock-requests` |
-| `mast unlock grant/decline <event> [--note]` | `POST /unlock-requests/{event}/answer` |
-| `mast agent pair --relay <url> --name <name> [--dir <dir>]` | Pairs a standalone `ClientKind::Agent` identity directly with the relay and writes `<dir>/agent.json` (mode 0600) |
-| `mast agent status [--dir <dir>]` | Shows the paired agent's client id, grant summary and readable streams |
-| `mast retirement cancel <event>` | `POST /retirements/{event}/cancel` |
-| `mast map add/remove <member> --category or --service` | `POST /mappings` |
-| `mast place list \| add-circle \| remove-circle \| add-wifi \| remove-wifi` | `GET /places`, `POST /places` |
-| `mast context` | `GET /context` |
-| `mast decide --app/--domain` | `GET /decide` |
-| `mast attest <kind> [--subject --value --detail]` | `POST /attestations`; refuses `pass`, `scan` and `earned`, pointing to `mast rule pass`, `ask` or `claim` |
-| `mast open [--print]` | Opens the dashboard, signed in (see [Loopback and the dashboard](#loopback-and-the-dashboard)) |
-| `mast mcp [--max-retire-hours N] [--agent <dir>]` | The MCP server below (local `mastd` mode by default, or paired agent-identity mode against the relay with `--agent`) |
-| `mast service install/uninstall/status` | Nothing: manages the systemd user unit for `mastd`; `status` also calls `GET /status`. See `docs/linux.md` |
+| `killjoy status` | `GET /status` |
+| `killjoy account create --relay --signup-token --device-name` | `POST /account` |
+| `killjoy pair start --relay --device-name` | `POST /pairing/start`, then polls `GET /pairing` each second until done, failed or expired |
+| `killjoy pair accept <code> [--kind --read --write --rule-cap --expires --yes]` | `POST /pairing/inspect` (displays kind, name and grant summary and prompts unless `--yes`), then `POST /pairing/accept` |
+| `killjoy pair join <code> --relay --device-name` | `POST /pairing/join`, then polls `GET /pairing` as `killjoy pair start` does |
+| `killjoy pair cancel` | `POST /pairing/cancel` |
+| `killjoy person invite` | `POST /persons/invite` |
+| `killjoy person admit <code>` | `POST /persons/admit` |
+| `killjoy devices` | `GET /devices` |
+| `killjoy device revoke <id>` | `POST /devices/{id}/revoke` |
+| `killjoy device release <id> [--yes]` | Says what giving up a device's missing rules does and prompts unless `--yes`, then `POST /devices/{id}/release` |
+| `killjoy releases` | `GET /releases` |
+| `killjoy release cancel <event>` | `POST /releases/{event}/cancel` |
+| `killjoy proposals` | `GET /proposals` |
+| `killjoy proposal accept <event>` | `POST /proposals/{event}/accept` |
+| `killjoy proposal decline <event> [--reason <text>]` | `POST /proposals/{event}/decline` |
+| `killjoy usage [--from --to --by --active]` | `GET /usage/summary`, default from the start of today to now, by category |
+| `killjoy usage detail [--from --to --device --app --service --category --limit --active --flood]` | `GET /usage/detail` |
+| `killjoy events [--type --class --sender --from --to --limit --latest]` | `GET /events` |
+| `killjoy event add <type> --data <json> [--time]` | `POST /events` |
+| `killjoy watch [--type]` | `GET /watch` |
+| `killjoy rules` | `GET /rules` |
+| `killjoy rule add <file.json or ->` | `POST /rules` |
+| `killjoy limit`, `bedtime`, `focus`, `loop`, `earn`, `lock` | `POST /rules/from-template` with `daily_limit`, `bedtime`, `focus_session`, `break_the_loop`, `earn_it`, `lock_now` |
+| `killjoy rule retire <id>` | `POST /rules/{id}/retire` |
+| `killjoy rule accept <id>` | `POST /rules/{id}/accept` |
+| `killjoy rule way <id>` | `GET /rules`: the block's way through and where it stands, in the Android app's words |
+| `killjoy rule pass <id>`, `ask <id>`, `claim <id>` | `POST /rules/{id}/way` with `pass`, `ask` or `claim` |
+| `killjoy unlock request <rule> [--note --expires-in]` | `POST /rules/{id}/unlock-requests` |
+| `killjoy unlock list [--status --for-me --rule]` | `GET /unlock-requests` |
+| `killjoy unlock grant/decline <event> [--note]` | `POST /unlock-requests/{event}/answer` |
+| `killjoy agent pair --relay <url> --name <name> [--dir <dir>]` | Pairs a standalone `ClientKind::Agent` identity directly with the relay and writes `<dir>/agent.json` (mode 0600) |
+| `killjoy agent status [--dir <dir>]` | Shows the paired agent's client id, grant summary and readable streams |
+| `killjoy retirement cancel <event>` | `POST /retirements/{event}/cancel` |
+| `killjoy map add/remove <member> --category or --service` | `POST /mappings` |
+| `killjoy place list \| add-circle \| remove-circle \| add-wifi \| remove-wifi` | `GET /places`, `POST /places` |
+| `killjoy context` | `GET /context` |
+| `killjoy decide --app/--domain` | `GET /decide` |
+| `killjoy attest <kind> [--subject --value --detail]` | `POST /attestations`; refuses `pass`, `scan` and `earned`, pointing to `killjoy rule pass`, `ask` or `claim` |
+| `killjoy open [--print]` | Opens the dashboard, signed in (see [Loopback and the dashboard](#loopback-and-the-dashboard)) |
+| `killjoy mcp [--max-retire-hours N] [--agent <dir>]` | The MCP server below (local `killjoyd` mode by default, or paired agent-identity mode against the relay with `--agent`) |
+| `killjoy service install/uninstall/status` | Nothing: manages the systemd user unit for `killjoyd`; `status` also calls `GET /status`. See `docs/linux.md` |
 
-Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago), `HH:MM` (today), `YYYY-MM-DD`, `YYYY-MM-DD HH:MM` or milliseconds. Durations are like `90s`, `45m`, `1h20m`, `2d`. Matchers are `category:video`, `service:youtube`, `app:…`, `domain:…`, `section:youtube/shorts` or `device:c_…`. Actions are `block`, `block-close`, `inform`, `intent`, `grayscale`, `hide-section`, `hold-notifications`, `lock-out`, `wait:30s`, `slow:150` (kbps) or `task:math`. Template commands take `--target` (repeatable), `--all-except` or `--everything`, plus `--retire-delay` (default as for the templates above), `--name`, `--zone` and `--day-resets`. `mast limit` and `mast loop` default to `block-close`.
+Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago), `HH:MM` (today), `YYYY-MM-DD`, `YYYY-MM-DD HH:MM` or milliseconds. Durations are like `90s`, `45m`, `1h20m`, `2d`. Matchers are `category:video`, `service:youtube`, `app:…`, `domain:…`, `section:youtube/shorts` or `device:c_…`. Actions are `block`, `block-close`, `inform`, `intent`, `grayscale`, `hide-section`, `hold-notifications`, `lock-out`, `wait:30s`, `slow:150` (kbps) or `task:math`. Template commands take `--target` (repeatable), `--all-except` or `--everything`, plus `--retire-delay` (default as for the templates above), `--name`, `--zone` and `--day-resets`. `killjoy limit` and `killjoy loop` default to `block-close`.
 
 ## MCP
 
-`mast mcp` is an MCP server over stdio, built on the official Rust SDK (`rmcp`), that calls this API. Its tools advertise full JSON Schemas derived from `mast-model` and `mast-api` (including rules, templates and mappings) and return the API's response as structured content (and as JSON text); a refusal or an API error is a tool result with `isError: true` and a message the agent can read.
+`killjoy mcp` is an MCP server over stdio, built on the official Rust SDK (`rmcp`), that calls this API. Its tools advertise full JSON Schemas derived from `killjoy-model` and `killjoy-api` (including rules, templates and mappings) and return the API's response as structured content (and as JSON text); a refusal or an API error is a tool result with `isError: true` and a message the agent can read.
 
 | Tool | Calls |
 |---|---|
@@ -706,7 +706,7 @@ Times on the command line are `now`, `today`, `yesterday`, `-2h` (that long ago)
 | `list_rules()` | `GET /rules`, including each block's `way_through` state, to read only |
 | `decide(app?, domain?)` | `GET /decide`: resolved activity labels and currently restricting rules |
 | `explain_rule(rule)` | `GET /rules/{id}/explain`: piece-by-piece breakdown of what a rule's target aggregates counted |
-| `lookup_catalog(query?, category?, limit?)` | Built-in `mast-catalog`: search category paths, services, domains and site sections |
+| `lookup_catalog(query?, category?, limit?)` | Built-in `killjoy-catalog`: search category paths, services, domains and site sections |
 | `list_unlock_requests(status?, for_me?, rule?)` | `GET /unlock-requests` (or relay `rules` + own `ext` in `--agent` mode); defaults to `status: "open"`, `for_me: true` |
 | `answer_unlock_request(request, decision, note?)` | `POST /unlock-requests/{event}/answer` (or seals `core/unlock_answer` to own `ext` in `--agent` mode) |
 | `list_places()` | `GET /places`: named places, their zones, live match status and pending removals |
@@ -730,4 +730,4 @@ Live events use the MCP Events extension once the Rust SDK supports it (`rmcp` 3
 
 ## Implementing the API
 
-The node (`crates/mast-node`) implements `mast_api::Backend`, one async method per endpoint plus `watch`, and `mastd` serves it with `mast_api::server::serve_unix(path, backend, shutdown)`. The server checks request shapes before calling the backend (`NewEvent::check`, `DecideQuery::check`, ids in paths, `to` not before `from`) and applies the `/watch` type filter itself. The backend fills in a new rule's defaults with `NewRule::into_rule` and builds templates with `Template::into_rule`, so every implementation does both the same way. `mast_api::testing::FakeBackend` is an in-memory backend for tests of the server and its clients; it doesn't run the engine.
+The node (`crates/killjoy-node`) implements `killjoy_api::Backend`, one async method per endpoint plus `watch`, and `killjoyd` serves it with `killjoy_api::server::serve_unix(path, backend, shutdown)`. The server checks request shapes before calling the backend (`NewEvent::check`, `DecideQuery::check`, ids in paths, `to` not before `from`) and applies the `/watch` type filter itself. The backend fills in a new rule's defaults with `NewRule::into_rule` and builds templates with `Template::into_rule`, so every implementation does both the same way. `killjoy_api::testing::FakeBackend` is an in-memory backend for tests of the server and its clients; it doesn't run the engine.

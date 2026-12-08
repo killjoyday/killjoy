@@ -1,5 +1,5 @@
 // The protocol layer: everything in docs/protocol.md that needs no network.
-// Most applications want `MastClient` from the package root instead; this is
+// Most applications want `KilljoyClient` from the package root instead; this is
 // for building other clients and tools.
 
 export * from "./account-link.ts";

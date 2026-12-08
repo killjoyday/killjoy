@@ -19,7 +19,7 @@ export default defineConfig({
         },
         workers: [
           {
-            name: "mast-accounts-stub",
+            name: "killjoy-accounts-stub",
             modules: true,
             scriptPath: "./test/support/accounts-stub.mjs",
             compatibilityDate: "2026-12-01",

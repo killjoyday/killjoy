@@ -1,10 +1,10 @@
-// Mast MV3 background script (service worker in Chromium, event/module page in Firefox).
+// Killjoy MV3 background script (service worker in Chromium, event/module page in Firefox).
 //
-// Operates in one of three modes chosen on startup by probing `dev.mast.native_host`:
-// - "service": desktop `mastd` is present; this extension is strictly a sensor
+// Operates in one of three modes chosen on startup by probing `day.killjoy.native_host`:
+// - "service": desktop `killjoyd` is present; this extension is strictly a sensor
 //   and enforcer talking over native messaging so usage is never double-counted.
 // - "device":  no desktop service is present and this browser has joined an
-//   account or enabled browser-only standalone mode; the real Rust `mast-node`
+//   account or enabled browser-only standalone mode; the real Rust `killjoy-node`
 //   runs here in WebAssembly with sealed IndexedDB SQLite persistence.
 // - "none":    no desktop service is present and the browser has not been set up
 //   yet; waits quietly for the user to sign in, pair, or choose standalone mode.
@@ -28,7 +28,7 @@ import {
   isExtensionContext,
   parsePersistedModeState,
   type ExtensionMode,
-  type MastModeResponse,
+  type KilljoyModeResponse,
   type PersistedModeState,
 } from "./mode";
 import {
@@ -49,19 +49,19 @@ import {
 import { buildHideCss, classifyUrl, hideSelectorsFor } from "./url";
 import { TabVideos, parseVideoReport } from "./video";
 
-declare const __MAST_VERSION__: string;
+declare const __KILLJOY_VERSION__: string;
 
 const EXTENSION_VERSION =
-  typeof __MAST_VERSION__ === "string" ? __MAST_VERSION__ : "0.1.0";
+  typeof __KILLJOY_VERSION__ === "string" ? __KILLJOY_VERSION__ : "0.1.0";
 const DEBOUNCE_MS = 250;
 const STARTUP_PROBE_TIMEOUT_MS = 4_000;
 const LATER_PROBE_TIMEOUT_MS = 2_500;
-const HEARTBEAT_ALARM = "mast-heartbeat";
-const RECONNECT_ALARM = "mast-reconnect";
-const DEVICE_TICK_ALARM = "mast-device-tick";
-const SERVICE_PROBE_ALARM = "mast-service-probe";
-const CACHE_STORAGE_KEY = "mast_decision_cache_v1";
-const MODE_STORAGE_KEY = "mast_device_mode_v1";
+const HEARTBEAT_ALARM = "killjoy-heartbeat";
+const RECONNECT_ALARM = "killjoy-reconnect";
+const DEVICE_TICK_ALARM = "killjoy-device-tick";
+const SERVICE_PROBE_ALARM = "killjoy-service-probe";
+const CACHE_STORAGE_KEY = "killjoy_decision_cache_v1";
+const MODE_STORAGE_KEY = "killjoy_device_mode_v1";
 
 export type ConnectionState =
   | "connecting"
@@ -120,7 +120,7 @@ const modeReady = new Promise<void>((resolve) => {
 
 let port: chrome.runtime.Port | null = null;
 let connectionState: ConnectionState = "connecting";
-let connectionMessage = "Connecting to Mast service…";
+let connectionMessage = "Connecting to Killjoy service…";
 let detectedBrowser: string | null = null;
 let incognitoAllowed = false;
 let windowFocused = true;
@@ -271,7 +271,7 @@ async function init(): Promise<void> {
 }
 
 /**
- * Probes `dev.mast.native_host` once. Resolves with the live port and its first
+ * Probes `day.killjoy.native_host` once. Resolves with the live port and its first
  * valid message if the desktop native host is installed, or `null` if absent
  * (or `nativeMessaging` permission is not granted).
  */
@@ -456,7 +456,7 @@ function connectNativeHost(): void {
   if (port || extensionMode !== "service") return;
   try {
     const nextPort = api.runtime.connectNative(NATIVE_HOST_NAME);
-    setConnection("connecting", "Connecting to Mast service…");
+    setConnection("connecting", "Connecting to Killjoy service…");
     attachNativePort(nextPort);
   } catch (err) {
     port = null;
@@ -565,21 +565,21 @@ function handleHostMessage(msg: HostResponse): void {
     case "service_connected":
       detectedBrowser = msg.browser;
       reconnectBackoffMs = 1_000;
-      setConnection("connected", "Connected to Mast service");
+      setConnection("connected", "Connected to Killjoy service");
       void sendHeartbeat();
       break;
     case "service_unavailable":
-      setConnection("service_unavailable", msg.message || "Mast service is not running");
+      setConnection("service_unavailable", msg.message || "Killjoy service is not running");
       break;
     case "heartbeat_ack":
       detectedBrowser = msg.browser;
       reconnectBackoffMs = 1_000;
-      setConnection("connected", "Connected to Mast service");
+      setConnection("connected", "Connected to Killjoy service");
       break;
     case "decision":
       detectedBrowser = msg.browser;
       reconnectBackoffMs = 1_000;
-      setConnection("connected", "Connected to Mast service");
+      setConnection("connected", "Connected to Killjoy service");
       break;
     case "popup_info":
       detectedBrowser = msg.browser;
@@ -613,7 +613,7 @@ async function sendHeartbeat(): Promise<void> {
       setConnection("service_unavailable", resp.message);
     } else if (resp.type === "heartbeat_ack") {
       detectedBrowser = resp.browser;
-      setConnection("connected", "Connected to Mast service");
+      setConnection("connected", "Connected to Killjoy service");
     }
   } catch {
     // Disconnected state already handled by onDisconnect / scheduleReconnect.
@@ -729,7 +729,7 @@ async function sendObservation(
     const resp = await sendHostRequest(req);
     if (resp.type === "decision") {
       detectedBrowser = resp.browser;
-      setConnection("connected", "Connected to Mast service");
+      setConnection("connected", "Connected to Killjoy service");
       decisionCache.record(snapshot.domain, snapshot.section, resp.decision);
       await persistCache();
       if (tabId !== null && tabUrl) {
@@ -810,7 +810,7 @@ async function enforceDecisionOnTab(
   // Confirm the tab is still on the same URL (avoid clobbering a newer navigation).
   const currentTab = await getTab(tabId);
   if (!currentTab || !currentTab.url) return;
-  // Never block or close Mast's own extension pages (such as app.html), even
+  // Never block or close Killjoy's own extension pages (such as app.html), even
   // under a fail-closed missing-rules block, so the user can always reach the
   // dashboard to inspect or release missing rules.
   if (
@@ -989,7 +989,7 @@ async function recheckSingleBlockedTab(
   return false;
 }
 
-async function getModeResponse(): Promise<MastModeResponse> {
+async function getModeResponse(): Promise<KilljoyModeResponse> {
   await modeReady;
   const mode: ExtensionMode = extensionMode === "probing" ? "none" : extensionMode;
   if (mode === "service") {
@@ -1011,10 +1011,10 @@ async function getModeResponse(): Promise<MastModeResponse> {
           serviceDashboardUrl = resp.account_url;
         }
       } catch {
-        // Return mode even if mastd is temporarily stopped.
+        // Return mode even if killjoyd is temporarily stopped.
       }
     }
-    const result: MastModeResponse = { mode: "service" };
+    const result: KilljoyModeResponse = { mode: "service" };
     if (serviceDashboardUrl) {
       result.service_dashboard = serviceDashboardUrl;
     }
@@ -1026,7 +1026,7 @@ async function getModeResponse(): Promise<MastModeResponse> {
   return { mode };
 }
 
-async function handleMastApi(
+async function handleKilljoyApi(
   method: string,
   path: string,
   body: unknown
@@ -1038,7 +1038,7 @@ async function handleMastApi(
         status: 503,
         body: {
           error: "unavailable",
-          message: "Mast desktop service owns this device.",
+          message: "Killjoy desktop service owns this device.",
           ...(serviceDashboardUrl ? { service_dashboard: serviceDashboardUrl } : {}),
         },
       },
@@ -1101,7 +1101,7 @@ async function buildPopupState(): Promise<PopupStateResponse> {
       );
       if (resp.type === "popup_info") {
         detectedBrowser = resp.browser;
-        setConnection("connected", "Connected to Mast service");
+        setConnection("connected", "Connected to Killjoy service");
         todaySeconds = resp.today_seconds;
         serviceVersion = resp.service_version;
         deviceName = resp.device_name;
@@ -1292,9 +1292,9 @@ api.permissions?.onAdded?.addListener((perms) => {
   }
 });
 
-// Watch port for extension pages (`chrome.runtime.connect({ name: "mast/watch" })`).
+// Watch port for extension pages (`chrome.runtime.connect({ name: "killjoy/watch" })`).
 api.runtime.onConnect.addListener((watchPort) => {
-  if (watchPort.name !== "mast/watch") return;
+  if (watchPort.name !== "killjoy/watch") return;
   if (!isExtensionContext(watchPort.sender, api.runtime.id, extensionOrigin)) {
     watchPort.disconnect();
     return;
@@ -1311,7 +1311,7 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
   const msg = message as Record<string, unknown>;
 
   switch (msg.type) {
-    case "mast/mode": {
+    case "killjoy/mode": {
       if (!isExtensionContext(sender, api.runtime.id, extensionOrigin)) {
         sendResponse({ error: "forbidden" });
         return false;
@@ -1320,7 +1320,7 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
       return true;
     }
 
-    case "mast/standalone": {
+    case "killjoy/standalone": {
       if (!isExtensionContext(sender, api.runtime.id, extensionOrigin)) {
         sendResponse({ ok: false, error: "forbidden" });
         return false;
@@ -1331,7 +1331,7 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
           sendResponse({
             ok: false,
             mode: "service",
-            error: "Desktop Mast service is active on this machine.",
+            error: "Desktop Killjoy service is active on this machine.",
           });
           return;
         }
@@ -1343,7 +1343,7 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
       return true;
     }
 
-    case "mast/probe_service": {
+    case "killjoy/probe_service": {
       if (!isExtensionContext(sender, api.runtime.id, extensionOrigin)) {
         sendResponse({ error: "forbidden" });
         return false;
@@ -1358,7 +1358,7 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
       return true;
     }
 
-    case "mast/api": {
+    case "killjoy/api": {
       if (!isExtensionContext(sender, api.runtime.id, extensionOrigin)) {
         sendResponse({ status: 403, body: { error: "forbidden" } });
         return false;
@@ -1372,7 +1372,7 @@ api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
         });
         return false;
       }
-      void handleMastApi(method, path, msg.body)
+      void handleKilljoyApi(method, path, msg.body)
         .then(({ result, shouldRecheck }) => {
           sendResponse(result);
           if (pendingApiCalls === 0) {

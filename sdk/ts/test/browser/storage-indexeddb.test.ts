@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
-import { IndexedDbStorage, MastClient } from "../../src/index.ts";
+import { IndexedDbStorage, KilljoyClient } from "../../src/index.ts";
 
 test("IndexedDB storage keeps values across connections", async () => {
-  const name = `mast-test-${Math.random()}`;
+  const name = `killjoy-test-${Math.random()}`;
   const storage = new IndexedDbStorage(name);
   expect(await storage.get("a")).toBeUndefined();
   await storage.set("a", "1");
@@ -17,8 +17,8 @@ test("IndexedDB storage keeps values across connections", async () => {
 });
 
 test("a client's identity survives in IndexedDB", async () => {
-  const name = `mast-test-${Math.random()}`;
-  const first = await MastClient.open({ storage: new IndexedDbStorage(name) });
-  const again = await MastClient.open({ storage: new IndexedDbStorage(name) });
+  const name = `killjoy-test-${Math.random()}`;
+  const first = await KilljoyClient.open({ storage: new IndexedDbStorage(name) });
+  const again = await KilljoyClient.open({ storage: new IndexedDbStorage(name) });
   expect(again.clientId).toBe(first.clientId);
 });

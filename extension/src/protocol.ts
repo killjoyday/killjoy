@@ -1,6 +1,6 @@
-// Wire protocol between the Mast browser extension and `mast native-host`.
+// Wire protocol between the Killjoy browser extension and `killjoy native-host`.
 
-export const NATIVE_HOST_NAME = "dev.mast.native_host";
+export const NATIVE_HOST_NAME = "day.killjoy.native_host";
 
 export type Action =
   | { do: "inform" }
@@ -206,7 +206,7 @@ export function resolveEnforcement(decision: BrowserDecision): EffectiveEnforcem
     const base = {
       rule: r.rule,
       name: r.name && r.name.trim().length > 0 ? r.name : r.rule,
-      reason: r.reason ?? "Restricted by Mast rule",
+      reason: r.reason ?? "Restricted by Killjoy rule",
       endsAt: r.ends_at ?? null,
     };
 

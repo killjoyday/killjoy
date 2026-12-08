@@ -1,4 +1,4 @@
-// Mast video watcher: a content script in every frame (`all_frames`) that
+// Killjoy video watcher: a content script in every frame (`all_frames`) that
 // tells the background which videos are playing in the frame and how much of
 // the viewport they cover, so a muted video the person is plainly watching
 // keeps idle time counting (`docs/browser.md`, "Muted video"). The rule

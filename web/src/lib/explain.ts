@@ -1,6 +1,6 @@
 // Groups GET /rules/{id}/explain pieces by device and app or site, for display
 // on the rule detail screen. Nothing about what counts is decided here: Rust
-// (mast-view / mast-engine) produces the pieces and totals, and this shapes
+// (killjoy-view / killjoy-engine) produces the pieces and totals, and this shapes
 // them for reading.
 
 import type { AggregateExplanation, Basis, CountedPiece, Source, TimeMs } from '../api/types';

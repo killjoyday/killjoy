@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Generates src/generated/catalog.ts from crates/mast-catalog/data/catalog.json.
+// Generates src/generated/catalog.ts from crates/killjoy-catalog/data/catalog.json.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const extRoot = path.resolve(here, "..");
-const catalogJsonPath = path.resolve(extRoot, "../crates/mast-catalog/data/catalog.json");
+const catalogJsonPath = path.resolve(extRoot, "../crates/killjoy-catalog/data/catalog.json");
 const outDir = path.join(extRoot, "src", "generated");
 const outPath = path.join(outDir, "catalog.ts");
 
@@ -36,7 +36,7 @@ for (const [service, sections] of Object.entries(raw.section_patterns ?? {})) {
   }
 }
 
-const source = `// AUTO-GENERATED from crates/mast-catalog/data/catalog.json. Do not edit by hand.
+const source = `// AUTO-GENERATED from crates/killjoy-catalog/data/catalog.json. Do not edit by hand.
 
 export interface SectionPatternData {
   readonly paths: readonly string[];

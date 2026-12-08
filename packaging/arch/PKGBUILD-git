@@ -1,28 +1,28 @@
-# Maintainer: Mast Contributors <security@example.invalid>
+# Maintainer: Killjoy Contributors <security@example.invalid>
 #
-# VCS (-git) PKGBUILD for Mast (`mast` CLI + `mastd` user service).
+# VCS (-git) PKGBUILD for Killjoy (`killjoy` CLI + `killjoyd` user service).
 # Placeholders to update before publishing to the AUR:
 #   - `url`: set to the real repository URL once published.
-#   - `license`: replace `LicenseRef-undecided` once Mast chooses a licence,
+#   - `license`: replace `LicenseRef-undecided` once Killjoy chooses a licence,
 #     and install the licence file into `$pkgdir/usr/share/licenses/$pkgname/`.
 
-pkgname=mast-git
+pkgname=killjoy-git
 pkgver=0.1.0.r0.g0000000
 pkgrel=1
 pkgdesc='Cross-device screen time service and CLI (git snapshot)'
 arch=('x86_64' 'aarch64')
 # Placeholder until the GitHub repository URL is published.
-url='https://github.com/OWNER/mast'
-# Mast has not chosen a licence yet; update before publishing.
+url='https://github.com/OWNER/killjoy'
+# Killjoy has not chosen a licence yet; update before publishing.
 license=('LicenseRef-undecided')
 depends=('glibc' 'gcc-libs')
 makedepends=('cargo' 'git' 'nodejs' 'pnpm')
 optdepends=(
-  'systemd: manage mastd as a user service'
+  'systemd: manage killjoyd as a user service'
   'hyprland: active window observation and monitor enforcement on Hyprland'
 )
-provides=('mast')
-conflicts=('mast')
+provides=('killjoy')
+conflicts=('killjoy')
 # Arch's default C/C++ `-flto=auto` breaks bundled C crates (libsqlite3-sys, ring)
 # when linked by rustc; Rust LTO is configured in Cargo.toml `[profile.release]`.
 options=('!lto')
@@ -49,9 +49,9 @@ build() {
   cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  # Build the web dashboard first so `crates/mast-api/build.rs` embeds `web/build` into `mastd`.
+  # Build the web dashboard first so `crates/killjoy-api/build.rs` embeds `web/build` into `killjoyd`.
   pnpm --dir web build
-  cargo build --frozen --release --bin mast --bin mastd
+  cargo build --frozen --release --bin killjoy --bin killjoyd
 }
 
 check() {
@@ -64,21 +64,21 @@ check() {
 package() {
   cd "$pkgname"
 
-  install -Dm755 target/release/mast "$pkgdir/usr/bin/mast"
-  install -Dm755 target/release/mastd "$pkgdir/usr/bin/mastd"
-  install -Dm644 packaging/systemd/mastd.service "$pkgdir/usr/lib/systemd/user/mastd.service"
+  install -Dm755 target/release/killjoy "$pkgdir/usr/bin/killjoy"
+  install -Dm755 target/release/killjoyd "$pkgdir/usr/bin/killjoyd"
+  install -Dm644 packaging/systemd/killjoyd.service "$pkgdir/usr/lib/systemd/user/killjoyd.service"
 
-  # Once `mast-cli` exposes a hidden `mast completions <shell>` subcommand and
+  # Once `killjoy-cli` exposes a hidden `killjoy completions <shell>` subcommand and
   # man-page generator (see packaging/README.md), uncomment:
   # install -dm755 \
   #   "$pkgdir/usr/share/bash-completion/completions" \
   #   "$pkgdir/usr/share/zsh/site-functions" \
   #   "$pkgdir/usr/share/fish/vendor_completions.d" \
   #   "$pkgdir/usr/share/man/man1"
-  # target/release/mast completions bash > "$pkgdir/usr/share/bash-completion/completions/mast"
-  # target/release/mast completions zsh  > "$pkgdir/usr/share/zsh/site-functions/_mast"
-  # target/release/mast completions fish > "$pkgdir/usr/share/fish/vendor_completions.d/mast.fish"
-  # target/release/mast man --out-dir "$pkgdir/usr/share/man/man1"
+  # target/release/killjoy completions bash > "$pkgdir/usr/share/bash-completion/completions/killjoy"
+  # target/release/killjoy completions zsh  > "$pkgdir/usr/share/zsh/site-functions/_killjoy"
+  # target/release/killjoy completions fish > "$pkgdir/usr/share/fish/vendor_completions.d/killjoy.fish"
+  # target/release/killjoy man --out-dir "$pkgdir/usr/share/man/man1"
   #
   # Once a licence is chosen and committed as LICENSE, uncomment:
   # install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

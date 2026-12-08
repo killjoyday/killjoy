@@ -9,7 +9,7 @@
 
 import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { b64, base32, fromB64Exact, hkdf32, hmacSha256, randomBytes, sha256, utf8 } from "./encoding.ts";
-import { MastError, malformed } from "./errors.ts";
+import { KilljoyError, malformed } from "./errors.ts";
 import { hpkeOpen } from "./hpke.ts";
 
 export const SLOT_CONTEXT = "mast/slot/v1";
@@ -71,7 +71,7 @@ export function verifySignatureB64(signKey: Uint8Array, message: Uint8Array, sig
 /** Throws `client_mismatch` unless `client` is the id derived from `signKey`. */
 export function checkClient(signKey: Uint8Array, client: string): void {
   if (clientIdFor(signKey) !== client) {
-    throw new MastError("client_mismatch", `client id ${client} does not match the signing key`);
+    throw new KilljoyError("client_mismatch", `client id ${client} does not match the signing key`);
   }
 }
 
@@ -255,7 +255,7 @@ export class AccountSecret {
    */
   streamId(streamClass: Exclude<StreamClass, "ext">, owner?: string): string {
     if ((streamClass === "detail") !== (owner !== undefined)) {
-      throw new MastError("invalid_argument", "a detail stream needs its device, and only a detail stream has one");
+      throw new KilljoyError("invalid_argument", "a detail stream needs its device, and only a detail stream has one");
     }
     const mac = hmacSha256(this.#bytes, utf8(streamIdInput(streamClass, owner)));
     return "s_" + base32(mac.subarray(0, 16));

@@ -1,6 +1,6 @@
 # Chrome Web Store — Privacy Practices Form
 
-Exact answers for the Chrome Web Store Developer Dashboard **Privacy practices** tab for **Mast Screen Time** (`extension/`). Every answer reflects what the built extension actually does today.
+Exact answers for the Chrome Web Store Developer Dashboard **Privacy practices** tab for **Killjoy Screen Time** (`extension/`). Every answer reflects what the built extension actually does today.
 
 ---
 
@@ -8,7 +8,7 @@ Exact answers for the Chrome Web Store Developer Dashboard **Privacy practices**
 
 > **Single purpose description**
 
-Mast Screen Time measures the time you spend on websites and enforces the screen time rules, limits, schedules, and focus sessions you set — either standalone in this browser, synced end-to-end encrypted with your other Mast devices, or reporting active websites to the Mast desktop service when it is installed on the same computer.
+Killjoy Screen Time measures the time you spend on websites and enforces the screen time rules, limits, schedules, and focus sessions you set — either standalone in this browser, synced end-to-end encrypted with your other Killjoy devices, or reporting active websites to the Killjoy desktop service when it is installed on the same computer.
 
 ---
 
@@ -16,12 +16,12 @@ Mast Screen Time measures the time you spend on websites and enforces the screen
 
 Every permission declared in `manifest.json`:
 
-- **`nativeMessaging`**: Probes for and communicates with the locally installed Mast desktop service (`dev.mast.native_host`) when present on the same computer. When the desktop service answers, the extension switches to sensor-only mode and hands website observations to the desktop service so browser time is never double-counted.
+- **`nativeMessaging`**: Probes for and communicates with the locally installed Killjoy desktop service (`day.killjoy.native_host`) when present on the same computer. When the desktop service answers, the extension switches to sensor-only mode and hands website observations to the desktop service so browser time is never double-counted.
 - **`tabs`**: Reads the active tab's URL, title (stripped in private/incognito windows), and audible playback state to count website screen time and evaluate active rules, displays matching rules in the toolbar popup, redirects blocked tabs to the extension's local block page (`blocked.html`), and restores the saved address automatically once a rule lifts or a temporary pass is used.
 - **`webNavigation`**: Detects navigations and single-page app route changes (`onCommitted`, `onHistoryStateUpdated`) early so blocked websites and site sections (such as YouTube Shorts or Instagram Reels) are enforced immediately, and prunes stale frame video-watching state via `getAllFrames`.
-- **`idle`**: Reads browser idle and screen-lock state (`active`, `idle`, `locked`) so Mast stops counting screen time while you are away unless audible or plainly visible video is playing.
+- **`idle`**: Reads browser idle and screen-lock state (`active`, `idle`, `locked`) so Killjoy stops counting screen time while you are away unless audible or plainly visible video is playing.
 - **`alarms`**: Schedules periodic Manifest V3 service-worker wake-ups for usage tracking ticks, rule re-evaluations when limits or schedules change, desktop-service heartbeats, and sync retries.
-- **`storage`**: Stores the extension's operating mode state (`mast_device_mode_v1`), cached active restrictions while the desktop service is temporarily restarting, and local extension settings in `chrome.storage.local`. (When running as a standalone or synced device, the extension's local SQLite database and cryptographic keys are stored separately, encrypted with AES-256-GCM inside the extension's private IndexedDB.)
+- **`storage`**: Stores the extension's operating mode state (`killjoy_device_mode_v1`), cached active restrictions while the desktop service is temporarily restarting, and local extension settings in `chrome.storage.local`. (When running as a standalone or synced device, the extension's local SQLite database and cryptographic keys are stored separately, encrypted with AES-256-GCM inside the extension's private IndexedDB.)
 - **Host permissions (`http://*/*`, `https://*/*` content scripts `content.js` and `watch.js`)**: Runs `content.js` on matched websites to inject CSS hiding rule-defined distracting sections (such as Shorts or Reels feeds) and to show wait pauses, intent prompts, or informational banners; runs `watch.js` across frames (`all_frames: true`) solely to detect whether a non-looping `<video>` covering at least a quarter of the viewport (or fullscreen / picture-in-picture) is currently playing so muted video watching counts accurately toward time limits. Neither script reads form inputs, passwords, cookies, or page body text.
 
 ---
@@ -29,7 +29,7 @@ Every permission declared in `manifest.json`:
 ## Remote Code
 
 - **Are you using remote code?** **No, I am not using Remote code.**
-- **Justification (if prompted):** All JavaScript, CSS, the local Bricolage Grotesque font (`bricolage-grotesque.woff2`), and the compiled Rust WebAssembly core (`mast_extension_bg.wasm`) are bundled directly inside the extension package. `content_security_policy.extension_pages` is `script-src 'self' 'wasm-unsafe-eval'; object-src 'self'`. An automated bundle audit (`extension/scripts/build.mjs` and `extension/tests/bundle.test.ts`) fails the build if any HTML, CSS, or JS file references a remote script, stylesheet, font, or WebAssembly binary.
+- **Justification (if prompted):** All JavaScript, CSS, the local Bricolage Grotesque font (`bricolage-grotesque.woff2`), and the compiled Rust WebAssembly core (`killjoy_extension_bg.wasm`) are bundled directly inside the extension package. `content_security_policy.extension_pages` is `script-src 'self' 'wasm-unsafe-eval'; object-src 'self'`. An automated bundle audit (`extension/scripts/build.mjs` and `extension/tests/bundle.test.ts`) fails the build if any HTML, CSS, or JS file references a remote script, stylesheet, font, or WebAssembly binary.
 
 ---
 
@@ -37,17 +37,17 @@ Every permission declared in `manifest.json`:
 
 > **What user data do you plan to collect from users now or in the future?**
 
-In standalone ("Use on this browser only") mode, no data leaves the browser. In desktop-service mode, data is sent only to the local Mast service on the same computer over stdio. When the user explicitly joins or creates a synced Mast account (by signing in or pairing with another device), the extension transmits the encrypted event log to the user's configured Mast relay (by default `https://relay.mast.day`) so their own devices can share rules and limits. Because Chrome Web Store requires declaring data transmitted off the device even when end-to-end encrypted, select the following:
+In standalone ("Use on this browser only") mode, no data leaves the browser. In desktop-service mode, data is sent only to the local Killjoy service on the same computer over stdio. When the user explicitly joins or creates a synced Killjoy account (by signing in or pairing with another device), the extension transmits the encrypted event log to the user's configured Killjoy relay (by default `https://relay.killjoy.day`) so their own devices can share rules and limits. Because Chrome Web Store requires declaring data transmitted off the device even when end-to-end encrypted, select the following:
 
 | Category | Collect? | Accurate reasoning |
 |---|---|---|
-| **Personally identifiable information** | **No** | The extension itself does not collect names, email addresses, physical addresses, or IDs. (If a user chooses email, Google, or GitHub sign-in, that happens on the `accounts.mast.day` website in a normal browser tab, not inside the extension.) |
+| **Personally identifiable information** | **No** | The extension itself does not collect names, email addresses, physical addresses, or IDs. (If a user chooses email, Google, or GitHub sign-in, that happens on the `accounts.killjoy.day` website in a normal browser tab, not inside the extension.) |
 | **Health information** | **No** | Never collected. |
-| **Financial and payment information** | **No** | Mast takes no payments and collects no financial data. |
-| **Authentication information** | **Yes** | When the user links a synced account, the extension generates and holds its own Ed25519/X25519 device keys and transmits a sealed account key bundle during pairing or `accounts.mast.day` sign-in/attach links. Under ordinary sign-in on `accounts.mast.day`, a copy of the account's keys is encrypted with a service-held key so new devices can join; passkey lock or device pairing avoids a readable server copy. The extension never collects website passwords, PINs, or third-party credentials. |
+| **Financial and payment information** | **No** | Killjoy takes no payments and collects no financial data. |
+| **Authentication information** | **Yes** | When the user links a synced account, the extension generates and holds its own Ed25519/X25519 device keys and transmits a sealed account key bundle during pairing or `accounts.killjoy.day` sign-in/attach links. Under ordinary sign-in on `accounts.killjoy.day`, a copy of the account's keys is encrypted with a service-held key so new devices can join; passkey lock or device pairing avoids a readable server copy. The extension never collects website passwords, PINs, or third-party credentials. |
 | **Personal communications** | **No** | Never reads emails, chats, or message contents. |
 | **Location** | **Yes** | The extension never reads this computer's position, IP geolocation or Wi-Fi network. It is declared because a person can type place definitions (a point and radius, or a Wi-Fi network's name) on the Places screen, and on a synced account it shows the context their other devices report. Both are stored as encrypted events and, when synced, sent to the relay. |
-| **Web history** | **Yes** | Records domains, catalogue service sections (e.g., `youtube` / `shorts`), page titles (stripped in private/incognito windows), and time intervals spent on websites. Stays local in standalone mode; end-to-end encrypted before leaving the browser when synced through a Mast relay. |
+| **Web history** | **Yes** | Records domains, catalogue service sections (e.g., `youtube` / `shorts`), page titles (stripped in private/incognito windows), and time intervals spent on websites. Stays local in standalone mode; end-to-end encrypted before leaving the browser when synced through a Killjoy relay. |
 | **User activity** | **Yes** | Records active/idle/locked state, audible tab state, whether a visible non-looping video is playing, rule enforcement receipts, and short intent reasons or unlock notes that the user explicitly types when a rule asks. Stays local in standalone mode; end-to-end encrypted when synced. |
 | **Website content** | **No** | Does not collect, store, or transmit page text, images, DOM contents, form fields, or cookies. Content scripts only inject CSS to hide sections and inspect `<video>` playback geometry locally. |
 
@@ -65,5 +65,5 @@ Check all three Chrome Web Store limited-use certifications:
 
 ## Privacy Policy URL
 
-- **Homepage URL:** `https://mast.day`
-- **Privacy Policy URL:** `https://mast.day/privacy`
+- **Homepage URL:** `https://killjoy.day`
+- **Privacy Policy URL:** `https://killjoy.day/privacy`

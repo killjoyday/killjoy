@@ -1,7 +1,7 @@
-// A real device for the web app's end-to-end tests: `mastd` with its
+// A real device for the web app's end-to-end tests: `killjoyd` with its
 // scripted test platform (nothing on this computer is observed or enforced
 // on), on a socket and data directory of its own, on an account it creates
-// on the local relay. The `mast` command drives it.
+// on the local relay. The `killjoy` command drives it.
 
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,8 +10,8 @@ import { promisify } from 'node:util';
 import { DEPLOYED, SIGNUP_TOKEN } from './target';
 
 const root = join(import.meta.dirname, '../..');
-export const MASTD = join(root, 'target/debug/mastd');
-export const MAST = join(root, 'target/debug/mast');
+export const KILLJOYD = join(root, 'target/debug/killjoyd');
+export const KILLJOY = join(root, 'target/debug/killjoy');
 
 export async function until<T>(check: () => T | undefined | false | Promise<T | undefined | false>, what: string, ms = 20_000): Promise<T> {
   const deadline = Date.now() + ms;
@@ -43,32 +43,32 @@ export class Device {
     mkdirSync(scratch, { recursive: true });
     this.dir = mkdtempSync(join(scratch, 'device-'));
     // A Unix socket path is limited to about 100 bytes.
-    this.socketDir = process.env.XDG_RUNTIME_DIR ? mkdtempSync(join(process.env.XDG_RUNTIME_DIR, 'mast-web-e2e-')) : this.dir;
-    this.socket = join(this.socketDir, 'mast.sock');
+    this.socketDir = process.env.XDG_RUNTIME_DIR ? mkdtempSync(join(process.env.XDG_RUNTIME_DIR, 'killjoy-web-e2e-')) : this.dir;
+    this.socket = join(this.socketDir, 'killjoy.sock');
   }
 
   async start(): Promise<void> {
-    for (const binary of [MASTD, MAST]) {
-      if (!existsSync(binary)) throw new Error(`${binary} is missing: run \`rcargo --pull mastd --pull mast build -p mastd -p mast-cli\``);
+    for (const binary of [KILLJOYD, KILLJOY]) {
+      if (!existsSync(binary)) throw new Error(`${binary} is missing: run \`rcargo --pull killjoyd --pull killjoy build -p killjoyd -p killjoy-cli\``);
     }
     // Never the person's own configuration or service.
     const env: NodeJS.ProcessEnv = { ...process.env, XDG_CONFIG_HOME: join(this.dir, 'config') };
-    for (const name of ['MAST_CONFIG', 'MAST_LOG', 'MAST_SOCKET', 'MAST_DATA_DIR', 'MAST_DRY_RUN']) delete env[name];
+    for (const name of ['KILLJOY_CONFIG', 'KILLJOY_LOG', 'KILLJOY_SOCKET', 'KILLJOY_DATA_DIR', 'KILLJOY_DRY_RUN']) delete env[name];
     const args = ['--data-dir', join(this.dir, 'data'), '--socket', this.socket, '--test-platform', join(this.dir, 'platform')];
     args.push('--device-name', this.name, '--zone', 'Etc/UTC', '-v');
     args.push(...(this.dashboardPort === null ? ['--no-dashboard'] : ['--dashboard-port', String(this.dashboardPort)]));
-    this.process = spawn(MASTD, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    this.process = spawn(KILLJOYD, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     this.process.stdout?.on('data', (chunk) => (this.log += chunk));
     this.process.stderr?.on('data', (chunk) => (this.log += chunk));
     await until(
       async () => {
-        if (this.process?.exitCode !== null) throw new Error(`mastd exited:\n${this.log}`);
-        return existsSync(this.socket) && (await this.mast('status').then(() => true, () => false));
+        if (this.process?.exitCode !== null) throw new Error(`killjoyd exited:\n${this.log}`);
+        return existsSync(this.socket) && (await this.killjoy('status').then(() => true, () => false));
       },
-      'mastd to answer',
+      'killjoyd to answer',
       60_000,
     ).catch((error: Error) => {
-      throw new Error(`${error.message}\nmastd log:\n${this.log.slice(-4_000)}`);
+      throw new Error(`${error.message}\nkilljoyd log:\n${this.log.slice(-4_000)}`);
     });
   }
 
@@ -84,15 +84,15 @@ export class Device {
     if (this.socketDir !== this.dir) rmSync(this.socketDir, { recursive: true, force: true });
   }
 
-  /** Runs `mast --json <args>` and returns what it printed. */
-  async mast<T = any>(...args: string[]): Promise<T> {
+  /** Runs `killjoy --json <args>` and returns what it printed. */
+  async killjoy<T = any>(...args: string[]): Promise<T> {
     try {
       // In UTC, as the device and the browser reckon days, so `today` agrees.
       const env = { ...process.env, TZ: 'Etc/UTC' };
-      const { stdout } = await promisify(execFile)(MAST, ['--socket', this.socket, '--json', ...args], { timeout: 60_000, env });
+      const { stdout } = await promisify(execFile)(KILLJOY, ['--socket', this.socket, '--json', ...args], { timeout: 60_000, env });
       if (DEPLOYED && args[0] === 'account' && args[1] === 'create') {
         // An account on a deployed relay can't be deleted: say which.
-        const { account } = await this.mast<{ account?: { account: string; relay: string } }>('status');
+        const { account } = await this.killjoy<{ account?: { account: string; relay: string } }>('status');
         console.log(`made account ${account?.account} on ${account?.relay}`);
       }
       return (stdout.trim() ? JSON.parse(stdout) : {}) as T;
@@ -100,7 +100,7 @@ export class Device {
       const stderr = (error as { stderr?: string }).stderr ?? '';
       // The signup token is a credential against a deployed relay.
       const hide = (text: string) => text.replaceAll(SIGNUP_TOKEN, '<signup token>');
-      throw new Error(hide(`mast ${args.join(' ')} failed: ${stderr.trim() || error}\nmastd log:\n${this.log.slice(-4_000)}`));
+      throw new Error(hide(`killjoy ${args.join(' ')} failed: ${stderr.trim() || error}\nkilljoyd log:\n${this.log.slice(-4_000)}`));
     }
   }
 
@@ -124,11 +124,11 @@ export class Device {
   async addRule(rule: unknown): Promise<{ rule: { id: string } }> {
     const file = join(this.dir, `rule-${Date.now()}.json`);
     writeFileSync(file, JSON.stringify(rule));
-    return this.mast('rule', 'add', file);
+    return this.killjoy('rule', 'add', file);
   }
 
   /** Whether the device blocks `app` right now. */
   async blocks(app: string): Promise<boolean> {
-    return !(await this.mast<{ allowed: boolean }>('decide', '--app', app)).allowed;
+    return !(await this.killjoy<{ allowed: boolean }>('decide', '--app', app)).allowed;
   }
 }

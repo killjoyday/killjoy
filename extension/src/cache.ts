@@ -1,6 +1,6 @@
-// Local fail-closed cache of active restrictions confirmed by `mastd`.
+// Local fail-closed cache of active restrictions confirmed by `killjoyd`.
 // Used while the local service is temporarily unavailable so restarts of
-// `mastd` cannot silently lift known active blocks.
+// `killjoyd` cannot silently lift known active blocks.
 
 import type { BrowserDecision, BrowserRestriction } from "./protocol";
 

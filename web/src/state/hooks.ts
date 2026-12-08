@@ -70,7 +70,7 @@ export function useDebounced(fn: () => void, ms: number): () => void {
 export function useStoredState<T extends string>(key: string, initial: T): [T, (v: T) => void] {
   const read = (): T => {
     try {
-      return (sessionStorage.getItem(`mast.ui.${key}`) as T | null) ?? initial;
+      return (sessionStorage.getItem(`killjoy.ui.${key}`) as T | null) ?? initial;
     } catch {
       return initial;
     }
@@ -80,7 +80,7 @@ export function useStoredState<T extends string>(key: string, initial: T): [T, (
     (v: T) => {
       setValue(v);
       try {
-        sessionStorage.setItem(`mast.ui.${key}`, v);
+        sessionStorage.setItem(`killjoy.ui.${key}`, v);
       } catch {
         // Only a convenience.
       }

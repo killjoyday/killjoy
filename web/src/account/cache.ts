@@ -1,4 +1,4 @@
-// Re-export the shared sealed event cache from @mast/client so the web app
+// Re-export the shared sealed event cache from @killjoy/client so the web app
 // and the hosted connector use one implementation.
 export {
   EventCache,
@@ -13,4 +13,4 @@ export {
   type CoreAccount,
   type GrantOrderDispute,
   type IngestResult,
-} from '@mast/client';
+} from '@killjoy/client';

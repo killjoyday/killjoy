@@ -23,7 +23,7 @@ describe("email code sign-in and email change", () => {
     expect(outbox.messages.length).toBe(1);
     const msg = outbox.messages[0]!;
     expect(msg.to_email).toBe("alice@example.com");
-    expect(msg.from_email).toBe("Mast <sign-in@mast.day>");
+    expect(msg.from_email).toBe("Killjoy <sign-in@killjoy.day>");
     expect(msg.text_body).toContain("10 minutes");
     expect(msg.html_body).toContain("10 minutes");
     const code = msg.text_body.match(/\b(\d{6})\b/)![1]!;
@@ -41,7 +41,7 @@ describe("email code sign-in and email change", () => {
       json: { email: "alice@example.com", code },
     });
     expect(vRes.status).toBe(200);
-    expect(b1.cookies.has("__Host-mast_session")).toBe(true);
+    expect(b1.cookies.has("__Host-killjoy_session")).toBe(true);
 
     // Reusing the same code fails
     const b2 = new TestBrowser();
@@ -118,7 +118,7 @@ describe("email code sign-in and email change", () => {
     // GET renders confirmation page and does not consume the token (mail-scanner safe)
     const g1 = await b.fetch(`/auth/email?token=${encodeURIComponent(token)}`);
     expect(g1.status).toBe(200);
-    expect(b.cookies.has("__Host-mast_session")).toBe(false);
+    expect(b.cookies.has("__Host-killjoy_session")).toBe(false);
     const g2 = await b.fetch(`/auth/email?token=${encodeURIComponent(token)}`);
     expect(g2.status).toBe(200);
 
@@ -130,7 +130,7 @@ describe("email code sign-in and email change", () => {
     });
     expect(p1.status).toBe(303);
     expect(p1.headers.get("location")).toBe("/account");
-    expect(b.cookies.has("__Host-mast_session")).toBe(true);
+    expect(b.cookies.has("__Host-killjoy_session")).toBe(true);
 
     // Replaying the token fails
     const p2 = await b.fetch("/auth/email/confirm", {

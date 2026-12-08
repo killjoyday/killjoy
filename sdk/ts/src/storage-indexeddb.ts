@@ -2,7 +2,7 @@
 // else the origin stores: any script running on the page's origin can read
 // them, so serve the page with a strict content security policy.
 
-import { MastError } from "./errors.ts";
+import { KilljoyError } from "./errors.ts";
 import type { Storage } from "./storage.ts";
 
 const STORE = "values";
@@ -10,7 +10,7 @@ const STORE = "values";
 function request<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(new MastError("invalid_argument", `IndexedDB failed: ${req.error?.message ?? "unknown"}`));
+    req.onerror = () => reject(new KilljoyError("invalid_argument", `IndexedDB failed: ${req.error?.message ?? "unknown"}`));
   });
 }
 
@@ -19,20 +19,20 @@ export class IndexedDbStorage implements Storage {
   #db: Promise<IDBDatabase> | undefined;
 
   /** `name` is the database name. Use one per client identity. */
-  constructor(name = "mast-client") {
+  constructor(name = "killjoy-client") {
     this.#name = name;
   }
 
   #open(): Promise<IDBDatabase> {
     this.#db ??= new Promise((resolve, reject) => {
       if (typeof indexedDB === "undefined") {
-        reject(new MastError("invalid_argument", "IndexedDB is not available here"));
+        reject(new KilljoyError("invalid_argument", "IndexedDB is not available here"));
         return;
       }
       const req = indexedDB.open(this.#name, 1);
       req.onupgradeneeded = () => req.result.createObjectStore(STORE);
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(new MastError("invalid_argument", `could not open IndexedDB: ${req.error?.message}`));
+      req.onerror = () => reject(new KilljoyError("invalid_argument", `could not open IndexedDB: ${req.error?.message}`));
     });
     return this.#db;
   }

@@ -2,14 +2,14 @@
 // See docs/accounts.md ("Bundle", "Linking a device", "A new account").
 
 import { b64, base32, concat, fromB64, fromBase32, fromUtf8, randomBytes, sha256, utf8 } from "./encoding.ts";
-import { MastError, RelayError, isRelayErrorCode, malformed } from "./errors.ts";
+import { KilljoyError, RelayError, isRelayErrorCode, malformed } from "./errors.ts";
 import { hpkeOpen, hpkeSeal } from "./hpke.ts";
 import { ACCOUNT_ID, CLIENT_ID, PERSON_ID, STREAM_ID } from "./ids.ts";
 import { EncKeyPair } from "./keys.ts";
 import { type FetchLike, parseRetryAfterMs } from "./relay.ts";
 import { type Infer, array, enumOf, integer, object, optional, pattern, string } from "./schema.ts";
 
-export const DEFAULT_ACCOUNTS_URL = "https://accounts.mast.day";
+export const DEFAULT_ACCOUNTS_URL = "https://accounts.killjoy.day";
 export const ACCOUNT_LINK_CONTEXT = "mast/account/link/v1";
 export const ACCOUNT_BUNDLE_CONTEXT = "mast/account/bundle/v1";
 export const SIGNUP_TICKET_CONTEXT = "mast/signup/v1";
@@ -213,7 +213,7 @@ export class AccountLink {
 }
 
 export interface AccountsClientOptions {
-  /** Base URL of the accounts service. Defaults to `https://accounts.mast.day`. */
+  /** Base URL of the accounts service. Defaults to `https://accounts.killjoy.day`. */
   baseUrl?: string | undefined;
   /** Defaults to global `fetch`. */
   fetch?: FetchLike | undefined;
@@ -243,10 +243,10 @@ export class AccountsClient {
     try {
       url = new URL(raw);
     } catch {
-      throw new MastError("invalid_argument", `not a URL: ${raw}`);
+      throw new KilljoyError("invalid_argument", `not a URL: ${raw}`);
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") {
-      throw new MastError("invalid_argument", `accounts URL must be http or https, got ${url.protocol}`);
+      throw new KilljoyError("invalid_argument", `accounts URL must be http or https, got ${url.protocol}`);
     }
     this.baseUrl = url.origin + url.pathname.replace(/\/+$/, "");
     this.#fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
@@ -288,7 +288,7 @@ export class AccountsClient {
       });
       bytes = new Uint8Array(await response.arrayBuffer());
     } catch (error) {
-      throw new MastError("transport", `${method} ${path} failed: ${error instanceof Error ? error.message : error}`, {
+      throw new KilljoyError("transport", `${method} ${path} failed: ${error instanceof Error ? error.message : error}`, {
         cause: error,
       });
     }

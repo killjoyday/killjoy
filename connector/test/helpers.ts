@@ -4,7 +4,7 @@ import { SELF } from "cloudflare:test";
 import { b64, randomBytes, sha256, utf8 } from "../../sdk/ts/src/encoding.ts";
 import type { AdmitOptions, TestDevice } from "../../sdk/ts/src/testing.ts";
 
-export const CONNECTOR_ORIGIN = "https://mcp.mast.day";
+export const CONNECTOR_ORIGIN = "https://mcp.killjoy.day";
 export const RELAY_URL = "http://127.0.0.1:8791";
 
 export interface RegisteredClient {
@@ -56,7 +56,7 @@ export function extractHiddenInput(html: string, name: string): string {
 }
 
 export function extractPairingCode(html: string): string {
-  const match = html.match(/mast pair accept ([a-z2-7]{16})\b/);
+  const match = html.match(/killjoy pair accept ([a-z2-7]{16})\b/);
   if (!match?.[1]) throw new Error(`missing pairing code in html`);
   return match[1];
 }

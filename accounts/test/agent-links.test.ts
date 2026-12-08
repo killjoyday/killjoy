@@ -25,7 +25,7 @@ function makeAgentLinkInput(overrides: Partial<Parameters<typeof exports.default
       sign_key: agent.signKeyB64,
       enc_key: agent.encKeyB64,
       app: { name: "Claude", host: "claude.ai" },
-      return_to: "https://mcp.mast.day/oauth/callback?state=abc123",
+      return_to: "https://mcp.killjoy.day/oauth/callback?state=abc123",
       ...overrides,
     },
   };
@@ -68,7 +68,7 @@ describe("agent links RPC, consent page, and Connections", () => {
     // Negative validation & conflict checks (tested directly against the RPC
     // implementation so workerd's RPC error bridge doesn't emit spurious
     // unhandled-rejection noise in vitest).
-    const allowed = ["https://mcp.mast.day"];
+    const allowed = ["https://mcp.killjoy.day"];
     await expect(
       createAgentLink(env.DB, { ...input, app: { name: "Other", host: "other.example" } }, allowed),
     ).rejects.toThrow(/already in use/);
@@ -78,7 +78,7 @@ describe("agent links RPC, consent page, and Connections", () => {
     await expect(createAgentLink(env.DB, badOrigin.input, allowed)).rejects.toThrow(/connector origin/);
 
     // Refuses return_to with credentials.
-    const badCreds = makeAgentLinkInput({ return_to: "https://user:pass@mcp.mast.day/cb" });
+    const badCreds = makeAgentLinkInput({ return_to: "https://user:pass@mcp.killjoy.day/cb" });
     await expect(createAgentLink(env.DB, badCreds.input, allowed)).rejects.toThrow(/connector origin/);
 
     // Refuses mismatched client id and sign_key.
@@ -105,7 +105,7 @@ describe("agent links RPC, consent page, and Connections", () => {
     expect(redir.status).toBe(302);
     expect(redir.headers.get("location")).toBe(`/?next=${encodeURIComponent(`/link/${input.id}`)}`);
 
-    // 2. Signed-in user with NO Mast account is told to set up Mast on a device first.
+    // 2. Signed-in user with NO Killjoy account is told to set up Killjoy on a device first.
     const b = new TestBrowser();
     await b.signInWithEmail("agent-user@example.com");
     const noAcctRes = await b.fetch(`/link/${input.id}`, { headers: { accept: "text/html" } });
@@ -113,19 +113,19 @@ describe("agent links RPC, consent page, and Connections", () => {
     const noAcctHtml = await noAcctRes.text();
     expect(noAcctHtml).toContain("Connect Claude");
     expect(noAcctHtml).toContain("claude.ai");
-    expect(noAcctHtml).toContain("Set up Mast on a phone or computer first");
+    expect(noAcctHtml).toContain("Set up Killjoy on a phone or computer first");
     expect(noAcctHtml).not.toContain("link-check-code");
     expect(noAcctHtml).not.toContain('id="agent-approve-btn"');
     expect(noAcctHtml).toContain("result=denied");
 
     // 3. Attach a bundle -> consent page shows choices, switch, operator notice, Approve & Cancel, and relay in CSP.
-    const sample = makeSampleBundle("https://relay.mast.day");
+    const sample = makeSampleBundle("https://relay.killjoy.day");
     expect((await b.fetch("/api/bundle", { method: "PUT", json: { mode: "service", bundle: sample } })).status).toBe(200);
 
     const consentRes = await b.fetch(`/link/${input.id}`, { headers: { accept: "text/html" } });
     expect(consentRes.status).toBe(200);
     const csp = consentRes.headers.get("content-security-policy") ?? "";
-    expect(csp).toContain("connect-src 'self' https://relay.mast.day");
+    expect(csp).toContain("connect-src 'self' https://relay.killjoy.day");
     const consentHtml = await consentRes.text();
     expect(consentHtml).toContain('data-page="agent-link"');
     expect(consentHtml).toContain("Connect Claude");
@@ -182,7 +182,7 @@ describe("agent links RPC, consent page, and Connections", () => {
 
     const accPageRes = await b.fetch("/account", { headers: { accept: "text/html" } });
     expect(accPageRes.status).toBe(200);
-    expect(accPageRes.headers.get("content-security-policy")).toContain("connect-src 'self' https://relay.mast.day");
+    expect(accPageRes.headers.get("content-security-policy")).toContain("connect-src 'self' https://relay.killjoy.day");
     const accHtml = await accPageRes.text();
     expect(accHtml).toContain("Connections");
     expect(accHtml).toContain("Claude");

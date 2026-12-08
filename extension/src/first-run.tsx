@@ -14,8 +14,8 @@ import {
   type ExtensionApi,
 } from "./ext-api";
 
-const DEFAULT_RELAY = "https://relay.mast.day";
-const PRIVACY_URL = "https://mast.day/privacy";
+const DEFAULT_RELAY = "https://relay.killjoy.day";
+const PRIVACY_URL = "https://killjoy.day/privacy";
 
 type Step = "welcome" | "sign-in" | "pair" | "create" | "standalone";
 
@@ -52,7 +52,7 @@ function SignInPrivacyNote() {
   return (
     <div style={{ marginTop: "20px" }}>
       <p class="small muted">
-        Signing in keeps a copy of your account’s keys at accounts.mast.day so new devices can join. A passkey lock or
+        Signing in keeps a copy of your account’s keys at accounts.killjoy.day so new devices can join. A passkey lock or
         pairing avoids that copy.
       </p>
       <p style={{ marginTop: "8px" }}>
@@ -63,7 +63,7 @@ function SignInPrivacyNote() {
           class="small"
           style={{ fontWeight: 600 }}
         >
-          Privacy at mast.day/privacy
+          Privacy at killjoy.day/privacy
         </a>
       </p>
     </div>
@@ -143,7 +143,7 @@ export function FirstRun({
         )}
         <div class="onboarding-wordmark">
           <Mark />
-          <span class="title">Mast</span>
+          <span class="title">Killjoy</span>
         </div>
         <p class="sentence-lead">
           Set screen time limits and schedules you can’t impulsively bypass.
@@ -320,7 +320,7 @@ function SignInFlow({
           ) : (
             <>
               <p class="muted" style={{ marginTop: "14px" }}>
-                Check that accounts.mast.day shows this exact code before confirming.
+                Check that accounts.killjoy.day shows this exact code before confirming.
               </p>
               <p
                 class="pairing-code"
@@ -376,7 +376,7 @@ function SignInFlow({
         <h1>Sign in</h1>
         {starting ? (
           <p class="small muted" style={{ marginTop: "14px" }}>
-            Connecting to accounts.mast.day…
+            Connecting to accounts.killjoy.day…
           </p>
         ) : (
           <>
@@ -541,7 +541,7 @@ function PairFlow({
             <>
               <p class="muted" style={{ marginTop: "14px" }}>
                 Invitation sent. Ask the person who invited you to open “Add a person” and admit this browser (or run{" "}
-                <code>mast person admit</code>).
+                <code>killjoy person admit</code>).
               </p>
               <p
                 style={{
@@ -557,7 +557,7 @@ function PairFlow({
             <>
               <p class="muted" style={{ marginTop: "14px" }}>
                 On a device already on your account, open “Link device, app, or agent” (or run{" "}
-                <code>mast pair accept</code>) and enter this code:
+                <code>killjoy pair accept</code>) and enter this code:
               </p>
               <p
                 class="pairing-code"
@@ -622,7 +622,7 @@ function PairFlow({
         <p class="muted">
           {asPerson
             ? "Join someone’s account as a separate person with your own rules and usage. Enter their invitation code below, then they’ll admit this browser."
-            : "Link this browser to an existing Mast account. You’ll get a code to enter on another linked device."}
+            : "Link this browser to an existing Killjoy account. You’ll get a code to enter on another linked device."}
         </p>
         {notice && (
           <p class="small" role="status">

@@ -42,7 +42,7 @@ describe("connector housekeeping (daily alarm) and rate limits", () => {
     expect(status.isError).toBe(false);
   });
 
-  it("daily alarm wipes DO storage and revokes OAuth grants when Mast revoked the agent", async () => {
+  it("daily alarm wipes DO storage and revokes OAuth grants when Killjoy revoked the agent", async () => {
     const device = await TestDevice.createAccount({
       relay: RELAY_URL,
       signupToken: "test",
@@ -114,12 +114,12 @@ describe("connector housekeeping (daily alarm) and rate limits", () => {
   });
 
   it("enforces rate limits with 429 + Retry-After and ignores X-Forwarded-For", async () => {
-    const reqWithSpoof = new Request("https://mcp.mast.day/token", {
+    const reqWithSpoof = new Request("https://mcp.killjoy.day/token", {
       headers: { "x-forwarded-for": "1.2.3.4" },
     });
     expect(clientAddress(reqWithSpoof)).toBe("unknown");
 
-    const reqWithCfIp = new Request("https://mcp.mast.day/token", {
+    const reqWithCfIp = new Request("https://mcp.killjoy.day/token", {
       headers: { "cf-connecting-ip": "203.0.113.9", "x-forwarded-for": "1.2.3.4" },
     });
     expect(clientAddress(reqWithCfIp)).toBe("203.0.113.9");
@@ -142,7 +142,7 @@ describe("connector housekeeping (daily alarm) and rate limits", () => {
     expect(jsonRes).not.toBeNull();
     expect(jsonRes!.status).toBe(429);
     expect(jsonRes!.headers.get("retry-after")).toBe("60");
-    expect(seenKeys).toEqual(["mast-connector:mcp:conn_test"]);
+    expect(seenKeys).toEqual(["killjoy-connector:mcp:conn_test"]);
     expect(await jsonRes!.json()).toEqual({
       error: "rate_limited",
       error_description: "Too many MCP requests.",
@@ -154,7 +154,7 @@ describe("connector housekeeping (daily alarm) and rate limits", () => {
       key: "203.0.113.9",
       periodSeconds: 45,
       message: "Too many authorization attempts.",
-      request: new Request("https://mcp.mast.day/authorize", { headers: { accept: "text/html" } }),
+      request: new Request("https://mcp.killjoy.day/authorize", { headers: { accept: "text/html" } }),
       htmlWhenBrowser: true,
     });
     expect(browserRes).not.toBeNull();

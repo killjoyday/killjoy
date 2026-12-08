@@ -86,7 +86,7 @@ describe("device links and signup tickets", () => {
     const pubKey = await ed25519PublicKeyFromSeed(env.TICKET_SIGNING_KEY);
     const verifiedTicket = await verifySignupTicket(pubKey, ticket);
     expect(verifiedTicket).not.toBeNull();
-    expect(verifiedTicket!.relay).toBe("https://relay.mast.day");
+    expect(verifiedTicket!.relay).toBe("https://relay.killjoy.day");
 
     const pageKeys = EncKeyPair.generate();
     const attachAnswerBox = sealLinkAnswer(

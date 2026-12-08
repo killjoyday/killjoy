@@ -1,4 +1,4 @@
-# Manual release workflow for the Mast browser extension.
+# Manual release workflow for the Killjoy browser extension.
 #
 # Never runs on push or pull_request; trigger manually from the Actions tab
 # (workflow_dispatch) when ready to upload a Chrome Web Store draft or submit
@@ -29,7 +29,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  MAST_RUST: "1.94.0"
+  KILLJOY_RUST: "1.94.0"
 
 jobs:
   release:
@@ -46,8 +46,8 @@ jobs:
       - name: Set up Rust toolchain and wasm32 target
         shell: bash
         run: |
-          rustup toolchain install "$MAST_RUST" --profile minimal
-          rustup override set "$MAST_RUST"
+          rustup toolchain install "$KILLJOY_RUST" --profile minimal
+          rustup override set "$KILLJOY_RUST"
           rustup show active-toolchain
           rustup target add wasm32-unknown-unknown
 
@@ -117,10 +117,10 @@ jobs:
       - name: Upload store archives as workflow artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: mast-extension-packages
+          name: killjoy-extension-packages
           path: |
-            extension/dist/mast-chromium-*.zip
-            extension/dist/mast-firefox-*.zip
+            extension/dist/killjoy-chromium-*.zip
+            extension/dist/killjoy-firefox-*.zip
           if-no-files-found: error
 
       - name: Upload to Chrome Web Store

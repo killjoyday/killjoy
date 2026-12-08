@@ -1,4 +1,4 @@
-// The Mast relay Worker. It routes /v1 requests: the clock, the pairing
+// The Killjoy relay Worker. It routes /v1 requests: the clock, the pairing
 // mailbox and account routes, which go to one Account Durable Object per
 // account. See "Relay API" in docs/protocol.md.
 
@@ -16,17 +16,17 @@ const MAX_PAIRING_BODY = 8 * 1024;
 
 function hasAuthCredentials(request: Request, url: URL): boolean {
   if (
-    request.headers.has("mast-client") &&
-    request.headers.has("mast-time") &&
-    request.headers.has("mast-signature")
+    request.headers.has("killjoy-client") &&
+    request.headers.has("killjoy-time") &&
+    request.headers.has("killjoy-signature")
   ) {
     return true;
   }
   if (
     request.headers.get("upgrade")?.toLowerCase() === "websocket" &&
-    url.searchParams.has("mast_client") &&
-    url.searchParams.has("mast_time") &&
-    url.searchParams.has("mast_sig")
+    url.searchParams.has("killjoy_client") &&
+    url.searchParams.has("killjoy_time") &&
+    url.searchParams.has("killjoy_sig")
   ) {
     return true;
   }
@@ -89,7 +89,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (account !== undefined && ACCOUNT_ID.test(account)) {
       if (!hasAuthCredentials(request, url)) {
         await enforceRateLimit(env.RL_AUTH_FAIL, ip, periods.authFailPeriodSeconds, "too many authentication failures");
-        throw new HttpError("unauthenticated", "missing Mast-Client, Mast-Time or Mast-Signature");
+        throw new HttpError("unauthenticated", "missing Killjoy-Client, Killjoy-Time or Killjoy-Signature");
       }
       const response = await env.ACCOUNT.getByName(account).fetch(request);
       return countAuthFailure(response, env, ip, periods.authFailPeriodSeconds);

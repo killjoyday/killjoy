@@ -1,0 +1,66 @@
+[
+  {
+    "expect": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+    "facts": {
+      "class": "ApplicationFrameWindow",
+      "frame_aumid": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+      "process": {
+        "exe": "C:\\Windows\\System32\\ApplicationFrameHost.exe"
+      },
+      "title": "Calculator"
+    }
+  },
+  {
+    "expect": "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+    "facts": {
+      "class": "Notepad",
+      "process": {
+        "aumid": "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+        "exe": "C:\\Program Files\\WindowsApps\\Microsoft.WindowsNotepad_11.2609.11.0_x64__8wekyb3d8bbwe\\Notepad\\Notepad.exe"
+      },
+      "title": "killjoy-throwaway.txt - Notepad"
+    }
+  },
+  {
+    "expect": "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+    "facts": {
+      "class": "CASCADIA_HOSTING_WINDOW_CLASS",
+      "process": {
+        "aumid": "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+        "exe": "C:\\Program Files\\WindowsApps\\Microsoft.WindowsTerminal_1.25.3131.0_x64__8wekyb3d8bbwe\\WindowsTerminal.exe"
+      },
+      "title": "Terminal"
+    }
+  },
+  {
+    "expect": "chrome",
+    "facts": {
+      "class": "Chrome_WidgetWin_1",
+      "process": {
+        "exe": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+      },
+      "title": "New Tab - Google Chrome"
+    }
+  },
+  {
+    "expect": "pickerhost",
+    "facts": {
+      "class": "Shell_SystemDialogProxy",
+      "process": {
+        "exe": "C:\\Windows\\System32\\PickerHost.exe"
+      },
+      "title": "Windows Security"
+    }
+  },
+  {
+    "expect": "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+    "facts": {
+      "class": "ApplicationFrameWindow",
+      "frame_aumid": "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+      "process": {
+        "exe": "C:\\Windows\\System32\\ApplicationFrameHost.exe"
+      },
+      "title": "Settings"
+    }
+  }
+]

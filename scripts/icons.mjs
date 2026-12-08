@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// The Mast mark, and every icon file made from it.
+// The Killjoy mark, and every icon file made from it.
 //
 //   node scripts/icons.mjs           write every file (needs rsvg-convert for the PNGs)
 //   node scripts/icons.mjs --check   fail if a text file differs from what this would write
 //
-// The mark is a mast with cord whipped round it, on a 64-unit grid. There are
+// The mark is a killjoy with cord whipped round it, on a 64-unit grid. There are
 // two drawings and two weights of each:
 //
 //   Flat   three colours on a night ground: every icon that carries its own colour
@@ -30,7 +30,7 @@ const NIGHT = '#0e2128';
 const FOAM = '#eef2f0';
 const AMBER = '#e3b556';
 
-// mx, my, mw, mh: the mast. ys: where each wrap starts on the left. x0, x1,
+// mx, my, mw, mh: the killjoy. ys: where each wrap starts on the left. x0, x1,
 // rise: a wrap runs from x0 to x1 and climbs by rise. w: the cord's width in
 // Flat. gap: the width cleared round it. line: the stroke width in Line.
 const BIG = { mx: 27, mw: 10, my: 7, mh: 50, ys: [27, 32.5, 38, 43.5], x0: 22.5, x1: 41.5, rise: 5, w: 3.4, gap: 6.4, line: 2.5 };
@@ -54,9 +54,9 @@ const roundRect = (x, y, w, h, r) =>
   `A${n(r)} ${n(r)} 0 0 1 ${n(x + w - r)} ${n(y + h)} H${n(x + r)} A${n(r)} ${n(r)} 0 0 1 ${n(x)} ${n(y + h - r)} ` +
   `V${n(y + r)} A${n(r)} ${n(r)} 0 0 1 ${n(x + r)} ${n(y)} Z`;
 
-const mastPath = (g) => roundRect(g.mx, g.my, g.mw, g.mh, 2.5);
+const killjoyPath = (g) => roundRect(g.mx, g.my, g.mw, g.mh, 2.5);
 
-// Line's mast is an outline with the band the cord crosses cut away. The
+// Line's killjoy is an outline with the band the cord crosses cut away. The
 // clearings round neighbouring wraps overlap, so what is left of the outline
 // is one piece above the first wrap and one below the last, each ending in a
 // cut parallel to the cord. Drawn as plain filled shapes, not with a mask,
@@ -98,7 +98,7 @@ const stroke = (d, colour, width) =>
 // On a ground of its own colour the clearing round each wrap is painted, which
 // is simpler than cutting it and looks the same.
 const flat = (g) =>
-  `<path d="${mastPath(g)}" fill="${FOAM}"/>${stroke(wraps(g), NIGHT, g.gap)}${stroke(wraps(g), AMBER, g.w)}`;
+  `<path d="${killjoyPath(g)}" fill="${FOAM}"/>${stroke(wraps(g), NIGHT, g.gap)}${stroke(wraps(g), AMBER, g.w)}`;
 
 const line = (g, colour = 'currentColor') =>
   `<path d="${lineCaps(g)}" fill="${colour}"/>${stroke(wraps(g), colour, g.line)}`;
@@ -107,7 +107,7 @@ const scaled = (inner, scale) =>
   scale === 1 ? inner : `<g transform="translate(32 32) scale(${n(scale)}) translate(-32 -32)">${inner}</g>`;
 
 const svg = (inner, { title = true } = {}) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${title ? '<title>Mast</title>' : ''}${inner}</svg>`;
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${title ? '<title>Killjoy</title>' : ''}${inner}</svg>`;
 
 // A Flat icon: the night ground, with rounded corners or filling the square,
 // and the mark at a scale.
@@ -142,10 +142,10 @@ function adaptive(paths) {
 }
 
 const androidForeground = vector(
-  'The launcher icon: a mast with cord whipped round it, inside the part of an\n     adaptive icon every shape keeps. The ground is @color/night.',
+  'The launcher icon: a killjoy with cord whipped round it, inside the part of an\n     adaptive icon every shape keeps. The ground is @color/night.',
   108,
   108,
-  adaptive([vFill(mastPath(BIG), FOAM), vStroke(wraps(BIG), NIGHT, BIG.gap), vStroke(wraps(BIG), AMBER, BIG.w)]),
+  adaptive([vFill(killjoyPath(BIG), FOAM), vStroke(wraps(BIG), NIGHT, BIG.gap), vStroke(wraps(BIG), AMBER, BIG.w)]),
 );
 const androidMonochrome = vector(
   'The same mark in one colour, for themed icons.',
@@ -164,7 +164,7 @@ const androidStatus = vector(
 
 const markComponent = `// Written by scripts/icons.mjs: change the drawing there.
 
-/** The Mast mark in the text's colour, for beside the name. */
+/** The Killjoy mark in the text's colour, for beside the name. */
 export function Mark() {
   return (
     <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
@@ -193,7 +193,7 @@ function sheet() {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mast icons</title>
+<title>Killjoy icons</title>
 <!-- Written by scripts/icons.mjs: change the drawing there. -->
 <style>
   :root {
@@ -229,11 +229,11 @@ function sheet() {
 </style>
 </head>
 <body>
-<p class="intro">The Mast mark: a mast with cord whipped round it. Two drawings, each at two weights, all made by <code>scripts/icons.mjs</code>.</p>
+<p class="intro">The Killjoy mark: a killjoy with cord whipped round it. Two drawings, each at two weights, all made by <code>scripts/icons.mjs</code>.</p>
 
 <section class="part">
   <h2>Colour <span>Flat</span></h2>
-  <p>Foam mast, amber cord, night ground: every icon that carries its own colour. Android cuts its own shape out of the icon, so there the mark is drawn smaller to stay inside the part every shape keeps. Below 32 pixels it goes to three heavier wraps.</p>
+  <p>Foam killjoy, amber cord, night ground: every icon that carries its own colour. Android cuts its own shape out of the icon, so there the mark is drawn smaller to stay inside the part every shape keeps. Below 32 pixels it goes to three heavier wraps.</p>
   <div class="row">
     ${cell(flatTile(BIG, 128), 'Store, extension page', '512 and 128 px')}
     ${cell(flatTile(BIG, 96, 'circle', SAFE), 'Android, round', 'adaptive')}
@@ -268,21 +268,21 @@ function sheet() {
   </div>
   <div class="label">Browser tab</div>
   <div class="place" style="background:#ececec;color:#222;height:36px;border-radius:8px 8px 0 0">
-    ${flatTile(SMALL, 16)}<span class="grow">Mast</span><span style="opacity:.5">×</span>
+    ${flatTile(SMALL, 16)}<span class="grow">Killjoy</span><span style="opacity:.5">×</span>
   </div>
   <div class="place" style="background:#26272b;color:#e9e9ea;height:36px;border-radius:8px 8px 0 0">
-    ${flatTile(SMALL, 16)}<span class="grow">Mast</span><span style="opacity:.5">×</span>
+    ${flatTile(SMALL, 16)}<span class="grow">Killjoy</span><span style="opacity:.5">×</span>
   </div>
   <div class="label">Browser toolbar</div>
   <div class="place" style="background:#ececec;color:#222;height:40px">
-    <span class="grow" style="opacity:.5">app.mast.day</span>${dots(2)}${flatTile(SMALL, 20)}${dots(1)}
+    <span class="grow" style="opacity:.5">app.killjoy.day</span>${dots(2)}${flatTile(SMALL, 20)}${dots(1)}
   </div>
   <div class="label">Beside the name</div>
   <div class="place" style="background:#faf9f6;color:#1d1c1a;height:44px">
-    <span class="name">${glyph(SMALL, 20, '#1d1c1a')}Mast</span>
+    <span class="name">${glyph(SMALL, 20, '#1d1c1a')}Killjoy</span>
   </div>
   <div class="place" style="background:#151514;color:#ecebe7;height:44px">
-    <span class="name">${glyph(SMALL, 20, '#ecebe7')}Mast</span>
+    <span class="name">${glyph(SMALL, 20, '#ecebe7')}Killjoy</span>
   </div>
 </section>
 
@@ -340,10 +340,10 @@ const fullBig = svg(tile(BIG, { corner: 0 }));
 const maskable = svg(tile(BIG, { corner: 0, scale: SAFE }));
 
 // The drawings themselves.
-text('design/icons/mast.svg', `${roundedBig}\n`);
-text('design/icons/mast-small.svg', `${roundedSmall}\n`);
-text('design/icons/mast-line.svg', `${svg(line(BIG))}\n`);
-text('design/icons/mast-line-small.svg', `${svg(line(SMALL))}\n`);
+text('design/icons/killjoy.svg', `${roundedBig}\n`);
+text('design/icons/killjoy-small.svg', `${roundedSmall}\n`);
+text('design/icons/killjoy-line.svg', `${svg(line(BIG))}\n`);
+text('design/icons/killjoy-line-small.svg', `${svg(line(SMALL))}\n`);
 text('design/icons/set.html', sheet());
 // A square for an account picture, which the site rounds itself.
 png('design/icons/export/avatar-512.png', maskable, 512);
@@ -351,7 +351,7 @@ png('design/icons/export/avatar-512.png', maskable, 512);
 // Android.
 text('android/app/src/main/res/drawable/ic_launcher_foreground.xml', androidForeground);
 text('android/app/src/main/res/drawable/ic_launcher_monochrome.xml', androidMonochrome);
-text('android/app/src/main/res/drawable/ic_stat_mast.xml', androidStatus);
+text('android/app/src/main/res/drawable/ic_stat_killjoy.xml', androidStatus);
 
 // The web app.
 text('web/app/public/icon.svg', `${roundedBig}\n`);
@@ -363,7 +363,7 @@ png('web/app/public/icon-maskable-512.png', maskable, 512);
 // iOS rounds the touch icon itself and shows black behind any transparency.
 png('web/app/public/apple-touch-icon.png', fullBig, 180);
 
-// The site at mast.day.
+// The site at killjoy.day.
 text('site/public/icon.svg', `${roundedBig}\n`);
 text('site/public/favicon.svg', `${roundedSmall}\n`);
 

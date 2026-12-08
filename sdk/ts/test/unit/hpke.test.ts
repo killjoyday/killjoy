@@ -3,7 +3,7 @@
 // base mode, sequence number 0 (the only message a single-shot seal makes).
 
 import { describe, expect, it } from "vitest";
-import { MastError, deriveKeyPair, hpkeOpen, hpkeSeal } from "../../src/protocol.ts";
+import { KilljoyError, deriveKeyPair, hpkeOpen, hpkeSeal } from "../../src/protocol.ts";
 
 function hex(text: string): Uint8Array {
   return Uint8Array.from(text.match(/../g) ?? [], (byte) => parseInt(byte, 16));
@@ -43,7 +43,7 @@ describe("HPKE (RFC 9180 A.2.1)", () => {
     const flipped = Uint8Array.from(sealed);
     flipped[40]! ^= 1;
     const refused = (fn: () => unknown) => {
-      expect(fn).toThrowError(MastError);
+      expect(fn).toThrowError(KilljoyError);
       expect(fn).toThrowError("could not decrypt");
     };
     refused(() => hpkeOpen(skRm, info, aad, flipped));

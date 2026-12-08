@@ -1,4 +1,4 @@
-// MastClient: a connected app or agent. It keeps an identity, joins an
+// KilljoyClient: a connected app or agent. It keeps an identity, joins an
 // account by pairing code, and then reads the events its grant allows and
 // writes its own. Everything it accepts from the relay is verified here: the
 // relay stores and forwards, but is never trusted to say who may do what.
@@ -10,7 +10,7 @@ import {
   AdmittedRecord as AdmittedRecordSchema,
 } from "./account-link.ts";
 import { b64, equalBytes, fromB64, fromB64Exact } from "./encoding.ts";
-import { MastError, NotAllowedError, RELAY_ERROR_STATUS, RelayError, isRelayErrorCode } from "./errors.ts";
+import { KilljoyError, NotAllowedError, RELAY_ERROR_STATUS, RelayError, isRelayErrorCode } from "./errors.ts";
 import { type Envelope, openEvent, sealEvent } from "./event.ts";
 import { GrantSet } from "./grants.ts";
 import {
@@ -87,9 +87,9 @@ import { unwrapStreamKey, wrapStreamKey } from "./stream-key.ts";
 
 // --- What is stored ------------------------------------------------------------
 
-const KEY_IDENTITY = "mast/identity";
-const KEY_PAIRING = "mast/pairing";
-const KEY_ACCOUNT = "mast/account";
+const KEY_IDENTITY = "killjoy/identity";
+const KEY_PAIRING = "killjoy/pairing";
+const KEY_ACCOUNT = "killjoy/account";
 
 const StoredPairing = object("StoredPairing", {
   code: string(),
@@ -125,7 +125,7 @@ type StoredAccount = Infer<typeof StoredAccount>;
 
 // --- Public types --------------------------------------------------------------
 
-export interface MastClientOptions {
+export interface KilljoyClientOptions {
   /** Where the identity and the account are kept. See `Storage`. */
   storage: Storage;
   /** Defaults to the global `fetch`. */
@@ -214,7 +214,7 @@ export interface ClientInfo {
 }
 
 /** A decrypted event whose signature and sender's grant have been checked. */
-export interface MastEvent<T extends string = string, D = unknown> {
+export interface KilljoyEvent<T extends string = string, D = unknown> {
   id: string;
   stream: string;
   /**
@@ -242,10 +242,10 @@ export interface MastEvent<T extends string = string, D = unknown> {
   data: D;
 }
 
-export type CoreEvent<K extends CoreEventType = CoreEventType> = { [T in K]: MastEvent<T, CoreEventData[T]> }[K];
+export type CoreEvent<K extends CoreEventType = CoreEventType> = { [T in K]: KilljoyEvent<T, CoreEventData[T]> }[K];
 
 /** Narrows an event to one core type, so `event.data` is typed. */
-export function isEvent<K extends CoreEventType>(event: MastEvent, type: K): event is CoreEvent<K> {
+export function isEvent<K extends CoreEventType>(event: KilljoyEvent, type: K): event is CoreEvent<K> {
   return event.type === type;
 }
 
@@ -315,15 +315,15 @@ export interface ReadOptions<T extends string = string> {
 }
 
 export interface SubscribeOptions<T extends string = string> extends ReadOptions<T> {
-  onEvent: (event: MastEvent) => void | Promise<void>;
+  onEvent: (event: KilljoyEvent) => void | Promise<void>;
   /**
    * Called when the subscription ends for good, with the reason: code
    * `revoked` when this client's grant is gone. Dropped connections are
    * retried and are not reported here.
    */
-  onEnd?: (error: MastError | undefined) => void;
+  onEnd?: (error: KilljoyError | undefined) => void;
   /** Called when the connection drops and is being retried. */
-  onDisconnect?: (error: MastError) => void;
+  onDisconnect?: (error: KilljoyError) => void;
   /** How often to reload grants and keys while subscribed. Default five minutes. */
   refreshMs?: number;
 }
@@ -332,7 +332,7 @@ export interface EventSubscription {
   /** The `seq` to resume after. */
   readonly after: number;
   close(): void;
-  readonly ended: Promise<MastError | undefined>;
+  readonly ended: Promise<KilljoyError | undefined>;
 }
 
 export interface PublishOptions {
@@ -459,10 +459,10 @@ function duration(ms: number): string {
   return `${ms} ms`;
 }
 
-export class MastClient {
+export class KilljoyClient {
   /** This client's keys. Its `client` id is what a device sees when admitting it. */
   readonly identity: Identity;
-  readonly #options: MastClientOptions;
+  readonly #options: KilljoyClientOptions;
   readonly #storage: Storage;
   readonly #now: () => number;
   #pairing: StoredPairing | undefined;
@@ -470,7 +470,7 @@ export class MastClient {
   #loading: Promise<Access> | undefined;
   readonly #subscriptions = new Set<EventSubscription>();
 
-  private constructor(options: MastClientOptions, identity: Identity) {
+  private constructor(options: KilljoyClientOptions, identity: Identity) {
     this.#options = options;
     this.#storage = options.storage;
     this.#now = options.now ?? Date.now;
@@ -483,7 +483,7 @@ export class MastClient {
    * the relay before this returns; a client whose grant is gone fails here
    * with code `revoked`.
    */
-  static async open(options: MastClientOptions): Promise<MastClient> {
+  static async open(options: KilljoyClientOptions): Promise<KilljoyClient> {
     const { storage } = options;
     let identity: Identity;
     const saved = await storage.get(KEY_IDENTITY);
@@ -493,7 +493,7 @@ export class MastClient {
     } else {
       identity = Identity.fromBytes(fromB64(saved));
     }
-    const client = new MastClient(options, identity);
+    const client = new KilljoyClient(options, identity);
     const account = await storage.get(KEY_ACCOUNT);
     if (account !== undefined) {
       client.#attach(StoredAccount.parse(JSON.parse(account), "stored account"));
@@ -543,7 +543,7 @@ export class MastClient {
 
   #need(): Joined {
     if (!this.#joined || this.#joined.loadedAt === 0) {
-      throw new MastError("not_joined", "this client has not joined an account: pair it first");
+      throw new KilljoyError("not_joined", "this client has not joined an account: pair it first");
     }
     return this.#joined;
   }
@@ -557,7 +557,7 @@ export class MastClient {
    * grant. Then call `waitForAdmission`.
    */
   async startPairing(options: { relay: string; name: string; kind?: "app" | "agent" }): Promise<PairingCode> {
-    if (this.#joined) throw new MastError("invalid_argument", "this client has already joined an account");
+    if (this.#joined) throw new KilljoyError("invalid_argument", "this client has already joined an account");
     const kind = options.kind ?? "app";
     const relay = this.#relayFor(options.relay);
     const secret = PairingSecret.generate();
@@ -604,7 +604,7 @@ export class MastClient {
    */
   async checkAdmission(): Promise<Access | null> {
     const pairing = this.#pairing;
-    if (!pairing) throw new MastError("invalid_argument", "no pairing was started");
+    if (!pairing) throw new KilljoyError("invalid_argument", "no pairing was started");
     const secret = PairingSecret.fromCode(pairing.code);
     const relay = this.#relayFor(pairing.relay);
     const expiresAt = Number(pairing.started_at) + PAIRING_TTL_MS;
@@ -615,7 +615,7 @@ export class MastClient {
       if (error instanceof RelayError && error.relayCode === "not_found") {
         if (this.#now() >= expiresAt) {
           await this.cancelPairing();
-          throw new MastError("pairing_expired", "no device answered before the pairing code expired");
+          throw new KilljoyError("pairing_expired", "no device answered before the pairing code expired");
         }
         return null;
       }
@@ -631,22 +631,22 @@ export class MastClient {
    */
   async waitForAdmission(options: { signal?: AbortSignal; pollMs?: number } = {}): Promise<Access> {
     const pairing = this.#pairing;
-    if (!pairing) throw new MastError("invalid_argument", "no pairing was started");
+    if (!pairing) throw new KilljoyError("invalid_argument", "no pairing was started");
     const secret = PairingSecret.fromCode(pairing.code);
     const relay = this.#relayFor(pairing.relay);
     const expiresAt = Number(pairing.started_at) + PAIRING_TTL_MS;
     const pollMs = options.pollMs ?? 2_000;
     let box: string | undefined;
     while (box === undefined) {
-      if (options.signal?.aborted) throw new MastError("aborted", "stopped waiting for admission");
+      if (options.signal?.aborted) throw new KilljoyError("aborted", "stopped waiting for admission");
       try {
         box = await relay.getPairingResponse(secret.id());
       } catch (error) {
         const waiting = error instanceof RelayError ? error.relayCode === "not_found" || error.retryable : true;
-        if (!waiting || !(error instanceof MastError)) throw error;
+        if (!waiting || !(error instanceof KilljoyError)) throw error;
         if (this.#now() >= expiresAt) {
           await this.cancelPairing();
-          throw new MastError("pairing_expired", "no device answered before the pairing code expired");
+          throw new KilljoyError("pairing_expired", "no device answered before the pairing code expired");
         }
         const retryAfterMs = error instanceof RelayError ? (error.retryAfterMs ?? 0) : 0;
         const waitMs = Math.min(Math.max(pollMs, retryAfterMs), Math.max(0, expiresAt - this.#now()));
@@ -666,11 +666,11 @@ export class MastClient {
       grant.sign_key !== this.identity.signKeyB64 ||
       grant.enc_key !== this.identity.encKeyB64
     ) {
-      throw new MastError("client_mismatch", "the pairing response carries a grant for another client");
+      throw new KilljoyError("client_mismatch", "the pairing response carries a grant for another client");
     }
-    if (response.roots.length === 0) throw new MastError("malformed", "the pairing response names no root keys");
+    if (response.roots.length === 0) throw new KilljoyError("malformed", "the pairing response names no root keys");
     if (response.ext_stream !== undefined && !grantAllows(grant, response.ext_stream, "append")) {
-      throw new MastError("malformed", "the pairing response names a stream of its own that the grant can't append to");
+      throw new KilljoyError("malformed", "the pairing response names a stream of its own that the grant can't append to");
     }
     const stored: StoredAccount = {
       // The relay this client reached the mailbox on is the one it keeps using.
@@ -714,7 +714,7 @@ export class MastClient {
     rawBundle: AccountBundle,
     options: { name: string; expiresInMs?: number },
   ): Promise<Access> {
-    if (this.#joined) throw new MastError("invalid_argument", "this client has already joined an account");
+    if (this.#joined) throw new KilljoyError("invalid_argument", "this client has already joined an account");
     const admitted = await admitWithBundle(rawBundle, {
       target: {
         client: this.identity.client,
@@ -750,9 +750,9 @@ export class MastClient {
     rawAdmitted: AdmittedRecord,
     options: { name?: string } = {},
   ): Promise<Access> {
-    if (this.#joined) throw new MastError("invalid_argument", "this client has already joined an account");
+    if (this.#joined) throw new KilljoyError("invalid_argument", "this client has already joined an account");
     const admitted = AdmittedRecordSchema.parse(rawAdmitted, "admitted");
-    if (admitted.roots.length === 0) throw new MastError("malformed", "the admission record names no root keys");
+    if (admitted.roots.length === 0) throw new KilljoyError("malformed", "the admission record names no root keys");
     // Validate the account secret before attaching.
     AccountSecret.fromB64(admitted.account_secret);
 
@@ -775,13 +775,13 @@ export class MastClient {
         joined.grant.sign_key !== this.identity.signKeyB64 ||
         joined.grant.enc_key !== this.identity.encKeyB64
       ) {
-        throw new MastError("client_mismatch", "the relay's grant does not match this client's keys");
+        throw new KilljoyError("client_mismatch", "the relay's grant does not match this client's keys");
       }
       if (joined.grant.person !== admitted.person) {
-        throw new MastError("malformed", "the admission record's person does not match the registered grant");
+        throw new KilljoyError("malformed", "the admission record's person does not match the registered grant");
       }
       if (!grantAllows(joined.grant, admitted.ext_stream, "append")) {
-        throw new MastError("malformed", "the admission record names a stream that the grant can't append to");
+        throw new KilljoyError("malformed", "the admission record names a stream that the grant can't append to");
       }
       await this.#storage.set(KEY_ACCOUNT, JSON.stringify(joined.stored));
       await this.cancelPairing();
@@ -822,7 +822,7 @@ export class MastClient {
 
   async #load(options: { joining?: boolean } = {}): Promise<Access> {
     const joined = this.#joined;
-    if (!joined) throw new MastError("not_joined", "this client has not joined an account: pair it first");
+    if (!joined) throw new KilljoyError("not_joined", "this client has not joined an account: pair it first");
     const { relay, stored } = joined;
     const problems: string[] = [];
     let listed;
@@ -859,7 +859,7 @@ export class MastClient {
         disputes.length > 0
           ? disputes
           : [earliest === undefined ? "it lists no version 2 grant" : `the earliest version 2 grant it lists was registered at ${earliest}`];
-      throw new MastError(
+      throw new KilljoyError(
         "cut_off_disputed",
         `the relay's grant listing contradicts the cut-off ${stored.first_v2} the admitting device handed over, so this client didn't join: ${problems.join("; ")}`,
       );
@@ -882,7 +882,7 @@ export class MastClient {
     // must not make a grant registered a moment ago look like it isn't yet.
     const now = Math.max(relay.now(), grants.latestRegistration());
     const grant = grants.grantAt(this.identity.client, now);
-    if (!grant) throw new MastError("revoked", "this client holds no valid grant: it was revoked, or it expired");
+    if (!grant) throw new KilljoyError("revoked", "this client holds no valid grant: it was revoked, or it expired");
 
     const core = new Map<string, { class: StreamClass; device?: string }>();
     for (const streamClass of ["summary", "rules", "state"] as const) {
@@ -908,7 +908,7 @@ export class MastClient {
         // Judged now, as devices do: the issuer must still be a device that
         // may issue. Only such a key is safe to encrypt to.
         const payload = grants.verifyStreamKey(record, now);
-        if (payload.stream !== stream || payload.epoch !== epoch) throw new MastError("malformed", "record is for another stream or epoch");
+        if (payload.stream !== stream || payload.epoch !== epoch) throw new KilljoyError("malformed", "record is for another stream or epoch");
         encKey = parseEncKey(payload.enc_key);
         entry.verified.set(epoch, encKey);
       } catch (error) {
@@ -938,13 +938,13 @@ export class MastClient {
             const key = unwrapStreamKey(this.identity, wrapped, stream, epoch);
             // The wrap is not signed, so anyone could have made it. It is
             // only the stream's key if it matches the signed record.
-            if (!equalBytes(key.publicKey, encKey)) throw new MastError("decrypt", "wrapped key is not the announced one");
+            if (!equalBytes(key.publicKey, encKey)) throw new KilljoyError("decrypt", "wrapped key is not the announced one");
             state(stream).keys.set(epoch, key);
           } catch (error) {
             if (error instanceof RelayError && error.relayCode === "not_found") {
               problems.push(`no key of ${stream} epoch ${epoch} has been wrapped to this client`);
             } else if (
-              (error instanceof MastError && error.code === "transport") ||
+              (error instanceof KilljoyError && error.code === "transport") ||
               (error instanceof RelayError && error.retryable)
             ) {
               throw error;
@@ -980,7 +980,7 @@ export class MastClient {
   /** Turns the relay's refusal of this client into the `revoked` error. */
   #refused(error: unknown): unknown {
     if (error instanceof RelayError && error.relayCode === "unauthenticated") {
-      return new MastError("revoked", `the relay no longer accepts this client: ${error.message}`, { cause: error });
+      return new KilljoyError("revoked", `the relay no longer accepts this client: ${error.message}`, { cause: error });
     }
     return error;
   }
@@ -1090,7 +1090,7 @@ export class MastClient {
       } else if (STREAM_ID.test(selector)) {
         matches = [{ stream: selector } as StreamAccess];
       } else {
-        throw new MastError("invalid_argument", `not a stream id or class: ${selector}`);
+        throw new KilljoyError("invalid_argument", `not a stream id or class: ${selector}`);
       }
       for (const { stream } of matches) {
         if (!grantAllows(joined.grant, stream, op)) {
@@ -1109,7 +1109,7 @@ export class MastClient {
   }
 
   /** Verifies and decrypts one envelope, or says why not. */
-  #decode(joined: Joined, envelope: Envelope): MastEvent | SkippedEvent {
+  #decode(joined: Joined, envelope: Envelope): KilljoyEvent | SkippedEvent {
     const skip = (reason: SkipReason, text: string): SkippedEvent => ({
       id: envelope.id,
       stream: envelope.stream,
@@ -1126,7 +1126,7 @@ export class MastClient {
       // The sender's grant is judged at the time the relay received the event.
       grant = joined.grants.verifyEvent(envelope, envelope.received);
     } catch (error) {
-      const reason = error instanceof MastError && error.code === "not_authorized" ? "not_authorized" : "bad_signature";
+      const reason = error instanceof KilljoyError && error.code === "not_authorized" ? "not_authorized" : "bad_signature";
       return skip(reason, message(error));
     }
     const key = joined.streams.get(envelope.stream)?.keys.get(envelope.epoch);
@@ -1135,7 +1135,7 @@ export class MastClient {
     try {
       body = openEvent(envelope, key);
     } catch (error) {
-      const reason = error instanceof MastError && error.code === "malformed" ? "malformed" : "decrypt";
+      const reason = error instanceof KilljoyError && error.code === "malformed" ? "malformed" : "decrypt";
       return skip(reason, message(error));
     }
     if (envelope.slot !== undefined && !mayHaveSlot(body.type)) {
@@ -1171,11 +1171,11 @@ export class MastClient {
    * know may only mean its view is old, so it reloads and tries again before
    * giving up on the event.
    */
-  async #decodeAll(envelopes: Envelope[], options: ReadOptions, streams: Set<string> | undefined): Promise<MastEvent[]> {
+  async #decodeAll(envelopes: Envelope[], options: ReadOptions, streams: Set<string> | undefined): Promise<KilljoyEvent[]> {
     const joined = this.#need();
     let results = envelopes.map((envelope) => this.#decode(joined, envelope));
     for (const wait of [0, 400, 1_500]) {
-      const stale = (result: MastEvent | SkippedEvent, index: number): boolean => {
+      const stale = (result: KilljoyEvent | SkippedEvent, index: number): boolean => {
         if (!("reason" in result) || (result.reason !== "not_authorized" && result.reason !== "no_key")) return false;
         const received = envelopes[index]!.received ?? 0;
         // Newer than the last load: the grant or key may simply not be
@@ -1188,7 +1188,7 @@ export class MastClient {
       await this.refresh();
       results = results.map((result, index) => (stale(result, index) ? this.#decode(joined, envelopes[index]!) : result));
     }
-    const events: MastEvent[] = [];
+    const events: KilljoyEvent[] = [];
     for (const result of results) {
       if ("reason" in result) options.onSkip?.(result);
       else if (streams && !streams.has(result.stream)) continue;
@@ -1207,8 +1207,8 @@ export class MastClient {
    * yields events whose `data` is a `Total`.
    */
   events<K extends CoreEventType>(options: ReadOptions<K> & { types: readonly K[] }): AsyncGenerator<CoreEvent<K>, void, void>;
-  events(options?: ReadOptions): AsyncGenerator<MastEvent, void, void>;
-  async *events(options: ReadOptions = {}): AsyncGenerator<MastEvent, void, void> {
+  events(options?: ReadOptions): AsyncGenerator<KilljoyEvent, void, void>;
+  async *events(options: ReadOptions = {}): AsyncGenerator<KilljoyEvent, void, void> {
     const joined = this.#need();
     const streams = this.#select(joined, options.streams, "read");
     let after = options.after ?? 0;
@@ -1253,7 +1253,7 @@ export class MastClient {
               await options.onEvent(event);
             }
           } catch (error) {
-            finish(error instanceof MastError ? error : new MastError("transport", message(error), { cause: error }));
+            finish(error instanceof KilljoyError ? error : new KilljoyError("transport", message(error), { cause: error }));
           }
         });
       },
@@ -1266,13 +1266,13 @@ export class MastClient {
     });
     const reload = () => {
       this.refresh().catch((error: unknown) => {
-        if (error instanceof MastError && error.code === "revoked") finish(error);
+        if (error instanceof KilljoyError && error.code === "revoked") finish(error);
       });
     };
     const timer = setInterval(reload, options.refreshMs ?? 5 * 60_000);
-    let resolveEnded!: (error: MastError | undefined) => void;
-    const ended = new Promise<MastError | undefined>((resolve) => (resolveEnded = resolve));
-    const finish = (error: MastError | undefined) => {
+    let resolveEnded!: (error: KilljoyError | undefined) => void;
+    const ended = new Promise<KilljoyError | undefined>((resolve) => (resolveEnded = resolve));
+    const finish = (error: KilljoyError | undefined) => {
       if (closed) return;
       closed = true;
       clearInterval(timer);
@@ -1301,12 +1301,12 @@ export class MastClient {
    * loop closes the subscription. It throws when the client is revoked.
    */
   live<K extends CoreEventType>(options: ReadOptions<K> & { types: readonly K[] }): AsyncGenerator<CoreEvent<K>, void, void>;
-  live(options?: ReadOptions & { signal?: AbortSignal }): AsyncGenerator<MastEvent, void, void>;
-  async *live(options: ReadOptions & { signal?: AbortSignal } = {}): AsyncGenerator<MastEvent, void, void> {
-    const pending: MastEvent[] = [];
+  live(options?: ReadOptions & { signal?: AbortSignal }): AsyncGenerator<KilljoyEvent, void, void>;
+  async *live(options: ReadOptions & { signal?: AbortSignal } = {}): AsyncGenerator<KilljoyEvent, void, void> {
+    const pending: KilljoyEvent[] = [];
     let wake: (() => void) | undefined;
     let done = false;
-    let failure: MastError | undefined;
+    let failure: KilljoyError | undefined;
     const subscription = this.subscribe({
       ...options,
       onEvent: (event) => {
@@ -1348,11 +1348,11 @@ export class MastClient {
       throw new NotAllowedError(`append on ${kind} stream ${stream}`, this.#has(joined));
     }
     if (options.slot !== undefined && !mayHaveSlot(type)) {
-      throw new MastError("invalid_argument", `a ${type} event may not carry a slot: devices would refuse it`);
+      throw new KilljoyError("invalid_argument", `a ${type} event may not carry a slot: devices would refuse it`);
     }
     const verified = joined.streams.get(stream)?.verified;
     if (!verified || verified.size === 0) {
-      throw new MastError("no_stream_key", `no verified key is known for stream ${stream}, so nothing can be encrypted to it`);
+      throw new KilljoyError("no_stream_key", `no verified key is known for stream ${stream}, so nothing can be encrypted to it`);
     }
     const epoch = Math.max(...verified.keys());
     const envelope = sealEvent({
@@ -1374,7 +1374,7 @@ export class MastClient {
     if (!accepted) {
       const code = response.rejected.find((entry) => entry.id === envelope.id)?.code;
       if (isRelayErrorCode(code)) throw new RelayError(code, RELAY_ERROR_STATUS[code], `the relay rejected the event`);
-      throw new MastError("invalid_response", "the relay neither accepted nor rejected the event");
+      throw new KilljoyError("invalid_response", "the relay neither accepted nor rejected the event");
     }
     return { id: envelope.id, stream, seq: accepted.seq, received: accepted.received };
   }
@@ -1387,7 +1387,7 @@ export class MastClient {
    */
   async publish(type: string, data: unknown = null, options: PublishOptions = {}): Promise<Published> {
     if (!APP_EVENT_TYPE.test(type)) {
-      throw new MastError(
+      throw new KilljoyError(
         "invalid_argument",
         `"${type}" is not an app event type: use app.<name>/<event> in lower case. Core events have their own methods.`,
       );
@@ -1411,7 +1411,7 @@ export class MastClient {
       parsed = Rule.parse({ ...rule, id: rule.id ?? newRuleId(), owner: rule.owner ?? person, subject: rule.subject ?? person }, "rule");
     } catch (error) {
       // The caller's rule is wrong, not something received.
-      throw new MastError("invalid_argument", `invalid rule: ${message(error)}`, { cause: error });
+      throw new KilljoyError("invalid_argument", `invalid rule: ${message(error)}`, { cause: error });
     }
     if (!explicitVersion) {
       parsed.min_version = Math.max(parsed.min_version, requiredRuleVersion(parsed));
@@ -1436,7 +1436,7 @@ export class MastClient {
       proposal.mapping === undefined &&
       proposal.place === undefined
     ) {
-      throw new MastError("invalid_argument", "a proposal needs a rule to add, the id of one to retire, a mapping, or a place");
+      throw new KilljoyError("invalid_argument", "a proposal needs a rule to add, the id of one to retire, a mapping, or a place");
     }
     const mapping = proposal.mapping === undefined ? undefined : parseMapping(proposal.mapping);
     const place = proposal.place === undefined ? undefined : parsePlace(proposal.place);
@@ -1509,7 +1509,7 @@ export class MastClient {
    * the person instead.
    */
   async retire(ruleId: string, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<Published> {
-    if (!RULE_ID.test(ruleId)) throw new MastError("invalid_argument", `not a rule id: ${ruleId}`);
+    if (!RULE_ID.test(ruleId)) throw new KilljoyError("invalid_argument", `not a rule id: ${ruleId}`);
     const joined = await this.#fresh();
     const has = this.#has(joined);
     if (!joined.grant.rules?.retire) throw new NotAllowedError("the rule capability retire", has);
@@ -1523,7 +1523,7 @@ export class MastClient {
    * it takes effect at once.
    */
   async cancelRetirement(retireEventId: string, options: Omit<PublishOptions, "stream" | "slot"> = {}): Promise<Published> {
-    if (!EVENT_ID.test(retireEventId)) throw new MastError("invalid_argument", `not an event id: ${retireEventId}`);
+    if (!EVENT_ID.test(retireEventId)) throw new KilljoyError("invalid_argument", `not an event id: ${retireEventId}`);
     const joined = await this.#fresh();
     const has = this.#has(joined);
     if (!joined.grant.rules?.retire) throw new NotAllowedError("the rule capability retire", has);
@@ -1728,20 +1728,20 @@ export class MastClient {
     options: Omit<PublishOptions, "stream" | "slot"> = {},
   ): Promise<Published> {
     if (!EVENT_ID.test(requestEventId)) {
-      throw new MastError("invalid_argument", `not an event id: ${requestEventId}`);
+      throw new KilljoyError("invalid_argument", `not an event id: ${requestEventId}`);
     }
     const note = answer.note?.trim() || undefined;
     if (note !== undefined && [...note].length > MAX_UNLOCK_NOTE_CHARS) {
-      throw new MastError("invalid_argument", `note must be at most ${MAX_UNLOCK_NOTE_CHARS} characters`);
+      throw new KilljoyError("invalid_argument", `note must be at most ${MAX_UNLOCK_NOTE_CHARS} characters`);
     }
     const requests = await this.listUnlockRequests({ forMe: false });
     const req = requests.find((r) => r.event === requestEventId);
     if (!req) {
-      throw new MastError("invalid_argument", `no unlock request ${requestEventId}`);
+      throw new KilljoyError("invalid_argument", `no unlock request ${requestEventId}`);
     }
     if (!req.canAnswer) {
       if (req.status !== "open") {
-        throw new MastError("invalid_argument", `unlock request ${requestEventId} is ${req.status}`);
+        throw new KilljoyError("invalid_argument", `unlock request ${requestEventId} is ${req.status}`);
       }
       throw new NotAllowedError(`answer unlock request for rule ${req.rule}`, this.#has(this.#need()));
     }
@@ -1770,11 +1770,11 @@ export class MastClient {
     options: Omit<PublishOptions, "stream" | "slot"> & { note?: string } = {},
   ): Promise<Published> {
     if (!RULE_ID.test(ruleId)) {
-      throw new MastError("invalid_argument", `not a rule id: ${ruleId}`);
+      throw new KilljoyError("invalid_argument", `not a rule id: ${ruleId}`);
     }
     const note = options.note?.trim() || undefined;
     if (note !== undefined && [...note].length > MAX_UNLOCK_NOTE_CHARS) {
-      throw new MastError("invalid_argument", `note must be at most ${MAX_UNLOCK_NOTE_CHARS} characters`);
+      throw new KilljoyError("invalid_argument", `note must be at most ${MAX_UNLOCK_NOTE_CHARS} characters`);
     }
     const joined = await this.#fresh();
     const data = UnlockAnswer.parse(
@@ -1852,17 +1852,17 @@ function parseMapping(mapping: Mapping): Mapping {
   try {
     parsed = Mapping.parse(mapping, "mapping");
   } catch (error) {
-    throw new MastError("invalid_argument", `invalid mapping: ${message(error)}`, { cause: error });
+    throw new KilljoyError("invalid_argument", `invalid mapping: ${message(error)}`, { cause: error });
   }
   const m = parsed.member;
   const names =
     "app" in m ? [m.app] : "domain" in m ? [m.domain] : "service" in m ? [m.service] : "section" in m ? [m.section.service, m.section.section] : null;
   if (names === null) {
-    throw new MastError("invalid_argument", "invalid mapping: the member must be an app, a domain, a service or a section");
+    throw new KilljoyError("invalid_argument", "invalid mapping: the member must be an app, a domain, a service or a section");
   }
   const label = "category" in parsed.label ? parsed.label.category : parsed.label.service;
   if ([...names, label].some((n) => n.trim() === "")) {
-    throw new MastError("invalid_argument", "invalid mapping: a name is empty");
+    throw new KilljoyError("invalid_argument", "invalid mapping: a name is empty");
   }
   return parsed;
 }
@@ -1872,21 +1872,21 @@ function parsePlace(place: Place): Place {
   try {
     parsed = Place.parse(place, "place");
   } catch (error) {
-    throw new MastError("invalid_argument", `invalid place: ${message(error)}`, { cause: error });
+    throw new KilljoyError("invalid_argument", `invalid place: ${message(error)}`, { cause: error });
   }
   if (!parsed.name.trim() || parsed.name !== parsed.name.trim()) {
-    throw new MastError("invalid_argument", "place name must be non-empty with no surrounding whitespace");
+    throw new KilljoyError("invalid_argument", "place name must be non-empty with no surrounding whitespace");
   }
   if (parsed.zone.kind === "circle") {
     const { lat, lon, radius_m } = parsed.zone;
     if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon) || lon < -180 || lon > 180) {
-      throw new MastError("invalid_argument", "circle latitude/longitude out of range");
+      throw new KilljoyError("invalid_argument", "circle latitude/longitude out of range");
     }
     if (!Number.isFinite(radius_m) || radius_m <= 0 || radius_m > 100_000) {
-      throw new MastError("invalid_argument", "circle radius_m must be between 0 and 100000");
+      throw new KilljoyError("invalid_argument", "circle radius_m must be between 0 and 100000");
     }
   } else if (!parsed.zone.ssid.trim()) {
-    throw new MastError("invalid_argument", "Wi-Fi SSID must not be empty");
+    throw new KilljoyError("invalid_argument", "Wi-Fi SSID must not be empty");
   }
   return parsed;
 }
@@ -2023,7 +2023,7 @@ interface KeeperContext {
 
 function refusedError(error: unknown): unknown {
   if (error instanceof RelayError && error.relayCode === "unauthenticated") {
-    return new MastError("revoked", `the relay no longer accepts this client: ${error.message}`, { cause: error });
+    return new KilljoyError("revoked", `the relay no longer accepts this client: ${error.message}`, { cause: error });
   }
   return error;
 }
@@ -2049,7 +2049,7 @@ async function withKeeperContext<T>(
   fn: (ctx: KeeperContext) => Promise<T>,
 ): Promise<T> {
   const bundle = AccountBundleSchema.parse(rawBundle, "bundle");
-  if (bundle.roots.length === 0) throw new MastError("malformed", "the bundle names no root keys");
+  if (bundle.roots.length === 0) throw new KilljoyError("malformed", "the bundle names no root keys");
   const secret = AccountSecret.fromB64(bundle.account_secret);
 
   const keeperSignSeed = fromB64Exact("keeper sign_key", bundle.keeper.sign_key, 32);
@@ -2058,7 +2058,7 @@ async function withKeeperContext<T>(
   try {
     keeperIdentity = Identity.fromSeeds(keeperSignSeed, keeperEncSecret);
     if (keeperIdentity.client !== bundle.keeper.client) {
-      throw new MastError("client_mismatch", "bundle keeper key does not match keeper client id");
+      throw new KilljoyError("client_mismatch", "bundle keeper key does not match keeper client id");
     }
     const bundleGrant = parseSigned(GRANT, bundle.keeper.grant, bundle.account).payload;
     if (
@@ -2069,7 +2069,7 @@ async function withKeeperContext<T>(
       bundleGrant.kind !== "device" ||
       !bundleGrant.issue
     ) {
-      throw new MastError("malformed", "bundle carries an invalid keeper grant");
+      throw new KilljoyError("malformed", "bundle carries an invalid keeper grant");
     }
 
     const keeperRelay = new RelayClient({
@@ -2095,7 +2095,7 @@ async function withKeeperContext<T>(
       try {
         grants.addGrant(grant, registered_at);
       } catch {
-        // Invalid grants are ignored, same as `MastClient.#load`.
+        // Invalid grants are ignored, same as `KilljoyClient.#load`.
       }
     }
     const disputes = grants.takeDisputes();
@@ -2105,7 +2105,7 @@ async function withKeeperContext<T>(
         disputes.length > 0
           ? disputes
           : [earliest === undefined ? "it lists no version 2 grant" : `the earliest version 2 grant it lists was registered at ${earliest}`];
-      throw new MastError(
+      throw new KilljoyError(
         "cut_off_disputed",
         `the relay's grant listing contradicts the cut-off ${bundle.first_v2} in the bundle, so this client didn't join: ${detail.join("; ")}`,
       );
@@ -2121,7 +2121,7 @@ async function withKeeperContext<T>(
     const now = Math.max(keeperRelay.now(), grants.latestRegistration());
     const keeperGrant = grants.grantAt(keeperIdentity.client, now);
     if (!keeperGrant || keeperGrant.kind !== "device" || !keeperGrant.issue || keeperGrant.person !== bundle.person) {
-      throw new MastError("revoked", "the sign-in keeper is no longer valid on this account");
+      throw new KilljoyError("revoked", "the sign-in keeper is no longer valid on this account");
     }
 
     return await fn({ bundle, secret, keeperIdentity, keeperRelay, grants, records, keeperGrant, now });
@@ -2166,7 +2166,7 @@ function collectExtStreams(records: readonly StreamKeyRecord[], grants: GrantSet
 function addStreamOp(streams: Record<string, StreamOp[]>, stream: string, op: StreamOp): void {
   const ops = (streams[stream] ??= []);
   if (!ops.includes(op)) ops.push(op);
-  // Keep canonical order: append before read (matches Mast core and existing grants).
+  // Keep canonical order: append before read (matches Killjoy core and existing grants).
   if (ops.length === 2 && ops[0] === "read" && ops[1] === "append") {
     ops[0] = "append";
     ops[1] = "read";
@@ -2275,9 +2275,9 @@ async function publishKeeperDirectory(
  */
 export async function admitWithBundle(rawBundle: AccountBundle, options: AdmitWithBundleOptions): Promise<AdmittedRecord> {
   const { target, access } = options;
-  if (!CLIENT_ID.test(target.client)) throw new MastError("malformed", `invalid target client id: ${target.client}`);
+  if (!CLIENT_ID.test(target.client)) throw new KilljoyError("malformed", `invalid target client id: ${target.client}`);
   if (target.kind !== "app" && target.kind !== "agent") {
-    throw new MastError("invalid_argument", 'target.kind must be "app" or "agent"');
+    throw new KilljoyError("invalid_argument", 'target.kind must be "app" or "agent"');
   }
   const targetSignKey = parseSignKey(target.sign_key);
   checkClient(targetSignKey, target.client);
@@ -2420,16 +2420,16 @@ export async function renewWithBundle(
   targetClient: string,
   options: RenewWithBundleOptions = {},
 ): Promise<AdmittedRecord> {
-  if (!CLIENT_ID.test(targetClient)) throw new MastError("malformed", `invalid target client id: ${targetClient}`);
+  if (!CLIENT_ID.test(targetClient)) throw new KilljoyError("malformed", `invalid target client id: ${targetClient}`);
 
   return withKeeperContext(rawBundle, options, async (ctx) => {
     const { bundle, secret, keeperIdentity, keeperRelay, grants, records, keeperGrant, now } = ctx;
     const current = grants.grantAt(targetClient, now);
     if (!current) {
-      throw new MastError("revoked", "this connection is no longer valid on this account");
+      throw new KilljoyError("revoked", "this connection is no longer valid on this account");
     }
     if (current.kind === "device") {
-      throw new MastError("invalid_argument", "only app or agent connections can be renewed");
+      throw new KilljoyError("invalid_argument", "only app or agent connections can be renewed");
     }
     const targetEncKey = parseEncKey(current.enc_key);
     const core = coreStreamSet(secret, grants);
@@ -2519,7 +2519,7 @@ export async function revokeWithBundle(
   targetClient: string,
   options: BundleNetworkOptions = {},
 ): Promise<void> {
-  if (!CLIENT_ID.test(targetClient)) throw new MastError("malformed", `invalid target client id: ${targetClient}`);
+  if (!CLIENT_ID.test(targetClient)) throw new KilljoyError("malformed", `invalid target client id: ${targetClient}`);
   await withKeeperContext(rawBundle, options, async (ctx) => {
     const revocation = signPayload(ctx.keeperIdentity, REVOCATION, {
       v: 1,

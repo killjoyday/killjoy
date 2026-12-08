@@ -1,12 +1,12 @@
-# Manual deployment workflow for the Mast Cloudflare Worker relay.
+# Manual deployment workflow for the Killjoy Cloudflare Worker relay.
 #
 # Never runs on push or pull_request; trigger manually from the Actions tab
 # (workflow_dispatch) after changes to `relay/` have landed on `main`.
 #
 # Required repository or environment (`relay-production`) secrets:
 #   - CLOUDFLARE_API_TOKEN   API token scoped to Workers Scripts:Edit and
-#                            Account Settings:Read for the Mast account.
-#   - CLOUDFLARE_ACCOUNT_ID  Cloudflare account ID hosting `mast-relay`.
+#                            Account Settings:Read for the Killjoy account.
+#   - CLOUDFLARE_ACCOUNT_ID  Cloudflare account ID hosting `killjoy-relay`.
 #
 # Runtime Worker secrets such as `SIGNUP_TOKEN` are kept in Cloudflare (managed
 # via `pnpm exec wrangler secret put SIGNUP_TOKEN` — see `relay/README.md`) and
@@ -31,7 +31,7 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy Mast relay
+    name: Deploy Killjoy relay
     runs-on: ubuntu-latest
     environment: relay-production
     permissions:

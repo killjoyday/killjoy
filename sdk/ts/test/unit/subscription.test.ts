@@ -2,7 +2,7 @@
 // from the last event, backoff, pings, and the two ways it ends for good.
 
 import { describe, expect, test } from "vitest";
-import { type Envelope, Identity, MastError, RelayClient, RelayError, type WebSocketLike, newAccountId, stripAuthQuery } from "../../src/index.ts";
+import { type Envelope, Identity, KilljoyError, RelayClient, RelayError, type WebSocketLike, newAccountId, stripAuthQuery } from "../../src/index.ts";
 import { parseRetryAfterMs } from "../../src/relay.ts";
 
 class FakeSocket implements WebSocketLike {
@@ -87,7 +87,7 @@ describe("subscription", () => {
     const url = new URL(sockets[0]!.url);
     expect(url.protocol).toBe("wss:");
     expect(url.pathname).toBe(`/base/v1/accounts/${account}/subscribe`);
-    expect(url.searchParams.get("mast_client")).toBe(relay.identity.client);
+    expect(url.searchParams.get("killjoy_client")).toBe(relay.identity.client);
     const stripped = stripAuthQuery(url.pathname + url.search);
     expect(stripped?.pathAndQuery).toBe(`/base/v1/accounts/${account}/subscribe?after=7`);
     expect(stripped?.auth.client).toBe(relay.identity.client);
@@ -233,7 +233,7 @@ describe("subscription", () => {
     sockets[0]!.hello();
     sockets[0]!.emit("close", { code: 4003, reason: "client no longer has a valid grant" });
     const ended = await subscription.ended;
-    expect(ended).toBeInstanceOf(MastError);
+    expect(ended).toBeInstanceOf(KilljoyError);
     expect(ended?.code).toBe("revoked");
     await tick(10);
     expect(sockets).toHaveLength(1);

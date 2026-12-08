@@ -1,5 +1,5 @@
 // Storage in one JSON file, for Node, Bun and Deno. This is the only module
-// of the SDK that uses Node APIs; import it as `@mast/client/file`.
+// of the SDK that uses Node APIs; import it as `@killjoy/client/file`.
 //
 // The file holds the client's private keys. It is created readable by its
 // owner only (mode 0600) and replaced atomically, so a crash never leaves
@@ -7,7 +7,7 @@
 
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { MastError } from "./errors.ts";
+import { KilljoyError } from "./errors.ts";
 import type { Storage } from "./storage.ts";
 
 export class FileStorage implements Storage {
@@ -34,10 +34,10 @@ export class FileStorage implements Storage {
       parsed = JSON.parse(text);
     } catch {
       // Refuse to carry on: writing would replace a file that may hold an identity.
-      throw new MastError("malformed", `${this.path} is not a Mast client file (not JSON)`);
+      throw new KilljoyError("malformed", `${this.path} is not a Killjoy client file (not JSON)`);
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      throw new MastError("malformed", `${this.path} is not a Mast client file`);
+      throw new KilljoyError("malformed", `${this.path} is not a Killjoy client file`);
     }
     const values = new Map<string, string>();
     for (const [key, value] of Object.entries(parsed)) {

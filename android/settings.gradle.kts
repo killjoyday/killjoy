@@ -14,7 +14,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "mast"
+rootProject.name = "killjoy"
 include(":app")
 // A test app for mini viewers, see miniviewer/build.gradle.kts.
 include(":miniviewer")

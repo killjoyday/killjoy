@@ -60,7 +60,7 @@ export function redirectResponse(location: string, status: 302 | 303 = 302, setC
 }
 
 export function authCookieName(url: URL): string {
-  return url.protocol === "https:" ? "__Host-mast-auth" : "mast-auth";
+  return url.protocol === "https:" ? "__Host-killjoy-auth" : "killjoy-auth";
 }
 
 export function makeAuthCookie(url: URL, value: string, maxAgeSeconds: number): string {

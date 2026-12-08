@@ -4,8 +4,8 @@ import {
   EncKeyPair,
   GRANT,
   Identity,
-  MastClient,
-  type MastError,
+  KilljoyClient,
+  type KilljoyError,
   MemoryStorage,
   STREAM_KEY,
   base32,
@@ -54,7 +54,7 @@ async function createAgentLink(
   const id = base32(idBytes);
   const linkKey = EncKeyPair.generate();
   const agentStorage = new MemoryStorage();
-  const agent = await MastClient.open({ storage: agentStorage });
+  const agent = await KilljoyClient.open({ storage: agentStorage });
 
   const res = await page.request.post(`${baseURL}/__dev/agent-links`, {
     data: {
@@ -88,7 +88,7 @@ test.describe("browser flows: agent consent, real relay admission, Connections r
       });
     });
 
-    // 1. Set up a real Mast account on the local relay with one device + one existing app ext stream.
+    // 1. Set up a real Killjoy account on the local relay with one device + one existing app ext stream.
     const device = await TestDevice.createAccount({
       relay: RELAY_URL,
       signupToken: "test",
@@ -100,7 +100,7 @@ test.describe("browser flows: agent consent, real relay admission, Connections r
       domain: "example.org",
     });
 
-    const workoutApp = await MastClient.open({ storage: new MemoryStorage() });
+    const workoutApp = await KilljoyClient.open({ storage: new MemoryStorage() });
     const workoutCode = await workoutApp.startPairing({ relay: RELAY_URL, name: "Workout", kind: "app" });
     const workoutAdmitted = await device.admit(workoutCode.code, { read: ["summary"] });
     await workoutApp.waitForAdmission({ pollMs: 50 });
@@ -182,7 +182,7 @@ test.describe("browser flows: agent consent, real relay admission, Connections r
       },
     ];
 
-    let claudeAgent!: MastClient;
+    let claudeAgent!: KilljoyClient;
     for (const c of cases) {
       const link = await createAgentLink(page, baseURL!, { name: c.name, host: c.host });
       await page.goto(`/link/${link.id}`);
@@ -331,7 +331,7 @@ test.describe("browser flows: agent consent, real relay admission, Connections r
     // 5. Disconnect Claude on /account -> keeper revokes it on the relay and row is removed.
     await claudeRow.locator("[data-disconnect-connection]").click();
     await expect(claudeRow).toHaveCount(0, { timeout: 15_000 });
-    await expect(claudeAgent.refresh()).rejects.toMatchObject({ code: "revoked" } satisfies Partial<MastError>);
+    await expect(claudeAgent.refresh()).rejects.toMatchObject({ code: "revoked" } satisfies Partial<KilljoyError>);
 
     await context.close();
   });

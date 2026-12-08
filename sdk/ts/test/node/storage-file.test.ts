@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, expect, test } from "vitest";
-import { MastClient } from "../../src/index.ts";
+import { KilljoyClient } from "../../src/index.ts";
 import { FileStorage } from "../../src/storage-file.ts";
 
 // Under the package, not the shared /tmp.
@@ -23,8 +23,8 @@ test("file storage writes one private file and reads it back", async () => {
 
 test("a client's identity survives in a file", async () => {
   const path = join(dir, "identity.json");
-  const first = await MastClient.open({ storage: new FileStorage(path) });
-  const again = await MastClient.open({ storage: new FileStorage(path) });
+  const first = await KilljoyClient.open({ storage: new FileStorage(path) });
+  const again = await KilljoyClient.open({ storage: new FileStorage(path) });
   expect(again.clientId).toBe(first.clientId);
 });
 
@@ -32,7 +32,7 @@ test("a file that is not a client file is refused, not overwritten", async () =>
   const path = join(dir, "other.json");
   await writeFile(path, "important notes, not JSON");
   const storage = new FileStorage(path);
-  await expect(storage.get("a")).rejects.toThrow(/not a Mast client file/);
-  await expect(storage.set("a", "1")).rejects.toThrow(/not a Mast client file/);
+  await expect(storage.get("a")).rejects.toThrow(/not a Killjoy client file/);
+  await expect(storage.set("a", "1")).rejects.toThrow(/not a Killjoy client file/);
   expect(await readFile(path, "utf8")).toBe("important notes, not JSON");
 });

@@ -34,7 +34,7 @@ async function shoot(name: string): Promise<void> {
 test.beforeAll(async ({ browser }) => {
   device = new Device('laptop');
   await device.start();
-  await device.mast('account', 'create', '--relay', RELAY, '--signup-token', SIGNUP_TOKEN, '--device-name', 'laptop');
+  await device.killjoy('account', 'create', '--relay', RELAY, '--signup-token', SIGNUP_TOKEN, '--device-name', 'laptop');
   for (const [app, domain] of [
     ['firefox', 'youtube.com'],
     ['org.example.chess', undefined],
@@ -44,7 +44,7 @@ test.beforeAll(async ({ browser }) => {
     device.observe({ foreground: { app, ...(domain ? { domain } : {}) } });
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
-  await device.mast('limit', '--target', 'category:video', '--per-day', '45m', '--name', 'Video budget');
+  await device.killjoy('limit', '--target', 'category:video', '--per-day', '45m', '--name', 'Video budget');
   await device.addRule({
     name: 'No chess on weekdays',
     kind: 'block',
@@ -62,13 +62,13 @@ test.afterAll(async () => {
 
 test('join', async () => {
   await page.goto('/');
-  await page.getByRole('heading', { name: 'Mast in this browser' }).waitFor();
+  await page.getByRole('heading', { name: 'Killjoy in this browser' }).waitFor();
   await shoot('join');
   await page.getByRole('button', { name: 'Get a pairing code' }).click();
   await page.locator('pre.command').waitFor();
   await shoot('pairing');
-  const code = /mast pair accept (\S+)/.exec(await page.locator('pre.command').innerText())![1]!;
-  await device.mast('pair', 'accept', code, '--kind', 'app', '--read', 'summary,rules,state,detail', '--rule-cap', 'add-block:24h,retire', '--expires', '30d', '-y');
+  const code = /killjoy pair accept (\S+)/.exec(await page.locator('pre.command').innerText())![1]!;
+  await device.killjoy('pair', 'accept', code, '--kind', 'app', '--read', 'summary,rules,state,detail', '--rule-cap', 'add-block:24h,retire', '--expires', '30d', '-y');
   await page.getByRole('heading', { name: 'Today', level: 1 }).waitFor();
 });
 

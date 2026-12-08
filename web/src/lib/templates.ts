@@ -1,6 +1,6 @@
 // The six templates, and a preview of the rule each builds so a form can
 // read it back before saving. The service builds the real rule with
-// mast_engine::templates; `templates.test.ts` checks this preview against
+// killjoy_engine::templates; `templates.test.ts` checks this preview against
 // rules Rust built from the same params (in fixtures.gen.ts).
 
 import type { Action, Condition, Matcher, Rule, Template, TemplateName, Terms, TimeMs } from '../api/types';

@@ -1,6 +1,6 @@
 // Smoke test for a deployed relay. Run with Node 22.18 or later:
 //
-//   set -a; . ~/.config/mast/relay.env; set +a; node scripts/smoke.ts
+//   set -a; . ~/.config/killjoy/relay.env; set +a; node scripts/smoke.ts
 //
 // It checks the clock, creates a throwaway account, announces a stream key,
 // opens a subscription, appends an event, reads it back and waits for it to
@@ -8,8 +8,8 @@
 
 import { createTestAccount, randomId, signEvent, signStreamKey } from "../test/client.ts";
 
-const base = process.env.MAST_RELAY_URL?.replace(/\/$/, "");
-if (!base) throw new Error("set MAST_RELAY_URL");
+const base = process.env.KILLJOY_RELAY_URL?.replace(/\/$/, "");
+if (!base) throw new Error("set KILLJOY_RELAY_URL");
 
 function check(ok: unknown, what: string): void {
   if (!ok) throw new Error(`smoke test failed: ${what}`);
@@ -19,7 +19,7 @@ function check(ok: unknown, what: string): void {
 const time = (await (await fetch(`${base}/v1/time`)).json()) as { now: number };
 check(Math.abs(time.now - Date.now()) < 60_000, `GET /v1/time (skew ${time.now - Date.now()} ms)`);
 
-const t = await createTestAccount(base, undefined, process.env.MAST_SIGNUP_TOKEN);
+const t = await createTestAccount(base, undefined, process.env.KILLJOY_SIGNUP_TOKEN);
 check(t.created.status === 201, `POST /v1/accounts (${t.created.status}) ${t.account}`);
 
 const stream = randomId("s_");

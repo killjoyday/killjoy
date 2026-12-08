@@ -9,11 +9,11 @@ import { TestDevice } from '../../sdk/ts/src/testing.ts';
 import { APP, DEPLOYED, RELAY, SIGNUP_TOKEN } from './target';
 
 // Web app sign-in flow: signs in via a bundle from a mocked accounts service
-// (no real accounts.mast.day traffic), joins as an `app` client on the local
+// (no real accounts.killjoy.day traffic), joins as an `app` client on the local
 // relay, hides the keeper from Devices, and shows the account's usage.
 
 test('signs in through a bundle, joins as an app client, and hides the keeper', async ({ browser }) => {
-  test.skip(DEPLOYED, 'sign-in test intercepts accounts.mast.day against the local relay');
+  test.skip(DEPLOYED, 'sign-in test intercepts accounts.killjoy.day against the local relay');
 
   const device = await TestDevice.createAccount({
     relay: RELAY,
@@ -33,8 +33,8 @@ test('signs in through a bundle, joins as an app client, and hides the keeper', 
   const links = new Map<string, { key: string; name: string; kind: string; purpose: string; box?: string }>();
   let expectedCheckCode = '';
 
-  // Intercept all accounts.mast.day traffic (API + popup tab) locally.
-  await context.route('https://accounts.mast.day/**', async (route) => {
+  // Intercept all accounts.killjoy.day traffic (API + popup tab) locally.
+  await context.route('https://accounts.killjoy.day/**', async (route) => {
     const req = route.request();
     const url = new URL(req.url());
     const cors = {
@@ -86,11 +86,11 @@ test('signs in through a bundle, joins as an app client, and hides the keeper', 
 
   try {
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'Mast in this browser' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Killjoy in this browser' })).toBeVisible();
     await expect(page.getByText(/accounts service holds your sign-in bundle/i)).toBeVisible();
 
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await expect(page.getByRole('heading', { name: 'Sign in to Mast' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Sign in to Killjoy' })).toBeVisible();
     await expect(page.locator('.pairing-code')).toHaveText(expectedCheckCode);
 
     // Simulate the user confirming the check code on the accounts page: seal the bundle.

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Integrated real-Chromium parity suite exercising every remaining Android
-// parity scenario against the REAL `background.ts` + WASM `mast-node` +
+// parity scenario against the REAL `background.ts` + WASM `killjoy-node` +
 // sealed IndexedDB SQLite, local Cloudflare Workers (`relay` + `accounts`),
-// real `mastd` instances, the withholding `relay-proxy`, and the TypeScript SDK.
+// real `killjoyd` instances, the withholding `relay-proxy`, and the TypeScript SDK.
 //
 // Captures screenshots into `design/extension/integrated/` at 390px and 1280px
 // (light and dark where the page follows system preference) and fails on any
@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { MastClient, MemoryStorage } from "../../sdk/ts/dist/index.js";
+import { KilljoyClient, MemoryStorage } from "../../sdk/ts/dist/index.js";
 import {
   addDomainInMatcherAdder,
   authenticateEmailAccount,
@@ -21,11 +21,11 @@ import {
   findChromiumExecutable,
   holdButton,
   launchBrowser,
-  mast,
-  mastBin,
-  mastdApi,
-  mastdBin,
-  mastJson,
+  killjoy,
+  killjoyBin,
+  killjoydApi,
+  killjoydBin,
+  killjoyJson,
   randomRuleId,
   relayProxyBin,
   repoRoot,
@@ -89,12 +89,12 @@ function earnedRule(id, domain, earnCategory, earnMinutes, opensMinutes) {
 }
 
 async function main() {
-  for (const bin of [mastBin, mastdBin, relayProxyBin]) {
+  for (const bin of [killjoyBin, killjoydBin, relayProxyBin]) {
     if (!fs.existsSync(bin)) {
-      throw new Error(`Missing ${bin}; build and pull mastd, mast, and relay-proxy first.`);
+      throw new Error(`Missing ${bin}; build and pull killjoyd, killjoy, and relay-proxy first.`);
     }
   }
-  if (!fs.existsSync(path.join(distChromium, "mast_extension_bg.wasm"))) {
+  if (!fs.existsSync(path.join(distChromium, "killjoy_extension_bg.wasm"))) {
     throw new Error(`Missing built extension in ${distChromium}; run \`pnpm run build\` first.`);
   }
 
@@ -127,7 +127,7 @@ async function main() {
 
   try {
     services = await startLocalServices(workDir, { enableDashboard: false });
-    const { relayUrl, accountsUrl, mastdSock, startMastdInstance } = services;
+    const { relayUrl, accountsUrl, killjoydSock, startKilljoydInstance } = services;
     const accountsOrigin = new URL(accountsUrl).origin;
     const baseAllowedOrigins = [new URL(relayUrl).origin, accountsOrigin];
     const onExtError = (msg) => {
@@ -138,7 +138,7 @@ async function main() {
 
     // =========================================================================
     // Part P1: Custom relay first-run -> Account attach & detach -> Devices
-    //          (admit mastd device, invite & admit new person, admit SDK agent,
+    //          (admit killjoyd device, invite & admit new person, admit SDK agent,
     //          revoke client) -> Inbox (accept & decline agent proposals) ->
     //          History, Categories, Activity with real node data
     // =========================================================================
@@ -161,7 +161,7 @@ async function main() {
       await b.controlPage.evaluate(
         (url) =>
           new Promise((resolve) => {
-            chrome.storage.local.set({ mast_accounts_url_override: url }, () => resolve());
+            chrome.storage.local.set({ killjoy_accounts_url_override: url }, () => resolve());
           }),
         accountsUrl
       );
@@ -243,10 +243,10 @@ async function main() {
       await capturePage(appPage, "account-detached");
       console.log("PASS P1.2: Attached and detached sign-in on existing account via Account screen");
 
-      // P1.3: Devices — admit a new mastd device by pairing code from extension
-      const peerDesktop = await startMastdInstance("PeerDesktop", { dashboard: false });
+      // P1.3: Devices — admit a new killjoyd device by pairing code from extension
+      const peerDesktop = await startKilljoydInstance("PeerDesktop", { dashboard: false });
       const peerPairProc = spawn(
-        mastBin,
+        killjoyBin,
         [
           "--socket",
           peerDesktop.sockPath,
@@ -268,7 +268,7 @@ async function main() {
       });
       const peerCode = await waitForCondition(() => {
         if (peerPairProc.exitCode !== null) {
-          throw new Error(`PeerDesktop mast pair start exited early: ${peerPairOut}`);
+          throw new Error(`PeerDesktop killjoy pair start exited early: ${peerPairOut}`);
         }
         const m = peerPairOut.match(/Pairing code:\s*(\S+)/);
         return m ? m[1] : null;
@@ -284,15 +284,15 @@ async function main() {
       await waitForCondition(() => peerPairProc.exitCode !== null, "PeerDesktop pairing to complete", 25_000);
       assert.equal(peerPairProc.exitCode, 0, `PeerDesktop pairing failed: ${peerPairOut}`);
       const peerStatus = await waitForCondition(() => {
-        const st = mastJson(peerDesktop.sockPath, ["status"]);
+        const st = killjoyJson(peerDesktop.sockPath, ["status"]);
         return st.account?.connected ? st : null;
       }, "PeerDesktop to connect to account", 20_000);
       assert.equal(peerStatus.account.account, rootAccountId);
       assert.equal(peerStatus.person, rootPersonId);
       await capturePage(appPage, "devices-admitted");
-      console.log("PASS P1.3: Admitted Peer Desktop mastd device from extension Devices screen");
+      console.log("PASS P1.3: Admitted Peer Desktop killjoyd device from extension Devices screen");
 
-      // P1.4: Devices — invite a new person in extension, join from mastd, admit in extension
+      // P1.4: Devices — invite a new person in extension, join from killjoyd, admit in extension
       await appPage.getByRole("button", { name: "Get invitation code" }).click();
       const inviteCodeEl = appPage.locator('section[aria-labelledby="add-person"] .pairing-code');
       await inviteCodeEl.waitFor({ timeout: 15_000 });
@@ -301,12 +301,12 @@ async function main() {
       await appPage.getByRole("heading", { name: "Add a person" }).scrollIntoViewIfNeeded();
       await capturePage(appPage, "devices-invite-person");
 
-      const invitedMastd = await startMastdInstance("InvitedDesktop", { dashboard: false });
+      const invitedKilljoyd = await startKilljoydInstance("InvitedDesktop", { dashboard: false });
       const invitedJoinProc = spawn(
-        mastBin,
+        killjoyBin,
         [
           "--socket",
-          invitedMastd.sockPath,
+          invitedKilljoyd.sockPath,
           "pair",
           "join",
           "--relay",
@@ -339,7 +339,7 @@ async function main() {
       await waitForCondition(() => invitedJoinProc.exitCode !== null, "InvitedDesktop join to finish", 25_000);
       assert.equal(invitedJoinProc.exitCode, 0, `InvitedDesktop join failed: ${invitedOut}`);
       const invitedStatus = await waitForCondition(() => {
-        const st = mastJson(invitedMastd.sockPath, ["status"]);
+        const st = killjoyJson(invitedKilljoyd.sockPath, ["status"]);
         return st.account?.connected ? st : null;
       }, "InvitedDesktop to connect", 20_000);
       assert.equal(invitedStatus.account.account, rootAccountId);
@@ -347,7 +347,7 @@ async function main() {
       console.log("PASS P1.4: Invited and admitted a new person from extension Devices screen");
 
       // P1.5: Admit SDK agent from Devices, file two proposals, accept one & decline one in Inbox
-      const agent = await MastClient.open({ storage: new MemoryStorage() });
+      const agent = await KilljoyClient.open({ storage: new MemoryStorage() });
       const agentPair = await agent.startPairing({
         relay: relayUrl,
         kind: "agent",
@@ -410,14 +410,14 @@ async function main() {
       await appPage.getByText("Declined proposal from Coach Agent").waitFor({ timeout: 15_000 });
       await appPage.getByRole("heading", { name: "No open proposals" }).waitFor({ timeout: 10_000 });
 
-      // Verify effect on PeerDesktop mastd
+      // Verify effect on PeerDesktop killjoyd
       await waitForCondition(() => {
-        const rs = mastJson(peerDesktop.sockPath, ["rules"]).rules ?? [];
-        const props = mastJson(peerDesktop.sockPath, ["proposals"]).proposals ?? [];
+        const rs = killjoyJson(peerDesktop.sockPath, ["rules"]).rules ?? [];
+        const props = killjoyJson(peerDesktop.sockPath, ["proposals"]).proposals ?? [];
         const hasAccepted = rs.some((r) => r.rule?.name === "Agent Focus Block");
         const hasDeclined = rs.some((r) => r.rule?.name === "Agent Optional Block");
         return hasAccepted && !hasDeclined && props.length === 0;
-      }, "accepted proposal rule and empty proposals to sync to PeerDesktop mastd", 25_000);
+      }, "accepted proposal rule and empty proposals to sync to PeerDesktop killjoyd", 25_000);
       console.log("PASS P1.5: Admitted SDK agent, accepted and declined proposals in Inbox, verified on PeerDesktop");
 
       // P1.6: Devices — revoke Coach Agent from extension Devices screen
@@ -491,7 +491,7 @@ async function main() {
       await capturePage(appPage, "categories");
 
       await waitForCondition(() => {
-        const res = mastJson(peerDesktop.sockPath, ["events", "--class", "rules"]);
+        const res = killjoyJson(peerDesktop.sockPath, ["events", "--class", "rules"]);
         return (res.events ?? []).some(
           (ev) =>
             ev.type === "core/mapping" &&
@@ -499,14 +499,14 @@ async function main() {
             ev.data?.label?.category === "video" &&
             ev.data?.op === "add"
         );
-      }, "category mapping to sync to PeerDesktop mastd", 25_000);
+      }, "category mapping to sync to PeerDesktop killjoyd", 25_000);
 
       // Having received a rules event on the rotated epoch, PeerDesktop also refreshed grants and sees Coach Agent revoked.
       await waitForCondition(() => {
-        const ds = mastJson(peerDesktop.sockPath, ["devices"]).devices ?? [];
+        const ds = killjoyJson(peerDesktop.sockPath, ["devices"]).devices ?? [];
         const found = ds.find((d) => d.id === agent.clientId);
         return found && found.valid === false;
-      }, "PeerDesktop mastd to see Coach Agent revoked after rotated rules event", 20_000);
+      }, "PeerDesktop killjoyd to see Coach Agent revoked after rotated rules event", 20_000);
 
       await appPage.getByRole("button", { name: "Remove customvideo.example from Video" }).click();
       await appPage.getByRole("dialog").getByRole("button", { name: "Remove it" }).click();
@@ -539,13 +539,13 @@ async function main() {
 
     // =========================================================================
     // Part P2: Join as a new person from browser -> Inbox (rule awaiting
-    //          acceptance + unlock request from mastd answered in extension) ->
-    //          Removed-from-account banner when revoked by mastd
+    //          acceptance + unlock request from killjoyd answered in extension) ->
+    //          Removed-from-account banner when revoked by killjoyd
     // =========================================================================
     if (runPart("p2")) {
-      const invite = mastJson(mastdSock, ["person", "invite"]);
-      assert.ok(invite.code, `expected invite code from mastd: ${JSON.stringify(invite)}`);
-      const desktopStatus = mastJson(mastdSock, ["status"]);
+      const invite = killjoyJson(killjoydSock, ["person", "invite"]);
+      assert.ok(invite.code, `expected invite code from killjoyd: ${JSON.stringify(invite)}`);
+      const desktopStatus = killjoyJson(killjoydSock, ["status"]);
 
       const profile = path.join(workDir, "profile-p2");
       const p2 = await launchBrowser({
@@ -576,7 +576,7 @@ async function main() {
       await appPage.getByRole("button", { name: "Join", exact: true }).click();
       await appPage.getByRole("heading", { name: "Waiting for admission" }).waitFor({ timeout: 15_000 });
 
-      mast(mastdSock, ["person", "admit", invite.code]);
+      killjoy(killjoydSock, ["person", "admit", invite.code]);
       await appPage.getByRole("heading", { name: "Browser linked" }).waitFor({ timeout: 25_000 });
       await appPage.getByRole("button", { name: "Go to Today" }).click();
       await appPage.getByRole("heading", { name: "Today", exact: true }).waitFor({ timeout: 10_000 });
@@ -587,15 +587,15 @@ async function main() {
       const partnerDeviceId = partnerStatus.body.device;
       assert.notEqual(partnerPersonId, desktopStatus.person, "joined browser must be a separate person");
       await waitForCondition(() => {
-        const ds = mastJson(mastdSock, ["devices"]).devices ?? [];
+        const ds = killjoyJson(killjoydSock, ["devices"]).devices ?? [];
         return ds.some((d) => d.id === partnerDeviceId && d.person === partnerPersonId);
-      }, "mastd to list Partner Browser under new person", 20_000);
-      console.log("PASS P2.1: Joined as a new person from first-run screens and verified on mastd");
+      }, "killjoyd to list Partner Browser under new person", 20_000);
+      console.log("PASS P2.1: Joined as a new person from first-run screens and verified on killjoyd");
 
-      // P2.2: Inbox — unlock request from mastd + rule about Partner awaiting acceptance
-      // 1) Rule made by Person A (mastd) about Person B (Partner Browser)
-      const aboutPartner = mastJson(
-        mastdSock,
+      // P2.2: Inbox — unlock request from killjoyd + rule about Partner awaiting acceptance
+      // 1) Rule made by Person A (killjoyd) about Person B (Partner Browser)
+      const aboutPartner = killjoyJson(
+        killjoydSock,
         ["rule", "add", "-"],
         JSON.stringify({
           kind: "block",
@@ -608,8 +608,8 @@ async function main() {
       );
       const aboutPartnerId = aboutPartner.rule.id;
 
-      // 2) ask_someone rule on Person A (mastd) naming Person B (Partner Browser) as approver
-      const approvalRes = await mastdApi(mastdSock, "POST", "/v1/rules/from-template", {
+      // 2) ask_someone rule on Person A (killjoyd) naming Person B (Partner Browser) as approver
+      const approvalRes = await killjoydApi(killjoydSock, "POST", "/v1/rules/from-template", {
         template: "ask_someone",
         params: {
           name: "Partner-approved focus",
@@ -622,8 +622,8 @@ async function main() {
       assert.equal(approvalRes.status, 200, `ask_someone rule failed: ${JSON.stringify(approvalRes)}`);
       const approvalRuleId = approvalRes.body.rule.id;
 
-      // Person A (mastd) requests an unlock
-      mast(mastdSock, ["unlock", "request", approvalRuleId, "--note", "Need to check live docs"]);
+      // Person A (killjoyd) requests an unlock
+      killjoy(killjoydSock, ["unlock", "request", approvalRuleId, "--note", "Need to check live docs"]);
 
       // Partner Browser opens Inbox (#/proposals)
       await appPage.goto(p2.extUrl("app.html#/proposals"), { waitUntil: "domcontentloaded" });
@@ -649,10 +649,10 @@ async function main() {
       await appPage.getByText("Granted unlock for Partner-approved focus").waitFor({ timeout: 15_000 });
 
       await waitForCondition(() => {
-        const rs = mastJson(mastdSock, ["rules"]).rules ?? [];
+        const rs = killjoyJson(killjoydSock, ["rules"]).rules ?? [];
         const found = rs.find((r) => r.rule.id === approvalRuleId);
         return found && found.lifted === true;
-      }, "mastd to see Partner-approved focus lifted after browser approval", 25_000);
+      }, "killjoyd to see Partner-approved focus lifted after browser approval", 25_000);
 
       // Accept the rule waiting for Partner
       const waitRow = appPage.locator(".proposal", { hasText: "Partner Vimeo agreement" });
@@ -662,17 +662,17 @@ async function main() {
       await appPage.getByText("Accepted Partner Vimeo agreement").waitFor({ timeout: 15_000 });
 
       await waitForCondition(() => {
-        const rs = mastJson(mastdSock, ["rules"]).rules ?? [];
+        const rs = killjoyJson(killjoydSock, ["rules"]).rules ?? [];
         const found = rs.find((r) => r.rule.id === aboutPartnerId);
         return found && !found.awaiting_acceptance && typeof found.accepted === "number";
-      }, "mastd to see Partner Vimeo agreement accepted", 25_000);
-      console.log("PASS P2.2: Answered unlock request and accepted waiting rule in extension Inbox, verified on mastd");
+      }, "killjoyd to see Partner Vimeo agreement accepted", 25_000);
+      console.log("PASS P2.2: Answered unlock request and accepted waiting rule in extension Inbox, verified on killjoyd");
 
-      // P2.3: Removed-from-account banner when mastd revokes this browser
+      // P2.3: Removed-from-account banner when killjoyd revokes this browser
       await appPage.goto(p2.extUrl("app.html#/today"), { waitUntil: "domcontentloaded" });
       await appPage.getByRole("heading", { name: "Today", exact: true }).waitFor({ timeout: 10_000 });
 
-      mast(mastdSock, ["device", "revoke", partnerDeviceId]);
+      killjoy(killjoydSock, ["device", "revoke", partnerDeviceId]);
       await appPage
         .getByText("This device was removed from the account.")
         .waitFor({ timeout: 25_000 });
@@ -689,7 +689,7 @@ async function main() {
     // =========================================================================
     // Part P3: Block page — Delayed-ask way through (ask, wait out 1m delay,
     //          auto-open) AND Earned time (earn 1m on browser, claim on block
-    //          page, auto-open, verified on mastd)
+    //          page, auto-open, verified on killjoyd)
     // =========================================================================
     if (runPart("p3")) {
       const profile = path.join(workDir, "profile-p3");
@@ -706,13 +706,13 @@ async function main() {
       });
       activeContext = p3.context;
 
-      // Pair with Desktop mastd
+      // Pair with Desktop killjoyd
       const pairStart = await p3.api("POST", "/pairing/start", {
         relay: relayUrl,
         device_name: "Ways Browser",
       });
       assert.equal(pairStart.status, 200);
-      mast(mastdSock, ["pair", "accept", "--yes", pairStart.body.code]);
+      killjoy(killjoydSock, ["pair", "accept", "--yes", pairStart.body.code]);
       await waitForCondition(async () => (await p3.mode()).mode === "device", "P3 pairing to finish", 20_000);
 
       // 1) Create Delayed-ask rule (1 min wait, 10 min open) through the Builder UI
@@ -796,10 +796,10 @@ async function main() {
       );
       await askTab.locator("#page-heading", { hasText: "reddit.com" }).waitFor({ timeout: 8_000 });
       await waitForCondition(() => {
-        const rs = mastJson(mastdSock, ["rules"]).rules ?? [];
+        const rs = killjoyJson(killjoydSock, ["rules"]).rules ?? [];
         return rs.some((r) => r.rule.id === askRuleId && r.lifted === true);
-      }, "mastd to see delayed-ask rule lifted", 20_000);
-      console.log("PASS P3.1: Delayed-ask waited out 1m delay, auto-opened reddit.com, and synced lift to mastd");
+      }, "killjoyd to see delayed-ask rule lifted", 20_000);
+      console.log("PASS P3.1: Delayed-ask waited out 1m delay, auto-opened reddit.com, and synced lift to killjoyd");
 
       // Now visit twitch.tv -> earned time is ready -> Hold to use earned time -> auto-opens twitch.tv
       await p3.browsePage.bringToFront();
@@ -824,10 +824,10 @@ async function main() {
       );
       await p3.browsePage.locator("#page-heading", { hasText: "twitch.tv" }).waitFor({ timeout: 8_000 });
       await waitForCondition(() => {
-        const rs = mastJson(mastdSock, ["rules"]).rules ?? [];
+        const rs = killjoyJson(killjoydSock, ["rules"]).rules ?? [];
         return rs.some((r) => r.rule.id === earnId && r.lifted === true);
-      }, "mastd to see earned-time rule lifted", 20_000);
-      console.log("PASS P3.2: Earned time claimed on block page, auto-opened twitch.tv, and synced lift to mastd");
+      }, "killjoyd to see earned-time rule lifted", 20_000);
+      console.log("PASS P3.2: Earned time claimed on block page, auto-opened twitch.tv, and synced lift to killjoyd");
 
       await p3.context.close();
       activeContext = null;
@@ -870,7 +870,7 @@ async function main() {
       const clockNotice = appPage.locator('[data-testid="clock-behind-notice"]');
       await clockNotice.waitFor({ timeout: 15_000 });
       const clockText = (await clockNotice.textContent()) ?? "";
-      assert.match(clockText, /Mast’s clock is behind/i);
+      assert.match(clockText, /Killjoy’s clock is behind/i);
       assert.match(clockText, /(19|20) minutes late/i);
       await capturePage(appPage, "today-clock-behind");
 
@@ -900,8 +900,8 @@ async function main() {
       const allowedWithProxy = [...baseAllowedOrigins, new URL(proxy.proxyUrl).origin];
 
       // Fresh account with RootDesktop, LostDevice, and Chromium (connected via relay-proxy)
-      const rootDesk = await startMastdInstance("ReleaseRoot", { dashboard: false });
-      mast(rootDesk.sockPath, [
+      const rootDesk = await startKilljoydInstance("ReleaseRoot", { dashboard: false });
+      killjoy(rootDesk.sockPath, [
         "account",
         "create",
         "--relay",
@@ -913,9 +913,9 @@ async function main() {
       ]);
 
       // Pair LostDevice directly to relayUrl
-      const lostDev = await startMastdInstance("LostDevice", { dashboard: false });
+      const lostDev = await startKilljoydInstance("LostDevice", { dashboard: false });
       const lostPair = spawn(
-        mastBin,
+        killjoyBin,
         [
           "--socket",
           lostDev.sockPath,
@@ -937,16 +937,16 @@ async function main() {
       });
       const lostCode = await waitForCondition(() => {
         if (lostPair.exitCode !== null) {
-          throw new Error(`LostDevice mast pair start exited early: ${lostPairOut}`);
+          throw new Error(`LostDevice killjoy pair start exited early: ${lostPairOut}`);
         }
         const m = lostPairOut.match(/Pairing code:\s*(\S+)/);
         return m ? m[1] : null;
       }, "LostDevice pairing code", 15_000);
-      mast(rootDesk.sockPath, ["pair", "accept", "--yes", lostCode]);
+      killjoy(rootDesk.sockPath, ["pair", "accept", "--yes", lostCode]);
       await waitForCondition(() => lostPair.exitCode !== null, "LostDevice pairing to finish", 20_000);
       assert.equal(lostPair.exitCode, 0, `LostDevice pairing failed: ${lostPairOut}`);
       const lostStatus = await waitForCondition(() => {
-        const st = mastJson(lostDev.sockPath, ["status"]);
+        const st = killjoyJson(lostDev.sockPath, ["status"]);
         return st.account?.connected ? st : null;
       }, "LostDevice to connect", 20_000);
       const lostDeviceId = lostStatus.device;
@@ -971,7 +971,7 @@ async function main() {
         device_name: "Proxy Browser",
       });
       assert.equal(pairStart.status, 200);
-      mast(rootDesk.sockPath, ["pair", "accept", "--yes", pairStart.body.code]);
+      killjoy(rootDesk.sockPath, ["pair", "accept", "--yes", pairStart.body.code]);
       await waitForCondition(async () => {
         const pState = await m.api("GET", "/pairing");
         if (pState.body?.state === "failed") {
@@ -981,7 +981,7 @@ async function main() {
       }, "Proxy Browser pairing", 20_000);
 
       // Add a seed rule on Release Root so the rules stream ID is easy to read from GET /events
-      mast(
+      killjoy(
         rootDesk.sockPath,
         ["rule", "add", "-"],
         JSON.stringify({
@@ -1003,7 +1003,7 @@ async function main() {
 
       // Now LostDevice adds a rule, then restarts to emit an immediate startup heartbeat
       // reporting the new rules log count while its rules event is withheld by relay-proxy.
-      mast(
+      killjoy(
         lostDev.sockPath,
         ["rule", "add", "-"],
         JSON.stringify({
@@ -1015,7 +1015,7 @@ async function main() {
         })
       );
       await waitForCondition(() => {
-        const rs = mastJson(rootDesk.sockPath, ["rules"]).rules ?? [];
+        const rs = killjoyJson(rootDesk.sockPath, ["rules"]).rules ?? [];
         return rs.some((r) => r.rule.name === "Withheld Lost Phone rule");
       }, "Release Root to receive Lost Phone rule", 20_000);
       await lostDev.restart();
@@ -1079,14 +1079,14 @@ async function main() {
       await appPage.getByRole("button", { name: "Cancel it…" }).waitFor({ timeout: 10_000 });
       await capturePage(appPage, "today-release-pending");
 
-      // Verify on Release Root mastd: Lost Phone is revoked and release is pending
+      // Verify on Release Root killjoyd: Lost Phone is revoked and release is pending
       await waitForCondition(() => {
-        const ds = mastJson(rootDesk.sockPath, ["devices"]).devices ?? [];
-        const rels = mastJson(rootDesk.sockPath, ["releases"]).releases ?? [];
+        const ds = killjoyJson(rootDesk.sockPath, ["devices"]).devices ?? [];
+        const rels = killjoyJson(rootDesk.sockPath, ["releases"]).releases ?? [];
         const lostRevoked = ds.some((d) => d.id === lostDeviceId && d.valid === false);
         const hasPending = rels.some((r) => r.device === lostDeviceId && !r.cancelled);
         return lostRevoked && hasPending;
-      }, "Release Root mastd to see Lost Phone revoked and pending release", 25_000);
+      }, "Release Root killjoyd to see Lost Phone revoked and pending release", 25_000);
 
       // Cancel the pending release and verify on Release Root
       await appPage.getByRole("button", { name: "Cancel it…" }).click();
@@ -1095,9 +1095,9 @@ async function main() {
       await appPage.getByRole("button", { name: "Give up its missing rules…" }).waitFor({ timeout: 20_000 });
 
       await waitForCondition(() => {
-        const rels = mastJson(rootDesk.sockPath, ["releases"]).releases ?? [];
+        const rels = killjoyJson(rootDesk.sockPath, ["releases"]).releases ?? [];
         return rels.some((r) => r.device === lostDeviceId && r.cancelled === true);
-      }, "Release Root mastd to see cancelled release", 25_000);
+      }, "Release Root killjoyd to see cancelled release", 25_000);
 
       // Re-initiate release for the now-revoked device, then release proxy hold so withheld rule arrives
       await appPage.getByRole("button", { name: "Give up its missing rules…" }).click();
@@ -1170,7 +1170,7 @@ async function main() {
     console.error("PARITY E2E FAILURE:", err);
     if (errors.length) console.error("Captured console/page errors:\n", errors.join("\n"));
     if (foreignRequests.length) console.error("Captured foreign requests:\n", foreignRequests.join("\n"));
-    if (services?.mastdLogs.length) console.error("mastd stderr:\n", services.mastdLogs.join("").slice(-3000));
+    if (services?.killjoydLogs.length) console.error("killjoyd stderr:\n", services.killjoydLogs.join("").slice(-3000));
     if (services?.relayLogs.length) console.error("relay logs:\n", services.relayLogs.join("").slice(-2000));
     if (services?.accountsLogs.length) console.error("accounts logs:\n", services.accountsLogs.join("").slice(-2000));
     if (proxy?.logs.length) console.error("relay-proxy logs:\n", proxy.logs.join("").slice(-2000));

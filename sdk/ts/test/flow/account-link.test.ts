@@ -6,8 +6,8 @@ import {
   AccountLink,
   EncKeyPair,
   Identity,
-  MastClient,
-  MastError,
+  KilljoyClient,
+  KilljoyError,
   MemoryStorage,
   STREAM_KEY,
   admitWithBundle,
@@ -24,7 +24,7 @@ import {
 import { TestDevice } from "../../src/testing.ts";
 import { RELAY, SIGNUP_TOKEN } from "../support/env.ts";
 
-describe("MastClient.joinFromBundle", () => {
+describe("KilljoyClient.joinFromBundle", () => {
   test("admits an app client from a keeper bundle, reads events, excludes keeper detail and erases keeper keys", async () => {
     const device = await TestDevice.createAccount({ relay: RELAY, signupToken: SIGNUP_TOKEN, name: "laptop" });
     await device.publish(device.streamId("detail", device.client), "core/usage", {
@@ -35,7 +35,7 @@ describe("MastClient.joinFromBundle", () => {
 
     const bundle = await device.makeKeeperBundle();
     const storage = new MemoryStorage();
-    const app = await MastClient.open({ storage });
+    const app = await KilljoyClient.open({ storage });
     const access = await app.joinFromBundle(bundle, { name: "Web app" });
 
     expect(access.kind).toBe("app");
@@ -61,7 +61,7 @@ describe("MastClient.joinFromBundle", () => {
     expect(published.stream).toBe(access.ownStream);
 
     // Never persists the bundle or keeper keys; records only the public keeper id.
-    const storedAccount = await storage.get("mast/account");
+    const storedAccount = await storage.get("killjoy/account");
     expect(storedAccount).not.toBeNull();
     expect(storedAccount).not.toContain(bundle.keeper.sign_key);
     expect(storedAccount).not.toContain(bundle.keeper.enc_key);
@@ -69,14 +69,14 @@ describe("MastClient.joinFromBundle", () => {
 
     // Once the keeper is revoked, a second client cannot join from the bundle.
     await device.revoke(bundle.keeper.client);
-    const second = await MastClient.open({ storage: new MemoryStorage() });
+    const second = await KilljoyClient.open({ storage: new MemoryStorage() });
     await expect(second.joinFromBundle(bundle, { name: "Second web app" })).rejects.toMatchObject({
       code: "revoked",
-    } satisfies Partial<MastError>);
+    } satisfies Partial<KilljoyError>);
   });
 });
 
-describe("admitWithBundle and MastClient.joinFromAdmission", () => {
+describe("admitWithBundle and KilljoyClient.joinFromAdmission", () => {
   test("admits an external agent, round-trips through an admitted link box, renews for a new device, and revokes", async () => {
     const device = await TestDevice.createAccount({ relay: RELAY, signupToken: SIGNUP_TOKEN, name: "laptop" });
     await device.publish(device.streamId("detail", device.client), "core/usage", {
@@ -86,7 +86,7 @@ describe("admitWithBundle and MastClient.joinFromAdmission", () => {
     });
 
     // Admit another app first so there is an existing `ext` stream to read.
-    const otherApp = await MastClient.open({ storage: new MemoryStorage() });
+    const otherApp = await KilljoyClient.open({ storage: new MemoryStorage() });
     const otherCode = await otherApp.startPairing({ relay: RELAY, name: "Workout", kind: "app" });
     const otherAdmitted = await device.admit(otherCode.code, { read: ["summary"] });
     await otherApp.waitForAdmission({ pollMs: 50 });
@@ -96,7 +96,7 @@ describe("admitWithBundle and MastClient.joinFromAdmission", () => {
 
     // The connector creates a fresh agent identity and an AccountLink.
     const agentStorage = new MemoryStorage();
-    const agent = await MastClient.open({ storage: agentStorage });
+    const agent = await KilljoyClient.open({ storage: agentStorage });
     const link = AccountLink.generate();
 
     // Browser admits the agent with the "Everything" preset (30-day block cap, no loosen).
@@ -219,13 +219,13 @@ describe("admitWithBundle and MastClient.joinFromAdmission", () => {
 
     // Revoke via keeper bundle -> agent fails with `revoked`.
     await revokeWithBundle(bundle, agent.identity.client);
-    await expect(agent.refresh()).rejects.toMatchObject({ code: "revoked" } satisfies Partial<MastError>);
+    await expect(agent.refresh()).rejects.toMatchObject({ code: "revoked" } satisfies Partial<KilljoyError>);
   });
 
   test("joinFromAdmission fails with cut_off_disputed when first_v2 contradicts the relay listing", async () => {
     const device = await TestDevice.createAccount({ relay: RELAY, signupToken: SIGNUP_TOKEN, name: "laptop" });
     const bundle = await device.makeKeeperBundle();
-    const agent = await MastClient.open({ storage: new MemoryStorage() });
+    const agent = await KilljoyClient.open({ storage: new MemoryStorage() });
 
     const admitted = await admitWithBundle(bundle, {
       target: {
@@ -241,14 +241,14 @@ describe("admitWithBundle and MastClient.joinFromAdmission", () => {
     // Wrong first_v2 must be rejected and leave the client unjoined.
     await expect(
       agent.joinFromAdmission({ ...admitted, first_v2: (admitted.first_v2 ?? 1000) + 1 }),
-    ).rejects.toMatchObject({ code: "cut_off_disputed" } satisfies Partial<MastError>);
+    ).rejects.toMatchObject({ code: "cut_off_disputed" } satisfies Partial<KilljoyError>);
     expect(() => agent.access()).toThrowError(/not joined/);
 
     // Wrong client trying to use another client's admission record fails with revoked (no grant for this client).
-    const imposter = await MastClient.open({ storage: new MemoryStorage() });
+    const imposter = await KilljoyClient.open({ storage: new MemoryStorage() });
     await expect(imposter.joinFromAdmission(admitted)).rejects.toMatchObject({
       code: "revoked",
-    } satisfies Partial<MastError>);
+    } satisfies Partial<KilljoyError>);
     expect(() => imposter.access()).toThrowError(/not joined/);
   });
 });

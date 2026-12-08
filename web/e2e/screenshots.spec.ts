@@ -26,7 +26,7 @@ const SIZES: [string, number, number][] = [
 test.skip(!process.env.SCREENSHOTS, 'set SCREENSHOTS=1');
 
 async function startDemo(port: number, extraArgs: string[]): Promise<ChildProcess> {
-  const bin = process.env.MAST_DEMO_BIN ?? '../target/debug/examples/dashboard-demo';
+  const bin = process.env.KILLJOY_DEMO_BIN ?? '../target/debug/examples/dashboard-demo';
   const child = spawn(bin, ['--port', String(port), '--token', TOKEN, '--now', DEMO_NOW, ...extraArgs], {
     stdio: 'ignore',
   });
@@ -45,7 +45,7 @@ async function startDemo(port: number, extraArgs: string[]): Promise<ChildProces
 }
 
 let revokedServer: ChildProcess | null = null;
-const revokedPort = Number(process.env.MAST_E2E_PORT ?? 47312) + 2;
+const revokedPort = Number(process.env.KILLJOY_E2E_PORT ?? 47312) + 2;
 
 test.beforeAll(async () => {
   revokedServer = await startDemo(revokedPort, ['--revoked']);

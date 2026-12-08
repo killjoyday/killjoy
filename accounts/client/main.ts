@@ -1,4 +1,4 @@
-// Browser client entry point for mast-accounts (/assets/app.js).
+// Browser client entry point for killjoy-accounts (/assets/app.js).
 // Dispatches by <main data-page="..."> with zero inline scripts.
 
 import {
@@ -433,7 +433,7 @@ function initAccountPage(main: HTMLElement): void {
   const deleteBtn = document.getElementById("delete-signin-btn") as HTMLButtonElement | null;
   deleteBtn?.addEventListener("click", async () => {
     clearMessages();
-    if (!window.confirm("Delete this Mast sign-in and revoke its keeper?")) return;
+    if (!window.confirm("Delete this Killjoy sign-in and revoke its keeper?")) return;
     deleteBtn.disabled = true;
     try {
       await apiJson("/api/account/delete", { method: "POST", body: "{}" });
@@ -448,7 +448,7 @@ function initAccountPage(main: HTMLElement): void {
   const deletePasskeyBtn = document.getElementById("delete-signin-passkey-btn") as HTMLButtonElement | null;
   deletePasskeyBtn?.addEventListener("click", async () => {
     clearMessages();
-    if (!window.confirm("Unlock your passkey to revoke the keeper and delete this Mast sign-in?")) return;
+    if (!window.confirm("Unlock your passkey to revoke the keeper and delete this Killjoy sign-in?")) return;
     deletePasskeyBtn.disabled = true;
     try {
       const current = await apiJson<BundleApiResponse>("/api/bundle");
@@ -632,7 +632,7 @@ function initLinkPage(main: HTMLElement): void {
           });
         }
 
-        showText("link-status", "Done. Your Mast sign-in is ready.");
+        showText("link-status", "Done. Your Killjoy sign-in is ready.");
         const actions = document.getElementById("link-actions");
         if (actions) {
           actions.innerHTML = '<p><a class="button" href="/account">Go to account</a></p>';
@@ -674,7 +674,7 @@ function initAgentLinkPage(main: HTMLElement): void {
       showText("link-status", "Preparing your account…");
       const bundle = await loadUserBundle((msg) => showText("link-status", msg));
 
-      showText("link-status", `Admitting ${appName || "connection"} on your Mast relay…`);
+      showText("link-status", `Admitting ${appName || "connection"} on your Killjoy relay…`);
       const admitted = await admitWithBundle(bundle, {
         target: {
           client: clientId,

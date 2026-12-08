@@ -1,9 +1,9 @@
 // The default catalogue of services, categories and sections, taken at build
-// time from crates/mast-catalog, which is what the service resolves against.
+// time from crates/killjoy-catalog, which is what the service resolves against.
 // Mappings added on the account (core/mapping events) change it; see
 // `effectiveMembers`.
 
-import raw from '../../../crates/mast-catalog/data/catalog.json';
+import raw from '../../../crates/killjoy-catalog/data/catalog.json';
 import type { Label, Mapping, Matcher, RuleState, StoredEvent } from '../api/types';
 
 interface RawService {
@@ -88,7 +88,7 @@ export function categoryParent(id: string): string | null {
 }
 
 /**
- * Categories that moved in the tree, as `mast-model`'s `MOVED_CATEGORIES`
+ * Categories that moved in the tree, as `killjoy-model`'s `MOVED_CATEGORIES`
  * has them: version 1 of the catalogue had `messaging` at the top.
  */
 const MOVED_CATEGORIES: ReadonlyMap<string, string> = new Map([['messaging', 'social/messaging']]);
@@ -186,7 +186,7 @@ export function isBrowser(app: string): boolean {
 
 /**
  * The service an app or domain belongs to in the default catalogue, as
- * `Catalog::labels` in crates/mast-catalog finds it: a domain wins over the
+ * `Catalog::labels` in crates/killjoy-catalog finds it: a domain wins over the
  * app and matches its nearest entry (itself or a parent), and a Windows
  * packaged app's model id (`Family!App`) matches its family.
  */

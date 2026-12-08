@@ -8,12 +8,12 @@ import { defineConfig } from 'vitest/config';
 // Two builds from one source:
 //
 // - The dashboard a device serves (`pnpm build`): `build/`, embedded into
-//   mastd (crates/mast-api/build.rs), talking to the local API.
+//   killjoyd (crates/killjoy-api/build.rs), talking to the local API.
 // - The web app (`pnpm build:app`): `build-app/`, static files to host
 //   anywhere, reading the account through the relay. See docs/web-app.md.
 
 // The demo server (`pnpm demo`, or the `dashboard-demo` example) listens here.
-const demo = process.env.MAST_DEMO_URL ?? 'http://127.0.0.1:47311';
+const demo = process.env.KILLJOY_DEMO_URL ?? 'http://127.0.0.1:47311';
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const sha384 = (bytes: Buffer | string | Uint8Array) => `sha384-${createHash('sha384').update(bytes).digest('base64')}`;
@@ -28,23 +28,23 @@ function parseRelays(value: string): string[] {
 }
 
 /** The relays the web app offers when a browser joins. Its CSP allows these and the kept ones. */
-const relays = () => parseRelays(process.env.MAST_RELAYS ?? 'https://relay.mast.day');
+const relays = () => parseRelays(process.env.KILLJOY_RELAYS ?? 'https://relay.killjoy.day');
 
 /** The accounts service URL used for sign-in links. */
 const accountsUrl = (): string => {
-  const url = (process.env.MAST_ACCOUNTS_URL ?? 'https://accounts.mast.day').trim().replace(/\/+$/, '');
+  const url = (process.env.KILLJOY_ACCOUNTS_URL ?? 'https://accounts.killjoy.day').trim().replace(/\/+$/, '');
   new URL(url); // Fails the build on a malformed entry.
   return url;
 };
 
 /**
- * Relays the page no longer offers but may still talk to (`MAST_RELAYS_KEPT`),
+ * Relays the page no longer offers but may still talk to (`KILLJOY_RELAYS_KEPT`),
  * so a browser that joined through an address a relay used to have keeps working.
  */
-const keptRelays = () => parseRelays(process.env.MAST_RELAYS_KEPT ?? '');
+const keptRelays = () => parseRelays(process.env.KILLJOY_RELAYS_KEPT ?? '');
 
 function commit(): string {
-  if (process.env.MAST_COMMIT) return process.env.MAST_COMMIT;
+  if (process.env.KILLJOY_COMMIT) return process.env.KILLJOY_COMMIT;
   try {
     return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: here('.'), encoding: 'utf8' }).trim();
   } catch {
@@ -96,19 +96,19 @@ function webApp(): Plugin {
   const accounts = accountsUrl();
   // Every relay the page may reach: the ones it offers and the ones it keeps.
   const allowed = [...new Set([...relayList, ...keptRelays()])];
-  const wasm = here('src/core/generated/mast_web_bg.wasm');
+  const wasm = here('src/core/generated/killjoy_web_bg.wasm');
   return {
-    name: 'mast-web-app',
+    name: 'killjoy-web-app',
     resolveId(id) {
-      if (id === 'virtual:mast-wasm' || id === 'virtual:mast-build') return `\0${id}`;
+      if (id === 'virtual:killjoy-wasm' || id === 'virtual:killjoy-build') return `\0${id}`;
       return null;
     },
     load(id) {
-      if (id === '\0virtual:mast-wasm') {
+      if (id === '\0virtual:killjoy-wasm') {
         const integrity = sha384(readFileSync(wasm));
         return `import url from ${JSON.stringify(`${wasm}?url`)};\nexport { url };\nexport const integrity = ${JSON.stringify(integrity)};\n`;
       }
-      if (id === '\0virtual:mast-build') {
+      if (id === '\0virtual:killjoy-build') {
         return [
           `export const version = ${JSON.stringify(version())};`,
           `export const commit = ${JSON.stringify(commit())};`,
@@ -174,7 +174,7 @@ const app = defineConfig({
   // own code to tsconfig.app.json, so the transform wouldn't find it.
   oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } },
   resolve: {
-    alias: { '@mast/client': here('../sdk/ts/src/index.ts') },
+    alias: { '@killjoy/client': here('../sdk/ts/src/index.ts') },
   },
   build: {
     outDir: here('build-app'),
@@ -193,11 +193,11 @@ const app = defineConfig({
 
 const dashboard = defineConfig({
   resolve: {
-    alias: { '@mast/client': here('../sdk/ts/src/index.ts') },
+    alias: { '@killjoy/client': here('../sdk/ts/src/index.ts') },
   },
   build: {
     // Not `dist`: the build VM's sync skips directories named dist, and the
-    // Rust build embeds this directory (see crates/mast-api/build.rs).
+    // Rust build embeds this directory (see crates/killjoy-api/build.rs).
     outDir: 'build',
     emptyOutDir: true,
     target: 'es2022',

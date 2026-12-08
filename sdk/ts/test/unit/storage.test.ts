@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { MastClient, MemoryStorage } from "../../src/index.ts";
+import { KilljoyClient, MemoryStorage } from "../../src/index.ts";
 
 test("memory storage keeps, replaces and removes values", async () => {
   const storage = new MemoryStorage();
@@ -13,11 +13,11 @@ test("memory storage keeps, replaces and removes values", async () => {
 
 test("a client keeps one identity per storage, and forgets it when asked", async () => {
   const storage = new MemoryStorage();
-  const first = await MastClient.open({ storage });
-  const again = await MastClient.open({ storage });
+  const first = await KilljoyClient.open({ storage });
+  const again = await KilljoyClient.open({ storage });
   expect(again.clientId).toBe(first.clientId);
   expect(again.identity.encKeyB64).toBe(first.identity.encKeyB64);
-  expect((await MastClient.open({ storage: new MemoryStorage() })).clientId).not.toBe(first.clientId);
+  expect((await KilljoyClient.open({ storage: new MemoryStorage() })).clientId).not.toBe(first.clientId);
   await first.forget();
-  expect((await MastClient.open({ storage })).clientId).not.toBe(first.clientId);
+  expect((await KilljoyClient.open({ storage })).clientId).not.toBe(first.clientId);
 });

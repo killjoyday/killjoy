@@ -1,7 +1,7 @@
 
-# Mast: core model
+# Killjoy: core model
 
-Mast is a screen time system built around commitments you make ahead of time. A service on each device logs usage, evaluates your rules and enforces them. A relay on Cloudflare syncs the devices but can't read what it carries. Apps and AI agents connect through an open API.
+Killjoy is a screen time system built around commitments you make ahead of time. A service on each device logs usage, evaluates your rules and enforces them. A relay on Cloudflare syncs the devices but can't read what it carries. Apps and AI agents connect through an open API.
 
 This is a draft from a design conversation on 2026-12-06. Nothing is built, and nothing here has been tested on a device. The name is a working title (see the open questions).
 
@@ -74,9 +74,9 @@ The decrypted body:
 
 Devices record what they observe; usage is derived from it. Time something was in front counts as use unless presence says the person was idle and nothing was playing, or the device was locked; when in doubt it counts (`docs/engine.md`, "Usage from observation"). One function in the core does this for rules, summaries and dashboards alike, so every count can be explained from the intervals and worked out again.
 
-Every usage record resolves to four levels (device, app or domain, service, category), so a rule can target any of them. Categories are paths: `social/messaging` is under `social`, and a rule on `social` covers it. On devices with no Mast service, DNS lookups stand in at service level.
+Every usage record resolves to four levels (device, app or domain, service, category), so a rule can target any of them. Categories are paths: `social/messaging` is under `social`, and a rule on `social` covers it. On devices with no Killjoy service, DNS lookups stand in at service level.
 
-Mast never logs content: no keystrokes, screenshots, message text or contacts. URLs reduce to domain plus section by default.
+Killjoy never logs content: no keystrokes, screenshots, message text or contacts. URLs reduce to domain plus section by default.
 
 ### What coordinates devices
 
@@ -148,7 +148,7 @@ A rule has a target, a condition, an exit condition, an action and retirement te
 
 **`unless`.** The exit. It uses the same condition language over signed events from named senders: a scanned tag, a payment receipt, a partner's or agent's unlock grant, focus time earned. An exit lifts only its own rule, for the time the rule fixed when it was made. Exits are events, so they sync across devices and can themselves be counted ("three emergency unlocks a week").
 
-**Unlock grants.** One standard mechanism handles exits where someone other than the bound person decides — an AI agent the person connects over MCP/SDK (Mast itself contains no AI) or a partner on the account. When making a block, the person names an approver (a specific `app`/`agent` client or a `person`), writes the plain-text condition the approver should check (stored in `unless.label`, never interpreted by Mast), and fixes the unlock duration and optional daily/weekly cap. Asking from a block screen writes a `core/unlock_request` to `rules`; the approver reads only the rule and the request (no usage data unless separately granted) and replies with a signed `core/unlock_answer` (`grant` or `decline`) in its own `ext` stream. An unanswered or declined request leaves the block in place. Future paid exits fit the same shape: a payment service client emits `core/unlock_answer` (`grant`) once paid. See `docs/protocol.md`, "Unlock grants".
+**Unlock grants.** One standard mechanism handles exits where someone other than the bound person decides — an AI agent the person connects over MCP/SDK (Killjoy itself contains no AI) or a partner on the account. When making a block, the person names an approver (a specific `app`/`agent` client or a `person`), writes the plain-text condition the approver should check (stored in `unless.label`, never interpreted by Killjoy), and fixes the unlock duration and optional daily/weekly cap. Asking from a block screen writes a `core/unlock_request` to `rules`; the approver reads only the rule and the request (no usage data unless separately granted) and replies with a signed `core/unlock_answer` (`grant` or `decline`) in its own `ext` stream. An unanswered or declined request leaves the block in place. Future paid exits fit the same shape: a payment service client emits `core/unlock_answer` (`grant`) once paid. See `docs/protocol.md`, "Unlock grants".
 
 **Action.** A list in order of preference. Each device uses the first one it can enforce and records a receipt if it can enforce none.
 
@@ -271,9 +271,9 @@ Live events go through the MCP Events extension (SEP-3415, in protocol revision 
 
 ## 9. Product notes
 
-- **The account is optional.** Mast works fully on one device without one. An account buys sync, which is the natural paid part.
+- **The account is optional.** Killjoy works fully on one device without one. An account buys sync, which is the natural paid part.
 - **The gap it fills** is strict locks combined with limits shared across devices. As far as I know, no current product does both.
-- **The main risks** are that revenue in this market is on iOS, where Mast is weakest; that store policy limits Android reach; and that upkeep of platform code is a bigger commitment than the initial build.
+- **The main risks** are that revenue in this market is on iOS, where Killjoy is weakest; that store policy limits Android reach; and that upkeep of platform code is a bigger commitment than the initial build.
 - **First slice:** Android, Linux and a browser extension, with one shared budget and one scheduled lock, synced through the relay. Use it for a month before widening.
 
 ## Open questions
@@ -287,4 +287,4 @@ Live events go through the MCP Events extension (SEP-3415, in protocol revision 
 7. **Slowing the network on Android** through a local VPN is unproven.
 8. **Rule syntax.** Structured JSON as above, or a small expression language. Either works now that nothing compares rules.
 9. **Paid exits.** Who receives the money. A charity avoids the developer profiting from bypasses.
-10. **The name.** "Mast" has not been checked for trademarks or domains. On 2026-12-06 the bare `mast` package names were taken on crates.io and npm, and `mastd` was free on crates.io. The word is also hard to search for.
+10. **The name.** "Killjoy" has not been checked for trademarks or domains. On 2026-12-06 the bare `killjoy` package names were taken on crates.io and npm, and `killjoyd` was free on crates.io. The word is also hard to search for.

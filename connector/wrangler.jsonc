@@ -1,12 +1,12 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "mast-connector",
+  "name": "killjoy-connector",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "mcp.mast.day", "custom_domain": true }],
+  "routes": [{ "pattern": "mcp.killjoy.day", "custom_domain": true }],
   "durable_objects": {
     "bindings": [
       { "name": "CONNECTION", "class_name": "Connection" }
@@ -27,11 +27,11 @@
   "services": [
     {
       "binding": "ACCOUNTS",
-      "service": "mast-accounts"
+      "service": "killjoy-accounts"
     }
   ],
   // Per-address limits on OAuth routes and per-connection limit on /mcp.
-  // Namespace ids are distinct from mast-relay (473101-473203) and mast-accounts (473301-473404).
+  // Namespace ids are distinct from killjoy-relay (473101-473203) and killjoy-accounts (473301-473404).
   "ratelimits": [
     {
       "name": "RL_REGISTER",
@@ -55,8 +55,8 @@
     }
   ],
   "vars": {
-    "DEFAULT_RELAY_URL": "https://relay.mast.day",
-    "ACCOUNTS_URL": "https://accounts.mast.day",
+    "DEFAULT_RELAY_URL": "https://relay.killjoy.day",
+    "ACCOUNTS_URL": "https://accounts.killjoy.day",
     "RL_REGISTER_PERIOD_S": "60",
     "RL_AUTHORIZE_PERIOD_S": "60",
     "RL_TOKEN_PERIOD_S": "60",
@@ -98,7 +98,7 @@
       "services": [
         {
           "binding": "ACCOUNTS",
-          "service": "mast-accounts-stub"
+          "service": "killjoy-accounts-stub"
         }
       ],
       "ratelimits": [

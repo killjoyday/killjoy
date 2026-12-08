@@ -3,7 +3,7 @@
 // See "Stream keys" in docs/protocol.md.
 
 import { b64, fromB64, utf8 } from "./encoding.ts";
-import { MastError } from "./errors.ts";
+import { KilljoyError } from "./errors.ts";
 import { hpkeSeal } from "./hpke.ts";
 import { EncKeyPair, type Identity } from "./keys.ts";
 
@@ -33,6 +33,6 @@ export function wrapStreamKey(
 /** Decrypts a stream key wrapped to `reader`. */
 export function unwrapStreamKey(reader: Identity, wrapped: string, stream: string, epoch: number): EncKeyPair {
   const secret = reader.open(KEYWRAP_CONTEXT, utf8(keywrapAad(stream, epoch, reader.client)), fromB64(wrapped));
-  if (secret.length !== 32) throw new MastError("decrypt", "could not decrypt");
+  if (secret.length !== 32) throw new KilljoyError("decrypt", "could not decrypt");
   return EncKeyPair.fromBytes(secret);
 }

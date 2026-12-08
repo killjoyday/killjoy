@@ -176,7 +176,7 @@ function ThisDevice() {
           {s.zone ? `. Time zone ${s.zone.replace(/_/g, ' ')}` : ''}
           {clockNeedsAdvice(s) && (
             <p class="muted measure">
-              Mast counts only the time this device is on, so after it has been off its clock runs behind, and
+              Killjoy counts only the time this device is on, so after it has been off its clock runs behind, and
               schedules and the daily reset come late. To keep it right, ask a relay the time below (nothing else is
               sent), or set up an account.
             </p>
@@ -196,7 +196,7 @@ function ThisDevice() {
         </dd>
         <dt>Software</dt>
         <dd>
-          Mast {s.version}, rule model {s.model_version}
+          Killjoy {s.version}, rule model {s.model_version}
         </dd>
       </dl>
     </section>
@@ -204,7 +204,7 @@ function ThisDevice() {
 }
 
 /**
- * With no account, whether Mast asks a relay the time. Only the time is
+ * With no account, whether Killjoy asks a relay the time. Only the time is
  * asked; the relay learns nothing about this device but its address.
  */
 function TimeRelay() {
@@ -252,7 +252,7 @@ function TimeRelay() {
       }}
     >
       <span class="muted">
-        Off. A relay can tell Mast the time, so time this device is off isn’t lost. Only the time is asked; the relay
+        Off. A relay can tell Killjoy the time, so time this device is off isn’t lost. Only the time is asked; the relay
         sees nothing else.
       </span>
       <Field label="Relay address">
@@ -279,7 +279,7 @@ function Setup() {
       </div>
       <p class="muted measure">
         An account links your devices, so a rule made on one applies on all of them and time adds up across them. If
-        you already use Mast on another device, join that account. Otherwise start one here.
+        you already use Killjoy on another device, join that account. Otherwise start one here.
       </p>
       <div class="row" role="group" aria-label="Choose" style={{ margin: '16px 0' }}>
         <button type="button" class={`button ${mode === 'join' ? 'primary' : ''}`} aria-pressed={mode === 'join'} onClick={() => setMode('join')}>
@@ -366,7 +366,7 @@ function Rejoin({ relay, deviceName }: { relay: string; deviceName: string }) {
           Start a new pairing below and enter the code on another device in your account. You can also rejoin from a
           terminal:
         </p>
-        <pre class="command">{`mast pair start --relay ${relay} --device-name ${deviceName}`}</pre>
+        <pre class="command">{`killjoy pair start --relay ${relay} --device-name ${deviceName}`}</pre>
       </div>
       <Join initialRelay={relay} rejoin />
     </section>
@@ -451,7 +451,7 @@ function Join({ initialRelay = '', rejoin = false }: { initialRelay?: string; re
         </p>
         <p class="muted">
           {expired ? 'This code has expired.' : `Waiting. The code works until ${clock(pairing.expires_at, zone.value)} (${relative(pairing.expires_at, now.value)}).`} Or run{' '}
-          <code>mast pair accept {pairing.code}</code> there.
+          <code>killjoy pair accept {pairing.code}</code> there.
         </p>
         {error && (
           <p class="error-text" role="alert">
@@ -578,7 +578,7 @@ function InvitePerson() {
       ) : (
         <div class="pairing measure" style={{ marginTop: '12px' }} aria-live="polite">
           <p class="small muted">
-            Have them choose “Join as a new person” (or run <code>mast pair join</code>) and enter this code:
+            Have them choose “Join as a new person” (or run <code>killjoy pair join</code>) and enter this code:
           </p>
           <p class="pairing-code" aria-label={`Invitation code ${invite.code.split('').join(' ')}`}>
             {invite.code}

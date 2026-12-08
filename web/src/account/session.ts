@@ -1,7 +1,7 @@
 // The web app's membership of the account: its identity, pairing, and the
 // account's events held in the WebAssembly core.
 //
-// The SDK (`@mast/client`) holds the identity, pairs, fetches events and
+// The SDK (`@killjoy/client`) holds the identity, pairs, fetches events and
 // checks each one's signature against its sender's grant before decrypting
 // it. Verified events are fed to the WebAssembly core and cached in the same
 // SealedIndexedDbStorage (under the same non-extractable WebCrypto key) so
@@ -16,14 +16,14 @@ import {
   AccountLink,
   AccountsClient,
   type EventSubscription,
-  type MastEvent,
-  MastClient,
-  MastError,
+  type KilljoyEvent,
+  KilljoyClient,
+  KilljoyError,
   type PairingCode,
   RelayError,
   SealedIndexedDbStorage,
-} from '@mast/client';
-import { accountsUrl } from 'virtual:mast-build';
+} from '@killjoy/client';
+import { accountsUrl } from 'virtual:killjoy-build';
 import type { StoredEvent, WatchMessage } from '../api/types';
 import { type Rights, rights } from '../state/rights';
 import { browserZone } from '../lib/time';
@@ -73,11 +73,11 @@ type Listener = (message: WatchMessage) => void;
 const BATCH = 500;
 
 export class Session {
-  readonly client: MastClient;
+  readonly client: KilljoyClient;
   #core: Account | null = null;
   #subscription: EventSubscription | null = null;
   #listeners = new Set<Listener>();
-  #pending: MastEvent[] = [];
+  #pending: KilljoyEvent[] = [];
   #flushing = false;
   #grantsSeen = '';
   #cachedStreams = '';
@@ -86,15 +86,15 @@ export class Session {
   #storage: SealedIndexedDbStorage;
   #cache: EventCache;
 
-  private constructor(client: MastClient, storage: SealedIndexedDbStorage) {
+  private constructor(client: KilljoyClient, storage: SealedIndexedDbStorage) {
     this.client = client;
     this.#storage = storage;
     this.#cache = new EventCache(storage);
   }
 
   static async open(): Promise<Session> {
-    const storage = new SealedIndexedDbStorage('mast-web-app');
-    const [client] = await Promise.all([MastClient.open({ storage }), loadCore()]);
+    const storage = new SealedIndexedDbStorage('killjoy-web-app');
+    const [client] = await Promise.all([KilljoyClient.open({ storage }), loadCore()]);
     const session = new Session(client, storage);
     if (client.state === 'joined') {
       void session.#join();
@@ -189,7 +189,7 @@ export class Session {
       if (answer.kind !== 'join') {
         phase.value = {
           kind: 'failed',
-          message: 'This sign-in has no Mast account yet. Create an account on a device first, then sign in here.',
+          message: 'This sign-in has no Killjoy account yet. Create an account on a device first, then sign in here.',
         };
         return;
       }
@@ -209,8 +209,8 @@ export class Session {
       await this.client.waitForAdmission({ signal: this.#abort.signal, pollMs: 1500 });
       await this.#join();
     } catch (error) {
-      if (error instanceof MastError && error.code === 'aborted') return;
-      if (error instanceof MastError && error.code === 'pairing_expired') {
+      if (error instanceof KilljoyError && error.code === 'aborted') return;
+      if (error instanceof KilljoyError && error.code === 'pairing_expired') {
         phase.value = { kind: 'new' };
         return;
       }
@@ -232,7 +232,7 @@ export class Session {
   }
 
   get core(): Account {
-    if (!this.#core) throw new MastError('not_joined', 'this browser has not joined an account');
+    if (!this.#core) throw new KilljoyError('not_joined', 'this browser has not joined an account');
     return this.#core;
   }
 
@@ -322,7 +322,7 @@ export class Session {
             if (this.#noteGrants()) this.#emit({ kind: 'rules' });
           },
           (error: unknown) => {
-            if (error instanceof MastError && error.code === 'revoked') void this.#ended(error);
+            if (error instanceof KilljoyError && error.code === 'revoked') void this.#ended(error);
             else online.value = false;
           },
         );
@@ -335,7 +335,7 @@ export class Session {
     return readableStreamIds(this.client);
   }
 
-  async #persist(events: readonly MastEvent[], maxSeq: number, skippedAt: number): Promise<void> {
+  async #persist(events: readonly KilljoyEvent[], maxSeq: number, skippedAt: number): Promise<void> {
     await persistVerifiedBatch(this.#cache, events, maxSeq, skippedAt);
   }
 
@@ -349,7 +349,7 @@ export class Session {
 
   async #ended(error: unknown): Promise<void> {
     this.#stop();
-    if (error instanceof MastError && error.code === 'revoked') {
+    if (error instanceof KilljoyError && error.code === 'revoked') {
       this.#core?.free();
       this.#core = null;
       rights.value = null;
@@ -384,7 +384,7 @@ export class Session {
   }
 
   /** Hands events to the core; tells the screens what changed when `live`. */
-  #ingest(events: MastEvent[], live: boolean): void {
+  #ingest(events: KilljoyEvent[], live: boolean): void {
     if (events.length === 0) return;
     // A new sender or a revocation shows up in the grants first.
     const grantsChanged = this.#noteGrants();
@@ -402,7 +402,7 @@ export class Session {
   }
 
   /** Shows a write at once, before the relay echoes it back. */
-  noteWritten(event: MastEvent): void {
+  noteWritten(event: KilljoyEvent): void {
     this.#ingest([event], true);
   }
 
@@ -417,7 +417,7 @@ export class Session {
 }
 
 /** An event as the local API's /watch shows it. */
-function stored(event: MastEvent): StoredEvent {
+function stored(event: KilljoyEvent): StoredEvent {
   return {
     id: event.id,
     stream: event.stream,

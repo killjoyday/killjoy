@@ -7,15 +7,15 @@ interface __BaseEnv_Env {
 	RL_AUTHORIZE: RateLimit;
 	RL_TOKEN: RateLimit;
 	RL_MCP: RateLimit;
-	DEFAULT_RELAY_URL: "http://127.0.0.1:8791" | "https://relay.mast.day";
-	ACCOUNTS_URL: "http://127.0.0.1:8792" | "https://accounts.mast.day";
+	DEFAULT_RELAY_URL: "http://127.0.0.1:8791" | "https://relay.killjoy.day";
+	ACCOUNTS_URL: "http://127.0.0.1:8792" | "https://accounts.killjoy.day";
 	RL_REGISTER_PERIOD_S: "60";
 	RL_AUTHORIZE_PERIOD_S: "60";
 	RL_TOKEN_PERIOD_S: "60";
 	RL_MCP_PERIOD_S: "60";
 	STORE_KEY: string;
 	CONNECTION: DurableObjectNamespace<import("./src/index").Connection>;
-	ACCOUNTS: Fetcher /* mast-accounts-stub */ | Fetcher /* mast-accounts */;
+	ACCOUNTS: Fetcher /* killjoy-accounts-stub */ | Fetcher /* killjoy-accounts */;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
@@ -36,7 +36,7 @@ declare namespace Cloudflare {
 		RL_MCP_PERIOD_S: "60";
 		STORE_KEY: string;
 		CONNECTION: DurableObjectNamespace<import("./src/index").Connection>;
-		ACCOUNTS: Fetcher /* mast-accounts-stub */;
+		ACCOUNTS: Fetcher /* killjoy-accounts-stub */;
 	}
 	interface Env extends __BaseEnv_Env {}
 }

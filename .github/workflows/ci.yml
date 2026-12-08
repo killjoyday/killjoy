@@ -19,8 +19,8 @@ env:
   # web app names it). rust-toolchain.toml says `stable`, which on a runner is
   # whatever is newest: a newer rustfmt formats differently and a newer
   # compiler warns about more. Each Rust job installs this one and overrides
-  # the file with it. Raise it when the machines that build Mast move.
-  MAST_RUST: "1.94.0"
+  # the file with it. Raise it when the machines that build Killjoy move.
+  KILLJOY_RUST: "1.94.0"
 
 jobs:
   changes:
@@ -61,12 +61,12 @@ jobs:
         shell: bash
         run: |
           {
-            echo "connector=$(test -f connector/package.json && test -d crates/mast-web && test -f scripts/web-build-core.sh && echo true || echo false)"
+            echo "connector=$(test -f connector/package.json && test -d crates/killjoy-web && test -f scripts/web-build-core.sh && echo true || echo false)"
             echo "web=$(test -f web/package.json && echo true || echo false)"
-            echo "web_app=$(test -f web/package.json && test -d crates/mast-web && test -f scripts/web-build-app.sh && echo true || echo false)"
+            echo "web_app=$(test -f web/package.json && test -d crates/killjoy-web && test -f scripts/web-build-app.sh && echo true || echo false)"
             echo "extension=$(test -f extension/package.json && echo true || echo false)"
             echo "sdk_ts=$(test -f sdk/ts/package.json && echo true || echo false)"
-            echo "android=$(test -d android && test -d crates/mast-ffi && test -f scripts/android-build-core.sh && echo true || echo false)"
+            echo "android=$(test -d android && test -d crates/killjoy-ffi && test -f scripts/android-build-core.sh && echo true || echo false)"
           } >> "$GITHUB_OUTPUT"
 
       - uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
@@ -101,16 +101,16 @@ jobs:
               - 'connector/**'
               - 'sdk/ts/**'
               - 'relay/**'
-              - 'crates/mast-web/**'
-              - 'crates/mast-view/**'
-              - 'crates/mast-engine/**'
-              - 'crates/mast-model/**'
-              - 'crates/mast-catalog/**'
-              - 'crates/mast-crypto/**'
-              - 'crates/mast-api/**'
-              - 'crates/mast-node/**'
-              - 'crates/mast-cli/**'
-              - 'crates/mastd/**'
+              - 'crates/killjoy-web/**'
+              - 'crates/killjoy-view/**'
+              - 'crates/killjoy-engine/**'
+              - 'crates/killjoy-model/**'
+              - 'crates/killjoy-catalog/**'
+              - 'crates/killjoy-crypto/**'
+              - 'crates/killjoy-api/**'
+              - 'crates/killjoy-node/**'
+              - 'crates/killjoy-cli/**'
+              - 'crates/killjoyd/**'
               - 'testdata/mcp-tools.json'
               - 'scripts/web-build-core.sh'
               - 'Cargo.toml'
@@ -133,17 +133,17 @@ jobs:
               - '.github/workflows/ci.yml'
             extension:
               - 'extension/**'
-              - 'crates/mast-extension/**'
-              - 'crates/mast-node/**'
-              - 'crates/mast-store/**'
-              - 'crates/mast-sync/**'
-              - 'crates/mast-api/**'
-              - 'crates/mast-platform/**'
-              - 'crates/mast-view/**'
-              - 'crates/mast-engine/**'
-              - 'crates/mast-model/**'
-              - 'crates/mast-crypto/**'
-              - 'crates/mast-catalog/**'
+              - 'crates/killjoy-extension/**'
+              - 'crates/killjoy-node/**'
+              - 'crates/killjoy-store/**'
+              - 'crates/killjoy-sync/**'
+              - 'crates/killjoy-api/**'
+              - 'crates/killjoy-platform/**'
+              - 'crates/killjoy-view/**'
+              - 'crates/killjoy-engine/**'
+              - 'crates/killjoy-model/**'
+              - 'crates/killjoy-crypto/**'
+              - 'crates/killjoy-catalog/**'
               - 'scripts/extension-build-core.sh'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -155,7 +155,7 @@ jobs:
               - '.github/workflows/ci.yml'
             android:
               - 'android/**'
-              - 'crates/mast-ffi/**'
+              - 'crates/killjoy-ffi/**'
               - 'scripts/android-build-*.sh'
               - '.github/workflows/ci.yml'
             icons:
@@ -184,8 +184,8 @@ jobs:
       - name: Set up Rust toolchain
         shell: bash
         run: |
-          rustup toolchain install "$MAST_RUST" --profile minimal --component clippy --component rustfmt
-          rustup override set "$MAST_RUST"
+          rustup toolchain install "$KILLJOY_RUST" --profile minimal --component clippy --component rustfmt
+          rustup override set "$KILLJOY_RUST"
           rustup show active-toolchain
           rustup target add wasm32-unknown-unknown
 
@@ -223,8 +223,8 @@ jobs:
 
       - name: Check wasm32-unknown-unknown crates
         run: |
-          cargo check --target wasm32-unknown-unknown --lib -p mast-model -p mast-crypto -p mast-engine -p mast-view -p mast-web -p mast-store -p mast-platform -p mast-sync -p mast-node -p mast-extension
-          cargo check --target wasm32-unknown-unknown --lib -p mast-api --features router
+          cargo check --target wasm32-unknown-unknown --lib -p killjoy-model -p killjoy-crypto -p killjoy-engine -p killjoy-view -p killjoy-web -p killjoy-store -p killjoy-platform -p killjoy-sync -p killjoy-node -p killjoy-extension
+          cargo check --target wasm32-unknown-unknown --lib -p killjoy-api --features router
 
   windows:
     name: Rust (Windows, experimental)
@@ -232,7 +232,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     # Experimental until the Windows platform lane lands and Unix-only
-    # assumptions in mast-api/mast-cli are gated cleanly.
+    # assumptions in killjoy-api/killjoy-cli are gated cleanly.
     continue-on-error: true
     permissions:
       contents: read
@@ -244,19 +244,19 @@ jobs:
       - name: Set up Rust toolchain
         shell: pwsh
         run: |
-          rustup toolchain install $env:MAST_RUST --profile minimal --component clippy --component rustfmt
-          rustup override set $env:MAST_RUST
+          rustup toolchain install $env:KILLJOY_RUST --profile minimal --component clippy --component rustfmt
+          rustup override set $env:KILLJOY_RUST
           rustup show active-toolchain
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: windows
 
-      # The crates scripts/windows-build.sh checks. `mastd` is left out: it
-      # depends on mast-linux, and so on Wayland, which doesn't build here.
+      # The crates scripts/windows-build.sh checks. `killjoyd` is left out: it
+      # depends on killjoy-linux, and so on Wayland, which doesn't build here.
       - name: Check the crates that build for Windows
         shell: pwsh
-        run: cargo check -p mast-windows -p mast-api -p mast-cli -p mast-node --all-features --all-targets
+        run: cargo check -p killjoy-windows -p killjoy-api -p killjoy-cli -p killjoy-node --all-features --all-targets
 
   deny:
     name: cargo-deny
@@ -270,7 +270,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Licences are catalogued in deny.toml but not enforced here until Mast
+      # Licences are catalogued in deny.toml but not enforced here until Killjoy
       # picks a licence; run `cargo deny check licenses` locally to audit them.
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
         with:
@@ -375,8 +375,8 @@ jobs:
       - name: Set up Rust toolchain and wasm32 target
         shell: bash
         run: |
-          rustup toolchain install "$MAST_RUST" --profile minimal --component clippy --component rustfmt
-          rustup override set "$MAST_RUST"
+          rustup toolchain install "$KILLJOY_RUST" --profile minimal --component clippy --component rustfmt
+          rustup override set "$KILLJOY_RUST"
           rustup show active-toolchain
           rustup target add wasm32-unknown-unknown
 
@@ -434,11 +434,11 @@ jobs:
         shell: bash
         run: pnpm --dir connector run test
 
-      - name: Build mastd and mast for e2e
+      - name: Build killjoyd and killjoy for e2e
         shell: bash
-        run: cargo build -p mastd -p mast-cli
+        run: cargo build -p killjoyd -p killjoy-cli
 
-      - name: End-to-end tests against real mastd and relay
+      - name: End-to-end tests against real killjoyd and relay
         shell: bash
         run: pnpm --dir connector run test:e2e
 
@@ -524,8 +524,8 @@ jobs:
       - name: Set up Rust toolchain and wasm32 target
         shell: bash
         run: |
-          rustup toolchain install "$MAST_RUST" --profile minimal --component clippy --component rustfmt
-          rustup override set "$MAST_RUST"
+          rustup toolchain install "$KILLJOY_RUST" --profile minimal --component clippy --component rustfmt
+          rustup override set "$KILLJOY_RUST"
           rustup show active-toolchain
           rustup target add wasm32-unknown-unknown
 
@@ -574,7 +574,7 @@ jobs:
       - name: Build web app (WASM core and static page)
         shell: bash
         env:
-          MAST_RELAYS: http://127.0.0.1:8789
+          KILLJOY_RELAYS: http://127.0.0.1:8789
         run: bash scripts/web-build-app.sh
 
       - name: Typecheck and unit-test web app
@@ -582,11 +582,11 @@ jobs:
         run: |
           pnpm --dir web run typecheck:app
           pnpm --dir web run test
-          cargo test -p mast-web
+          cargo test -p killjoy-web
 
-      - name: Build mastd and mast for e2e
+      - name: Build killjoyd and killjoy for e2e
         shell: bash
-        run: cargo build -p mastd -p mast-cli
+        run: cargo build -p killjoyd -p killjoy-cli
 
       - name: Install Playwright Chromium and WebKit
         working-directory: web
@@ -619,8 +619,8 @@ jobs:
       - name: Set up Rust toolchain and wasm32 target
         shell: bash
         run: |
-          rustup toolchain install "$MAST_RUST" --profile minimal --component clippy --component rustfmt
-          rustup override set "$MAST_RUST"
+          rustup toolchain install "$KILLJOY_RUST" --profile minimal --component clippy --component rustfmt
+          rustup override set "$KILLJOY_RUST"
           rustup show active-toolchain
           rustup target add wasm32-unknown-unknown
 
@@ -743,8 +743,8 @@ jobs:
       - name: Set up Rust Android targets
         shell: bash
         run: |
-          rustup toolchain install "$MAST_RUST" --profile minimal --component clippy --component rustfmt
-          rustup override set "$MAST_RUST"
+          rustup toolchain install "$KILLJOY_RUST" --profile minimal --component clippy --component rustfmt
+          rustup override set "$KILLJOY_RUST"
           rustup show active-toolchain
           rustup target add aarch64-linux-android x86_64-linux-android
 

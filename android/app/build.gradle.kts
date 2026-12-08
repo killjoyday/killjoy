@@ -8,20 +8,20 @@ import java.util.Properties
 
 // The one place the application id is set. It must never change once the app is
 // on a phone: Android treats a different id as a different app, with none of the
-// first one's rules or history. The Kotlin package name (`dev.mast.app`) is
+// first one's rules or history. The Kotlin package name (`day.killjoy.app`) is
 // separate and needn't match.
-val mastApplicationId = "day.mast"
+val killjoyApplicationId = "day.killjoy"
 
 // The release signing key is kept outside the repository. This file names the
 // keystore and its passwords (see android/README.md). Without it, release
 // builds come out unsigned and can't be installed.
 val signingFile = file(
-    System.getenv("MAST_ANDROID_SIGNING")
-        ?: "${System.getProperty("user.home")}/.config/mast/android-signing.properties",
+    System.getenv("KILLJOY_ANDROID_SIGNING")
+        ?: "${System.getProperty("user.home")}/.config/killjoy/android-signing.properties",
 )
 val signing = Properties().apply { if (signingFile.exists()) signingFile.inputStream().use(::load) }
 
-// The Rust core: scripts/android-build-core.sh builds libmast_ffi.so and
+// The Rust core: scripts/android-build-core.sh builds libkilljoy_ffi.so and
 // generates its Kotlin bindings into build/rust/<profile>/. Neither is
 // committed. Each variant has its own core: release uses Cargo's `release`
 // profile, debug uses `android-debug`, which is the same with debug
@@ -37,11 +37,11 @@ val buildRustCore = rustProfiles.mapValues { (variant, profile) ->
     tasks.register<Exec>("buildRustCore${variant.replaceFirstChar(Char::uppercase)}") {
         description = "Builds the Rust core ($profile profile) for Android and generates its Kotlin bindings."
         workingDir = repoRoot
-        environment("MAST_ANDROID_PROFILE", profile)
+        environment("KILLJOY_ANDROID_PROFILE", profile)
         commandLine("bash", "scripts/android-build-core.sh")
         inputs.file(repoRoot.resolve("scripts/android-build-core.sh"))
         inputs.files(repoRoot.resolve("Cargo.toml"), repoRoot.resolve("Cargo.lock"))
-        // mast-ffi and every crate it is built from.
+        // killjoy-ffi and every crate it is built from.
         inputs.dir(repoRoot.resolve("crates"))
         outputs.dir(rustOut(variant))
         // Earlier builds put the core in src/main/jniLibs, where Gradle
@@ -51,11 +51,11 @@ val buildRustCore = rustProfiles.mapValues { (variant, profile) ->
 }
 
 android {
-    namespace = "dev.mast.app"
+    namespace = "day.killjoy.app"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = mastApplicationId
+        applicationId = killjoyApplicationId
         minSdk = 28
         targetSdk = 36
         versionCode = 1
@@ -78,9 +78,9 @@ android {
     // phones and carry arm64 only.
     buildTypes {
         debug {
-            // -Pmast.abis=x86_64 leaves the other ABI out: about half the
+            // -Pkilljoy.abis=x86_64 leaves the other ABI out: about half the
             // size, for an emulator that is short of space.
-            val abis = (findProperty("mast.abis") as String?)?.split(",") ?: listOf("arm64-v8a", "x86_64")
+            val abis = (findProperty("killjoy.abis") as String?)?.split(",") ?: listOf("arm64-v8a", "x86_64")
             ndk { abiFilters += abis }
         }
         release {
