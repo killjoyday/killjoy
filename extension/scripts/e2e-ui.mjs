@@ -341,7 +341,7 @@ async function main() {
     await page.goto(passUrl, { waitUntil: "networkidle" });
     await page.getByText("Social daily limit").waitFor({ state: "visible" });
     const bgColor = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-    assert.equal(bgColor, "rgb(14, 33, 40)", `Block page must stay night theme (#0E2128), got ${bgColor}`);
+    assert.equal(bgColor, "rgb(23, 16, 43)", `Block page must stay night theme (#17102b), got ${bgColor}`);
     if (SAVE_SHOTS) await page.screenshot({ path: path.join(SHOTS_DIR, "blocked-pass.png") });
 
     allowReturnOrigin = true;

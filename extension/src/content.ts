@@ -8,6 +8,24 @@ const api = ext();
 const HIDE_STYLE_ID = "killjoy-hide-section-style";
 const OVERLAY_HOST_ID = "killjoy-overlay-host";
 const INFORM_HOST_ID = "killjoy-inform-host";
+const MARK_PATH =
+  "M2 16 a14 14 0 1 0 28 0 a14 14 0 1 0 -28 0 Z M8.9 13.2 a2.3 2.3 0 1 0 4.6 0 a2.3 2.3 0 1 0 -4.6 0 Z M18.5 13.2 a2.3 2.3 0 1 0 4.6 0 a2.3 2.3 0 1 0 -4.6 0 Z M9.292 21.568 A7.95 7.95 0 0 1 22.708 21.568 A1.55 1.55 0 0 1 20.092 23.232 A4.85 4.85 0 0 0 11.908 23.232 A1.55 1.55 0 0 1 9.292 21.568 Z";
+
+function createMarkSvg(size: number): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 32 32");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+  svg.style.display = "block";
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", MARK_PATH);
+  path.setAttribute("fill", "#ffd60a");
+  path.setAttribute("fill-rule", "evenodd");
+  svg.appendChild(path);
+  return svg;
+}
 
 let lastKnownUrl = location.href;
 let activeWaitTimer: ReturnType<typeof setInterval> | null = null;
@@ -63,34 +81,41 @@ function showWaitOverlay(
   const style = document.createElement("style");
   style.textContent = `
     .backdrop {
-      position: fixed; inset: 0; background: #0E2128; color: #E3ECEA;
+      position: fixed; inset: 0; background: #17102b; color: #f3ead3;
       display: flex; align-items: center; justify-content: center;
       font-family: system-ui, -apple-system, sans-serif; padding: 28px;
     }
-    .card {
-      max-width: 440px; width: 100%; text-align: left;
+    .panel {
+      max-width: 460px; width: 100%; text-align: left;
     }
-    h1 { margin: 0 0 8px; font-size: 28px; font-weight: 500; letter-spacing: -0.02em; }
-    p { margin: 0 0 24px; color: #8DA2A6; font-size: 14px; line-height: 1.5; }
+    .mark { margin-bottom: 24px; }
+    h1 { margin: 0 0 10px; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; color: #f3ead3; }
+    .rule { margin: 0 0 22px; color: #a79fc4; font-size: 14px; line-height: 1.5; }
     .count {
-      font-size: 56px; font-weight: 300; font-variant-numeric: tabular-nums;
-      letter-spacing: -0.04em; color: #E3B556;
+      font-size: 56px; font-weight: 700; font-variant-numeric: tabular-nums;
+      letter-spacing: -0.03em; color: #f3ead3;
     }
   `;
   const backdrop = document.createElement("div");
   backdrop.className = "backdrop";
-  const card = document.createElement("div");
-  card.className = "card";
+  const panel = document.createElement("div");
+  panel.className = "panel";
+  const markWrap = document.createElement("div");
+  markWrap.className = "mark";
+  markWrap.appendChild(createMarkSvg(64));
   const h1 = document.createElement("h1");
-  h1.textContent = wait.name || "Pause before continuing";
-  const p = document.createElement("p");
-  p.textContent = domain ? `Waiting before opening ${domain}` : "Waiting before opening this site";
+  h1.textContent = domain
+    ? `${domain} opens after a ${remaining}s wait.`
+    : `This site opens after a ${remaining}s wait.`;
+  const rule = document.createElement("p");
+  rule.className = "rule";
+  rule.textContent = wait.name ? `Rule: ${wait.name}` : "You set a wait rule for this site.";
   const count = document.createElement("div");
   count.className = "count";
   count.textContent = `${remaining}s`;
 
-  card.append(h1, p, count);
-  backdrop.append(card);
+  panel.append(markWrap, h1, rule, count);
+  backdrop.append(panel);
   shadow.append(style, backdrop);
 
   activeWaitTimer = setInterval(() => {
@@ -118,38 +143,46 @@ function showIntentOverlay(
   const style = document.createElement("style");
   style.textContent = `
     .backdrop {
-      position: fixed; inset: 0; background: #0E2128; color: #E3ECEA;
+      position: fixed; inset: 0; background: #17102b; color: #f3ead3;
       display: flex; align-items: center; justify-content: center;
       font-family: system-ui, -apple-system, sans-serif; padding: 28px;
     }
-    .card {
-      max-width: 440px; width: 100%;
+    .panel {
+      max-width: 460px; width: 100%;
     }
-    h1 { margin: 0 0 8px; font-size: 28px; font-weight: 500; letter-spacing: -0.02em; }
-    p { margin: 0 0 20px; color: #8DA2A6; font-size: 14px; line-height: 1.5; }
+    .mark { margin-bottom: 24px; }
+    h1 { margin: 0 0 10px; font-size: 28px; font-weight: 600; letter-spacing: -0.02em; color: #f3ead3; }
+    p { margin: 0 0 18px; color: #a79fc4; font-size: 14px; line-height: 1.5; }
+    .rule { margin: 0 0 8px; font-weight: 600; color: #a79fc4; font-size: 14px; }
     input {
-      width: 100%; box-sizing: border-box; padding: 11px 12px; border-radius: 4px;
-      border: 1px solid #24393F; background: #0E2128; color: #E3ECEA; font-size: 15px;
+      width: 100%; box-sizing: border-box; padding: 11px 12px; border-radius: 10px;
+      border: 1px solid #4d4178; background: #17102b; color: #f3ead3; font-size: 15px;
       margin-bottom: 16px; outline: none;
     }
-    input:focus { border-color: #5CC3CB; }
+    input:focus { border-color: #f3ead3; }
     button {
-      width: 100%; padding: 11px 16px; border-radius: 4px; border: none;
-      background: #E3ECEA; color: #0E2128; font-size: 15px; font-weight: 500; cursor: pointer;
+      width: 100%; padding: 12px 16px; border-radius: 12px; border: none;
+      background: #f3ead3; color: #17102b; font-size: 15px; font-weight: 600; cursor: pointer;
     }
     button:disabled { opacity: 0.4; cursor: not-allowed; }
   `;
 
   const backdrop = document.createElement("div");
   backdrop.className = "backdrop";
-  const card = document.createElement("form");
-  card.className = "card";
+  const panel = document.createElement("form");
+  panel.className = "panel";
+  const markWrap = document.createElement("div");
+  markWrap.className = "mark";
+  markWrap.appendChild(createMarkSvg(64));
   const h1 = document.createElement("h1");
-  h1.textContent = intentRule.name || "What is this visit for?";
+  h1.textContent = domain ? `Why are you opening ${domain}?` : "Why are you opening this site?";
+  const rule = document.createElement("p");
+  rule.className = "rule";
+  rule.textContent = intentRule.name ? `Rule: ${intentRule.name}` : "State your intent before continuing.";
   const p = document.createElement("p");
   p.textContent = domain
-    ? `State your intent for visiting ${domain}. This is recorded in your Killjoy event log.`
-    : "State your intent for this visit.";
+    ? `Enter a reason to open ${domain}, which is recorded in your Killjoy activity log.`
+    : "Enter a reason to continue, which is recorded in your Killjoy activity log.";
   const input = document.createElement("input");
   input.type = "text";
   input.placeholder = "e.g., Looking up a specific tutorial";
@@ -163,7 +196,7 @@ function showIntentOverlay(
     button.disabled = input.value.trim().length < 2;
   });
 
-  card.addEventListener("submit", (event) => {
+  panel.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = input.value.trim();
     if (text.length < 2) return;
@@ -182,8 +215,8 @@ function showIntentOverlay(
     );
   });
 
-  card.append(h1, p, input, button);
-  backdrop.append(card);
+  panel.append(markWrap, h1, rule, p, input, button);
+  backdrop.append(panel);
   shadow.append(style, backdrop);
   setTimeout(() => input.focus(), 0);
 }
@@ -203,20 +236,24 @@ function showInformBanner(items: { rule: string; name: string; reason: string }[
   style.textContent = `
     .banner {
       position: fixed; top: 12px; right: 12px; max-width: 320px;
-      background: #0E2128; color: #E3ECEA; border: 1px solid #24393F;
-      border-radius: 4px; padding: 12px 14px; font-family: system-ui, sans-serif;
+      background: #17102b; color: #f3ead3; border: 1px solid #3a2f5e;
+      border-radius: 10px; padding: 12px 14px; font-family: system-ui, sans-serif;
       font-size: 13px;
       display: flex; align-items: start; gap: 10px;
     }
-    .title { font-weight: 600; margin-bottom: 2px; color: #E3ECEA; }
-    .reason { color: #8DA2A6; font-size: 12px; }
+    .mark { flex: none; margin-top: 1px; }
+    .title { font-weight: 600; margin-bottom: 2px; color: #f3ead3; }
+    .reason { color: #a79fc4; font-size: 12px; }
     button {
-      background: transparent; border: none; color: #8DA2A6; cursor: pointer;
+      background: transparent; border: none; color: #a79fc4; cursor: pointer;
       font-size: 16px; line-height: 1; padding: 0 2px;
     }
   `;
   const banner = document.createElement("div");
   banner.className = "banner";
+  const markWrap = document.createElement("div");
+  markWrap.className = "mark";
+  markWrap.appendChild(createMarkSvg(18));
   const body = document.createElement("div");
   const title = document.createElement("div");
   title.className = "title";
@@ -231,7 +268,7 @@ function showInformBanner(items: { rule: string; name: string; reason: string }[
   closeBtn.addEventListener("click", () => clearInform());
 
   body.append(title, reason);
-  banner.append(body, closeBtn);
+  banner.append(markWrap, body, closeBtn);
   shadow.append(style, banner);
 }
 

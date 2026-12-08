@@ -1,6 +1,7 @@
 // Killjoy browser extension block page (`blocked.html`).
-// Always renders in Android's night colours (`BlockActivity.kt`), showing which
-// rule is holding, why, until when, and only the ways through that rule allows.
+// Always renders on the night ground (#17102b) in both themes, with the frowning
+// mark in sun above a literal statement of what is blocked, until when, the
+// rule's name, and only the ways through that rule allows.
 // Automatically returns to the saved URL once the rule lifts.
 
 import "../../web/src/styles.css";
@@ -46,7 +47,7 @@ function isNavigableHttpUrl(url: string): boolean {
   }
 }
 
-function Countdown({ ms, tone }: { ms: number; tone?: "brass" }) {
+function Countdown({ ms }: { ms: number }) {
   const sec = Math.max(0, Math.ceil(ms / 1000));
   const parts: [string, string][] =
     sec >= 3600
@@ -61,7 +62,7 @@ function Countdown({ ms, tone }: { ms: number; tone?: "brass" }) {
           ]
         : [[String(sec), "s"]];
   return (
-    <div class={`hero-figure${tone ? ` ${tone}` : ""}`} style={{ margin: "12px 0 8px" }}>
+    <div class="hero-figure" style={{ margin: "12px 0 8px" }}>
       {parts.map(([num, unit]) => (
         <span key={unit} style={{ display: "inline-flex", alignItems: "baseline", gap: "6px" }}>
           <span class="hero-num">{num}</span>
@@ -93,8 +94,8 @@ function parseParams(): ParsedParams {
   return {
     originalUrl: params.get("url") ?? "",
     ruleId: params.get("rule"),
-    ruleName: params.get("name") || params.get("rule") || "Blocked by Killjoy",
-    reason: params.get("reason") || "Restricted by an active rule",
+    ruleName: params.get("name") || params.get("rule") || "Active rule",
+    reason: params.get("reason") || "Restricted by a rule you set.",
     domain: params.get("domain"),
     section: params.get("section"),
     endsAt: endsNum !== null && Number.isFinite(endsNum) ? endsNum : null,
@@ -293,7 +294,7 @@ function BlockPage() {
     } else if (params.reason) {
       parts.push(params.reason);
     }
-    return parts.join(" ") || "Blocked by an active rule.";
+    return parts.join(" ") || "Restricted by a rule you set.";
   })();
 
   const endsText = (() => {
@@ -307,24 +308,32 @@ function BlockPage() {
     return "Will reload automatically once the rule lifts.";
   })();
 
+  const blockHeading = (() => {
+    if (isLockOut) {
+      return effectiveEndsAt !== null && Number.isFinite(effectiveEndsAt) && effectiveEndsAt > now
+        ? `This browser is locked until ${clock(effectiveEndsAt, tz)}.`
+        : "This browser is locked.";
+    }
+    if (effectiveEndsAt !== null && Number.isFinite(effectiveEndsAt) && effectiveEndsAt > now) {
+      return `${targetText} is blocked until ${clock(effectiveEndsAt, tz)}.`;
+    }
+    return `${targetText} is blocked.`;
+  })();
+
   return (
     <main class="block-page" data-killjoy-blocked="true">
       <div class="block-content">
-        <div class="block-brand">
+        <div class="block-mark">
           <Mark />
-          <span>Killjoy</span>
         </div>
 
         {lifted ? (
           <>
-            <h1>{targetText} is open</h1>
+            <h1>{targetText} is open.</h1>
             {liftedUntil !== null ? (
-              <>
-                <p class="block-reason">Until {clock(liftedUntil, tz)}.</p>
-                <p class="muted" style={{ marginTop: "8px" }}>
-                  Then the rule resumes.
-                </p>
-              </>
+              <p class="block-reason">
+                Open until {clock(liftedUntil, tz)}, when the rule resumes.
+              </p>
             ) : (
               <p class="muted" style={{ marginTop: "8px" }}>
                 No active rules apply.
@@ -344,22 +353,20 @@ function BlockPage() {
           <>
             {isLockOut ? (
               <>
-                <h1>This browser is locked</h1>
+                <h1 id="blocked-target">{blockHeading}</h1>
                 {effectiveEndsAt !== null && effectiveEndsAt > now && (
                   <Countdown ms={effectiveEndsAt - now} />
                 )}
-                <p class="block-meta" id="rule-name">
-                  {displayName}
+                <p class="block-rule-name">
+                  Rule: <span id="rule-name">{displayName}</span>
                 </p>
-                <p class="block-target" id="blocked-target">
-                  {targetText}
-                </p>
+                {params.domain && <p class="block-target">{targetText}</p>}
               </>
             ) : (
               <>
-                <h1 id="rule-name">{displayName}</h1>
-                <p class="block-target" id="blocked-target">
-                  {targetText} is blocked
+                <h1 id="blocked-target">{blockHeading}</h1>
+                <p class="block-rule-name">
+                  Rule: <span id="rule-name">{displayName}</span>
                 </p>
               </>
             )}
@@ -398,7 +405,7 @@ function BlockPage() {
         <footer class="block-footer">
           <button
             type="button"
-            class="link-button fog small"
+            class="link-button soft small"
             onClick={() =>
               void openKilljoyApp(isMissingRulesBlock ? "#/today" : `#/rules/${params.ruleId}`)
             }
@@ -748,9 +755,8 @@ function FrictionScreen({
   return (
     <main class="block-page" data-killjoy-blocked="true">
       <div class="block-content">
-        <div class="block-brand">
+        <div class="block-mark">
           <Mark />
-          <span>Killjoy</span>
         </div>
 
         {waitSeconds > 0 ? (
@@ -758,7 +764,7 @@ function FrictionScreen({
             <h1 id="rule-name">
               {left > 0 ? `${siteName} opens in` : `${siteName} is ready`}
             </h1>
-            {left > 0 && <Countdown ms={left * 1000} tone="brass" />}
+            {left > 0 && <Countdown ms={left * 1000} />}
           </>
         ) : (
           <h1 id="rule-name">Why are you opening {siteName}?</h1>

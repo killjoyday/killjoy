@@ -1,4 +1,4 @@
-/* Killjoy toolbar popup — inherits sea colours and Bricolage Grotesque from web/src/styles.css. */
+/* Killjoy toolbar popup — inherits app tokens and Bricolage Grotesque from web/src/styles.css. */
 
 html,
 body {
@@ -43,20 +43,23 @@ body {
   font-weight: 600;
 }
 
-.popup-status.tide {
-  color: var(--tide);
+.popup-status.ink {
+  color: var(--ink);
 }
 
-.popup-status.brass {
-  color: var(--brass);
+.popup-status.sun {
+  background: var(--sun-soft);
+  color: var(--ink);
+  padding: 1px 6px;
+  border-radius: 4px;
 }
 
-.popup-status.flare {
-  color: var(--flare);
+.popup-status.pink {
+  color: var(--pink);
 }
 
 .popup-status.muted {
-  color: var(--fog);
+  color: var(--soft);
 }
 
 .popup-notice {
@@ -69,18 +72,22 @@ body {
   font-weight: 600;
 }
 
-.popup-notice-title.flare {
-  color: var(--flare);
+.popup-notice-title.pink {
+  color: var(--pink);
 }
 
-.popup-notice-title.brass {
-  color: var(--brass);
+.popup-notice-title.sun {
+  display: inline-block;
+  background: var(--sun-soft);
+  color: var(--ink);
+  padding: 1px 6px;
+  border-radius: 4px;
 }
 
 .popup-notice-detail {
   font-size: 13px;
   line-height: 18px;
-  color: var(--fog);
+  color: var(--soft);
   margin-top: 2px;
 }
 
@@ -89,7 +96,7 @@ body {
   border-bottom: 1px solid var(--line);
   font-size: 12px;
   line-height: 17px;
-  color: var(--brass);
+  color: var(--soft);
 }
 
 .popup-section {
@@ -107,7 +114,7 @@ body {
 
 .popup-sub {
   font-size: 13px;
-  color: var(--fog);
+  color: var(--soft);
   margin-top: 4px;
 }
 
@@ -120,7 +127,7 @@ body {
 .popup-empty-num {
   font-size: 36px;
   font-weight: 700;
-  color: var(--fog);
+  color: var(--soft);
   line-height: 1;
 }
 
@@ -140,21 +147,21 @@ body {
 
 .popup-site-meta {
   font-size: 12px;
-  color: var(--fog);
+  color: var(--soft);
   white-space: nowrap;
 }
 
 .popup-quiet {
   font-size: 13px;
   line-height: 19px;
-  color: var(--fog);
+  color: var(--soft);
   margin-top: 3px;
 }
 
 .popup-heading {
   font-size: 12px;
   font-weight: 600;
-  color: var(--fog);
+  color: var(--soft);
   margin-bottom: 8px;
 }
 
@@ -200,13 +207,24 @@ body {
 }
 
 .popup-restrict-why {
-  display: block;
-  font-size: 13px;
-  color: var(--brass);
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--sun);
+  color: var(--on-sun);
+  padding: 1px 6px;
+  border-radius: 4px;
+  margin-top: 3px;
 }
 
 .popup-restrict-why.muted {
-  color: var(--fog);
+  display: block;
+  background: none;
+  color: var(--soft);
+  font-weight: 400;
+  font-size: 13px;
+  padding: 0;
+  margin-top: 1px;
 }
 
 .popup-limit-top {
@@ -228,19 +246,24 @@ body {
 
 .popup-limit-val {
   font-size: 13px;
-  color: var(--fog);
+  color: var(--soft);
   white-space: nowrap;
 }
 
-.popup-limit-val.brass {
-  color: var(--brass);
+.popup-limit-val.holding {
+  color: var(--ink);
   font-weight: 600;
 }
 
 .popup-limit-state {
+  display: inline-block;
   font-size: 12px;
-  color: var(--brass);
-  margin-top: 4px;
+  font-weight: 600;
+  background: var(--sun);
+  color: var(--on-sun);
+  padding: 1px 6px;
+  border-radius: 4px;
+  margin-top: 5px;
 }
 
 .popup-quick-row {
@@ -267,7 +290,7 @@ body {
   margin-top: 8px;
   font-size: 13px;
   font-weight: 600;
-  color: var(--tide);
+  color: var(--ink);
 }
 
 .popup-footer {
