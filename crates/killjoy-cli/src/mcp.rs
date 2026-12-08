@@ -728,7 +728,7 @@ impl KilljoyMcp {
         annotations(
             title = "Add a block",
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = false,
             open_world_hint = false
         )
@@ -783,7 +783,7 @@ impl KilljoyMcp {
         annotations(
             title = "Add a block from a template",
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = false,
             open_world_hint = false
         )
@@ -1154,7 +1154,7 @@ impl AgentMcp {
         annotations(
             title = "Add a block",
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             idempotent_hint = false,
             open_world_hint = false
         )
