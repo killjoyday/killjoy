@@ -376,6 +376,8 @@ text('web/src/mark.gen.tsx', markComponent);
 // The accounts pages are plain strings with no build step, so the mark's path
 // is written into them.
 patch('accounts/src/pages.ts', /const MARK_PATH = "[^"]*";/, `const MARK_PATH = "${cutout(SMALL)}";`);
+// The connector's pages carry the same mark (its formatter breaks the line after the `=`).
+patch('connector/src/pages.ts', /const MARK_PATH =\n  "[^"]*";/, `const MARK_PATH =\n  "${cutout(SMALL)}";`);
 
 // The browser extension: the toolbar icon at the two small sizes, Acid for
 // the extensions page and the store.

@@ -22,7 +22,7 @@ The drawing is in [`scripts/icons.mjs`](../../scripts/icons.mjs), which writes e
 | Dashboard | the tab icon written into `web/index.html` |
 | Site | `site/public/`: `icon.svg`, `favicon.svg` |
 | Dashboard and web app | `web/src/mark.gen.tsx`, the mark beside the name |
-| Accounts pages | the mark's path written into `accounts/src/pages.ts` |
+| Accounts and connector pages | the mark's path written into `accounts/src/pages.ts` and `connector/src/pages.ts` |
 | Browser extension | `extension/src/ui/`: `icon-16.png`, `icon-32.png`, `icon-48.png`, `icon-128.png`, `mark.svg` |
 
 Not made yet: an `.ico` for the Windows programs, which have no icon of their own, and a Linux desktop icon, which nothing needs while the dashboard opens in a browser.
