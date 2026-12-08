@@ -37,31 +37,10 @@
   });
 
   // Ticker.
-  const lines = ['That’s enough for today', 'Go to bed', 'No', 'It’ll still be there tomorrow', 'Put it down', 'Last one', 'You said that an hour ago', 'No'];
+  const lines = ['That’s enough for today', 'Blocked until 7:00 am', 'No', 'You set this rule', 'Request denied', 'Wait 15 minutes', 'Still blocked', 'No'];
   const stamp = `<svg viewBox="0 0 32 32">${face(1, 'var(--sun)', 'var(--night)')}</svg>`;
   const set = `<div class="set">${lines.map((l) => `<span>${l}</span>${stamp}`).join('')}</div>`;
   document.getElementById('ticker').innerHTML = set + set;
-
-  // Blotter sheet: one wash, a stamp per tab, moods running smile to frown across it.
-  (() => {
-    const narrow = matchMedia('(max-width: 700px)').matches;
-    const cols = narrow ? 8 : 14, rows = narrow ? 4 : 3, c = 24, W = cols * c, H = rows * c;
-    let discs = '', holes = '', tears = '';
-    for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
-      const t = clamp((x + y * 0.35) / (cols - 1 + (rows - 1) * 0.35));
-      const at = `<g transform="translate(${x * c + 3.2} ${y * c + 3.2}) scale(0.55)">`;
-      discs += `${at}<circle cx="16" cy="16" r="14" fill="#17102b"/></g>`;
-      holes += `${at}${face(t, 'none', '#000')}</g>`;
-    }
-    for (let x = 1; x < cols; x++) tears += `M${x * c} 0V${H}`;
-    for (let y = 1; y < rows; y++) tears += `M0 ${y * c}H${W}`;
-    document.getElementById('sheet').innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
-      <defs><linearGradient id="wash" x1="0" y1="0" x2="1" y2="0.3">
-        <stop offset="0" stop-color="#ffd60a"/><stop offset="0.2" stop-color="#ff7a1a"/><stop offset="0.42" stop-color="#ff3d8b"/><stop offset="0.64" stop-color="#6a2cff"/><stop offset="0.84" stop-color="#19c8ff"/><stop offset="1" stop-color="#b6f000"/></linearGradient>
-        <mask id="cut"><rect width="${W}" height="${H}" fill="#fff"/>${holes}</mask></defs>
-      <rect width="${W}" height="${H}" fill="url(#wash)"/><g mask="url(#cut)">${discs}</g>
-      <path d="${tears}" fill="none" stroke="#17102b" stroke-width="0.9" stroke-linecap="round" stroke-dasharray="0 2"/></svg>`;
-  })();
 
   // Hero: scroll takes the mood from 0 to 1.
   const track = document.getElementById('track'), hero = document.getElementById('hero');
