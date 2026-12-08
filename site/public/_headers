@@ -4,3 +4,8 @@
   Referrer-Policy: no-referrer
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
   Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+# The Play review demo recording opens straight in a browser, whose built-in
+# player the page policy above would block.
+/media/*
+  ! Content-Security-Policy

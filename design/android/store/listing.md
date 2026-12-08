@@ -95,7 +95,7 @@ Ready to paste into Play Console (**App content → Accessibility API**):
 > Killjoy does not read typed text, passwords, messages, notifications, or general screen content, and never prevents the user from disabling the service or uninstalling the app.
 
 - **In-app prominent disclosure and consent:** Shown in full before opening Android Accessibility Settings during first-run setup (Step 1) and via a confirmation dialog whenever "Turn on" is tapped from Today or Settings. Requires tapping **Agree and open settings**; **Decline** or pressing Back never opens settings.
-- **Demo video:** Upload the screen recording (see `docs/android-play.md`) as an unlisted video and paste its URL in the console form.
+- **Demo video:** `https://killjoy.day/media/play-demo.mp4` (39 seconds: the disclosure, Agree, turning the service on in Android's settings, making a rule, and the block screen over YouTube).
 
 ## Foreground service (`specialUse`) declaration
 
@@ -114,7 +114,7 @@ Ready to paste into Play Console (**App content → Foreground service permissio
 
 > Screen-time tracking and real-time self-imposed rule enforcement do not match any standard category (`mediaPlayback`, `location`, `health`, `connectedDevice`, `dataSync`, etc.). `WorkManager` cannot maintain sub-second limit enforcement or listen continuously to screen lock/unlock broadcasts.
 
-- **Demo video:** Same screen recording URL showing the user enabling Killjoy, creating a rule, the persistent "Killjoy is active" notification, and a blocked app triggering the block screen.
+- **Demo video:** the same recording, `https://killjoy.day/media/play-demo.mp4`. It shows turning Killjoy on, making a rule, and a blocked app meeting the block screen; it doesn't show the ongoing notification.
 
 ## Store graphics and screenshots
 

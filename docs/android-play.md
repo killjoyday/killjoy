@@ -67,7 +67,7 @@ Once Google Play re-signs releases with the Google-held app signing key, add the
 ## Before submitting
 
 - **Account deletion web page:** use `https://killjoy.day/delete-account` as the Data safety form's deletion URL. Relay records are still deleted by request, not by a button.
-- **Upload demo video:** Upload the screen recording demonstrating the Accessibility prominent disclosure, consent, enabling the service, creating a rule, and seeing the block screen (unlisted YouTube URL) and paste its link into both the Accessibility API and Special-use foreground service declarations in Play Console.
+- **Demo video:** the recording is served at `https://killjoy.day/media/play-demo.mp4` (`site/public/media/`, re-encoded to 720 px wide); paste that address into the Accessibility API and special-use foreground service declarations.
 
 ## Returning removed features to Play in later updates
 
