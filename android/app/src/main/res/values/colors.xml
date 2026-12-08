@@ -2,7 +2,7 @@
 <!-- Only what Android needs before Compose draws: the window behind the
      first frame and the launcher icon. The app's colours are in ui/Theme.kt. -->
 <resources>
-    <color name="page">#EEF2F0</color>
-    <color name="night">#0E2128</color>
+    <color name="page">#F3EAD3</color>
+    <color name="night">#17102B</color>
     <color name="sun">#FFD60A</color>
 </resources>

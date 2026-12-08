@@ -67,9 +67,9 @@ fun RulesScreen(nav: Nav) {
         if (list == null) return@Page
         if (list.isEmpty()) {
             Text(
-                "No rules yet. Rules take effect immediately and wait out your chosen delay before they can be removed.",
+                "No rules yet, so nothing is blocked. Rules take effect at once and wait out the delay you chose before they can be removed.",
                 style = KilljoyType.body,
-                color = colors.fog,
+                color = colors.soft,
             )
             return@Page
         }
@@ -133,7 +133,7 @@ private val templates = listOf(
             ),
         )
     },
-    Template("Focus session", "Block distractions for a set duration. Can't be ended early.") {
+    Template("Focus session", "Block distractions for a set time, with no early exit.") {
         Route.Editor("Focus session", blankDraft().copy(name = "Focus", categories = distractions), forMinutes = 50)
     },
     Template("Lock phone", "Lock the phone until a chosen time.") {
@@ -217,7 +217,7 @@ private val templates = listOf(
 @Composable
 fun NewRuleScreen(nav: Nav) {
     Page(title = "New rule", onBack = nav::back) {
-        Text("Choose a template. You can customize every setting before saving.", style = KilljoyType.body, color = colors.fog)
+        Text("Choose a starting point, and change anything you like before it starts.", style = KilljoyType.body, color = colors.soft)
         Gap(12.dp)
         for (template in templates) {
             Column(
@@ -260,7 +260,7 @@ fun JsonRuleScreen(nav: Nav) {
         title = "JSON rule",
         onBack = nav::back,
         footer = {
-            error?.let { Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
+            error?.let { ErrorText(it, Modifier.padding(bottom = 12.dp)) }
             HoldButton("Hold to start") {
                 try {
                     val id = Killjoy.device.addRuleJson(text, System.currentTimeMillis())
@@ -276,7 +276,7 @@ fun JsonRuleScreen(nav: Nav) {
         Text(
             "See docs/protocol.md for the schema. The id and owner fields are filled in automatically. Rules can't be edited after they start.",
             style = KilljoyType.small,
-            color = colors.fog,
+            color = colors.soft,
         )
         Gap(16.dp)
         OutlinedTextField(

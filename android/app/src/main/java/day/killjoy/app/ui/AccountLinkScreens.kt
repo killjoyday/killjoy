@@ -61,7 +61,7 @@ fun SignInPrivacyNote(modifier: Modifier = Modifier) {
             "Signing in keeps a copy of your account's keys at accounts.killjoy.day so new devices can join. " +
                 "A passkey lock or pairing avoids that copy.",
         )
-        TextAction("Privacy at killjoy.day/privacy", color = colors.tide) {
+        TextAction("Privacy at killjoy.day/privacy") {
             openCustomTab(context, Killjoy.PRIVACY_URL)
         }
     }
@@ -205,7 +205,7 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
                 onBack = ::cancelAndBack,
                 footer = {
                     PrimaryButton("Open sign-in page") { openCustomTab(context, current.url) }
-                    TextAction(if (cancelling) "Cancelling…" else "Cancel", color = colors.fog) {
+                    TextAction(if (cancelling) "Cancelling…" else "Cancel", color = colors.soft) {
                         if (!cancelling) cancelAndBack()
                     }
                 },
@@ -213,7 +213,7 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
                 Text(
                     "Check that accounts.killjoy.day shows this exact code before confirming.",
                     style = KilljoyType.body,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
                 Gap(28.dp)
                 Text(
@@ -232,7 +232,7 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
                 Text(
                     if (left > 0L) "Waiting for confirmation. Expires in ${timeLeft(left)}." else "This sign-in link has expired.",
                     style = KilljoyType.strong,
-                    color = if (left > 0L) colors.tide else colors.flare,
+                    color = if (left > 0L) colors.ink else colors.pink,
                 )
                 Gap(20.dp)
                 SignInPrivacyNote()
@@ -244,7 +244,7 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
             onBack = ::cancelAndBack,
             footer = {
                 PrimaryButton("Start again", enabled = !cancelling, onClick = ::retry)
-                TextAction("Back", color = colors.fog) { if (!cancelling) cancelAndBack() }
+                TextAction("Back", color = colors.soft) { if (!cancelling) cancelAndBack() }
             },
         ) {
             Text(
@@ -261,10 +261,10 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
             onBack = nav::back,
             footer = {
                 PrimaryButton("Start again", onClick = ::retry)
-                TextAction("Back", color = colors.fog, onClick = nav::back)
+                TextAction("Back", color = colors.soft, onClick = nav::back)
             },
         ) {
-            Text(current.reason, style = KilljoyType.body, color = colors.flare)
+            ErrorText(current.reason)
             Gap(16.dp)
             SignInPrivacyNote()
         }
@@ -274,10 +274,10 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
             onBack = nav::back,
             footer = {
                 PrimaryButton("Start again", onClick = ::retry)
-                TextAction("Back", color = colors.fog, onClick = nav::back)
+                TextAction("Back", color = colors.soft, onClick = nav::back)
             },
         ) {
-            Text("Sign-in cancelled.", style = KilljoyType.body, color = colors.fog)
+            Text("Sign-in cancelled.", style = KilljoyType.body, color = colors.soft)
         }
 
         is LinkUiState.Done -> if (mode == AccountLinkMode.Attach) {
@@ -298,7 +298,7 @@ fun AccountLinkScreen(nav: Nav, mode: AccountLinkMode) {
                 title = if (current.purpose == AccountLinkPurposeView.ATTACH) "Account created" else "Phone linked",
                 footer = {
                     PrimaryButton("View devices") { finishJoined(toDevices = true) }
-                    TextAction("Go to Today", color = colors.fog) { finishJoined(toDevices = false) }
+                    TextAction("Go to Today", color = colors.soft) { finishJoined(toDevices = false) }
                 },
             ) {
                 Text(
@@ -370,10 +370,10 @@ fun AccountScreen(nav: Nav) {
             onBack = { if (!busy) confirmDetach = false },
             footer = {
                 error?.let {
-                    Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp))
+                    ErrorText(it, Modifier.padding(bottom = 12.dp))
                 }
                 PrimaryButton(if (busy) "Detaching…" else "Detach sign-in", enabled = !busy, onClick = ::detach)
-                TextAction("Cancel", color = colors.fog) { if (!busy) confirmDetach = false }
+                TextAction("Cancel", color = colors.soft) { if (!busy) confirmDetach = false }
             },
         ) {
             Text("Detach sign-in from this account?", style = KilljoyType.sentence, color = colors.ink)
@@ -387,7 +387,7 @@ fun AccountScreen(nav: Nav) {
             Text(
                 "This revokes the sign-in keeper and rotates encryption keys, so accounts.killjoy.day can no longer read new data or admit devices.",
                 style = KilljoyType.body,
-                color = colors.fog,
+                color = colors.soft,
             )
         }
         return
@@ -409,7 +409,7 @@ fun AccountScreen(nav: Nav) {
                 waiting.purpose == AccountLinkPurposeView.ATTACH -> AccountLinkMode.Create
                 else -> AccountLinkMode.SignIn
             }
-            Text("A sign-in is waiting for confirmation.", style = KilljoyType.strong, color = colors.tide)
+            Text("A sign-in is waiting for confirmation.", style = KilljoyType.strong, color = colors.ink)
             TextAction("Resume sign-in") { nav.go(Route.AccountLink(resumeMode)) }
             Gap(8.dp)
             Divider()
@@ -432,7 +432,7 @@ fun AccountScreen(nav: Nav) {
                 Text(
                     "This phone isn't linked to an account. Sign in to join an existing account, create a new account, or pair with another device.",
                     style = KilljoyType.body,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
                 if (data.hasBlocks) {
                     Gap(8.dp)
@@ -447,11 +447,11 @@ fun AccountScreen(nav: Nav) {
                 Gap(4.dp)
                 TextAction("Pair with a device") { nav.go(Route.JoinAccount) }
                 TextAction("Join as a new person") { nav.go(Route.JoinAsPerson) }
-                TextAction("Create account on a custom relay", color = colors.fog) { nav.go(Route.CreateAccount) }
+                TextAction("Create account on a custom relay", color = colors.soft) { nav.go(Route.CreateAccount) }
             }
 
             signIn.signedIn -> {
-                Fact("Sign-in", "Attached", colors.tide)
+                Fact("Sign-in", "Attached", colors.ink)
                 account?.let { Fact("Relay", AccountWords.relayHost(it.relay)) }
                 account?.let { Fact("Account", it.accountId.take(12) + "…") }
                 signIn.keeperId?.let { Fact("Keeper", it.take(12) + "…") }
@@ -461,13 +461,13 @@ fun AccountScreen(nav: Nav) {
                 }
                 error?.let {
                     Gap(12.dp)
-                    Text(it, style = KilljoyType.small, color = colors.flare)
+                    ErrorText(it)
                 }
                 Gap(16.dp)
                 Text(
                     "New devices can join this account by signing in at accounts.killjoy.day.",
                     style = KilljoyType.body,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
                 Gap(12.dp)
                 SignInPrivacyNote()
@@ -477,10 +477,10 @@ fun AccountScreen(nav: Nav) {
                 Text(
                     "Devices already in the account stay in it. A new device will need pairing unless a sign-in is attached again.",
                     style = KilljoyType.body,
-                    color = colors.fog,
+                    color = colors.soft,
                 )
                 Gap(4.dp)
-                TextAction("Detach sign-in", color = colors.flare) {
+                TextAction("Detach sign-in", color = if (error == null) colors.pink else colors.ink) {
                     error = null
                     confirmDetach = true
                 }
@@ -496,14 +496,14 @@ fun AccountScreen(nav: Nav) {
                 }
                 error?.let {
                     Gap(12.dp)
-                    Text(it, style = KilljoyType.small, color = colors.flare)
+                    ErrorText(it)
                 }
                 Gap(16.dp)
                 if (signIn.canAttach) {
                     Text(
                         "This account uses pairing only. Attach a sign-in so new devices can join without a pairing code.",
                         style = KilljoyType.body,
-                        color = colors.fog,
+                        color = colors.soft,
                     )
                     Gap(12.dp)
                     SignInPrivacyNote()
@@ -513,7 +513,7 @@ fun AccountScreen(nav: Nav) {
                     Text(
                         signIn.attachBlockedReason ?: "This phone can't attach a sign-in right now.",
                         style = KilljoyType.body,
-                        color = colors.fog,
+                        color = colors.soft,
                     )
                     Gap(12.dp)
                     SignInPrivacyNote()

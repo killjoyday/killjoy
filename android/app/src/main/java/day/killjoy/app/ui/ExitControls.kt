@@ -80,11 +80,11 @@ fun ExitControls(exit: DraftExit?, onPickEarners: () -> Unit, onChange: (DraftEx
         if (way != to) onChange(make())
     }
 
-    Heading("Temporary access")
+    Heading("Way through")
     Text(
-        "Optional ways to unlock a blocked rule temporarily without removing it. Can't be changed after the rule starts.",
+        "An optional way to open a block for a while without removing it, which can't be changed once the rule starts.",
         style = KilljoyType.small,
-        color = colors.fog,
+        color = colors.soft,
     )
     Gap(4.dp)
     Option("None", "Stays blocked until the rule ends or is removed.", way == Way.None, { choose(Way.None) { null } })
@@ -103,7 +103,7 @@ fun ExitControls(exit: DraftExit?, onPickEarners: () -> Unit, onChange: (DraftEx
             OpensFor(exit, onChange)
         }
     }
-    Option("Delayed unlock", "Request access, then wait before it opens.", way == Way.Wait, {
+    Option("Ask, then wait", "Ask on the block screen, then wait before it opens.", way == Way.Wait, {
         choose(Way.Wait) { DraftExit(ExitHow.Ask(20u), opens, null) }
     }) {
         Controls {
@@ -179,7 +179,7 @@ fun ExitControls(exit: DraftExit?, onPickEarners: () -> Unit, onChange: (DraftEx
                     val trimmed = text.take(500)
                     onChange(exit.copy(how = how.copy(condition = trimmed.ifEmpty { null })))
                 },
-                placeholder = { Text("e.g. Show 500 words written today", style = KilljoyType.small, color = colors.fog) },
+                placeholder = { Text("e.g. Show 500 words written today", style = KilljoyType.small, color = colors.soft) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = false,
                 maxLines = 3,
@@ -282,7 +282,7 @@ private fun TagSetup(id: String, onId: (String) -> Unit) {
                     else -> "Hold this phone to an NFC tag or card."
                 },
                 style = KilljoyType.body,
-                color = if (changed && first == null) colors.flare else colors.ink,
+                color = if (changed && first == null) colors.pink else colors.ink,
             )
         }
     }

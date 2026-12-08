@@ -139,7 +139,7 @@ class BlockActivity : ComponentActivity() {
     }
 }
 
-private class Held(val stop: Stop?, val rule: RuleView?, val multiDevice: Boolean)
+private class Held(val stop: Stop?, val rule: RuleView?, val multiDevice: Boolean, val names: Names)
 
 @Composable
 private fun BlockScreen(
@@ -169,7 +169,7 @@ private fun BlockScreen(
             if (stop != null) holder = stop.restriction.ruleId
             val rule = rules.firstOrNull { it.id == holder }?.takeIf { stop != null || it.lifted }
             val multiDevice = Killjoy.device.devices().count { it.valid && it.kind == "device" } > 1
-            value = Held(stop, rule, multiDevice)
+            value = Held(stop, rule, multiDevice, Names.read())
             // Sooner after a way through is used: the rule opens within a moment.
             delay(if (stop != null && used > 0) 1_000 else 3_000)
         }
@@ -190,7 +190,7 @@ private fun BlockScreen(
             else -> rule?.takeIf { !it.custom }?.let { words.sentence(it.draft.copy(exit = null), now) }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Gap(72.dp)
+            Gap(56.dp)
             when (stop) {
                 null -> {
                     AppIcon(app, 56.dp)
@@ -199,25 +199,38 @@ private fun BlockScreen(
                     Gap(12.dp)
                     val until = rule?.liftedUntil
                     if (until != null) {
-                        Text("Until ${dayAndClock(until, now)}.", style = KilljoyType.strong, color = colors.brass)
-                        Gap(8.dp)
-                        Text("Then the rule resumes.", style = KilljoyType.body, color = colors.fog)
+                        Text("Open until ${dayAndClock(until, now)}, then the rule resumes.", style = KilljoyType.body, color = colors.ink)
                     } else {
-                        Text("No active rules apply.", style = KilljoyType.body, color = colors.fog)
+                        Text("No active rules apply.", style = KilljoyType.body, color = colors.soft)
                     }
                 }
 
                 is Stop.Lock -> {
                     val until = stop.restriction.until
-                    Text("This phone is locked", style = KilljoyType.headline, color = colors.ink)
+                    Stamp(64.dp)
+                    Gap(20.dp)
+                    Text(
+                        if (until != null) "This phone is locked until ${dayAndClock(until, now)}." else "This phone is locked.",
+                        style = KilljoyType.headline,
+                        color = colors.ink,
+                    )
                     if (until != null) {
                         Gap(8.dp)
                         Countdown(until - now)
-                        Text("Until ${dayAndClock(until, now)}.", style = KilljoyType.strong, color = colors.brass)
                     }
-                    if (until == null && sentence != null) {
+                    rule?.let { ruleOriginLine(it, current.names, now) }?.let { origin ->
+                        Gap(10.dp)
+                        Text(origin, style = KilljoyType.body, color = colors.soft)
+                    }
+                    if (rule != null) {
                         Gap(16.dp)
-                        Text(sentence, style = KilljoyType.body, color = colors.fog)
+                        Divider()
+                        Gap(12.dp)
+                        Text(words.title(rule, now), style = KilljoyType.strong, color = colors.ink)
+                        if (sentence != null) {
+                            Gap(4.dp)
+                            Text(sentence, style = KilljoyType.small, color = colors.soft)
+                        }
                     }
                     // Calls, what the lock leaves open, and anything an older "always open" rule covers.
                     val open = remember(stop) {
@@ -235,24 +248,37 @@ private fun BlockScreen(
                 }
 
                 is Stop.Block -> {
-                    AppIcon(app, 56.dp)
+                    val until = stop.restriction.until
+                    Stamp(64.dp)
                     Gap(20.dp)
-                    Text("$name is blocked", style = KilljoyType.headline, color = colors.ink)
-                    Gap(12.dp)
-                    Text(blockReason(stop, rule, current.multiDevice, now), style = KilljoyType.strong, color = colors.brass)
+                    Text(
+                        if (until != null) "$name is blocked until ${dayAndClock(until, now)}." else "$name is blocked.",
+                        style = KilljoyType.headline,
+                        color = colors.ink,
+                    )
+                    rule?.let { ruleOriginLine(it, current.names, now) }?.let { origin ->
+                        Gap(10.dp)
+                        Text(origin, style = KilljoyType.body, color = colors.soft)
+                    }
+                    blockDetail(rule, current.multiDevice)?.let { detail ->
+                        Gap(8.dp)
+                        Text(detail, style = KilljoyType.small, color = colors.ink)
+                    }
                     if (rule != null && rule.shared && rule.contributions.size > 1) {
-                        Gap(8.dp)
-                        Text(AccountWords.deviceBreakdown(rule.contributions) + ".", style = KilljoyType.small, color = colors.fog)
+                        Gap(6.dp)
+                        Text(AccountWords.deviceBreakdown(rule.contributions) + ".", style = KilljoyType.small, color = colors.soft)
                     }
-                    if (sentence != null) {
+                    if (rule != null) {
+                        Gap(16.dp)
+                        Divider()
                         Gap(12.dp)
-                        Text(sentence, style = KilljoyType.body, color = colors.fog)
+                        Text(words.title(rule, now), style = KilljoyType.strong, color = colors.ink)
+                        if (sentence != null) {
+                            Gap(4.dp)
+                            Text(sentence, style = KilljoyType.small, color = colors.soft)
+                        }
+                        WayThrough(rule, words, now) { used++ }
                     }
-                    if (rule != null && !rule.fromThisDevice && !rule.senderName.isNullOrBlank()) {
-                        Gap(8.dp)
-                        Quiet("Set on ${rule.senderName}.")
-                    }
-                    if (rule != null) WayThrough(rule, words, now) { used++ }
                 }
 
                 // The page is still where it was, so opening the browser opens it.
@@ -263,16 +289,16 @@ private fun BlockScreen(
             when (stop) {
                 null -> {
                     PrimaryButton("Open $name") { if (site != null) onOpenSite(site) else onOpen(app) }
-                    TextAction("Go home", color = colors.fog, onClick = onHome)
+                    TextAction("Go home", color = colors.soft, onClick = onHome)
                 }
                 is Stop.Friction -> when (site) {
-                    null -> TextAction("Go home", color = colors.fog, onClick = onHome)
-                    else -> TextAction("Leave $name", color = colors.fog, onClick = onLeaveSite)
+                    null -> TextAction("Go home", color = colors.soft, onClick = onHome)
+                    else -> TextAction("Leave $name", color = colors.soft, onClick = onLeaveSite)
                 }
                 else -> {
                     PrimaryButton("Go home", onClick = onHome)
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        TextAction("View rule", color = colors.fog) { onRule(stop.restriction.ruleId) }
+                        TextAction("View rule", color = colors.soft) { onRule(stop.restriction.ruleId) }
                     }
                 }
             }
@@ -296,7 +322,7 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
     var error by remember(rule.id) { mutableStateOf<String?>(null) }
     var unlockNote by remember(rule.id) { mutableStateOf("") }
 
-    Heading("Temporary access")
+    Heading("Way through")
     if (hasBuiltIn) {
         val opens = spoken(exit.opensMinutes.toLong() * 60_000)
         val cap = exit.cap
@@ -323,17 +349,17 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
                 val passes = how.waitMinutes == 0u
                 when {
                     asked != null -> {
-                        Text("Requested. Opens ${atTime(asked, now)} for $opens.", style = KilljoyType.body, color = colors.ink)
-                        Quiet("${timeLeft(asked - now).replaceFirstChar(Char::uppercase)} remaining.", Modifier.padding(top = 4.dp))
+                        Text("Ask sent; opens ${atTime(asked, now)} for $opens.", style = KilljoyType.body, color = colors.ink)
+                        Quiet("${timeLeft(asked - now).replaceFirstChar(Char::uppercase)} left.", Modifier.padding(top = 4.dp))
                     }
                     left == 0 -> Text(
-                        if (passes) "No passes left $window." else "Request limit reached for $window.",
+                        if (passes) "No passes left $window." else "No asks left $window.",
                         style = KilljoyType.body,
-                        color = colors.fog,
+                        color = colors.soft,
                     )
                     passes -> {
                         Text(
-                            "$left of ${cap?.count} ${if (cap?.count == 1u) "pass" else "passes"} left $window. Opens for $opens.",
+                            "$left of ${cap?.count} ${if (cap?.count == 1u) "pass" else "passes"} left $window, and using one opens it for $opens.",
                             style = KilljoyType.body,
                             color = colors.ink,
                         )
@@ -343,15 +369,15 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
                     else -> {
                         val wait = how.waitMinutes.toLong() * 60_000
                         val leftNote = left?.let { " ($it left $window)" }.orEmpty()
-                        Text("Opens ${atTime(now + wait, now)} for $opens.$leftNote", style = KilljoyType.body, color = colors.ink)
-                        TextAction("Request access") { attempt { Killjoy.device.askExit(rule.id, it) } }
+                        Text("Asking opens it ${atTime(now + wait, now)} for $opens$leftNote.", style = KilljoyType.body, color = colors.ink)
+                        TextAction("Ask to open") { attempt { Killjoy.device.askExit(rule.id, it) } }
                     }
                 }
             }
 
             is ExitHow.Tag -> when {
-                !Tags.available(context) -> Text("This rule unlocks with an NFC tag, which this phone doesn't support.", style = KilljoyType.body, color = colors.fog)
-                left == 0 -> Text("NFC tag limit reached for $window.", style = KilljoyType.body, color = colors.fog)
+                !Tags.available(context) -> Text("This rule unlocks with an NFC tag, which this phone doesn't support.", style = KilljoyType.body, color = colors.soft)
+                left == 0 -> Text("NFC tag limit reached for $window.", style = KilljoyType.body, color = colors.soft)
                 !Tags.enabled(context) -> {
                     Text("Turn on NFC to unlock for $opens with your tag.", style = KilljoyType.body, color = colors.ink)
                     TextAction("Enable NFC") { context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS)) }
@@ -359,7 +385,7 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
                 else -> {
                     TagReader { read -> attempt { Killjoy.device.scanTag(rule.id, read, it) } }
                     val leftNote = left?.let { " ($it left $window)" }.orEmpty()
-                    Text("Hold this phone to your NFC tag to unlock for $opens.$leftNote", style = KilljoyType.body, color = colors.ink)
+                    Text("Hold this phone to your NFC tag to unlock for $opens$leftNote.", style = KilljoyType.body, color = colors.ink)
                 }
             }
 
@@ -367,7 +393,7 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
                 val needed = how.minutes.toLong() * 60
                 val earned = (state.earnedSeconds ?: 0u).toLong()
                 when {
-                    (state.used ?: 0u) > 0u -> Text("Today's earned time has already been used.", style = KilljoyType.body, color = colors.fog)
+                    (state.used ?: 0u) > 0u -> Text("Today's earned time has already been used.", style = KilljoyType.body, color = colors.soft)
                     earned >= needed -> {
                         // Earned time waits here until it's wanted; it doesn't start by itself.
                         Text("You've earned $opens of access today.", style = KilljoyType.body, color = colors.ink)
@@ -396,12 +422,12 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
                 val retryAt = state.retryAfter
                 when {
                     state.approverValid == false -> {
-                        Text("The approver on this rule no longer has access.", style = KilljoyType.body, color = colors.fog)
+                        Text("The approver on this rule no longer has access.", style = KilljoyType.body, color = colors.soft)
                     }
                     openReq != null -> {
                         val who = openReq.approverName?.takeIf { it.isNotBlank() } ?: "your approver"
                         if (openReq.status == UnlockRequestStatusView.PENDING_SYNC) {
-                            Text("Unlock request recorded. Waiting to sync with the relay.", style = KilljoyType.body, color = colors.ink)
+                            Text("Ask recorded, waiting to sync with the relay.", style = KilljoyType.body, color = colors.ink)
                         } else {
                             Text("Waiting for $who to respond.", style = KilljoyType.body, color = colors.ink)
                             Quiet("Expires ${atTime(openReq.expiresAt, now)}.", Modifier.padding(top = 4.dp))
@@ -410,30 +436,30 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
                     retryAt != null && retryAt > now -> {
                         if (lastAns?.decision == UnlockDecisionView.DECLINE) {
                             val noteText = lastAns.note?.takeIf { it.isNotBlank() }?.let { ": “$it”" }.orEmpty()
-                            Text("Last request was declined$noteText.", style = KilljoyType.body, color = colors.fog)
+                            Text("Last ask was declined$noteText.", style = KilljoyType.body, color = colors.soft)
                         }
                         Quiet("You can ask again ${atTime(retryAt, now)}.", Modifier.padding(top = 4.dp))
                     }
                     left == 0 -> {
-                        Text("No unlocks left $window.", style = KilljoyType.body, color = colors.fog)
+                        Text("No asks left $window.", style = KilljoyType.body, color = colors.soft)
                     }
                     else -> {
                         if (lastAns?.decision == UnlockDecisionView.DECLINE) {
                             val noteText = lastAns.note?.takeIf { it.isNotBlank() }?.let { ": “$it”" }.orEmpty()
-                            Quiet("Last request was declined$noteText.", Modifier.padding(bottom = 8.dp))
+                            Quiet("Last ask was declined$noteText.", Modifier.padding(bottom = 8.dp))
                         }
                         val leftNote = left?.let { " ($it left $window)" }.orEmpty()
-                        Text("Ask for $opens of access.$leftNote", style = KilljoyType.body, color = colors.ink)
+                        Text("Ask for $opens of access$leftNote.", style = KilljoyType.body, color = colors.ink)
                         Gap(8.dp)
                         OutlinedTextField(
                             value = unlockNote,
                             onValueChange = { unlockNote = it.take(500) },
-                            placeholder = { Text("Optional note for your approver", style = KilljoyType.small, color = colors.fog) },
+                            placeholder = { Text("Optional note for your approver", style = KilljoyType.small, color = colors.soft) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                         )
                         Gap(8.dp)
-                        TextAction("Request unlock") {
+                        TextAction("Ask to open") {
                             attempt {
                                 val note = unlockNote.trim().ifEmpty { null }
                                 Killjoy.device.requestUnlock(rule.id, note, null)
@@ -460,26 +486,39 @@ private fun WayThrough(rule: RuleView, words: RuleWords, now: Long, onUsed: () -
             }
         }
     }
-    error?.let { Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(top = 8.dp)) }
+    error?.let { ErrorText(it, Modifier.padding(top = 8.dp)) }
 }
 
-/** Why a block is holding, with its numbers: the limit used, and when it lifts. */
-private fun blockReason(stop: Stop.Block, rule: RuleView?, multiDevice: Boolean, now: Long): String {
+/** Who set the rule and when, e.g. "You set this rule on 3 December." */
+internal fun ruleOriginLine(rule: RuleView, names: Names, now: Long): String? {
+    if (rule.missingFrom != null) return null
+    val whenText = when (dateOf(rule.addedAt)) {
+        dateOf(now) -> "today"
+        dateOf(now).minusDays(1) -> "yesterday"
+        else -> "on ${dayOfYear(rule.addedAt, now)}"
+    }
+    val owner = rule.ownerId
+    return when {
+        owner != null -> "${names.start(owner)} set this rule $whenText."
+        !rule.fromThisDevice && !rule.senderName.isNullOrBlank() -> "You set this rule on ${rule.senderName} $whenText."
+        else -> "You set this rule $whenText."
+    }
+}
+
+/** Extra detail about why a block is holding (the limit used, missing rules, or newer version). */
+private fun blockDetail(rule: RuleView?, multiDevice: Boolean): String? {
     rule?.missingFrom?.let { return "Missing rules from ${ReleaseWords.name(it)}." }
     if (rule?.unreadable == true) return "This rule requires a newer version of Killjoy."
-    val until = stop.restriction.until
-    val lifts = until?.let { "Opens ${atTime(it, now)}." }
     val progress = rule?.progress
     val across = if (rule?.shared == true && (multiDevice || rule.contributions.size > 1)) " across your devices" else ""
-    val used = when (val limit = rule?.draft?.limit) {
+    return when (val limit = rule?.draft?.limit) {
         null -> null
         is Limit.Time -> progress?.let { "Used ${duration(it.value.toLong())} of ${duration(it.limit.toLong())}$across." }
         // The count includes the open this screen stopped, as the rule list and the day's figures do.
         is Limit.Opens -> progress?.let { "Opened ${it.value.toLong()} of ${limit.count} times$across." }
-            ?: "Exceeded ${limit.count} opens$across."
-        is Limit.Unlocks -> "Exceeded ${limit.count} phone pickups."
+            ?: "Reached ${limit.count} opens$across."
+        is Limit.Unlocks -> "Reached ${limit.count} phone pickups."
     }
-    return listOfNotNull(used, lifts).joinToString(" ").ifEmpty { "Blocked by an active rule." }
 }
 
 /** Time left, large: hours and minutes, minutes and seconds near the end, then seconds alone. */
@@ -494,7 +533,7 @@ private fun Countdown(ms: Long) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for ((number, unit) in parts) {
             Text(number, style = KilljoyType.figure, color = colors.ink, modifier = Modifier.alignByBaseline())
-            Text(unit, style = KilljoyType.figureUnit, color = colors.fog, modifier = Modifier.alignByBaseline().padding(end = 8.dp))
+            Text(unit, style = KilljoyType.figureUnit, color = colors.soft, modifier = Modifier.alignByBaseline().padding(end = 8.dp))
         }
     }
 }
@@ -515,8 +554,8 @@ private fun Friction(app: String, site: String?, name: String, stop: Stop.Fricti
         Text(if (left > 0) "$name opens in" else "$name is ready", style = KilljoyType.headline, color = colors.ink)
         if (left > 0) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
-                Text("$left", style = KilljoyType.figure, color = colors.brass, modifier = Modifier.alignByBaseline())
-                Text("s", style = KilljoyType.figureUnit, color = colors.fog, modifier = Modifier.alignByBaseline())
+                Text("$left", style = KilljoyType.figure, color = colors.ink, modifier = Modifier.alignByBaseline())
+                Text("s", style = KilljoyType.figureUnit, color = colors.soft, modifier = Modifier.alignByBaseline())
             }
         } else {
             Gap(12.dp)
@@ -526,7 +565,7 @@ private fun Friction(app: String, site: String?, name: String, stop: Stop.Fricti
         Gap(12.dp)
     }
     // With only the question, the heading has already said everything the rule does.
-    if (sentence != null && stop.seconds > 0) Text(sentence, style = KilljoyType.body, color = colors.fog)
+    if (sentence != null && stop.seconds > 0) Text(sentence, style = KilljoyType.body, color = colors.soft)
     if (stop.askWhy) {
         Gap(20.dp)
         if (stop.seconds > 0) {
@@ -536,7 +575,7 @@ private fun Friction(app: String, site: String?, name: String, stop: Stop.Fricti
             value = reason,
             onValueChange = { reason = it.take(200) },
             label = { Text("Reason") },
-            placeholder = { Text("Enter a brief reason", color = colors.fog) },
+            placeholder = { Text("Enter a brief reason", color = colors.soft) },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier.fillMaxWidth(),
         )

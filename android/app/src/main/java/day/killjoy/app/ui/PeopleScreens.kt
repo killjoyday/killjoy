@@ -59,7 +59,7 @@ fun InvitePersonScreen(nav: Nav) {
             result.onSuccess {
                 code = null
                 notice = if (it.withdrawn) {
-                    "Invitation withdrawn. The code is no longer valid."
+                    "Invitation withdrawn, so the code is no longer valid."
                 } else {
                     "Withdrawn locally. Couldn't reach the relay to close the code, but nobody can join without your approval."
                 }
@@ -87,7 +87,7 @@ fun InvitePersonScreen(nav: Nav) {
             Text(
                 "Their rules and usage stay separate from yours. You can see their device under Devices, apps, and agents.",
                 style = KilljoyType.body,
-                color = colors.fog,
+                color = colors.soft,
             )
         }
         return
@@ -99,14 +99,14 @@ fun InvitePersonScreen(nav: Nav) {
             title = "Add a person",
             onBack = nav::back,
             footer = {
-                error?.let { Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
+                error?.let { ErrorText(it, Modifier.padding(bottom = 12.dp)) }
                 PrimaryButton(if (busy) "Creating code…" else "Get invitation code", enabled = !busy, onClick = ::invite)
             },
         ) {
             Text(
                 "Add someone else (such as a partner or child) to this account with their own rules and usage. Share the code with them, then admit their device here.",
                 style = KilljoyType.body,
-                color = colors.fog,
+                color = colors.soft,
             )
             Gap(12.dp)
             Quiet("To add another device of your own, use \"Link device, app, or agent\" instead.")
@@ -123,10 +123,10 @@ fun InvitePersonScreen(nav: Nav) {
         title = "Invitation code",
         onBack = nav::back,
         footer = {
-            error?.let { Text(it, style = KilljoyType.small, color = colors.flare, modifier = Modifier.padding(bottom = 12.dp)) }
+            error?.let { ErrorText(it, Modifier.padding(bottom = 12.dp)) }
             if (left > 0L) {
                 PrimaryButton(if (busy) "Admitting…" else "Admit person", enabled = !busy) { admit(invitation) }
-                TextAction("Withdraw invitation", color = colors.fog) { if (!busy) withdraw(invitation) }
+                TextAction("Withdraw invitation", color = colors.soft) { if (!busy) withdraw(invitation) }
             } else {
                 PrimaryButton(if (busy) "Creating code…" else "Get new code", enabled = !busy, onClick = ::invite)
             }
@@ -135,7 +135,7 @@ fun InvitePersonScreen(nav: Nav) {
         Text(
             "Have them open Killjoy, choose \"Join as a new person\" (or run killjoy pair join), and enter this code:",
             style = KilljoyType.body,
-            color = colors.fog,
+            color = colors.soft,
         )
         Gap(28.dp)
         val formatted = AccountWords.formatPairingCode(invitation)
@@ -150,7 +150,7 @@ fun InvitePersonScreen(nav: Nav) {
         Text(
             if (left > 0L) "Expires in ${timeLeft(left)}." else "Code expired.",
             style = KilljoyType.strong,
-            color = if (left > 0L) colors.tide else colors.flare,
+            color = if (left > 0L || error != null) colors.ink else colors.pink,
         )
         Gap(12.dp)
         Quiet("Tap \"Admit person\" once their device is waiting. Only share this code with the person you're inviting—withdraw it if shared by mistake.")

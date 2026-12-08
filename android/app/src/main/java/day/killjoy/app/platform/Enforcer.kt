@@ -185,11 +185,13 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
         val rule = device.rules(now).firstOrNull { it.id == ruleId }
         val progress = rule?.progress
         val text = when (val limit = rule?.draft?.limit) {
-            is Limit.Time -> progress?.let { "${duration(it.value.toLong())} of ${duration(it.limit.toLong())} limit used." }
-            is Limit.Opens -> progress?.let { "Opened ${it.value.toInt()} of ${limit.count} times." }
-            is Limit.Unlocks -> progress?.let { "Phone picked up ${it.value.toInt()} of ${limit.count} times." }
+            is Limit.Time -> progress?.let {
+                "${duration(it.value.toLong())} of your ${duration(it.limit.toLong())} limit is used, and you asked to be told rather than stopped."
+            }
+            is Limit.Opens -> progress?.let { "Opened ${it.value.toInt()} of ${limit.count} times, which is the limit you set." }
+            is Limit.Unlocks -> progress?.let { "Picked up ${it.value.toInt()} of ${limit.count} times, which is the limit you set." }
             null -> null
-        } ?: "Active rule notice."
+        } ?: "Your rule is holding now, though you only asked to be told."
         notice(ruleId, site ?: Apps.label(context, app), text)
         return ApplyOutcome.Enforced(null)
     }
@@ -202,7 +204,7 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
     fun miniViewerClosed(ruleId: String, app: String, now: Long) {
         val shown = synchronized(lock) { lastEnforced == app && now - lastEnforcedAt < JUST_BLOCKED_MS }
         if (shown || !NotificationManagerCompat.from(context).areNotificationsEnabled()) return
-        notice(ruleId, Apps.label(context, app), "Closed by an active rule.")
+        notice(ruleId, Apps.label(context, app), "Closed because your rule blocks it, even in the corner.")
     }
 
     /** Posts a notice titled [about], an app's name or a site, that opens the rule behind it. */

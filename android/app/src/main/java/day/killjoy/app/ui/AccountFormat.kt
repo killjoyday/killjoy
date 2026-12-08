@@ -25,9 +25,9 @@ object AccountWords {
 
     /** What cancelling a waiting pairing did, for the line shown after it. */
     fun cancelledWords(withdrawn: Boolean): String = if (withdrawn) {
-        "Cancelled. The code is no longer valid."
+        "Cancelled, so the code is no longer valid."
     } else {
-        "Cancelled locally. Couldn't reach the relay to close the code, but this phone won't accept responses to it."
+        "Cancelled locally. Couldn't reach the relay to close the code, so this phone won't accept responses to it."
     }
 
     /** Hostname of a relay URL for compact display, or the raw string if unparseable. */

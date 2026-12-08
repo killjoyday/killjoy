@@ -291,7 +291,7 @@ private object MapTileStore {
 
 /**
  * Invert + 180° hue-rotation color filter so standard OpenStreetMap tiles
- * render as a cohesive dark-mode nautical map (preserving blue water and green parks).
+ * render as a cohesive dark-mode map (preserving blue water and green parks).
  */
 private val DarkMapColorFilter: ColorFilter = ColorFilter.colorMatrix(
     ColorMatrix(
@@ -373,12 +373,12 @@ fun PlaceMap(
     val currentOnTap by rememberUpdatedState(onTapLocation)
 
     val lineColor = colors.line
-    val tideColor = colors.tide
-    val brassColor = colors.brass
-    val flareColor = colors.flare
+    val washColor = colors.wash
+    val sunColor = colors.sun
+    val pinkColor = colors.pink
     val pageColor = colors.page
     val inkColor = colors.ink
-    val fogColor = colors.fog
+    val softColor = colors.soft
 
     val tileZ = floor(camera.zoom).toInt().coerceIn(3, 18)
     val tilesAtZ = 1 shl tileZ
@@ -447,7 +447,7 @@ fun PlaceMap(
             .height(height)
             .clip(RoundedCornerShape(14.dp))
             .border(1.dp, lineColor, RoundedCornerShape(14.dp))
-            .background(if (dark) Color(0xFF12232B) else Color(0xFFE4EAE7))
+            .background(washColor)
             .then(gestureMod)
             .semantics {
                 contentDescription = if (interactive) {
@@ -524,9 +524,9 @@ fun PlaceMap(
                 val rPx = (MapProjection.radiusToDp(c.lat, c.radiusM, camera.zoom) * pxPerDp).toFloat()
                     .coerceAtLeast(6.dp.toPx())
                 val strokeColor = when {
-                    c.pendingRemove -> flareColor
-                    c.matched -> tideColor
-                    else -> tideColor.copy(alpha = 0.85f)
+                    c.pendingRemove -> pinkColor
+                    c.matched -> inkColor
+                    else -> inkColor.copy(alpha = 0.85f)
                 }
                 drawCircle(
                     color = strokeColor.copy(alpha = if (c.matched) 0.24f else 0.16f),
@@ -555,20 +555,21 @@ fun PlaceMap(
                 val center = latLonToPx(c.lat, c.lon)
                 val rPx = (MapProjection.radiusToDp(c.lat, c.radiusM, camera.zoom) * pxPerDp).toFloat()
                     .coerceAtLeast(8.dp.toPx())
+                val activeStroke = if (dark) sunColor else inkColor
                 drawCircle(
-                    color = brassColor.copy(alpha = 0.22f),
+                    color = sunColor.copy(alpha = 0.25f),
                     radius = rPx,
                     center = center,
                 )
                 drawCircle(
-                    color = brassColor,
+                    color = activeStroke,
                     radius = rPx,
                     center = center,
                     style = Stroke(width = 2.4.dp.toPx()),
                 )
                 // Crosshair + beacon pin
                 drawCircle(pageColor, radius = 7.dp.toPx(), center = center)
-                drawCircle(brassColor, radius = 4.5.dp.toPx(), center = center)
+                drawCircle(activeStroke, radius = 4.5.dp.toPx(), center = center)
             }
 
             // Draw user's live GPS location beacon.
@@ -577,7 +578,7 @@ fun PlaceMap(
                 if (userAccuracyM != null && userAccuracyM > 0.0) {
                     val accPx = (MapProjection.radiusToDp(uLat, userAccuracyM, camera.zoom) * pxPerDp).toFloat()
                         .coerceIn(10.dp.toPx(), 120.dp.toPx())
-                    drawCircle(tideColor.copy(alpha = 0.16f), radius = accPx, center = pos)
+                    drawCircle(inkColor.copy(alpha = 0.14f), radius = accPx, center = pos)
                 }
                 drawCircle(Color.White, radius = 6.dp.toPx(), center = pos)
                 drawCircle(Color(0xFF1D74F5), radius = 4.2.dp.toPx(), center = pos)
@@ -609,7 +610,7 @@ fun PlaceMap(
             Text(
                 "© OpenStreetMap",
                 style = KilljoyType.tick,
-                color = fogColor,
+                color = softColor,
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
                     .background(pageColor.copy(alpha = 0.72f))
@@ -647,7 +648,7 @@ fun PlaceMap(
                     Text(
                         if (locating) "Locating…" else "My location",
                         style = KilljoyType.tick,
-                        color = tideColor,
+                        color = inkColor,
                     )
                 }
             }
