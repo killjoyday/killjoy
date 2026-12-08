@@ -5,18 +5,18 @@ import { clock, date } from '../lib/format';
 import { route, setQuery } from '../lib/route';
 import { dayStart } from '../lib/time';
 import { useLoad, useWatch } from '../state/hooks';
-import { api, clientName, ctx, currentNow, devices, now, zone } from '../state/store';
+import { api, clientName, ctx, currentNow, devices, now, webApp, zone } from '../state/store';
 import { Empty, ErrorState, Field, Loading, useId } from '../ui/common';
 import { DetailNote } from '../ui/rights';
 
 const PAGE = 200;
 
 const CLASSES: [StreamClass, string][] = [
-  ['detail', 'Detail: usage, opens, receipts'],
-  ['rules', 'Rules and mappings'],
-  ['state', 'State: heartbeats, contributions'],
-  ['summary', 'Daily totals'],
-  ['ext', 'From apps and agents'],
+  ['detail', 'Usage, opens & blocks'],
+  ['rules', 'Rules & categories'],
+  ['state', 'Device sync & status'],
+  ['summary', 'Daily summaries'],
+  ['ext', 'Apps & agents'],
 ];
 
 const TYPE_NAMES = Object.fromEntries(EVENT_TYPES);
@@ -93,7 +93,11 @@ export function Activity() {
       <header class="page-head">
         <div>
           <h1>Activity</h1>
-          <p>Every event stored on this device, latest first. New ones appear as they arrive.</p>
+          <p>
+            {webApp.value
+              ? 'Recent activity synced from your devices, newest first.'
+              : 'Everything recorded on this device, newest first. New items appear as they arrive.'}
+          </p>
         </div>
         <div class="row">
           {paused ? (
@@ -115,7 +119,7 @@ export function Activity() {
             type="search"
             list={typeList}
             spellcheck={false}
-            placeholder="All, or a prefix like app.*"
+            placeholder="All types, or filter (e.g. app.*)"
             value={filters.type ?? ''}
             onChange={(e) => setQuery({ type: e.currentTarget.value.trim() || undefined })}
           />
@@ -128,9 +132,9 @@ export function Activity() {
           ))}
           <option value="app.*">From apps</option>
         </datalist>
-        <Field label="Stream">
+        <Field label="Source">
           <select value={filters.stream_class ?? ''} onChange={(e) => setQuery({ class: e.currentTarget.value || undefined })}>
-            <option value="">All streams</option>
+            <option value="">All activity</option>
             {CLASSES.map(([c, name]) => (
               <option key={c} value={c}>
                 {name}
@@ -160,8 +164,12 @@ export function Activity() {
       ) : !page.data ? (
         <Loading what="Loading events" />
       ) : shown.length === 0 ? (
-        <Empty title={filtered ? 'No events match' : 'No events yet'}>
-          {filtered ? 'Try fewer filters.' : 'Events appear here as this device and your others record them.'}
+        <Empty title={filtered ? 'No activity matches' : 'No activity yet'}>
+          {filtered
+            ? 'Try clearing a filter.'
+            : webApp.value
+              ? 'Activity appears here once your devices sync.'
+              : 'Activity appears here as this device and your others record it.'}
         </Empty>
       ) : (
         <>
@@ -212,17 +220,17 @@ function EventList({ events }: { events: StoredEvent[] }) {
                     <span class="log-text">{eventText(e, c)}</span>
                     <span class="log-from muted">
                       {clientName(e.sender)}
-                      {!e.trusted && <span title="From an app or agent: it can’t change rules"> · unverified</span>}
+                      {!e.trusted && <span title="Sent by an app or agent, not a device"> · app/agent</span>}
                     </span>
                   </summary>
                   <dl class="kv small">
                     <dt>Type</dt>
                     <dd class="mono">{e.type}</dd>
-                    <dt>Stream</dt>
+                    <dt>Source</dt>
                     <dd>{e.stream_class}</dd>
-                    <dt>Received</dt>
-                    <dd>{e.received ? `${date(e.received, z, t)} ${clock(e.received, z)}` : 'Not yet sent to the relay'}</dd>
-                    <dt>Id</dt>
+                    <dt>Synced</dt>
+                    <dd>{e.received ? `${date(e.received, z, t)} ${clock(e.received, z)}` : 'Waiting to sync'}</dd>
+                    <dt>ID</dt>
                     <dd class="mono">{e.id}</dd>
                   </dl>
                   <pre class="json">{JSON.stringify(e.data, null, 2)}</pre>

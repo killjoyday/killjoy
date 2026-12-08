@@ -141,8 +141,9 @@ export function Places() {
 
       {(isBrowserDevice || readOnly) && (
         <p class="notice" role="note">
-          This browser has no location or Wi-Fi sensors of its own. You can list and edit saved places here; linked phones
-          and desktops report live location and Wi-Fi context.
+          {readOnly
+            ? 'Saved places are view-only in this browser. Add or edit places from one of your devices — your phone or computer reports your location and Wi-Fi automatically.'
+            : 'This browser doesn’t have location or Wi-Fi sensors of its own. You can manage saved places here while your phone or computer reports your location.'}
         </p>
       )}
 
@@ -164,7 +165,7 @@ export function Places() {
           />
           {ctxRes.locations.length > 0 && (
             <Fact
-              label="Latest location fix"
+              label="Last location update"
               value={ctxRes.locations
                 .map(
                   (l) =>
@@ -409,7 +410,7 @@ export function Places() {
             {removing.place.rule_count > 0 ? (
               <p class="muted">
                 {removing.place.rule_count} active {removing.place.rule_count === 1 ? 'rule uses' : 'rules use'} this
-                place. Removing a zone waits out each dependent block’s retirement delay before loosening it.
+                place. Removing a zone waits out each active block’s removal delay before loosening it.
               </p>
             ) : (
               <p class="muted">No active rules depend on this place, so it is removed at once.</p>

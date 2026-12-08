@@ -44,10 +44,10 @@ async function openApp(browser: Browser): Promise<void> {
 /** Has the device admit the browser showing a pairing code. */
 async function admit(...flags: string[]): Promise<void> {
   await page.getByRole('button', { name: 'Get a pairing code' }).click();
-  const command = await page.locator('pre.command').innerText();
-  const code = /killjoy pair accept (\S+)/.exec(command)?.[1];
+  const formatted = (await page.locator('.pairing-code').innerText()).trim();
+  const code = formatted.replace(/-/g, '');
   expect(code).toBeTruthy();
-  await device.killjoy('pair', 'accept', code!, ...flags, '-y');
+  await device.killjoy('pair', 'accept', code, ...flags, '-y');
 }
 
 test.beforeAll(async ({ browser }) => {
@@ -69,7 +69,7 @@ test.afterAll(async () => {
 
 test('joins with a pairing code a device accepts', async () => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Killjoy in this browser' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Killjoy', exact: true })).toBeVisible();
   await expect(page.getByText(RELAY)).toBeVisible();
   await admit(...RECOMMENDED);
   await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
@@ -128,10 +128,10 @@ test('a relay that lists the grants in another order than before is noticed and 
   await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
   const notice = page.getByTestId('grant-order-notice');
   await expect(notice).toBeVisible();
-  await expect(notice).toContainText('The relay’s record of your account doesn’t match what this browser saw before.');
-  await expect(notice).toContainText('kept what it saw first');
+  await expect(notice).toContainText('Your sync server’s history doesn’t match what this browser saw before.');
+  await expect(notice).toContainText('kept its earlier record');
   await notice.getByText('What changed').click();
-  await expect(notice.getByRole('listitem').first()).toContainText('but this browser saw nothing let in this way before');
+  await expect(notice.getByRole('listitem').first()).toContainText('earlier than this browser’s recorded cut-off');
   // The SDK refuses the listing as well, and says so on "This browser".
   await page.goto('/#/browser');
   await expect(page.locator('ul.issues')).toContainText('before the cut-off');
@@ -179,13 +179,13 @@ test('every screen agrees with the device', async () => {
   const rules = (await device.killjoy<{ rules: { rule: { name?: string }; in_force: boolean }[] }>('rules')).rules;
   for (const r of rules) await expect(page.locator('.rule', { hasText: r.rule.name! }).first()).toBeVisible();
   const inForce = rules.filter((r) => r.in_force).length;
-  await expect(page.getByRole('heading', { name: 'Rules', level: 1 }).locator('..')).toContainText(`${inForce} in force now, ${rules.length - inForce} more standing`);
+  await expect(page.getByRole('heading', { name: 'Rules', level: 1 }).locator('..')).toContainText(`${inForce} active now, ${rules.length - inForce} other`);
   const decision = await device.blocks(GAME);
   expect(decision).toBe(true);
 
   // Today: the same time spent.
   await page.goto('/#/today');
-  await expect(page.getByRole('note')).toContainText('once the device sends it');
+  await expect(page.getByRole('note')).toContainText('once your devices sync');
   // Today adds up the intervals with their fractions of a second, as the
   // device's own dashboard does; `killjoy usage` floors each group's total.
   const { intervals } = await device.killjoy<{ intervals: { start: number; end: number }[] }>('usage', 'detail');
@@ -219,10 +219,10 @@ test('every screen agrees with the device', async () => {
   await expect(page.getByRole('heading', { name: 'Connect a device, app or agent' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Remove/ })).toHaveCount(0);
 
-  // Proposals: listed as a device lists them, answered only on a device.
+  // Inbox (proposals): listed as a device lists them, answered only on a device.
   await page.goto('/#/proposals');
-  await expect(page.getByRole('heading', { name: 'Proposals', level: 1 })).toBeVisible();
-  await expect(page.getByRole('note')).toContainText('accepted or declined on a device');
+  await expect(page.getByRole('heading', { name: 'Inbox', level: 1 })).toBeVisible();
+  await expect(page.getByRole('note')).toContainText('approve or decline them on one of your devices');
 
   // History and Activity read the same events.
   await page.goto('/#/history');
@@ -240,10 +240,10 @@ test('every screen agrees with the device', async () => {
   await expect(catNav.locator('ul.label-sub a', { hasText: 'Messaging' })).toBeVisible();
   await catNav.getByRole('link', { name: /^Social/ }).click();
   await expect(page.locator('.members').getByText('YouTube Shorts', { exact: true })).toBeVisible();
-  await expect(page.getByRole('note')).toContainText('right to add allows');
+  await expect(page.getByRole('note')).toContainText('Removing items requires approving a request');
   // Without the right, removing becomes a request to a device.
   await page.getByRole('button', { name: 'Remove YouTube Shorts from Social' }).click();
-  await expect(page.getByRole('dialog')).toContainText('right to add allows');
+  await expect(page.getByRole('dialog')).toContainText('requires permission to loosen blocks');
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Ask a device' })).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   await page.getByRole('radio', { name: 'Section' }).check();
@@ -275,8 +275,8 @@ async function buildBlock(name: string, app: string, delayMinutes: number): Prom
   await target.getByRole('combobox', { name: 'App id', exact: true }).fill(app);
   await target.getByRole('button', { name: 'Add', exact: true }).click();
   const retire = page.locator('#step-retire');
-  await retire.getByLabel('Retirement delay, unit').selectOption({ label: 'minutes' });
-  await retire.getByLabel('Retirement delay, number of minutes').fill(String(delayMinutes));
+  await retire.getByLabel('Removal delay, unit').selectOption({ label: 'minutes' });
+  await retire.getByLabel('Removal delay, number of minutes').fill(String(delayMinutes));
 }
 
 const TETRIS = 'org.example.blocks';
@@ -286,7 +286,7 @@ test('the grant’s cap is shown before trying', async () => {
   // This browser may add blocks that can be retired within a day: not one of two days.
   await buildBlock('Two days of no blocks', TETRIS, 2 * 24 * 60);
   const reading = page.getByRole('complementary', { name: 'Reading of the rule' });
-  await expect(reading).toContainText('This browser may only add blocks that can be retired within 1 day; this one takes 2 days.');
+  await expect(reading).toContainText('This browser can only add blocks with a removal delay of 1 day or less; this one takes 2 days.');
   await expect(reading.getByRole('button', { name: 'Review and add' })).toBeDisabled();
   await expect(reading.getByRole('button', { name: 'Ask a device to add it' })).toBeVisible();
 });
@@ -310,11 +310,11 @@ test('a rule made in the browser is enforced by the device', async () => {
 test('a retirement started in the browser waits out the rule’s delay', async () => {
   await page.goto('/#/rules');
   const rule = page.locator('.rule', { hasText: 'No blocks game' }).first();
-  await rule.getByRole('button', { name: /Retire/ }).click();
+  await rule.getByRole('button', { name: /Remove/ }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('1 minute');
-  await dialog.getByRole('button', { name: 'Ask to retire' }).click();
-  await expect(rule).toContainText('retiring in');
+  await dialog.getByRole('button', { name: 'Start removal' }).click();
+  await expect(rule).toContainText('removing in');
   const started = Date.now();
 
   // The device counts the delay from when the relay received the request.
@@ -403,13 +403,13 @@ test('a narrow grant degrades and says why', async ({ browser }) => {
   const other = await narrow.newPage();
   await other.goto('/');
   await other.getByRole('button', { name: 'Get a pairing code' }).click();
-  const code = /killjoy pair accept (\S+)/.exec(await other.locator('pre.command').innerText())![1]!;
+  const code = (await other.locator('.pairing-code').innerText()).trim().replace(/-/g, '');
   // Its own stream only: nothing of the account is readable.
   await device.killjoy('pair', 'accept', code, '--kind', 'app', '-y');
   await expect(other.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible();
-  await expect(other.getByRole('note').filter({ hasText: 'may not read what devices were used for' })).toBeVisible();
+  await expect(other.getByRole('note').filter({ hasText: 'doesn’t have permission to see screen time' })).toBeVisible();
   await other.goto('/#/rules');
-  await expect(other.getByRole('note').filter({ hasText: 'may not read the account’s rules' })).toBeVisible();
+  await expect(other.getByRole('note').filter({ hasText: 'doesn’t have permission to view your rules' })).toBeVisible();
 
   // The builder says what is out of reach before trying, and offers to ask.
   await other.goto('/#/rules/new/build');
@@ -420,9 +420,9 @@ test('a narrow grant degrades and says why', async ({ browser }) => {
   await target.getByRole('button', { name: 'Add', exact: true }).click();
   const reading = other.getByRole('complementary', { name: 'Reading of the rule' });
   await expect(reading.getByRole('button', { name: 'Review and add' })).toBeDisabled();
-  await expect(reading).toContainText('This browser may not change rules.');
+  await expect(reading).toContainText('This browser can’t change rules directly.');
   await reading.getByRole('button', { name: 'Ask a device to add it' }).click();
-  await expect(reading).toContainText('A device will ask whether to add it');
+  await expect(reading).toContainText('Approve it on one of your devices to add this rule.');
   const proposals = await until(async () => {
     const open = await device.killjoy<{ proposals: { proposal: { add?: { name?: string } } }[] }>('proposals');
     return open.proposals.length > 0 && open.proposals;
@@ -431,21 +431,22 @@ test('a narrow grant degrades and says why', async ({ browser }) => {
   // Neither browser answers it: only a device's answer counts. The first
   // reads no other app's stream, and says so.
   await other.goto('/#/proposals');
-  await expect(other.getByRole('note').filter({ hasText: 'accepted or declined on a device' })).toBeVisible();
+  await expect(other.getByRole('note').filter({ hasText: 'approve or decline them on one of your devices' })).toBeVisible();
   await expect(other.getByRole('button', { name: /Accept/ })).toHaveCount(0);
   await page.goto('/#/proposals');
-  await expect(page.getByRole('note')).toContainText('may read only its own requests');
+  await expect(page.getByRole('note')).toContainText('only sees its own requests');
   await expect(page.locator('.proposal', { hasText: 'Please block chess' })).toHaveCount(0);
   await narrow.close();
 });
 
 test('removing the browser on a device ends its access', async () => {
   await page.goto('/#/browser');
+  await page.getByText('Technical details').click();
   const text = await page.getByRole('main').innerText();
   const client = /\b(c_[a-z0-9]{26})\b/.exec(text)?.[1];
   expect(client).toBeTruthy();
   await device.killjoy('device', 'revoke', client!);
-  await expect(page.getByRole('heading', { name: 'This browser was removed from your account' })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole('heading', { name: 'This browser was disconnected' })).toBeVisible({ timeout: 60_000 });
   // Cached events are dropped on revocation.
   const remainingCacheKeys = await page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -463,6 +464,6 @@ test('removing the browser on a device ends its access', async () => {
     });
   });
   expect(remainingCacheKeys).toEqual([]);
-  await page.getByRole('button', { name: 'Forget this browser and start again' }).click();
-  await expect(page.getByRole('heading', { name: 'Killjoy in this browser' })).toBeVisible();
+  await page.getByRole('button', { name: 'Reconnect' }).click();
+  await expect(page.getByRole('heading', { name: 'Killjoy', exact: true })).toBeVisible();
 });

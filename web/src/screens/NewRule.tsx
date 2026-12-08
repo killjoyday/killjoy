@@ -26,7 +26,11 @@ export function NewRule({ template }: { template: string | null }) {
         <header class="page-head">
           <div>
             <h1>{from ? 'Change a rule' : 'Build a rule'}</h1>
-            <p>{from ? 'Rules never change once added. This makes a new rule from the old one; you choose whether to retire the old one.' : 'The whole rule model: targets, nested conditions, exits, actions in fallback order, and retirement terms.'}</p>
+            <p>
+              {from
+                ? 'Rules can’t be edited directly once active. This creates an updated rule and lets you start removing the old one.'
+                : 'Set what to block or allow, when it applies, any ways to unlock, and how long it takes to remove.'}
+            </p>
           </div>
         </header>
         <Builder key={from ?? 'new'} fromId={from} />
@@ -42,7 +46,7 @@ export function NewRule({ template }: { template: string | null }) {
         <header class="page-head">
           <div>
             <h1>JSON rule</h1>
-            <p>Write a rule directly in JSON for options not in the editor. The id, owner, and subject fields are filled in automatically.</p>
+            <p>Write a rule directly in JSON for advanced options not in the editor. ID, owner, and subject are filled in automatically.</p>
           </div>
         </header>
         <JsonRuleForm />
@@ -74,7 +78,7 @@ export function NewRule({ template }: { template: string | null }) {
       <header class="page-head">
         <div>
           <h1>New rule</h1>
-          <p>Start from a template, or build any rule the model allows.</p>
+          <p>Start from a template, or build a custom rule.</p>
         </div>
       </header>
       <div class="templates">
@@ -86,13 +90,12 @@ export function NewRule({ template }: { template: string | null }) {
         ))}
         <a href={href('rules/new/build')}>
           <strong>Build your own</strong>
-          <span>Blocks and allows with any target, conditions, exits and terms.</span>
-        </a>
-        <a href={href('rules/new/json')}>
-          <strong>JSON rule</strong>
-          <span>Write a rule directly in JSON for options not in the editor.</span>
+          <span>Combine limits, schedules, places, ways to unlock, and removal delays.</span>
         </a>
       </div>
+      <p class="small muted" style={{ marginTop: '20px' }}>
+        Need an option not in the editor? <a href={href('rules/new/json')}>Write a rule in JSON</a>.
+      </p>
     </div>
   );
 }
@@ -213,12 +216,12 @@ function TermsFields({ terms, setTerms, fixedEnd, usesDay }: { terms: TermsState
       <h2>How it can be removed</h2>
       <p class="help">
         {fixedEnd
-          ? `It can’t be retired before it ends (${fixedEnd}). You can also add a delay counted from when you ask.`
-          : 'Once added, a block comes off only this long after you ask to retire it. Choose a wait that outlasts a passing urge.'}
+          ? `Can’t be removed before it ends (${fixedEnd}). You can also add an extra wait after asking to remove it.`
+          : 'Once added, this block stays active for this long after you ask to remove it. Pick a wait that outlasts a passing urge.'}
       </p>
       <div class="fields">
-        <Field label="Delay after asking to retire it">
-          <DurationInput label="Retirement delay" value={terms.delayMs} onChange={(delayMs) => setTerms({ ...terms, delayMs })} />
+        <Field label="Wait before removal">
+          <DurationInput label="Removal delay" value={terms.delayMs} onChange={(delayMs) => setTerms({ ...terms, delayMs })} />
         </Field>
       </div>
       {usesDay && (
@@ -354,7 +357,7 @@ export function TemplateForm({ name }: { name: TemplateName }) {
   if (name === 'break_the_loop' && (opens < 1 || withinMs <= 0)) problems.push('Give a number of opens and a window longer than zero.');
   if ((name === 'daily_limit' || name === 'break_the_loop') && actions.length === 0) problems.push('Add at least one action.');
   if (name === 'earn_it' && !earnType.trim()) problems.push('Name the event that earns the exit.');
-  if (name === 'ask_someone' && !selectedApprover) problems.push('Admit an agent/app or invite another person first so there is someone to approve unlocks.');
+  if (name === 'ask_someone' && !selectedApprover) problems.push('Connect an app, agent, or another person on one of your devices first so there’s someone to approve unlocks.');
   if (name === 'ask_someone' && opensMinutes < 1) problems.push('Unlock duration must be at least 1 minute.');
   const offline = connection.value === 'offline';
 
@@ -367,7 +370,7 @@ export function TemplateForm({ name }: { name: TemplateName }) {
       setReview(false);
       go(`rules/${added.rule.id}`);
     } catch (e) {
-      setError(e instanceof ApiError ? `The service refused this rule: ${e.message}` : String(e));
+      setError(e instanceof ApiError ? `Couldn’t add this rule: ${e.message}` : String(e));
     } finally {
       setBusy(false);
     }
@@ -466,12 +469,12 @@ export function TemplateForm({ name }: { name: TemplateName }) {
         )}
 
         {name === 'earn_it' && (
-          <Step title="How it’s earned" help="Each day, once enough has been earned, the limit lifts for a while. It lifts once; earning more later doesn’t lift it again until the condition has been false.">
+          <Step title="How it’s earned" help="Each day, once you reach this goal, the limit pauses for the time you choose.">
             <div class="fields">
-              <Field label="Event type">
+              <Field label="Event type" help="Sent by a connected app, e.g. app.focus/session.">
                 <input type="text" value={earnType} spellcheck={false} onInput={(e) => setEarnType(e.currentTarget.value)} />
               </Field>
-              <Field label="Adding up the field" help="Empty counts events.">
+              <Field label="Field to add up" help="Leave blank to count each event as 1.">
                 <input type="text" value={earnField} spellcheck={false} onInput={(e) => setEarnField(e.currentTarget.value)} />
               </Field>
               <Field label="From">
@@ -487,8 +490,8 @@ export function TemplateForm({ name }: { name: TemplateName }) {
               <Field label="At least">
                 <input type="number" min={0} step="any" value={atLeast} onInput={(e) => setAtLeast(Number(e.currentTarget.value))} />
               </Field>
-              <Field label="Then lift it for">
-                <DurationInput label="Lift for" value={grantsMs} onChange={setGrantsMs} />
+              <Field label="Then unlock for">
+                <DurationInput label="Unlock for" value={grantsMs} onChange={setGrantsMs} />
               </Field>
             </div>
           </Step>
@@ -497,12 +500,12 @@ export function TemplateForm({ name }: { name: TemplateName }) {
         {name === 'ask_someone' && (
           <Step
             title="Who approves"
-            help="When blocked, you send a request. The approver checks your condition and grants a temporary unlock for the duration you set here."
+            help="When blocked, you can send a request. The approver checks your condition and grants a temporary unlock."
           >
             <div class="fields">
               <Field label="Approver">
                 {validApprovers.length === 0 ? (
-                  <p class="muted small">No admitted agents, apps, or other people on this account yet.</p>
+                  <p class="muted small">No other people, apps, or agents are connected to your account yet.</p>
                 ) : (
                   <select value={selectedApprover?.key ?? ''} onChange={(e) => setApproverKey(e.currentTarget.value)}>
                     {validApprovers.map((a) => (
@@ -513,7 +516,7 @@ export function TemplateForm({ name }: { name: TemplateName }) {
                   </select>
                 )}
               </Field>
-              <Field label="Condition" help="Plain text stored in the rule. Shown to the approver when you ask.">
+              <Field label="What they should check" help="Shown to the approver whenever you ask for an unlock.">
                 <input
                   type="text"
                   maxLength={500}
@@ -522,7 +525,7 @@ export function TemplateForm({ name }: { name: TemplateName }) {
                   onInput={(e) => setCondition(e.currentTarget.value)}
                 />
               </Field>
-              <Field label="Each approval opens it for (minutes)">
+              <Field label="Unlock duration (minutes)">
                 <input
                   type="number"
                   min={1}
@@ -531,7 +534,7 @@ export function TemplateForm({ name }: { name: TemplateName }) {
                   onInput={(e) => setOpensMinutes(Math.max(1, Math.round(Number(e.currentTarget.value))))}
                 />
               </Field>
-              <Field label="Cap">
+              <Field label="Limit unlocks">
                 <div class="row">
                   <label class="check">
                     <input type="checkbox" checked={capEnabled} onChange={(e) => setCapEnabled(e.currentTarget.checked)} />
@@ -560,7 +563,7 @@ export function TemplateForm({ name }: { name: TemplateName }) {
         )}
 
         {(name === 'daily_limit' || name === 'break_the_loop') && (
-          <Step title="What happens" help="In order of preference; each device uses the first it can.">
+          <Step title="What happens" help="Listed in order of preference — each device uses the first action it supports.">
             <ActionList actions={actions} onChange={setActions} />
           </Step>
         )}

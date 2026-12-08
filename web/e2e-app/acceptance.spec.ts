@@ -46,10 +46,9 @@ test.beforeAll(async ({ browser }) => {
   page = await context.newPage();
   await page.goto('/');
   await page.getByRole('button', { name: 'Get a pairing code' }).click();
-  const command = await page.locator('pre.command').innerText();
-  const code = /killjoy pair accept (\S+)/.exec(command)?.[1];
+  const code = (await page.locator('.pairing-code').innerText()).trim().replace(/-/g, '');
   expect(code).toBeTruthy();
-  await laptop.killjoy('pair', 'accept', code!, '--kind', 'app', '--read', 'summary,rules,state,detail', '--rule-cap', 'add-block:24h,retire', '--expires', '30d', '-y');
+  await laptop.killjoy('pair', 'accept', code, '--kind', 'app', '--read', 'summary,rules,state,detail', '--rule-cap', 'add-block:24h,retire', '--expires', '30d', '-y');
   await expect(page.getByRole('heading', { name: 'Today', level: 1 })).toBeVisible({ timeout: 60_000 });
 });
 

@@ -42,7 +42,7 @@ describe('ways through', () => {
       'This rule opens with an NFC tag, which only the phone that made it can scan.',
     ]);
     expect(wayNow(state(passes, { used: 1, waiting_for_relay: 'use' }), ZONE, NOW).lines).toEqual([
-      'You’ve used a pass. It opens for 10 minutes once this device reaches the relay.',
+      'You’ve used a pass. It opens for 10 minutes once this device syncs.',
     ]);
   });
 

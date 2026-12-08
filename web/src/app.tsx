@@ -22,7 +22,7 @@ const SCREENS: [string, string][] = [
   ['today', 'Today'],
   ['history', 'History'],
   ['rules', 'Rules'],
-  ['proposals', 'Proposals'],
+  ['proposals', 'Inbox'],
   ['activity', 'Activity'],
   ['categories', 'Categories'],
   ['devices', 'Devices'],
@@ -241,7 +241,11 @@ export function App({ shell }: { shell?: Shell } = {}) {
               </div>
             )}
             {shell?.notice?.()}
-            {!status.value ? <p class="loading">Connecting to the Killjoy service…</p> : <Screen shell={shell} />}
+            {!status.value ? (
+              <p class="loading">{shell ? 'Loading…' : 'Connecting to the Killjoy service…'}</p>
+            ) : (
+              <Screen shell={shell} />
+            )}
           </>
         )}
       </main>

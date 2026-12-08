@@ -58,19 +58,20 @@ export function MissingRulesNotice() {
       {blocking.map((m) => (
         <div key={m.device} class="banner" role="alert">
           <p>
-            <strong>Everything is blocked</strong> because this device is missing rules from {named(m.name)}.{' '}
+            <strong>Everything is blocked</strong> because {webApp.value ? 'your devices are' : 'this device is'}{' '}
+            missing rules from {named(m.name)}.{' '}
             {m.pruned
-              ? `${named(m.name)} asked the relay to delete rules it may not, so they can’t be read back.`
+              ? `${named(m.name)} tried to delete rules it wasn’t allowed to remove, so they can’t be read.`
               : m.unreadable
-                ? `Rules from ${named(m.name)} reached this device locked with a key it was never given, so it can’t read them. It asks for the key again each time it syncs.`
-                : `${named(m.name)} says it set rules that haven’t reached this device.`}
+                ? `Rules from ${named(m.name)} arrived encrypted with a key ${webApp.value ? 'this browser doesn’t' : 'this device doesn’t'} have yet. It requests the key automatically while syncing.`
+                : `${named(m.name)} set rules that haven’t synced yet.`}
           </p>
           {m.released_at !== undefined ? (
             <p>Its missing rules are given up on {when(m.released_at)}. Until then everything stays blocked.</p>
           ) : (
             <p>
-              The block lifts when they arrive. If {named(m.name)} is lost for good, its missing rules can be given up
-              instead, which takes seven days.
+              The block lifts as soon as they sync. If {named(m.name)} is lost for good, its missing rules can be given
+              up instead, which takes seven days.
             </p>
           )}
           {canAct && m.released_at === undefined && (
@@ -85,8 +86,8 @@ export function MissingRulesNotice() {
       {pending.map((r) => (
         <p key={r.event} class="notice" role="note">
           {r.by_name || 'A device'} asked to give up the missing rules of {named(r.device_name)}.{' '}
-          {r.at === undefined ? 'It takes effect seven days after it reaches the relay.' : `It takes effect on ${when(r.at)}.`}
-          {!r.counts_here && ' It doesn’t lift anything on this device.'}{' '}
+          {r.at === undefined ? 'Takes effect seven days after syncing.' : `Takes effect on ${when(r.at)}.`}
+          {!r.counts_here && ' It doesn’t lift anything here.'}{' '}
           {canAct && r.can_cancel && (
             <button type="button" class="button quiet small" onClick={() => (setError(null), setKeeping(r))}>
               Cancel it…

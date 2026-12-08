@@ -1273,6 +1273,36 @@ dialog .actions {
   margin-top: 8px;
 }
 
+.full-state p.sentence-lead {
+  color: var(--ink);
+  margin-top: 0;
+}
+
+.join-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.join-brand .mark {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+
+.join-brand h1 {
+  margin: 0;
+  font-size: 38px;
+  line-height: 40px;
+}
+
+.join-divider {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  margin: 24px 0 20px;
+}
+
 pre.command {
   font-family: var(--mono);
   background: var(--fill);

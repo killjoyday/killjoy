@@ -71,18 +71,18 @@ test('rules read in plain words, show richer state, and retiring says how long i
   await expect(page.locator('.rule', { hasText: 'Break the Reels loop' })).toContainText('2 of 4 opens');
 
   const bedtime = page.locator('.rule', { hasText: 'Bedtime' });
-  await bedtime.getByRole('button', { name: /Retire/ }).click();
+  await bedtime.getByRole('button', { name: /Remove/ }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('1 day');
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(dialog).toBeHidden();
 
-  // A pending retirement can be cancelled.
+  // A pending removal can be cancelled.
   const loop = page.locator('.rule', { hasText: 'Break the Reels loop' });
-  await expect(loop).toContainText('retiring in');
-  await loop.getByRole('button', { name: 'Cancel retirement' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Cancel the retirement' }).click();
-  await expect(loop).not.toContainText('retiring in');
+  await expect(loop).toContainText('removing in');
+  await loop.getByRole('button', { name: 'Cancel removal' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel removal' }).click();
+  await expect(loop).not.toContainText('removing in');
 
   // Rule detail shows sender, progress from RuleState and "What counted" breakdown.
   await page.getByRole('link', { name: 'Video budget' }).click();
@@ -98,7 +98,7 @@ test('rules read in plain words, show richer state, and retiring says how long i
   await expect(explain).toContainText('Pixel 8');
   await expect(explain).toContainText('YouTube');
   await expect(explain.locator('.explain-basis', { hasText: 'active' }).first()).toBeVisible();
-  await expect(explain.locator('.explain-basis', { hasText: 'audible' }).first()).toBeVisible();
+  await expect(explain.locator('.explain-basis', { hasText: 'audio playing' }).first()).toBeVisible();
   await expect(explain.locator('.explain-total')).toContainText(usedAmount);
 });
 
@@ -156,7 +156,7 @@ test('a nested rule built in the builder is added and listed', async ({ page }) 
 
   await reading.getByRole('button', { name: 'Review and add' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add this block?' });
-  await expect(dialog).toContainText('keeps applying for 1 day');
+  await expect(dialog).toContainText('stays active for 1 day');
   await dialog.getByRole('button', { name: 'Add the block' }).click();
 
   await expect(page.getByRole('heading', { name: 'Evening video, unless at the gym', level: 1 })).toBeVisible();
@@ -186,10 +186,10 @@ test('a template adds a daily limit', async ({ page }) => {
 
 test('activity lists events, filters them and shows new ones live', async ({ page, request }) => {
   await open(page, 'activity');
-  await expect(page.locator('.log').getByText('Heartbeats').first()).toBeVisible();
-  await page.getByLabel('Stream').selectOption('rules');
+  await expect(page.locator('.log').getByText('Device check-ins').first()).toBeVisible();
+  await page.getByLabel('Source').selectOption('rules');
   await expect(page.getByText('Added a block: Video budget')).toBeVisible();
-  await expect(page.locator('.log').getByText('Heartbeats')).toHaveCount(0);
+  await expect(page.locator('.log').getByText('Device check-ins')).toHaveCount(0);
 
   // A mapping recorded through the API appears without reloading.
   const token = 'demo-token-not-secret-demo-token-not-secret-0000';
@@ -290,12 +290,12 @@ test('devices list clients with access readings, admit an agent and remove an ap
 test('proposals inbox shows count, accepts a retirement with timing, and declines with reason', async ({ page }) => {
   await open(page, 'today');
   const nav = page.getByRole('navigation', { name: 'Screens' });
-  const navLink = nav.getByRole('link', { name: /^Proposals/ });
+  const navLink = nav.getByRole('link', { name: /^Inbox/ });
   // Three proposals and one rule waiting for this person to accept it.
   await expect(navLink).toContainText('4');
   await navLink.click();
 
-  await expect(page.getByRole('heading', { name: 'Proposals', level: 1 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Inbox', level: 1 })).toBeVisible();
   const retireRow = page.locator('.proposal', { hasText: 'You have stayed under the video budget' });
   await expect(retireRow).toContainText('Claude (coach)');
   await expect(retireRow).toContainText('You have stayed under the video budget for a week.');
@@ -306,7 +306,7 @@ test('proposals inbox shows count, accepts a retirement with timing, and decline
   await expect(acceptDialog).toContainText('Video budget');
   await acceptDialog.getByRole('button', { name: 'Accept proposal' }).click();
   await expect(acceptDialog).toBeHidden();
-  await expect(page.getByRole('status')).toContainText('Retirement started for Video budget');
+  await expect(page.getByRole('status')).toContainText('Removal started for Video budget');
   await expect(page.getByRole('status')).toContainText('in 24 hours');
   await expect(navLink).toContainText('3');
 
@@ -333,7 +333,7 @@ test('proposals inbox shows count, accepts a retirement with timing, and decline
   await mapDialog.getByRole('button', { name: 'Accept proposal' }).click();
   await expect(mapDialog).toBeHidden();
   await expect(page.getByRole('status')).toContainText('Put nebula.tv under Video. Blocks that now cover it apply at once.');
-  await expect(page.getByRole('heading', { name: 'No open proposals' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'No pending requests' })).toBeVisible();
   await expect(navLink).toContainText('1');
 });
 
@@ -341,17 +341,17 @@ test('a rule someone else made about you waits until you accept it', async ({ pa
   await open(page, 'rules');
   const waiting = page.locator('.rule', { hasText: 'Phones away at dinner' });
   await expect(waiting).toContainText('Waiting for you to accept');
-  // Only its owner can retire it.
-  await expect(waiting.getByRole('button', { name: /Retire/ })).toHaveCount(0);
-  await waiting.getByRole('link', { name: 'Accept under Proposals' }).click();
+  // Only its owner can remove it.
+  await expect(waiting.getByRole('button', { name: /Remove/ })).toHaveCount(0);
+  await waiting.getByRole('link', { name: 'Accept in Inbox' }).click();
 
   await expect(page.getByRole('heading', { name: 'Rules waiting for you' })).toBeVisible();
   const row = page.locator('.proposal', { hasText: 'Phones away at dinner' });
   await expect(row).toContainText('from the person on Sam’s phone');
-  await expect(row).toContainText('Only the person on Sam’s phone can retire it');
+  await expect(row).toContainText('Only the person on Sam’s phone can remove it');
   await row.getByRole('button', { name: 'Accept…' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('An acceptance can’t be withdrawn.');
+  await expect(dialog).toContainText('An acceptance can’t be undone.');
   await expect(dialog).toContainText('keeps applying for 1 day after they ask');
   await dialog.getByRole('button', { name: 'Accept rule' }).click();
   await expect(dialog).toBeHidden();
@@ -433,7 +433,7 @@ test('every screen is reachable from the keyboard', async ({ page }) => {
   await open(page, 'today');
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Skip to content' })).toBeFocused();
-  for (const name of [/^Today$/, /^History$/, /^Rules$/, /^Proposals/, /^Activity$/, /^Categories$/, /^Devices$/, /^Account$/]) {
+  for (const name of [/^Today$/, /^History$/, /^Rules$/, /^Inbox/, /^Activity$/, /^Categories$/, /^Devices$/, /^Account$/]) {
     await page.keyboard.press('Tab');
     await expect(page.getByRole('navigation', { name: 'Screens' }).getByRole('link', { name })).toBeFocused();
   }
@@ -457,7 +457,7 @@ test('a device missing another device’s rules says why and can give them up af
     await page.goto(`http://127.0.0.1:${port}/?token=${TOKEN}#/today`);
     const banner = page.getByRole('alert').filter({ hasText: 'Everything is blocked' });
     await expect(banner).toContainText('missing rules from Pixel 8');
-    await expect(banner).toContainText('haven’t reached this device');
+    await expect(banner).toContainText('haven’t synced yet');
 
     await banner.getByRole('button', { name: 'Give up its missing rules…' }).click();
     const dialog = page.getByRole('dialog');

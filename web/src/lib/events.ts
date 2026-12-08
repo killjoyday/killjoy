@@ -81,9 +81,9 @@ export function eventText(e: StoredEvent, ctx: Context): string {
       return `Added ${rule.kind === 'allow' ? 'an allow' : 'a block'}: ${rule.name ?? ruleSentence(rule, ctx)}`;
     }
     case 'core/retire':
-      return `Asked to retire ${ruleName(str(d.rule) ?? '', ctx)}`;
+      return `Requested removal of ${ruleName(str(d.rule) ?? '', ctx)}`;
     case 'core/cancel':
-      return 'Cancelled a retirement';
+      return 'Cancelled a rule removal';
     case 'core/mapping': {
       const m = d as unknown as Mapping;
       return `${m.op === 'add' ? 'Added' : 'Removed'} ${matcherLabel(m.member, ctx)} ${m.op === 'add' ? 'to' : 'from'} ${labelText(m.label)}`;
@@ -99,13 +99,13 @@ export function eventText(e: StoredEvent, ctx: Context): string {
     case 'core/contribution':
       return `Counted ${Number(d.value) || 0} toward ${ruleName(str(d.rule) ?? '', ctx)}`;
     case 'core/heartbeat':
-      return `Running on ${str(d.platform) ?? 'a device'}`;
+      return `Synced from ${str(d.platform) ?? 'a device'}`;
     case 'core/capabilities':
-      return `Reported what it can do on ${str(d.platform) ?? 'its platform'}`;
+      return `Reported capabilities on ${str(d.platform) ?? 'a device'}`;
     case 'core/attestation':
-      return `Attested ${str(d.kind) ?? 'something'}${str(d.detail) ? `: ${String(d.detail)}` : ''}`;
+      return `Recorded ${str(d.kind) ?? 'an unlock'}${str(d.detail) ? `: ${String(d.detail)}` : ''}`;
     case 'core/proposal':
-      return `Proposed ${d.retire ? `retiring ${ruleName(String(d.retire), ctx)}` : 'a new rule'}${str(d.reason) ? `: ${String(d.reason)}` : ''}`;
+      return `Suggested ${d.retire ? `removing ${ruleName(String(d.retire), ctx)}` : 'a new rule'}${str(d.reason) ? `: ${String(d.reason)}` : ''}`;
     case 'core/snapshot':
       return 'Saved a snapshot of the rules';
     default: {
@@ -120,21 +120,21 @@ export function eventText(e: StoredEvent, ctx: Context): string {
 
 /** Event types worth offering as filters, grouped as the spec groups them. */
 export const EVENT_TYPES: [string, string][] = [
-  ['core/foreground', 'What was in front'],
+  ['core/foreground', 'Active app or site'],
   ['core/floating', 'Mini viewers'],
   ['core/presence', 'Active and idle'],
-  ['core/usage', 'Usage (before intervals)'],
+  ['core/usage', 'Usage (legacy)'],
   ['core/session', 'Opens and unlocks'],
   ['core/notification', 'Notifications'],
   ['core/context', 'Context'],
-  ['core/receipt', 'Enforcement'],
+  ['core/receipt', 'Blocks enforced'],
   ['core/report', 'Reports'],
   ['core/rule', 'Rules'],
-  ['core/retire', 'Retirements'],
+  ['core/retire', 'Rule removals'],
   ['core/cancel', 'Cancellations'],
-  ['core/mapping', 'Mappings'],
-  ['core/proposal', 'Proposals'],
-  ['core/attestation', 'Attestations'],
-  ['core/heartbeat', 'Heartbeats'],
-  ['core/contribution', 'Contributions'],
+  ['core/mapping', 'Category changes'],
+  ['core/proposal', 'Requests'],
+  ['core/attestation', 'Unlocks & passes'],
+  ['core/heartbeat', 'Device check-ins'],
+  ['core/contribution', 'Shared limit updates'],
 ];

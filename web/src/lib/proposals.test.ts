@@ -63,7 +63,7 @@ describe('proposals', () => {
       ctx,
     );
     expect(out[0]).toContain('It now counts as Games');
-    expect(out[1]).toBe('It would stop counting towards “Games” 1 week after you accept, that block’s retirement delay.');
+    expect(out[1]).toBe('It would stop counting toward “Games” 1 week after you accept (that block’s removal delay).');
     expect(mappingEffectLines(removal, { brings_under: [], takes_out_of: [] }, ctx)[1]).toContain('None of your blocks');
 
     const accepted = describeAcceptedProposal({ proposal: item.event, event: '01J', mapped: { event: '01K' } }, item, ctx);

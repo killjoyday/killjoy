@@ -19,7 +19,7 @@ export function Account() {
           <div>
             <h1>Account</h1>
             <p>
-              Sign-in is managed on a device. What this browser may do is under{' '}
+              Sign-in is managed from one of your devices. See what this browser can do under{' '}
               <a href={href('browser')}>This browser</a>.
             </p>
           </div>
