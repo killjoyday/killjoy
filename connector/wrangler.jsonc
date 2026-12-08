@@ -64,6 +64,9 @@
   },
   // Required Worker secret:
   //   STORE_KEY - 32-byte key (base64url, no padding) for sealing Durable Object storage with AES-256-GCM
+  // Optional Worker secret:
+  //   OPENAI_APPS_CHALLENGE - the domain verification token OpenAI's plugin portal shows; served as
+  //   plain text at /.well-known/openai-apps-challenge (see docs/plugins.md)
   "secrets": { "required": ["STORE_KEY"] },
   // Never log query strings (OAuth redirects carry authorization codes and state) or invocation details.
   "observability": {

@@ -187,6 +187,18 @@ export default {
       if (limited) return limited;
     }
 
+    // OpenAI's plugin directory checks that we serve the MCP host by fetching a
+    // token it shows in its portal from here, as plain text. The token is the
+    // Worker secret OPENAI_APPS_CHALLENGE (`wrangler secret put`), so it can be
+    // set or changed without a deploy; with none set, there is nothing here.
+    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/.well-known/openai-apps-challenge") {
+      const token = (env as Env & { OPENAI_APPS_CHALLENGE?: string }).OPENAI_APPS_CHALLENGE?.trim();
+      if (!token) return new Response("Not Found", { status: 404 });
+      return new Response(token, {
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
+
     const { provider } = getOAuthForOrigin(url.origin, handleMcpHttp);
 
     if (

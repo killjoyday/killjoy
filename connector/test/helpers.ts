@@ -213,7 +213,7 @@ export function makeConnectedApp(
       if (body.error) throw new Error(`JSON-RPC error on ${name}: ${JSON.stringify(body.error)}`);
       return {
         isError: Boolean(body.result.isError),
-        data: body.result.structuredContent,
+        data: body.result.isError ? undefined : JSON.parse(body.result.content[0].text),
         text: body.result.content?.[0]?.text ?? "",
       };
     },
