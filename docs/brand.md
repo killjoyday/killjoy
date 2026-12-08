@@ -85,7 +85,7 @@ Dry and literal. Killjoy says what happened and what happens next, in ordinary f
 
 On the Today screen a small face shows how much of the day is left. It is the only illustration in the apps.
 
-- It is a `sun` disc with `#17102b` features, the same drawing as the Stamp. Its mouth is a smile when nothing has been used and bends to the Stamp's frown as the limit nearest to running out is used up. The mouth is flat at about two thirds.
+- It is the same drawing as the Stamp, in the Stamp's colours: an `ink` disc with `sun` features on paper, and a `sun` disc with `#17102b` features on night. Its mouth is a smile when nothing has been used and bends to the Stamp's frown as the limit nearest to running out is used up. The mouth is flat at about two thirds.
 - It frowns fully whenever something is blocked at this moment.
 - With no limit in force today and nothing blocked, it smiles.
 - It is not a button and it does not animate on its own. It changes when the numbers change.
