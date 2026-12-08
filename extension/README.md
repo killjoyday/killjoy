@@ -44,4 +44,4 @@ mast browser status
 mast browser uninstall --all
 ```
 
-Then load `extension/dist/chromium` as an unpacked extension in Chromium-family browsers (its manifest includes a pinned public key giving extension ID `fcpddjdedcmfnjfmnoobmnnpjonodbjp`), or load `extension/dist/firefox/manifest.json` as a temporary/signed add-on in Firefox (ID `mast-extension@mast.dev`).
+Then load `extension/dist/chromium` as an unpacked extension in Chromium-family browsers (its manifest includes a pinned public key giving extension ID `fcogpoomfjeebnebnmddbbhcmgcnokhi`, matching the Chrome Web Store release), or load `extension/dist/firefox/manifest.json` as a temporary/signed add-on in Firefox (ID `mast-extension@mast.dev`).

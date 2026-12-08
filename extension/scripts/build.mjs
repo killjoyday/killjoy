@@ -11,17 +11,16 @@ export const extRoot = path.resolve(here, "..");
 export const distRoot = path.join(extRoot, "dist");
 export const pkg = JSON.parse(fs.readFileSync(path.join(extRoot, "package.json"), "utf8"));
 
-// Deterministic RSA-2048 SPKI public key pinning the unpacked Chromium
-// development extension ID to `fcpddjdedcmfnjfmnoobmnnpjonodbjp` (matching
-// DEV_CHROMIUM_EXTENSION_ID in crates/mast-cli/src/browser.rs).
+// Chrome Web Store RSA-2048 SPKI public key (from Developer Dashboard ->
+// Package -> "View public key") pinning unpacked Chromium development builds to
+// the store extension ID `fcogpoomfjeebnebnmddbbhcmgcnokhi` (matching
+// STORE_CHROMIUM_EXTENSION_ID / DEV_CHROMIUM_EXTENSION_ID in
+// crates/mast-cli/src/browser.rs).
 //
 // Store packages MUST omit `key` (Chrome Web Store rejects uploads containing a
-// manifest `key`). After the first Chrome Web Store upload, replace this value
-// with the store's public key (printed by `node extension/scripts/publish-chrome.mjs --status`,
-// or under Developer Dashboard -> Package -> "View public key") so unpacked
-// development builds share the store ID.
+// manifest `key`).
 const CHROMIUM_PUBLIC_KEY =
-  "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu24PFM5qWQcVw8wi0DoJZbzTuA+7N7eBfY6IdGqn1TkM+yuWHIR53Vw3/4wB/u7eiL383y+sJqzsNX58OxD3qIR8/2RnbmeElXroLtNxKnXHU/vMd82wMPtVT3SjVIaZXKFrniwCbySRA0aKi7Tl8zuBgQ5UB1McBB2V8V4T7+kNHKyAbT8ay+eldRVEhRA+zSZodYKoRHMTNpK3rlgYljVP/OXAZz6eSXUBWiPwUqBouRmyk/5WVR5yOUrnpsF4tnxzdUND42C8rxJNtiOPnZIC+iISRdKiiV9uUVcC+PoTZF0Frvwvpx8GmRH2mqXJE10pOj/dcOiVk7A5OF/aCwIDAQAB";
+  "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv+ZVffgxSqgDuGfZkaPeryoWl6e9iDxfs68fR4iusFgbOKbSkUsuiAeEh32/8484z7EWRf4ZSYSV6+FPWztyy8UeVTy7vFwUdiZdJV7cTHXt/EFn25Z/Lcc0DVE1xepCfNZg7Laoy3zARsAryQeYClRzwq1sVqOqmGkd0KJMB7gh+3f1DaecHgZEVGBm5E+nDfE2fDbMZEWXBogdyBwz6LGysIZcBQ8Pps6M+XxJLshStmR1xsVgBgk66xz2Vw2Y7ri+CbrHbdYFR+KbSQgwlbIfw1UsOpE+Ht3daEnOv8rc4x7B4KMfhVCLS7qdMa/ObxKg/LGjY6hIev1HVpc+GwIDAQAB";
 
 const FIREFOX_GECKO_ID = "mast-extension@mast.dev";
 const EXPECTED_CSP = "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'";

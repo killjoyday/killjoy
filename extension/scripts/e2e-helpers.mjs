@@ -23,7 +23,7 @@ export const mastdBin = path.join(repoRoot, "target", "debug", "mastd");
 export const relayProxyBin = path.join(repoRoot, "target", "debug", "examples", "relay-proxy");
 export const shotsDir = path.join(repoRoot, "design", "extension", "integrated");
 export const SAVE_SCREENSHOTS = process.env.SCREENSHOTS === "1";
-export const EXPECTED_EXT_ID = "fcpddjdedcmfnjfmnoobmnnpjonodbjp";
+export const EXPECTED_EXT_ID = "fcogpoomfjeebnebnmddbbhcmgcnokhi";
 
 // Deterministic test-only 32-byte base64url keys for the local accounts Worker.
 export const TEST_BUNDLE_KEY = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI";

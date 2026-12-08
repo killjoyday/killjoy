@@ -20,7 +20,7 @@ const repoRoot = path.resolve(extRoot, "..");
 const distChromium = path.join(extRoot, "dist", "chromium");
 const mastBin = path.join(repoRoot, "target", "debug", "mast");
 const fakeServerBin = path.join(repoRoot, "target", "debug", "examples", "fake_server");
-const EXPECTED_EXT_ID = "fcpddjdedcmfnjfmnoobmnnpjonodbjp";
+const EXPECTED_EXT_ID = "fcogpoomfjeebnebnmddbbhcmgcnokhi";
 
 function findChromiumExecutable() {
   const cacheDir = path.join(os.homedir(), ".cache", "ms-playwright");

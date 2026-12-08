@@ -15,13 +15,11 @@ pub const NATIVE_HOST_NAME: &str = "dev.mast.native_host";
 /// Firefox WebExtension id (matches `browser_specific_settings.gecko.id`).
 pub const FIREFOX_EXTENSION_ID: &str = "mast-extension@mast.dev";
 /// Unpacked Chromium development extension id derived from `CHROMIUM_PUBLIC_KEY`
-/// in `extension/scripts/build.mjs`.
-pub const DEV_CHROMIUM_EXTENSION_ID: &str = "fcpddjdedcmfnjfmnoobmnnpjonodbjp";
-/// Published Chrome Web Store extension id. Fill this in after creating the
-/// first Chrome Web Store draft (see `docs/browser.md`, "First-release ordering").
-/// Once `CHROMIUM_PUBLIC_KEY` in `extension/scripts/build.mjs` is also replaced
-/// with the store's public key, dev and store builds share this single id.
-pub const STORE_CHROMIUM_EXTENSION_ID: Option<&str> = None;
+/// in `extension/scripts/build.mjs` (matches the Chrome Web Store public key so
+/// unpacked development builds share the store id).
+pub const DEV_CHROMIUM_EXTENSION_ID: &str = "fcogpoomfjeebnebnmddbbhcmgcnokhi";
+/// Published Chrome Web Store extension id (see `docs/browser.md`).
+pub const STORE_CHROMIUM_EXTENSION_ID: Option<&str> = Some("fcogpoomfjeebnebnmddbbhcmgcnokhi");
 
 /// Allowed Chromium extension ids written to the native messaging host manifest
 /// when `--extension-id` is not passed on the command line.

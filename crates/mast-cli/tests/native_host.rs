@@ -86,7 +86,7 @@ fn native_host_bridges_observations_heartbeats_watch_and_exits_cleanly() {
         .arg("--browser")
         .arg("chromium")
         // Verify trailing Chromium-style origin arg is accepted.
-        .arg("chrome-extension://fcpddjdedcmfnjfmnoobmnnpjonodbjp/")
+        .arg("chrome-extension://fcogpoomfjeebnebnmddbbhcmgcnokhi/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

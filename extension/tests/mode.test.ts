@@ -8,7 +8,7 @@ import {
 } from "../src/mode";
 
 describe("isExtensionContext", () => {
-  const id = "fcpddjdedcmfnjfmnoobmnnpjonodbjp";
+  const id = "fcogpoomfjeebnebnmddbbhcmgcnokhi";
   const origin = `chrome-extension://${id}/`;
 
   it("accepts popup, blocked, and dashboard pages from this extension", () => {

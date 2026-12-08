@@ -238,16 +238,16 @@ The browser device holds full device keys (Ed25519 signing key, X25519 encryptio
 - **What can and cannot read them:** web pages, content scripts, and other browser extensions cannot access this extension's IndexedDB origin or call `mast/api` / `mast/watch` (the background rejects any message or port whose sender is not an extension page of `chrome.runtime.id`). Like `docs/web-app.md` ("Security"), a non-extractable WebCrypto key protects against raw record exports without the key, but **does not** protect against a copy of the whole browser profile on disk (browsers store non-extractable key bytes inside the profile directory) or local malware running as the OS user.
 - **CSP, framing, and packaging:** the WebAssembly binary (`mast_extension_bg.wasm`) is bundled directly inside the extension package. `content_security_policy.extension_pages` is `script-src 'self' 'wasm-unsafe-eval'; object-src 'self'` — no `'unsafe-eval'`, no remote scripts, and no extra permissions. No extension pages are listed in `web_accessible_resources` (background redirects use `tabs.update`), and both `app.html` and `blocked.html` refuse to render when `window.top !== window.self`.
 
-### Packaging and first-release ordering (Chrome Web Store)
+### Packaging and Chrome Web Store release
 
-`pnpm --dir extension run package` produces deterministic archives `extension/dist/mast-chromium-<version>.zip` and `extension/dist/mast-firefox-<version>.zip`. The unpacked Chromium development build (`extension/dist/chromium`) keeps `key: CHROMIUM_PUBLIC_KEY` in `manifest.json` so unpacked loads keep a stable ID (`fcpddjdedcmfnjfmnoobmnnpjonodbjp`), whereas the store zip omits `key` because Chrome Web Store rejects uploads containing a manifest `key`.
+`pnpm --dir extension run package` produces deterministic archives `extension/dist/mast-chromium-<version>.zip` and `extension/dist/mast-firefox-<version>.zip`. The unpacked Chromium development build (`extension/dist/chromium`) keeps `key: CHROMIUM_PUBLIC_KEY` in `manifest.json` using the Chrome Web Store's public key so unpacked development builds share the store ID (`fcogpoomfjeebnebnmddbbhcmgcnokhi`, matching `STORE_CHROMIUM_EXTENSION_ID` and `DEV_CHROMIUM_EXTENSION_ID` in `crates/mast-cli/src/browser.rs`), whereas the store zip omits `key` because Chrome Web Store rejects uploads containing a manifest `key`.
 
-Because the Chrome Web Store assigns its own extension ID and public key when the item is first created, the first store release follows this order:
+- **Chrome Web Store item ID:** `fcogpoomfjeebnebnmddbbhcmgcnokhi`
+- **Publisher ID:** `01a9bdcf-e8d0-46ba-956d-2ef4dde4dc43` (found in the Chrome Web Store Developer Dashboard under **Publisher → Settings**)
+- **Store listing choices:** category `Workflow and planning`, language `English`, payments `Free of charge`, visibility `Public`, distribution `All regions`
+- **Initial submission (`0.1.0`):** submitted `2026-12-08` (Pending review) from commit `6a18a8e`, `extension/dist/mast-chromium-0.1.0.zip` SHA-256 `f8fc2352af52872e436924629cae52124873956e8287023c463324f9f6eb1f2b`
 
-1. Build and package the store zip (`pnpm --dir extension run build:core && pnpm --dir extension run package`) and upload the initial draft to the Chrome Web Store Developer Dashboard (or with `node extension/scripts/publish-chrome.mjs`, using the publisher ID from **Publisher → Settings**). Do not publish yet, or note that `mast browser install` will not recognise the store ID until step 2 ships.
-2. Read the assigned 32-character store extension ID from the dashboard, and put it into `STORE_CHROMIUM_EXTENSION_ID` in `crates/mast-cli/src/browser.rs` so `mast browser install` writes both the store ID and dev ID into `allowed_origins`.
-3. Optionally copy the store's generated public key (run `node extension/scripts/publish-chrome.mjs --status`, or check **Package → "View public key"** in the Developer Dashboard) into `CHROMIUM_PUBLIC_KEY` in `extension/scripts/build.mjs` and update `DEV_CHROMIUM_EXTENSION_ID` in `crates/mast-cli/src/browser.rs` to match. Once both match, unpacked development builds share the store ID and the native messaging host manifest needs only one Chromium origin.
-4. Ship the desktop `mast` release carrying the updated `STORE_CHROMIUM_EXTENSION_ID` and submit the Chrome Web Store item for review.
+For subsequent releases, bump `version` in `extension/package.json`, run `pnpm --dir extension run build:core && pnpm --dir extension run package`, and upload via the Developer Dashboard or `node extension/scripts/publish-chrome.mjs` (or `.github/workflows/release-extension.yml` once `chrome-web-store` OAuth secrets are configured).
 
 ### Extension messaging API for screens
 
