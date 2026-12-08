@@ -723,7 +723,8 @@ function handleApi(method, rawPath, body) {
     const id = `link_${state.nextId++}`;
     const purpose = body?.purpose === "attach" ? "attach" : "join";
     const check_code = "482-917";
-    const expires_at = state.now + 10 * MIN_MS;
+    // Counted from the real clock, not the 15:40 anchor: the page compares it with the real time.
+    const expires_at = Date.now() + 10 * MIN_MS;
     // Stay on the extension origin so E2E never makes an external request.
     const linkUrl = chrome.runtime.getURL(`app.html#sign-in-check=${check_code}`);
     const waiting = { state: "waiting", id, url: linkUrl, check_code, purpose, expires_at };
@@ -748,14 +749,14 @@ function handleApi(method, rawPath, body) {
 
   // Pairing
   if (method === "POST" && pathname === "/pairing/start") {
-    const code = "KILLJOY729K";
-    const expires_at = state.now + 10 * MIN_MS;
+    const code = "KILL729K";
+    const expires_at = Date.now() + 10 * MIN_MS;
     state.pairing = { state: "waiting", code, expires_at };
     return { status: 200, body: { code, expires_at } };
   }
   if (method === "POST" && pathname === "/pairing/join") {
     const code = String(body?.code || "JOIN4412").toUpperCase();
-    const expires_at = state.now + 10 * MIN_MS;
+    const expires_at = Date.now() + 10 * MIN_MS;
     state.pairing = { state: "waiting", code, expires_at };
     return { status: 200, body: { code, expires_at } };
   }
@@ -766,7 +767,7 @@ function handleApi(method, rawPath, body) {
     return { status: 200, body: state.pairing };
   }
   if (method === "POST" && pathname === "/pairing/cancel") {
-    const code = state.pairing?.code ?? "KILLJOY729K";
+    const code = state.pairing?.code ?? "KILL729K";
     state.pairing = null;
     return { status: 200, body: { code, withdrawn: true } };
   }
@@ -777,7 +778,7 @@ function handleApi(method, rawPath, body) {
     return { status: 200, body: { device: "c_new_01", name: "iPad", kind: "device" } };
   }
   if (method === "POST" && pathname === "/persons/invite") {
-    return { status: 200, body: { code: "PERS8821", expires_at: state.now + 10 * MIN_MS } };
+    return { status: 200, body: { code: "PERS8821", expires_at: Date.now() + 10 * MIN_MS } };
   }
   if (method === "POST" && pathname === "/persons/admit") {
     return { status: 200, body: { device: "c_person_02", name: "Sam’s phone", kind: "device" } };
