@@ -44,7 +44,10 @@ Killjoy is free. The privacy page is at https://killjoy.day/privacy.
 
 - **Ads:** no ads.
 - **App access:** all functionality is available without special access. Signing in is optional: first run offers "Use on this phone only".
-- **Content rating:** category "Utility, Productivity, Communication, or Other". No violence, sexual content, strong language, drugs, gambling or user-generated public content. If asked whether users can exchange text with other users: yes, a short typed note to a person they have themselves given approval rights to; nothing public, no location sharing, no purchases.
+- **Content rating:** category "All other app types", contact `support@killjoy.day`. Users can interact: yes, by short text notes (an unlock request and the approver's reply, up to 500 characters), only between people invited into the same account. No blocking, reporting or moderation of those notes. No to everything else: downloaded or user-made content as the main source, nudity or violence, age-restricted products, purchases, cash rewards, a browser or search engine, news or education.
+  - **Precise location shared with other users:** not yet answered in the console. The first Play build has no location permission, so it never sends a position and the answer for that build is no. Revisit before a build with place rules goes to Play: a device's latest position goes into the account's shared `state` stream (`docs/protocol.md`, rule model version 4), which another person's device on the same account holds the keys to, although no screen shows it.
 - **Target audience:** 13–15, 16–17 and 18+. The listing does not set out to appeal to children.
 - **News app:** no. **Government app:** no. **Financial features:** none. **Health features:** none. **Advertising ID:** not used.
+- **Trader status:** applies to this app, no terms of service link (the account is declared as a trader; same answer as mdbase Reader).
+- **Console:** app id `4974189247776084122` on developer account `5428280279036215374`, created 2026-12-08. Play App Signing and the automatic installer check are at their defaults.
 - **Data safety, permission declarations (accessibility, foreground service), graphics and screenshots:** filled in once the Play build is settled; see `docs/android-play.md` when it exists.
