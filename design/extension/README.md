@@ -8,30 +8,30 @@ The same tokens and shared styles (`web/src/styles.css`, `web/src/ui/`) drive Ki
 
 ## 1. Design Tokens
 
-### Colours ("Sea colours")
+### Colours
 
-The page is sailcloth, usage is the tide, a rule that is holding is brass, and something stopped or broken is a flare.
+Ink on paper by day (`#17102b` on `#f3ead3`), paper on night after dark (`#f3ead3` on `#17102b`), `sun` as a fill for the face and holding rules, and `pink` for now and stop (see `docs/brand.md`).
 
-| Token (CSS) | Android (`KilljoyColors`) | Light | Dark | Role |
+| Token (CSS) | Alias | Light | Dark | Role |
 |---|---|---|---|---|
-| `--bg` / `--page` | `page` | `#EEF2F0` | `#0E2128` | Page background, text on solid `ink` fills |
-| `--text` / `--ink` | `ink` | `#10262D` | `#E3ECEA` | Primary text, primary button fill, selected chip fill, `now` line |
-| `--text-2` / `--fog` | `fog` | `#586C72` | `#8DA2A6` | Secondary copy, quiet notes, axis labels, unselected tab text |
-| `--text-3` | `fog` (muted) | `#586C72` | `#8DA2A6` | Faint labels, timestamps, metadata (same sea-fog family; never low-contrast grey) |
-| `--rule` / `--line` | `line` | `#D0D9D6` | `#24393F` | 1 px dividers, meter track, chip/input borders, 30 min guide line |
-| `--rule-2` | `line` / `fog` | `#BAC6C2` | `#324A52` | Stronger input borders & table headers |
-| `--tide` / `--accent` | `tide` | `#0C6B76` | `#5CC3CB` | Usage bars, active progress meter, links, text actions, focus ring, toggles |
-| `--accent-text` | `tide` | `#0C6B76` | `#5CC3CB` | Interactive link & text-action colour |
-| `--tide-soft` / `--accent-soft` | `tideSoft` | `#BFDCDD` | `#1D4A52` | Unselected week bars, past-hour baseline ticks, subtle highlights |
-| `--brass` / `--warn` | `brass` | `#94680F` | `#E3B556` | Holding/active block status, active tab underline, rule schedule bands, HoldButton fill, countdown figure |
-| `--brass-soft` | `brassSoft` | `#E9DDBD` | `#4A3D1C` | Soft brass pill/tag surface |
-| `--flare` / `--danger` | `flare` | `#B03A2A` | `#F18E7B` | Errors, destructive actions (`Remove rule`, `Detach`), urgent notices (`Everything is blocked`, `Removed`) |
-| `--danger-soft` | derived | `#F5E2DF` | `#3A211E` | Subtle flat alert surface when a banner needs separation |
-| `--surface-low` / `--raised` | `surfaceContainerLow` | `#E9EEEC` | `#11262D` | Subtle inset backgrounds (inputs, dialogs, `<pre>`) |
-| `--fill` / `--surface` | `surfaceContainer` | `#E4EAE8` | `#142B33` | Hover fill, flat statement/notice bands |
-| `--fill-2` / `--surface-high` | `surfaceContainerHigh` | `#DEE5E3` | `#183139` | Pressed / active secondary surface |
+| `--page` | `--bg` | `#f3ead3` | `#17102b` | Page ground: paper by day, night after dark; text on solid `ink` fills |
+| `--ink` | `--text`, `--accent`, `--bar` | `#17102b` | `#f3ead3` | Text, usage bars, filled buttons, selected chips, focus rings, underlined links |
+| `--soft` | `--text-2`, `--text-3` | `#6f6650` | `#a79fc4` | Secondary copy, quiet notes, axis marks, unselected tab labels |
+| `--line` | `--rule` | `#d3c6a2` | `#3a2f5e` | 1 px dividers, meter tracks, chip/input borders, 30 min guide line |
+| `--line-strong` | `--rule-2` | `#bfb18a` | `#4d4178` | Input borders that need to be seen, table heads |
+| `--wash` | `--fill`, `--bar-2`, `--raised` | `#e9dfc3` | `#261c44` | Quiet fills: unselected bars, past hours, hover/pressed rows, flat notices |
+| `--sun` | `--warn` | `#ffd60a` | `#ffd60a` | The face; a rule that is holding (highlighter fill behind its state word, meter fill, schedule bands, HoldButton sweep) |
+| `--sun-soft` | — | `#fbe98a` | `#4d4212` | Larger warning areas that would be too loud in `sun` |
+| `--pink` | `--danger` | `#c81e64` | `#ff5c9d` | Now (the current-time mark on the day line) and stop (errors, removals) |
+| `--pink-soft` | `--danger-soft` | `#f7d3df` | `#4a1c33` | Ground behind an error banner |
 
-**Night-only rule for the Block page:** Like `BlockActivity.kt`, `blocked.html` always renders in the Dark palette (`#0E2128` background) regardless of system colour scheme, so a blocked tab immediately feels like a different place.
+Rules:
+
+- A screen is ink on the page. Most screens use no other colour.
+- `sun` is a fill, never the colour of text on paper. Text on a `sun` fill is `#17102b` (`--on-sun`) in both themes. A rule that is holding is marked with a `sun` fill behind its state word, like a highlighter.
+- `pink` marks at most one thing per screen.
+- There is no separate accent colour: links are `ink` and underlined, and primary buttons are filled `ink` with `page` text.
+- **Night-only rule for the Block page:** Like `BlockActivity.kt`, `blocked.html` (and in-page overlays in `content.ts`) always renders on the night ground (`#17102b`) in both themes, with the frowning mark in `sun` above the text.
 
 ### Typography
 
@@ -40,8 +40,8 @@ One local variable typeface throughout: **Bricolage Grotesque** (`bricolage-grot
 | Style (`KilljoyType`) | Font variation (`wght`, `wdth`, `opsz`) | Size / Line-height | Tracking / Features | Usage |
 |---|---|---|---|---|
 | `figure` | `700`, `75` (condensed), `96` | `84px / 84px` (48–64px in popup / compact) | `-0.02em`, `tnum` | Hero day total (`2 h 14 min`), countdown, first-run `Killjoy` wordmark |
-| `figureUnit` | `600`, `75`, `96` | `34px / 84px` (20–26px compact) | baseline-aligned, `fog` | Units beside `figure` (`h`, `min`, `s`) |
-| `headline` (`h1`) | `600`, `88`, `36` | `32px / 38px` (26px narrow) | `-0.01em` | Page titles (`Today`, `Rules`, `Settings`, `YouTube is blocked`) |
+| `figureUnit` | `600`, `75`, `96` | `34px / 84px` (20–26px compact) | baseline-aligned, `soft` | Units beside `figure` (`h`, `min`, `s`) |
+| `headline` (`h1`) | `600`, `88`, `36` | `32px / 38px` (26px narrow) | `-0.01em` | Page titles (`Today`, `Rules`, `Settings`, `YouTube is blocked until 7:00 am.`) |
 | `title` (`h2`) | `600`, `88`, `36` | `22px / 28px` (20px narrow) | `0` | Section headings (`Active now`, `Most used today`, `Temporary access`) |
 | `sentence` | `500`, `100`, `14` | `20px / 29px` | `0` | Rule read-outs and hero onboarding copy |
 | `body` | `400`, `100`, `14` | `16px / 24px` (15px dense tables) | `0` | Running prose, row titles, fact labels |
@@ -68,20 +68,20 @@ One local variable typeface throughout: **Bricolage Grotesque** (`bricolage-grot
 
 - **No cards, no shadows, no decorative icons, no coloured edge stripes on rounded elements.** Hierarchy comes strictly from typography, whitespace, alignment, and 1 px hairline dividers.
 - **Navigation (`TabBar` & Desktop Sidebar):**
-  - Desktop (`> 760px`): Left sticky sidebar (`216px` wide, `1px solid var(--line)` right border) with the Killjoy mark + wordmark at top, vertical screen links, active item in bold `ink` with an `18px × 3px` `brass` bar underneath the label, and connection/sync footer at bottom.
-  - Phone width (`<= 760px`) in the extension app page: Sticky bottom tab bar with top `1px solid var(--line)` divider, matching Android's `TabBar` (`Today`, `Rules`, `Inbox`, `Settings`), left-aligned strong text (`ink` when selected, `fog` when unselected), and an `18px × 3px` `brass` indicator bar below the active tab.
-- **Primary Button (`.button.primary`):** Solid `ink` fill, `page` text, `12px` radius, `min-height: 48px` (or `54px` full-width in first-run/block/footer actions, compact inline height in desktop toolbars), `font-weight: 600`. Disabled: `line` background, `fog` text.
-- **Hold Button (`HoldButton`):** Same geometry as Primary Button (`54px` height, `12px` radius, solid `ink` fill). Pressing and holding for `1100ms` sweeps a `brass` fill left-to-right across the button before firing. Keyboard users can hold `Space`/`Enter` or activate via screen reader semantics. Used for commitments and temporary-access uses (`Hold to use a pass`, `Hold to use earned time`).
-- **Secondary / Outline Button (`.button`):** Transparent fill, `1px solid var(--line)`, `ink` text, `10px` radius. Hover uses `--fill`.
-- **Text Action (`.button.quiet`, `.link-button`, `a`):** No border or fill, `600` weight, `tide` colour (`flare` for destructive actions like `Remove rule`, `fog` for secondary dismiss/cancel).
+  - Desktop (`> 760px`): Left sticky sidebar (`216px` wide, `1px solid var(--line)` right border) with the Killjoy mark + wordmark at top, vertical screen links, active item in bold `ink` with an `18px × 3px` `ink` bar underneath the label, and connection/sync footer at bottom.
+  - Phone width (`<= 760px`) in the extension app page: Sticky bottom tab bar with top `1px solid var(--line)` divider, matching Android's `TabBar` (`Today`, `Rules`, `Inbox`, `Settings`), left-aligned strong text (`ink` when selected, `soft` when unselected), and an `18px × 3px` `ink` indicator bar below the active tab.
+- **Primary Button (`.button.primary`):** Solid `ink` fill, `page` text, `12px` radius, `min-height: 48px` (or `54px` full-width in first-run/block/footer actions, compact inline height in desktop toolbars), `font-weight: 600`. Disabled: `line` background, `soft` text.
+- **Hold Button (`HoldButton`):** Same geometry as Primary Button (`54px` height, `12px` radius, solid `ink` fill). Pressing and holding for `1100ms` sweeps a `sun` fill left-to-right across the button with `#17102b` text on the swept portion before firing. Keyboard users can hold `Space`/`Enter` or activate via screen reader semantics. Used for commitments and temporary-access uses (`Hold to use a pass`, `Hold to use earned time`).
+- **Secondary / Outline Button (`.button`):** Transparent fill, `1px solid var(--line)`, `ink` text, `10px` radius. Hover uses `--wash`.
+- **Text Action (`.button.quiet`, `.link-button`, `a`):** No border or fill, underlined `ink` (`pink` for destructive actions when it is the single pink mark on screen, `soft` for secondary dismiss/cancel).
 - **Chips & Segmented Controls:** Selected chip = solid `ink` fill + `page` text (`10px` radius). Unselected chip = transparent + `1px solid var(--line)` + `ink` text (`10px` radius).
-- **Inputs (`input`, `select`, `textarea`):** Transparent/`--page` background, `1px solid var(--rule-2)` border, `10px` radius, calm `2px solid var(--tide)` focus border (no harsh browser glow).
-- **Progress Meter (`Meter` / `.progress-track`):** `4px` tall rounded track in `line`, rounded fill in `tide` (switches to `brass` when the rule is in force or the limit is reached).
-- **Share Bar (`ShareBar`):** `3px` tall rounded `tide` bar scaled relative to the top item in a ranked list.
-- **Day Line (`DayLine`):** 24 hourly bar slots from day reset (default `04:00`) to next reset, `96px` bar plot with a `30 min` `1px` `line` guide, `tideSoft` 2 px baseline ticks for elapsed hours, `tide` bars (min 3 px height when non-zero), `fog` horizontal ruler with 1 h short ticks and 4 h long ticks labeled `04 08 12 16 20 00`, optional `brass` 5 px strip below the ruler for scheduled/timed blocks, and a `1.5px` vertical `ink` `now` line.
-- **Week Bars (`WeekBars`):** 7 equal columns (`44px` max bar height, `3px` radius), `tide` for the selected day and `tideSoft` for the other six, with two-letter weekday labels (`Mo`, `Tu`…) in bold `ink` when selected and `fog` otherwise.
-- **Fact Rows (`.fact` / `.kv`):** Label on the left in `ink`/`fog`, tabular-nums value right-aligned in `fog` (or `tide`/`brass`/`flare` for emphasis).
-- **Empty & Error States:** Plain title + short honest prose in `fog`, followed by a single primary button or text action when something can be done. No illustrations, no boxed alerts unless an urgent top banner (`Removed`, `Missing rules`, `Offline`).
+- **Inputs (`input`, `select`, `textarea`):** Transparent/`--page` background, `1px solid var(--line-strong)` border, `10px` radius, `ink` focus border (no drop shadow).
+- **Progress Meter (`Meter` / `.progress-track`):** `4px` tall rounded track in `line`, rounded fill in `ink` (switches to `sun` when the rule is in force or the limit is reached).
+- **Share Bar (`ShareBar`):** `3px` tall rounded `ink` bar scaled relative to the top item in a ranked list.
+- **Day Line (`DayLine`):** 24 hourly bar slots from day reset (default `04:00`) to next reset, `96px` bar plot with a `30 min` `1px` `line` guide, `wash` 2 px baseline ticks for elapsed hours, `ink` bars (min 3 px height when non-zero), `soft` horizontal ruler with 1 h short ticks and 4 h long ticks labeled `04 08 12 16 20 00`, optional `sun` 5 px strip below the ruler for scheduled/timed blocks, and a `1.5px` vertical `pink` `now` line.
+- **Week Bars (`WeekBars`):** 7 equal columns (`44px` max bar height, `3px` radius), `ink` for the selected day and `wash` for the other six, with two-letter weekday labels (`Mo`, `Tu`…) in bold `ink` when selected and `soft` otherwise.
+- **Fact Rows (`.fact` / `.kv`):** Label on the left in `ink`/`soft`, tabular-nums value right-aligned in `soft` (or `ink`, `sun-soft` pill, or `pink` for emphasis).
+- **Empty & Error States:** Plain title + short honest prose in `soft`, followed by a single primary button or text action when something can be done. No illustrations, no boxed alerts unless an urgent top banner (`Removed`, `Missing rules`, `Offline`).
 
 ---
 
@@ -101,7 +101,7 @@ Every screen and capability in `android/app/src/main/java/day/killjoy/app/ui/` c
 | `AccountScreens.kt` | Join as a new person with an invitation code (`POST /pairing/join`) | **Works** | Available in first-run pairing flow ("Join as a new person") and `Devices`. Exercised end-to-end with an invitation created on `killjoyd`, joined in the browser, and admitted on `killjoyd` in `e2e-parity.mjs` (P2.1). |
 | `AccountScreens.kt` | Removed-from-account banner on every screen and rejoin notice | **Works** | Live status polling surfaces the removed-from-account banner automatically on open screens when another device revokes this browser, and `Devices` offers "Rejoin the account". Exercised end-to-end against `killjoyd` in `e2e-parity.mjs` (P2.3) and `e2e-device.mjs` (Test 8). |
 | `TodayScreen.kt` + `DayLine.kt` | Day total in condensed figure (`2 h 14 min`), day sentence, device filter chips | **Works** | Shared `Today` screen (`web/src/screens/Today.tsx`) and `popup.html` total figure. Exercised in `e2e-integrated.mjs` (A2, A4, A6). |
-| `TodayScreen.kt` + `DayLine.kt` | 24-hour `DayLine` chart with `30 min` guide, rule schedule brass bands, and `now` line | **Works** | Shared `DayLine` component in `web/src/ui/charts.tsx` rendered on `Today`. Exercised in `e2e-integrated.mjs` (A4). |
+| `TodayScreen.kt` + `DayLine.kt` | 24-hour `DayLine` chart with `30 min` guide, rule schedule `sun` bands, and `pink` `now` line | **Works** | Shared `DayLine` component in `web/src/ui/charts.tsx` rendered on `Today`. Exercised in `e2e-integrated.mjs` (A4). |
 | `TodayScreen.kt` + `DayLine.kt` | 7-day `WeekBars` to compare days and inspect past days | **Works** | Shared `WeekBars` in `Today`. Exercised in `e2e-integrated.mjs` (A4). |
 | `TodayScreen.kt` | Sync error, clock-behind, and missing-rules notices | **Works** | Shared notices render directly on `Today` (matching Android wording and layout), `Settings`, `Devices`, and `popup.html`. Clock-behind (standalone drift + clearing via time relay), missing-rules (via withholding `relay-proxy`), and live sync-error (relay shutdown) are exercised against real background in `e2e-parity.mjs` (P4.1–P4.3). |
 | `TodayScreen.kt` | Active / inactive rules list with progress `Meter` and status words | **Works** | Shown on `Today` ("Right now") and nearest limits in `popup.html`. Exercised in `e2e-integrated.mjs` (A4, A6). |
