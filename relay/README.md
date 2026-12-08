@@ -44,7 +44,7 @@ Signup is open locally unless you put `SIGNUP_TOKEN=...` in `.dev.vars` (ignored
 
 ## Deploy
 
-The deployment is the Worker `killjoy-relay` on the Cloudflare account starting `a738`, at https://relay.killjoy.day (a custom domain in the `killjoy.day` zone, set in `wrangler.jsonc`). It also still answers at its first address, https://killjoy-relay.callumalpass.workers.dev, which devices that joined through it keep as their relay; don't turn `workers_dev` off while any such device exists. Its URL and signup token are in `~/.config/killjoy/relay.env` (mode 600) as `KILLJOY_RELAY_URL` and `KILLJOY_SIGNUP_TOKEN`.
+The deployment is the Worker `killjoy-relay` on the Cloudflare account starting `a738`, at https://relay.killjoy.day (a custom domain in the `killjoy.day` zone, set in `wrangler.jsonc`). It has no `workers.dev` address. Its URL and signup token are in `~/.config/killjoy/relay.env` (mode 600) as `KILLJOY_RELAY_URL` and `KILLJOY_SIGNUP_TOKEN`.
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID=a738af70299a1b59abd43fe1275f5892

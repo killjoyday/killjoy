@@ -1,6 +1,6 @@
 # Relay limits, quotas and retention
 
-The Killjoy relay (`relay/`) is a Cloudflare Worker with two SQLite-backed Durable Object classes (`Account` and `Pairing`), deployed at `relay.killjoy.day` and, as at first, on `workers.dev`, where there is no Cloudflare zone. This document describes its rate limits, storage quotas, retention design, logging rules and rollout behaviour.
+The Killjoy relay (`relay/`) is a Cloudflare Worker with two SQLite-backed Durable Object classes (`Account` and `Pairing`), deployed at `relay.killjoy.day`. This document describes its rate limits, storage quotas, retention design, logging rules and rollout behaviour.
 
 For deployment, local development and test commands, see [`relay/README.md`](../relay/README.md). For wire formats and endpoints, see [`docs/protocol.md`](protocol.md).
 
@@ -9,7 +9,7 @@ For deployment, local development and test commands, see [`relay/README.md`](../
 Two mechanisms are used, matched to what each boundary needs:
 
 1. **Per-address edge limits use Cloudflare's Workers Rate Limiting binding (`ratelimits` in `relay/wrangler.jsonc`).**
-   - **Why not zone-level WAF rules:** the relay has to be protected at every address it answers on. The hosted one is at `relay.killjoy.day` but still answers at its first address, `killjoy-relay.callumalpass.workers.dev`, which devices that joined through it keep using; `workers.dev` has no Cloudflare zone, so a rule in the `killjoy.day` zone would not cover it. Self-hosted deployments on `workers.dev` have no zone either.
+   - **Why not zone-level WAF rules:** the limits should travel with the code. The hosted relay answers only at `relay.killjoy.day`, where a zone rule would work, but a self-hosted deployment on `workers.dev` has no Cloudflare zone and would be left without limits.
    - **Why not a per-IP Durable Object:** routing every request through a second Durable Object per IP would double Durable Object requests and add cross-region latency to healthy authenticated sync traffic. The Workers Rate Limiting binding runs locally in each Cloudflare edge location (colo) with no Durable Object overhead, and stops pairing, signup and unsigned account floods before waking `Pairing` or `Account`.
    - **Accuracy and trade-offs:** Workers Rate Limiting counters are **per-colo and eventually consistent** (updated asynchronously in the background). A caller spread across multiple edge locations can get up to `limit` per colo per period, and tight bursts can slightly exceed the configured number while counts sync. Periods are fixed at `10` or `60` seconds, and the binding only supports check-and-increment (`limit()`), not peek-only queries. Because of that, failed-authentication counting (`RL_AUTH_FAIL`) runs only when authentication fails (missing credentials at the Worker edge, or a `401` returned from `Account`), so authenticated requests from another device behind the same NAT IP are never counted against it or blocked. The trade-off is that signed-but-invalid requests to an existing account still reach `Account` to verify before being answered with `429` once over the limit; completely unsigned requests are rejected at the Worker edge.
    - Client addresses come from Cloudflare's `CF-Connecting-IP` header only; `X-Forwarded-For` is ignored because callers can spoof it.

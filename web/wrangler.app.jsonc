@@ -10,9 +10,9 @@
   "$schema": "../relay/node_modules/wrangler/config-schema.json",
   "name": "killjoy-web-app",
   "compatibility_date": "2026-12-01",
-  // The page's address is https://app.killjoy.day. The workers.dev address stays on: a browser keeps
-  // what it joined with under the address it joined at.
-  "workers_dev": true,
+  // The page's only address is https://app.killjoy.day. A browser keeps what it joined with under
+  // the address it joined at, so don't move it.
+  "workers_dev": false,
   "routes": [{ "pattern": "app.killjoy.day", "custom_domain": true }],
   "assets": {
     "directory": "./build-app"

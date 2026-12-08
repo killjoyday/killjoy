@@ -3,9 +3,8 @@
   "name": "killjoy-relay",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
-  // The relay's address is https://relay.killjoy.day. The workers.dev address stays on, because
-  // devices that joined through it keep it as their relay.
-  "workers_dev": true,
+  // The relay's only address is https://relay.killjoy.day.
+  "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "relay.killjoy.day", "custom_domain": true }],
   "durable_objects": {
