@@ -2,7 +2,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { describe, expect, it } from "vitest";
 import { TestDevice } from "../../sdk/ts/src/testing.ts";
 import { IDLE_EXPIRY_MS } from "../src/connection.ts";
-import { checkRateLimit, clientAddress } from "../src/limits.ts";
+import { checkRateLimit, clientAddress, tokenLimitKey } from "../src/limits.ts";
 import { getOAuthHelpers, revokeAllGrantsForConnection } from "../src/oauth.ts";
 import { RELAY_URL, connectByPairing } from "./helpers.ts";
 
@@ -162,5 +162,36 @@ describe("connector housekeeping (daily alarm) and rate limits", () => {
     expect(browserRes!.headers.get("retry-after")).toBe("45");
     expect(browserRes!.headers.get("content-type")).toContain("text/html");
     expect(await browserRes!.text()).toContain("Too many authorization attempts.");
+  });
+
+  it("keys /token limits on the grant, then the client, then the address", async () => {
+    const form = (body: string, headers: Record<string, string> = {}) =>
+      new Request("https://mcp.killjoy.day/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "203.0.113.9", ...headers },
+        body,
+      });
+
+    const refresh = form("grant_type=refresh_token&refresh_token=conn_a%3Agrant_b%3Asecret&client_id=cl1");
+    expect(await tokenLimitKey(refresh)).toBe("grant:conn_a:grant_b");
+    // The provider still reads the body afterwards.
+    expect(await refresh.text()).toContain("refresh_token=");
+
+    expect(await tokenLimitKey(form("grant_type=authorization_code&code=u%3Ag%3Ax&client_id=cl1"))).toBe("grant:u:g");
+    expect(await tokenLimitKey(form("token=u%3Ag%3Ax"))).toBe("grant:u:g");
+    expect(await tokenLimitKey(form("grant_type=refresh_token&refresh_token=nonsense&client_id=cl1"))).toBe("client:cl1");
+    expect(
+      await tokenLimitKey(form("grant_type=refresh_token&refresh_token=nonsense", { authorization: `Basic ${btoa("cl2:pw")}` })),
+    ).toBe("client:cl2");
+    expect(await tokenLimitKey(form("grant_type=refresh_token"))).toBe("address:203.0.113.9");
+    expect(
+      await tokenLimitKey(
+        new Request("https://mcp.killjoy.day/token", {
+          method: "POST",
+          headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.9" },
+          body: "{}",
+        }),
+      ),
+    ).toBe("address:203.0.113.9");
   });
 });

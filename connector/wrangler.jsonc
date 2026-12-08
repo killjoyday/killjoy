@@ -30,13 +30,15 @@
       "service": "killjoy-accounts"
     }
   ],
-  // Per-address limits on OAuth routes and per-connection limit on /mcp.
+  // Limits: /register and /authorize per address, /token and /revoke per grant
+  // (see tokenLimitKey in src/limits.ts), /mcp per connection. Hosted AI apps
+  // register clients from a few shared addresses, hence the high /register limit.
   // Namespace ids are distinct from killjoy-relay (473101-473203) and killjoy-accounts (473301-473404).
   "ratelimits": [
     {
       "name": "RL_REGISTER",
       "namespace_id": "473501",
-      "simple": { "limit": 20, "period": 60 }
+      "simple": { "limit": 120, "period": 60 }
     },
     {
       "name": "RL_AUTHORIZE",

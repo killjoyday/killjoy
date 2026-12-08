@@ -4,7 +4,7 @@
 import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 import { getOAuthApi } from "@cloudflare/workers-oauth-provider";
 import { Connection } from "./connection.ts";
-import { checkRateLimit, clientAddress, limitPeriods } from "./limits.ts";
+import { checkRateLimit, clientAddress, limitPeriods, tokenLimitKey } from "./limits.ts";
 import {
   extractConnectionIdFromToken,
   getOAuthForOrigin,
@@ -180,7 +180,7 @@ export default {
       const limited = await checkRateLimit({
         limiter: env.RL_TOKEN,
         scope: "token",
-        key: address,
+        key: await tokenLimitKey(request),
         periodSeconds: periods.token,
         message: "Too many token requests. Try again shortly.",
       });

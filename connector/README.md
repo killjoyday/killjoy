@@ -13,7 +13,7 @@
 | `src/core.ts` | Static `killjoy-web` WebAssembly core loader (`initSync` from the statically imported `.wasm` module). |
 | `src/mcp.ts` | MCP `initialize` (`instructions`), grant-filtered tool list (built from `../testdata/mcp-tools.json` plus connector-only tools), and tool handlers. |
 | `src/accounts-binding.ts` | TypeScript contract for the `ACCOUNTS` service binding (`createAgentLink`). |
-| `src/limits.ts` | Per-address (`/register`, `/authorize`, `/token`, `/revoke`) and per-connection (`/mcp`) Workers rate limiting. |
+| `src/limits.ts` | Workers rate limiting: per address on `/register` and `/authorize`, per grant on `/token` and `/revoke` (falling back to the client, then the address), per connection on `/mcp`. |
 | `src/pages.ts`, `src/http.ts` | Plain server-rendered `/`, `/authorize`, and pairing pages, security headers, and browser-binding cookie helpers. |
 | `scripts/sync-core.mjs` | Copies `../web/src/core/generated/` into `src/core/generated/` (git-ignored). |
 | `test/` | Workers-pool tests (`connection.test.ts`, `tools.test.ts`, `signin.test.ts`, `housekeeping.test.ts`, and `plugin.test.ts` for `plugins/killjoy`) and real `killjoyd` + `killjoy` end-to-end test (`test/e2e/killjoyd.test.ts`). |
