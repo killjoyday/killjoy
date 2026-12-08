@@ -33,7 +33,6 @@ ul, ol { padding: 0; list-style: none; }
 a { color: inherit; }
 svg { display: block; }
 .wrap { max-width: 1120px; margin-inline: auto; padding-left: var(--gutter-l); padding-right: var(--gutter-r); }
-.label { font-family: var(--form); font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; }
 :focus-visible { outline: 3px solid var(--cyan); outline-offset: 3px; }
 
 /* ---------- 1. Hero: the party, and the end of it ---------- */
@@ -62,7 +61,6 @@ svg { display: block; }
 .shout span { display: block; }
 .shout span:last-child { color: #fff; }
 .hype { font-family: var(--display); font-weight: 800; font-size: clamp(17px, 2.3vw, 24px); background: var(--night); color: var(--sun); padding: 6px 16px; border-radius: 999px; transform: rotate(1.5deg); }
-.hint { font-family: var(--form); font-weight: 700; font-size: 14px; letter-spacing: 0.06em; text-transform: uppercase; }
 .flat { font-family: var(--display); font-weight: 700; font-stretch: 78%; letter-spacing: -0.03em; line-height: 0.95; font-size: min(9vw, 11vh, 6rem); color: var(--night); text-wrap: balance; }
 .lede { max-width: 34em; font-size: clamp(16px, 1.7vw, 20px); line-height: 1.45; text-wrap: balance; }
 .cta { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
@@ -95,19 +93,8 @@ svg { display: block; }
 .ticker svg { width: 0.9em; height: 0.9em; flex: none; }
 @keyframes slide { to { transform: translateX(-50%); } }
 
-/* ---------- 3. Side effects ---------- */
-.effects { background: var(--night); color: #fff; padding-block: clamp(56px, 9vw, 110px) 0; }
-.effects h2 { font-family: var(--display); font-weight: 800; font-stretch: 76%; text-transform: uppercase; letter-spacing: -0.03em; line-height: 0.86; font-size: clamp(3.4rem, 12vw, 10rem); color: var(--sun); }
-.effects ol { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 26px; font-family: var(--display); font-weight: 700; font-size: clamp(1.5rem, 3.6vw, 3rem); letter-spacing: -0.03em; line-height: 1.1; }
-.effects li:nth-child(1) { color: var(--pink); } .effects li:nth-child(2) { color: var(--cyan); } .effects li:nth-child(3) { color: var(--lime); }
-.effects li:nth-child(4) { color: var(--tang); } .effects li:nth-child(5) { color: #fff; }
-.effects li::after { content: '.'; }
-.sheet { margin-top: clamp(36px, 6vw, 70px); }
-.sheet svg { width: 100%; height: auto; }
-.effects .caption { padding-block: 14px 44px; color: var(--night-fog); }
-
-/* ---------- 4. Excuses ---------- */
-.excuses { background: var(--night); color: #fff; padding-block: clamp(40px, 7vw, 90px) clamp(64px, 9vw, 120px); border-top: 1px solid var(--night-line); }
+/* ---------- 3. Excuses ---------- */
+.excuses { background: var(--night); color: #fff; padding-block: clamp(56px, 8vw, 104px) clamp(64px, 9vw, 120px); }
 .sec-h { font-family: var(--display); font-weight: 700; font-stretch: 82%; letter-spacing: -0.035em; line-height: 0.98; font-size: clamp(2.2rem, 5.6vw, 4.4rem); text-wrap: balance; max-width: 15em; }
 .sec-p { margin-top: 16px; max-width: 36em; font-size: clamp(16px, 1.5vw, 19px); }
 .excuses .sec-p { color: var(--night-fog); }
@@ -122,18 +109,14 @@ svg { display: block; }
 .row:nth-child(7n+5) .said { background: var(--violet); color: #fff; --tilt: -1.5deg; }
 .row:nth-child(7n+6) .said { background: var(--sun); --tilt: 1deg; }
 .row:nth-child(7n) .said { background: #fff; --tilt: -1deg; }
-.reply { min-width: 0; }
-.reply p { font-size: clamp(17px, 1.6vw, 20px); line-height: 1.4; max-width: 30em; }
-.reply .label { display: block; margin-bottom: 6px; color: var(--sun); }
+.reply { min-width: 0; font-size: clamp(17px, 1.6vw, 20px); line-height: 1.4; max-width: 30em; }
 @media (max-width: 720px) { .row { grid-template-columns: minmax(0, 1fr); } }
 
-/* ---------- 5. The app ---------- */
+/* ---------- 4. The app ---------- */
 .app { background: var(--paper); color: var(--night); padding-block: clamp(60px, 9vw, 120px); }
 .app .sec-p { color: var(--paper-fog); }
 .phones { margin-top: clamp(34px, 5vw, 60px); display: flex; flex-wrap: wrap; gap: 28px 26px; justify-content: center; align-items: flex-start; }
-.phonecol { display: flex; flex-direction: column; gap: 12px; width: 262px; max-width: 100%; }
-.phonecol .label { color: var(--paper-fog); }
-.phone { border: 3px solid var(--night); border-radius: 34px; background: #f8f3e6; padding: 12px 18px 14px; min-height: 520px; display: flex; flex-direction: column; font-size: 14px; line-height: 1.35; }
+.phone { width: 262px; max-width: 100%; border: 3px solid var(--night); border-radius: 34px; background: #f8f3e6; padding: 12px 18px 14px; min-height: 520px; display: flex; flex-direction: column; font-size: 14px; line-height: 1.35; }
 .phone.dark { background: var(--night); color: #fff; }
 .statusbar { display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; padding-bottom: 14px; }
 .statusbar i { width: 44px; height: 6px; border-radius: 3px; background: currentColor; opacity: 0.28; align-self: center; }
@@ -168,15 +151,8 @@ svg { display: block; }
 .principles li { padding-block: 18px 6px; }
 .principles h3 { font-family: var(--display); font-weight: 700; font-size: 21px; letter-spacing: -0.02em; line-height: 1.15; }
 .principles p { margin-top: 6px; color: var(--paper-fog); font-size: 16px; }
-.icons { margin-top: 40px; display: flex; flex-wrap: wrap; gap: 26px 40px; align-items: flex-end; }
-.icons figure { display: flex; flex-direction: column; gap: 10px; }
-.icons figcaption { color: var(--paper-fog); }
-.tile { width: 76px; height: 76px; border-radius: 22px; display: grid; place-items: center; }
-.tile svg { width: 54px; height: 54px; }
-.tile.small { width: 32px; height: 32px; border-radius: 6px; background: #e6e4ea; }
-.tile.small svg { width: 16px; height: 16px; }
 
-/* ---------- 6. Things it says ---------- */
+/* ---------- 5. Things it says ---------- */
 .says { background: var(--office); color: var(--office-ink); padding-block: clamp(60px, 8vw, 110px); }
 .says .wrap { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 34px 60px; align-items: start; }
 .says .sec-p { color: var(--office-fog); }
@@ -188,7 +164,7 @@ svg { display: block; }
 .notes b { font-weight: 700; }
 @media (max-width: 780px) { .says .wrap { grid-template-columns: minmax(0, 1fr); } }
 
-/* ---------- 7. Where ---------- */
+/* ---------- 6. Where ---------- */
 .where { background: var(--office); color: var(--office-ink); padding-block: 0 clamp(60px, 8vw, 110px); }
 .where .inner { border-top: 2px solid var(--office-ink); padding-top: clamp(40px, 6vw, 70px); }
 .places { margin-top: 30px; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 32px; }
@@ -198,10 +174,9 @@ svg { display: block; }
 .reviews { margin-top: clamp(44px, 6vw, 70px); display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 26px 36px; }
 .reviews .stars { font-size: 15px; letter-spacing: 0.12em; }
 .reviews blockquote { margin: 8px 0 0; font-size: 17px; line-height: 1.45; text-wrap: pretty; }
-.reviews-note { margin-top: 18px; color: var(--office-fog); }
 .reviews cite { display: block; margin-top: 10px; font-style: normal; color: var(--office-fog); font-size: 14px; }
 
-/* ---------- 8. The end ---------- */
+/* ---------- 7. The end ---------- */
 .end { background: var(--office-2); color: var(--office-ink); padding-block: clamp(50px, 7vw, 90px) 40px; font-family: var(--form); font-size: 15px; line-height: 1.5; }
 .end .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 40px 60px; align-items: start; }
 .end h2 { font-family: var(--form); font-weight: 700; font-size: 15px; letter-spacing: 0.08em; text-transform: uppercase; padding-bottom: 10px; border-bottom: 1px solid var(--office-ink); }
@@ -229,7 +204,6 @@ svg { display: block; }
 }
 
 /* Additions for the real page. */
-.label.on-night { color: var(--night-fog); }
 .form .status { font-family: var(--form); font-size: 14px; line-height: 1.5; margin: 18px 0 0; color: var(--office-ink); max-width: 46ch; }
 .foot a { color: inherit; }
 
