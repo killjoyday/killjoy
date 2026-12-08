@@ -181,11 +181,11 @@ async function main() {
     await page.goto(extUrl("app.html"), { waitUntil: "networkidle" });
     await page.getByRole("button", { name: /Pair with a device/i }).click();
     await page.getByRole("button", { name: /Get pairing code/i }).click();
-    await page.getByText(/KILLJOY\s*729K/).waitFor({ state: "visible" });
+    await page.getByText(/KILL\s*729K/).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Cancel/i }).click();
     await page.getByRole("button", { name: /Get pairing code/i }).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Get pairing code/i }).click();
-    await page.getByText(/KILLJOY\s*729K/).waitFor({ state: "visible" });
+    await page.getByText(/KILL\s*729K/).waitFor({ state: "visible" });
     await sendControl(sw, { action: "complete_pairing" });
     await page.getByRole("button", { name: /^Go to Today$/i }).waitFor({ state: "visible", timeout: 8000 });
     await page.getByRole("button", { name: /^Go to Today$/i }).click();
