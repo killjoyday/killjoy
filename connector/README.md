@@ -16,7 +16,7 @@
 | `src/limits.ts` | Per-address (`/register`, `/authorize`, `/token`, `/revoke`) and per-connection (`/mcp`) Workers rate limiting. |
 | `src/pages.ts`, `src/http.ts` | Plain server-rendered `/`, `/authorize`, and pairing pages, security headers, and browser-binding cookie helpers. |
 | `scripts/sync-core.mjs` | Copies `../web/src/core/generated/` into `src/core/generated/` (git-ignored). |
-| `test/` | Workers-pool tests (`connection.test.ts`, `tools.test.ts`, `signin.test.ts`, `housekeeping.test.ts`) and real `killjoyd` + `killjoy` end-to-end test (`test/e2e/killjoyd.test.ts`). |
+| `test/` | Workers-pool tests (`connection.test.ts`, `tools.test.ts`, `signin.test.ts`, `housekeeping.test.ts`, and `plugin.test.ts` for `plugins/killjoy`) and real `killjoyd` + `killjoy` end-to-end test (`test/e2e/killjoyd.test.ts`). |
 
 ## WebAssembly core and shared tool definitions
 
@@ -70,5 +70,7 @@ pnpm exec wrangler dev --env test
 2. Ensure `killjoy-accounts` is deployed so the `ACCOUNTS` service binding resolves.
 3. Set the required Worker secret:
    - `STORE_KEY`: 32 random bytes, base64url without padding (losing it makes existing connections unreadable and they must be reconnected).
+
+   And, when OpenAI's plugin portal asks to verify the domain, the optional secret `OPENAI_APPS_CHALLENGE`: the token it shows, served as plain text at `/.well-known/openai-apps-challenge` (see `docs/plugins.md`). Setting it needs no deploy.
 4. Build the WebAssembly core (`bash ../scripts/web-build-core.sh`) and sync it (`pnpm sync:core`).
 5. Deploy: `pnpm deploy` (binds custom domain `mcp.killjoy.day`).
