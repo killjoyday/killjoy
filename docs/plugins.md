@@ -104,12 +104,13 @@ A Community listing needs no test account. If the listing is escalated to Verifi
 
 **Plugin.**
 
-1. Connect a GitHub account with push access to the repository holding the Claude tree, and install the Claude GitHub App on it.
-2. Enter `killjoyday/killjoy`, the path `plugins/killjoy` and the branch `main`, then **Validate** and fix every blocking finding.
-3. Listing details are read from `.claude-plugin/plugin.json` and `README.md`; change them there, not in the portal.
-4. Data handling, from the README's Data section: it reads personal data (screen time and rules) through its connector only, sends nothing elsewhere, keeps nothing itself, and isn't meant for people under 18.
-5. Contact email and the four acknowledgements; update channel (the default GitHub push webhook).
-6. **Submit.** By default a reviewer publishes each version.
+1. Enter `https://github.com/killjoyday/killjoy/tree/main/plugins/killjoy`, which fills in the path and branch, then **Validate** and fix every blocking finding. The repository is public, so no GitHub account or app is needed to submit. Once the plugin is published, installing the Claude GitHub App on its page has pushes picked up in minutes instead of within about six hours.
+2. Listing details are read from `.claude-plugin/plugin.json` and `README.md`; change them there, not in the portal. The listing has no icon upload; see "No images in the Claude bundle" for why the plugin carries none.
+3. Data handling: it reads and stores personal data (screen time, device names and the rules the person adds, kept in their account); no skill sends data anywhere but the connector; what Claude sends, such as a new rule, is kept longer than 30 days, as account records are; it isn't meant for people under 18.
+4. The contact email and four acknowledgements. Auto-publish of later passing versions is on by default; the first version is published by the owner or a reviewer.
+5. **Submit.** Automated checks run first and can hold or refuse the version.
+
+On the connector form, the read/write question is "Read and write" (8 of the 21 default-grant tools write), and the self-test box ("I have run every tool via MCP Inspector or as a custom connector in Claude") is optional; tick it only after step 3 of "Test before submitting". If the Content step flags tools the live server has already fixed, claude.ai is showing the tool list it cached when the connector was added; it doesn't block submitting, so say so in the additional notes.
 
 ## Submit to OpenAI
 
@@ -132,7 +133,6 @@ Tool changes reach a published plugin through OpenAI's daily scans, with no new 
 
 ## What only the owner can supply or approve
 
-- The GitHub account and Claude GitHub App that give Anthropic's directory access to `killjoyday/killjoy`.
 - A paid Claude plan and the Claude organization the listings sit under; an OpenAI organization with completed verification.
 - The demo video for OpenAI's review (`demo_recording_url`): a walkthrough of the review cases with the reviewer account.
 - The reviewer account: its two Worker secrets and a seeding run (see "Reviewer account"), and its sign-in entered in OpenAI's dashboard (and sent to Anthropic by email if asked).
