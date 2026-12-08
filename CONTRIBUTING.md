@@ -74,7 +74,7 @@ When working on the Android app, you need Java 17, Android SDK platform 36, buil
 rustup target add aarch64-linux-android x86_64-linux-android
 cargo install --locked cargo-ndk
 just android-core   # builds libkilljoy_ffi.so and generates UniFFI Kotlin bindings
-just android-app    # runs ./gradlew :app:assembleDebug
+just android-app    # runs ./gradlew :app:assembleFullDebug
 ```
 
 See `android/README.md` (on the Android branch / once merged) for emulator and device instructions.

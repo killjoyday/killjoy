@@ -87,7 +87,7 @@ android-core:
     fi
     bash scripts/android-build-core.sh
 
-# Build the Android app (passes extra arguments to Gradle, default :app:assembleDebug).
+# Build the Android app (passes extra arguments to Gradle, default :app:assembleFullDebug).
 android-app *args:
     @if [[ ! -f scripts/android-build-app.sh ]]; then \
       echo "scripts/android-build-app.sh is not present on this branch yet." >&2; \

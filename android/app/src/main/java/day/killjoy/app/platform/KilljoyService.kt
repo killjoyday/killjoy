@@ -17,6 +17,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import day.killjoy.app.BuildCapabilities
 import day.killjoy.app.KilljoyApp
 import day.killjoy.app.R
 import day.killjoy.app.core.Killjoy
@@ -241,7 +242,7 @@ class KilljoyService : Service() {
     private fun foregroundType(): Int =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            if (ContextObserver.hasLocationPermission(this)) {
+            if (BuildCapabilities.location && ContextObserver.hasLocationPermission(this)) {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             }
             type

@@ -25,6 +25,7 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import day.killjoy.app.BuildCapabilities
 import day.killjoy.app.KilljoyApp
 import day.killjoy.app.core.Killjoy
 import java.util.concurrent.Executor
@@ -112,21 +113,23 @@ class ContextObserver(
         val filter = IntentFilter(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
         ContextCompat.registerReceiver(context, dndReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        // Wi-Fi network callback
-        try {
-            val cm = context.getSystemService(ConnectivityManager::class.java)
-            val request = NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .build()
-            cm.registerNetworkCallback(request, wifiCallback)
-        } catch (e: Exception) {
-            Log.w(KilljoyApp.TAG, "registering Wi-Fi callback failed", e)
+        // Wi-Fi network callback (requires location capability; disabled in Play build)
+        if (BuildCapabilities.location) {
+            try {
+                val cm = context.getSystemService(ConnectivityManager::class.java)
+                val request = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build()
+                cm.registerNetworkCallback(request, wifiCallback)
+            } catch (e: Exception) {
+                Log.w(KilljoyApp.TAG, "registering Wi-Fi callback failed", e)
+            }
         }
 
         worker.execute {
             val now = System.currentTimeMillis()
             reportFocus(now)
-            reportWifi(now)
+            if (BuildCapabilities.location) reportWifi(now)
             pollLocation(now, force = true)
         }
     }
@@ -135,9 +138,11 @@ class ContextObserver(
         if (!started.compareAndSet(true, false)) return
         activeInstance.compareAndSet(this, null)
         runCatching { context.unregisterReceiver(dndReceiver) }
-        runCatching {
-            val cm = context.getSystemService(ConnectivityManager::class.java)
-            cm.unregisterNetworkCallback(wifiCallback)
+        if (BuildCapabilities.location) {
+            runCatching {
+                val cm = context.getSystemService(ConnectivityManager::class.java)
+                cm.unregisterNetworkCallback(wifiCallback)
+            }
         }
         mainHandler.post { unregisterLocationListeners() }
     }
@@ -146,7 +151,7 @@ class ContextObserver(
     fun poll(now: Long) {
         if (!started.get()) return
         reportFocus(now)
-        reportWifi(now)
+        if (BuildCapabilities.location) reportWifi(now)
         pollLocation(now, force = false)
     }
 
@@ -156,7 +161,7 @@ class ContextObserver(
         worker.execute {
             val now = System.currentTimeMillis()
             reportFocus(now)
-            reportWifi(now)
+            if (BuildCapabilities.location) reportWifi(now)
             pollLocation(now, force = true)
         }
     }
@@ -216,7 +221,7 @@ class ContextObserver(
             return
         }
 
-        if (!hasLocationPermission(context) || !isLocationEnabled(context)) {
+        if (!BuildCapabilities.location || !hasLocationPermission(context) || !isLocationEnabled(context)) {
             if (locationRegistered) {
                 mainHandler.post { unregisterLocationListeners() }
             }
@@ -334,18 +339,23 @@ class ContextObserver(
         }
 
         fun hasFineLocationPermission(context: Context): Boolean =
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            BuildCapabilities.location &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
                 PackageManager.PERMISSION_GRANTED
 
         fun hasCoarseLocationPermission(context: Context): Boolean =
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            BuildCapabilities.location &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
                 PackageManager.PERMISSION_GRANTED
 
         fun hasLocationPermission(context: Context): Boolean =
-            hasFineLocationPermission(context) || hasCoarseLocationPermission(context)
+            BuildCapabilities.location &&
+                (hasFineLocationPermission(context) || hasCoarseLocationPermission(context))
 
         fun hasBackgroundLocationPermission(context: Context): Boolean =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (!BuildCapabilities.location) {
+                false
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
                     PackageManager.PERMISSION_GRANTED
             } else {
@@ -368,7 +378,8 @@ class ContextObserver(
         }
 
         /** Returns the current Wi-Fi SSID if connected and readable, or null. */
-        fun currentWifiSsid(context: Context): String? = readWifiState(context).ssid
+        fun currentWifiSsid(context: Context): String? =
+            if (BuildCapabilities.location) readWifiState(context).ssid else null
 
         private data class WifiState(val connected: Boolean, val ssid: String?)
 
@@ -434,6 +445,10 @@ class ContextObserver(
             context: Context,
             onResult: (location: Location?, error: String?) -> Unit,
         ) {
+            if (!BuildCapabilities.location) {
+                onResult(null, "This version of Killjoy doesn't have location access.")
+                return
+            }
             val main = Handler(Looper.getMainLooper())
             if (!hasLocationPermission(context)) {
                 onResult(null, "Location permission is required.")

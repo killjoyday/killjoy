@@ -15,6 +15,7 @@ import android.os.Looper
 import android.telecom.TelecomManager
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
+import day.killjoy.app.BuildCapabilities
 import day.killjoy.app.KilljoyApp
 import day.killjoy.app.R
 import day.killjoy.app.ui.BlockActivity
@@ -241,7 +242,7 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
         }
         val service = KilljoyAccessibilityService.instance
         if (service == null) {
-            if (kind.screenOff) {
+            if (kind.screenOff && BuildCapabilities.deviceAdmin) {
                 val dpm = context.getSystemService(DevicePolicyManager::class.java)
                 if (dpm.isAdminActive(KilljoyDeviceAdmin.component(context))) {
                     main.post { lockScreen() }
@@ -385,6 +386,7 @@ class Enforcer(private val context: Context, private val device: DeviceInterface
     fun lockScreen(): Boolean {
         val service = KilljoyAccessibilityService.instance
         if (service?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true) return true
+        if (!BuildCapabilities.deviceAdmin) return false
         val dpm = context.getSystemService(DevicePolicyManager::class.java)
         if (!dpm.isAdminActive(KilljoyDeviceAdmin.component(context))) return false
         dpm.lockNow()

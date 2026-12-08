@@ -584,6 +584,18 @@ fun AccountScreen(nav: Nav) {
                 }
                 Gap(20.dp)
                 Divider()
+                Heading("Delete account")
+                Text(
+                    "Deletes your sign-in, email, passkeys, and saved keys from accounts.killjoy.day. To also delete encrypted records stored on the relay, email privacy@killjoy.day.",
+                    style = KilljoyType.body,
+                    color = colors.soft,
+                )
+                Gap(4.dp)
+                TextAction("Delete account on accounts.killjoy.day") {
+                    openCustomTab(context, "${Killjoy.accountsBaseUrl()}/account")
+                }
+                Gap(20.dp)
+                Divider()
                 TextAction(if (showAdvanced) "Hide advanced" else "Advanced", color = colors.soft) {
                     showAdvanced = !showAdvanced
                 }
@@ -622,6 +634,14 @@ fun AccountScreen(nav: Nav) {
                         color = colors.soft,
                     )
                 }
+                Gap(20.dp)
+                Divider()
+                Heading("Delete account")
+                Text(
+                    "This phone pairs directly and has no sign-in on accounts.killjoy.day. To delete your encrypted records from the relay, email privacy@killjoy.day.",
+                    style = KilljoyType.body,
+                    color = colors.soft,
+                )
                 Gap(20.dp)
                 Divider()
                 TextAction(if (showAdvanced) "Hide advanced" else "Advanced", color = colors.soft) {

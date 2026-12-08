@@ -770,6 +770,6 @@ jobs:
         shell: bash
         run: bash scripts/android-build-core.sh
 
-      - name: Assemble debug APK and run unit tests
+      - name: Assemble debug APKs and run unit tests
         working-directory: android
-        run: ./gradlew :app:assembleDebug :app:testDebugUnitTest
+        run: ./gradlew :app:assembleFullDebug :app:assemblePlayDebug :app:testFullDebugUnitTest :app:testPlayDebugUnitTest

@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import day.killjoy.app.BuildCapabilities
 import day.killjoy.app.KilljoyApp
 import day.killjoy.app.core.Killjoy
 import day.killjoy.app.platform.Apps
@@ -480,7 +481,9 @@ private fun ScopeControls(
                     }
                     if (zoneDesc.isNotEmpty()) Quiet(zoneDesc)
                     val needsGps = mapCircles.isNotEmpty()
-                    if (needsGps && !ContextObserver.hasLocationPermission(context)) {
+                    if (needsGps && !BuildCapabilities.location) {
+                        Quiet("This version of Killjoy can't tell where this phone is, so this rule fails closed on this phone.")
+                    } else if (needsGps && !ContextObserver.hasLocationPermission(context)) {
                         Text(
                             "Location access is off, so this rule fails closed until you allow it.",
                             style = KilljoyType.small,
@@ -539,21 +542,25 @@ private fun ScopeControls(
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
-            TextAction("Use current Wi-Fi") {
-                if (ContextObserver.hasFineLocationPermission(context)) {
-                    val current = ContextObserver.currentWifiSsid(context)
-                    if (current != null) {
-                        onChange(draft.copy(onlyNetwork = net.copy(ssid = current)))
-                        wifiNote = null
+            if (BuildCapabilities.location) {
+                TextAction("Use current Wi-Fi") {
+                    if (ContextObserver.hasFineLocationPermission(context)) {
+                        val current = ContextObserver.currentWifiSsid(context)
+                        if (current != null) {
+                            onChange(draft.copy(onlyNetwork = net.copy(ssid = current)))
+                            wifiNote = null
+                        } else {
+                            wifiNote = "Not connected to Wi-Fi right now."
+                        }
                     } else {
-                        wifiNote = "Not connected to Wi-Fi right now."
+                        pendingWifiFill = true
+                        requestLocationPerm()
                     }
-                } else {
-                    pendingWifiFill = true
-                    requestLocationPerm()
                 }
+                wifiNote?.let { Quiet(it) }
+            } else {
+                Quiet("This version of Killjoy can't read this phone's Wi-Fi network, so this rule fails closed on this phone.")
             }
-            wifiNote?.let { Quiet(it) }
         }
     }
 
