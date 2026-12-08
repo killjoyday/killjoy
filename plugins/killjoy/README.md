@@ -56,9 +56,10 @@ your behalf, within what you allowed. The plugin sends data nowhere else.
 To do that, the connector holds a set of keys for the connection, so the
 people who run Killjoy could read what you allowed Claude to read, for as long
 as it stays connected. It keeps those keys, the connection's name, your
-browser's time zone and a cache of the records it has read, encrypted, and
-keeps no log of what Claude asked or was told. What Claude does with the
-answers is covered by Anthropic's terms with you.
+browser's time zone and a cache of the records it has read, encrypted. It
+keeps no record of what Claude asked or was told: its logs note only which
+tool was called, whether the call worked and how long it took. What Claude
+does with the answers is covered by Anthropic's terms with you.
 
 See the [privacy policy](https://killjoy.day/privacy), the
 [connector guide](https://killjoy.day/connector) and the
