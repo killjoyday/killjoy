@@ -47,7 +47,7 @@ export function Rules() {
         {rulesError.value ? (
           <div class="state" role="alert">
             <h2>Can’t load rules</h2>
-            <p>The service said: {rulesError.value}</p>
+            <p>{webApp.value ? rulesError.value : `The service said: ${rulesError.value}`}</p>
             <div class="actions">
               <button class="button" onClick={() => void refreshRules()}>
                 Try again
@@ -74,9 +74,9 @@ export function Rules() {
         <div>
           <h1>Rules</h1>
           <p>
-            {groups.now.length} in force now, {groups.standing.length} more standing
-            {groups.retired.length ? `, ${groups.retired.length} retired` : ''}
-            {groups.waiting.length ? `, ${groups.waiting.length} waiting for acceptance` : ''}.
+            {groups.now.length} active now, {groups.standing.length} other
+            {groups.retired.length ? `, ${groups.retired.length} removed` : ''}
+            {groups.waiting.length ? `, ${groups.waiting.length} waiting to be accepted` : ''}.
           </p>
         </div>
         <a class="button primary" href={href('rules/new')}>
@@ -102,22 +102,22 @@ export function Rules() {
           {groups.waiting.length > 0 && (
             <RuleGroup
               title="Waiting for acceptance"
-              note="Made by one person about another. They don’t count until the person they’re about accepts them."
+              note="Rules someone else made for you. They don’t take effect until you accept them."
               rules={groups.waiting}
               empty=""
             />
           )}
-          <RuleGroup title="In force now" note="Restricting something at this moment" rules={groups.now} empty="Nothing is being restricted right now." />
+          <RuleGroup title="Active now" note="Blocking right now" rules={groups.now} empty="Nothing is blocked right now." />
           <RuleGroup
-            title="Standing"
-            note="Waiting for their conditions, lifted for now, or allows"
+            title="Other rules"
+            note="Scheduled rules, limits not yet reached, paused rules, and allows"
             rules={groups.standing}
             empty="No other rules."
           />
           {groups.retired.length > 0 && (
             <section class="section">
               <div class="section-head">
-                <h2>Retired</h2>
+                <h2>Removed</h2>
                 <button class="button quiet small" type="button" aria-expanded={showRetired} onClick={() => setShowRetired(!showRetired)}>
                   {showRetired ? 'Hide' : `Show ${groups.retired.length}`}
                 </button>
@@ -192,7 +192,7 @@ function RuleRow({ state }: { state: RuleState }) {
       {awaitsMe(state, c) ? (
         <div class="controls">
           <a class="button small" href={href('proposals')}>
-            {webApp.value ? 'See it under Proposals' : 'Accept under Proposals'}
+            {webApp.value ? 'View in Inbox' : 'Accept in Inbox'}
           </a>
         </div>
       ) : (
@@ -254,7 +254,9 @@ function WayThrough({ state, compact = false }: { state: RuleState; compact?: bo
           {line}
         </p>
       ))}
-      {!device && !at.spent && way.way.how.kind !== 'tag' && <p class="muted small">It can be used on a device of yours, not here.</p>}
+      {!device && !at.spent && way.way.how.kind !== 'tag' && (
+        <p class="muted small">Use this on one of your devices — browsers can’t unlock blocks.</p>
+      )}
       {at.action && (
         <div class="controls">
           <button class="button small" type="button" disabled={offline} onClick={() => (setError(null), setOpen(true))}>
@@ -287,7 +289,7 @@ function WayThrough({ state, compact = false }: { state: RuleState; compact?: bo
             />
           </div>
         ) : (
-          <p class="muted">It counts on every device, and the relay stamps the time, so changing a clock doesn’t change it.</p>
+          <p class="muted">Counts across all your devices using server time, so changing a device clock won’t reset it.</p>
         )}
       </Confirm>
     </>
@@ -332,22 +334,22 @@ export function RetireControls({ state, compact = false }: { state: RuleState; c
     try {
       if (dialog === 'retire' && ask) {
         await proposals.retire!(state.rule.id);
-        setDone('Asked. A device will ask whether to retire it.');
+        setDone('Request sent. Approve it on one of your devices to remove this rule.');
       } else if (dialog === 'retire') {
         const r = await api.retireRule(state.rule.id);
         const t = currentNow();
         setDone(
           r.at !== undefined
             ? r.at <= t + 5000
-              ? 'Retired.'
-              : `Retiring ${when(r.at, c.zone, t)}.`
+              ? 'Removed.'
+              : `Removing ${when(r.at, c.zone, t)}.`
             : r.needs_approval
-              ? 'Retirement requested; waiting for approval.'
-              : 'Retirement requested.',
+              ? 'Removal requested; waiting for approval.'
+              : 'Removal requested.',
         );
       } else if (dialog === 'cancel' && pending) {
         await api.cancelRetirement(pending.event);
-        setDone('Retirement cancelled.');
+        setDone('Removal cancelled.');
       }
       setDialog(null);
       void refreshRules();
@@ -362,11 +364,11 @@ export function RetireControls({ state, compact = false }: { state: RuleState; c
     <>
       {pending ? (
         <button class="button small" type="button" disabled={offline || barred !== null} title={barred ?? undefined} onClick={() => (setError(null), setDialog('cancel'))}>
-          Cancel retirement
+          Cancel removal
         </button>
       ) : (
         <button class={`button small ${compact ? 'quiet' : ''}`} type="button" disabled={offline || (barred !== null && !ask)} title={barred ?? undefined} onClick={() => (setError(null), setDialog('retire'))}>
-          Retire…
+          Remove…
         </button>
       )}
       {done && (
@@ -376,37 +378,37 @@ export function RetireControls({ state, compact = false }: { state: RuleState; c
       )}
       <Confirm
         open={dialog === 'retire'}
-        title={`Retire ${name}?`}
-        confirm={ask ? 'Ask a device' : state.rule.kind === 'allow' ? 'Retire now' : 'Ask to retire'}
+        title={`Remove ${name}?`}
+        confirm={ask ? 'Ask a device' : state.rule.kind === 'allow' ? 'Remove now' : 'Start removal'}
         danger
         busy={busy}
         error={error}
         onConfirm={act}
         onClose={() => setDialog(null)}
       >
-        {ask && <p>{barred} You can ask instead: a device shows the request, and the retirement starts only if it’s accepted there.</p>}
+        {ask && <p>{barred} Send a request to your devices instead — removal will only start if you approve it there.</p>}
         <p>{retireConsequence(state.rule, { ...c, now: currentNow() })}</p>
         {state.rule.kind === 'block' && (state.rule.retire?.delay_ms ?? 0) > 0 && (
           <p class="muted">
-            This wait is the one you chose when you made the rule ({durationWords(state.rule.retire!.delay_ms!)}), so that a
-            moment’s impulse can’t undo it.
+            You chose a {durationWords(state.rule.retire!.delay_ms!)} wait when you set up this rule, so a passing urge
+            can’t undo it.
           </p>
         )}
       </Confirm>
       <Confirm
         open={dialog === 'cancel'}
         title={`Keep ${name}?`}
-        confirm="Cancel the retirement"
+        confirm="Cancel removal"
         busy={busy}
         error={error}
         onConfirm={act}
         onClose={() => setDialog(null)}
       >
         <p>
-          The pending retirement is withdrawn at once and {name} carries on as before.
-          {pending?.at !== undefined && ` It would otherwise have stopped ${when(pending.at, c.zone, c.now)}.`}
+          The pending removal is cancelled and {name} stays active.
+          {pending?.at !== undefined && ` It would otherwise have ended ${when(pending.at, c.zone, c.now)}.`}
         </p>
-        <p class="muted">If you change your mind later, retiring it again starts the full wait from the beginning.</p>
+        <p class="muted">If you change your mind later, removing it again starts the full wait over.</p>
       </Confirm>
     </>
   );
@@ -420,9 +422,9 @@ export function RuleDetail({ id }: { id: string }) {
   if (!state) {
     return (
       <div class="page">
-        <Empty title="No such rule">
+        <Empty title="Rule not found">
           <p>
-            This device doesn’t know a rule with the id <code>{id}</code>. <a href={href('rules')}>Back to all rules</a>
+            No rule with ID <code>{id}</code> was found. <a href={href('rules')}>Back to all rules</a>
           </p>
         </Empty>
       </div>
@@ -446,14 +448,14 @@ export function RuleDetail({ id }: { id: string }) {
         <div>
           <h1>{rule.name || 'Unnamed rule'}</h1>
           <p>
-            A {rule.kind}, added{by ? ` by ${by}` : ''}{' '}
-            {state.received ? when(state.received, c.zone, c.now) : 'here and not yet sent'}.
+            {rule.kind === 'block' ? 'Block' : 'Allow'} · added{by ? ` by ${by}` : ''}{' '}
+            {state.received ? when(state.received, c.zone, c.now) : 'pending sync'}.
           </p>
         </div>
         <div class="row">
           {awaitsMe(state, c) && (
             <a class="button primary" href={href('proposals')}>
-              {webApp.value ? 'See it under Proposals' : 'Accept under Proposals'}
+              {webApp.value ? 'View in Inbox' : 'Accept in Inbox'}
             </a>
           )}
           {!retired && ownsIt(state) && <RetireControls state={state} />}
@@ -482,7 +484,7 @@ export function RuleDetail({ id }: { id: string }) {
         </section>
         <section>
           <div class="section-head">
-            <h2>State</h2>
+            <h2>Status</h2>
             <span class={`state-word ${s.tone}`}>{s.label}</span>
           </div>
           <div class="stack">
@@ -532,12 +534,12 @@ export function RuleDetail({ id }: { id: string }) {
             )}
             {(state.retiring ?? []).map((r) => (
               <p key={r.event} class="muted small">
-                Retirement requested {r.requested ? relative(r.requested, c.now) : 'here, not yet sent'}.
+                Removal requested {r.requested ? relative(r.requested, c.now) : 'pending sync'}.
               </p>
             ))}
           </div>
           <details class="section">
-            <summary>The rule as stored</summary>
+            <summary>Technical details (JSON)</summary>
             <pre class="json">{JSON.stringify(rule, null, 2)}</pre>
           </details>
         </section>
@@ -590,7 +592,7 @@ function WhatCounted({ state }: { state: RuleState }) {
     <section class="section explain" aria-labelledby="counted-h">
       <div class="section-head">
         <h2 id="counted-h">What counted</h2>
-        <p>The pieces the rule counted in its current window.</p>
+        <p>Activity counted toward this limit so far.</p>
       </div>
       <div class="stack">
         {explained.data.aggregates.map((agg, idx) => {
@@ -623,7 +625,7 @@ function WhatCounted({ state }: { state: RuleState }) {
                         </div>
                         {dev.activities.length === 0 ? (
                           <p class="small muted">
-                            Reported from {dev.name}. Detailed intervals aren’t held here.
+                            Reported by {dev.name}. Detailed app activity isn’t available here.
                           </p>
                         ) : (
                           <ul class="list tight explain-activities">
@@ -658,12 +660,12 @@ function WhatCounted({ state }: { state: RuleState }) {
                         )}
                         {dev.activities.length > 0 && dev.unaccounted > 0 && (
                           <p class="small muted explain-unaccounted">
-                            + {formatExplainValue(dev.unaccounted, grouped.unit)} reported by {dev.name}, not yet synced here.
+                            + {formatExplainValue(dev.unaccounted, grouped.unit)} reported by {dev.name} (still syncing).
                           </p>
                         )}
                         {dev.activities.length > 0 && dev.unaccounted < 0 && (
                           <p class="small muted explain-unaccounted">
-                            {formatExplainValue(dev.piecesTotal, grouped.unit)} in synced intervals; {dev.name} last reported{' '}
+                            {formatExplainValue(dev.piecesTotal, grouped.unit)} in synced activity; {dev.name} last reported{' '}
                             {formatExplainValue(dev.total, grouped.unit)}.
                           </p>
                         )}

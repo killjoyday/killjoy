@@ -425,7 +425,7 @@ function Timeline({ data, by, selected, device }: { data: DayData; by: GroupBy; 
     <>
       <DayTimeline lanes={lanes} from={data.from} to={data.to} now={now.value} zone={tz} label={`Timeline of today’s activity on ${list(lanes.map((l) => l.label))}`} />
       <details style={{ marginTop: '12px' }}>
-        <summary>Every interval today as a list</summary>
+        <summary>All activity today as a list</summary>
         <IntervalTable intervals={data.intervals} />
       </details>
     </>
@@ -488,7 +488,7 @@ function DeviceTable({ data, showNotifications }: { data: DayData; showNotificat
             <th class="r hide-narrow">Share</th>
             <th class="r">Opens</th>
             {showNotifications && <th class="r hide-narrow">Notifications</th>}
-            <th>Last heard</th>
+            <th>Last synced</th>
           </tr>
         </thead>
         <tbody>
@@ -587,19 +587,19 @@ function NowPanel() {
       </div>
       {live && (
         <p style={{ marginBottom: '14px' }}>
-          In front: <strong>{live.activity.service ? serviceName(live.activity.service) : live.activity.domain ?? live.activity.app ?? 'unknown'}</strong>
+          Currently open: <strong>{live.activity.service ? serviceName(live.activity.service) : live.activity.domain ?? live.activity.app ?? 'unknown'}</strong>
           {live.activity.domain && live.activity.service ? <span class="muted"> ({live.activity.domain})</span> : null}.{' '}
           {live.decision.allowed ? (
-            <span class="muted">Nothing restricts it.</span>
+            <span class="muted">Not blocked.</span>
           ) : (
-            <span>Restricted by {list(live.decision.restrictions.map((r) => ruleName(r.rule, c)))}.</span>
+            <span>Blocked by {list(live.decision.restrictions.map((r) => ruleName(r.rule, c)))}.</span>
           )}
         </p>
       )}
       {!all ? (
         <Loading what="Loading rules" />
       ) : inForce.length === 0 && lifted.length === 0 ? (
-        <p class="muted">No block applies right now.</p>
+        <p class="muted">Nothing is blocked right now.</p>
       ) : (
         <ul class="list">
           {inForce.map((r) => (
@@ -666,7 +666,9 @@ function BlockNow({ state }: { state: RuleState }) {
   const c = ctx.value;
   const tz = zone.value;
   const t = now.value;
-  const why = state.unreadable ? 'This device can’t read it fully, so it applies as a plain block.' : `Because: ${conditionText(state.rule.when ?? 'always', c)}.`;
+  const why = state.unreadable
+    ? `${webApp.value ? 'This browser' : 'This device'} can’t read all of this rule’s settings, so it blocks everything it covers.`
+    : `${conditionText(state.rule.when ?? 'always', c).replace(/^\w/, (ch) => ch.toUpperCase())}.`;
   const prog = state.progress ? progressText(state.rule, state.progress, c) : null;
   const by = senderName(state.sender, c);
   return (
@@ -675,10 +677,10 @@ function BlockNow({ state }: { state: RuleState }) {
         <a href={href(`rules/${state.rule.id}`)}>
           <strong style={{ fontWeight: 550 }}>{state.rule.name || 'Unnamed rule'}</strong>
         </a>
-        <span class="tag active">in force</span>
+        <span class="tag active">active</span>
       </div>
       <div class="small">
-        Restricts {matcherSummary(state)}.
+        Blocks {matcherSummary(state)}.
         {state.in_force_until !== undefined && (
           <span class="muted"> Until {when(state.in_force_until, tz, t)}.</span>
         )}
@@ -693,7 +695,7 @@ function BlockNow({ state }: { state: RuleState }) {
         </div>
       )}
       {by && <div class="small faint">Added by {by}</div>}
-      {state.retiring?.[0]?.at !== undefined && <div class="small muted">Retiring {relative(state.retiring[0].at, t)}.</div>}
+      {state.retiring?.[0]?.at !== undefined && <div class="small muted">Removing {relative(state.retiring[0].at, t)}.</div>}
     </li>
   );
 }

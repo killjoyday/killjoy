@@ -44,11 +44,52 @@ const EXPIRY_OPTIONS: [ExpiryPreset, string][] = [
 /** A heartbeat older than this reads as "quiet". Devices send one every few minutes. */
 const QUIET_MS = 15 * 60_000;
 
+const PLATFORM_NAMES: Record<string, string> = {
+  linux: 'Linux',
+  android: 'Android',
+  windows: 'Windows',
+  macos: 'macOS',
+  ios: 'iOS',
+  browser: 'Browser',
+  extension: 'Browser extension',
+  web: 'Web browser',
+};
+
+const OBSERVE_NAMES: Record<string, string> = {
+  foreground: 'active apps',
+  presence: 'active/idle',
+  session: 'opens',
+  notification: 'notifications',
+  audio: 'audio',
+  video: 'video',
+  floating: 'mini viewers',
+  context: 'context',
+  location: 'location',
+};
+
+const ENFORCE_NAMES: Record<string, string> = {
+  inform: 'show notices',
+  wait: 'add waits',
+  intent: 'ask intent',
+  task: 'require tasks',
+  grayscale: 'grayscale',
+  slow_network: 'slow network',
+  hide_section: 'hide sections',
+  hold_notifications: 'hold notifications',
+  block: 'block',
+  lock_out: 'lock device',
+  screen_off: 'turn screen off',
+};
+
 function capabilityText(c: Capabilities): string {
-  const parts = [c.platform];
-  if (c.observe.length) parts.push(`sees ${list(c.observe.map((o) => o.replace(/_/g, ' ')))}`);
-  parts.push(c.enforce.length ? `can ${list(c.enforce.map((e) => e.replace(/_/g, ' ')), 'and')}` : 'can’t enforce anything');
-  return parts.join('; ');
+  const parts = [PLATFORM_NAMES[c.platform] ?? c.platform];
+  if (c.observe.length) parts.push(`tracks ${list(c.observe.map((o) => OBSERVE_NAMES[o] ?? o.replace(/_/g, ' ')))}`);
+  parts.push(
+    c.enforce.length
+      ? `can ${list(c.enforce.map((e) => ENFORCE_NAMES[e] ?? e.replace(/_/g, ' ')), 'and')}`
+      : 'view-only',
+  );
+  return parts.join(' · ');
 }
 
 function message(e: unknown): string {
@@ -67,12 +108,11 @@ export function Devices() {
           <p>
             {web ? (
               <>
-                Everything that sends to your account, and what each may do. Devices, apps and agents are admitted and
-                removed on a device: only a device’s grant lets it admit others, and this browser’s is an app’s. What this
-                browser may do is under <a href={href('browser')}>This browser</a>.
+                Every device, app, and agent connected to your account. Adding or removing them happens on one of your
+                devices for security. See what this browser can do under <a href={href('browser')}>This browser</a>.
               </>
             ) : (
-              'This device, your account, and everything that sends to it.'
+              'This device, your account, and every connected device, app, or agent.'
             )}
           </p>
         </div>
@@ -998,15 +1038,15 @@ function DeviceList({ readOnly = false }: { readOnly?: boolean }) {
   return (
     <section class="section" aria-labelledby="device-list">
       <div class="section-head">
-        <h2 id="device-list">On this account</h2>
-        <p>{readOnly ? 'Last known clients before this device was removed' : 'What each device, app or agent has access to'}</p>
+        <h2 id="device-list">Connected to this account</h2>
+        <p>{readOnly ? 'Last known devices and apps before this device was removed' : 'What each device, app, or agent can access'}</p>
       </div>
       {err ? (
-        <p class="error-text">Couldn’t load the client list: {err}</p>
+        <p class="error-text">Couldn’t load devices: {err}</p>
       ) : !list_ ? (
-        <Loading what="Loading clients" />
+        <Loading what="Loading devices" />
       ) : list_.length === 0 ? (
-        <Empty title="No clients yet" />
+        <Empty title="No devices connected yet" />
       ) : (
         <div>
           {groups.map(([kind, ds]) => (
@@ -1084,24 +1124,24 @@ function ClientRow({ d, readOnly = false, onRevoke }: { d: DeviceInfo; readOnly?
           {d.kind === 'device' && (
             <span>
               {d.this_device ? (
-                'Last heard now'
+                'Active now'
               ) : d.last_heartbeat !== undefined ? (
                 <>
-                  Last heard{' '}
+                  Last synced{' '}
                   <time title={`${date(d.last_heartbeat, tz, t)} ${clock(d.last_heartbeat, tz)}`}>
                     {relative(d.last_heartbeat, t)}
                   </time>
                 </>
               ) : (
-                'Never heard from'
+                'Never synced'
               )}
             </span>
           )}
           {d.kind === 'device' && d.capabilities && ` · ${capabilityText(d.capabilities)}`}
-          {d.kind === 'device' && !d.capabilities && ' · Capabilities not reported'}
+          {d.kind === 'device' && !d.capabilities && ' · Capabilities unknown'}
           {d.kind !== 'device' && d.last_heartbeat !== undefined && (
             <>
-              Last heard{' '}
+              Last synced{' '}
               <time title={`${date(d.last_heartbeat, tz, t)} ${clock(d.last_heartbeat, tz)}`}>
                 {relative(d.last_heartbeat, t)}
               </time>

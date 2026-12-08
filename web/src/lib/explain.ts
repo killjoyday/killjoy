@@ -67,9 +67,9 @@ export function formatExplainValue(value: number, unit: ExplainUnit): string {
 /** Plain-language label for why a piece counted, or null for old core/usage events and opens. */
 export function basisLabel(basis?: Basis): string | null {
   if (basis === 'active') return 'active';
-  if (basis === 'audible') return 'audible';
-  if (basis === 'video') return 'video in view';
-  if (basis === 'unobserved') return 'no presence';
+  if (basis === 'audible') return 'audio playing';
+  if (basis === 'video') return 'video playing';
+  if (basis === 'unobserved') return 'activity unknown';
   return null;
 }
 

@@ -86,11 +86,11 @@ test('signs in through a bundle, joins as an app client, and hides the keeper', 
 
   try {
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'Killjoy in this browser' })).toBeVisible();
-    await expect(page.getByText(/accounts service holds your sign-in bundle/i)).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Killjoy', exact: true })).toBeVisible();
+    await expect(page.getByText(/encrypted backup of your account keys/i)).toBeVisible();
 
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await expect(page.getByRole('heading', { name: 'Sign in to Killjoy' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Confirm sign-in' })).toBeVisible();
     await expect(page.locator('.pairing-code')).toHaveText(expectedCheckCode);
 
     // Simulate the user confirming the check code on the accounts page: seal the bundle.

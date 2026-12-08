@@ -19,12 +19,12 @@ export function upcoming(rules: RuleState[], now: TimeMs, horizon = DAY): Change
 
     const retireTimes = new Set<number>();
     if (state.retired !== undefined) {
-      out.push({ at: state.retired, rule: state, what: 'retires' });
+      out.push({ at: state.retired, rule: state, what: 'is removed' });
       retireTimes.add(state.retired);
     }
     for (const r of state.retiring ?? []) {
       if (r.at !== undefined) {
-        out.push({ at: r.at, rule: state, what: 'retires' });
+        out.push({ at: r.at, rule: state, what: 'is removed' });
         retireTimes.add(r.at);
       }
     }

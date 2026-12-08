@@ -41,7 +41,7 @@ import { durationWords } from '../lib/format';
 import { wayText } from '../lib/ways';
 import { go, href } from '../lib/route';
 import { browserZone, isZone, isoDateTime, parseIsoDateTime } from '../lib/time';
-import { api, connection, ctx, currentNow, devices, refreshRules, rules, status, zone } from '../state/store';
+import { api, connection, ctx, currentNow, devices, refreshRules, rules, status, webApp, zone } from '../state/store';
 import { Confirm, DurationInput, Field, Segmented, TimeOfDay, Days } from '../ui/common';
 import { MatcherAdder, MatcherChips } from '../ui/matchers';
 import { addProblem } from '../state/rights';
@@ -52,12 +52,12 @@ const COND_NAMES: Record<CondKind, string> = {
   all: 'All of these',
   any: 'Any of these',
   not: 'Not',
-  aggregate: 'Amount of use or events',
+  aggregate: 'Time or usage limit',
   schedule: 'Times and days',
-  between: 'A fixed window',
-  context: 'Context (Wi-Fi, focus mode)',
+  between: 'Specific dates and times',
+  context: 'Device status (Wi-Fi, focus mode)',
   device: 'Device or platform',
-  place: 'At a place (geofence / Wi-Fi)',
+  place: 'At a saved place',
 };
 
 const ADDABLE: CondKind[] = ['aggregate', 'schedule', 'between', 'place', 'device', 'context', 'all', 'any'];
@@ -92,12 +92,12 @@ function ConditionEditor({
         <>
           {node.kind !== 'not' && (
             <button type="button" class="button quiet small" onClick={() => setRoot(wrapNode(root, node.id, 'not'))} title="Turn this into its opposite">
-              Negate
+              Invert
             </button>
           )}
           {(node.kind === 'not' || ((node.kind === 'all' || node.kind === 'any') && node.children.length === 1)) && (
             <button type="button" class="button quiet small" onClick={() => setRoot(unwrapNode(root, node.id))}>
-              Unwrap
+              Simplify
             </button>
           )}
           {node.kind !== 'all' && node.kind !== 'any' && node.kind !== 'not' && (
@@ -124,7 +124,7 @@ function ConditionEditor({
     case 'always':
       return (
         <div class="cond">
-          <p class="muted">Always: no condition yet.</p>
+          <p class="muted">Always active (no conditions added).</p>
         </div>
       );
     case 'all':
@@ -208,7 +208,7 @@ function ConditionEditor({
             </Field>
           </div>
           <p class="help" style={{ marginTop: '6px' }}>
-            Measured on the relay’s clock, so changing a device’s clock doesn’t move it.
+            Uses server time, so changing a device’s clock won’t shift this window.
           </p>
           {errors}
         </div>
@@ -261,7 +261,10 @@ function ConditionEditor({
           {errors}
         </div>
       );
-    case 'device':
+    case 'device': {
+      const knownDevices = (devices.value ?? []).filter((d) => d.kind === 'device');
+      const hasKnown = knownDevices.length > 0;
+      const customId = node.mode === 'client' && node.value !== '' && !knownDevices.some((d) => d.id === node.value);
       return (
         <div class="cond">
           {head('Device or platform')}
@@ -269,19 +272,20 @@ function ConditionEditor({
             <Field label="Match by">
               <select
                 value={node.mode}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const next = e.currentTarget.value as 'client' | 'platform';
                   onChange({
                     ...node,
-                    mode: e.currentTarget.value as 'client' | 'platform',
-                    value: e.currentTarget.value === 'platform' ? 'android' : '',
-                  })
-                }
+                    mode: next,
+                    value: next === 'platform' ? 'android' : (knownDevices[0]?.id ?? ''),
+                  });
+                }}
               >
                 <option value="platform">Platform</option>
-                <option value="client">Specific device id</option>
+                <option value="client">Specific device</option>
               </select>
             </Field>
-            <Field label={node.mode === 'platform' ? 'Platform' : 'Device id'}>
+            <Field label={node.mode === 'platform' ? 'Platform' : 'Device'}>
               {node.mode === 'platform' ? (
                 <select value={node.value} onChange={(e) => onChange({ ...node, value: e.currentTarget.value })}>
                   <option value="android">Android</option>
@@ -290,11 +294,20 @@ function ConditionEditor({
                   <option value="macos">macOS</option>
                   <option value="ios">iOS</option>
                 </select>
+              ) : hasKnown && !customId ? (
+                <select value={node.value} onChange={(e) => onChange({ ...node, value: e.currentTarget.value })}>
+                  <option value="">Choose a device…</option>
+                  {knownDevices.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
               ) : (
                 <input
                   type="text"
                   value={node.value}
-                  placeholder="c_…"
+                  placeholder="Device ID (c_…)"
                   onInput={(e) => onChange({ ...node, value: e.currentTarget.value })}
                   spellcheck={false}
                 />
@@ -304,6 +317,7 @@ function ConditionEditor({
           {errors}
         </div>
       );
+    }
     case 'place':
       return (
         <div class="cond">
@@ -317,7 +331,7 @@ function ConditionEditor({
                 onInput={(e) => onChange({ ...node, name: e.currentTarget.value })}
               />
             </Field>
-            <Field label="Sensors">
+            <Field label="Location from">
               <select
                 value={node.scope}
                 onChange={(e) => onChange({ ...node, scope: e.currentTarget.value as 'local' | 'shared' })}
@@ -328,8 +342,8 @@ function ConditionEditor({
             </Field>
           </div>
           <p class="help" style={{ marginTop: '6px' }}>
-            Holds while inside any circle or Wi-Fi zone of this place. Fails closed if location is unavailable.{' '}
-            <a href={href('places')}>Manage places</a>
+            Active while inside any area or Wi-Fi network for this place. Blocks by default if location isn’t available.{' '}
+            <a href={href('places')}>View saved places</a>
           </p>
           {errors}
         </div>
@@ -502,7 +516,11 @@ export function ActionList({ actions, onChange }: { actions: Item<Action>[]; onC
             <div class="stack">
               <div class="row">
                 <strong style={{ fontWeight: 550 }}>{ACTION_NAMES[a.value.do]}</strong>
-                {!enforce.includes(a.value.do) && <span class="tag" title="This device can’t enforce it; it falls through to the next one here.">not on this device</span>}
+                {!webApp.value && !enforce.includes(a.value.do) && (
+                  <span class="tag" title="This device can’t enforce it; it falls through to the next action.">
+                    not on this device
+                  </span>
+                )}
               </div>
               <ActionFields action={a.value} onChange={(v) => set(a.id, v)} />
               <p class="help">{actionText(a.value, ctx.value)}</p>
@@ -675,7 +693,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
     } catch (e) {
       const message = e instanceof ApiError ? e.message : String(e);
       const section = sectionForMessage(message);
-      setServerIssue({ section, message: `The service refused this rule: ${message}` });
+      setServerIssue({ section, message: `Couldn’t add this rule: ${message}` });
       setReview(false);
       setTimeout(() => document.getElementById(`step-${section}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
     } finally {
@@ -693,7 +711,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
             {serverIssue.message}
           </p>
         )}
-        <Step id="kind" title="Block or allow" issues={issues} help="A block restricts something from the moment it is added. An allow frees something from blocks, but only after waiting out each block’s terms.">
+        <Step id="kind" title="Block or allow" issues={issues} help="A block takes effect right away. An allow creates an exception to blocks, after waiting out each block’s removal delay.">
           <div class="fields">
             <Segmented
               label="Kind"
@@ -730,7 +748,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
           </div>
         </Step>
 
-        <Step id="when" title="When it applies" issues={issues} help="Combine amounts, times, fixed windows and context. Groups can nest.">
+        <Step id="when" title="When it applies" issues={issues} help="Add limits, schedules, places, or device rules. Leave empty to apply all the time.">
           <ConditionEditor node={draft.when} onChange={(n) => update({ when: n })} issues={issues} root={draft.when} setRoot={(n) => update({ when: n })} target={targetWord} />
           <AddCondition label={draft.when.kind === 'always' ? 'Add a condition' : 'Add another condition'} onAdd={(k) => update({ when: addToRoot(draft.when, newCondition(k, currentNow())) })} />
         </Step>
@@ -738,9 +756,9 @@ export function Builder({ fromId }: { fromId: string | null }) {
         {draft.kind === 'block' && (
           <Step
             id="exit"
-            title="A way out"
+            title="A way through"
             issues={issues}
-            help="An exit lifts this rule (and only this one) while it holds, or for a set time once it first holds: focus time earned, a tag scanned, a partner’s approval."
+            help="Let yourself temporarily pause this block with passes, a short wait, or a custom condition."
           >
             <label class="check">
               <input
@@ -868,27 +886,27 @@ export function Builder({ fromId }: { fromId: string | null }) {
         )}
 
         {draft.kind === 'block' && (
-          <Step id="actions" title="What happens" issues={issues} help="In order of preference. Each device uses the first action it can enforce, and records that it couldn’t if none fits.">
+          <Step id="actions" title="What happens" issues={issues} help="Listed in order of preference — each device uses the first action it supports.">
             <ActionList actions={draft.actions} onChange={(actions) => update({ actions })} />
           </Step>
         )}
 
-        <Step id="time" title="Time zone and day" issues={issues} help="Days, weeks and schedules are counted in this zone, and a day starts at the reset time.">
+        <Step id="time" title="Time zone and day" issues={issues} help="Days, weeks, and schedules follow this time zone, and each day starts at the reset time.">
           <div class="fields">
             <Field label="Time zone">
               <select value={zoneValue === 'device' || ZONES.includes(zoneValue) ? zoneValue : '__custom'} onChange={(e) => update({ zone: e.currentTarget.value === '__custom' ? '' : e.currentTarget.value })}>
-                <option value="device">Each device’s own zone</option>
+                <option value="device">Each device’s own time zone</option>
                 <option value={status.value?.zone ?? browserZone()}>{(status.value?.zone ?? browserZone()).replace(/_/g, ' ')} (fixed)</option>
                 {ZONES.filter((z) => z !== (status.value?.zone ?? browserZone())).map((z) => (
                   <option key={z} value={z}>
                     {z.replace(/_/g, ' ')}
                   </option>
                 ))}
-                <option value="__custom">Another IANA name…</option>
+                <option value="__custom">Other time zone…</option>
               </select>
             </Field>
             {zoneValue !== 'device' && !ZONES.includes(zoneValue) && (
-              <Field label="IANA zone" error={zoneValue && !isZone(zoneValue) ? 'This browser doesn’t know that zone; a device that doesn’t either applies the rule as a plain block.' : null}>
+              <Field label="Time zone name" error={zoneValue && !isZone(zoneValue) ? 'Unknown time zone — devices that don’t recognize it will block everything this rule covers.' : null}>
                 <input type="text" value={zoneValue} placeholder="Europe/Lisbon" onInput={(e) => update({ zone: e.currentTarget.value })} />
               </Field>
             )}
@@ -898,28 +916,28 @@ export function Builder({ fromId }: { fromId: string | null }) {
           </div>
         </Step>
 
-        <Step id="silence" title="When a device goes quiet" issues={issues} help="A device that stops sending heartbeats could be hiding use. Choose what its silence costs. A relay outage never counts: a device only judges others silent while it can reach the relay itself.">
+        <Step id="silence" title="If a device goes offline" issues={issues} help="A device that stops syncing could be hiding usage. Choose how to handle it. Server outages never count against you.">
           <div class="fields">
-            <Field label="A silent device">
+            <Field label="When a device stops syncing">
               <select value={draft.silence} onChange={(e) => update({ silence: e.currentTarget.value as SilencePolicy })}>
-                <option value="ignore">costs nothing</option>
-                <option value="count_as_usage">counts its silent time as use</option>
-                <option value="enforce">puts this rule in force everywhere</option>
+                <option value="ignore">Do nothing</option>
+                <option value="count_as_usage">Count offline time as usage</option>
+                <option value="enforce">Activate this rule on all devices</option>
               </select>
             </Field>
             {draft.silence !== 'ignore' && (
-              <Field label="Silent after">
-                <DurationInput label="Silent after" value={draft.silenceAfterMs} onChange={(ms) => update({ silenceAfterMs: ms })} />
+              <Field label="After being offline for">
+                <DurationInput label="Offline after" value={draft.silenceAfterMs} onChange={(ms) => update({ silenceAfterMs: ms })} />
               </Field>
             )}
           </div>
         </Step>
 
         {draft.kind === 'block' && (
-          <Step id="retire" title="How it can be removed" issues={issues} help="These terms can’t be changed later. They are also what an allow must wait out to override this block.">
+          <Step id="retire" title="How it can be removed" issues={issues} help="These terms can’t be changed later. Any allow rule trying to override this block waits out the same terms.">
             <div class="fields">
-              <Field label="Delay after asking to retire it">
-                <DurationInput label="Retirement delay" value={draft.delayMs} onChange={(ms) => update({ delayMs: ms })} />
+              <Field label="Wait before removal">
+                <DurationInput label="Removal delay" value={draft.delayMs} onChange={(ms) => update({ delayMs: ms })} />
               </Field>
               <Field label="Not before">
                 <span class="row" style={{ flexWrap: 'nowrap' }}>
@@ -935,16 +953,27 @@ export function Builder({ fromId }: { fromId: string | null }) {
                   )}
                 </span>
               </Field>
-              <Field label="Approval from (person id)" help="Optional: someone who must approve the retirement.">
-                <input type="text" value={draft.approver} placeholder="p_…" spellcheck={false} onInput={(e) => update({ approver: e.currentTarget.value })} />
+              <Field label="Approval needed from" help="Optional: another person on your account who must approve removing this rule.">
+                {Object.keys(c.people ?? {}).length > 0 && (!draft.approver || (c.people && draft.approver in c.people)) ? (
+                  <select value={draft.approver} onChange={(e) => update({ approver: e.currentTarget.value })}>
+                    <option value="">No one</option>
+                    {Object.entries(c.people ?? {}).map(([pid, label]) => (
+                      <option key={pid} value={pid}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input type="text" value={draft.approver} placeholder="Person ID (p_…)" spellcheck={false} onInput={(e) => update({ approver: e.currentTarget.value })} />
+                )}
               </Field>
             </div>
           </Step>
         )}
 
         <details class="step">
-          <summary>Advanced: model version</summary>
-          <Field label="Lowest model version that can read this rule" help="Devices older than this apply the rule as a plain block of its target.">
+          <summary>Advanced: compatibility</summary>
+          <Field label="Minimum Killjoy version" help="Older devices that don’t understand newer features block everything this rule covers to stay safe.">
             <input type="number" min={1} value={draft.minVersion} onInput={(e) => update({ minVersion: Math.max(1, Math.round(Number(e.currentTarget.value) || 1)) })} />
           </Field>
         </details>
@@ -984,7 +1013,11 @@ export function Builder({ fromId }: { fromId: string | null }) {
             Discard
           </a>
         </div>
-        {offline && <p class="help" style={{ marginTop: '6px' }}>The service isn’t running, so rules can’t be added now.</p>}
+        {offline && (
+          <p class="help" style={{ marginTop: '6px' }}>
+            {webApp.value ? 'You’re offline, so rules can’t be added right now.' : 'The Killjoy service isn’t running, so rules can’t be added now.'}
+          </p>
+        )}
         <AddRuleNote rule={rule} send={rule} />
       </aside>
 
@@ -1000,9 +1033,9 @@ export function Builder({ fromId }: { fromId: string | null }) {
           <strong style={{ fontWeight: 600 }}>{ruleSentence(preview, c)}</strong>
         </p>
         {draft.kind === 'block' ? (
-          <p>It applies as soon as you add it, on every device on your account.</p>
+          <p>Takes effect right away on every device on your account.</p>
         ) : (
-          <p>It counts at once against blocks added after it. Against each existing block it waits that block’s own retirement terms before it wins.</p>
+          <p>Applies immediately against future blocks. Against existing blocks, it waits out each block’s removal delay first.</p>
         )}
         <p>{retireText(preview, c)}</p>
         {draft.hasExit && draft.kind === 'block' && (
@@ -1012,7 +1045,7 @@ export function Builder({ fromId }: { fromId: string | null }) {
           <label class="check" style={{ alignItems: 'flex-start' }}>
             <input type="checkbox" checked={retireOld} onChange={(e) => setRetireOld(e.currentTarget.checked)} style={{ marginTop: '4px' }} />
             <span>
-              Also retire “{original.rule.name || 'the old rule'}”. Rules can’t be edited, so a change is a new rule plus a retirement of the old one.{' '}
+              Also remove “{original.rule.name || 'the old rule'}”. Rules can’t be edited directly, so updating a rule adds the new one and starts removing the old one.{' '}
               {retireConsequence(original.rule, { ...c, now: currentNow() })}
             </span>
           </label>

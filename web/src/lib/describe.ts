@@ -60,8 +60,8 @@ export function awaitsMe(state: RuleState, ctx: Context): boolean {
 export function acceptText(state: RuleState, ctx: Context): string[] {
   const owner = personName(state.rule.owner, ctx);
   return [
-    `Once you accept, it counts from then on, on all your devices, as if you had added it yourself.`,
-    `An acceptance can’t be withdrawn. Only ${owner} can retire the rule${ownerRetires(state.rule)}.`,
+    `Once you accept, it applies from then on across all your devices, just like a rule you made yourself.`,
+    `An acceptance can’t be undone. Only ${owner} can remove the rule${ownerRetires(state.rule)}.`,
   ];
 }
 
@@ -266,8 +266,8 @@ function stripAfter(text: string): string {
 export function silenceText(silence: Silence | undefined): string | null {
   const policy = silence?.policy ?? 'ignore';
   const after = durationWords(silence?.after_ms ?? 15 * 60 * 1000);
-  if (policy === 'count_as_usage') return `A device silent for ${after} counts its silent time as use.`;
-  if (policy === 'enforce') return `While any device has been silent for ${after}, this rule is in force everywhere.`;
+  if (policy === 'count_as_usage') return `If a device goes offline for ${after}, its offline time counts as usage.`;
+  if (policy === 'enforce') return `While any device has been offline for ${after}, this rule stays active everywhere.`;
   return null;
 }
 
@@ -297,40 +297,40 @@ export function usesDays(c: Condition | undefined): boolean {
  */
 export function retireText(rule: Pick<Rule, 'kind' | 'retire'>, ctx: Context): string {
   if (rule.kind === 'allow') {
-    return 'You can retire this allow at any time and it stops at once.';
+    return 'You can remove this allow rule anytime and it stops right away.';
   }
   const r = rule.retire ?? {};
   const delay = r.delay_ms ?? 0;
   const parts: string[] = [];
   if (delay > 0) {
     parts.push(
-      `To remove this block you ask to retire it, and it keeps applying for ${durationWords(delay)} after the relay receives that request`,
+      `To remove this block, request removal — it stays active for ${durationWords(delay)} after your request syncs`,
     );
   } else {
-    parts.push('You can retire this block whenever you like, and it stops as soon as the relay receives the request');
+    parts.push('You can remove this block anytime, and it stops as soon as the request syncs');
   }
   if (r.not_before !== undefined) {
-    parts.push(`it can’t stop before ${when(r.not_before, ctx.zone, ctx.now)}`);
+    parts.push(`it can’t end before ${when(r.not_before, ctx.zone, ctx.now)}`);
   }
   if (r.approver) {
-    parts.push(`${r.approver === ctx.person ? 'you' : personName(r.approver, ctx)} must also approve the retirement`);
+    parts.push(`${r.approver === ctx.person ? 'you' : personName(r.approver, ctx)} must also approve removing it`);
   }
   let text = parts.join('; ') + '.';
   if (r.or_event) {
-    text += ` Alternatively, a signed ${r.or_event.type} event from ${clientName(r.or_event.from, ctx)} retires it at once.`;
+    text += ` It can also be removed right away by a signed ${r.or_event.type} event from ${clientName(r.or_event.from, ctx)}.`;
   }
   if (delay > 0 || r.not_before !== undefined || r.approver) {
-    text += ' An allow that overrides it waits the same terms.';
+    text += ' An allow rule overriding it has to wait out the same terms.';
   }
   return text;
 }
 
-/** Short form for lists: "24 h delay", "not before Tue 16:00", "no delay". */
+/** Short form for lists: "1 day delay to remove", "not before Tue 16:00", "removable anytime". */
 export function retireShort(rule: Rule, ctx: Context): string {
-  if (rule.kind === 'allow') return 'removable at once';
+  if (rule.kind === 'allow') return 'removable anytime';
   const r = rule.retire ?? {};
   const parts: string[] = [];
-  parts.push(r.delay_ms ? `${durationWords(r.delay_ms)} to retire` : 'retires at once');
+  parts.push(r.delay_ms ? `${durationWords(r.delay_ms)} delay to remove` : 'removable anytime');
   if (r.not_before !== undefined && r.not_before > ctx.now) parts.push(`not before ${when(r.not_before, ctx.zone, ctx.now)}`);
   if (r.approver) parts.push('needs approval');
   if (r.or_event) parts.push(`or ${r.or_event.type}`);
@@ -362,7 +362,7 @@ export function ruleParagraph(rule: Rule, ctx: Context, way?: WayThrough): strin
   const silence = silenceText(rule.on_silence);
   if (silence) out.push(silence);
   if (usesDays(rule.when) || (rule.unless && usesDays(rule.unless.when))) out.push(timeText(rule));
-  if ((rule.min_version ?? 1) > 1) out.push(`Needs devices that understand rule model ${rule.min_version}; older ones apply it as a plain block.`);
+  if ((rule.min_version ?? 1) > 1) out.push(`Requires a newer version of Killjoy (v${rule.min_version}); older devices block everything this rule covers.`);
   return out;
 }
 
@@ -381,10 +381,10 @@ export interface StateText {
 
 function retirementText(r: Retirement, ctx: Context): string {
   if (r.at !== undefined) {
-    return `Retiring ${when(r.at, ctx.zone, ctx.now)} (${relative(r.at, ctx.now)}). You can cancel this until then.`;
+    return `Removing ${when(r.at, ctx.zone, ctx.now)} (${relative(r.at, ctx.now)}). You can cancel before then.`;
   }
-  if (r.needs_approval) return 'Retirement requested; it waits for approval. You can cancel it.';
-  return 'Retirement requested; it waits for the relay to receive it. You can cancel it.';
+  if (r.needs_approval) return 'Removal requested; waiting for approval. You can cancel anytime.';
+  return 'Removal requested; waiting to sync. You can cancel anytime.';
 }
 
 export function stateText(state: RuleState, ctx: Context): StateText {
@@ -392,7 +392,7 @@ export function stateText(state: RuleState, ctx: Context): StateText {
   const detail: string[] = [];
   if (state.retired !== undefined) {
     return {
-      label: state.retired <= ctx.now ? 'Retired' : `Retires ${when(state.retired, ctx.zone, ctx.now)}`,
+      label: state.retired <= ctx.now ? 'Removed' : `Removes ${when(state.retired, ctx.zone, ctx.now)}`,
       detail: [`Stopped applying ${when(state.retired, ctx.zone, ctx.now)}.`],
       tone: 'quiet',
     };
@@ -404,81 +404,81 @@ export function stateText(state: RuleState, ctx: Context): StateText {
       label: mine ? 'Waiting for you to accept' : `Waiting for ${personName(state.rule.subject, ctx)} to accept`,
       detail: [
         mine
-          ? `${capital(personName(state.rule.owner, ctx))} made this rule about you. It doesn’t count until you accept it on one of your devices.`
-          : `This rule is about ${personName(state.rule.subject, ctx)}. It doesn’t count until they accept it on one of their devices.`,
+          ? `${capital(personName(state.rule.owner, ctx))} made this rule for you. It doesn’t apply until you accept it on one of your devices.`
+          : `This rule is for ${personName(state.rule.subject, ctx)}. It doesn’t apply until they accept it on one of their devices.`,
       ],
       tone: 'waiting',
     };
   }
   if (state.unreadable) {
     detail.push(
-      'This device can’t fully read this rule (it needs a newer version, or names a time zone this device doesn’t know), so it applies it as a plain block of its target, always.',
+      'This app can’t read all of this rule’s settings (it uses a newer version or an unknown time zone), so it blocks everything the rule covers to stay safe.',
     );
     for (const r of retiring) detail.push(retirementText(r, ctx));
-    return { label: 'Applied as a plain block', detail, tone: 'warning' };
+    return { label: 'Blocking all use', detail, tone: 'warning' };
   }
   if (rule.kind === 'allow') {
     const wins = state.wins_against ?? [];
-    if (wins.length) detail.push(`Wins against ${list(wins.map((id) => ruleName(id, ctx)))} now.`);
+    if (wins.length) detail.push(`Currently overrides ${list(wins.map((id) => ruleName(id, ctx)))}.`);
     else detail.push('Doesn’t override any block yet.');
-    detail.push('Against a block added before it, an allow only wins once it has stood for that block’s retirement terms.');
-    return { label: state.in_force ? 'Standing' : 'Not standing', detail, tone: state.in_force ? 'active' : 'quiet' };
+    detail.push('Against a block added earlier, an allow rule only takes effect after waiting out that block’s removal terms.');
+    return { label: state.in_force ? 'Active' : 'Inactive', detail, tone: state.in_force ? 'active' : 'quiet' };
   }
   let label: string;
   let tone: Tone;
   if (state.lifted) {
-    label = state.lifted_until !== undefined ? `Lifted until ${when(state.lifted_until, ctx.zone, ctx.now)}` : 'Lifted';
+    label = state.lifted_until !== undefined ? `Paused until ${when(state.lifted_until, ctx.zone, ctx.now)}` : 'Paused';
     detail.push(
       state.lifted_until !== undefined
-        ? `Its exit was used; it applies again ${relative(state.lifted_until, ctx.now)} if its condition still holds.`
-        : 'Its exit condition holds, so it doesn’t apply for now.',
+        ? `Temporarily open; applies again ${relative(state.lifted_until, ctx.now)} if its condition still holds.`
+        : 'Temporarily open while its unlock condition holds.',
     );
     tone = 'waiting';
   } else if (state.in_force) {
     label =
       state.in_force_until !== undefined
-        ? `In force until ${when(state.in_force_until, ctx.zone, ctx.now)}`
-        : 'In force';
+        ? `Active until ${when(state.in_force_until, ctx.zone, ctx.now)}`
+        : 'Active';
     detail.push(
       state.in_force_until !== undefined
-        ? `In force until ${when(state.in_force_until, ctx.zone, ctx.now)} (${relative(state.in_force_until, ctx.now)}) if nothing changes.`
-        : `In force now: ${conditionText(rule.when ?? 'always', ctx)}.`,
+        ? `Active until ${when(state.in_force_until, ctx.zone, ctx.now)} (${relative(state.in_force_until, ctx.now)}).`
+        : `Active now: ${conditionText(rule.when ?? 'always', ctx)}.`,
     );
     tone = 'active';
   } else {
     label =
-      state.next_start !== undefined ? `Starts ${when(state.next_start, ctx.zone, ctx.now)}` : 'Not in force now';
+      state.next_start !== undefined ? `Starts ${when(state.next_start, ctx.zone, ctx.now)}` : 'Inactive';
     detail.push(
       state.next_start !== undefined
-        ? `Not in force now. Next starts ${when(state.next_start, ctx.zone, ctx.now)} (${relative(state.next_start, ctx.now)}).`
+        ? `Not active right now. Next starts ${when(state.next_start, ctx.zone, ctx.now)} (${relative(state.next_start, ctx.now)}).`
         : `Applies ${conditionText(rule.when ?? 'always', ctx)}.`,
     );
     tone = 'quiet';
   }
   if (retiring.length) {
     const first = retiring[0]!;
-    label += first.at !== undefined ? ` · retiring ${relative(first.at, ctx.now)}` : ' · retiring';
+    label += first.at !== undefined ? ` · removing ${relative(first.at, ctx.now)}` : ' · removing';
     for (const r of retiring) detail.push(retirementText(r, ctx));
   }
   return { label, detail, tone };
 }
 
-/** What the person will wait if they retire this rule now. */
+/** What the person will wait if they remove this rule now. */
 export function retireConsequence(rule: Rule, ctx: Context): string {
-  if (rule.kind === 'allow') return 'The allow stops at once, and anything it was overriding is restricted again straight away.';
+  if (rule.kind === 'allow') return 'This allow rule stops right away, and any blocks it was overriding apply again immediately.';
   const r = rule.retire ?? {};
   const delay = r.delay_ms ?? 0;
   const at = Math.max(ctx.now + delay, r.not_before ?? 0);
   const parts: string[] = [];
   if (delay === 0 && (r.not_before === undefined || r.not_before <= ctx.now)) {
-    parts.push('The block stops as soon as the relay receives the request.');
+    parts.push('This block stops as soon as the request syncs.');
   } else {
     parts.push(
-      `The block keeps applying until about ${when(at, ctx.zone, ctx.now)} (${relative(at, ctx.now)}), counted from when the relay receives the request.`,
+      `This block stays active until about ${when(at, ctx.zone, ctx.now)} (${relative(at, ctx.now)}), counted from when your request syncs.`,
     );
   }
-  if (r.approver) parts.push(`It also waits for ${personName(r.approver, ctx)} to approve.`);
-  parts.push('You can cancel the retirement at any time before it takes effect, and the rule carries on as if nothing happened.');
+  if (r.approver) parts.push(`${capital(personName(r.approver, ctx))} must also approve removing it.`);
+  parts.push('You can cancel before then and the rule will carry on as before.');
   return parts.join(' ');
 }
 

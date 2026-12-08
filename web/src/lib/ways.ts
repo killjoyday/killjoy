@@ -69,7 +69,7 @@ export function wayNow(state: WayState, zone: string, now: number, device = true
   const cap = way.cap;
   const left = state.used !== undefined && cap ? Math.max(0, cap.count - state.used) : undefined;
   const window = cap?.per === 'week' ? 'this week' : 'today';
-  const reach = device ? 'once this device reaches the relay' : 'once the device reaches the relay';
+  const reach = device ? 'once this device syncs' : 'once your device syncs';
   const how = way.how;
   const at = (t: number) => `at ${clock(t, zone)}`;
 
@@ -138,7 +138,7 @@ export function wayNow(state: WayState, zone: string, now: number, device = true
         const who = state.open_request.approver_name ?? 'your approver';
         const waitLine =
           state.open_request.status === 'pending_sync'
-            ? `Unlock request recorded. Waiting to reach the relay.`
+            ? `Unlock request saved. Waiting to sync.`
             : `Waiting for ${who} (expires ${at(state.open_request.expires_at)}).`;
         lines.push(waitLine);
         return { lines, action: null, spent: true };
@@ -166,7 +166,7 @@ export function wayNow(state: WayState, zone: string, now: number, device = true
 }
 
 /** Said under earned time when a claim reached the relay after its day. */
-export const ARRIVED_LATE = 'This claim arrived too late to count: it reached the relay after the day it was earned for.';
+export const ARRIVED_LATE = 'This claim arrived too late to count — it synced after the day it was earned for.';
 
 function earnNow(state: WayState, minutes: number, opens: string, device: boolean): WayNow {
   const needed = minutes * 60;

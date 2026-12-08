@@ -72,7 +72,7 @@ describe('what changes next', () => {
     const changes = upcoming(fx.rules.rules, 1_796_500_000_000);
     const words = changes.map((c) => `${c.rule.rule.name}: ${c.what}`);
     expect(words).toContain('Focus session: ends');
-    expect(words).toContain('Break the Reels loop: retires');
+    expect(words).toContain('Break the Reels loop: is removed');
     expect(words).toContain('Evening Reddit pause: starts');
     expect(words).toContain('Bedtime: starts');
     expect(words.some((w) => w.startsWith('Lock now'))).toBe(false);
@@ -86,6 +86,6 @@ describe('what changes next', () => {
       [{ ...base, in_force: true, in_force_until: at, retiring: [{ event: '01J', at }] }],
       1_796_500_000_000,
     );
-    expect(changes.map((c) => c.what)).toEqual(['retires']);
+    expect(changes.map((c) => c.what)).toEqual(['is removed']);
   });
 });

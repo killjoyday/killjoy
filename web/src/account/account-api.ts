@@ -57,7 +57,7 @@ function refused(error: unknown): ApiError {
   if (error instanceof ApiError) return error;
   if (error instanceof NotAllowedError) return new ApiError('forbidden', error.message, 403);
   if (error instanceof KilljoyError) {
-    if (error.code === 'transport') return new ApiError('offline', 'The relay isn’t answering.');
+    if (error.code === 'transport') return new ApiError('offline', 'Can’t reach Killjoy right now.');
     if (error.code === 'invalid_argument') return new ApiError('bad_request', error.message, 400);
     if (error.code === 'revoked') return new ApiError('unauthorized', error.message, 401);
   }
@@ -65,7 +65,7 @@ function refused(error: unknown): ApiError {
 }
 
 function onlyDevices(): never {
-  throw new ApiError('forbidden', 'Only a device can do this.', 403);
+  throw new ApiError('forbidden', 'This can only be done on one of your devices.', 403);
 }
 
 /** A boolean query parameter, as the local API reads it. */
