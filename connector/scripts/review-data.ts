@@ -112,7 +112,7 @@ export async function writeReviewAccount(
   return { pixel, laptop, rules, days };
 }
 
-/** Publishes a day's use on `device`: detail intervals (an hour at most each, as a device sends them) and the day's totals. */
+/** Publishes a day's use on `device`: detail intervals in front and active (an hour at most each, as a device sends them) and the day's totals. */
 async function writeDay(device: TestDevice, day: string, uses: readonly Use[]): Promise<void> {
   const totals = new Map<string, number>();
   let last = 0;
@@ -134,6 +134,8 @@ async function writeDay(device: TestDevice, day: string, uses: readonly Use[]): 
         },
         { time: start },
       );
+      // The person was there throughout, as a device's presence says.
+      await device.publish(device.streamId("detail"), "core/presence", { duration_ms, state: "active" }, { time: start });
       start += duration_ms;
       left -= duration_ms;
     }

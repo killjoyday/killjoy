@@ -33,6 +33,8 @@ describe("review sample data", () => {
       Pixel: seconds(PIXEL_DAY),
       Laptop: seconds(LAPTOP_DAY),
     });
+    const active = await app.callTool("usage_summary", { from, to, active: true });
+    expect(active.data.total_seconds).toBe(byDevice.data.total_seconds);
     const byService = await app.callTool("usage_summary", { from, to, group_by: "service" });
     const service = Object.fromEntries(byService.data.groups.map((g: { key: string; seconds: number }) => [g.key, g.seconds]));
     // An hour of YouTube a day across both devices, right at its limit, and Instagram at its half hour.
